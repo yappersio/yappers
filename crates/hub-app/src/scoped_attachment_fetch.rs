@@ -1780,6 +1780,7 @@ impl SwarmSource for HolderSwarm {
         self: Arc<Self>,
         holder: ScopedAttachmentProvider,
         planned: PlannedSpan<PreparedSpaceBlobRange>,
+        progress: Arc<crate::attachment_swarm::SpanProgress>,
     ) -> SwarmFuture<'static, Result<SpanDelivered, HolderFailure>> {
         Box::pin(async move {
             let started = std::time::Instant::now();
@@ -1807,7 +1808,11 @@ impl SwarmSource for HolderSwarm {
             // A failed GET stops its own stream only; the pooled connection stays for the
             // holder's next span.
             self.blobs
-                .execute_space_blob_range(connection.connection(), planned.span)
+                .execute_space_blob_range_with_progress(
+                    connection.connection(),
+                    planned.span,
+                    |bytes| progress.delivered(bytes),
+                )
                 .await
                 .map_err(|error| HolderFailure::Transfer(error.into()))?;
             let took = get_started.elapsed();

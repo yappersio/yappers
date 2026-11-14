@@ -19,16 +19,27 @@
 //! span frees its remainder for another holder and drops the holder, except a
 //! busy answer (three allowed, with a [`SWARM_BUSY_PAUSE`] rest) and a cut
 //! stream, which only lower its slots. An idle fast holder steals a span from a
-//! slow one when that span's estimated remainder is over 3 s and over three
-//! times what the fast holder needs; the stolen GET is cancelled and its
-//! remainder planned again, so no byte is fetched twice.
+//! slow one when the span's measured rate has stayed under a floor for
+//! [`SWARM_STEAL_MIN_SLOW`] and its estimated remainder is over 3 s and over
+//! three times what the fast holder needs; the stolen GET is cancelled and
+//! its remainder planned again, so no byte is fetched twice.
 //!
 //! The only progress deadline is the store's own 30 s no-progress timeout on
 //! one GET. Three plans in a row that find nothing to hand out end the fetch as
 //! exhausted. The engine knows holders and spans only through [`SwarmSource`],
 //! so it runs on the test clock without a network.
 
-use std::{collections::BTreeMap, future::Future, ops::Range, pin::Pin, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    future::Future,
+    ops::Range,
+    pin::Pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 use tokio::{task::JoinSet, time::Instant};
 use tokio_util::sync::CancellationToken;
@@ -58,14 +69,20 @@ const SWARM_SLOW_RATE_BYTES_PER_SECOND: u64 = 256 * 1024;
 const SWARM_STEAL_MIN_REMAINING: Duration = Duration::from_secs(3);
 /// ... and over this many times what the idle holder would need.
 const SWARM_STEAL_RATIO: u32 = 3;
+/// A span measured under this rate is slow whatever the other holders do.
+const SWARM_STEAL_FLOOR_BYTES_PER_SECOND: u64 = 32 * 1024;
+/// A span must have delivered under the floor for this long before it is
+/// stolen, so a healthy slow start is not cut short.
+const SWARM_STEAL_MIN_SLOW: Duration = Duration::from_secs(5);
+/// How long a holder rests after its span was stolen, so the span goes to
+/// the faster holder instead of straight back to it.
+const SWARM_STOLEN_PAUSE: Duration = Duration::from_secs(2);
 /// Plans in a row that find nothing to hand out end the fetch.
 const SWARM_NO_PROGRESS_PLANS: u8 = 3;
 /// How often the scheduler looks for a steal.
 const SWARM_STEAL_CHECK: Duration = Duration::from_secs(1);
 /// How long a plan that found nothing waits before asking the store again.
 const SWARM_PLAN_RETRY: Duration = Duration::from_secs(1);
-/// The rate assumed for a slow holder that has not delivered a span yet.
-const SWARM_UNKNOWN_RATE_BYTES_PER_SECOND: u64 = 1024 * 1024;
 
 pub(crate) type SwarmFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -124,6 +141,7 @@ pub(crate) trait SwarmSource: Send + Sync + 'static {
         self: Arc<Self>,
         holder: Self::Holder,
         span: PlannedSpan<Self::Span>,
+        progress: Arc<SpanProgress>,
     ) -> SwarmFuture<'static, Result<SpanDelivered, Self::Failure>>;
 
     /// Whether `failure` is a busy answer: the holder has the file but cannot
@@ -268,13 +286,72 @@ fn duration_for(bytes: u64, rate_bytes_per_second: u64) -> Duration {
     Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
 }
 
+/// One running GET's verified-byte progress: `bytes` of its span are stored,
+/// measured from the first one that arrived.
+pub(crate) struct SpanProgress {
+    bytes: AtomicU64,
+    first_byte: Mutex<Option<Instant>>,
+}
+
+impl SpanProgress {
+    fn new() -> Self {
+        Self {
+            bytes: AtomicU64::new(0),
+            first_byte: Mutex::new(None),
+        }
+    }
+
+    /// Records that `bytes` of the span are stored now.
+    pub(crate) fn delivered(&self, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        let mut first = self
+            .first_byte
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if first.is_none() {
+            *first = Some(Instant::now());
+        }
+        self.bytes.store(bytes, Ordering::Relaxed);
+    }
+
+    /// The span's bytes stored so far.
+    fn bytes(&self) -> u64 {
+        self.bytes.load(Ordering::Relaxed)
+    }
+
+    /// Bytes per second since the first stored byte; `None` before any.
+    fn rate(&self, now: Instant) -> Option<u64> {
+        let first = (*self
+            .first_byte
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))?;
+        let elapsed = now.saturating_duration_since(first);
+        let nanos = elapsed.as_nanos().max(1);
+        Some(
+            u64::try_from(u128::from(self.bytes()).saturating_mul(1_000_000_000) / nanos)
+                .unwrap_or(u64::MAX),
+        )
+    }
+
+    /// How long the span has been delivering bytes.
+    fn slow_for(&self, now: Instant) -> Option<Duration> {
+        let first = (*self
+            .first_byte
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))?;
+        Some(now.saturating_duration_since(first))
+    }
+}
+
 #[derive(Clone)]
 struct Attempt<H> {
     holder_index: usize,
     holder: H,
     bytes: u64,
-    started: Instant,
     ranges: Vec<Range<u64>>,
+    progress: Arc<SpanProgress>,
     cancel: CancellationToken,
     cancelled: bool,
 }
@@ -351,12 +428,13 @@ pub(crate) async fn fetch_from_holders<S: SwarmSource>(
                     let id = next_attempt;
                     next_attempt = next_attempt.saturating_add(1);
                     let cancel = CancellationToken::new();
+                    let progress = Arc::new(SpanProgress::new());
                     let attempt = Attempt {
                         holder_index: index,
                         holder: states[index].holder,
                         bytes: planned.bytes,
-                        started: now,
                         ranges: planned.ranges.clone(),
+                        progress: Arc::clone(&progress),
                         cancel: cancel.clone(),
                         cancelled: false,
                     };
@@ -366,7 +444,14 @@ pub(crate) async fn fetch_from_holders<S: SwarmSource>(
                     attempts.insert(id, attempt);
                     let source = Arc::clone(&source);
                     source.note_asked(states[index].holder);
-                    running.spawn(run_attempt(id, planned, cancel, source, task_attempt));
+                    running.spawn(run_attempt(
+                        id,
+                        planned,
+                        cancel,
+                        source,
+                        task_attempt,
+                        progress,
+                    ));
                 }
             }
         }
@@ -438,7 +523,7 @@ pub(crate) async fn fetch_from_holders<S: SwarmSource>(
             }
             _ = steal_check.tick() => {
                 if nothing_to_hand_out {
-                    steal(&states, &mut attempts, Instant::now());
+                    steal(&mut states, &mut attempts, Instant::now());
                 }
             }
         }
@@ -451,11 +536,12 @@ async fn run_attempt<S: SwarmSource>(
     cancel: CancellationToken,
     source: Arc<S>,
     attempt: Attempt<S::Holder>,
+    progress: Arc<SpanProgress>,
 ) -> AttemptOutcome<S::Holder, S::Failure> {
     let holder = attempt.holder;
     let result = tokio::select! {
         _ = cancel.cancelled() => AttemptResult::Cancelled,
-        result = source.fetch(holder, planned) => match result {
+        result = source.fetch(holder, planned, progress) => match result {
             Ok(delivered) => AttemptResult::Delivered(delivered),
             Err(failure) => AttemptResult::Failed(failure),
         },
@@ -469,7 +555,7 @@ async fn run_attempt<S: SwarmSource>(
 
 /// Cancels the slowest running span when an idle fast holder would finish it
 /// far sooner. See the module doc.
-fn steal<H>(states: &[HolderState<H>], attempts: &mut BTreeMap<u64, Attempt<H>>, now: Instant) {
+fn steal<H>(states: &mut [HolderState<H>], attempts: &mut BTreeMap<u64, Attempt<H>>, now: Instant) {
     let Some(fast_rate) = states
         .iter()
         .filter(|state| {
@@ -482,29 +568,50 @@ fn steal<H>(states: &[HolderState<H>], attempts: &mut BTreeMap<u64, Attempt<H>>,
     else {
         return;
     };
-    let mut best: Option<(u64, Duration)> = None;
+    let mut rates: Vec<u64> = states
+        .iter()
+        .filter_map(|state| state.rate_bytes_per_second)
+        .collect();
+    rates.sort_unstable();
+    let median_rate = rates.get(rates.len() / 2).copied();
+    let mut best: Option<(u64, Duration, usize)> = None;
     for (id, attempt) in attempts.iter() {
         if attempt.cancelled {
             continue;
         }
-        let slow_rate = states[attempt.holder_index]
-            .rate_bytes_per_second
-            .unwrap_or(SWARM_UNKNOWN_RATE_BYTES_PER_SECOND);
-        let expected = duration_for(attempt.bytes, slow_rate);
-        let remaining = expected.saturating_sub(now.saturating_duration_since(attempt.started));
-        let fast_need = duration_for(attempt.bytes, fast_rate);
+        let Some(rate) = attempt.progress.rate(now) else {
+            continue;
+        };
+        let Some(slow_for) = attempt.progress.slow_for(now) else {
+            continue;
+        };
+        if slow_for < SWARM_STEAL_MIN_SLOW {
+            continue;
+        }
+        let under_floor = rate < SWARM_STEAL_FLOOR_BYTES_PER_SECOND
+            || median_rate.is_some_and(|median| rate.saturating_mul(4) < median);
+        if !under_floor {
+            continue;
+        }
+        let remaining_bytes = attempt.bytes.saturating_sub(attempt.progress.bytes());
+        if remaining_bytes == 0 {
+            continue;
+        }
+        let remaining = duration_for(remaining_bytes, rate);
+        let fast_need = duration_for(remaining_bytes, fast_rate);
         if remaining > SWARM_STEAL_MIN_REMAINING
             && remaining > fast_need.saturating_mul(SWARM_STEAL_RATIO)
-            && best.is_none_or(|(_, longest)| remaining > longest)
+            && best.is_none_or(|(_, longest, _)| remaining > longest)
         {
-            best = Some((*id, remaining));
+            best = Some((*id, remaining, attempt.holder_index));
         }
     }
-    if let Some((id, _)) = best
-        && let Some(attempt) = attempts.get_mut(&id)
-    {
-        attempt.cancelled = true;
-        attempt.cancel.cancel();
+    if let Some((id, _, holder_index)) = best {
+        if let Some(attempt) = attempts.get_mut(&id) {
+            attempt.cancelled = true;
+            attempt.cancel.cancel();
+        }
+        states[holder_index].rest_until = Some(now + SWARM_STOLEN_PAUSE);
     }
 }
 
@@ -520,6 +627,11 @@ mod tests {
     enum Behaviour {
         /// Delivers the span at this many bytes per second.
         Delivers(u64),
+        /// Delivers one `chunk` every `every`, keeping a GET alive forever.
+        Trickles {
+            chunk: u64,
+            every: Duration,
+        },
         /// Stops making progress and fails after 30 s, as the store does.
         Stalls,
         Refuses,
@@ -527,11 +639,18 @@ mod tests {
         BusyFor(u8),
     }
 
+    /// How one test fetch delivers its span.
+    enum Delivery {
+        Rate(u64),
+        Trickle { chunk: u64, every: Duration },
+    }
+
     #[derive(Default)]
     struct TestState {
         held: Vec<Range<u64>>,
         served: Vec<(u8, Range<u64>)>,
         asked: Vec<(u8, Range<u64>, Instant)>,
+        cancelled: Vec<(u8, Range<u64>)>,
         busy_answers: BTreeMap<u8, u8>,
         active: BTreeMap<u8, usize>,
         peak_per_holder: BTreeMap<u8, usize>,
@@ -615,6 +734,32 @@ mod tests {
         gaps
     }
 
+    /// Records a span's delivered `from..to` as held and served.
+    fn record_chunk(state: &mut TestState, holder: u8, span: &Range<u64>, from: u64, to: u64) {
+        let range = span.start + from..span.start + to;
+        state.held.push(range.clone());
+        state.served.push((holder, range));
+    }
+
+    /// Marks a delivery attempt that was cancelled before its last chunk.
+    struct CancelMark {
+        source: Arc<TestSource>,
+        holder: u8,
+        span: Range<u64>,
+        complete: bool,
+    }
+
+    impl Drop for CancelMark {
+        fn drop(&mut self) {
+            if !self.complete {
+                self.source
+                    .state()
+                    .cancelled
+                    .push((self.holder, self.span.clone()));
+            }
+        }
+    }
+
     impl SwarmSource for TestSource {
         type Holder = u8;
         type Span = Range<u64>;
@@ -662,6 +807,7 @@ mod tests {
             self: Arc<Self>,
             holder: u8,
             planned: PlannedSpan<Range<u64>>,
+            progress: Arc<SpanProgress>,
         ) -> SwarmFuture<'static, Result<SpanDelivered, &'static str>> {
             Box::pin(async move {
                 {
@@ -680,8 +826,10 @@ mod tests {
                 }
                 let behaviour = self.holders[&holder];
                 let bytes = planned.bytes;
-                let rate = match behaviour {
-                    Behaviour::Delivers(rate) => rate,
+                let span = planned.span.clone();
+                let delivery = match behaviour {
+                    Behaviour::Delivers(rate) => Delivery::Rate(rate),
+                    Behaviour::Trickles { chunk, every } => Delivery::Trickle { chunk, every },
                     Behaviour::BusyFor(times) => {
                         let busy = {
                             let mut state = self.state();
@@ -695,7 +843,7 @@ mod tests {
                             *active -= 1;
                             return Err("busy");
                         }
-                        8 * MIB
+                        Delivery::Rate(8 * MIB)
                     }
                     Behaviour::Stalls => {
                         tokio::time::sleep(Duration::from_secs(30)).await;
@@ -711,12 +859,43 @@ mod tests {
                         return Err("refused");
                     }
                 };
-                let data = duration_for(bytes, rate);
-                tokio::time::sleep(self.rtt + self.rtt + data).await;
+                let mut mark = CancelMark {
+                    source: Arc::clone(&self),
+                    holder,
+                    span: span.clone(),
+                    complete: false,
+                };
+                tokio::time::sleep(self.rtt).await;
+                let data_started = Instant::now();
+                let mut delivered = 0_u64;
+                match delivery {
+                    Delivery::Rate(rate) => {
+                        let step_bytes = (256 * 1024).min(bytes.max(1));
+                        while delivered < bytes {
+                            let step = step_bytes.min(bytes - delivered);
+                            tokio::time::sleep(duration_for(step, rate)).await;
+                            let from = delivered;
+                            delivered += step;
+                            record_chunk(&mut self.state(), holder, &span, from, delivered);
+                            progress.delivered(delivered);
+                        }
+                    }
+                    Delivery::Trickle { chunk, every } => {
+                        while delivered < bytes {
+                            tokio::time::sleep(every).await;
+                            let step = chunk.min(bytes - delivered);
+                            let from = delivered;
+                            delivered += step;
+                            record_chunk(&mut self.state(), holder, &span, from, delivered);
+                            progress.delivered(delivered);
+                        }
+                    }
+                }
+                let data = data_started.elapsed();
+                tokio::time::sleep(self.rtt).await;
+                mark.complete = true;
                 {
                     let mut state = self.state();
-                    state.held.push(planned.span.clone());
-                    state.served.push((holder, planned.span.clone()));
                     let active = state.active.get_mut(&holder).unwrap();
                     *active -= 1;
                 }
@@ -940,6 +1119,42 @@ mod tests {
                 .iter()
                 .any(|(holder, range, _)| *holder == 2 && range.end - range.start > MIB),
             "the fast holder never took over a large span"
+        );
+    }
+
+    /// A holder sending 16 KiB every 29 s keeps the 30 s idle timeout from
+    /// firing, but its measured rate is far under the floor: the idle fast
+    /// holder steals the span and the file finishes with no byte fetched
+    /// twice.
+    #[tokio::test(start_paused = true)]
+    async fn a_trickling_holders_span_is_stolen() {
+        let source = TestSource::new(
+            6 * MIB,
+            &[
+                (
+                    1,
+                    Behaviour::Trickles {
+                        chunk: 16 * 1024,
+                        every: Duration::from_secs(29),
+                    },
+                ),
+                (2, Behaviour::Delivers(8 * MIB)),
+            ],
+            Duration::from_millis(50),
+        );
+        let outcome = fetch_from_holders(Arc::clone(&source), vec![1, 2])
+            .await
+            .unwrap();
+        assert!(matches!(outcome, SwarmOutcome::Whole { .. }));
+        let state = source.state();
+        assert_served_once(&state, 6 * MIB);
+        assert!(
+            state
+                .cancelled
+                .iter()
+                .any(|(holder, span)| *holder == 1 && *span == (0..MIB)),
+            "the trickling holder's first span was stolen: {:?}",
+            state.cancelled
         );
     }
 

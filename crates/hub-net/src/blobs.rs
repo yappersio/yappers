@@ -674,6 +674,18 @@ impl FilesystemBlobStore {
         connection: Connection,
         range: PreparedSpaceBlobRange,
     ) -> Result<(), BlobStoreError> {
+        self.execute_space_blob_range_with_progress(connection, range, |_| {})
+            .await
+    }
+
+    /// [`Self::execute_space_blob_range`], reporting the GET's verified bytes
+    /// to `on_progress` as they arrive, for the swarm's measured-rate steal.
+    pub async fn execute_space_blob_range_with_progress(
+        &self,
+        connection: Connection,
+        range: PreparedSpaceBlobRange,
+        mut on_progress: impl FnMut(u64),
+    ) -> Result<(), BlobStoreError> {
         let _operation = self.operations.read().await;
         self.begin_download(
             range.get.intent().ciphertext_blob_hash,
@@ -692,7 +704,11 @@ impl FilesystemBlobStore {
                 range.get.into_request(),
             )
             .stream();
-        let result = await_space_blob_get(progress, SPACE_BLOB_GET_IDLE_TIMEOUT).await;
+        let result =
+            await_space_blob_get_with_progress(progress, SPACE_BLOB_GET_IDLE_TIMEOUT, |bytes| {
+                on_progress(bytes)
+            })
+            .await;
         // A failed GET stops its own stream. Only an idle GET closes the
         // connection: its stream may still be held by the provider.
         if matches!(result, Err(BlobStoreError::SpaceBlobFetchIdleTimeout)) {
@@ -1990,6 +2006,14 @@ async fn await_space_blob_get(
     progress: impl n0_future::Stream<Item = GetProgressItem>,
     idle_timeout: Duration,
 ) -> Result<(), BlobStoreError> {
+    await_space_blob_get_with_progress(progress, idle_timeout, |_| {}).await
+}
+
+async fn await_space_blob_get_with_progress(
+    progress: impl n0_future::Stream<Item = GetProgressItem>,
+    idle_timeout: Duration,
+    mut on_progress: impl FnMut(u64),
+) -> Result<(), BlobStoreError> {
     tokio::pin!(progress);
     let mut downloaded = 0_u64;
     let mut idle_deadline = tokio::time::Instant::now() + idle_timeout;
@@ -2000,6 +2024,7 @@ async fn await_space_blob_get(
         match tokio::time::timeout_at(idle_deadline, progress.next()).await {
             Ok(Some(GetProgressItem::Progress(current))) if current > downloaded => {
                 downloaded = current;
+                on_progress(current);
                 idle_deadline = tokio::time::Instant::now() + idle_timeout;
             }
             Ok(Some(GetProgressItem::Progress(_))) => {}
