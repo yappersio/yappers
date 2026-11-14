@@ -100,13 +100,21 @@ async fn serve(
     let stream = connection.accept_bi().await?;
     let (mut send, mut recv) = stream.into_parts();
 
-    let hello_frame: DmHistoryShareFrame = read_frame(
-        recv.recv_mut(),
-        &[MessageType::DmHistoryShare],
-        HANDSHAKE_TIMEOUT,
-    )
-    .await?
-    .decode()?;
+    let hello_frame = loop {
+        let raw = read_frame(
+            recv.recv_mut(),
+            &[MessageType::DmHistoryShare],
+            HANDSHAKE_TIMEOUT,
+        )
+        .await?;
+        match decode_share_frame(&raw)? {
+            DecodedFrame::Known(frame) => break frame,
+            DecodedFrame::UnknownEven => continue,
+            DecodedFrame::UnknownOdd { grant_id } => {
+                return close(&mut send, grant_id, DmHistoryShareCloseCode::UNSUPPORTED).await;
+            }
+        }
+    };
     let DmHistorySharePayload::Hello(hello) = hello_frame.payload()? else {
         return close(
             &mut send,
@@ -198,14 +206,20 @@ async fn run(
     let mut row = begin_serving(app, identity.account_id(), grant, now)?;
     let mut sent_done = false;
     loop {
-        let frame: DmHistoryShareFrame = match read_frame(
+        let frame = match read_frame(
             recv.recv_mut(),
             &[MessageType::DmHistoryShare],
             FRAME_TIMEOUT,
         )
         .await
         {
-            Ok(frame) => frame.decode()?,
+            Ok(raw) => match decode_share_frame(&raw)? {
+                DecodedFrame::Known(frame) => frame,
+                DecodedFrame::UnknownEven => continue,
+                DecodedFrame::UnknownOdd { grant_id } => {
+                    return close(send, grant_id, DmHistoryShareCloseCode::UNSUPPORTED).await;
+                }
+            },
             Err(_) if sent_done => return Ok(()),
             Err(error) => return Err(error.into()),
         };
@@ -241,6 +255,41 @@ async fn run(
             sent_done = true;
         }
     }
+}
+
+/// One frame read off the wire: known, an optional frame this build skips, or a later required
+/// frame this build must refuse.
+enum DecodedFrame {
+    Known(DmHistoryShareFrame),
+    UnknownEven,
+    UnknownOdd { grant_id: [u8; 16] },
+}
+
+fn decode_share_frame(
+    frame: &hub_net::OwnedFrame,
+) -> Result<DecodedFrame, DmHistoryShareServeError> {
+    match frame.decode::<DmHistoryShareFrame>() {
+        Ok(frame) => Ok(DecodedFrame::Known(frame)),
+        Err(hub_net::FrameIoError::Canonical(hub_core::codec::CanonicalWireError::Unknown(
+            part,
+        ))) => {
+            if !part.is_critical() {
+                return Ok(DecodedFrame::UnknownEven);
+            }
+            let grant_id = frame_grant_id(frame.body()).ok_or(DmHistoryShareServeError::Gone)?;
+            Ok(DecodedFrame::UnknownOdd { grant_id })
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// The frame header fields this build needs to answer an unknown kind: version, kind and grant
+/// id. The rest of the body belongs to the kind this build cannot read.
+fn frame_grant_id(body: &[u8]) -> Option<[u8; 16]> {
+    let (_, rest) = postcard::take_from_bytes::<hub_core::wire::WireVersion>(body).ok()?;
+    let (_, rest) = postcard::take_from_bytes::<DmHistoryShareKind>(rest).ok()?;
+    let (grant_id, _) = postcard::take_from_bytes::<[u8; 16]>(rest).ok()?;
+    Some(grant_id)
 }
 
 fn authorize(
@@ -465,6 +514,8 @@ async fn close(
     )?;
     write_frame_body(send, &frame, FRAME_TIMEOUT).await?;
     let _ = send.send_mut().finish();
+    // The close frame must reach the requester before the connection goes away.
+    let _ = timeout(FRAME_TIMEOUT, send.send_mut().stopped()).await;
     Ok(())
 }
 

@@ -1,0 +1,567 @@
+//! #182 serving tests: two real accounts with real stores over real local endpoints, and a
+//! hand-built `/hub/dm-history-share/1` client that sends HELLO / WANT frames.
+
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use hub_core::{
+    bounded::BoundedBytes,
+    codec::encode_canonical_body,
+    direct_message::{DIRECT_MESSAGE_CONTENT_TYPE, DirectMessage},
+    dm_history_share::{
+        DmHistoryShareFrame, DmHistoryShareGrantUnsigned, DmHistoryShareHello, DmHistoryShareKind,
+        DmHistorySharePayload, DmHistoryShareWant, SignedDmHistoryShareGrant,
+    },
+    governance::GovernanceRefs,
+    hub_card::{HubCard, HubCardUnsigned},
+    ids::{AccountId, DeliveryId, IrohEndpointId, PacketId},
+    limits::DM_HISTORY_SHARE_GRANT_LIFETIME_MS,
+    manifest::{
+        DeviceRouteDirectAddresses, DeviceRouteEnvelope, DeviceRouteHintMode, DeviceRouteUnsigned,
+        DirectRouteAddress, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
+        RelayUrls,
+    },
+    message::MessageType,
+    wire::WireVersion,
+};
+use hub_crypto::{
+    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
+    LocalMessageDirection, OsEntropy, VaultPassword, VaultRecord,
+};
+use hub_net::{
+    EndpointConfig, EndpointMode, HubDialer, HubProtocol, HubRouterBuilder, IrohEndpoint,
+    read_frame, write_frame,
+};
+use hub_store::{CopiedArchiveMessage, InitialIdentity, LocalIdentity};
+use hub_viewbase::validate_complete_governance;
+
+use super::DmHistoryShareHandler;
+use crate::{HubApp, sync::AccountDocumentDescriptor};
+
+const REQUESTER_WORDS: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+const FRIEND_WORDS: &str =
+    "legal winner thank year wave sausage worth useful legal winner thank yellow";
+const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+const GRANT_ID: [u8; 16] = [0x71; 16];
+
+struct PatternEntropy(u8);
+
+impl EntropySource for PatternEntropy {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        destination.fill(self.0);
+        self.0 = self.0.wrapping_add(1);
+        Ok(())
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+        .try_into()
+        .unwrap()
+}
+
+struct TestDevice {
+    app: Arc<HubApp>,
+    device: Arc<DeviceKeyBundle>,
+    account: AccountId,
+    endpoint: IrohEndpoint,
+    _directory: tempfile::TempDir,
+    route: DeviceRouteEnvelope,
+}
+
+impl TestDevice {
+    fn endpoint_id(&self) -> IrohEndpointId {
+        IrohEndpointId::from_bytes(*self.endpoint.id().as_bytes())
+    }
+
+    fn identity(&self) -> LocalIdentity {
+        self.app.store().local_identity().unwrap().unwrap()
+    }
+
+    fn authority(&self) -> crate::CurrentManifestAuthority {
+        self.app.current_manifest_authority(self.account).unwrap()
+    }
+
+    fn route(&self) -> DeviceRouteEnvelope {
+        self.route.clone()
+    }
+
+    /// This device's hub card, carrying its route and its account's current manifest.
+    fn card(&self) -> HubCard {
+        let authority = self.authority();
+        let mut operations = authority.operations().to_vec();
+        operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
+        self.device
+            .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
+                version: WireVersion::new(),
+                account_id: self.account,
+                rotation_epoch: 1,
+                signer_device_id: self.device.device_id(),
+                signer_device_generation: self.device.generation(),
+                signer_public_key: self.device.signing_key().public_key(),
+                iroh_endpoint_id: self.endpoint_id(),
+                route: Some(self.route()),
+                manifest_id: authority.manifest().manifest_id,
+                manifest_generation: authority.manifest().id_body.generation,
+                inline_manifest_proof: Some(
+                    ManifestProofBytes::new(
+                        encode_canonical_body(&ManifestGovernanceProof {
+                            ext: Default::default(),
+                            version: WireVersion::new(),
+                            manifest: hub_core::codec::CanonicalBytes::from_value(
+                                &(authority.manifest().clone()),
+                            )
+                            .expect("canonical manifest fixture"),
+                            governance_operations: GovernanceProofOperations::new(operations)
+                                .unwrap(),
+                            checkpoint: None,
+                        })
+                        .unwrap(),
+                    )
+                    .unwrap(),
+                ),
+            })
+            .unwrap()
+    }
+}
+
+/// Every device of one account, each authorized by the account root and holding the account's
+/// whole governance in its own real store.
+async fn account(words: &str, markers: &[u8]) -> Vec<TestDevice> {
+    let mnemonic = AccountMnemonic::import(words).unwrap();
+    let root = mnemonic.derive_root_signing_key().unwrap();
+    let account = root.account_id();
+    let mut bound = Vec::new();
+    for marker in markers {
+        let device = Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(*marker)).unwrap());
+        let endpoint = EndpointConfig::new(
+            hub_net::IrohSecretKey::from_bytes(&[*marker; 32]),
+            EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap();
+        bound.push((*marker, device, endpoint));
+    }
+    let operations: Vec<_> = bound
+        .iter()
+        .map(|(_, device, endpoint)| {
+            root.authorize_device(
+                device,
+                IrohEndpointId::from_bytes(*endpoint.id().as_bytes()),
+                GovernanceRefs::new(Vec::new()).unwrap(),
+                0,
+            )
+            .unwrap()
+        })
+        .collect();
+    let complete = validate_complete_governance(account, &operations).unwrap();
+    let frontier = complete.reduction().governance_heads.clone();
+    let mut devices = Vec::new();
+    for (index, (marker, device, endpoint)) in bound.into_iter().enumerate() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        let password = VaultPassword::new("dm-history-share-serving-test");
+        let mut entropy = PatternEntropy(marker.wrapping_add(10));
+        let root_vault =
+            VaultRecord::seal_root_password(&mnemonic, &password, &mut entropy).unwrap();
+        let device_vault = VaultRecord::seal_device_password(
+            account,
+            &device,
+            &IrohEndpointSecret::from_bytes([marker; 32]),
+            &password,
+            &mut entropy,
+        )
+        .unwrap();
+        app.store()
+            .install_initial_identity(
+                &InitialIdentity::new(root_vault, device_vault, operations[index].clone()).unwrap(),
+            )
+            .unwrap();
+        app.store()
+            .governance()
+            .merge_closure(&operations, &frontier)
+            .unwrap();
+        let descriptor = AccountDocumentDescriptor::account_core(account).unwrap();
+        app.rebuild_account(account, &[descriptor.body]).unwrap();
+        app.rebuild_account_view(account).unwrap();
+        let current = app.current_manifest_authority(account).unwrap();
+        app.store()
+            .manifests()
+            .put_trusted(
+                &current
+                    .catalog()
+                    .validated_manifest(current.manifest().manifest_id)
+                    .unwrap(),
+            )
+            .unwrap();
+        app.rebuild_current_account_authority(account).unwrap();
+        crate::friend_test_support::install_local(&app, &mnemonic, &device, &operations);
+        app.rebuild_account_view(account).unwrap();
+        let route = signed_route(account, &device, &endpoint);
+        devices.push(TestDevice {
+            app,
+            device,
+            account,
+            endpoint,
+            _directory: directory,
+            route,
+        });
+    }
+    devices
+}
+
+/// A route naming `device`'s real loopback port, signed by it.
+fn signed_route(
+    account: AccountId,
+    device: &DeviceKeyBundle,
+    endpoint: &IrohEndpoint,
+) -> DeviceRouteEnvelope {
+    let port = endpoint
+        .bound_sockets()
+        .into_iter()
+        .find(std::net::SocketAddr::is_ipv4)
+        .expect("an IPv4 socket")
+        .port();
+    let now = now_ms();
+    device
+        .sign_device_route(DeviceRouteUnsigned {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            account_id: account,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            route_generation: 1,
+            issued_at_ms: now,
+            expires_at_ms: now + 600_000,
+            hint_mode: DeviceRouteHintMode::DIRECT_ONLY,
+            direct_addresses: DeviceRouteDirectAddresses::new(vec![DirectRouteAddress::Ipv4 {
+                octets: [127, 0, 0, 1],
+                port,
+            }])
+            .unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+        })
+        .unwrap()
+}
+
+fn finalize(
+    carrier: &hub_core::sender_authority::ArtifactAuthorityCarrier,
+    plan: &hub_core::sender_authority::ArtifactAuthorityPagePlan,
+) -> hub_core::sender_authority::FinalizedArtifactAuthorityEvidence {
+    let mut sequence =
+        hub_core::sender_authority::ArtifactAuthorityPageSequence::new(carrier).unwrap();
+    plan.for_each_page(|page| sequence.accept_page(page).unwrap())
+        .unwrap();
+    sequence.accept_eof().unwrap();
+    sequence.finalize().unwrap()
+}
+
+/// `requester` asks `accepter` for friendship and takes the acceptance; both hold each other's
+/// cards, routes and governance and see an accepted contact.
+fn befriend(requester: &TestDevice, accepter: &TestDevice) {
+    crate::friend_test_support::know_peer(&requester.app, &accepter.app);
+    crate::friend_test_support::know_peer(&accepter.app, &requester.app);
+    let now = now_ms();
+    let requested = requester
+        .app
+        .friend_authoring()
+        .request(
+            Arc::clone(&requester.device),
+            requester.authority(),
+            &requester.card(),
+            &accepter.card(),
+            hub_core::friend::FriendDisplayName::new("Peer".to_owned()).unwrap(),
+            now,
+            &mut OsEntropy,
+        )
+        .unwrap();
+    crate::friend_test_support::install_peer_card(
+        &accepter.app,
+        &requester.card(),
+        requester.authority().operations(),
+    );
+    crate::friend_test_support::admit_request(
+        &accepter.app,
+        &accepter.device,
+        &requested.request,
+        requester.authority().operations(),
+        now,
+    )
+    .unwrap();
+    let accepted = accepter
+        .app
+        .friend_authoring()
+        .accept(
+            Arc::clone(&accepter.device),
+            accepter.authority(),
+            &accepter.card(),
+            requester.account,
+            requested.request_id,
+            now,
+            &mut OsEntropy,
+        )
+        .unwrap();
+    crate::FriendRequestIngress::new_with_authority(
+        Arc::clone(&requester.app),
+        Arc::clone(&requester.device),
+        requester.authority(),
+    )
+    .unwrap()
+    .receive_with_finalized_authority(
+        hub_net::AuthenticatedTransportPeer::from_endpoint_id(accepter.endpoint_id()),
+        hub_net::FriendControlBody::decision(accepted.decision.clone()),
+        &finalize(&accepted.decision.authority, &accepted.authority_plan),
+    )
+    .unwrap();
+}
+
+/// One message in the friend's archive, as their own device holds the conversation.
+fn archive_message(friend: &TestDevice, requester: AccountId, marker: u8) {
+    friend
+        .app
+        .store()
+        .message_archive()
+        .admit_copied(
+            &friend.device,
+            friend.account,
+            CopiedArchiveMessage {
+                sibling_device_id: friend.device.device_id(),
+                sibling_device_generation: friend.device.generation(),
+                peer_account_id: requester,
+                direction: LocalMessageDirection::Outgoing,
+                delivery_id: DeliveryId::from_bytes([marker; 16]),
+                packet_id: PacketId::from_bytes([marker; 32]),
+                created_at_ms: now_ms().saturating_sub(60_000) + u64::from(marker),
+                content_type: DIRECT_MESSAGE_CONTENT_TYPE,
+                body: &DirectMessage::encode_text("share serving test", None).unwrap(),
+            },
+            now_ms(),
+            &mut PatternEntropy(marker),
+        )
+        .unwrap();
+}
+
+fn signed_grant(
+    friend: &TestDevice,
+    requester: &TestDevice,
+    now_ms: u64,
+) -> SignedDmHistoryShareGrant {
+    friend
+        .device
+        .sign_dm_history_share_grant(DmHistoryShareGrantUnsigned {
+            version: WireVersion::new(),
+            grant_id: GRANT_ID,
+            owner_account_id: friend.account,
+            signer_device_id: friend.device.device_id(),
+            signer_device_generation: friend.device.generation(),
+            requester_account_id: requester.account,
+            requester_device_id: requester.device.device_id(),
+            requester_device_generation: requester.device.generation(),
+            since_ms: 0,
+            until_ms: now_ms,
+            issued_at_ms: now_ms,
+            expires_at_ms: now_ms.saturating_add(DM_HISTORY_SHARE_GRANT_LIFETIME_MS),
+            ext: Default::default(),
+        })
+        .unwrap()
+}
+
+struct FriendServer {
+    router: iroh::protocol::Router,
+}
+
+impl FriendServer {
+    fn start(friend: &TestDevice) -> Self {
+        let router = HubRouterBuilder::new(friend.endpoint.clone())
+            .accept_handler(
+                HubProtocol::DmHistoryShare,
+                DmHistoryShareHandler::new(
+                    Arc::clone(&friend.app),
+                    friend.identity(),
+                    Arc::clone(&friend.device),
+                ),
+            )
+            .unwrap()
+            .spawn()
+            .unwrap();
+        Self { router }
+    }
+
+    async fn shutdown(self) {
+        let _ = self.router.shutdown().await;
+    }
+}
+
+struct ShareClient {
+    send: hub_net::HubSendStream,
+    recv: hub_net::HubRecvStream,
+}
+
+impl ShareClient {
+    async fn connect(requester: &TestDevice, friend: &TestDevice) -> Self {
+        let connection = HubDialer::new(HubProtocol::DmHistoryShare)
+            .connect(&requester.endpoint, friend.endpoint.addr())
+            .await
+            .unwrap();
+        let (send, recv) = connection.open_bi().await.unwrap().into_parts();
+        Self { send, recv }
+    }
+
+    async fn send(&mut self, frame: &DmHistoryShareFrame) {
+        let body = encode_canonical_body(frame).unwrap();
+        write_frame(
+            self.send.send_mut(),
+            MessageType::DmHistoryShare,
+            &body,
+            FRAME_TIMEOUT,
+        )
+        .await
+        .unwrap();
+    }
+
+    /// Writes a frame of a kind this build does not know; only the peer's decoder validates it.
+    async fn send_raw(&mut self, kind: u16, grant_id: [u8; 16], payload: &[u8]) {
+        let frame = DmHistoryShareFrame {
+            version: WireVersion::new(),
+            kind: DmHistoryShareKind::from_code(kind).unwrap(),
+            grant_id,
+            payload: BoundedBytes::new(payload.to_vec()).unwrap(),
+            ext: Default::default(),
+        };
+        let mut body = postcard::to_allocvec(&frame).unwrap();
+        // The canonical body leaves an empty extension region off the end.
+        assert_eq!(body.pop(), Some(0));
+        write_frame(
+            self.send.send_mut(),
+            MessageType::DmHistoryShare,
+            &body,
+            FRAME_TIMEOUT,
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn read(&mut self) -> DmHistoryShareFrame {
+        read_frame(
+            self.recv.recv_mut(),
+            &[MessageType::DmHistoryShare],
+            FRAME_TIMEOUT,
+        )
+        .await
+        .unwrap()
+        .decode()
+        .unwrap()
+    }
+}
+
+fn hello(grant: &SignedDmHistoryShareGrant) -> DmHistoryShareFrame {
+    DmHistoryShareFrame::hello(
+        GRANT_ID,
+        &DmHistoryShareHello {
+            grant: grant.clone(),
+            ext: Default::default(),
+        },
+    )
+    .unwrap()
+}
+
+fn want(after: Option<hub_core::dm_history_share::DmHistoryShareCursor>) -> DmHistoryShareFrame {
+    DmHistoryShareFrame::want(
+        GRANT_ID,
+        &DmHistoryShareWant {
+            after,
+            max_entries: 1,
+            ext: Default::default(),
+        },
+    )
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unknown_even_frame_is_skipped_before_hello_and_between_wants() {
+    let requester = account(REQUESTER_WORDS, &[21]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[31]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    archive_message(&friend, requester.account, 1);
+    let server = FriendServer::start(&friend);
+    let now = now_ms();
+    let grant = signed_grant(&friend, &requester, now);
+    let mut client = ShareClient::connect(&requester, &friend).await;
+
+    // Before HELLO: an optional later frame changes nothing.
+    client.send_raw(2, GRANT_ID, &[]).await;
+    client.send(&hello(&grant)).await;
+    client.send(&want(None)).await;
+    let first = client.read().await;
+    let DmHistorySharePayload::Page(first) = first.payload().unwrap() else {
+        panic!("expected the first page");
+    };
+    assert_eq!(first.entries.len(), 1);
+    assert!(!first.done);
+    assert_eq!(
+        first.entries.as_slice()[0].peer,
+        requester.account,
+        "the conversation is the requester's"
+    );
+    let next = first.next.expect("a page that is not done has a cursor");
+
+    // Between two WANTs: the skipped frame neither ends the session nor moves the cursor.
+    client.send_raw(2, GRANT_ID, &[]).await;
+    client.send(&want(Some(next))).await;
+    let second = client.read().await;
+    let DmHistorySharePayload::Page(second) = second.payload().unwrap() else {
+        panic!("expected the second page");
+    };
+    assert!(second.entries.is_empty());
+    assert!(second.done);
+
+    drop(client);
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unknown_odd_frame_is_answered_unsupported() {
+    let requester = account(REQUESTER_WORDS, &[22]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[32]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let server = FriendServer::start(&friend);
+    let now = now_ms();
+    let grant = signed_grant(&friend, &requester, now);
+
+    // A required kind this build does not know, after HELLO.
+    let mut client = ShareClient::connect(&requester, &friend).await;
+    client.send(&hello(&grant)).await;
+    client.send_raw(9, GRANT_ID, &[]).await;
+    let frame = client.read().await;
+    let DmHistorySharePayload::Close(close) = frame.payload().unwrap() else {
+        panic!("expected CLOSE");
+    };
+    assert_eq!(
+        close.code,
+        hub_core::dm_history_share::DmHistoryShareCloseCode::UNSUPPORTED
+    );
+    drop(client);
+
+    // The same refusal for the first frame, before any HELLO.
+    let mut client = ShareClient::connect(&requester, &friend).await;
+    client.send_raw(9, GRANT_ID, &[]).await;
+    let frame = client.read().await;
+    let DmHistorySharePayload::Close(close) = frame.payload().unwrap() else {
+        panic!("expected CLOSE");
+    };
+    assert_eq!(
+        close.code,
+        hub_core::dm_history_share::DmHistoryShareCloseCode::UNSUPPORTED
+    );
+    drop(client);
+
+    server.shutdown().await;
+}
