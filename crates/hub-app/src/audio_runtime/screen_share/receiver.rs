@@ -394,6 +394,14 @@ mod tests {
 
     /// A frame's opened header and plaintext, for [`deliver`].
     fn opened(track: TrackKind, sequence: u64) -> (VideoFrameHeader, Vec<u8>) {
+        opened_codec(track, AudioCodecProfile::H264_ANNEXB, sequence)
+    }
+
+    fn opened_codec(
+        track: TrackKind,
+        codec: AudioCodecProfile,
+        sequence: u64,
+    ) -> (VideoFrameHeader, Vec<u8>) {
         let payload = vec![0x42; 16];
         let origin = VideoFrameOrigin {
             ext: Default::default(),
@@ -410,7 +418,7 @@ mod tests {
             capture_timestamp_us: sequence,
             capture_unix_us: 1,
             flags: VideoFrameFlags::KEYFRAME,
-            codec: AudioCodecProfile::H264_ANNEXB,
+            codec,
             payload_digest: video_payload_digest(&payload),
         };
         let header = VideoFrameHeader {
@@ -441,6 +449,16 @@ mod tests {
         let (header, plaintext) = opened(TrackKind::from_code(0x40).unwrap(), 2);
         deliver(1, header, plaintext, &inbound);
         assert!(received.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_relay_forwards_a_frame_of_a_codec_it_does_not_know() {
+        let (inbound, mut received) = mpsc::channel(1);
+        let future = AudioCodecProfile::from_code(77).unwrap();
+        let (header, plaintext) = opened_codec(TrackKind::CAMERA, future, 1);
+        deliver(1, header, plaintext, &inbound);
+        let frame = received.try_recv().expect("the relay takes the frame");
+        assert_eq!(frame.frame.origin.codec, future);
     }
 
     #[test]

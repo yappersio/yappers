@@ -971,6 +971,58 @@ fn a_video_frame_header_round_trips_and_keeps_its_bounds() {
 }
 
 #[test]
+fn an_unknown_codec_frame_is_forwarded_and_a_known_non_share_codec_is_refused() {
+    let payload = [0x31; 32];
+    let future = AudioCodecProfile::from_code(77).unwrap();
+    assert!(!future.is_known());
+
+    // A generation-1 relay reads, checks and forwards a later codec's frame:
+    // its origin decodes under the lenient dependency rule, and its header
+    // encodes and decodes unchanged.
+    let future_origin = VideoFrameOrigin {
+        codec: future,
+        flags: VideoFrameFlags::NONE,
+        depends_on: 17,
+        ..origin(&payload)
+    };
+    future_origin.validate_shape().unwrap();
+    let encoded = encode_canonical_body(&future_origin).unwrap();
+    assert_eq!(
+        decode_canonical_body::<VideoFrameOrigin>(&encoded).unwrap(),
+        future_origin
+    );
+    let future_header = VideoFrameHeader {
+        codec: future,
+        flags: VideoFrameFlags::NONE,
+        encoding: future_origin.encoding,
+        ..header()
+    };
+    let encoded = future_header.encode().unwrap();
+    assert_eq!(VideoFrameHeader::decode(&encoded).unwrap(), future_header);
+    assert!(future_header.matches(&future_origin));
+
+    // The lenient rule is the sound lane's: a non-keyframe may not name a
+    // later frame.
+    let invalid = VideoFrameOrigin {
+        depends_on: 18,
+        ..future_origin
+    };
+    assert!(encode_canonical_body(&invalid).is_err());
+
+    // A codec this build knows and no share carries stays malformed.
+    let voice_origin = VideoFrameOrigin {
+        codec: AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS,
+        ..origin(&payload)
+    };
+    assert!(encode_canonical_body(&voice_origin).is_err());
+    let voice_header = VideoFrameHeader {
+        codec: AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS,
+        ..header()
+    };
+    assert!(voice_header.encode().is_err());
+}
+
+#[test]
 fn a_sound_frame_rides_the_video_carrier() {
     // A share's sound is a frame of the stereo codec: its origin signs, its
     // header round-trips, and the stream's own info never names it.

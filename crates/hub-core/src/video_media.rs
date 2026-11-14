@@ -1053,16 +1053,20 @@ impl VideoFrameOrigin {
             return Err(VideoShapeError::ZeroIdentifier);
         }
         nonzero_generation(self.generation)?;
-        if !self.codec.is_share_media() {
+        // A codec this build does not know is a later build's codec. A
+        // generation-1 relay forwards such a frame without understanding it;
+        // only a known codec that no share carries is malformed.
+        if self.codec.is_known() && !self.codec.is_share_media() {
             return Err(VideoShapeError::NotAShareCodec);
         }
         if self.flags.is_keyframe() {
             if self.depends_on != self.sequence {
                 return Err(VideoShapeError::InvalidDependency);
             }
-        } else if self.codec.is_stream_audio() {
-            // A share's sound is one lane, not a video decode chain; its
-            // first frame has no earlier frame to name.
+        } else if !self.codec.is_known() || self.codec.is_stream_audio() {
+            // A share's sound is one lane, not a video decode chain, and an
+            // unknown codec's chain is not this build's to check: its first
+            // frame has no earlier frame to name.
             if self.depends_on > self.sequence {
                 return Err(VideoShapeError::InvalidDependency);
             }
@@ -1189,7 +1193,8 @@ pub struct VideoFrameHeader {
 
 impl VideoFrameHeader {
     pub fn validate(&self) -> Result<(), VideoFrameError> {
-        if !self.codec.is_share_media() {
+        // A later build's codec is forwarded, not refused.
+        if self.codec.is_known() && !self.codec.is_share_media() {
             return Err(VideoFrameError::Header(VideoShapeError::NotAShareCodec));
         }
         if self.track == 0 {

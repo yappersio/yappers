@@ -58,6 +58,18 @@ const MIN_QUEUE_BYTES: usize = 256 * 1024;
 /// link on demand (P-VOICE-FORWARDERS section 3.12).
 const LINK_WAIT: Duration = Duration::from_secs(5);
 
+/// Whether the stream `info` announces carries `codec`: its sound, or the
+/// video codec of its main encoding. A codec this build does not know is
+/// never the announced one, so a viewer drops such a frame while a relay
+/// still forwards it.
+fn carries_codec(info: &StreamInfo, codec: hub_core::wire::AudioCodecProfile) -> bool {
+    if codec.is_stream_audio() {
+        info.sound
+    } else {
+        info.codec() == Some(codec)
+    }
+}
+
 /// The stream this device watches.
 pub(super) struct Viewer {
     pub(super) id: u64,
@@ -437,10 +449,10 @@ impl ShareHub {
         let Some(info) = viewer.info.as_ref() else {
             return;
         };
-        let sound = origin.codec.is_stream_audio();
-        if (sound && !info.sound) || (!sound && info.codec() != Some(origin.codec)) {
+        if !carries_codec(info, origin.codec) {
             return;
         }
+        let sound = origin.codec.is_stream_audio();
         let Some(viewer) = self.viewer.as_mut() else {
             return;
         };
@@ -1210,5 +1222,58 @@ impl ShareHub {
         {
             self.ask_reparent(parent, ReparentReason::STALLED);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hub_core::{
+        bounded::BoundedVec,
+        video_media::{EncodingInfo, StreamInfo},
+        wire::AudioCodecProfile,
+    };
+
+    use super::carries_codec;
+
+    fn info(codec: AudioCodecProfile) -> StreamInfo {
+        StreamInfo {
+            generation: 1,
+            sound: true,
+            encodings: BoundedVec::new(vec![EncodingInfo {
+                id: 0,
+                codec,
+                width: 1_280,
+                height: 720,
+                fps: 30,
+                bitrate_kbps: 1_500,
+                temporal_layers: 0,
+                ext: Default::default(),
+            }])
+            .expect("one encoding fits"),
+            ext: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_viewer_takes_its_announced_codec_and_sound_and_drops_the_rest() {
+        let screen = info(AudioCodecProfile::H264_ANNEXB);
+        assert!(carries_codec(&screen, AudioCodecProfile::H264_ANNEXB));
+        assert!(carries_codec(
+            &screen,
+            AudioCodecProfile::OPUS_STEREO_48K_20MS
+        ));
+        assert!(!carries_codec(&screen, AudioCodecProfile::VP8));
+        // A later build's codec is not the one this stream announced, so a
+        // viewer that cannot decode it drops it (a relay forwards it).
+        assert!(!carries_codec(
+            &screen,
+            AudioCodecProfile::from_code(77).unwrap()
+        ));
+        let mut silent = screen;
+        silent.sound = false;
+        assert!(!carries_codec(
+            &silent,
+            AudioCodecProfile::OPUS_STEREO_48K_20MS
+        ));
     }
 }
