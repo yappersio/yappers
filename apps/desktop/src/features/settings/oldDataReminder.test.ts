@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { salvageStatus } from "../../bridge/salvageBridge";
-import type { SalvageStatus } from "../../bridge/salvageBridge";
+import { listOldData, salvageStatus } from "../../bridge/salvageBridge";
+import type { OldData, SalvageStatus } from "../../bridge/salvageBridge";
 import { addInboxEvent, rememberInboxObservation } from "../../app/notifications/inboxStore";
 import { noteOldDataReminder } from "./oldDataReminder";
 
 vi.mock("../../bridge/salvageBridge", () => ({
+  listOldData: vi.fn(),
   salvageStatus: vi.fn(),
 }));
 
@@ -32,8 +33,21 @@ const STATUS: SalvageStatus = {
   updatedAtMs: Date.now() - 30 * 86_400_000,
 };
 
+const ROWS: OldData[] = [
+  {
+    path: "C:\\data\\hub-old",
+    name: "hub-old",
+    bytes: 1024,
+    modifiedMs: 1_700_000_000_000,
+    hasDatabase: true,
+    hasVault: true,
+  },
+];
+
 beforeEach(() => {
   vi.mocked(salvageStatus).mockReset();
+  vi.mocked(listOldData).mockReset();
+  vi.mocked(listOldData).mockResolvedValue(ROWS);
   vi.mocked(addInboxEvent).mockReset();
   vi.mocked(rememberInboxObservation).mockReset();
   document.ext = {};
@@ -61,6 +75,15 @@ describe("the old data notification", () => {
   it("does not add a second entry for the same reminder", async () => {
     vi.mocked(salvageStatus).mockResolvedValue(STATUS);
     document.ext.oldDataReminder = STATUS.reminderAtMs;
+    await noteOldDataReminder("acct");
+    expect(addInboxEvent).not.toHaveBeenCalled();
+  });
+
+  it("keeps quiet when the old folder was removed by hand", async () => {
+    vi.mocked(salvageStatus).mockResolvedValue(STATUS);
+    vi.mocked(listOldData).mockResolvedValue([
+      { ...ROWS[0], path: "C:\\data\\some-other", name: "some-other" },
+    ]);
     await noteOldDataReminder("acct");
     expect(addInboxEvent).not.toHaveBeenCalled();
   });

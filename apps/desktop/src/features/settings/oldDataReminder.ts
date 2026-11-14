@@ -8,15 +8,17 @@ import {
   inboxStore,
   rememberInboxObservation,
 } from "../../app/notifications/inboxStore";
-import { salvageStatus } from "../../bridge/salvageBridge";
+import { listOldData, salvageStatus } from "../../bridge/salvageBridge";
 
 const OBSERVATION = "oldDataReminder";
 
 /** Adds the one old-data notification when its reminder is due. Failures stay silent. */
 export async function noteOldDataReminder(accountId: string): Promise<void> {
-  const status = await salvageStatus();
+  const [status, rows] = await Promise.all([salvageStatus(), listOldData()]);
   const reminderAtMs = status.reminderAtMs;
   if (reminderAtMs === null || Date.now() < reminderAtMs) return;
+  // A folder deleted by hand leaves the journal behind; only a listed folder is still there.
+  if (status.source === null || !rows.some((row) => row.path === status.source)) return;
   const saved = inboxStore.getState().document.ext[OBSERVATION];
   if (saved === reminderAtMs) return;
   const id = `old-data-reminder:${reminderAtMs}`;
