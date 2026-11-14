@@ -491,20 +491,23 @@ mod tests {
         }
     }
 
-    /// P12: the longest token plus the route tag still fits the plaintext the
+    /// P12: the largest valid registration -- the longest token, the longest
+    /// VoIP token and the route tag together -- still fits the plaintext the
     /// padded registration has room for.
     #[test]
     fn a_route_tag_still_fits_the_plaintext_bound() {
-        let mut tagged = plain(MAX_PUSH_TOKEN_BYTES, false);
-        tagged.ext.route = Some([0xab; 8]);
-        tagged.validate_shape().unwrap();
-        let encoded = encode_canonical_body(&tagged).unwrap();
-        assert!(
-            encoded.len() <= MAX_PUSH_REGISTRATION_PLAIN_BYTES,
-            "{} > {}",
-            encoded.len(),
-            MAX_PUSH_REGISTRATION_PLAIN_BYTES
-        );
+        for voip in [false, true] {
+            let mut tagged = plain(MAX_PUSH_TOKEN_BYTES, voip);
+            tagged.ext.route = Some([0xab; 8]);
+            tagged.validate_shape().unwrap();
+            let encoded = encode_canonical_body(&tagged).unwrap();
+            assert!(
+                encoded.len() <= MAX_PUSH_REGISTRATION_PLAIN_BYTES,
+                "voip={voip}: {} > {}",
+                encoded.len(),
+                MAX_PUSH_REGISTRATION_PLAIN_BYTES
+            );
+        }
     }
 
     /// P12: the route is an even (ignorable) field; a build that does not
