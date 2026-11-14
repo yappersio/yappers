@@ -1,0 +1,140 @@
+import { describe, expect, it } from "vitest";
+
+import type { SalvageCategory, SalvageStatus } from "../../bridge/salvageBridge";
+import {
+  canImportCategory,
+  defaultSelection,
+  doneCategories,
+  importSelection,
+  salvageTotals,
+  visibleCategories,
+} from "./salvageModel";
+
+function category(overrides: Partial<SalvageCategory> = {}): SalvageCategory {
+  return {
+    key: "profile",
+    label: "Profile",
+    read: 2,
+    damaged: 0,
+    skipped: 0,
+    bytes: 0,
+    done: false,
+    available: true,
+    anotherVersion: false,
+    unreadable: false,
+    notFound: false,
+    note: null,
+    ...overrides,
+  };
+}
+
+function status(overrides: Partial<SalvageStatus> = {}): SalvageStatus {
+  return {
+    state: "scanned",
+    source: "C:\\data\\hub-old",
+    accountId: "a".repeat(64),
+    oldDeviceId: "b".repeat(64),
+    oldDeviceGeneration: 1,
+    rootReadable: true,
+    rootNeedsPassword: false,
+    deviceReadable: true,
+    categories: [
+      category({ key: "keys", label: "Account and device keys", read: 1 }),
+      category({ key: "profile" }),
+      category({ key: "friends", read: 213, damaged: 2 }),
+      category({ key: "dm_history", read: 48_120, damaged: 37 }),
+      category({ key: "settings", read: 4 }),
+      category({ key: "sent_files", read: 3, bytes: 1024 }),
+      category({ key: "mailbox", read: 3 }),
+      category({ key: "identity", read: 1 }),
+    ],
+    error: null,
+    reminderAtMs: null,
+    updatedAtMs: 1,
+    ...overrides,
+  };
+}
+
+describe("the recovery categories", () => {
+  it("shows the design's order and never the identity marker", () => {
+    expect(visibleCategories(status()).map((row) => row.key)).toEqual([
+      "keys",
+      "profile",
+      "friends",
+      "dm_history",
+      "settings",
+      "sent_files",
+      "mailbox",
+    ]);
+  });
+
+  it("selects everything the keys can import and leaves the re-issued mailbox out", () => {
+    expect(defaultSelection(status())).toEqual([
+      "keys",
+      "profile",
+      "friends",
+      "dm_history",
+      "settings",
+      "sent_files",
+    ]);
+  });
+
+  it("always sends the required keys when they can still be imported", () => {
+    expect(importSelection(status(), new Set(["settings"]))).toEqual(["keys", "settings"]);
+    expect(importSelection(status(), new Set(["friends", "settings"]))).toEqual([
+      "keys",
+      "friends",
+      "settings",
+    ]);
+  });
+
+  it("refuses the account categories without the account root", () => {
+    const noRoot = status({ rootReadable: false });
+    const rows = new Map(visibleCategories(noRoot).map((row) => [row.key, row]));
+    expect(canImportCategory(rows.get("keys")!, noRoot)).toBe(false);
+    expect(canImportCategory(rows.get("friends")!, noRoot)).toBe(false);
+    expect(canImportCategory(rows.get("settings")!, noRoot)).toBe(true);
+    expect(canImportCategory(rows.get("dm_history")!, noRoot)).toBe(true);
+  });
+
+  it("keeps local-only categories out when the old account or device key is unreadable", () => {
+    const noAccount = status({ accountId: null });
+    const rows = new Map(visibleCategories(noAccount).map((row) => [row.key, row]));
+    expect(canImportCategory(rows.get("dm_history")!, noAccount)).toBe(false);
+    expect(canImportCategory(rows.get("sent_files")!, noAccount)).toBe(false);
+    expect(canImportCategory(rows.get("settings")!, noAccount)).toBe(true);
+    const noDevice = status({ deviceReadable: false });
+    const dm = visibleCategories(noDevice).find((row) => row.key === "dm_history")!;
+    expect(canImportCategory(dm, noDevice)).toBe(false);
+  });
+
+  it("never selects a finished, version-gated or unreadable category again", () => {
+    const rows = new Map(
+      [
+        category({ key: "friends", done: true }),
+        category({ key: "spaces", available: false, anotherVersion: true }),
+        category({ key: "blocks", available: false, unreadable: true }),
+        category({ key: "backup_buddies", available: false, notFound: true }),
+      ].map((row) => [row.key, row]),
+    );
+    for (const row of rows.values()) {
+      expect(canImportCategory(row, status())).toBe(false);
+    }
+  });
+});
+
+describe("the finished totals", () => {
+  it("counts only the categories that finished", () => {
+    const totals = salvageTotals([
+      category({ key: "keys", done: true, read: 1 }),
+      category({ key: "friends", done: true, read: 213, damaged: 2, skipped: 1 }),
+      category({ key: "spaces", done: false, read: 99 }),
+    ]);
+    expect(totals).toEqual({ read: 214, damaged: 2, skipped: 1, bytes: 0, done: 2 });
+    expect(doneCategories([
+      category({ done: true }),
+      category({ done: false }),
+      category({ done: true }),
+    ])).toBe(2);
+  });
+});

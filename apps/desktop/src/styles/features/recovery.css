@@ -1,0 +1,40 @@
+/* The recovery table (Reach: data-recovery-mode.md, U1). One row per category inside the shared
+   status dialog's own body; the checkbox carries the name and its state line, so the row never
+   repeats either. A hairline separates rows without turning the list into a table. */
+
+.hub-scope-salvage.hub-part-content {
+  display: grid;
+  gap: var(--hub-space-4);
+  padding-block-end: var(--hub-space-2);
+}
+
+.hub-scope-salvage.hub-part-categories {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-block-start: var(--hub-space-px) solid var(--hub-border-subtle);
+}
+
+.hub-scope-salvage.hub-part-category {
+  padding-block: var(--hub-space-2-5);
+  border-block-end: var(--hub-space-px) solid var(--hub-border-subtle);
+}
+
+.hub-scope-salvage.hub-part-category .hub-scope-checkbox.hub-part-root {
+  inline-size: 100%;
+}
+
+.hub-scope-salvage.hub-part-summary {
+  display: block;
+}
+
+@media (max-width: 480px) {
+  .hub-scope-salvage.hub-part-content {
+    gap: var(--hub-space-3);
+  }
+
+  .hub-scope-salvage.hub-part-category {
+    padding-block: var(--hub-space-2);
+  }
+}
