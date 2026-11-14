@@ -225,6 +225,22 @@ impl FriendRequestAuthoring<'_> {
             )?;
         }
         self.app.notify_account_state_changed(local_account);
+        // #200: the request's name is the newest display data until the friend's own card
+        // arrives, so keep it on this device and ask for that card now instead of on the
+        // next connect. A display-only failure never undoes the acceptance.
+        if let Ok(name) = std::str::from_utf8(requested_event.name.as_slice())
+            && let Err(error) =
+                self.app
+                    .store()
+                    .remember_contact_last_known_name(local_account, peer_account, name)
+        {
+            tracing::warn!(%error, "friend acceptance: the request's name could not be kept");
+        }
+        self.app.ask_profile_card(
+            local_account,
+            peer_account,
+            crate::profile_card_asks::AskReason::Accept,
+        );
         let authority = self
             .app
             .prepare_packet_authority(&delivery.envelope, device)?;

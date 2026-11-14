@@ -23,7 +23,7 @@ pub(super) fn record_key(account_id: AccountId, archive_seq: u64) -> [u8; RECORD
     key
 }
 
-pub(super) fn decode_record_key(key: &[u8]) -> Result<(AccountId, u64), MessageArchiveStoreError> {
+pub(crate) fn decode_record_key(key: &[u8]) -> Result<(AccountId, u64), MessageArchiveStoreError> {
     if key.len() != RECORD_KEY_BYTES {
         return Err(MessageArchiveStoreError::InvalidRecord);
     }
@@ -53,7 +53,7 @@ pub(super) fn conversation_key(
     key
 }
 
-pub(super) fn decode_conversation_key(
+pub(crate) fn decode_conversation_key(
     key: &[u8],
 ) -> Result<(AccountId, AccountId), MessageArchiveStoreError> {
     if key.len() != CONVERSATION_KEY_BYTES {
@@ -97,7 +97,7 @@ pub(super) fn conversation_index_range(
     )
 }
 
-pub(super) fn decode_conversation_index_key(
+pub(crate) fn decode_conversation_index_key(
     key: &[u8],
 ) -> Result<(AccountId, AccountId, u64), MessageArchiveStoreError> {
     if key.len() != CONVERSATION_INDEX_KEY_BYTES {

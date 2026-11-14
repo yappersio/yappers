@@ -4877,7 +4877,6 @@ async fn space_with_an_attachment_after_the_grant(
                 file_name: ContentFileName::new("note.txt".to_owned()).unwrap(),
                 media_type: ContentType::new("text/plain".to_owned()).unwrap(),
             }],
-            blobs_dir.path(),
             9 * DAY_MS + 3 * DAY_MS / 4,
         )
         .await

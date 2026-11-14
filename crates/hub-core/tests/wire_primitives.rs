@@ -1,17 +1,18 @@
 use hub_core::{
     limits::CONTENT_TYPE_ASCII_BYTES,
     wire::{
-        BackupBuddyOutcome, BackupBuddyRequestKind, CapabilitySecret, ContactState,
-        ContentKeyCiphertext, ContentType, ContentTypeError, DescriptorCarrierKind,
-        DeviceCatalogKind, DeviceOperationKind, DeviceSyncCarrierKind, DeviceSyncErrorCode,
-        DeviceSyncRecordKind, DocumentKind, Ed25519PublicKey, Ed25519Signature, FriendDecisionKind,
-        FriendSubmissionSecret, GovernanceActionKind, HpkeEncapsulation,
-        HubCardGovernanceBootstrapPurpose, HubCardGovernanceBootstrapRequestNonce, KeyWrapSuite,
-        ManifestRefreshKind, PacketKind, PacketNonce, PairingCarrierKind, PairingMode,
-        PairingNonce, PayloadClass, PeerGovernanceKind, PrivateRelationshipPolicyCode,
-        ReceiptStatus, RecoveryCapability, RelationshipEventKind, ScopeKind, SparseMerkleRoot,
-        SparseMerkleSiblingKind, WrappedKeyCiphertext, X25519PublicKey, derive_capability_id,
-        derive_encryption_key_id,
+        ActivityDirection, AudioRejectReason, AudioScopeKind, AudioStopReason, BackupBuddyOutcome,
+        BackupBuddyRequestKind, CapabilitySecret, ContactState, ContentKeyCiphertext, ContentType,
+        ContentTypeError, DescriptorCarrierKind, DeviceCatalogKind, DeviceOperationKind,
+        DeviceSyncCarrierKind, DeviceSyncErrorCode, DeviceSyncRecordKind, DocumentKind,
+        Ed25519PublicKey, Ed25519Signature, FriendDecisionKind, FriendSubmissionSecret,
+        GovernanceActionKind, HpkeEncapsulation, HubCardGovernanceBootstrapPurpose,
+        HubCardGovernanceBootstrapRequestNonce, KeyWrapSuite, ManifestRefreshKind, PacketKind,
+        PacketNonce, PairingCarrierKind, PairingMode, PairingNonce, PairingRecoveryPurpose,
+        PayloadClass, PeerGovernanceKind, PrivateRelationshipPolicyCode, ReceiptStatus,
+        RecoveryCapability, RelationshipEventKind, ScopeKind, SpaceDirectoryLeftReason,
+        SparseMerkleRoot, SparseMerkleSiblingKind, SyncDocumentDescriptorKind,
+        WrappedKeyCiphertext, X25519PublicKey, derive_capability_id, derive_encryption_key_id,
     },
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -159,10 +160,6 @@ fn closed_u16_registries_accept_only_frozen_codes() {
         DeviceOperationKind::DOMAIN_OPERATION => 1,
     ], reserved [2]);
     assert_registry!(ScopeKind, [ScopeKind::ACCOUNT => 1]);
-    assert_registry!(HubCardGovernanceBootstrapPurpose, [
-        HubCardGovernanceBootstrapPurpose::HUB_CARD_IMPORT => 1,
-    ]);
-    assert_registry!(DescriptorCarrierKind, [DescriptorCarrierKind::OPAQUE_DESCRIPTOR => 1]);
 }
 
 /// An open registry keeps its codes, decodes and re-encodes a code this build does not know as
@@ -228,6 +225,42 @@ fn open_u16_registries_keep_frozen_codes_and_decode_future_codes_as_unknown() {
         FriendDecisionKind::ACCEPTED => 1,
         FriendDecisionKind::WITHDRAWN => 2,
         FriendDecisionKind::REMOVED => 3,
+    ]);
+    assert_open_registry!(HubCardGovernanceBootstrapPurpose, [
+        HubCardGovernanceBootstrapPurpose::HUB_CARD_IMPORT => 1,
+    ]);
+    assert_open_registry!(DescriptorCarrierKind, [DescriptorCarrierKind::OPAQUE_DESCRIPTOR => 1]);
+    assert_open_registry!(SpaceDirectoryLeftReason, [
+        SpaceDirectoryLeftReason::LEFT => 1,
+        SpaceDirectoryLeftReason::REMOVED => 2,
+    ]);
+    assert_open_registry!(SyncDocumentDescriptorKind, [
+        SyncDocumentDescriptorKind::ACCOUNT => 1,
+        SyncDocumentDescriptorKind::RELATIONSHIP => 2,
+    ]);
+    assert_open_registry!(ActivityDirection, [
+        ActivityDirection::SENT => 1,
+        ActivityDirection::RECEIVED => 2,
+    ]);
+    assert_open_registry!(PairingRecoveryPurpose, [
+        PairingRecoveryPurpose::POST_AUTHORIZATION => 1,
+    ]);
+    assert_open_registry!(AudioScopeKind, [
+        AudioScopeKind::DIRECT => 1,
+    ], reserved [2]);
+    assert_open_registry!(AudioRejectReason, [
+        AudioRejectReason::DECLINED => 1,
+        AudioRejectReason::BUSY => 2,
+        AudioRejectReason::UNSUPPORTED => 3,
+        AudioRejectReason::UNAUTHORIZED => 4,
+        AudioRejectReason::EXPIRED => 5,
+    ]);
+    assert_open_registry!(AudioStopReason, [
+        AudioStopReason::CANCELLED => 1,
+        AudioStopReason::AUTHORITY_CHANGED => 2,
+        AudioStopReason::EXPIRED => 3,
+        AudioStopReason::PROTOCOL_ERROR => 4,
+        AudioStopReason::DEVICE_LOST => 5,
     ]);
     assert_open_registry!(BackupBuddyRequestKind, [
         BackupBuddyRequestKind::MEET => 1,

@@ -19,9 +19,10 @@
 //! ([`uninstall`]) when it switches to it.
 //! Nothing installs it in tests, so no test reaches the real DHT; a test that
 //! wants one starts a [`mainline::Testnet`] and installs a node bootstrapped
-//! on it. The node keeps the routing table's nodes in a file and bootstraps
-//! from them next time as well, so the public bootstrap hosts are needed on
-//! a first start only. mainline speaks IPv4 only; IPv6-only networks have
+//! on it. The node keeps the routing table's nodes in a file after a
+//! successful put or get and bootstraps from them next time as well, so the
+//! public bootstrap hosts are needed on a first start only. mainline speaks
+//! IPv4 only; IPv6-only networks have
 //! our pkarr servers alone.
 
 use std::{
@@ -228,7 +229,12 @@ impl DhtNode {
             Ok(dht.get_mutable_most_recent(key.as_bytes(), None).await)
         };
         match tokio::time::timeout(DHT_GET_TIMEOUT, lookup).await {
-            Ok(Ok(Some(item))) => Ok(from_mutable_item(&item)),
+            Ok(Ok(Some(item))) => {
+                // A get that found the record also proves these nodes answer; keep them for
+                // the next start, where a blocked bootstrap host may not.
+                self.save_nodes(&dht).await;
+                Ok(from_mutable_item(&item))
+            }
             Ok(Ok(None)) => Ok(None),
             Ok(Err(error)) => Err(error),
             Err(_) => Err(DhtError::Unreachable),
@@ -393,6 +399,51 @@ mod tests {
             reader.get(&SecretKey::from_bytes(&[5; 32]).public()).await,
             Ok(None),
             "the stopped node's put reached nobody"
+        );
+    }
+
+    /// 0.0.1 test #158: a get that found its record also learned answering
+    /// nodes, and keeps them for the next start even when that start's public
+    /// bootstrap hosts are blocked.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_successful_get_keeps_the_nodes_for_the_next_start() {
+        let testnet = mainline::Testnet::builder(8)
+            .bind_address(Ipv4Addr::LOCALHOST)
+            .build()
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let cache = directory.path().join("dht-nodes.txt");
+        let writer = {
+            let mut builder = Dht::builder();
+            builder
+                .bootstrap(&testnet.bootstrap)
+                .bind_address(Ipv4Addr::LOCALHOST);
+            DhtNode {
+                dht: Mutex::new(Some(builder.build().unwrap().as_async())),
+                node_cache: None,
+            }
+        };
+        let reader = DhtNode::start(&DhtSettings {
+            bootstrap: Some(testnet.bootstrap.clone()),
+            node_cache: Some(cache.clone()),
+            bind_address: Some(Ipv4Addr::LOCALHOST),
+        })
+        .unwrap();
+        let packet = record(6, "cached");
+        writer.put(&packet).await.unwrap();
+        assert_eq!(
+            reader.get(&packet.public_key()).await.unwrap(),
+            Some(packet),
+            "the reader found the record"
+        );
+        let cached = read_node_cache(&cache);
+        assert!(!cached.is_empty(), "the happy nodes were kept");
+        assert!(cached.len() <= MAX_CACHED_NODES);
+        assert!(
+            cached
+                .iter()
+                .all(|node| node.parse::<std::net::SocketAddr>().is_ok()),
+            "every kept node is an address"
         );
     }
 

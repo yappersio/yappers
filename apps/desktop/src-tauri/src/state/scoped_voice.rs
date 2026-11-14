@@ -273,6 +273,29 @@ impl DesktopVoice {
         })
     }
 
+    /// Imports a salvaged settings file through this owner's typed reader and writer; whether it
+    /// did. The gate, tuning and selected devices change with it.
+    pub(super) async fn import_salvaged(&self, from: &Path) -> bool {
+        let Ok(bytes) = std::fs::read(from) else {
+            return false;
+        };
+        let Ok(settings) = serde_json::from_slice::<VoiceSettings>(&bytes) else {
+            return false;
+        };
+        if write_settings(&self.settings_path, &settings).is_err() {
+            return false;
+        }
+        self.gate.set_push_to_talk(settings.push_to_talk);
+        self.media_hub.set_tuning(settings.tuning());
+        self.media.lock().await.devices = settings.devices;
+        true
+    }
+
+    /// Imports the salvaged per-person volumes through the media hub's typed reader and writer.
+    pub(super) fn import_peer_volumes_salvaged(&self, from: &Path) -> bool {
+        self.media_hub.import_salvaged(from)
+    }
+
     #[cfg(any(test, feature = "swarm-hooks"))]
     fn set_backend(&self, backend: Arc<dyn VoiceAudioBackend>) {
         *self.backend.lock_unpoisoned() = backend;

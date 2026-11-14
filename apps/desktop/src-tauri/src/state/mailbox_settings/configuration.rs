@@ -70,6 +70,12 @@ impl DesktopMailboxSettings {
             unavailable: AtomicBool::new(false),
         }
     }
+    /// A salvaged choice through this owner's typed reader; the caller applies it as the
+    /// Settings screen does.
+    pub(in crate::state) fn read_salvaged(&self, from: &Path) -> Option<MailboxSetting> {
+        read_setting(from).ok()
+    }
+
     pub(super) fn choice(&self) -> MailboxSetting {
         self.choice.lock_unpoisoned().clone()
     }

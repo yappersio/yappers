@@ -33,7 +33,11 @@ function setup(search = "", lock: AppLockParams["mode"] = "set") {
   const emit = (event: string, payload: unknown) => events.push({ event, payload });
   const appLock = createAppLockBackend({
     emit,
-    params: { mode: lock, failures: 0 },
+    params: {
+      mode: lock,
+      failures: 0,
+      indicators: { mirroredSpaces: 0, heldBackups: 0, privateMode: false },
+    },
     pause: async () => undefined,
     now: () => now,
   });

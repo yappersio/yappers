@@ -115,7 +115,7 @@ pub(super) fn decode_stored_value(
 }
 
 /// Decodes a local card value, rejecting trailing authority or malformed framing.
-pub(super) fn decode_value(encoded: &[u8]) -> Result<HubCard, HubCardStoreError> {
+pub(crate) fn decode_value(encoded: &[u8]) -> Result<HubCard, HubCardStoreError> {
     let mut input = Cursor(encoded);
     let card = input.card()?;
     if !input.0.is_empty() {

@@ -1267,7 +1267,7 @@ async fn read_expected<T: WireBody>(
                         },
                     ..
                 }) => Err(ScopedSessionError::ClosedByPeer {
-                    code: code.code(),
+                    code: code.reader_code().code(),
                     retry_after_ms,
                 }),
                 _ => Err(ScopedSessionError::Canonical(primary)),
@@ -1464,7 +1464,7 @@ async fn read_authority_pages(
                 retry_after_ms,
             } => {
                 return Err(ScopedSessionError::ClosedByPeer {
-                    code: code.code(),
+                    code: code.reader_code().code(),
                     retry_after_ms,
                 });
             }

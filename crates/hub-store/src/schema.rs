@@ -382,12 +382,6 @@ pub(crate) const PHYSICAL_BLOB_GC_CLAIMS: TableDefinition<&[u8], &[u8]> =
 // (`eligible after || blob`), empty rows derived from the records.
 pub(crate) const PHYSICAL_BLOB_ELIGIBLE: TableDefinition<&[u8], &[u8]> =
     crate::physical_blobs::ELIGIBLE;
-pub(crate) const STREAM_SESSIONS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("stream_sessions");
-pub(crate) const STREAM_RESUME_STATE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("stream_resume_state");
-pub(crate) const STREAM_RESUME_TICKETS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("stream_resume_tickets");
 pub(crate) const AUDIO_SESSIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("audio_sessions");
 pub(crate) const MESSAGE_ARCHIVE_RECORDS: TableDefinition<&[u8], &[u8]> =

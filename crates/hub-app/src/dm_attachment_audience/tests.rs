@@ -780,7 +780,6 @@ async fn current_dm_audio_export_authenticates_all_bytes_keeps_manual_access_and
             file_name: ContentFileName::new("audio.ogg".to_owned()).unwrap(),
             media_type: ContentType::new("audio/ogg; codecs=opus".to_owned()).unwrap(),
         }],
-        local._directory.path(),
         now_ms().unwrap(),
     )
     .await
@@ -854,6 +853,87 @@ async fn current_dm_audio_export_authenticates_all_bytes_keeps_manual_access_and
         Err(crate::DirectMessageAttachmentError::Io(_))
     ));
     assert_eq!(std::fs::read(&destination).unwrap(), published);
+    blobs.shutdown().await.unwrap();
+}
+
+/// P7 5.6: a DM attachment encrypts straight into the blob import stream,
+/// pins its ciphertext, and exports back to the exact picked bytes.
+#[tokio::test]
+async fn dm_attachment_round_trips_through_the_streaming_import() {
+    let local = Identity::new(OWN, 51);
+    let peer = Identity::new(PEER, 61);
+    accept_peer(&local, &peer);
+    let account = local.root.account_id();
+    let other = peer.root.account_id();
+    let source = local._directory.path().join("streamed.bin");
+    let encoded: Vec<u8> = (0..300_000_u32)
+        .map(|index| (index * 17 % 251) as u8)
+        .collect();
+    std::fs::write(&source, &encoded).unwrap();
+    let blobs = hub_net::FilesystemBlobStore::load(local._directory.path().join("blobs"))
+        .await
+        .unwrap();
+    let attachments = crate::stage_direct_message_attachments(
+        &local.app,
+        &blobs,
+        &local.device,
+        account,
+        other,
+        vec![crate::DirectMessageOutgoingAttachment {
+            source_path: source,
+            file_name: ContentFileName::new("streamed.bin".to_owned()).unwrap(),
+            media_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
+        }],
+        now_ms().unwrap(),
+    )
+    .await
+    .unwrap();
+    let content = attachments[0].content_id;
+    assert_eq!(attachments[0].plaintext_bytes, encoded.len() as u64);
+    assert!(attachments[0].ciphertext_bytes > encoded.len() as u64);
+    assert!(
+        local
+            .app
+            .store()
+            .content_pins()
+            .get(content)
+            .unwrap()
+            .is_some(),
+        "the streamed import is pinned"
+    );
+    let draft = local
+        .app
+        .message_history()
+        .direct_message_with_attachments(account, other, "", None, attachments)
+        .unwrap();
+    let delivery = local
+        .app
+        .friend_packet_authoring()
+        .enqueue(
+            Arc::clone(&local.device),
+            local.app.current_manifest_authority(account).unwrap(),
+            other,
+            draft.content_type,
+            &draft.payload,
+            now_ms().unwrap(),
+            &mut OsEntropy,
+        )
+        .unwrap();
+    let destination = local._directory.path().join("streamed-out.bin");
+    let result = crate::export_direct_message_attachment(
+        &local.app,
+        &local.device,
+        &blobs,
+        account,
+        other,
+        delivery.envelope.delivery_id,
+        content,
+        &destination,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.file_bytes, encoded.len() as u64);
+    assert_eq!(std::fs::read(&destination).unwrap(), encoded);
     blobs.shutdown().await.unwrap();
 }
 
@@ -1299,4 +1379,58 @@ fn a_file_delete_checks_only_its_hash_and_releases_it_only_after_the_last_dm() {
     eprintln!(
         "LIMIT-09 retained_files=50000 file_delete old_pin_rows=50000 new_inventory_rows=0 new_affected_file_checks=1 last_reference_releases=1"
     );
+}
+
+/// Ignored benchmark for the DM upload path: encrypts and imports one ~50 MiB
+/// file through [`crate::stage_direct_message_attachments`], the path a DM
+/// with files takes before it is queued. Run it alone with
+/// `cargo test -p hub-app --lib dm_attachment_upload_bench -- --ignored --nocapture --test-threads 1`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "benchmark: run alone with --ignored --nocapture"]
+async fn dm_attachment_upload_bench() {
+    const FILE_BYTES: usize = 50 * 1024 * 1024;
+    let local = Identity::new(OWN, 31);
+    let peer = Identity::new(PEER, 41);
+    accept_peer(&local, &peer);
+    let account = local.root.account_id();
+    let other = peer.root.account_id();
+    let source = local._directory.path().join("bench.bin");
+    let mut bytes = vec![0_u8; FILE_BYTES];
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    for byte in &mut bytes {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        *byte = state as u8;
+    }
+    std::fs::write(&source, &bytes).unwrap();
+    let blobs = hub_net::FilesystemBlobStore::load(local._directory.path().join("blobs"))
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let staged = crate::stage_direct_message_attachments(
+        &local.app,
+        &blobs,
+        &local.device,
+        account,
+        other,
+        vec![crate::DirectMessageOutgoingAttachment {
+            source_path: source,
+            file_name: ContentFileName::new("bench.bin".to_owned()).unwrap(),
+            media_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
+        }],
+        now_ms().unwrap(),
+    )
+    .await
+    .unwrap();
+    let elapsed = started.elapsed();
+    let ciphertext_bytes = staged[0].ciphertext_bytes;
+    let mib = ciphertext_bytes as f64 / (1024.0 * 1024.0);
+    println!("dm upload bench, {ciphertext_bytes} ciphertext bytes:");
+    println!(
+        "  encrypt+import            {:>8.0} ms  {:>7.1} MiB/s",
+        elapsed.as_secs_f64() * 1_000.0,
+        mib / elapsed.as_secs_f64()
+    );
+    blobs.shutdown().await.unwrap();
 }

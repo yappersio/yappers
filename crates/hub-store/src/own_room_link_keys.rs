@@ -178,7 +178,7 @@ fn encode_value(key: &OwnRoomLinkKey) -> Vec<u8> {
     value
 }
 
-fn decode_value(value: &[u8]) -> Result<OwnRoomLinkKey, OwnRoomLinkKeyError> {
+pub(crate) fn decode_value(value: &[u8]) -> Result<OwnRoomLinkKey, OwnRoomLinkKeyError> {
     if value.len() != VALUE_BYTES || value[..2] != VALUE_VERSION.to_be_bytes() {
         return Err(OwnRoomLinkKeyError::Corrupt);
     }

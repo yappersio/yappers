@@ -588,7 +588,12 @@
   justify-self: end;
   color: var(--hub-text-tertiary);
 }
-
+/* An inline editor (the DM edit row, #146) draws its own band: the field keeps no surface or
+ * frame of its own. */
+.hub-scope-text-area.hub-part-control[data-chrome="plain"]::before,
+.hub-scope-text-area.hub-part-control[data-chrome="plain"]::after {
+  content: none;
+}
 /* NumberField (6.14): the range message has a reserved, overlaid slot below
    the control, so it never moves anything. */
 .hub-scope-number-field.hub-part-control { padding-inline: var(--hub-space-1); }

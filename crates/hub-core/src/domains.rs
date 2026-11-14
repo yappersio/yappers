@@ -13,7 +13,10 @@ const WIRE_VERSION: u16 = 1;
 /// `KEYS_SEALED_V2`); then the signature and identifier domains of the legacy room, join, session,
 /// sibling bootstrap and Space blob preflight protocols and of the content-offer provider claims;
 /// then the signature, AAD and HPKE info strings of the Space attachment key grant (ADR 0045),
-/// retired for the channel object key grant; then the content-offer metadata and key slot AADs.
+/// retired for the channel object key grant; then the content-offer metadata and key slot AADs;
+/// then the domains deleted with the dormant byte-stream family and the never-served Space wire,
+/// and the raw-concatenation push-wake-batch and link-display-hint signatures replaced by the
+/// house transcript.
 pub const RESERVED_DOMAINS: &[&[u8]] = &[
     b"hub.mailbox-recovery-read-signature.v1",
     b"hub.mailbox-command.v1",
@@ -107,6 +110,26 @@ pub const RESERVED_DOMAINS: &[&[u8]] = &[
     b"hub.space-attachment-key-grant.v1",
     b"hub.content-metadata-aad.v1",
     b"hub.content-key-slot-aad.v1",
+    // Deleted with the dormant byte-stream family.
+    b"hub.stream-resume-capability.v1",
+    b"hub.byte-stream-session-proof.v1",
+    b"hub.stream-admission-capability-id.v1",
+    b"hub.stream-resume-capability-id.v1",
+    b"hub.stream-resume-nonce-id.v1",
+    b"hub.byte-stream-session-transcript-id.v1",
+    // Deleted with the never-served Space document, support and checkpoint wire.
+    b"hub.room-scoped-document-actor.v1",
+    b"hub.room-scoped-writer-change-actor.v1",
+    b"hub.room-scoped-checkpoint-anchor-actor.v1",
+    b"hub.room-scoped-document-id.v1",
+    b"hub.room-scoped-automerge-snapshot.v1",
+    b"hub.room-scoped-snapshot-commitment.v1",
+    b"hub.room-scoped-support-page.v1",
+    b"hub.room-scoped-support-page-key.v1",
+    b"hub.room-scoped-support-manifest.v1",
+    // The raw-concatenation signatures replaced by the house transcript.
+    b"hub.push-wake-batch.v1",
+    b"hub.scoped-link-display-hint.v1",
 ];
 
 /// Error returned when a body cannot be represented by a Hub transcript.
@@ -172,8 +195,6 @@ pub enum SignatureDomain {
     ManifestRefreshPage,
     HubCardGovernanceBootstrapAnchor,
     HubCardGovernanceBootstrapPage,
-    StreamResumeCapability,
-    StreamSessionProof,
     AudioSessionProof,
     ManifestAuthorityBinding,
     CurrentCarriageProof,
@@ -189,6 +210,10 @@ pub enum SignatureDomain {
     RoomJoinLinkPossession,
     /// TH-36: a join-link requester's device signature over its request.
     RoomJoinLinkRequest,
+    /// R5: a mailbox's signature over one push wake batch body.
+    PushWakeBatch,
+    /// T8: a link device's endpoint-key signature over a Space-name hint.
+    ScopedLinkDisplayHint,
     SpaceReport,
     SpaceReportStatus,
 }
@@ -251,8 +276,6 @@ impl SignatureDomain {
                 b"hub.hub-card-governance-bootstrap-anchor.v1"
             }
             Self::HubCardGovernanceBootstrapPage => b"hub.hub-card-governance-bootstrap-page.v1",
-            Self::StreamResumeCapability => b"hub.stream-resume-capability.v1",
-            Self::StreamSessionProof => b"hub.byte-stream-session-proof.v1",
             Self::AudioSessionProof => b"hub.live-audio-session-proof.v1",
             Self::ManifestAuthorityBinding => b"hub.manifest-authority-binding.v1",
             Self::CurrentCarriageProof => b"hub.current-carriage-proof.v1",
@@ -266,6 +289,8 @@ impl SignatureDomain {
             Self::VoiceFrame => b"hub.voice-frame-signature.v1",
             Self::RoomJoinLinkPossession => b"hub.room-join-link-possession-signature.v1",
             Self::RoomJoinLinkRequest => b"hub.room-join-link-request-signature.v1",
+            Self::PushWakeBatch => b"hub.push-wake-batch-signature.v1",
+            Self::ScopedLinkDisplayHint => b"hub.scoped-link-display-hint-signature.v1",
             Self::SpaceReport => b"hub.space-report-signature.v1",
             Self::SpaceReportStatus => b"hub.space-report-status-signature.v1",
         }
@@ -313,8 +338,10 @@ impl SignatureDomain {
             | Self::CheckpointAttestation
             | Self::RoomJoinLinkPossession
             | Self::RoomJoinLinkRequest
+            | Self::ScopedLinkDisplayHint
             | Self::SpaceReport
             | Self::SpaceReportStatus => MessageType::RoomScoped,
+            Self::PushWakeBatch => MessageType::MailboxFrame,
             Self::DeviceCatalogRequest | Self::DeviceCatalogPage => MessageType::DeviceCatalog,
             Self::PeerGovernanceRequest | Self::PeerGovernancePage => MessageType::PeerGovernance,
             Self::AccountGovernanceRequest | Self::AccountGovernancePage => MessageType::Pairing,
@@ -322,7 +349,6 @@ impl SignatureDomain {
             | Self::ManifestRefreshPage
             | Self::HubCardGovernanceBootstrapAnchor
             | Self::HubCardGovernanceBootstrapPage => MessageType::ManifestRefresh,
-            Self::StreamResumeCapability | Self::StreamSessionProof => MessageType::ByteStream,
             Self::AudioSessionProof
             | Self::VoiceLinkInitiatorProof
             | Self::VoiceLinkResponderProof
@@ -352,15 +378,6 @@ pub enum AadDomain {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IdentifierDomain {
     RoomScopedWriterSegment,
-    RoomScopedDocumentActor,
-    RoomScopedWriterChangeActor,
-    RoomScopedCheckpointAnchorActor,
-    RoomScopedDocument,
-    RoomScopedAutomergeSnapshot,
-    RoomScopedSnapshotCommitment,
-    RoomScopedSupportPage,
-    RoomScopedSupportPageKey,
-    RoomScopedSupportManifest,
     RoomScopedMessage,
     ChannelObject,
     ChannelObjectCommitment,
@@ -383,11 +400,7 @@ pub enum IdentifierDomain {
     AccountViewCheckpoint,
     Packet,
     Capability,
-    StreamAdmissionCapability,
     AudioAdmissionCapability,
-    StreamResumeCapability,
-    StreamResumeNonce,
-    StreamSessionTranscript,
     AudioSessionTranscript,
     RelationshipEvent,
     /// Exact unsigned RequestPlain identity in the relationship document event key space.
@@ -420,15 +433,6 @@ impl IdentifierDomain {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::RoomScopedWriterSegment => "hub.room-scoped-writer-segment-id.v1",
-            Self::RoomScopedDocumentActor => "hub.room-scoped-document-actor.v1",
-            Self::RoomScopedWriterChangeActor => "hub.room-scoped-writer-change-actor.v1",
-            Self::RoomScopedCheckpointAnchorActor => "hub.room-scoped-checkpoint-anchor-actor.v1",
-            Self::RoomScopedDocument => "hub.room-scoped-document-id.v1",
-            Self::RoomScopedAutomergeSnapshot => "hub.room-scoped-automerge-snapshot.v1",
-            Self::RoomScopedSnapshotCommitment => "hub.room-scoped-snapshot-commitment.v1",
-            Self::RoomScopedSupportPage => "hub.room-scoped-support-page.v1",
-            Self::RoomScopedSupportPageKey => "hub.room-scoped-support-page-key.v1",
-            Self::RoomScopedSupportManifest => "hub.room-scoped-support-manifest.v1",
             Self::RoomScopedMessage => "hub.room-scoped-message-id.v1",
             Self::ChannelObject => "hub.channel-object-id.v1",
             Self::ChannelObjectCommitment => "hub.channel-object-commitment.v1",
@@ -448,11 +452,7 @@ impl IdentifierDomain {
             Self::AccountViewCheckpoint => "hub.account-view-checkpoint-id.v1",
             Self::Packet => "hub.packet-id.v1",
             Self::Capability => "hub.capability-id.v1",
-            Self::StreamAdmissionCapability => "hub.stream-admission-capability-id.v1",
             Self::AudioAdmissionCapability => "hub.audio-admission-capability-id.v1",
-            Self::StreamResumeCapability => "hub.stream-resume-capability-id.v1",
-            Self::StreamResumeNonce => "hub.stream-resume-nonce-id.v1",
-            Self::StreamSessionTranscript => "hub.byte-stream-session-transcript-id.v1",
             Self::AudioSessionTranscript => "hub.live-audio-session-transcript-id.v1",
             Self::RelationshipEvent => "hub.relationship-event-id.v1",
             Self::RelationshipMailboxRequest => "hub.relationship-mailbox-request-id.v1",

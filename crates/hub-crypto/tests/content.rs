@@ -15,7 +15,7 @@ use hub_core::content::{
 use hub_crypto::{
     ContentCryptoError, ContentKey, EntropyError, EntropySource,
     decrypt_content_container_to_staging, decrypt_content_container_to_staging_cancellable,
-    encrypt_content_container,
+    encrypt_content_container, encrypt_content_container_stream, plaintext_content_hash,
 };
 use sha2::Sha256;
 use zeroize::Zeroizing;
@@ -55,6 +55,27 @@ fn deterministic_container_matches_golden_hash() {
         verified.plaintext_blake3(),
         blake3::hash(plaintext).as_bytes()
     );
+}
+
+#[test]
+fn a_source_changed_between_the_hash_and_encrypt_passes_is_refused() {
+    let original = vec![0x31_u8; CONTENT_CHUNK_PLAINTEXT_BYTES as usize + 17];
+    let expected =
+        plaintext_content_hash(&mut Cursor::new(&original), original.len() as u64).unwrap();
+
+    let mut changed = original;
+    changed[7] ^= 1;
+    let changed_bytes = changed.len() as u64;
+    let mut output = Vec::new();
+    let error = encrypt_content_container_stream(
+        &mut Cursor::new(&changed),
+        changed_bytes,
+        &mut output,
+        expected,
+        &mut PatternEntropy(1),
+    )
+    .unwrap_err();
+    assert!(matches!(error, ContentCryptoError::PlaintextHashMismatch));
 }
 
 #[test]

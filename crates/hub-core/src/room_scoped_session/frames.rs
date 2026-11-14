@@ -54,14 +54,6 @@ pub enum RoomScopedFrameKind {
     WantOps {
         operation_ids: RoomScopedWantOpsList,
     },
-    SupportFetchRequest(RoomScopedSupportFetchRequest),
-    SupportFetchResponse(RoomScopedSupportFetchResponse),
-    ObjectFetch {
-        object_ids: RoomScopedObjectFetchList,
-    },
-    Objects {
-        objects: RoomScopedObjectBatch,
-    },
     JoinRequest(SignedRoomTargetJoinRequest, RoomOperationId),
     JoinAccepted(SignedRoomScopedOperation),
     Close {
@@ -419,10 +411,6 @@ pub enum RoomScopedFrameKind {
         topic: RoomScopeId,
         attestations: RoomScopedCheckpointAttestations,
     },
-    /// SC4c: request/answer carriers. Pages are bulk data; neither shape
-    /// validation nor a peer's claim authorizes importing their contents.
-    CheckpointPagesRequest(RoomScopedCheckpointPagesRequest),
-    CheckpointPages(RoomScopedCheckpointPages),
     HistoryPull(RoomScopedHistoryPull),
     HistoryPage(RoomScopedHistoryPage),
     /// 6e E1 (R-SPACE-3): join requests the sender, a device holding
@@ -501,100 +489,6 @@ pub enum RoomScopedFrameKind {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RoomScopedCheckpointPagesRequest {
-    pub checkpoint: RoomOperationId,
-    pub list: u8,
-    pub page: u32,
-    pub ext: OpaqueExtensions,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RoomScopedCheckpointStubDetail {
-    pub operation: RoomOperationId,
-    pub scope: RoomScopeIdBody,
-    pub account: AccountId,
-    pub device: DeviceId,
-    pub generation: u32,
-    pub depth: u32,
-    pub body_bytes: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RoomScopedCheckpointPages {
-    pub checkpoint: RoomOperationId,
-    pub list: u8,
-    pub page: u32,
-    pub page_count: u32,
-    pub page_bytes: BoundedBytes<CHECKPOINT_PAGE_BYTES>,
-    pub proof: BoundedVec<[u8; 32], MAX_CHECKPOINT_PROOF_DEPTH>,
-    pub stub_details: BoundedVec<RoomScopedCheckpointStubDetail, CHECKPOINT_STUB_DETAILS_PER_PAGE>,
-    pub ext: OpaqueExtensions,
-}
-
-impl RoomScopedCheckpointPagesRequest {
-    fn validate_shape(&self) -> Result<(), RoomScopedSessionShapeError> {
-        if all_zero(self.checkpoint.as_bytes()) || CheckpointList::from_code(self.list).is_none() {
-            return Err(RoomScopedSessionShapeError::InvalidSelector);
-        }
-        Ok(())
-    }
-}
-
-impl RoomScopedCheckpointPages {
-    pub(super) fn validate_shape(&self) -> Result<(), RoomScopedSessionShapeError> {
-        RoomScopedCheckpointPagesRequest {
-            checkpoint: self.checkpoint,
-            list: self.list,
-            page: self.page,
-            ext: Default::default(),
-        }
-        .validate_shape()?;
-        if self.page_count == 0 || self.page >= self.page_count || self.page_bytes.is_empty() {
-            return Err(RoomScopedSessionShapeError::InvalidSelector);
-        }
-        let entries = checkpoint_page_entries(self.page_bytes.as_slice())
-            .ok_or(RoomScopedSessionShapeError::InvalidSelector)?;
-        if entries.is_empty()
-            || entries.iter().any(|entry| entry.is_empty())
-            || entries.windows(2).any(|pair| pair[0] >= pair[1])
-        {
-            return Err(RoomScopedSessionShapeError::InvalidSelector);
-        }
-        if self.list == CheckpointList::Stubs.code() {
-            if entries.len() != self.stub_details.len()
-                || self
-                    .stub_details
-                    .as_slice()
-                    .windows(2)
-                    .any(|pair| pair[0].operation >= pair[1].operation)
-            {
-                return Err(RoomScopedSessionShapeError::InvalidSelector);
-            }
-            for detail in self.stub_details.as_slice() {
-                if detail.scope.validate_shape().is_err()
-                    || !matches!(
-                        detail.scope.kind,
-                        RoomScopeKind::SPACE_GOVERNANCE | RoomScopeKind::CHANNEL_AUTHORITY
-                    )
-                    || all_zero(detail.operation.as_bytes())
-                    || all_zero(detail.account.as_bytes())
-                    || all_zero(detail.device.as_bytes())
-                    || detail.generation == 0
-                    || detail.body_bytes == 0
-                    || u64::from(detail.body_bytes)
-                        > crate::limits::ROOM_OPERATION_BODY_BYTES as u64
-                {
-                    return Err(RoomScopedSessionShapeError::InvalidSelector);
-                }
-            }
-        } else if !self.stub_details.is_empty() {
-            return Err(RoomScopedSessionShapeError::InvalidSelector);
-        }
-        Ok(())
-    }
-}
-
 crate::codec::extensions! {
     /// RH3b request correlation only, required: a page echoes its pull's
     /// nonce. A nonce proves no permission, Original, floor or object
@@ -633,8 +527,6 @@ pub struct RoomScopedHistoryPage {
 impl RoomScopedFrameKind {
     pub fn validate_shape(&self) -> Result<(), RoomScopedSessionShapeError> {
         match self {
-            Self::CheckpointPagesRequest(request) => request.validate_shape(),
-            Self::CheckpointPages(response) => response.validate_shape(),
             Self::HistoryPull(pull) => {
                 validate_gossip_topic(&pull.topic)?;
                 if pull.ext.request_nonce.is_none_or(|nonce| nonce == [0; 16])
@@ -741,35 +633,6 @@ impl RoomScopedFrameKind {
             }
             Self::WantOps { operation_ids } => {
                 validate_operation_id_selector(operation_ids.as_slice())
-            }
-            Self::SupportFetchRequest(request) => request
-                .validate_shape()
-                .map_err(RoomScopedSessionShapeError::SupportFetch),
-            Self::SupportFetchResponse(response) => response
-                .validate_shape()
-                .map_err(RoomScopedSessionShapeError::SupportFetch),
-            Self::ObjectFetch { object_ids } => {
-                if object_ids.is_empty() {
-                    return Err(RoomScopedSessionShapeError::EmptySelector);
-                }
-                if object_ids
-                    .as_slice()
-                    .iter()
-                    .any(|id| all_zero(id.as_bytes()))
-                    || object_ids
-                        .as_slice()
-                        .windows(2)
-                        .any(|pair| pair[0] >= pair[1])
-                {
-                    return Err(RoomScopedSessionShapeError::InvalidSelector);
-                }
-                Ok(())
-            }
-            Self::Objects { objects } => {
-                for object in objects.as_slice() {
-                    object.validate_shape()?;
-                }
-                Ok(())
             }
             Self::JoinRequest(request, invite_operation_id) => {
                 request
@@ -1307,8 +1170,6 @@ impl RoomScopedFrameKind {
         match self {
             Self::JoinLinkRequest { ext, .. } => Some(ext),
             Self::OpsPush { ext, .. } => Some(ext),
-            Self::CheckpointPagesRequest(request) => Some(&request.ext),
-            Self::CheckpointPages(response) => Some(&response.ext),
             Self::HistoryPull(pull) => Some(&pull.ext),
             Self::HistoryPage(page) => Some(&page.ext),
             Self::JoinRequestRelay { ext, .. } => Some(ext),

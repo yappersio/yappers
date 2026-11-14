@@ -103,6 +103,35 @@ describe("which addresses get an embed", () => {
     }
   });
 
+  it("shows a trusted page as a title-and-poster card (#147)", () => {
+    expect(embedFor("https://x.com/jack")).toEqual({
+      kind: "link",
+      href: "https://x.com/jack",
+      site: "X",
+    });
+    expect(embedFor("https://twitter.com/jack/status/1")).toMatchObject({ kind: "link", site: "X" });
+    expect(embedFor("https://github.com/iroh/iroh")).toMatchObject({ kind: "link", site: "GitHub" });
+    expect(embedFor("https://en.wikipedia.org/wiki/Rust")).toMatchObject({
+      kind: "link",
+      site: "Wikipedia",
+    });
+    // The owner's exact report: an x.com link is no longer bare text.
+    expect(plan("see https://x.com/jack")[0]).toMatchObject({ kind: "link", site: "X" });
+  });
+
+  it("keeps untrusted, insecure and look-alike pages as plain links", () => {
+    for (const address of [
+      "https://example.com/page",
+      "http://x.com/jack",
+      "https://x.com.evil.example/jack",
+      "https://notwikipedia.org/wiki/Rust",
+      "https://user@x.com/jack",
+      "https://x.com:8443/jack",
+    ]) {
+      expect(embedFor(address), address).toBeNull();
+    }
+  });
+
   it("reads a start time, as seconds or as hours, minutes and seconds", () => {
     expect(youtubeStart("90")).toBe(90);
     expect(youtubeStart("90s")).toBe(90);

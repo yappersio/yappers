@@ -20,7 +20,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::commands::CommandError;
 use crate::deadhand_commands::{emit_deadhand_status, wipe_and_restart};
-use crate::state::{AppLockStatusResponse, AppUnlock, DesktopState};
+use crate::state::{AppLockStatusResponse, AppUnlock, DesktopState, LockIndicatorsResponse};
 
 pub(crate) const APP_LOCK_CHANGED_EVENT: &str = "app-lock-changed";
 
@@ -30,6 +30,13 @@ pub async fn app_password_status(app: AppHandle) -> Result<AppLockStatusResponse
     // Code review P5 #5: on a runtime worker, never the UI thread; the store read hands the
     // worker's other tasks on.
     hub_app::run_store_work(|| state.app_lock_status()).map_err(Into::into)
+}
+
+/// 0.0.1 test #171: the content-free facts the lock screen may show while the
+/// app is locked (counts and the connection mode only).
+#[tauri::command]
+pub fn lock_indicators(state: State<'_, DesktopState>) -> LockIndicatorsResponse {
+    state.lock_indicators()
 }
 
 #[tauri::command]

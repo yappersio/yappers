@@ -90,6 +90,7 @@ export const messageBodyMessages: MessageCatalog["messageBody"] = {
     spotifyManualPlay: "Spotify yüklenince kendi oynatıcısındaki Oynat'a bas.",
     stopVideo: "Durdur",
     openInBrowser: "Tarayıcıda aç",
+    openLink: (title: string) => `${title} bağlantısını aç`,
   },
 
   // The line above a reply.

@@ -32,7 +32,7 @@ use hub_core::{
         CONTENT_CIPHER_SUITE, CONTENT_CONTAINER_VERSION, ContentDescriptorBinding,
         ContentFormatError, ContentKind,
     },
-    ids::{ChannelKeyEpochId, CiphertextBlobHash},
+    ids::{ChannelKeyEpochId, CiphertextBlobHash, ContentId},
     room_scoped_reaction::{
         REACTION_SET_NONCE_BYTES, REACTION_SET_PAYLOAD_BYTES, ReactionSealHeader,
         RoomScopedReactionStateUnsigned, SealedReactionSet,
@@ -47,7 +47,10 @@ use crate::{
         ChannelObjectCryptoError, EncryptedChannelObject, MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES,
         open_channel_object,
     },
-    content::{decrypt_content_container_to_staging, encrypt_content_container_with_key},
+    content::{
+        decrypt_content_container_to_staging, encrypt_content_container_stream_with_key,
+        encrypt_content_container_with_key,
+    },
     provider::{open_payload, seal_payload},
 };
 
@@ -526,6 +529,107 @@ fn hash_written_ciphertext(
     Ok(CiphertextBlobHash::from_bytes(
         *hasher.finalize().as_bytes(),
     ))
+}
+
+/// One attachment encrypted straight into a plain `Write` (P7 5.6): the
+/// content id and ciphertext byte count, with the ciphertext hash to come from
+/// the blob import that consumed the stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamedChannelObject {
+    pub content_id: ContentId,
+    pub ciphertext_bytes: u64,
+}
+
+impl StreamedChannelObject {
+    /// The commitment this streamed object needs, given the hash the blob
+    /// import computed over the exact bytes written.
+    pub fn commitment(
+        &self,
+        identity: &ChannelObjectIdentity,
+        ciphertext_blob_hash: CiphertextBlobHash,
+    ) -> Result<ChannelObjectCommitment, ChannelObjectCryptoError> {
+        let commitment = ChannelObjectCommitment {
+            version: WireVersion::new(),
+            identity: *identity,
+            binding: ContentDescriptorBinding {
+                version: WireVersion::new(),
+                content_id: self.content_id,
+                content_kind: ContentKind::FILE,
+                container_version: CONTENT_CONTAINER_VERSION,
+                cipher_suite: CONTENT_CIPHER_SUITE,
+                key_wrap_suite: KeyWrapSuite::new(),
+                revision: 1,
+                ciphertext_blob_hash,
+                ciphertext_bytes: self.ciphertext_bytes,
+                expires_at_ms: None,
+            },
+        };
+        commitment.validate_shape()?;
+        Ok(commitment)
+    }
+}
+
+/// The BLAKE3 hash of one attachment's full container plaintext: the
+/// canonical identity prefix followed by exactly `file_bytes` from `reader`.
+/// A streaming encryptor writes the manifest from this before it streams the
+/// ciphertext into a sink that cannot seek back.
+pub fn channel_attachment_plaintext_hash(
+    identity: &ChannelObjectIdentity,
+    reader: &mut impl Read,
+    file_bytes: u64,
+) -> Result<[u8; 32], ChannelObjectCryptoError> {
+    let identity_bytes = encode_canonical_body(identity)?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&identity_bytes);
+    let mut buffer = [0_u8; 65_536];
+    let mut remaining = file_bytes;
+    while remaining > 0 {
+        let want = usize::try_from(remaining.min(buffer.len() as u64))
+            .expect("chunk read length is bounded by a small fixed buffer");
+        reader
+            .read_exact(&mut buffer[..want])
+            .map_err(ContentCryptoError::from)?;
+        hasher.update(&buffer[..want]);
+        remaining -= want as u64;
+    }
+    Ok(*hasher.finalize().as_bytes())
+}
+
+/// [`encrypt_channel_attachment_with_epoch`] for a non-seekable writer: the
+/// caller hashes the plaintext ahead of it with
+/// [`channel_attachment_plaintext_hash`], and takes the ciphertext hash from
+/// the blob store's import. Same container, same identity-bound key.
+pub fn encrypt_channel_attachment_stream_with_epoch(
+    epoch_key: &ChannelEpochKey,
+    identity: &ChannelObjectIdentity,
+    file_bytes: u64,
+    plaintext_blake3: [u8; 32],
+    reader: &mut impl Read,
+    writer: &mut impl Write,
+    entropy: &mut impl EntropySource,
+) -> Result<StreamedChannelObject, ChannelObjectCryptoError> {
+    let content_id = derive_channel_object_id(identity)?;
+    let content_key = derive_channel_message_key(epoch_key, identity)?;
+    let identity_bytes = encode_canonical_body(identity)?;
+    let too_large = ContentCryptoError::Format(ContentFormatError::PlaintextTooLarge);
+    let total_plaintext_bytes = (identity_bytes.len() as u64)
+        .checked_add(file_bytes)
+        .ok_or(ChannelObjectCryptoError::Content(too_large))?;
+
+    let mut chained = Cursor::new(identity_bytes).chain(reader);
+    let encrypted = encrypt_content_container_stream_with_key(
+        &mut chained,
+        total_plaintext_bytes,
+        writer,
+        content_id,
+        content_key,
+        plaintext_blake3,
+        entropy,
+    )?;
+    Ok(StreamedChannelObject {
+        content_id,
+        ciphertext_bytes: encrypted.ciphertext_bytes,
+    })
 }
 
 /// Opens one streamed ATTACHMENT channel object (ADR 0055 plan slice S23,

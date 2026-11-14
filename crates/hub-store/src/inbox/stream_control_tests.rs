@@ -1,7 +1,6 @@
 use crate::{
     AudioControl, AudioSessionState, InboxReceiveContext, InboxReceiveKind, InboxStoreError,
-    OutboxAllocation, OutboxStoreError, SenderSelector, Store, StreamControl, StreamSessionState,
-    StreamSessionStoreError,
+    OutboxAllocation, OutboxStoreError, SenderSelector, Store,
 };
 use hub_core::{
     account_view::{
@@ -20,7 +19,7 @@ use hub_core::{
     governance::{GovernanceEnvelope, GovernanceRefs},
     ids::{
         AccountId, AudioSessionId, DeliveryId, FriendRequestId, IrohEndpointId, ManifestId,
-        RelationshipEventId, StreamSessionId,
+        RelationshipEventId,
     },
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
@@ -30,22 +29,15 @@ use hub_core::{
         derive_peer_governance_evidence_set_hash,
     },
     receipt::ReceiptUnsigned,
-    stream::{
-        STREAM_ACCEPT_CONTENT_TYPE, STREAM_OFFER_CONTENT_TYPE, StreamAccept, StreamFeatureId,
-        StreamOffer,
-    },
     view::{
         ContactView, RelationshipEventProvenance, RelationshipFreezeGovernanceIds,
         RelationshipGovernanceHeads,
     },
-    wire::{
-        ContactState, ContentType, PacketKind, PayloadClass, ReceiptStatus, StreamAdmissionSecret,
-        StreamContentBinding, StreamDirection, WireVersion,
-    },
+    wire::{ContactState, ContentType, PacketKind, PayloadClass, ReceiptStatus, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, CryptoError, DeviceKeyBundle, EntropyError, EntropySource, PacketMetadata,
-    RootSigningKey, VerifiedPacket, VerifiedReceipt, decrypt_verified_packet, encrypt_packet,
+    VerifiedPacket, VerifiedReceipt, decrypt_verified_packet, encrypt_packet,
     encrypt_packet_with_nonce, verify_receipt_for_manifest,
 };
 use hub_viewbase::validate_complete_governance;
@@ -66,7 +58,6 @@ struct Fixture {
     offerer_account: AccountId,
     answerer_account: AccountId,
     offerer: DeviceKeyBundle,
-    offerer_root: RootSigningKey,
     offerer_governance: Vec<GovernanceEnvelope>,
     answerer: DeviceKeyBundle,
     offerer_manifest: DeviceManifest,
@@ -103,98 +94,11 @@ impl Fixture {
             offerer_account,
             answerer_account,
             offerer,
-            offerer_root,
             offerer_governance,
             answerer,
             offerer_manifest,
             answerer_manifest,
         }
-    }
-
-    fn governance_after_offerer_revoke(&self) -> Vec<GovernanceEnvelope> {
-        let replacement = DeviceKeyBundle::generate(1, &mut PatternEntropy(130)).unwrap();
-        let authorization = self
-            .offerer_root
-            .authorize_device(
-                &replacement,
-                IrohEndpointId::from_bytes([3; 32]),
-                GovernanceRefs::new(vec![self.offerer_governance[0].unsigned.governance_op_id])
-                    .unwrap(),
-                1,
-            )
-            .unwrap();
-        let revoke = self
-            .offerer_root
-            .revoke_device(
-                self.offerer.device_id(),
-                self.offerer.generation(),
-                0,
-                None,
-                GovernanceRefs::new(vec![authorization.unsigned.governance_op_id]).unwrap(),
-                2,
-            )
-            .unwrap();
-        vec![self.offerer_governance[0].clone(), authorization, revoke]
-    }
-
-    fn offer(&self, session_marker: u8, created_at_ms: u64, expires_at_ms: u64) -> StreamOffer {
-        StreamOffer {
-            ext: Default::default(),
-            version: WireVersion::new(),
-            session_id: StreamSessionId::from_bytes([session_marker; 16]),
-            offerer_account_id: self.offerer_account,
-            offerer_device_id: self.offerer.device_id(),
-            offerer_device_generation: self.offerer.generation(),
-            offerer_manifest_id: self.offerer_manifest.manifest_id,
-            answerer_account_id: self.answerer_account,
-            feature_id: StreamFeatureId::new("test.bytes".to_owned()).unwrap(),
-            content_binding: StreamContentBinding::from_bytes([session_marker; 32]),
-            direction: StreamDirection::BIDIRECTIONAL,
-            max_bytes_per_lane: 4_096,
-            max_duration_ms: 20_000,
-            created_at_ms,
-            expires_at_ms,
-        }
-    }
-
-    fn incoming_offer(
-        &self,
-        offer: &StreamOffer,
-        delivery_marker: u8,
-        packet_seq: u64,
-        decrypt_at_ms: u64,
-    ) -> (VerifiedPacket, Vec<u8>) {
-        let plaintext = encode(offer).unwrap();
-        let envelope = encrypt_packet(
-            &self.offerer,
-            &self.offerer_manifest,
-            &self.answerer_manifest,
-            PacketMetadata {
-                delivery_id: DeliveryId::from_bytes([delivery_marker; 16]),
-                delivery_revision: 0,
-                packet_seq,
-                created_at_ms: offer.created_at_ms,
-                expires_at_ms: Some(offer.expires_at_ms),
-                kind: PacketKind::GENERIC,
-                content_type: ContentType::new(STREAM_OFFER_CONTENT_TYPE.to_owned()).unwrap(),
-                schema_version: 1,
-                payload_class: PayloadClass::SESSION_CONTROL,
-            },
-            &plaintext,
-            &mut PatternEntropy(delivery_marker),
-        )
-        .unwrap();
-        let verified = decrypt_verified_packet(
-            &self.answerer,
-            &self.answerer_manifest,
-            &self.offerer_manifest,
-            &envelope,
-            decrypt_at_ms,
-        )
-        .unwrap();
-        let opened = verified.plaintext();
-        assert_eq!(opened, plaintext);
-        (verified, plaintext)
     }
 
     fn audio_offer(
@@ -310,257 +214,6 @@ impl Fixture {
 }
 
 #[test]
-fn outbound_conflict_rolls_back_allocator_and_delivery() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(directory.path())).unwrap();
-    let fixture = Fixture::new();
-    install_outbound_accepted_checkpoint(&store, &fixture);
-    let offer = fixture.offer(10, 1_000, 20_000);
-    let first = enqueue_offer(&store, &fixture, &offer, &mut PatternEntropy(70)).unwrap();
-    assert_eq!(first.envelope.packet_seq, 1);
-
-    let error = enqueue_offer(&store, &fixture, &offer, &mut PatternEntropy(80)).unwrap_err();
-    assert!(matches!(
-        error,
-        OutboxStoreError::StreamSession(StreamSessionStoreError::Conflict)
-    ));
-    assert_eq!(store.outbox().pending_due(u64::MAX, 10).unwrap().len(), 1);
-
-    let next = fixture.offer(11, 1_100, 20_100);
-    let second = enqueue_offer(&store, &fixture, &next, &mut PatternEntropy(90)).unwrap();
-    assert_eq!(second.envelope.packet_seq, 2);
-}
-
-#[test]
-fn outbound_accept_is_ciphertext_only() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(directory.path())).unwrap();
-    let fixture = Fixture::new();
-    install_accepted_checkpoint(&store, &fixture);
-    let offer = fixture.offer(20, 1_000, 20_000);
-    let (verified, _plaintext) = fixture.incoming_offer(&offer, 21, 1, 1_500);
-    store
-        .inbox()
-        .receive_stream_offer(
-            &verified,
-            &fixture.authority_guard(&store),
-            1_500,
-            |context| Ok(fixture.receipt(context, 1_500)),
-        )
-        .unwrap();
-
-    let accept = StreamAccept {
-        ext: Default::default(),
-        version: WireVersion::new(),
-        session_id: offer.session_id,
-        offer_packet_id: verified.envelope().packet_id,
-        offerer_account_id: offer.offerer_account_id,
-        offerer_device_id: offer.offerer_device_id,
-        offerer_device_generation: offer.offerer_device_generation,
-        answerer_account_id: offer.answerer_account_id,
-        answerer_device_id: fixture.answerer.device_id(),
-        answerer_device_generation: fixture.answerer.generation(),
-        answerer_manifest_id: fixture.answerer_manifest.manifest_id,
-        feature_id: offer.feature_id.clone(),
-        content_binding: offer.content_binding,
-        direction: offer.direction,
-        accepted_bytes_per_lane: 2_048,
-        accepted_duration_ms: 10_000,
-        admission_secret: StreamAdmissionSecret::from_bytes([0xD1; 32]),
-        created_at_ms: 2_000,
-        expires_at_ms: 21_000,
-    };
-    let payload = encode(&accept).unwrap();
-    let delivery = store
-        .outbox()
-        .enqueue_new_stream_control(
-            SenderSelector {
-                account_id: fixture.answerer_account,
-                device_id: fixture.answerer.device_id(),
-                device_generation: fixture.answerer.generation(),
-            },
-            fixture.offerer_account,
-            &[],
-            StreamControl::Accept(&accept),
-            &mut PatternEntropy(100),
-            |allocation, entropy| {
-                encrypt_control(
-                    allocation,
-                    &fixture.answerer,
-                    &fixture.answerer_manifest,
-                    &fixture.offerer_manifest,
-                    STREAM_ACCEPT_CONTENT_TYPE,
-                    accept.created_at_ms,
-                    accept.expires_at_ms,
-                    &payload,
-                    entropy,
-                )
-            },
-        )
-        .unwrap();
-
-    assert_eq!(
-        store
-            .outbox()
-            .payload_source(delivery.envelope.delivery_id)
-            .unwrap(),
-        None
-    );
-    let record = store
-        .stream_sessions()
-        .get(fixture.answerer_account, offer.session_id)
-        .unwrap()
-        .unwrap();
-    assert_eq!(record.state, StreamSessionState::Accepted);
-    assert_eq!(
-        record.acceptance.unwrap().admission_capability_id,
-        accept.admission_capability_id()
-    );
-}
-
-#[test]
-fn inbound_conflict_duplicate_expiry_and_lookup_are_durable() {
-    let directory = tempfile::tempdir().unwrap();
-    let fixture = Fixture::new();
-    let original_envelope;
-    let original_packet_id;
-    {
-        let store = Store::open(Some(directory.path())).unwrap();
-        install_accepted_checkpoint(&store, &fixture);
-        let offer = fixture.offer(30, 1_000, 20_000);
-        let (verified, _plaintext) = fixture.incoming_offer(&offer, 31, 1, 1_500);
-        original_envelope = verified.envelope().clone();
-        original_packet_id = original_envelope.packet_id;
-        let first = store
-            .inbox()
-            .receive_stream_offer(
-                &verified,
-                &fixture.authority_guard(&store),
-                1_500,
-                |context| Ok(fixture.receipt(context, 1_500)),
-            )
-            .unwrap();
-        assert_eq!(first.kind, InboxReceiveKind::NewDelivery);
-        let duplicate = store
-            .inbox()
-            .receive_stream_offer(&verified, &fixture.authority_guard(&store), 1_500, |_| {
-                panic!("duplicate must reuse durable receipt")
-            })
-            .unwrap();
-        assert_eq!(duplicate.kind, InboxReceiveKind::DuplicateDelivery);
-        assert_eq!(duplicate.receipt, first.receipt);
-
-        let conflicting = fixture.offer(30, 1_100, 20_100);
-        let (conflict_packet, _conflict_plaintext) =
-            fixture.incoming_offer(&conflicting, 32, 2, 1_500);
-        let conflict_packet_id = conflict_packet.envelope().packet_id;
-        let error = store
-            .inbox()
-            .receive_stream_offer(
-                &conflict_packet,
-                &fixture.authority_guard(&store),
-                1_500,
-                |context| Ok(fixture.receipt(context, 1_500)),
-            )
-            .unwrap_err();
-        assert!(matches!(
-            error,
-            InboxStoreError::StreamSession(StreamSessionStoreError::Conflict)
-        ));
-        assert_eq!(
-            store.inbox().lookup_packet(conflict_packet_id).unwrap(),
-            None
-        );
-        assert_eq!(
-            store.inbox().lookup_receipt(conflict_packet_id).unwrap(),
-            None
-        );
-
-        let expired = fixture.offer(31, 1_000, 2_000);
-        let (expired_packet, _expired_plaintext) = fixture.incoming_offer(&expired, 33, 3, 1_999);
-        let expired_packet_id = expired_packet.envelope().packet_id;
-        assert!(matches!(
-            store.inbox().receive_stream_offer(
-                &expired_packet,
-                &fixture.authority_guard(&store),
-                2_000,
-                |context| Ok(fixture.receipt(context, 2_000)),
-            ),
-            Err(InboxStoreError::StreamControlExpired)
-        ));
-        assert_eq!(
-            store.inbox().lookup_packet(expired_packet_id).unwrap(),
-            None
-        );
-    }
-
-    let reopened = Store::open(Some(directory.path())).unwrap();
-    assert_eq!(
-        reopened.inbox().lookup_packet(original_packet_id).unwrap(),
-        Some(original_envelope)
-    );
-}
-
-#[test]
-fn revoked_sender_manifest_rejects_stream_control_without_inbox_effects() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(directory.path())).unwrap();
-    let fixture = Fixture::new();
-    install_accepted_checkpoint(&store, &fixture);
-    store
-        .peer_governance()
-        .merge_verified_closure(
-            fixture.answerer_account,
-            fixture.offerer_account,
-            &fixture.governance_after_offerer_revoke(),
-        )
-        .unwrap();
-    let offer = fixture.offer(40, 1_000, 20_000);
-    let (packet, _plaintext) = fixture.incoming_offer(&offer, 41, 1, 1_500);
-
-    let error = store
-        .inbox()
-        .receive_stream_offer(&packet, &fixture.authority_guard(&store), 1_500, |_| {
-            panic!("stale sender must not build a receipt")
-        })
-        .unwrap_err();
-
-    assert!(matches!(error, InboxStoreError::SenderAuthorityChanged));
-    assert_eq!(
-        store
-            .inbox()
-            .lookup_packet(packet.envelope().packet_id)
-            .unwrap(),
-        None
-    );
-    assert_eq!(
-        store
-            .inbox()
-            .lookup_receipt(packet.envelope().packet_id)
-            .unwrap(),
-        None
-    );
-    assert_eq!(
-        store
-            .inbox()
-            .replay_snapshot(
-                fixture.offerer_account,
-                fixture.offerer.device_id(),
-                fixture.offerer.generation(),
-            )
-            .unwrap(),
-        None
-    );
-    assert_eq!(
-        store
-            .stream_sessions()
-            .get(fixture.answerer_account, offer.session_id)
-            .unwrap(),
-        None
-    );
-}
-
-#[test]
 fn audio_inbox_duplicate_expiry_restart_and_outbox_atomicity() {
     let directory = tempfile::tempdir().unwrap();
     let fixture = Fixture::new();
@@ -639,39 +292,6 @@ fn audio_inbox_duplicate_expiry_restart_and_outbox_atomicity() {
         outgoing.outbox().pending_due(u64::MAX, 10).unwrap().len(),
         1
     );
-}
-
-fn enqueue_offer(
-    store: &Store,
-    fixture: &Fixture,
-    offer: &StreamOffer,
-    entropy: &mut impl EntropySource,
-) -> Result<crate::OutboxDelivery, OutboxStoreError> {
-    let payload = encode(offer)?;
-    store.outbox().enqueue_new_stream_control(
-        SenderSelector {
-            account_id: fixture.offerer_account,
-            device_id: fixture.offerer.device_id(),
-            device_generation: fixture.offerer.generation(),
-        },
-        fixture.answerer_account,
-        &[],
-        StreamControl::Offer(offer),
-        entropy,
-        |allocation, entropy| {
-            encrypt_control(
-                allocation,
-                &fixture.offerer,
-                &fixture.offerer_manifest,
-                &fixture.answerer_manifest,
-                STREAM_OFFER_CONTENT_TYPE,
-                offer.created_at_ms,
-                offer.expires_at_ms,
-                &payload,
-                entropy,
-            )
-        },
-    )
 }
 
 fn enqueue_audio_offer(

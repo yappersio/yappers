@@ -103,7 +103,7 @@ pub(super) fn encode_record(
         .map_err(|_| MessageArchiveStoreError::InvalidRecord)
 }
 
-pub(super) fn decode_record(
+pub(crate) fn decode_record(
     account_id: AccountId,
     archive_seq: u64,
     encoded: &[u8],

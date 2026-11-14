@@ -10,7 +10,10 @@
 //      syncing under the name the account's backup gave them, or a stand-in,
 //      are never hidden, and are skipped by the Space shortcuts; activating
 //      one opens its status (0.0.1 test #75).
-//   4. The `create` and `join` items.
+//   4. The joins this device queued while no member answered (#165): they
+//      show like a syncing Space, under the link's name or a stand-in, and
+//      activating one opens the pending join's status.
+//   5. The `create` and `join` items.
 // People and devices are reached through Messages, People and Devices.
 // Nothing here claims a fact the stores do not hold: unread totals exist only
 // for Spaces whose channel list is cached, and voice is live only when this
@@ -23,6 +26,7 @@ import type {
   ScopedSyncingSpace,
   ScopedSyncingState,
 } from "../../bridge/scopedSpacesBridge";
+import type { ScopedPendingJoin } from "../../bridge/scopedJoinBridge";
 import { deriveDockEntityTargets } from "../../features/dock/dockRegistry";
 import { scopedMayMirror } from "../../features/scopedSpaces/scopedSpaceCapabilities";
 import { entityRefKey, type PersistedEntityRef } from "../../shared/entities/EntityRef";
@@ -67,6 +71,8 @@ export interface SwitcherSpaceItem extends ItemBase, EntityPlacement {
    * syncing item has its backup's name or a stand-in, and no code or facts.
    */
   syncing: ScopedSyncingState | null;
+  /** #165: this item is a queued join waiting for a member, not a Space here yet. */
+  pendingJoin?: boolean;
   owner: boolean;
   canManage: boolean;
   /** The local account may mirror the Space (`scopedMayMirror`), so its menu offers the mirror switch. */
@@ -106,6 +112,10 @@ export interface SwitcherInput {
   syncing: readonly ScopedSyncingSpace[];
   /** The stand-in name of a syncing Space its backup did not name. */
   syncingName: string;
+  /** This device's own join requests that wait for a member (#165). */
+  pendingJoins: readonly ScopedPendingJoin[];
+  /** The stand-in name of a pending join its link did not name. */
+  pendingJoinName: string;
   facts: ReadonlyMap<string, SpaceFacts>;
   /** The Space this device is in voice in, or null. */
   voiceSpaceId: string | null;
@@ -136,6 +146,7 @@ function spaceItem(summary: ScopedSpaceSummary, placement: EntityPlacement, inpu
     voiceLive: input.voiceSpaceId === summary.spaceId ? true : null,
     refreshing: facts?.refreshing ?? false,
     syncing: null,
+    pendingJoin: false,
     owner: summary.isOwner,
     canManage: !summary.updateRequired &&
       (summary.isOwner || summary.isAdmin || summary.permissions.includes("manage_space")),
@@ -163,6 +174,34 @@ function syncingItem(entry: ScopedSyncingSpace, input: SwitcherInput): SwitcherS
     voiceLive: null,
     refreshing: false,
     syncing: entry.state,
+    pendingJoin: false,
+    owner: false,
+    canManage: false,
+    canMirror: false,
+  };
+}
+
+/** #165: a join queued while no member answered; it shows like a Space being fetched. */
+function pendingJoinItem(entry: ScopedPendingJoin, input: SwitcherInput): SwitcherSpaceItem {
+  return {
+    kind: "space",
+    id: `space:${entry.spaceId}`,
+    ref: { kind: "space", spaceId: entry.spaceId },
+    pinned: false,
+    folderId: null,
+    docked: false,
+    spaceId: entry.spaceId,
+    name: entry.spaceName ?? input.pendingJoinName,
+    place: input.places(entry.spaceId),
+    code: "",
+    avatar: null,
+    channelCount: 0,
+    unread: null,
+    attention: null,
+    voiceLive: null,
+    refreshing: false,
+    syncing: "noPeerReachable",
+    pendingJoin: true,
     owner: false,
     canManage: false,
     canMirror: false,
@@ -232,6 +271,16 @@ export function buildSwitcherItems(input: SwitcherInput): SwitcherItem[] {
     if (shown.has(key)) continue;
     shown.add(key);
     items.push(syncingItem(entry, input));
+  }
+
+  // #165: a join queued while nobody answered waits here too, until a member
+  // answers (then the Spaces list shows it as waiting for approval).
+  for (const entry of input.pendingJoins) {
+    if (!entry.waitingForMember || entry.status !== "waiting") continue;
+    const key = entityRefKey({ kind: "space", spaceId: entry.spaceId });
+    if (shown.has(key)) continue;
+    shown.add(key);
+    items.push(pendingJoinItem(entry, input));
   }
 
   items.push({ kind: "create", id: "create" }, { kind: "join", id: "join" });

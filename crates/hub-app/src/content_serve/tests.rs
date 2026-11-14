@@ -501,7 +501,6 @@ fn content_direct_and_policy_classification_remain_distinct() {
 struct ScopedAttachmentFixture {
     _app_dir: tempfile::TempDir,
     _blobs_dir: tempfile::TempDir,
-    _staging_dir: tempfile::TempDir,
     app: Arc<HubApp>,
     unlocked: crate::UnlockedLocalDevice,
     blobs: FilesystemBlobStore,
@@ -541,7 +540,6 @@ async fn setup_scoped_attachment_fixture() -> ScopedAttachmentFixture {
 
     let blobs_dir = tempfile::tempdir().unwrap();
     let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
-    let staging_dir = tempfile::tempdir().unwrap();
 
     let space = app
         .scoped_rooms()
@@ -578,7 +576,6 @@ async fn setup_scoped_attachment_fixture() -> ScopedAttachmentFixture {
             channel_id,
             "a file",
             vec![attachment],
-            staging_dir.path(),
             1_100,
         )
         .await
@@ -614,7 +611,6 @@ async fn setup_scoped_attachment_fixture() -> ScopedAttachmentFixture {
     ScopedAttachmentFixture {
         _app_dir: app_dir,
         _blobs_dir: blobs_dir,
-        _staging_dir: staging_dir,
         app,
         unlocked,
         blobs,

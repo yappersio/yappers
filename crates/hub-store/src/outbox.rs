@@ -244,8 +244,6 @@ pub enum OutboxStoreError {
     PeerGovernance(#[from] crate::PeerGovernanceStoreError),
 
     #[error(transparent)]
-    StreamSession(#[from] crate::StreamSessionStoreError),
-    #[error(transparent)]
     AudioSession(#[from] crate::AudioSessionStoreError),
     #[error(transparent)]
     MessageArchive(#[from] crate::MessageArchiveStoreError),

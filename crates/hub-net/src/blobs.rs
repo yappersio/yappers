@@ -8,7 +8,17 @@ pub use journal::{CheckedCiphertext, CiphertextInventory, ContentPinMutationObse
 pub mod providers;
 use bounded_get::BoundedGet;
 
-use std::{collections::HashSet, ops::Deref, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    ops::Deref,
+    path::Path,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    task::{Context, Poll},
+    time::Duration,
+};
+
+use bytes::Bytes;
 
 use hub_core::{
     content::CONTENT_MAX_CIPHERTEXT_BYTES,
@@ -26,7 +36,7 @@ use iroh_blobs::{
     provider::events::EventSender,
     store::fs::{FsStore, options::Options},
 };
-use n0_future::StreamExt;
+use n0_future::{Stream, StreamExt};
 use tokio::io::{AsyncRead, ReadBuf};
 
 use crate::{
@@ -80,6 +90,99 @@ pub struct FilesystemBlobStore {
     pin_observer: Arc<std::sync::OnceLock<Arc<dyn ContentPinMutationObserver>>>,
     stream_capacity: Arc<tokio::sync::Semaphore>,
     connection_capacity: Arc<tokio::sync::Semaphore>,
+}
+
+/// The write end of a streaming ciphertext import (P7 5.6): a blocking writer
+/// that feeds `blobs().add_stream` through a bounded channel. Use it on a
+/// blocking thread only; [`std::io::Write::write`] blocks while the import
+/// catches up.
+pub struct CiphertextSink {
+    sender: Option<tokio::sync::mpsc::Sender<std::io::Result<Bytes>>>,
+}
+
+impl std::io::Write for CiphertextSink {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        let Some(sender) = self.sender.as_ref() else {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        };
+        sender
+            .blocking_send(Ok(Bytes::copy_from_slice(buffer)))
+            .map_err(|_| std::io::ErrorKind::BrokenPipe)?;
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for CiphertextSink {
+    fn drop(&mut self) {
+        self.sender.take();
+    }
+}
+
+/// One imported ciphertext, still held by its temp tag and not yet durable or
+/// journalled. [`FilesystemBlobStore::record_streamed_scoped_attachment`]
+/// completes it under the caller's physical-blob barrier.
+pub struct ImportedCiphertext {
+    pub hash: CiphertextBlobHash,
+    pub ciphertext_size: u64,
+    temp_tag: TempTag,
+}
+
+impl std::fmt::Debug for ImportedCiphertext {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ImportedCiphertext")
+            .field("hash", &self.hash)
+            .field("ciphertext_size", &self.ciphertext_size)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The async side of a streaming ciphertext import.
+pub struct CiphertextImport {
+    task: Option<tokio::task::JoinHandle<Result<ImportedCiphertext, BlobStoreError>>>,
+}
+
+impl CiphertextImport {
+    /// Drives the import to its temp-tagged blob. `None` never happens: a
+    /// handle completes once.
+    pub async fn complete(mut self) -> Result<ImportedCiphertext, BlobStoreError> {
+        let Some(task) = self.task.take() else {
+            return Err(BlobStoreError::upstream(
+                "streamed import",
+                "the import handle was already completed",
+            ));
+        };
+        task.await
+            .map_err(|error| BlobStoreError::upstream("streamed import task", error))?
+    }
+}
+
+impl Drop for CiphertextImport {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+/// The bounded byte stream `add_stream` consumes.
+struct ImportChannel {
+    receiver: Mutex<tokio::sync::mpsc::Receiver<std::io::Result<Bytes>>>,
+}
+
+impl Stream for ImportChannel {
+    type Item = std::io::Result<Bytes>;
+
+    fn poll_next(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.receiver
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .poll_recv(context)
+    }
 }
 
 impl FilesystemBlobStore {
@@ -264,6 +367,39 @@ impl FilesystemBlobStore {
         })
     }
 
+    /// Completes one streamed content import (P7 5.6): verifies the stored
+    /// bytes, syncs them, then names `content_id`'s persistent pin, the
+    /// streaming counterpart of [`Self::import_pinned_ciphertext`]. The
+    /// caller holds the physical-blob barrier across this call and its own
+    /// durable pin record.
+    pub async fn record_streamed_ciphertext(
+        &self,
+        imported: ImportedCiphertext,
+        content_id: ContentId,
+    ) -> Result<StoredCiphertextBlob, BlobStoreError> {
+        let _operation = self.operations.read().await;
+        self.refuse_condemned(imported.hash).await?;
+        let hash = Hash::from_bytes(imported.hash.into_bytes());
+        match self
+            .inner
+            .blobs()
+            .status(hash)
+            .await
+            .map_err(|error| BlobStoreError::upstream("verify streamed content", error))?
+        {
+            BlobStatus::Complete { .. } => {}
+            BlobStatus::NotFound | BlobStatus::Partial { .. } => {
+                return Err(BlobStoreError::IncompleteDownload);
+            }
+        }
+        self.sync_imported_blob(hash).await?;
+        self.pin_hash(content_id, hash).await?;
+        Ok(StoredCiphertextBlob {
+            hash: imported.hash,
+            ciphertext_size: imported.ciphertext_size,
+        })
+    }
+
     pub async fn import_pinned_ciphertext(
         &self,
         path: impl AsRef<Path>,
@@ -392,7 +528,6 @@ impl FilesystemBlobStore {
         let _operation = self.operations.read().await;
         self.begin_download(prepared.expected_hash, prepared.expected_bytes)
             .await?;
-        let stalled_connection = connection.clone();
         let progress = self
             .inner
             .remote()
@@ -404,11 +539,9 @@ impl FilesystemBlobStore {
                 prepared.get.into_request(),
             )
             .stream();
-        let result = await_space_blob_get(progress, SPACE_BLOB_GET_IDLE_TIMEOUT).await;
-        if result.is_err() {
-            stalled_connection.close(1_u8.into(), b"Space Blob GET failed");
-        }
-        result?;
+        // A failed GET stops its own stream only; the shared connection is
+        // not closed because another GET may be using it.
+        await_space_blob_get(progress, SPACE_BLOB_GET_IDLE_TIMEOUT).await?;
         self.verified_space_blob_download_owned(prepared.expected_hash, prepared.expected_bytes)
             .await
     }
@@ -457,6 +590,76 @@ impl FilesystemBlobStore {
         ))
     }
 
+    /// Plans the next span of a Space file (P7 5.1): at most `span_bytes` and
+    /// 64 intervals in file order, skipping the byte ranges `in_flight` so
+    /// no two GETs fetch the same bytes. A complete local ciphertext is
+    /// [`SpaceBlobSpanPreparation::Local`]; a partial blob whose every
+    /// missing byte is in flight is [`SpaceBlobSpanPreparation::Waiting`].
+    pub async fn prepare_space_blob_span(
+        &self,
+        expected_hash: CiphertextBlobHash,
+        expected_bytes: u64,
+        span_bytes: u64,
+        in_flight: &[std::ops::Range<u64>],
+    ) -> Result<SpaceBlobSpanPreparation, BlobStoreError> {
+        validate_space_blob_fetch(expected_hash, expected_bytes)?;
+        let _operation = self.operations.read().await;
+        let hash = Hash::from_bytes(expected_hash.into_bytes());
+        let local = self
+            .inner
+            .remote()
+            .local(HashAndFormat::raw(hash))
+            .await
+            .map_err(|error| BlobStoreError::upstream("plan Space attachment span", error))?;
+        if local.is_complete() {
+            return self
+                .verified_space_blob_download_owned(expected_hash, expected_bytes)
+                .await
+                .map(SpaceBlobSpanPreparation::Local);
+        }
+        let missing = local.missing();
+        let (_, ranges) = missing
+            .ranges
+            .as_single()
+            .ok_or(BlobStoreError::UnexpectedBlobFormat)?;
+        let bounded = ranges
+            & &iroh_blobs::protocol::ChunkRanges::chunks(
+                0..expected_bytes.div_ceil(BLAKE3_CHUNK_BYTES),
+            );
+        let mut excluded = iroh_blobs::protocol::ChunkRanges::empty();
+        for range in in_flight {
+            if range.end <= range.start {
+                continue;
+            }
+            excluded |= iroh_blobs::protocol::ChunkRanges::chunks(
+                range.start / BLAKE3_CHUNK_BYTES
+                    ..range
+                        .end
+                        .div_ceil(BLAKE3_CHUNK_BYTES)
+                        .min(expected_bytes.div_ceil(BLAKE3_CHUNK_BYTES)),
+            );
+        }
+        let available = bounded - &excluded;
+        let Some((selected, ranges)) = crate::space_blob_request::select_space_blob_span(
+            &available,
+            expected_bytes,
+            span_bytes,
+        ) else {
+            return Ok(SpaceBlobSpanPreparation::Waiting);
+        };
+        let get = prepare_space_blob_get(iroh_blobs::protocol::GetRequest::blob_ranges(
+            hash, selected,
+        ))
+        .map_err(|error| BlobStoreError::upstream("bound Space attachment span", error))?;
+        Ok(SpaceBlobSpanPreparation::Remote(PlannedSpaceBlobSpan {
+            range: PreparedSpaceBlobRange {
+                get,
+                expected_bytes,
+            },
+            ranges,
+        }))
+    }
+
     /// Executes exactly one part planned by [`Self::prepare_space_blob_ranges`].
     /// Iroh verifies every chunk group against the blob's root hash as it
     /// arrives; whether the whole blob is complete is checked once every part
@@ -466,13 +669,53 @@ impl FilesystemBlobStore {
         connection: Connection,
         range: PreparedSpaceBlobRange,
     ) -> Result<(), BlobStoreError> {
+        self.execute_space_blob_range_with_progress(connection, range, |_| {})
+            .await
+    }
+
+    /// [`Self::execute_space_blob_range`], reporting the GET's verified bytes
+    /// to `on_progress` as they arrive, for the swarm's measured-rate steal.
+    pub async fn execute_space_blob_range_with_progress(
+        &self,
+        connection: Connection,
+        range: PreparedSpaceBlobRange,
+        on_progress: impl FnMut(u64),
+    ) -> Result<(), BlobStoreError> {
+        self.execute_space_blob_range_inner(
+            connection,
+            range,
+            SPACE_BLOB_GET_IDLE_TIMEOUT,
+            on_progress,
+        )
+        .await
+    }
+
+    /// The same GET under a shorter idle timeout, for the pool test that
+    /// proves an idle GET closes its own stream and not the connection.
+    #[cfg(test)]
+    async fn execute_space_blob_range_with_idle_timeout(
+        &self,
+        connection: Connection,
+        range: PreparedSpaceBlobRange,
+        idle_timeout: Duration,
+    ) -> Result<(), BlobStoreError> {
+        self.execute_space_blob_range_inner(connection, range, idle_timeout, |_| {})
+            .await
+    }
+
+    async fn execute_space_blob_range_inner(
+        &self,
+        connection: Connection,
+        range: PreparedSpaceBlobRange,
+        idle_timeout: Duration,
+        on_progress: impl FnMut(u64),
+    ) -> Result<(), BlobStoreError> {
         let _operation = self.operations.read().await;
         self.begin_download(
             range.get.intent().ciphertext_blob_hash,
             range.expected_bytes,
         )
         .await?;
-        let stalled_connection = connection.clone();
         let progress = self
             .inner
             .remote()
@@ -484,11 +727,9 @@ impl FilesystemBlobStore {
                 range.get.into_request(),
             )
             .stream();
-        let result = await_space_blob_get(progress, SPACE_BLOB_GET_IDLE_TIMEOUT).await;
-        if result.is_err() {
-            stalled_connection.close(1_u8.into(), b"Space Blob GET failed");
-        }
-        result
+        // A failed GET stops its own stream only; the shared connection is
+        // not closed because another GET may be using it.
+        await_space_blob_get_with_progress(progress, idle_timeout, on_progress).await
     }
 
     /// How many verified bytes of `hash` this store holds now: a running
@@ -601,6 +842,112 @@ impl FilesystemBlobStore {
         )
         .await?;
         Ok(staged.stored())
+    }
+
+    /// Starts a streaming scoped-attachment import (P7 5.6): the caller
+    /// encrypts straight into the returned [`CiphertextSink`] on a blocking
+    /// thread while [`CiphertextImport::complete`] consumes it. No staging
+    /// file and no second ciphertext pass exist.
+    pub fn stream_scoped_attachment_import(
+        &self,
+        content_id: ContentId,
+    ) -> Result<(CiphertextSink, CiphertextImport), BlobStoreError> {
+        if content_id.as_bytes() == &[0; 32] {
+            return Err(BlobStoreError::InvalidScopedAttachmentPin);
+        }
+        self.stream_ciphertext_import()
+    }
+
+    /// Starts a streaming raw ciphertext import (P7 5.6): the caller encrypts
+    /// straight into the returned [`CiphertextSink`] on a blocking thread
+    /// while [`CiphertextImport::complete`] consumes it. No staging file and
+    /// no second ciphertext pass exist; the ciphertext hash comes from the
+    /// import itself.
+    pub fn stream_ciphertext_import(
+        &self,
+    ) -> Result<(CiphertextSink, CiphertextImport), BlobStoreError> {
+        let (sender, receiver) = tokio::sync::mpsc::channel(8);
+        let store = self.clone();
+        let task = tokio::spawn(async move {
+            let _operation = store.operations.read().await;
+            let blobs = store.inner.blobs().clone();
+            let progress = blobs
+                .add_stream(ImportChannel {
+                    receiver: Mutex::new(receiver),
+                })
+                .await;
+            let temp_tag = progress.temp_tag().await.map_err(|error| {
+                BlobStoreError::upstream("stream scoped attachment import", error)
+            })?;
+            if temp_tag.format() != BlobFormat::Raw {
+                return Err(BlobStoreError::UnexpectedBlobFormat);
+            }
+            let hash = temp_tag.hash();
+            let ciphertext_size = match blobs.status(hash).await.map_err(|error| {
+                BlobStoreError::upstream("verify streamed attachment import", error)
+            })? {
+                BlobStatus::Complete { size } => size,
+                BlobStatus::NotFound | BlobStatus::Partial { .. } => {
+                    return Err(BlobStoreError::IncompleteScopedAttachment);
+                }
+            };
+            Ok(ImportedCiphertext {
+                hash: CiphertextBlobHash::from_bytes(*hash.as_bytes()),
+                ciphertext_size,
+                temp_tag,
+            })
+        });
+        Ok((
+            CiphertextSink {
+                sender: Some(sender),
+            },
+            CiphertextImport { task: Some(task) },
+        ))
+    }
+
+    /// Verifies, syncs and journals one streamed import before the caller
+    /// records its owner (P7 5.6), returning the same verified handle every
+    /// other import path does.
+    pub async fn record_streamed_scoped_attachment(
+        &self,
+        imported: ImportedCiphertext,
+        content_id: ContentId,
+        expected_bytes: u64,
+    ) -> Result<VerifiedSpaceBlobDownload, BlobStoreError> {
+        if content_id.as_bytes() == &[0; 32] || expected_bytes == 0 {
+            return Err(BlobStoreError::InvalidScopedAttachmentPin);
+        }
+        self.refuse_condemned(imported.hash).await?;
+        if imported.ciphertext_size != expected_bytes {
+            return Err(BlobStoreError::ScopedAttachmentSizeMismatch(content_id));
+        }
+        match self
+            .inner
+            .blobs()
+            .status(Hash::from_bytes(imported.hash.into_bytes()))
+            .await
+            .map_err(|error| BlobStoreError::upstream("verify streamed attachment", error))?
+        {
+            BlobStatus::Complete { size } if size == expected_bytes => {}
+            BlobStatus::Complete { .. } => {
+                return Err(BlobStoreError::ScopedAttachmentSizeMismatch(content_id));
+            }
+            BlobStatus::NotFound | BlobStatus::Partial { .. } => {
+                return Err(BlobStoreError::IncompleteScopedAttachment);
+            }
+        }
+        let _operation = self.operations.read().await;
+        self.sync_imported_blob(Hash::from_bytes(imported.hash.into_bytes()))
+            .await?;
+        self.pin_journal.record_blob(imported.hash).await?;
+        self.finish_download(imported.hash).await?;
+        Ok(VerifiedSpaceBlobDownload {
+            stored: StoredCiphertextBlob {
+                hash: imported.hash,
+                ciphertext_size: imported.ciphertext_size,
+            },
+            _temp_tag: imported.temp_tag,
+        })
     }
 
     /// Unsigned staging holds only an exact verified TempTag. Abandonment
@@ -1192,9 +1539,9 @@ impl FilesystemBlobStore {
             .temp_tag(HashAndFormat::raw(hash))
             .await
             .map_err(|error| BlobStoreError::upstream("tag verified Space attachment", error))?;
-        // E1: a downloaded DM or Space file is durable before its pin and owner row.
-        self.sync_imported_blob(hash).await?;
-        self.pin_journal.record_blob(expected_hash).await?;
+        // E1: the durability sync and the journal record wait for the
+        // persist step ([`Self::finish_verified_space_blob`]), outside the
+        // plan deadline (G-08).
         Ok(VerifiedSpaceBlobDownload {
             stored: StoredCiphertextBlob {
                 hash: expected_hash,
@@ -1202,6 +1549,20 @@ impl FilesystemBlobStore {
             },
             _temp_tag: temp_tag,
         })
+    }
+
+    /// E1/G-08: makes one complete, verified Space or DM download durable and
+    /// journals it before an owner row or message names it. A caller runs this
+    /// at its persist step, outside the plan deadline; a command that outlives
+    /// the persist deadline ends before any owner is committed.
+    pub async fn finish_verified_space_blob(
+        &self,
+        verified: &VerifiedSpaceBlobDownload,
+    ) -> Result<(), BlobStoreError> {
+        let hash = Hash::from_bytes(verified.stored.hash.into_bytes());
+        self.sync_imported_blob(hash).await?;
+        self.pin_journal.record_blob(verified.stored.hash).await?;
+        Ok(())
     }
 
     /// E1: flushes an imported blob's data file and outboard to disk. Iroh Blobs writes them
@@ -1660,6 +2021,14 @@ async fn await_space_blob_get(
     progress: impl n0_future::Stream<Item = GetProgressItem>,
     idle_timeout: Duration,
 ) -> Result<(), BlobStoreError> {
+    await_space_blob_get_with_progress(progress, idle_timeout, |_| {}).await
+}
+
+async fn await_space_blob_get_with_progress(
+    progress: impl n0_future::Stream<Item = GetProgressItem>,
+    idle_timeout: Duration,
+    mut on_progress: impl FnMut(u64),
+) -> Result<(), BlobStoreError> {
     tokio::pin!(progress);
     let mut downloaded = 0_u64;
     let mut idle_deadline = tokio::time::Instant::now() + idle_timeout;
@@ -1670,6 +2039,7 @@ async fn await_space_blob_get(
         match tokio::time::timeout_at(idle_deadline, progress.next()).await {
             Ok(Some(GetProgressItem::Progress(current))) if current > downloaded => {
                 downloaded = current;
+                on_progress(current);
                 idle_deadline = tokio::time::Instant::now() + idle_timeout;
             }
             Ok(Some(GetProgressItem::Progress(_))) => {}
@@ -1731,6 +2101,24 @@ impl std::fmt::Debug for PreparedSpaceBlobRange {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("PreparedSpaceBlobRange([REDACTED])")
     }
+}
+
+/// One planned span and the exact byte ranges it covers, so the fetch engine
+/// can keep them out of any other GET.
+#[derive(Debug)]
+pub struct PlannedSpaceBlobSpan {
+    pub range: PreparedSpaceBlobRange,
+    pub ranges: Vec<std::ops::Range<u64>>,
+}
+
+/// What one span plan found.
+pub enum SpaceBlobSpanPreparation {
+    /// The ciphertext is complete here.
+    Local(VerifiedSpaceBlobDownload),
+    /// Missing bytes remain, but every one is in flight.
+    Waiting,
+    /// The next span in file order.
+    Remote(PlannedSpaceBlobSpan),
 }
 
 /// A complete local ciphertext, or the parts still to fetch.
