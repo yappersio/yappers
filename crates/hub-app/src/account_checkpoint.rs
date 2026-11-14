@@ -40,7 +40,7 @@ use hub_core::{
         derive_operation_id,
     },
     ids::{DocumentId, ManifestId, OperationId},
-    limits::CORE_GENERATION_WINDOW,
+    limits::{ACCOUNT_CHECKPOINT_COVERED_HEADS, CORE_GENERATION_WINDOW},
     wire::{AccountOperationKind, DeviceOperationKind, DocumentKind, WireVersion},
 };
 use hub_crypto::{CryptoError, DeviceKeyBundle};
@@ -697,6 +697,12 @@ impl<'app> AccountCheckpointUseCases<'app> {
         let Some((checkpoint, head_ids)) =
             prepare_rotating_account_checkpoint(applied, &prepared.sources, heads)
         else {
+            tracing::warn!(
+                selectors = heads.len(),
+                limit = ACCOUNT_CHECKPOINT_COVERED_HEADS,
+                "account core rotation has no checkpoint to write: no head, too many selectors, \
+                 or a result that would not cover the applied checkpoint"
+            );
             return Ok(Step::Idle);
         };
         // Rule G (AP-5): open the smallest generation above max(anchor, applied) that no held
