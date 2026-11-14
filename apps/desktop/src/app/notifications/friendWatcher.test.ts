@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { trCatalog } from "../../i18n/catalogs/tr";
+import { FRIEND_REQUEST_COALESCE_MS } from "./friendWatcher";
 import { createHarness } from "./notificationHarness";
 import { ALICE, BOB, contact } from "./notificationFixtures";
 
@@ -29,11 +30,24 @@ const friend = (accountId = BOB, displayName = "Bob") =>
     profile: { displayName, about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: 1 },
   });
 
+beforeEach(() => vi.useFakeTimers());
+afterEach(() => vi.useRealTimers());
+
+/** Delivers a snapshot, waits out the request window, and lets the engine settle. */
+async function accept(
+  harness: ReturnType<typeof createHarness>,
+  contacts: Parameters<ReturnType<typeof createHarness>["acceptContacts"]>[0],
+) {
+  harness.acceptContacts(contacts);
+  await vi.advanceTimersByTimeAsync(FRIEND_REQUEST_COALESCE_MS);
+  await harness.settle();
+}
+
 describe("a friend request", () => {
   it("notifies with the person's name and the friend request sound, in a focused window too", async () => {
     const harness = createHarness({ contacts: [friend(ALICE, "Alice")] });
     await harness.start();
-    harness.acceptContacts([friend(ALICE, "Alice"), request()]);
+    await accept(harness, [friend(ALICE, "Alice"), request()]);
     expect(harness.notifier.show).toHaveBeenCalledExactlyOnceWith({
       title: "New friend request",
       body: "Bob wants to be your friend.",
@@ -44,7 +58,7 @@ describe("a friend request", () => {
   it("does not notify of a request that was waiting when the run started", async () => {
     const harness = createHarness({ contacts: [request()] });
     await harness.start();
-    harness.acceptContacts([request()]);
+    await accept(harness, [request()]);
     expect(harness.notifier.show).not.toHaveBeenCalled();
     expect(harness.sounds.play).not.toHaveBeenCalled();
   });
@@ -52,18 +66,30 @@ describe("a friend request", () => {
   it("notifies of a request once, however many snapshots follow", async () => {
     const harness = createHarness({ contacts: [friend(ALICE, "Alice")] });
     await harness.start();
-    harness.acceptContacts([friend(ALICE, "Alice"), request()]);
-    harness.acceptContacts([friend(ALICE, "Alice"), request()]);
-    harness.acceptContacts([friend(ALICE, "Alice"), request(), friend("d".repeat(64), "Dora")]);
+    await accept(harness, [friend(ALICE, "Alice"), request()]);
+    await accept(harness, [friend(ALICE, "Alice"), request()]);
+    await accept(harness, [friend(ALICE, "Alice"), request(), friend("d".repeat(64), "Dora")]);
     expect(harness.notifier.show).toHaveBeenCalledTimes(1);
   });
 
-  it("notifies of each of several requests", async () => {
+  it("coalesces several requests in the window into one notice", async () => {
     const harness = createHarness({ contacts: [] });
     await harness.start();
-    harness.acceptContacts([request(BOB, "Bob"), request(ALICE, "Alice")]);
+    await accept(harness, [request(BOB, "Bob"), request(ALICE, "Alice")]);
+    expect(harness.notifier.show).toHaveBeenCalledExactlyOnceWith({
+      title: "New friend requests",
+      body: "2 people want to be your friends.",
+    });
+    expect(harness.sounds.play).toHaveBeenCalledExactlyOnceWith("friendRequest");
+  });
+
+  it("still tells requests that arrive beyond the window apart", async () => {
+    const harness = createHarness({ contacts: [] });
+    await harness.start();
+    await accept(harness, [request(BOB, "Bob")]);
+    await accept(harness, [request(BOB, "Bob"), request(ALICE, "Alice")]);
     expect(harness.notifier.show).toHaveBeenCalledTimes(2);
-    expect(harness.notifier.show).toHaveBeenCalledWith({
+    expect(harness.notifier.show).toHaveBeenNthCalledWith(2, {
       title: "New friend request",
       body: "Alice wants to be your friend.",
     });
@@ -73,7 +99,7 @@ describe("a friend request", () => {
     const harness = createHarness({ contacts: [] });
     harness.preferences.getState().update({ doNotDisturb: true });
     await harness.start();
-    harness.acceptContacts([request()]);
+    await accept(harness, [request()]);
     expect(harness.notifier.show).not.toHaveBeenCalled();
     expect(harness.sounds.play).not.toHaveBeenCalled();
   });
@@ -82,7 +108,7 @@ describe("a friend request", () => {
     const harness = createHarness({ contacts: [] });
     harness.preferences.getState().update({ desktop: false });
     await harness.start();
-    harness.acceptContacts([request()]);
+    await accept(harness, [request()]);
     expect(harness.notifier.show).not.toHaveBeenCalled();
     expect(harness.sounds.play).toHaveBeenCalledExactlyOnceWith("friendRequest");
   });
@@ -91,7 +117,7 @@ describe("a friend request", () => {
     const harness = createHarness({ contacts: [] });
     harness.deps.environment.copy = () => trCatalog.notifications.toast;
     await harness.start();
-    harness.acceptContacts([request()]);
+    await accept(harness, [request()]);
     expect(harness.notifier.show).toHaveBeenCalledWith({
       title: "Yeni arkada\u{15f}l\u{131}k iste\u{11f}i",
       body: "Bob seninle arkada\u{15f} olmak istiyor.",
@@ -103,7 +129,7 @@ describe("an accepted friend request", () => {
   it("notifies when the person the reader asked accepts", async () => {
     const harness = createHarness({ contacts: [sentRequest()] });
     await harness.start();
-    harness.acceptContacts([friend()]);
+    await accept(harness, [friend()]);
     expect(harness.notifier.show).toHaveBeenCalledExactlyOnceWith({
       title: "Friend request accepted",
       body: "Bob accepted your friend request.",
@@ -114,7 +140,7 @@ describe("an accepted friend request", () => {
   it("does not notify of a request the reader accepted, here or on another device", async () => {
     const harness = createHarness({ contacts: [request()] });
     await harness.start();
-    harness.acceptContacts([friend()]);
+    await accept(harness, [friend()]);
     expect(harness.notifier.show).not.toHaveBeenCalled();
     expect(harness.sounds.play).not.toHaveBeenCalled();
   });
@@ -123,7 +149,7 @@ describe("an accepted friend request", () => {
     const harness = createHarness({ contacts: [sentRequest()] });
     harness.preferences.getState().update({ doNotDisturb: true });
     await harness.start();
-    harness.acceptContacts([friend()]);
+    await accept(harness, [friend()]);
     expect(harness.notifier.show).not.toHaveBeenCalled();
   });
 });
@@ -133,7 +159,7 @@ describe("the friend watcher's run", () => {
     const harness = createHarness({ contacts: [] });
     await harness.start();
     harness.engine.stop();
-    harness.acceptContacts([request()]);
+    await accept(harness, [request()]);
     expect(harness.notifier.show).not.toHaveBeenCalled();
   });
 });
@@ -142,7 +168,7 @@ it.each(["en", "tr"])("unknown friend OS notices use a localized name in %s", as
   const harness = createHarness({ contacts: [] });
   if (locale === "tr") harness.deps.environment.copy = () => trCatalog.notifications.toast;
   await harness.start();
-  harness.acceptContacts([contact({
+  await accept(harness, [contact({
     accountId: BOB, state: "pending", canAccept: true,
     requestId: "unknown-name", profile: null,
   })]);

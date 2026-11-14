@@ -772,7 +772,7 @@
 .hub-scope-space-join-policy:is(.hub-part-message, .hub-part-note, .hub-part-error),
 .hub-scope-space-history.hub-part-message,
 .hub-scope-space-roles.hub-part-message,
-.hub-scope-space-join-requests.hub-part-message,
+.hub-scope-space-join-requests:is(.hub-part-message, .hub-part-refused),
 .hub-scope-space-channel-access:is(.hub-part-message, .hub-part-hint),
 .hub-scope-space-channel-permissions:is(.hub-part-message, .hub-part-hint) {
   min-height: 16px;
@@ -789,6 +789,12 @@
 .hub-scope-space-channel-access.hub-part-message[role="alert"],
 .hub-scope-space-channel-permissions.hub-part-message[role="alert"] {
   color: var(--hub-danger-ink);
+}
+
+/* US-08: one line about requests the full list turned away, above the requests that wait. */
+.hub-scope-space-join-requests.hub-part-refused {
+  margin-block-end: var(--hub-space-2);
+  color: var(--hub-text-tertiary);
 }
 
 .hub-scope-space-join-policy.hub-part-link {

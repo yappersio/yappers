@@ -60,7 +60,6 @@ function context(
     rolesEntry: null,
     held: SCOPED_PERMISSIONS,
     hidingSelf: false,
-    nowMs: 0,
     register: () => {},
     onModerate: () => {},
     onTransfer,
@@ -103,17 +102,17 @@ describe("a member row's menu (More and the context menu)", () => {
     expect(opensContextMenu("Enter", false)).toBe(false);
   });
 
-  it("offers Transfer ownership to the owner only", () => {
+  it("offers Offer ownership to the owner only", () => {
     if (MERT_VIEW === undefined) throw new Error("no view");
-    expect(labels(memberMenuItems(MERT_VIEW, context(true), TEXT))).toContain("Transfer ownership\u2026");
-    expect(labels(memberMenuItems(MERT_VIEW, context(false), TEXT))).not.toContain("Transfer ownership\u2026");
+    expect(labels(memberMenuItems(MERT_VIEW, context(true), TEXT))).toContain("Offer ownership\u2026");
+    expect(labels(memberMenuItems(MERT_VIEW, context(false), TEXT))).not.toContain("Offer ownership\u2026");
   });
 
-  it("starts the transfer for that member, with focus landing on the member's row", () => {
+  it("starts the offer for that member, with focus landing on the member's row", () => {
     if (MERT_VIEW === undefined) throw new Error("no view");
     const onTransfer = vi.fn();
     const item = memberMenuItems(MERT_VIEW, context(true, onTransfer), TEXT).find(
-      (entry) => entry.id === "transferOwnership",
+      (entry) => entry.id === "offerOwnership",
     );
     if (item !== undefined && "onSelect" in item) void item.onSelect();
     expect(onTransfer).toHaveBeenCalledWith(MERT, "Mert", expect.any(Function));
@@ -150,7 +149,7 @@ describe("every reader's person actions on another member (owner, 2026-09-28)", 
     const owner = labels(memberMenuItems(view(), context(true), TEXT));
     expect(owner.slice(0, 4)).toEqual(["Add friend", "Block\u2026", "Report", "---"]);
     expect(owner).toContain("Remove from Space");
-    expect(owner).toContain("Transfer ownership\u2026");
+    expect(owner).toContain("Offer ownership\u2026");
   });
 
   it("gives the reader's own row no person actions, only Leave Space", () => {

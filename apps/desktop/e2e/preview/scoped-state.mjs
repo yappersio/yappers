@@ -319,6 +319,8 @@ export function buildSpaceState(spec, localKey) {
       requestedAtMs: minutesAgo(minutes),
     })),
     invites: [],
+    // ADR 0063: the Space's open ownership offers, empty unless a scenario seeds one.
+    ownershipOffers: [],
   };
 }
 

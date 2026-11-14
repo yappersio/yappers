@@ -82,6 +82,8 @@ export function dmCallNoticeText(
       return text.noticeNoAnswer(name);
     case "declined":
       return text.noticeDeclined(name);
+    case "declined_try_later":
+      return text.noticeDeclinedTryLater(name);
     case "busy":
       return text.noticeBusy(name);
     case "unavailable":

@@ -714,7 +714,7 @@ impl DesktopState {
         device.lock();
         let staged = staged.map_err(|error| dm_error(dm_attachment_error_kind(&error)))?;
         let draft = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             match self.ready_account() {
                 Ok(StartupAccount::Ready(identity)) if identity.account_id() == local_account => {
                     self.app
@@ -831,7 +831,7 @@ impl DesktopState {
         let context = self
             .capture_network_operation_context(dm_error(DmAttachmentErrorKind::NetworkUnavailable))
             .await?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.network_operation_is_current(context) {
             return Err(DesktopStateError::StateUnavailable);
         }
@@ -867,7 +867,7 @@ impl DesktopState {
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
         let result = async {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             if !self.device_binding_is_current(&binding, &device) {
                 return Err(DesktopStateError::StateUnavailable);
             }
@@ -907,7 +907,7 @@ impl DesktopState {
             };
             // The network guard is gone before this commit checkpoint. A late
             // old-account result clears only its own operation, never a newer one.
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             let current = self.network_operation_is_current(context)
                 && self.device_binding_is_current(&binding, &device);
             self.update_dm_attachment_transfers(|transfers| {
@@ -1101,7 +1101,7 @@ impl DesktopState {
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.device_binding_is_current(&binding, &device)
             || expected_context
                 .as_ref()
@@ -1171,7 +1171,7 @@ impl DesktopState {
             })
         }
         .await;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let current = self.device_binding_is_current(&binding, &device)
             && expected_context
                 .as_ref()
@@ -1206,7 +1206,7 @@ impl DesktopState {
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let result = (|| {
             if !self.device_binding_is_current(&binding, &device)
                 || !self.device_unlock_binding_is_current(expected_binding)
@@ -1335,7 +1335,7 @@ impl DesktopState {
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.device_binding_is_current(&binding, &device) {
             device.lock();
             return Err(DesktopStateError::StateUnavailable);
@@ -1376,7 +1376,7 @@ impl DesktopState {
                 .map_err(|error| dm_error(dm_attachment_error_kind(&error)))?;
                 (captured.prefix.as_slice(), captured.archive_risky)
             };
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             let current = direct_message_attachment(
                 &self.app,
                 device.signing_device(),
@@ -1437,7 +1437,7 @@ impl DesktopState {
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.device_binding_is_current(&binding, &device) {
             device.lock();
             return Err(DesktopStateError::StateUnavailable);
@@ -1473,7 +1473,7 @@ impl DesktopState {
             max_bytes,
         )
         .await;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let current = self.device_binding_is_current(&binding, &device);
         device.lock();
         let bytes = result.map_err(|error| dm_error(dm_attachment_error_kind(&error)))?;

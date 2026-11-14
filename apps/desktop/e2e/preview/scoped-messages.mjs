@@ -94,6 +94,29 @@ export function messageHandlers(context) {
   const { state } = context;
   let picks = 0;
 
+  // #212: a capture may start one attachment in a holder wait (`?attachmentWait=paused|retrying`
+  // with `?attachmentFile=`), so the card's paused and retrying states can be shot.
+  const waitParams = typeof window === "undefined"
+    ? new URLSearchParams() : new URLSearchParams(window.location.search);
+  const waitMode = waitParams.get("attachmentWait");
+  const waitFile = waitParams.get("attachmentFile");
+  if ((waitMode === "paused" || waitMode === "retrying") && waitFile !== null) {
+    for (const space of state.spaces) {
+      for (const channel of space.channels) {
+        for (const message of channel.messages ?? []) {
+          if (message.content?.kind !== "available") continue;
+          const attachment = message.content.attachments.find((row) => row.fileName === waitFile);
+          if (attachment === undefined) continue;
+          attachment.state = "waiting";
+          attachment.wait = {
+            receivedBytes: Math.floor(attachment.ciphertextBytes * 0.35),
+            retrying: waitMode === "retrying",
+          };
+        }
+      }
+    }
+  }
+
   /** A text channel the local account reads, in a Space it is a member of. */
   function readableTextChannel(args) {
     const space = context.memberSpace(args.spaceId);
@@ -362,6 +385,20 @@ export function messageHandlers(context) {
         + marked.createOperationId;
       channel.unreadCount = 0;
       return { spaceId: space.spaceId, channelId: channel.channelId };
+    },
+    scoped_mark_space_read(args) {
+      const space = context.memberSpace(args.spaceId);
+      const channelIds = [];
+      for (const channel of space.channels) {
+        if (channel.channelType !== "text" ||
+            channelModeFor(space, channel, context.localAccountId()) === null) continue;
+        channel.unreadCount = 0;
+        const newest = [...channel.messages].sort((a, b) => b.createdAtMs - a.createdAtMs)[0];
+        if (newest) channel.readMarker = newest.createdAtMs.toString(16).padStart(16, "0")
+          + newest.createOperationId;
+        channelIds.push(channel.channelId);
+      }
+      return { spaceId: space.spaceId, channelIds };
     },
     // Preview only (a scenario's steps, the console): another member writes in a channel this
     // device reads. It counts as unread until the channel is marked read, and the app is told with
@@ -653,6 +690,29 @@ export function messageHandlers(context) {
       }
       if (cancelled) context.invalidate(scope.channel(space.spaceId, channel.channelId));
       return { cancelled };
+    },
+    // #224: an automatic fetch the card left behind asks to stop; the preview's fetch is short.
+    scoped_cancel_attachment_fetch(args) {
+      readableTextChannel(args);
+      return { cancelled: false };
+    },
+    // #212: a file waiting for a holder is tried again now; it reads `wait.retrying` while it runs.
+    scoped_retry_attachment_wait(args) {
+      const { space, channel } = readableTextChannel(args);
+      for (const message of channel.messages) {
+        if (message.content.kind !== "available") continue;
+        const attachment = message.content.attachments.find(
+          (candidate) => candidate.originOperationId === args.originOperationId,
+        );
+        if (attachment === undefined) continue;
+        if (attachment.state !== "waiting" || attachment.wait === null || attachment.wait === undefined) {
+          return { retried: false };
+        }
+        attachment.wait = { ...attachment.wait, retrying: true };
+        context.invalidate(scope.channel(space.spaceId, channel.channelId));
+        return { retried: true };
+      }
+      return { retried: false };
     },
     scoped_export_attachment(args) {
       const { attachment } = findAttachment(args);

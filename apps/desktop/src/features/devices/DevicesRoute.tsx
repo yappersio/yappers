@@ -14,6 +14,7 @@ import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { DeviceInspector } from "./DeviceInspector";
 import { DeviceMap } from "./DeviceMap";
+import { DeviceRemovalNotice } from "./DeviceRemovalNotice";
 import { ConnectedPeers } from "./ConnectedPeers";
 import { CurrentDeviceRevocationNotice } from "./CurrentDeviceRevocation";
 import { useDeviceRevocation } from "./deviceRevocationState";
@@ -190,6 +191,10 @@ export function DevicesRoute({
           <span>{messages.devices.conflictCount(counts.conflict)}</span>
           <span>{messages.devices.revokedCount(counts.revoked)}</span>
         </div>
+
+        {isMobileRuntime() && (
+          <DeviceRemovalNotice devices={projection.devices} onSelect={inspect} />
+        )}
 
         {revoked ? <CurrentDeviceRevocationNotice /> : local === undefined ? (
           <HubEmptyState

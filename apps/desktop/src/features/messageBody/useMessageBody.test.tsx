@@ -10,8 +10,8 @@ import { useMessageBody } from "./useMessageBody";
 
 const previews = vi.hoisted(() => ({ on: true }));
 
-vi.mock("./linkPolicyStore", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./linkPolicyStore")>()),
+vi.mock("./linkPreviewsSettingsStore", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./linkPreviewsSettingsStore")>()),
   usePreviewsEnabled: () => previews.on,
 }));
 

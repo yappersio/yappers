@@ -252,7 +252,7 @@ impl DesktopState {
         {
             gate.enter().await;
         }
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.network_operation_is_current(context) {
             return Err(DesktopStateError::FriendNetworkUnavailable);
         }
@@ -405,7 +405,7 @@ impl DesktopState {
             gates.before_commit.clone()
         })
         .await;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.network_operation_is_current(context) {
             return Err(DesktopStateError::FriendNetworkUnavailable);
         }
@@ -480,7 +480,7 @@ impl DesktopState {
             gates.before_commit.clone()
         })
         .await;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.network_operation_is_current(context) {
             return Err(DesktopStateError::FriendNetworkUnavailable);
         }

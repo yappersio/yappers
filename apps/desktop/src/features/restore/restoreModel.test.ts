@@ -40,7 +40,8 @@ describe("the restore step (#32/#34)", () => {
       { deviceId: "b", deviceGeneration: 1, name: null, platform: null, lastSeenMs: 5, unused: false, inactive: false },
     ])]).toEqual(["a"]);
     const devices = [device("local", { isLocal: true, unused: true }), device("old", { unused: true }),
-      device("gone", { unused: true, status: "revoked" }), device("used")];
+      device("gone", { unused: true, status: "revoked" }), device("removing", { unused: true, removal: "removing" }),
+      device("used")];
     expect(unusedDevices(devices).map((entry) => entry.deviceId)).toEqual(["old"]);
   });
 

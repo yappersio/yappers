@@ -382,6 +382,7 @@ describe("scopedRoleListed", () => {
       requestGeneration: 1,
       errorCode: null,
       roles,
+      offers: [],
     });
     scopedSpaceQueryStore.getState().replace(scopedRolesKey(SPACE_ID), entry([MODERATORS]));
     expect(scopedRoleListed(SPACE_ID, MODERATORS.roleId)).toBe(true);

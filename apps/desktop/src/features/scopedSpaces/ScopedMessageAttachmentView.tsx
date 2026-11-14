@@ -1,7 +1,8 @@
 import { Download, X } from "lucide-react";
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { scopedExportAttachment, previewScopedAttachment } from "../../bridge/scopedAttachmentsBridge";
+import { attachmentDownloadProgress } from "../../bridge/downloadsBridge";
 import { mobileAttachmentRuntime, viewMobileExport } from "../../shared/platform/mobileAttachmentActions";
 import { loadStoredAttachmentImage } from "../../shared/ui/viewer/attachmentImageLoader";
 import { attachmentSafetyKey, cachedAttachmentSafety, invalidateAttachmentSafety } from "../../bridge/attachmentSafetyBridge";
@@ -13,7 +14,7 @@ import { attachmentMetadataSnapshot, newcomerRiskyFile, NEWCOMER_HOLD_MS, type A
 import { useDecor } from "../../shared/theme/decorSlots";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import { HubAttachmentCard } from "../../shared/ui/composite/HubAttachmentCard";
-import { HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { toast } from "../../shared/ui/overlay/toast";
@@ -27,7 +28,7 @@ import { InlineAttachmentMedia } from "../../shared/ui/viewer/InlineAttachmentMe
 import { downloadFraction, downloadKey, markDownloadSaved, type DownloadFile } from "../downloads/downloadsStore";
 import { downloadRunningLine } from "../downloads/downloadText";
 import { trackDownload, useDownloadEntry } from "../downloads/trackDownload";
-import { cancelScopedAttachmentFetch, cancelScopedAttachmentWait, downloadScopedAttachment, saveScopedAttachment } from "./scopedAttachmentReceiveActions";
+import { cancelScopedAttachmentFetch, cancelScopedAttachmentWait, downloadScopedAttachment, retryScopedAttachmentWait, saveScopedAttachment } from "./scopedAttachmentReceiveActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
 import { scopedAttachmentCardState } from "./scopedTimelineAdapter";
@@ -139,6 +140,8 @@ export function ScopedMessageAttachmentView({
   const Texture = useDecor("Texture");
   const [exporting, setExporting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const [liveReceivedBytes, setLiveReceivedBytes] = useState<number | null>(null);
   const [note, setNote] = useState<{ tone: "danger"; text: string } | null>(null);
   const [viewer, setViewer] = useState<"never" | "open" | "closed">("never");
   const openRef = useRef<HTMLButtonElement | null>(null);
@@ -157,9 +160,47 @@ export function ScopedMessageAttachmentView({
     generation.current += 1;
     setExporting(false);
     setCancelling(false);
+    setRetrying(false);
     setNote(null);
     return () => { generation.current += 1; };
   }, [actionTarget.key]);
+
+  // #212: a wait being retried reports its live bytes; the card reads them while `wait.retrying`.
+  const waitRetrying = attachment.wait?.retrying === true;
+  useEffect(() => {
+    if (!waitRetrying) {
+      setLiveReceivedBytes(null);
+      return;
+    }
+    let live = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const read = async () => {
+      try {
+        const reports = await attachmentDownloadProgress();
+        if (!live) return;
+        const report = reports.find((row) => row.kind === "space" && row.id === attachment.originOperationId);
+        if (report !== undefined) setLiveReceivedBytes(report.receivedBytes);
+      } catch {
+        // The next read tries again; the card keeps its last known bytes.
+      }
+      if (live) timer = setTimeout(read, 1_000);
+    };
+    void read();
+    return () => {
+      live = false;
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [attachment.originOperationId, waitRetrying]);
+
+  async function retryWait(): Promise<void> {
+    if (retrying || !actionTarget.isCurrent()) return;
+    const mine = generation.current;
+    setRetrying(true);
+    const result = await retryScopedAttachmentWait(spaceId, channelId, attachment.originOperationId);
+    if (mine !== generation.current) return;
+    setRetrying(false);
+    if (!result.ok) toast.show({ tone: "danger", title: text.errorMessage(result.errorCode) });
+  }
 
   async function download(purpose: AttachmentFetchPurpose, expected: ExpectedAttachmentMetadata): Promise<boolean> {
     if (!actionTarget.isCurrent()) return false;
@@ -270,14 +311,17 @@ export function ScopedMessageAttachmentView({
       break;
     case "waiting":
       action = (
-        <HubIconButton
-          label={text.attachmentCancelWait}
-          size="md"
-          icon={cancelling ? <HubSpinner size={16} /> : <X aria-hidden="true" />}
-          aria-busy={cancelling || undefined}
-          aria-disabled={cancelling || undefined}
-          onClick={() => void cancelWait()}
-        />
+        <HubButton
+          type="button"
+          variant="secondary"
+          size="sm"
+          busy={retrying}
+          busyLabel={text.attachmentRetry}
+          disabled={retrying || waitRetrying}
+          onClick={() => void retryWait()}
+        >
+          {waitRetrying ? text.attachmentRetryingShort : text.attachmentRetry}
+        </HubButton>
       );
       break;
     case "pending":
@@ -293,6 +337,19 @@ export function ScopedMessageAttachmentView({
   }
 
   // The size, then the status: on this device, or the share done and the speed while it downloads.
+  const wait = attachment.wait;
+  const receivedBytes = liveReceivedBytes ?? wait?.receivedBytes ?? 0;
+  const waitMessage = wait === null || wait === undefined
+    ? text.attachmentWaitingHolder
+    : waitRetrying
+      ? text.attachmentRetrying(
+        formatBytes(receivedBytes, localeTag, messages.common.units),
+        formatBytes(attachment.ciphertextBytes, localeTag, messages.common.units),
+      )
+      : text.attachmentPaused(
+        formatBytes(receivedBytes, localeTag, messages.common.units),
+        formatBytes(attachment.ciphertextBytes, localeTag, messages.common.units),
+      );
   const meta = [
     formatBytes(attachment.plaintextBytes, localeTag, messages.common.units),
     attachment.state === "available" ? text.attachmentSavedOffline : "",
@@ -306,6 +363,7 @@ export function ScopedMessageAttachmentView({
       automaticDownloadId={`space:${attachment.originOperationId}`}
       source={viewerSource} available={attachment.state === "available"} downloadable={automatic && attachment.state === "not_downloaded"}
       download={download} onOpen={() => setViewer("open")}
+      cancelAutomaticFetch={() => void cancelScopedAttachmentFetch(spaceId, channelId, attachment.originOperationId)}
       thumbnail={(live, reducedMotion) => loadStoredAttachmentImage(attachment, { kind: "spaceChannel", spaceId, channelId,
         createOperationId, originOperationId: attachment.originOperationId }, live, reducedMotion, 1024)}>
     {(slots) => (
@@ -314,6 +372,7 @@ export function ScopedMessageAttachmentView({
       data-scope="space-attachment"
       data-part="root"
       data-attachment-state={attachment.state}
+      data-attachment-retrying={waitRetrying ? "" : undefined}
       data-variant={slots.variant}
       className="hub-has-scope hub-scope-space-attachment hub-has-part hub-part-root"
     >
@@ -340,7 +399,7 @@ export function ScopedMessageAttachmentView({
         action={action}
         progress={running === undefined ? null : downloadFraction(running)}
         message={held ? { tone: "neutral", text: text.attachmentNewcomerHeld }
-          : attachment.state === "waiting" ? { tone: "neutral", text: text.attachmentWaitingHolder } : note}
+          : attachment.state === "waiting" ? { tone: "neutral", text: waitMessage } : note}
         messageContent={<AttachmentSafetyNotice fileName={attachment.fileName} safety={safety} compact />}
       />
       {viewer !== "never" && (

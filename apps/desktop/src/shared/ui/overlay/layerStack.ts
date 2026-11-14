@@ -486,9 +486,11 @@ export const layerStack: LayerStack = createLayerStack(browserHost);
 
 /**
  * Moves focus back after a layer closes: to its opener while that is still
- * connected and usable. A stale inner layer preserves focus already restored
- * elsewhere; otherwise use the owner's fallback, then the route's
- * `[data-route-focus-fallback]` (design-system 7.2, 8.3).
+ * connected and usable. Focus already on a usable control stays there -- an
+ * outside press on the composer or another input/button closes the panel
+ * without pulling focus back (#221) -- while a stale inner layer preserves
+ * focus restored elsewhere; otherwise use the owner's fallback, then the
+ * route's `[data-route-focus-fallback]` (design-system 7.2, 8.3).
  */
 export function returnFocus(opener: HTMLElement | null, fallback?: () => HTMLElement | null): void {
   const usable = (element: Element | null | undefined): boolean => {
@@ -504,6 +506,9 @@ export function returnFocus(opener: HTMLElement | null, fallback?: () => HTMLEle
     const visibility = getComputedStyle(element).visibility;
     return visibility !== "hidden" && visibility !== "collapse";
   };
+  // An outside press that focused a control of its own keeps it; Escape and the layer's own close
+  // button leave focus on the closing surface, so the opener wins.
+  if (usable(document.activeElement)) return;
   if (opener !== null && usable(opener)) {
     opener.focus({ preventScroll: true });
     return;

@@ -123,6 +123,12 @@ pub fn verify_signed_before_device_removal(
     if body.author_account_id != authority.account_id() {
         return Err(ScopedSupportSignatureError::AccountAuthorityMismatch);
     }
+    // ADR 0063 F7: a title record is its account's, vouched for by its root
+    // signature ([`verify_space_title_record_provenance`]); no device
+    // removal takes it.
+    if hub_core::room_scoped_control::is_title_record(operation) {
+        return Ok(());
+    }
     match authority.device_removed_at(body.author_device_id, body.author_device_generation) {
         Some(removed_at_ms) if body.created_at_ms >= removed_at_ms => {
             Err(ScopedSupportSignatureError::SignedAfterDeviceRemoval)
@@ -163,6 +169,24 @@ pub fn verify_device_past_fix_provenance(
     Ok(())
 }
 
+/// ADR 0063 F7: an ownership offer, acceptance or close carries its author
+/// account's root signature over its title record. A title record without a
+/// valid one is refused and never stored; every other operation passes. A
+/// title kind whose signed digest cannot be built is refused too, so the
+/// check fails closed.
+pub fn verify_space_title_record_provenance(
+    operation: &SignedRoomScopedOperation,
+) -> Result<(), ScopedSupportSignatureError> {
+    if !hub_core::room_scoped_control::is_title_record(operation) {
+        return Ok(());
+    }
+    if hub_core::room_scoped_control::SpaceTitleRecordSigned::of_operation(operation).is_none() {
+        return Err(ScopedSupportSignatureError::InvalidTitleRecordSignature);
+    }
+    hub_crypto::governance::verify_space_title_record(operation)
+        .map_err(|_| ScopedSupportSignatureError::InvalidTitleRecordSignature)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ScopedSupportSignatureError {
     #[error("invalid scoped support record")]
@@ -189,4 +213,8 @@ pub enum ScopedSupportSignatureError {
     /// ADR 0062 H1: a past fix signed by a device its account removed.
     #[error("a past fix is signed by a removed device")]
     DevicePastFixByRemovedDevice,
+    /// ADR 0063 F7: an ownership offer or acceptance without its author
+    /// account's valid root signature.
+    #[error("an ownership record lacks its account's root signature")]
+    InvalidTitleRecordSignature,
 }

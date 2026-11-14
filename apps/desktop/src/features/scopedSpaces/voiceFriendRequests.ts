@@ -12,7 +12,7 @@ import type { AppSnapshot } from "../../bridge/backend";
 import { toast } from "../../shared/ui/overlay/toast";
 import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
 
-import { runMemberFriendRequest } from "./memberRelation";
+import { runMemberFriendRequest, type MemberFriendRequestResult } from "./memberRelation";
 
 /** Whom a friend request is on its way to. */
 export interface VoiceFriendRequestState {
@@ -32,6 +32,7 @@ export interface VoiceFriendRequest {
     sent(name: string): string;
     failed(name: string): string;
     error(code: string): string;
+    notice(kind: "queued" | "retry_later"): { title: string; description: string };
   };
 }
 
@@ -41,7 +42,7 @@ export interface VoiceFriendRequestDependencies {
     accountId: string,
     localName: string | null,
     onSnapshot: (snapshot: AppSnapshot) => void,
-  ): Promise<string | null>;
+  ): Promise<MemberFriendRequestResult>;
   announce(message: string): void;
   warn(refusal: { title: string; description: string; dedupeKey: string }): void;
 }
@@ -77,9 +78,9 @@ export function createVoiceFriendRequests(
     const { accountId, name, text } = request;
     if (store.getState().sending.has(accountId)) return;
     mark(accountId, true);
-    let errorCode: string | null;
+    let result: MemberFriendRequestResult;
     try {
-      errorCode = await dependencies.request(
+      result = await dependencies.request(
         request.spaceId,
         accountId,
         request.localName,
@@ -88,13 +89,20 @@ export function createVoiceFriendRequests(
     } finally {
       mark(accountId, false);
     }
-    if (errorCode === null) {
+    if (result.notice !== null) {
+      dependencies.warn({
+        ...text.notice(result.notice),
+        dedupeKey: `voice-friend-request:${accountId}`,
+      });
+      return;
+    }
+    if (result.errorCode === null) {
       dependencies.announce(text.sent(name));
       return;
     }
     dependencies.warn({
       title: text.failed(name),
-      description: text.error(errorCode),
+      description: text.error(result.errorCode),
       dedupeKey: `voice-friend-request:${accountId}`,
     });
   }

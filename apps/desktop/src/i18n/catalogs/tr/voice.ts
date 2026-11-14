@@ -117,6 +117,10 @@ export const voiceMessages: MessageCatalog["voice"] = {
         return "Bağlantın zorlanıyor: aynı anda daha az kişiyi duyuyorsun.";
       case "reconnecting":
         return "Ses yeniden bağlanıyor…";
+      case "links_down":
+        return "Yeniden bağlanıyor…";
+      case "connection_lost":
+        return "Arama bitti: bağlantı koptu";
     }
   },
   mediaError: (code: ScopedVoiceMediaError): string => commandErrorMessage("tr", code, "voice.mediaError"),

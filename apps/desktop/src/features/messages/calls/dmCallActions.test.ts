@@ -280,6 +280,18 @@ describe("startDmCall", () => {
     expect(store.getState().state).toBe(before);
   });
 
+  it("shows the declined try-later refusal and keeps the call button usable", async () => {
+    const store = activeStore();
+    vi.mocked(dmCallStart).mockRejectedValue({ code: "dm_call_declined_try_later" });
+    const { deps: value, notices } = deps();
+
+    await startDmCall(store, PEER, false, value);
+
+    expect(notices).toEqual([{ tone: "warning", title: "Declined. Try again later." }]);
+    expect(store.getState().pending).toBeNull();
+    expect(store.getState().state.call).toBeNull();
+  });
+
   it("does not start a call without an account", async () => {
     const store = createDmCallStore();
     await startDmCall(store, PEER, false, deps().deps);

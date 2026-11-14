@@ -149,8 +149,8 @@ export function canModerateScopedMember(
   return !member.isOwner && (!member.isAdmin || standing.isOwner);
 }
 
-/** Whether a member row offers "Transfer ownership" (S38): only the owner hands the Space over, to another member. */
-export function canTransferScopedOwnership(
+/** Whether a member row offers "Offer ownership" (ADR 0063): only the owner offers the Space, to another member. */
+export function canOfferScopedOwnership(
   standing: ScopedLocalStanding,
   member: ScopedSpaceMember,
 ): boolean {
@@ -164,7 +164,7 @@ export type ScopedMemberMenuAction =
   | "cutUse"
   | "appointAdmin"
   | "removeAdmin"
-  | "transferOwnership";
+  | "offerOwnership";
 
 /**
  * What another member's row menu offers the local account, in menu order:
@@ -172,7 +172,7 @@ export type ScopedMemberMenuAction =
  * moderation standing allows them and
  * `canModerateScopedMember` lets them reach this row, a `manage_roles` holder's
  * "Cut use of the last role change" (P-SPACE-AUTHZ section 4), then the
- * owner's "Make Admin" or "Remove Admin" and "Transfer ownership". Nothing on the local
+ * owner's "Make Admin" or "Remove Admin" and "Offer ownership". Nothing on the local
  * account's own row or the owner's, and nothing before the standing is known
  * (`moderation` null) -- S36a's own rule for the member panel.
  */
@@ -192,7 +192,7 @@ export function scopedMemberMenuActions(
   if (canAppointScopedAdmin(standing, member)) {
     actions.push(member.isAdmin ? "removeAdmin" : "appointAdmin");
   }
-  if (canTransferScopedOwnership(standing, member)) actions.push("transferOwnership");
+  if (canOfferScopedOwnership(standing, member)) actions.push("offerOwnership");
   return actions;
 }
 

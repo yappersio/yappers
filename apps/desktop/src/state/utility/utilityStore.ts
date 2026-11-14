@@ -111,7 +111,7 @@ export type ModalDescriptor =
     }
   | {
       kind: "person-profile";
-      target: { accountId: string; peerAccountId: string };
+      target: { accountId: string; peerAccountId: string; spaceId?: string };
       origin: "person-profile-trigger";
     }
 
@@ -177,7 +177,7 @@ export const modalDescriptorRegistry: ModalDescriptorRegistry = {
   },
   "person-profile": {
     origins: ["person-profile-trigger"],
-    targetIsValid: isConversationTarget,
+    targetIsValid: isPersonProfileTarget,
     focusTarget: () => null,
   },
   "dock-folder-rename": {
@@ -324,6 +324,20 @@ function isConversationTarget(
     hasExactKeys(value, ["accountId", "peerAccountId"]) &&
     hasNonEmptyString(value, "accountId") &&
     hasNonEmptyString(value, "peerAccountId")
+  );
+}
+
+/** A person profile opened from a Space may carry the Space it was opened from (#224). */
+function isPersonProfileTarget(
+  value: unknown,
+): value is { accountId: string; peerAccountId: string; spaceId?: string } {
+  return (
+    isRecord(value) &&
+    (hasExactKeys(value, ["accountId", "peerAccountId"]) ||
+      hasExactKeys(value, ["accountId", "peerAccountId", "spaceId"])) &&
+    hasNonEmptyString(value, "accountId") &&
+    hasNonEmptyString(value, "peerAccountId") &&
+    (value.spaceId === undefined || hasNonEmptyString(value, "spaceId"))
   );
 }
 

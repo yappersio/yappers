@@ -15,6 +15,12 @@ export const SPACES_ADMIN_SCENARIOS = [
     crowd: true,
     route: `/spaces/${spaceId("crowd-large-space")}`,
   },
+  {
+    id: "spaces-members-500-timeline",
+    world: "default",
+    crowd: true,
+    route: `/spaces/${spaceId("crowd-large-space")}/channels/${channelId("crowd-large-space", "general")}`,
+  },
   { id: "spaces-space-settings", world: "default", route: `/spaces/${spaceId("tokyo")}` },
   // R7-4: a member's view of Film Club's relays, with the trust switch; in privacy mode with
   // its hint, and outside it without.
@@ -26,6 +32,49 @@ export const SPACES_ADMIN_SCENARIOS = [
       { kind: "click", role: "button", nameKey: "scopedSpaces.relays.title" },
       { kind: "wait", ms: 700 },
     ],
+  },
+  // ADR 0063: the owner's waiting offer in Space settings, and the heir's notice on the Space.
+  {
+    id: "ownership-offer-owner",
+    world: "ownership-offer-owner",
+    route: `/spaces/${spaceId("istanbul")}`,
+    steps: [
+      { kind: "click-target", selector: '[data-scope="space-nav"] [data-part="actions"] button[aria-haspopup="menu"]' },
+      { kind: "wait", ms: 300 },
+      { kind: "click", role: "menuitem", nameKey: "scopedSpaces.spaceSettings" },
+      { kind: "wait", ms: 700 },
+      { kind: "click-target", selector: '[data-space-settings] [data-section="members"]' },
+      { kind: "wait", ms: 700 },
+      { kind: "scroll-target", selector: '[data-part="offer"]' },
+      { kind: "wait", ms: 500 },
+    ],
+  },
+  {
+    id: "ownership-offer-heir",
+    world: "ownership-offer-heir",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+    steps: [{ kind: "wait", ms: 700 }],
+  },
+  {
+    id: "ownership-offer-heir-inbox",
+    world: "ownership-offer-heir",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+    steps: [
+      { kind: "click-target", selector: "[data-inbox-bell]" },
+      { kind: "wait", ms: 700 },
+    ],
+  },
+  {
+    id: "ownership-accepted",
+    world: "ownership-accepted",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+    steps: [{ kind: "wait", ms: 700 }],
+  },
+  {
+    id: "ownership-declined",
+    world: "ownership-declined",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+    steps: [{ kind: "wait", ms: 700 }],
   },
   {
     id: "space-relays-trust-changed",
@@ -51,6 +100,28 @@ export const SPACES_ADMIN_SCENARIOS = [
     world: "default",
     route: tokyo,
     steps: [
+      { kind: "click", role: "button", nameKey: "scopedSpaces.joinRequestsReview" },
+      { kind: "wait", ms: 900 },
+    ],
+  },
+  {
+    id: "identity-join-requests-refused",
+    world: "default",
+    route: tokyo,
+    params: { joinRefused: "3", joinRefusedAt: "1784893700000" },
+    steps: [
+      { kind: "click", role: "button", nameKey: "scopedSpaces.joinRequestsReview" },
+      { kind: "wait", ms: 900 },
+    ],
+  },
+  {
+    id: "identity-join-requests-refused-mobile",
+    world: "default",
+    route: tokyo,
+    params: { joinRefused: "3", joinRefusedAt: "1784893700000" },
+    steps: [
+      { kind: "click", role: "button", nameKey: "scopedSpaces.members" },
+      { kind: "wait", ms: 700 },
       { kind: "click", role: "button", nameKey: "scopedSpaces.joinRequestsReview" },
       { kind: "wait", ms: 900 },
     ],

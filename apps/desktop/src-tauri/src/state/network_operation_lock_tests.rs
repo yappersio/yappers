@@ -117,7 +117,7 @@ async fn stale_delivery_retry_and_cancel_results_do_not_publish_state() {
         timeout(COMMAND_WAIT, retry_gate.wait_until_entered())
             .await
             .expect("delivery retry must reach its commit gate");
-        let retry_operation = pair.state_a.operations.lock().await;
+        let retry_operation = pair.state_a.operations.write().await;
         pair.state_a.begin_network_generation();
         let retry_revision = pair.state_a.revision();
         let retry_condition = pair.state_a.network_diagnostic_condition();
@@ -150,7 +150,7 @@ async fn stale_delivery_retry_and_cancel_results_do_not_publish_state() {
         timeout(COMMAND_WAIT, cancel_gate.wait_until_entered())
             .await
             .expect("delivery cancel must reach its commit gate");
-        let cancel_operation = pair.state_a.operations.lock().await;
+        let cancel_operation = pair.state_a.operations.write().await;
         pair.state_a.begin_network_generation();
         let cancel_revision = pair.state_a.revision();
         let cancel_condition = pair.state_a.network_diagnostic_condition();
@@ -469,7 +469,7 @@ async fn stale_pairing_approval_result_does_not_publish_state() {
         timeout(COMMAND_WAIT, gate.wait_until_entered())
             .await
             .expect("pairing approval must reach its commit gate");
-        let operation = fixture.owner.operations.lock().await;
+        let operation = fixture.owner.operations.write().await;
         fixture.owner.begin_network_generation();
         let revision = fixture.owner.revision();
         let condition = fixture.owner.network_diagnostic_condition();
@@ -598,7 +598,7 @@ async fn stale_contact_mutation_result_does_not_publish_state() {
         timeout(COMMAND_WAIT, ignore_gate.wait_until_entered())
             .await
             .expect("contact ignore must reach its commit gate");
-        let ignore_operation = pair.state_b.operations.lock().await;
+        let ignore_operation = pair.state_b.operations.write().await;
         pair.state_b.begin_network_generation();
         let ignore_revision = pair.state_b.revision();
         let ignore_condition = pair.state_b.network_diagnostic_condition();
@@ -633,7 +633,7 @@ async fn stale_contact_mutation_result_does_not_publish_state() {
         timeout(COMMAND_WAIT, block_gate.wait_until_entered())
             .await
             .expect("contact block must reach its commit gate");
-        let block_operation = pair.state_b.operations.lock().await;
+        let block_operation = pair.state_b.operations.write().await;
         pair.state_b.begin_network_generation();
         let block_revision = pair.state_b.revision();
         let block_condition = pair.state_b.network_diagnostic_condition();
@@ -708,6 +708,74 @@ async fn device_revoke_releases_operations_during_network_refresh() {
     })
     .await
     .expect("device revoke lock extraction test must not hang");
+}
+
+/// #180/DEV-09: a pending removal is written before `remove_devices` answers, so quitting inside
+/// the friends' re-sync wait cannot make the lost device look active again: the next start shows
+/// the removal failed, with Retry where the person has admin access.
+#[tokio::test]
+async fn a_pending_removal_shows_failed_after_the_app_quits_and_reopens() {
+    let fixture = PairingFixture::open().await;
+    timeout(Duration::from_secs(120), async {
+        let approved = fixture
+            .owner
+            .approve_pairing(fixture.pairing_code.clone())
+            .await
+            .unwrap();
+        fixture.wait_for_joiner_ready().await;
+        fixture.joiner.shutdown_network().await;
+        let device = |value: &serde_json::Value| {
+            value["account"]["devices"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|device| device["deviceId"] == approved.paired_device_id)
+                .cloned()
+                .unwrap()
+        };
+        *fixture.owner.removal_resync_override.lock().unwrap() =
+            Some(vec![hub_core::ids::AccountId::from_bytes([7; 32])]);
+        let (response, follow_up) = fixture
+            .owner
+            .remove_devices(vec![(
+                approved.paired_device_id.clone(),
+                approved.paired_device_generation,
+            )])
+            .await
+            .unwrap();
+        let value = serde_json::to_value(&response).unwrap();
+        assert_eq!(value["pending"], 1);
+        assert_eq!(device(&value["snapshot"])["removal"], "removing");
+        // The quit: the background follow-up never runs.
+        drop(follow_up);
+        fixture.owner.shutdown_network().await;
+        fixture.mailbox.shutdown().await;
+        let PairingFixture {
+            _owner_directory: owner_directory,
+            owner,
+            _joiner_directory,
+            joiner,
+            ..
+        } = fixture;
+        drop(joiner);
+        drop(owner);
+
+        let reopened = DesktopState::open_with_network(
+            Some(owner_directory.path()),
+            Some(DesktopNetworkConfig::local()),
+        )
+        .unwrap();
+        let snapshot = serde_json::to_value(reopened.snapshot().unwrap()).unwrap();
+        assert_eq!(
+            device(&snapshot)["status"],
+            "active",
+            "the removal never signed"
+        );
+        assert_eq!(device(&snapshot)["removal"], "failed");
+        reopened.shutdown_network().await;
+    })
+    .await
+    .expect("a pending removal must survive a quit as failed");
 }
 
 /// #180: "Remove unused devices" returns once the signed removal is durable here. It waits
@@ -867,7 +935,7 @@ async fn stale_device_revoke_result_does_not_publish_state() {
         timeout(COMMAND_WAIT, gate.wait_until_entered())
             .await
             .expect("device revoke must reach its commit gate");
-        let operation = fixture.owner.operations.lock().await;
+        let operation = fixture.owner.operations.write().await;
         fixture.owner.begin_network_generation();
         let revision = fixture.owner.revision();
         let condition = fixture.owner.network_diagnostic_condition();

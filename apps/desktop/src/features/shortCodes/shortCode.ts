@@ -157,6 +157,8 @@ const INLINE_CODE_ERRORS = new Set([
   "code_wrong_kind",
   "code_target_changed",
   "own_friend_code",
+  // #224: now only an unusable invite, so it belongs under the code field.
+  "member_friend_code_unavailable",
 ]);
 
 /** Whether a command's error code belongs in the code field's own line (pure). */

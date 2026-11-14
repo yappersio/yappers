@@ -48,7 +48,8 @@ use crate::{
         ROOM_DEVICE_PAST_TOPS, ROOM_GOVERNANCE_CHECKPOINT_ACTION_BYTES, ROOM_ICON_ID_BYTES,
         ROOM_MESSAGE_APPROVED_ACTION_BYTES, ROOM_MESSAGE_PINNED_ACTION_BYTES,
         ROOM_MESSAGE_UNPINNED_ACTION_BYTES, ROOM_OBSERVED_UNBAN_ACTION_BYTES,
-        ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES, ROOM_REVOCATION_CUTOFF_ACTION_BYTES,
+        ROOM_OWNERSHIP_ACCEPTED_ACTION_BYTES, ROOM_OWNERSHIP_OFFER_CLOSED_ACTION_BYTES,
+        ROOM_OWNERSHIP_OFFERED_ACTION_BYTES, ROOM_REVOCATION_CUTOFF_ACTION_BYTES,
         ROOM_ROLE_ASSIGNED_ACTION_BYTES, ROOM_ROLE_DEFINED_ACTION_BYTES,
         ROOM_ROLE_DELETED_ACTION_BYTES, ROOM_ROLE_UNASSIGNED_ACTION_BYTES,
         ROOM_ROLE_UPDATED_ACTION_BYTES, ROOM_SCOPED_CHAIN_CUTOFFS, ROOM_SCOPED_CONTROL_BODY_BYTES,
@@ -61,7 +62,7 @@ use crate::{
         ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES, ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
         ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES, ROOM_WORD_FILTER_ENTRY_BYTES,
         ROOM_WORD_FILTER_PAGE_ENTRIES, ROOM_WORD_FILTER_PAGES, ROOM_WORD_FILTER_PRESETS,
-        ROOM_WORD_FILTER_SET_ACTION_BYTES, SMALL_EXTENSION_BYTES,
+        ROOM_WORD_FILTER_SET_ACTION_BYTES, SMALL_EXTENSION_BYTES, SPACE_TITLE_RECORD_SIGNED_BYTES,
     },
     room::RoomName,
     room_category::RoomCategoryIdBody,
@@ -221,11 +222,13 @@ open_kind!(
     // Code 34 (DEVICE_REVOKED, a room-level device loss) is retired and
     // reserved, above: ADR 0062 closes a removed device's future through its
     // account's signed governance and never re-judges its past in a Space.
-    // ADR 0055 plan slice S38: the owner hands the Space to another member,
-    // in SPACE_GOVERNANCE beside the Admin controls only the owner authors.
-    // Each channel records what it takes from the old owner through a
-    // REVOCATION_CUTOFF naming it, as for an Admin removal.
-    OWNERSHIP_TRANSFERRED = 35,
+    // ADR 0063: the owner offers the Space to another member, in
+    // SPACE_GOVERNANCE beside the Admin controls only the owner authors; the
+    // heir's OWNERSHIP_ACCEPTED (59) moves it, and either side closes the
+    // offer (61). Each channel records what an acceptance takes from the old
+    // owner through a REVOCATION_CUTOFF naming it, as for an Admin removal.
+    // Odd codes: they change who owns the Space.
+    OWNERSHIP_OFFERED = 35,
     // Test round 1, T34: the Space's word filter -- its settings and its
     // entries, a page at a time -- in SPACE_GOVERNANCE, since every member
     // enforces it; a moderator's approval of a message it holds, in the
@@ -260,7 +263,9 @@ open_kind!(
     CHANNEL_PERMISSION_SYNC_SET = 55,
     // ADR 0062 R3: a sibling fixes a removed device's past in SPACE_GOVERNANCE.
     // Odd: it changes what counts.
-    DEVICE_PAST_FIXED = 57
+    DEVICE_PAST_FIXED = 57,
+    OWNERSHIP_ACCEPTED = 59,
+    OWNERSHIP_OFFER_CLOSED = 61
 );
 // Test round 1, T34: how a word-filter entry matches -- a whole word, or a
 // word's start, for suffixed forms -- and what a match does: masks the
@@ -558,10 +563,28 @@ canonical!(
     ROOM_ADMIN_REMOVED_ACTION_BYTES
 );
 canonical!(
-    RoomOwnershipTransferredAction,
-    "room-ownership-transferred-action-v1",
-    ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES
+    RoomOwnershipOfferedAction,
+    "room-ownership-offered-action-v1",
+    ROOM_OWNERSHIP_OFFERED_ACTION_BYTES
 );
+canonical!(
+    RoomOwnershipAcceptedAction,
+    "room-ownership-accepted-action-v1",
+    ROOM_OWNERSHIP_ACCEPTED_ACTION_BYTES
+);
+canonical!(
+    RoomOwnershipOfferClosedAction,
+    "room-ownership-offer-closed-action-v1",
+    ROOM_OWNERSHIP_OFFER_CLOSED_ACTION_BYTES
+);
+impl private::Sealed for SpaceTitleRecordSigned {}
+impl CanonicalBody for SpaceTitleRecordSigned {
+    const BODY_NAME: &'static str = "space-title-record-signed-v1";
+    const MAX_BODY_BYTES: usize = SPACE_TITLE_RECORD_SIGNED_BYTES;
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        Ok(())
+    }
+}
 impl private::Sealed for RoomScopedGenesisIdBody {}
 impl CanonicalBody for RoomScopedGenesisIdBody {
     const BODY_NAME: &'static str = "room-scoped-genesis-id-body-v1";
@@ -581,7 +604,7 @@ fn takes_statement_free(action: &DecodedRoomScopedControlAction) -> bool {
         | DecodedRoomScopedControlAction::RoleUnassigned(_)
         | DecodedRoomScopedControlAction::AdminRemoved(_)
         | DecodedRoomScopedControlAction::ChannelAccessRevoked(_)
-        | DecodedRoomScopedControlAction::OwnershipTransferred(_)
+        | DecodedRoomScopedControlAction::OwnershipAccepted(_)
         | DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_)
         | DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_)
         | DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(_) => true,
@@ -800,10 +823,10 @@ pub enum RoomScopedRoleContextError {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum RoomOwnershipTransferContextError {
-    #[error("ownership transfer context has the wrong control action")]
+pub enum RoomOwnershipContextError {
+    #[error("ownership record context has the wrong control action")]
     WrongAction,
-    #[error("ownership transfer names its own author as the new owner")]
+    #[error("ownership record does not bind its offer, heir or room")]
     BindingMismatch,
     #[error(transparent)]
     Control(#[from] RoomScopedControlDecodeError),

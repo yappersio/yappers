@@ -181,6 +181,7 @@ export function ModalAccountHost({
         key={modal.sessionId}
         accountId={target.accountId}
         peerAccountId={target.peerAccountId}
+        spaceId={target.spaceId}
         contact={
           account.contacts.find((candidate) => candidate.accountId === target.peerAccountId) ??
           null

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { AppSnapshot } from "../../bridge/backend";
 
+import type { MemberFriendRequestResult } from "./memberRelation";
 import {
   createVoiceFriendRequests,
   type VoiceFriendRequest,
@@ -11,6 +12,7 @@ import {
 const SPACE_ID = "1".repeat(64);
 const MERT = "5".repeat(64);
 const LENA = "6".repeat(64);
+const DELIVERED: MemberFriendRequestResult = { errorCode: null, notice: null };
 
 function deferred<Value>() {
   let resolve!: (value: Value) => void;
@@ -27,7 +29,7 @@ async function flush() {
 }
 
 function harness() {
-  const answers: Array<ReturnType<typeof deferred<string | null>>> = [];
+  const answers: Array<ReturnType<typeof deferred<MemberFriendRequestResult>>> = [];
   const request = vi.fn(
     (
       _spaceId: string,
@@ -35,7 +37,7 @@ function harness() {
       _localName: string | null,
       _onSnapshot: (snapshot: AppSnapshot) => void,
     ) => {
-      const answer = deferred<string | null>();
+      const answer = deferred<MemberFriendRequestResult>();
       answers.push(answer);
       return answer.promise;
     },
@@ -57,6 +59,7 @@ function friendRequest(accountId: string, name: string): VoiceFriendRequest {
       sent: (who) => `sent to ${who}`,
       failed: (who) => `failed for ${who}`,
       error: (code) => `because ${code}`,
+      notice: (kind) => ({ title: `${kind} title`, description: `${kind} detail` }),
     },
   };
 }
@@ -68,7 +71,7 @@ describe("Add friend from a voice participant's menu", () => {
     expect(request).toHaveBeenCalledWith(SPACE_ID, MERT, "Deniz", expect.any(Function));
     expect(requests.store.getState().sending.has(MERT)).toBe(true);
 
-    answers[0]?.resolve(null);
+    answers[0]?.resolve(DELIVERED);
     await sending;
     expect(requests.store.getState().sending.has(MERT)).toBe(false);
     expect(announce).toHaveBeenCalledWith("sent to Mert");
@@ -82,7 +85,7 @@ describe("Add friend from a voice participant's menu", () => {
     await second;
     expect(request).toHaveBeenCalledTimes(1);
 
-    answers[0]?.resolve(null);
+    answers[0]?.resolve(DELIVERED);
     await first;
     expect(requests.store.getState().sending.size).toBe(0);
   });
@@ -90,18 +93,18 @@ describe("Add friend from a voice participant's menu", () => {
   it("can be asked again once the answer came", async () => {
     const { requests, request, answers } = harness();
     const first = requests.send(friendRequest(MERT, "Mert"));
-    answers[0]?.resolve("friend_request_unreachable");
+    answers[0]?.resolve({ errorCode: "friend_request_unreachable", notice: null });
     await first;
     const second = requests.send(friendRequest(MERT, "Mert"));
     expect(request).toHaveBeenCalledTimes(2);
-    answers[1]?.resolve(null);
+    answers[1]?.resolve(DELIVERED);
     await second;
   });
 
   it("raises a refusal as a warning with the reason, since the menu is gone by then", async () => {
     const { requests, announce, warn, answers } = harness();
     const sending = requests.send(friendRequest(MERT, "Mert"));
-    answers[0]?.resolve("profile_required_for_friend_request");
+    answers[0]?.resolve({ errorCode: "profile_required_for_friend_request", notice: null });
     await sending;
     expect(announce).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledWith({
@@ -119,11 +122,11 @@ describe("Add friend from a voice participant's menu", () => {
     expect(request).toHaveBeenCalledTimes(2);
     expect([...requests.store.getState().sending].sort()).toEqual([MERT, LENA].sort());
 
-    answers[1]?.resolve(null);
+    answers[1]?.resolve(DELIVERED);
     await lena;
     expect(requests.store.getState().sending.has(MERT)).toBe(true);
     expect(requests.store.getState().sending.has(LENA)).toBe(false);
-    answers[0]?.resolve(null);
+    answers[0]?.resolve(DELIVERED);
     await mert;
   });
 

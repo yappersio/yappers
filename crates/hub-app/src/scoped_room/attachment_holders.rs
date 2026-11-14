@@ -364,6 +364,13 @@ impl ScopedRoomUseCases {
             .announced
             .holders(room_id, content_id, now_ms)
     }
+
+    /// The number of members the Space's governance names, 0 when it cannot be read.
+    pub(crate) fn space_member_count(&self, room_id: RoomId) -> usize {
+        super::governance::state(&self.app, room_id)
+            .map(|governance| governance.member_count())
+            .unwrap_or(0)
+    }
 }
 
 #[cfg(test)]

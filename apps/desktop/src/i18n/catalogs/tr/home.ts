@@ -85,6 +85,7 @@ export const homeMessages: MessageCatalog["home"] = {
   attention: "Bakman gerekenler",
   recentTitle: "Son hareketler",
   recentNew: "Yeni",
+  recentShowInChat: "Sohbette göster",
   requestsTitle: "Arkadaşlık istekleri",
   requestsAll: (count: number) => `Tümü (${count})`,
   settingsAction: "Ayarlar",

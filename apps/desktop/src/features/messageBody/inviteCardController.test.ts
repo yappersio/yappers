@@ -35,12 +35,16 @@ function deferred<T>() {
 }
 
 function setup(cached: ScopedJoinPreview | null = null) {
-  const loads: { fresh: boolean; pending: ReturnType<typeof deferred<ScopedJoinPreview>> }[] = [];
+  const loads: {
+    fresh: boolean;
+    userAsked: boolean;
+    pending: ReturnType<typeof deferred<ScopedJoinPreview>>;
+  }[] = [];
   const previews = {
     peek: vi.fn(() => cached),
-    load: vi.fn((_link: string, fresh = false) => {
+    load: vi.fn((_link: string, fresh = false, userAsked = false) => {
       const pending = deferred<ScopedJoinPreview>();
-      loads.push({ fresh, pending });
+      loads.push({ fresh, userAsked, pending });
       return pending.promise;
     }),
   };
@@ -53,10 +57,13 @@ function setup(cached: ScopedJoinPreview | null = null) {
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("what a press does once a fresh look has answered", () => {
-  const cases: [InviteAnswer, "join" | "open" | "retry", string][] = [
+  const cases: [InviteAnswer, "join" | "open" | "retry" | "load", string][] = [
     [preview("open"), "join", "prefillJoin"],
     [preview("open"), "open", "stay"],
     [preview("open"), "retry", "stay"],
+    [preview("open"), "load", "stay"],
+    [preview("needsClick"), "load", "stay"],
+    [preview("alreadyMember"), "load", "stay"],
     [preview("alreadyMember"), "join", "openSpace"],
     [preview("alreadyMember"), "open", "openSpace"],
     [preview("alreadyMember"), "retry", "stay"],
@@ -129,7 +136,7 @@ describe("a card that is about to be seen", () => {
 
 describe("pressing the button", () => {
   async function pressed(
-    action: "join" | "open" | "retry",
+    action: "join" | "open" | "retry" | "load",
     fresh: ScopedJoinPreview | "reject",
     cached = preview("open"),
   ) {
@@ -180,6 +187,18 @@ describe("pressing the button", () => {
     expect(openSpace).not.toHaveBeenCalled();
     expect(prefillJoin).not.toHaveBeenCalled();
     expect(controller.store.getState().answer).toMatchObject({ status: "alreadyMember" });
+  });
+
+  it("Load preview looks afresh, shows what it found, and joins or opens nothing", async () => {
+    const standing = await pressed("load", preview("open"), preview("needsClick"));
+    expect(standing.loads.at(-1)?.userAsked).toBe(true);
+    expect(standing.prefillJoin).not.toHaveBeenCalled();
+    expect(standing.openSpace).not.toHaveBeenCalled();
+    expect(standing.controller.store.getState()).toMatchObject({ busy: false, answer: { status: "open" } });
+
+    const member = await pressed("load", preview("alreadyMember"), preview("needsClick"));
+    expect(member.openSpace).not.toHaveBeenCalled();
+    expect(member.controller.store.getState().answer).toMatchObject({ status: "alreadyMember" });
   });
 
   it("goes nowhere when the look fails, and says the card could not check", async () => {

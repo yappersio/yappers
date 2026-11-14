@@ -9,6 +9,7 @@ use fixture::{fixture, setup};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 mod calls;
+mod catch_up;
 mod enrollment;
 mod fixture;
 mod friends;
@@ -22,6 +23,7 @@ mod messages;
 mod offline_signup;
 mod pressure;
 mod push;
+mod relationships;
 mod relay;
 mod restore;
 mod spaces;
@@ -134,7 +136,7 @@ async fn poll(
     matches: impl Fn(&Value) -> bool,
 ) -> Result<Value, String> {
     let deadline = tokio::time::Instant::now()
-        + Duration::from_secs(if matches!(exec.plan.coverage.as_slice(), [22 | 31]) {
+        + Duration::from_secs(if matches!(exec.plan.coverage.as_slice(), [22 | 31 | 32]) {
             180
         } else {
             60
@@ -353,6 +355,8 @@ async fn run_rank(
         27 => pressure::network_restart(exec).await,
         30 => offline_signup::run(exec, stores.ok_or("local stores missing")?).await,
         31 => mailbox_switch::run(exec, stores.ok_or("local stores missing")?).await,
+        32 => catch_up::stale_authority_issue_210(exec).await,
+        33 => relationships::block_across_devices(exec).await,
         _ => Err("coverage rank not implemented".into()),
     }
 }

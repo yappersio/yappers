@@ -16,10 +16,10 @@ use hub_crypto::DeviceKeyBundle;
 use hub_net::{
     EndpointMode, FilesystemBlobStore, IrohEndpoint, IrohEndpointAddr, IrohScopedDialer,
     KnownPeerGroup, LastResortTask, LastResortTimings, RelayChoice, RelayFallbackTask,
-    RelayFallbackTimings, RelayRouteStatus, RelayStatusPublisher, ScopedDialer, ScopedLink,
-    ScopedLinkError, ScopedLinkFuture, ScopedListener, default_relay_map,
-    endpoint_addr_from_device_route, last_resort_relay_map, spawn_last_resort,
-    spawn_relay_fallback,
+    RelayFallbackTimings, RelayLivenessTask, RelayLivenessTimings, RelayRouteStatus,
+    RelayStatusPublisher, ScopedDialer, ScopedLink, ScopedLinkError, ScopedLinkFuture,
+    ScopedListener, default_relay_map, endpoint_addr_from_device_route, last_resort_relay_map,
+    spawn_last_resort, spawn_relay_fallback, spawn_relay_liveness,
 };
 use hub_store::{DeviceRouteSelector, LocalIdentity};
 use tokio::{sync::mpsc, time::Instant};
@@ -1601,22 +1601,28 @@ impl AccountNetworkRuntime {
 }
 
 /// The relay monitors of one runtime: the custom choice's fallback (plan
-/// slice N1), and the last resort (Wave R3), which adds n0's public relays
-/// only while none of ours connects, and never in privacy mode.
+/// slice N1), the last resort (Wave R3), which adds n0's public relays
+/// only while none of ours connects, and never in privacy mode, and the
+/// bundled relays' liveness, which marks one dead while another is home.
 struct RelayMonitors {
     fallback: Option<RelayFallbackTask>,
     last_resort: LastResortTask,
+    liveness: Option<RelayLivenessTask>,
 }
 
 impl RelayMonitors {
-    /// Stops both monitors; an error means one panicked.
+    /// Stops every monitor; an error means one panicked.
     async fn shutdown(self) -> Result<(), tokio::task::JoinError> {
         let last_resort = self.last_resort.shutdown().await;
         let fallback = match self.fallback {
             Some(fallback) => fallback.shutdown().await,
             None => Ok(()),
         };
-        last_resort.and(fallback)
+        let liveness = match self.liveness {
+            Some(liveness) => liveness.shutdown().await,
+            None => Ok(()),
+        };
+        last_resort.and(fallback).and(liveness)
     }
 }
 
@@ -1645,9 +1651,26 @@ fn start_relay_monitors(
         config.relay_status.clone().unwrap_or_default(),
         config.start_on_last_resort,
     );
+    // Privacy mode with the default relays runs this too: the bundled relays
+    // are its own.
+    let liveness = if matches!(config.relays, RelayChoice::Default) {
+        let ours = default_relay_map().urls::<Vec<_>>();
+        if ours.len() >= 2 {
+            Some(spawn_relay_liveness(
+                endpoint.clone(),
+                ours,
+                RelayLivenessTimings::default(),
+            ))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     Some(RelayMonitors {
         fallback,
         last_resort,
+        liveness,
     })
 }
 

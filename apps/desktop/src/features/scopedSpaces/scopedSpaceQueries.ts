@@ -30,7 +30,7 @@ import { marksOfMembers, publishPhotoMarks } from "../../state/photos/personPhot
 
 import { liveScopedSpaces } from "./scopedDeletedSpaces";
 import { patchMemberRows } from "./memberRowPatch";
-import { scopedMemberPaging, setScopedMemberPaging } from "./scopedMemberPaging";
+import { scopedMemberOnScreen, scopedMemberPaging, setScopedMemberPaging } from "./scopedMemberPaging";
 import {
   coalesceLoad,
   isLatestGeneration,
@@ -251,6 +251,11 @@ async function fetchMembersOnce(store: ScopedSpaceQueryStore, spaceId: string): 
   const generation = nextRequestGeneration();
   const current = store.getState().entries[key];
   const members = current?.kind === "members" ? current.members : [];
+  // F4 follow-up: read the first page and, when the reader scrolled further, every page up to
+  // the one holding the row on screen; the tail after it goes back to "load on scroll".
+  const anchor = scopedMemberOnScreen(spaceId);
+  const anchorIndex = anchor === null ? -1 : members.findIndex((member) => member.accountId === anchor);
+  const pagesWanted = anchorIndex < 0 ? 1 : Math.floor(anchorIndex / MEMBER_PAGE) + 1;
   store.getState().replace(key, {
     kind: "members",
     spaceId,
@@ -262,6 +267,7 @@ async function fetchMembersOnce(store: ScopedSpaceQueryStore, spaceId: string): 
   try {
     const loaded: ScopedSpaceMember[] = [];
     let after: string | null = null;
+    let pages = 0;
     let total = 0;
     do {
       const page = await scopedSpaceMembersPage(spaceId, after, MEMBER_PAGE);
@@ -269,7 +275,8 @@ async function fetchMembersOnce(store: ScopedSpaceQueryStore, spaceId: string): 
       loaded.push(...page.members);
       after = page.next;
       total = page.total;
-    } while (after !== null && loaded.length < members.length);
+      pages += 1;
+    } while (after !== null && pages < pagesWanted);
     // Every avatar of these people learns whether, and at which revision, a photo is held.
     publishPhotoMarks(marksOfMembers(spaceId, loaded));
     setScopedMemberPaging(spaceId, { next: after, total });
@@ -344,11 +351,15 @@ export async function fetchScopedJoinRequests(
   const generation = nextRequestGeneration();
   const current = store.getState().entries[key];
   const requests = current?.kind === "joinRequests" ? current.requests : [];
+  const refusedCount = current?.kind === "joinRequests" ? current.refusedCount : 0;
+  const lastRefusedAtMs = current?.kind === "joinRequests" ? current.lastRefusedAtMs : null;
   store.getState().replace(key, {
     kind: "joinRequests",
     spaceId,
     status: requests.length > 0 ? "refreshing" : "loading",
     requests,
+    refusedCount,
+    lastRefusedAtMs,
     requestGeneration: generation,
     errorCode: null,
   });
@@ -360,6 +371,8 @@ export async function fetchScopedJoinRequests(
       spaceId,
       status: "ready",
       requests: response.requests,
+      refusedCount: response.refusedCount,
+      lastRefusedAtMs: response.lastRefusedAtMs,
       requestGeneration: generation,
       errorCode: null,
     });
@@ -370,6 +383,8 @@ export async function fetchScopedJoinRequests(
       spaceId,
       status: "error",
       requests,
+      refusedCount,
+      lastRefusedAtMs,
       requestGeneration: generation,
       errorCode: commandErrorCode(error),
     });
@@ -424,11 +439,13 @@ export async function fetchScopedSpaceRoles(
   const generation = nextRequestGeneration();
   const current = store.getState().entries[key];
   const roles = current?.kind === "roles" ? current.roles : [];
+  const offers = current?.kind === "roles" ? current.offers : [];
   store.getState().replace(key, {
     kind: "roles",
     spaceId,
-    status: roles.length > 0 ? "refreshing" : "loading",
+    status: roles.length > 0 || offers.length > 0 ? "refreshing" : "loading",
     roles,
+    offers,
     requestGeneration: generation,
     errorCode: null,
   });
@@ -440,6 +457,7 @@ export async function fetchScopedSpaceRoles(
       spaceId,
       status: "ready",
       roles: response.roles,
+      offers: response.offers,
       requestGeneration: generation,
       errorCode: null,
     });
@@ -450,6 +468,7 @@ export async function fetchScopedSpaceRoles(
       spaceId,
       status: "error",
       roles,
+      offers,
       requestGeneration: generation,
       errorCode: commandErrorCode(error),
     });

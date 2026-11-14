@@ -153,7 +153,7 @@ impl DesktopState {
             }
             Err(_) => return Err(DesktopStateError::DeviceAdminImport),
         }
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.device_unlock_binding_is_current(&binding) {
             return Err(DesktopStateError::DeviceAdminUnavailable);
         }
@@ -186,7 +186,7 @@ impl DesktopState {
             .capture_network_operation_context(DesktopStateError::DeviceAdminUnavailable)
             .await?;
         let prepared = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             if !self.network_operation_is_current(context) {
                 return Err(DesktopStateError::DeviceAdminUnavailable);
             }
@@ -202,7 +202,7 @@ impl DesktopState {
             .map_err(map_root_unlock_error)?;
 
         let (report, mutation_revision) = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             if !self.network_operation_is_current(context) {
                 root.lock();
                 return Err(DesktopStateError::DeviceAdminUnavailable);
@@ -233,7 +233,7 @@ impl DesktopState {
             gates.before_commit.clone()
         })
         .await;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.network_operation_is_current(context) {
             return Err(DesktopStateError::DeviceAdminUnavailable);
         }
@@ -287,7 +287,7 @@ impl DesktopState {
         {
             // Fail fast, before any root unlock or background work: the local device, an
             // unknown or inactive generation.
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             if !self.network_operation_is_current(context) {
                 return Err(DesktopStateError::DeviceAdminUnavailable);
             }
@@ -312,7 +312,7 @@ impl DesktopState {
                 self.commit_device_removals(context, root, &parsed).await?;
             self.device_book
                 .set_removal(&targets, Some(DeviceRemoval::Publishing));
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             let snapshot = self
                 .build_snapshot(StartupAccount::Ready(context.identity), revision)
                 .ok();
@@ -335,7 +335,7 @@ impl DesktopState {
         let root = HeldRoot::new(root);
         self.device_book
             .set_removal(&targets, Some(DeviceRemoval::Removing));
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         let snapshot = self
             .build_snapshot(StartupAccount::Ready(context.identity), revision)
@@ -439,7 +439,7 @@ impl DesktopState {
         root: RootVaultSession,
         targets: &[(DeviceId, u32)],
     ) -> Result<(usize, bool, u64), DesktopStateError> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.network_operation_is_current(context) {
             root.lock();
             return Err(DesktopStateError::DeviceAdminUnavailable);

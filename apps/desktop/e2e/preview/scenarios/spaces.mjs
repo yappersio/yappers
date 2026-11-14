@@ -3,9 +3,27 @@
 // this to the full list (search, attachments, edit and delete, the pending
 // divider, and so on) once it rebuilds these screens.
 
-import { channelId, spaceId } from "../ids.mjs";
+import { accountId, channelId, spaceId } from "../ids.mjs";
 
 export const SPACES_SCENARIOS = [
+  { id: "space-context-menu", world: "default", route: "/spaces", steps: [
+    { kind: "context-menu", selector: `[data-space-id="${spaceId("tokyo")}"] [data-part="space-link"]` },
+    { kind: "wait-for", selector: '[role="menu"]' },
+  ] },
+  { id: "space-context-menu-read", world: "default", route: "/spaces", steps: [
+    { kind: "context-menu", selector: `[data-space-id="${spaceId("night-owls")}"] [data-part="space-link"]` },
+    { kind: "wait-for", selector: '[role="menu"]' },
+  ] },
+  { id: "space-context-menu-marked", world: "default", route: "/spaces", steps: [
+    { kind: "context-menu", selector: `[data-space-id="${spaceId("tokyo")}"] [data-part="space-link"]` },
+    { kind: "wait-for", selector: '[role="menu"]' },
+    { kind: "click", role: "menuitem", nameKey: "scopedSpaces.markAllRead" },
+    { kind: "wait", ms: 800 },
+  ] },
+  { id: "space-context-menu-mobile", world: "default", route: "/spaces", steps: [
+    { kind: "context-menu", selector: `[data-space-id="${spaceId("tokyo")}"] .mobile-list-row` },
+    { kind: "wait-for", selector: '[role="menu"]' },
+  ] },
   { id: "desktop-navigation-menu", world: "voice-connected", route: "/spaces", steps: [
     { kind: "click-target", selector: '[data-destination="overflow"] button' },
     { kind: "wait-for", selector: '[role="menu"]' },
@@ -52,6 +70,94 @@ export const SPACES_SCENARIOS = [
     route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
     steps: [
       { kind: "click", role: "button", nameKey: "scopedSpaces.members" },
+      { kind: "wait", ms: 600 },
+    ],
+  },
+  {
+    id: "space-member-profile-offline",
+    world: "link-map-mixed",
+    params: { profile: accountId("noah"), profileSpace: spaceId("tokyo") },
+    steps: [{ kind: "wait-for", selector: "[data-person-profile]" }],
+  },
+  {
+    id: "space-member-profile-online",
+    world: "default",
+    params: { profile: accountId("noah"), profileSpace: spaceId("tokyo") },
+    steps: [{ kind: "wait-for", selector: "[data-person-profile]" }],
+  },
+  {
+    id: "space-member-profile-offline-mobile",
+    world: "link-map-mixed",
+    params: { profile: accountId("noah"), profileSpace: spaceId("tokyo") },
+    steps: [{ kind: "wait-for", selector: "[data-person-profile]" }],
+  },
+  {
+    id: "composer-focus-panel",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+    steps: [
+      { kind: "wait-for", selector: '[data-scope="space-members"][data-part="row"]' },
+      { kind: "click-target", selector: '[data-scope="space-composer"] textarea' },
+      { kind: "wait", ms: 300 },
+    ],
+  },
+  {
+    id: "composer-focus-profile",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+    steps: [
+      { kind: "wait-for", selector: '[data-scope="message-group"][data-part="author"]' },
+      { kind: "click-named", role: "button", name: "Sofia Rossi" },
+      { kind: "wait-for", selector: "[data-person-profile]" },
+      { kind: "click-target", selector: '[data-scope="space-composer"] textarea' },
+      { kind: "wait", ms: 300 },
+    ],
+  },
+  {
+    id: "composer-long-draft",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+    steps: [
+      { kind: "wait-for", selector: '[data-scope="space-composer"] textarea' },
+      { kind: "fill", selector: '[data-scope="space-composer"] textarea', value: "\u{1f600}".repeat(4_000) },
+      { kind: "wait", ms: 500 },
+    ],
+  },
+  {
+    id: "attachment-wait-paused",
+    world: "message-body",
+    params: { attachmentWait: "paused", attachmentFile: "ferry-timetable-2026.pdf" },
+    steps: [
+      { kind: "scroll-target", selector: '[data-scope="space-attachment"]:has-text("ferry-timetable-2026.pdf")' },
+      { kind: "wait", ms: 600 },
+    ],
+  },
+  {
+    id: "attachment-wait-retrying",
+    world: "message-body",
+    params: { attachmentWait: "retrying", attachmentFile: "ferry-timetable-2026.pdf" },
+    steps: [
+      { kind: "scroll-target", selector: '[data-scope="space-attachment"]:has-text("ferry-timetable-2026.pdf")' },
+      { kind: "wait", ms: 600 },
+    ],
+  },
+  {
+    id: "attachment-wait-retried",
+    world: "message-body",
+    params: { attachmentWait: "paused", attachmentFile: "ferry-timetable-2026.pdf" },
+    steps: [
+      { kind: "scroll-target", selector: '[data-scope="space-attachment"]:has-text("ferry-timetable-2026.pdf")' },
+      { kind: "click-target", selector: '[data-scope="space-attachment"]:has-text("ferry-timetable-2026.pdf") [data-scope="button"]' },
+      { kind: "wait-for", selector: '[data-scope="space-attachment"][data-attachment-retrying]' },
+      { kind: "wait", ms: 600 },
+    ],
+  },
+  {
+    id: "attachment-wait-audio",
+    world: "message-body",
+    params: { attachmentWait: "paused", attachmentFile: "ferry-horn.mp3" },
+    steps: [
+      { kind: "scroll-target", selector: '[data-scope="space-attachment"]:has-text("ferry-horn.mp3")' },
       { kind: "wait", ms: 600 },
     ],
   },

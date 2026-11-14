@@ -76,7 +76,7 @@ impl DesktopState {
     }
 
     pub(crate) async fn set_backup_friends_enabled(&self, enabled: bool) -> Result<(), Error> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         write_settings_file(
             &self.app.store().data_dir().join(SETTINGS_FILE),
             &BackupSettingsFile {
@@ -93,7 +93,7 @@ impl DesktopState {
         &self,
         input: AccountExportInput,
     ) -> Result<(), Error> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let StartupAccount::Ready(identity) = self
             .ready_account()
             .map_err(|_| error("account_export_stale"))?

@@ -58,6 +58,7 @@ describe("parseScopedMessage: available content", () => {
       ciphertextBytes: 128,
       plaintextBytes: 96,
       state: "available",
+      wait: null,
     };
     const parsed = parseScopedMessage(
       baseMessage({ kind: "available", text: null, attachments: [attachment] }),

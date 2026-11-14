@@ -178,7 +178,7 @@ fn group_approval_admin_removal_concurrent_with_invite_and_transfer_before_accep
         );
         if transfer {
             let invite = story.invite(0, cast[5].account, vec![policy]);
-            let lost = story.transfer(0, MEMBER, member, vec![invite]);
+            let lost = story.hand_over(0, 2, MEMBER, member, vec![invite]);
             let accepted = story.accept(5, invite, vec![invite, lost]);
             assert_group_parity(
                 &story,

@@ -50,8 +50,17 @@ pub struct SwarmArgs {
     /// Serve one local mailbox pair until stdin closes, without starting bots.
     #[arg(long)]
     pub serve_local_mailbox: Option<PathBuf>,
+    /// Test tool: stamp a stopped client's `hub.redb` as another build wrote it, then exit.
+    #[arg(long, value_name = "HUB_REDB")]
+    pub write_store_stamp: Option<PathBuf>,
+    /// The schema version to write with `--write-store-stamp`.
+    #[arg(long, requires = "write_store_stamp")]
+    pub schema_version: Option<u64>,
+    /// The minimum reader version to write with `--write-store-stamp`.
+    #[arg(long, requires = "write_store_stamp")]
+    pub min_reader: Option<u64>,
     /// Directed coverage ranks, after normal convergence (comma separated).
-    #[arg(long, value_delimiter = ',', value_parser = clap::value_parser!(u8).range(1..=31))]
+    #[arg(long, value_delimiter = ',', value_parser = clap::value_parser!(u8).range(1..=32))]
     pub coverage: Vec<u8>,
     /// The small preset: about 5 people on 8 processes, a few minutes.
     /// `--spam-smoke` and `--faults` start from it anyway; `--chaos` is a
@@ -191,6 +200,15 @@ pub fn clock() -> String {
 pub fn main_entry() -> ExitCode {
     let _ = START.set(Instant::now());
     let args = SwarmArgs::parse();
+    if let Some(path) = args.write_store_stamp.as_deref() {
+        return match crate::store_stamp::write(path, args.schema_version, args.min_reader) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("write-store-stamp: {error}");
+                ExitCode::from(2)
+            }
+        };
+    }
     let mut builder = tokio::runtime::Builder::new_multi_thread();
     if args.serve_local_mailbox.is_some() {
         builder.worker_threads(2);
@@ -349,7 +367,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
     config.coverage.sort_unstable();
     config.coverage.dedup();
     if config.coverage.iter().any(|rank| {
-        !((1..=14).contains(rank) || (16..=27).contains(rank) || matches!(rank, 30 | 31))
+        !((1..=14).contains(rank) || (16..=27).contains(rank) || (30..=32).contains(rank))
     }) || (config.coverage.contains(&14) && !config.bloat.enabled)
         || (config.bloat.enabled && config.coverage.iter().any(|rank| *rank != 14))
         || (args.infra_off && !config.coverage.is_empty())

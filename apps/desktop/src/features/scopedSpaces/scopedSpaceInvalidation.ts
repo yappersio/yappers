@@ -91,7 +91,13 @@ function refetchCachedEntry(store: ScopedSpaceQueryStore, key: string): void {
       void fetchScopedVoiceParticipants(store, entry.spaceId, entry.channelId);
       return;
     case "messages":
-      void loadScopedChannelMessages(store, entry.spaceId, entry.channelId);
+      // F2: only a channel on screen reads again; an off-screen one is marked stale and reads
+      // when it is shown.
+      if (store.getState().isLeased(key)) {
+        void loadScopedChannelMessages(store, entry.spaceId, entry.channelId);
+      } else if (entry.stale !== true) {
+        store.getState().replace(key, { ...entry, stale: true });
+      }
   }
 }
 
@@ -130,6 +136,10 @@ function refetchCachedEntry(store: ScopedSpaceQueryStore, key: string): void {
  * counts), and a message refetches none of the members, roles, moderation
  * or join requests. Channel scopes go first, so the page the reader waits
  * for is first in the backend's queue; the loads coalesce per key.
+ *
+ * B4 splits the Space-wide kinds apart: `spaceMembers` patches the named member rows (or
+ * reloads the list past 64), while `spaceRoles`, `spaceChannels` and `spaceModeration` each
+ * refetch only their own list. `space` remains the broad scope for everything else.
  */
 export function applyScopedInvalidation(
   store: ScopedSpaceQueryStore,
@@ -165,6 +175,21 @@ export function applyScopedInvalidation(
         if (scope.accountIds === null) keys.add(scopedMembersKey(scope.spaceId));
         else void refreshScopedSpaceMemberRows(store, scope.spaceId, scope.accountIds);
         scopedAuthorMembers.refresh(scope.spaceId, scope.accountIds);
+        break;
+      case "spaceMembers":
+        // B4: a named batch patches those rows; a null batch is past 64 and reloads the list.
+        if (scope.accountIds === null) keys.add(scopedMembersKey(scope.spaceId));
+        else void refreshScopedSpaceMemberRows(store, scope.spaceId, scope.accountIds);
+        scopedAuthorMembers.refresh(scope.spaceId, scope.accountIds);
+        break;
+      case "spaceRoles":
+        keys.add(scopedRolesKey(scope.spaceId));
+        break;
+      case "spaceChannels":
+        keys.add(scopedChannelsKey(scope.spaceId));
+        break;
+      case "spaceModeration":
+        keys.add(scopedModerationKey(scope.spaceId));
         break;
       case "space":
         keys.add(scopedChannelsKey(scope.spaceId));

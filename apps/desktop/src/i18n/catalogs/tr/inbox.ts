@@ -83,6 +83,7 @@ export const inboxTitles = {
   joinDeclined: "Katılma isteğin reddedildi",
   spaceInvite: (a: string) => `${a} seni davet etti`,
   roleChanged: "Space rolün değişti",
+  ownershipOffered: (a: string) => (a ? `${a} sana sahiplik teklif etti` : "Sana sahiplik teklif edildi"),
   spaceRemoved: "Space erişimin sona erdi",
   mention: (a: string, n: number) => (n > 1 ? `${n} yeni bahsetme` : `${a} senden bahsetti`),
   reply: (a: string, n: number) => (n > 1 ? `${n} yeni yanıt` : `${a} sana yanıt verdi`),

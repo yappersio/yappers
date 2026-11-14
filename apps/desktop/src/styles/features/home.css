@@ -866,6 +866,53 @@
   color: var(--hub-text-tertiary);
 }
 
+/* #222: a finished download's own picture fills the row's icon box; a glyph keeps its size. */
+.hub-scope-home-recent.hub-part-icon .hub-scope-attachment-thumbnail.hub-part-root {
+  inline-size: 100%;
+  block-size: 100%;
+  overflow: hidden;
+  border-radius: var(--hub-radius-sm);
+}
+
+.hub-scope-home-recent.hub-part-icon .hub-scope-attachment-thumbnail.hub-part-root img {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}
+
+.hub-scope-home-download.hub-part-preview {
+  display: grid;
+  gap: var(--hub-space-1);
+  max-inline-size: 320px;
+}
+
+.hub-scope-home-download.hub-part-picture {
+  display: grid;
+  place-items: center;
+  min-block-size: 120px;
+  overflow: hidden;
+  border-radius: var(--hub-radius-md);
+  background: var(--hub-surface-sunken);
+  color: var(--hub-text-secondary);
+}
+
+.hub-scope-home-download.hub-part-picture .hub-scope-attachment-thumbnail.hub-part-root {
+  inline-size: 100%;
+  block-size: 100%;
+}
+
+.hub-scope-home-download.hub-part-picture img {
+  inline-size: 100%;
+  max-block-size: 240px;
+  object-fit: contain;
+}
+
+.hub-scope-home-download.hub-part-actions {
+  display: flex;
+  gap: var(--hub-space-2);
+  margin-block-start: var(--hub-space-1);
+}
+
 /* Home uses the same Dock order without creating folders. The marker stays outside row art. */
 .hub-scope-home-nav.hub-part-item[data-home-space] { position: relative; }
 .hub-scope-home-nav.hub-part-item[data-home-space][data-drop]::after {

@@ -794,19 +794,14 @@ enum AdmissionFault {
     CorruptFirstOperation,
 }
 
-/// Upper bound on the total number of decoded admitted operations
-/// [`RoomScopedClosureCache`] may hold, summed across every cached
-/// `(scope, generation)` entry at once (ADR 0055, plan slice S28a). This is
-/// a purely in-memory read accelerator, not a protocol-derived limit like
-/// the bounds above it in this module: 250,000 operations is a generous but
-/// bounded amount of memory for a desktop process to dedicate to this
-/// cache (each entry is, at most, a `SignedRoomScopedOperation` bounded well
-/// under this module's own wire ceilings, plus a 32-byte key), and it is
-/// 25x `hub_room::MAX_SCOPED_LOG_ACTIONS` -- the work limit every real
-/// caller passes today (see hub-app's `SCOPED_ROOM_WORK_LIMIT`) -- so a
-/// device active in a couple of dozen Spaces, each at their own per-scope
-/// closure ceiling, still fits comfortably before anything is evicted.
-const MAX_CACHED_ROOM_SCOPED_ADMISSION_OPERATIONS: usize = 250_000;
+/// The memory the closure cache may hold: 48 MiB on a desktop, 16 MiB on a phone. One full
+/// scope (10,000 operations of about 1 KB) takes about 11 MiB, so a phone keeps one.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const ROOM_SCOPED_CLOSURE_CACHE_BYTES: usize = 48 * 1024 * 1024;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+const ROOM_SCOPED_CLOSURE_CACHE_BYTES: usize = 16 * 1024 * 1024;
+/// What one cached operation costs beside its stored row: its map node and key.
+const CACHED_OPERATION_OVERHEAD_BYTES: usize = 128;
 
 /// One [`RoomScopedClosureCache`] entry: the exact decoded closure
 /// [`Store::room_scoped_admission_operations`] would compute uncached for
@@ -821,13 +816,9 @@ struct CachedRoomScopedClosure {
     /// this scope since.
     heads: Vec<RoomOperationId>,
     operations: BTreeMap<RoomOperationId, SignedRoomScopedOperation>,
+    /// What the operations above cost in memory, as measured when they were decoded.
+    bytes: usize,
     touched_at: u64,
-}
-
-impl CachedRoomScopedClosure {
-    fn len(&self) -> usize {
-        self.operations.len()
-    }
 }
 
 /// [`Store`]'s in-memory cache of decoded scoped-admission closures (ADR
@@ -840,20 +831,20 @@ impl CachedRoomScopedClosure {
 /// these calls is always safe and always brief.
 pub(crate) struct RoomScopedClosureCache {
     entries: BTreeMap<(RoomScopeId, RoomScopeGenerationId), CachedRoomScopedClosure>,
-    /// Sum of every entry's `len()`, kept in lockstep with `entries` by
+    /// Sum of every entry's `bytes`, kept in lockstep with `entries` by
     /// every method that inserts or removes one rather than recomputed on
     /// demand, since [`Self::evict_to_fit`] needs it on every insert.
-    total_operations: usize,
+    total_bytes: usize,
     /// One past the most recently assigned `touched_at`. Wraps rather than
     /// panics on overflow; in practice a `u64` tick never wraps within one
     /// process's lifetime.
     next_tick: u64,
     /// The bound [`Self::evict_to_fit`] enforces. Always
-    /// [`MAX_CACHED_ROOM_SCOPED_ADMISSION_OPERATIONS`] in production
-    /// (see `Default`, below); a smaller value only ever comes from this
-    /// module's own tests, so eviction can be exercised without actually
-    /// admitting hundreds of thousands of operations.
-    capacity: usize,
+    /// [`ROOM_SCOPED_CLOSURE_CACHE_BYTES`] in production (see `Default`,
+    /// below); a smaller value only ever comes from this module's own tests,
+    /// so eviction can be exercised without actually admitting tens of
+    /// megabytes of operations.
+    capacity_bytes: usize,
     /// SW-16 (review HIGH-1): the database generation the entries were read
     /// from. A reopen loses the operations relayed commits had not put on
     /// disk, which breaks the "never removed" argument the module doc makes,
@@ -864,17 +855,17 @@ pub(crate) struct RoomScopedClosureCache {
 
 impl Default for RoomScopedClosureCache {
     fn default() -> Self {
-        Self::with_capacity(MAX_CACHED_ROOM_SCOPED_ADMISSION_OPERATIONS)
+        Self::with_capacity(ROOM_SCOPED_CLOSURE_CACHE_BYTES)
     }
 }
 
 impl RoomScopedClosureCache {
-    fn with_capacity(capacity: usize) -> Self {
+    fn with_capacity(capacity_bytes: usize) -> Self {
         Self {
             entries: BTreeMap::new(),
-            total_operations: 0,
+            total_bytes: 0,
             next_tick: 0,
-            capacity,
+            capacity_bytes,
             epoch: 0,
         }
     }
@@ -883,8 +874,15 @@ impl RoomScopedClosureCache {
     /// every entry may hold operations it lost.
     pub(crate) fn reopened(&mut self, epoch: u64) {
         self.entries.clear();
-        self.total_operations = 0;
+        self.total_bytes = 0;
         self.epoch = epoch;
+    }
+
+    /// Drops every cached closure; the next read of a scope walks its rows again. Keeps the
+    /// epoch: a reopen across a release is still caught by `Store::store_closure`.
+    pub(crate) fn release(&mut self) {
+        self.entries.clear();
+        self.total_bytes = 0;
     }
 
     fn bump_tick(&mut self) -> u64 {
@@ -919,21 +917,22 @@ impl RoomScopedClosureCache {
     fn base_for_delta(
         &self,
         key: (RoomScopeId, RoomScopeGenerationId),
-    ) -> BTreeMap<RoomOperationId, SignedRoomScopedOperation> {
+    ) -> (BTreeMap<RoomOperationId, SignedRoomScopedOperation>, usize) {
         self.entries
             .get(&key)
-            .map(|entry| entry.operations.clone())
+            .map(|entry| (entry.operations.clone(), entry.bytes))
             .unwrap_or_default()
     }
 
-    /// Evicts least-recently-used entries until `incoming` more operations
-    /// fit under `capacity`, or nothing is left to evict. `entries.len()` is
-    /// bounded by the number of distinct scopes ever cached, not by
-    /// `capacity`, so this scan-based choice of the minimum `touched_at` --
-    /// rather than a proper O(1) LRU list -- is a deliberately simple
-    /// trade-off for an in-memory accelerator of this scale.
+    /// Evicts least-recently-used entries until `incoming` more bytes fit
+    /// under `capacity_bytes`, or nothing is left to evict. `entries.len()`
+    /// is bounded by the number of distinct scopes ever cached, not by
+    /// `capacity_bytes`, so this scan-based choice of the minimum
+    /// `touched_at` -- rather than a proper O(1) LRU list -- is a
+    /// deliberately simple trade-off for an in-memory accelerator of this
+    /// scale.
     fn evict_to_fit(&mut self, incoming: usize) {
-        while self.total_operations.saturating_add(incoming) > self.capacity {
+        while self.total_bytes.saturating_add(incoming) > self.capacity_bytes {
             let Some(&lru_key) = self
                 .entries
                 .iter()
@@ -949,31 +948,32 @@ impl RoomScopedClosureCache {
     /// Replaces (or freshly inserts) this scope and generation's cached
     /// closure, evicting other least-recently-used entries first if
     /// needed. A no-op, leaving any existing entry for `key` untouched, if
-    /// `operations` alone is already over `capacity`: an entry that big is
-    /// simply never cached (caching it would immediately evict everything
-    /// else this device is talking to for a single oversized scope), but a
-    /// smaller, stale entry already there is left in place rather than
-    /// discarded for no benefit -- it remains a valid, cheaper delta base
-    /// for the next call.
+    /// its `bytes` alone are already over `capacity_bytes`: an entry that
+    /// big is simply never cached (caching it would immediately evict
+    /// everything else this device is talking to for a single oversized
+    /// scope), but a smaller, stale entry already there is left in place
+    /// rather than discarded for no benefit -- it remains a valid, cheaper
+    /// delta base for the next call.
     fn store(
         &mut self,
         key: (RoomScopeId, RoomScopeGenerationId),
         heads: Vec<RoomOperationId>,
         operations: BTreeMap<RoomOperationId, SignedRoomScopedOperation>,
+        bytes: usize,
     ) {
-        let size = operations.len();
-        if size > self.capacity {
+        if bytes > self.capacity_bytes {
             return;
         }
         self.evict(key);
-        self.evict_to_fit(size);
+        self.evict_to_fit(bytes);
         let tick = self.bump_tick();
-        self.total_operations += size;
+        self.total_bytes += bytes;
         self.entries.insert(
             key,
             CachedRoomScopedClosure {
                 heads,
                 operations,
+                bytes,
                 touched_at: tick,
             },
         );
@@ -985,7 +985,7 @@ impl RoomScopedClosureCache {
     /// the cached assumption no longer holds.
     fn evict(&mut self, key: (RoomScopeId, RoomScopeGenerationId)) {
         if let Some(old) = self.entries.remove(&key) {
-            self.total_operations -= old.len();
+            self.total_bytes -= old.bytes;
         }
     }
 
@@ -1010,7 +1010,7 @@ impl RoomScopedClosureCache {
     }
 
     fn total(&self) -> usize {
-        self.total_operations
+        self.total_bytes
     }
 }
 
@@ -1064,10 +1064,11 @@ fn room_scoped_closure_delta(
     cached: &BTreeMap<RoomOperationId, SignedRoomScopedOperation>,
     work_limit: u64,
 ) -> Result<
-    BTreeMap<RoomOperationId, SignedRoomScopedOperation>,
+    (BTreeMap<RoomOperationId, SignedRoomScopedOperation>, usize),
     room_scoped_durable::RoomScopedDurableStoreError,
 > {
     let mut delta: BTreeMap<RoomOperationId, SignedRoomScopedOperation> = BTreeMap::new();
+    let mut delta_bytes = 0_usize;
     let mut stack: Vec<RoomOperationId> = new_heads.to_vec();
     // M3: dependencies a walk may meet missing by design.
     let mut optional: BTreeSet<RoomOperationId> = BTreeSet::new();
@@ -1093,6 +1094,11 @@ fn room_scoped_closure_delta(
                 room_scoped_durable::RoomScopedDurableStoreError::MissingOperation { operation_id },
             );
         };
+        // Read the row's size before the guard is dropped.
+        let row_bytes = raw
+            .value()
+            .len()
+            .saturating_add(CACHED_OPERATION_OVERHEAD_BYTES);
         let operation =
             room_scoped_durable::decode_operation_row(raw.value(), scope_id, operation_id)?;
         #[cfg(test)]
@@ -1102,9 +1108,10 @@ fn room_scoped_closure_delta(
         optional.extend(room_scoped_durable::optional_dependencies(&operation));
         stack.extend(room_scoped_durable::direct_dependencies(&operation));
         delta.insert(operation_id, operation);
+        delta_bytes = delta_bytes.saturating_add(row_bytes);
     }
 
-    Ok(delta)
+    Ok((delta, delta_bytes))
 }
 
 fn prune_in_write(
@@ -1475,20 +1482,28 @@ impl Store {
     /// that root, so this commit persists them all. Returns whether anything
     /// waited ([`Self::relayed_flush_pending`]); otherwise it writes nothing.
     pub fn flush_relayed_admissions(&self) -> Result<bool, RoomScopedAdmissionError> {
-        let mut delivery = self.room_scoped_delivery_buffer.lock();
         let deferred = {
             let state = self.relayed_durability.state();
             state.dirty_since.is_some() || state.local_dirty_since.is_some()
         };
-        if !deferred && delivery.since().is_none() {
+        let queued = self.room_scoped_delivery_buffer.lock().since().is_some();
+        if !deferred && !queued {
             return Ok(false);
         }
+        self.flush_all_to_disk()?;
+        Ok(true)
+    }
+
+    /// Puts everything committed so far on disk now, whether or not a commit is counted as
+    /// waiting: for an app about to be suspended, which may be killed without notice.
+    pub fn flush_all_to_disk(&self) -> Result<(), RoomScopedAdmissionError> {
+        let mut delivery = self.room_scoped_delivery_buffer.lock();
         let mut write = self.database().begin_write()?;
         configure_durable_write(&mut write)?;
         delivery.write_in(&write)?;
         commit_durable_write(self, write)?;
         delivery.clear();
-        Ok(true)
+        Ok(())
     }
 
     /// Where `chain` ends: the greatest operation, by `author_seq` and then
@@ -1704,23 +1719,28 @@ impl Store {
             return Ok(operations);
         }
 
-        let base = self.lock_closure_cache().base_for_delta(key);
+        let (base, base_bytes) = self.lock_closure_cache().base_for_delta(key);
         match room_scoped_closure_delta(self, scope_id, &heads, &base, work_limit) {
-            Ok(delta) => {
+            Ok((delta, delta_bytes)) => {
                 let mut merged = base;
                 merged.extend(delta);
                 let operations: Vec<SignedRoomScopedOperation> = merged.values().cloned().collect();
-                self.store_closure(epoch, key, heads, merged);
+                self.store_closure(
+                    epoch,
+                    key,
+                    heads,
+                    merged,
+                    base_bytes.saturating_add(delta_bytes),
+                );
                 Ok(operations)
             }
             Err(room_scoped_durable::RoomScopedDurableStoreError::MissingOperation { .. }) => {
                 self.lock_closure_cache().evict(key);
                 let closure =
                     self.room_scoped_durable_closure(scope_id, &heads, &[], work_limit)?;
-                let operations: Vec<SignedRoomScopedOperation> =
-                    closure.values().cloned().collect();
-                self.store_closure(epoch, key, heads, closure);
-                Ok(operations)
+                // No row sizes on this path, so it is not stored: the next call walks from an
+                // empty base and stores it with sizes.
+                Ok(closure.values().cloned().collect())
             }
             Err(error) => Err(error.into()),
         }
@@ -1735,11 +1755,18 @@ impl Store {
         key: (RoomScopeId, RoomScopeGenerationId),
         heads: Vec<RoomOperationId>,
         operations: BTreeMap<RoomOperationId, SignedRoomScopedOperation>,
+        bytes: usize,
     ) {
         let mut cache = self.lock_closure_cache();
         if cache.epoch == epoch {
-            cache.store(key, heads, operations);
+            cache.store(key, heads, operations, bytes);
         }
+    }
+
+    /// Drops every cached closure: the next read of a scope walks its rows again. For a
+    /// hidden or suspended app (H-3).
+    pub fn release_room_scoped_closure_cache(&self) {
+        self.lock_closure_cache().release();
     }
 
     /// Every room this store's `ROOM_SCOPED_ADMISSION_SCOPES` registry has
@@ -3102,7 +3129,7 @@ mod tests {
     }
 
     #[test]
-    fn eviction_keeps_total_cached_operations_under_the_bound() {
+    fn eviction_keeps_the_cached_bytes_under_the_bound() {
         let account = Account::new(FIRST_MNEMONIC, 1, 1);
         let room1 = RoomId::from_bytes([1; 32]);
         let room2 = RoomId::from_bytes([2; 32]);
@@ -3119,9 +3146,9 @@ mod tests {
             (heads, operations)
         };
 
-        // Capacity 2, three one-operation scopes: the third insert must
+        // Capacity 200 bytes, three 100-byte scopes: the third insert must
         // evict exactly one existing entry to stay at or under the bound.
-        let mut cache = RoomScopedClosureCache::with_capacity(2);
+        let mut cache = RoomScopedClosureCache::with_capacity(200);
         let key1 = key_for(room1);
         let key2 = key_for(room2);
         let key3 = key_for(room3);
@@ -3129,14 +3156,14 @@ mod tests {
         let (heads2, ops2) = entry_for(room2, 2);
         let (heads3, ops3) = entry_for(room3, 3);
 
-        cache.store(key1, heads1.clone(), ops1);
-        cache.store(key2, heads2, ops2);
-        assert_eq!(cache.total(), 2);
+        cache.store(key1, heads1.clone(), ops1, 100);
+        cache.store(key2, heads2, ops2, 100);
+        assert_eq!(cache.total(), 200);
 
         // Touch key1 so key2, not key1, becomes the least-recently-used
         // entry once key3 needs room.
         assert!(cache.hit(key1, &heads1).is_some());
-        cache.store(key3, heads3, ops3);
+        cache.store(key3, heads3, ops3, 100);
 
         assert!(
             cache.contains(key1),
@@ -3151,9 +3178,45 @@ mod tests {
             "the least-recently-used entry must be evicted"
         );
         assert!(
-            cache.total() <= 2,
-            "total cached operations must stay at or under the bound"
+            cache.total() <= 200,
+            "total cached bytes must stay at or under the bound"
         );
+    }
+
+    #[test]
+    fn a_closure_larger_than_the_cache_is_not_stored() {
+        let account = Account::new(FIRST_MNEMONIC, 1, 1);
+        let room = RoomId::from_bytes([4; 32]);
+        let scope_id = derive_room_scope_id(&scope_log_scope(room)).unwrap();
+        let generation_id = room_scoped_durable::genesis_generation_id(scope_id).unwrap();
+        let key = (scope_id, generation_id);
+        let operation = account.message(room, 1, None, 5);
+        let heads = vec![operation.unsigned.operation_id];
+        let operations = BTreeMap::from([(operation.unsigned.operation_id, operation)]);
+
+        let mut cache = RoomScopedClosureCache::with_capacity(100);
+        cache.store(key, heads, operations, 101);
+        assert!(!cache.contains(key), "an oversized closure is never cached");
+        assert_eq!(cache.total(), 0);
+    }
+
+    #[test]
+    fn a_released_cache_reads_the_same_closure_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let account = Account::new(FIRST_MNEMONIC, 1, 1);
+        let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
+        let generation_id = room_scoped_durable::genesis_generation_id(scope_id).unwrap();
+        commit_message(&store, &account, 1, None, 1);
+
+        let first = store
+            .room_scoped_admission_operations(scope_id, generation_id, 64)
+            .unwrap();
+        store.release_room_scoped_closure_cache();
+        let second = store
+            .room_scoped_admission_operations(scope_id, generation_id, 64)
+            .unwrap();
+        assert_eq!(first, second);
     }
 
     /// A delta putting a stub for each of `operations` (P-SPACE-CHECKPOINTS

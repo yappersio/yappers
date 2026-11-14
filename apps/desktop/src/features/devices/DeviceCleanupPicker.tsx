@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { countDeviceMessages, type DeviceCleanupWindowMs } from "../../bridge/backend";
+import { commandErrorCode } from "../../bridge/commandErrors";
 import type { MessageCatalog } from "../../i18n/types";
 import { HubSegmented } from "../../shared/ui/primitive/HubSegmented";
 import type { DeviceCleanupChoice } from "./deviceRevoke";
@@ -8,7 +9,7 @@ import type { DeviceTarget } from "./deviceModel";
 
 const WINDOWS: readonly DeviceCleanupWindowMs[] = [3_600_000, 86_400_000, 604_800_000];
 
-type CountState = "idle" | "counting" | "failed" | number;
+type CountState = "idle" | "counting" | { failed: string } | number;
 
 /**
  * The revoke dialog's cleanup option: off, or a window whose messages the device sent are deleted
@@ -37,7 +38,7 @@ export function DeviceCleanupPicker({
     setCount("counting");
     countDeviceMessages(target.deviceId, target.deviceGeneration, windowMs).then(
       (value) => current && setCount(value),
-      () => current && setCount("failed"),
+      (error: unknown) => current && setCount({ failed: commandErrorCode(error) }),
     );
     return () => {
       current = false;
@@ -66,8 +67,8 @@ export function DeviceCleanupPicker({
         <p className="device-cleanup-count" data-type="caption" role="status">
           {count === "counting"
             ? text.cleanupCounting
-            : count === "failed"
-              ? text.cleanupCountFailed
+            : typeof count === "object"
+              ? text.error(count.failed)
               : text.cleanupCount(count)}
         </p>
       )}

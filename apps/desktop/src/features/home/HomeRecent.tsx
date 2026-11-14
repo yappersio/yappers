@@ -26,6 +26,11 @@ import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { conversationStore, type ConversationEntry } from "../messages/conversationStore";
 import { memberNamesFromLists, selectMemberLists } from "../people/personName";
 import { scopedSpaceQueryStore, type ScopedQueryEntry } from "../scopedSpaces/scopedSpaceQueryStore";
+import { visibleAttachmentName } from "../../shared/files/attachmentSafety";
+import { detectFileKind } from "../../shared/files/fileKind";
+import { downloadsStore, type DownloadEntry } from "../downloads/downloadsStore";
+import { downloadSourceLine } from "../downloads/downloadText";
+import { HomeDownloadIcon, HomeDownloadPreview } from "./HomeDownloadPreview";
 import { HomePanel } from "./HomePanel";
 
 /** Rows in Home's recent activity. */
@@ -39,6 +44,16 @@ const categoryIcons: Record<InboxCategory, typeof Bell> = {
 const noContacts: readonly ContactSnapshot[] = [];
 const noQueries: Record<string, ScopedQueryEntry> = {};
 const noConversations: Record<string, ConversationEntry> = {};
+
+/** #222: the finished download an inbox row names, by the id its event key carries. */
+function downloadFor(item: InboxItem, entries: readonly DownloadEntry[]): DownloadEntry | undefined {
+  if (item.kind !== "downloadComplete" || item.source.type !== "status") return undefined;
+  const prefix = "download:";
+  if (!item.source.key.startsWith(prefix)) return undefined;
+  const originOperationId = item.source.key.slice(prefix.length);
+  return entries.find((entry) =>
+    entry.file.kind === "space" && entry.file.originOperationId === originOperationId);
+}
 
 /**
  * Home's recent activity (test 0.0.1 #37): the device's newest conversations, calls (a missed one
@@ -55,6 +70,8 @@ export function HomeRecent({ accountId }: { accountId: string }) {
     const account = state.loadState.kind === "ready" ? state.loadState.snapshot.account : null;
     return account?.state === "ready" && account.accountId === accountId ? account.contacts : noContacts;
   });
+  const downloads = useStore(downloadsStore, useShallow((state) =>
+    state.entries.filter((entry) => entry.accountId === accountId)));
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 60_000);
@@ -95,6 +112,7 @@ export function HomeRecent({ accountId }: { accountId: string }) {
           <RecentRow key={item.id} item={item} now={now} locale={locale} localeTag={localeTag}
             actor={resolveInboxActor(item, contactsById, members).name || unknownActor}
             context={contexts.get(item.id) ?? ""} newLabel={messages.home.recentNew}
+            download={downloadFor(item, downloads)}
             onOpen={() => jump(item)}
           />
         ))}
@@ -104,7 +122,7 @@ export function HomeRecent({ accountId }: { accountId: string }) {
   );
 }
 
-function RecentRow({ item, actor, context, now, locale, localeTag, newLabel, onOpen }: {
+function RecentRow({ item, actor, context, now, locale, localeTag, newLabel, download, onOpen }: {
   item: InboxItem;
   actor: string;
   context: string;
@@ -112,61 +130,84 @@ function RecentRow({ item, actor, context, now, locale, localeTag, newLabel, onO
   locale: string;
   localeTag: string;
   newLabel: string;
+  /** #222: the finished download this row names, when the session still holds it. */
+  download?: DownloadEntry;
   onOpen(): void;
 }) {
+  const { messages } = useI18n();
   const video = item.source.type === "call" && item.source.video;
   const title = inboxTitleParts(item.kind, locale, actor, item.count, video);
   const peer = inboxActorPeer(item);
   const Icon = categoryIcons[inboxDefinition(item.kind).category];
   const missed = item.kind === "missedCall";
   const time = inboxRelativeTime(item.at, now, locale, localeTag);
+  // #222: a finished download reads as its file, not as "download complete"; the file name is in
+  // the row and its source line under it. Without this session's entry (a reloaded inbox), the
+  // event's context still names the file, and its extension gives the glyph.
+  const fallbackName = item.kind === "downloadComplete" && context.trim().length > 0
+    ? visibleAttachmentName(context) : null;
+  const fileName = download === undefined ? fallbackName : visibleAttachmentName(download.fileName);
+  const rowContext = download !== undefined
+    ? downloadSourceLine(download.source, messages.downloads)
+    : fileName !== null && fileName === context ? "" : context;
+  const row = (
+    <button type="button" data-scope="home-recent" data-part="row" data-kind={item.kind}
+      data-missed={missed ? "" : undefined} onClick={onOpen}
+      className="hub-has-scope hub-scope-home-recent hub-has-part hub-part-row"
+    >
+      <span data-scope="home-recent" data-part="icon" aria-hidden="true"
+        className="hub-has-scope hub-scope-home-recent hub-has-part hub-part-icon"
+      >
+        {download !== undefined || fileName !== null ? (
+          <HomeDownloadIcon entry={download} fileName={fileName ?? ""} mediaType={download?.mediaType ?? ""} />
+        ) : peer !== undefined ? <HubAvatar seed={peer} name={actor} size="sm" /> : <Icon size={16} />}
+        {peer !== undefined && download === undefined && fileName === null && (
+          <span data-scope="home-recent" data-part="kind"
+            className="hub-has-scope hub-scope-home-recent hub-has-part hub-part-kind"
+          >
+            <Icon size={10} />
+          </span>
+        )}
+      </span>
+      <span data-scope="home-recent" data-part="copy"
+        className="hub-has-scope hub-scope-home-recent hub-has-part hub-part-copy"
+      >
+        <HubTooltip kind="truncation" content={fileName ?? title.text}>
+          <span data-scope="home-recent" data-part="title" data-type="body" data-truncate=""
+            className="hub-has-scope hub-scope-home-recent hub-has-part hub-part-title"
+          >
+            {fileName ?? (
+              <>
+                {title.before}
+                {title.actor && <strong data-user-text="">{title.actor}</strong>}
+                {title.after}
+              </>
+            )}
+          </span>
+        </HubTooltip>
+        {rowContext.length > 0 && (
+          <span data-scope="home-recent" data-part="context" data-type="caption" dir="auto"
+            className="hub-has-scope hub-scope-home-recent hub-has-part hub-part-context"
+          >
+            {rowContext}
+          </span>
+        )}
+      </span>
+      <span data-scope="home-recent" data-part="meta"
+        className="hub-has-scope hub-scope-home-recent hub-has-part hub-part-meta"
+      >
+        <time data-type="meta" dateTime={new Date(item.at).toISOString()}>{time}</time>
+        {inboxUnread(item) && <HubBadge kind="label" tone="accent" size="sm" value={newLabel} />}
+      </span>
+    </button>
+  );
   return (
     <li data-scope="home-recent" data-part="item"
       className="hub-has-scope hub-scope-home-recent hub-has-part hub-part-item"
     >
-      <button type="button" data-scope="home-recent" data-part="row" data-kind={item.kind}
-        data-missed={missed ? "" : undefined} onClick={onOpen}
-        className="hub-has-scope hub-scope-home-recent hub-has-part hub-part-row"
-      >
-        <span data-scope="home-recent" data-part="icon" aria-hidden="true"
-          className="hub-has-scope hub-scope-home-recent hub-has-part hub-part-icon"
-        >
-          {peer !== undefined ? <HubAvatar seed={peer} name={actor} size="sm" /> : <Icon size={16} />}
-          {peer !== undefined && (
-            <span data-scope="home-recent" data-part="kind"
-              className="hub-has-scope hub-scope-home-recent hub-has-part hub-part-kind"
-            >
-              <Icon size={10} />
-            </span>
-          )}
-        </span>
-        <span data-scope="home-recent" data-part="copy"
-          className="hub-has-scope hub-scope-home-recent hub-has-part hub-part-copy"
-        >
-          <HubTooltip kind="truncation" content={title.text}>
-            <span data-scope="home-recent" data-part="title" data-type="body" data-truncate=""
-              className="hub-has-scope hub-scope-home-recent hub-has-part hub-part-title"
-            >
-              {title.before}
-              {title.actor && <strong data-user-text="">{title.actor}</strong>}
-              {title.after}
-            </span>
-          </HubTooltip>
-          {context.length > 0 && (
-            <span data-scope="home-recent" data-part="context" data-type="caption" dir="auto"
-              className="hub-has-scope hub-scope-home-recent hub-has-part hub-part-context"
-            >
-              {context}
-            </span>
-          )}
-        </span>
-        <span data-scope="home-recent" data-part="meta"
-          className="hub-has-scope hub-scope-home-recent hub-has-part hub-part-meta"
-        >
-          <time data-type="meta" dateTime={new Date(item.at).toISOString()}>{time}</time>
-          {inboxUnread(item) && <HubBadge kind="label" tone="accent" size="sm" value={newLabel} />}
-        </span>
-      </button>
+      {download === undefined ? row : (
+        <HomeDownloadPreview entry={download} onShowInChat={onOpen}>{row}</HomeDownloadPreview>
+      )}
     </li>
   );
 }

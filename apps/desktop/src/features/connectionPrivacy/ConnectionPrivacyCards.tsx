@@ -20,6 +20,6 @@ export function ConnectionPrivacyCards({ value, onChange, disabled, labelledBy }
       { value: "standard", label: <span className="connection-privacy-choice-title">{copy.standard}<small>{copy.recommended}</small></span>,
         description: points([copy.standardSpeed, copy.standardDirect, copy.standardIp]) },
       { value: "private", label: copy.private,
-        description: points([copy.privateIp, copy.privateRelay, copy.privateSpeed, copy.privateDefaults]) },
+        description: points([copy.privateIp, copy.privateRelay, copy.privateSpeed, copy.privateFiles, copy.privateDefaults]) },
     ]} />;
 }

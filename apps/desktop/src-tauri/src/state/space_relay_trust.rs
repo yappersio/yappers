@@ -178,7 +178,7 @@ impl DesktopState {
         if *room.as_bytes() == [0; 32] {
             return Err(scoped_invalid_input());
         }
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         let rooms = self.app.scoped_rooms();
         if trusted {

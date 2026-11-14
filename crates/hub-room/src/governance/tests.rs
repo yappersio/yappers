@@ -49,7 +49,8 @@ use hub_core::{
         RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelCreatedAction,
         RoomChannelCreatedKind, RoomChannelSlowModeSetAction, RoomChannelType,
         RoomChannelUpdatedAction, RoomContentPrunedAction, RoomIconId, RoomMemberPurgedAction,
-        RoomNewMemberWaitSetAction, RoomOwnershipTransferredAction, RoomRevocationCutoffAction,
+        RoomNewMemberWaitSetAction, RoomOwnershipAcceptedAction, RoomOwnershipOfferClosedAction,
+        RoomOwnershipOfferedAction, RoomRevocationCutoffAction,
         RoomRoleAssignedAction, RoomRoleColor, RoomRoleDefinedAction, RoomRoleDeletedAction,
         RoomRoleUnassignedAction, RoomRoleUpdatedAction, RoomScopedChainCutoff,
         RoomScopedControlAction, RoomScopedDenialAction, RoomScopedDenialKind,
@@ -286,9 +287,9 @@ fn writes_role(write: RoomOperationId, action: &Action, role: RoomOperationId) -
 }
 
 /// The accounts a loss takes something from, as far as a history's records
-/// tell: what taints their records when the loss differs. A transfer takes
-/// the ownership of its author and gives it to its new owner (plan slice
-/// S38), whose records it changes either way.
+/// tell: what taints their records when the loss differs. An ownership
+/// acceptance takes the ownership of its offer's author and gives it to the
+/// heir (ADR 0063), whose records it changes either way.
 fn loss_subjects(
     records: &Records<'_>,
     operation: &SignedRoomScopedOperation,
@@ -314,10 +315,12 @@ fn loss_subjects(
     match action {
         Action::Denial(denial) => BTreeSet::from([denial.subject_account_id]),
         Action::RevocationCutoff(cutoff) => BTreeSet::from([cutoff.subject_account_id]),
-        Action::OwnershipTransferred(transfer) => BTreeSet::from([
-            operation.unsigned.id_body.author_account_id,
-            transfer.new_owner_account_id,
-        ]),
+        Action::OwnershipAccepted(acceptance) => records
+            .operation(acceptance.offer_operation_id)
+            .map(|offer| offer.unsigned.id_body.author_account_id)
+            .into_iter()
+            .chain([operation.unsigned.id_body.author_account_id])
+            .collect(),
         Action::RoleUnassigned(unassignment) => grant_account(unassignment.assignment_operation_id)
             .into_iter()
             .collect(),
@@ -397,7 +400,7 @@ fn derive(history: &[SignedRoomScopedOperation], state: &ScopedSpaceState) -> De
     let mut differences: BTreeMap<RoomOperationId, Difference> = BTreeMap::new();
     type SubjectClocks = Vec<(SubjectKey, BTreeMap<ChainRef, u64>)>;
     let mut clocks: BTreeMap<RoomOperationId, SubjectClocks> = BTreeMap::new();
-    // Each transfer to the ownership record it names first (plan slice S38).
+    // Each ownership offer to the ownership record it names first (ADR 0063).
     let mut froms: BTreeMap<RoomOperationId, RoomOperationId> = BTreeMap::new();
     let mut inputs = Vec::new();
     for (position, (operation, action)) in records.list.iter().enumerate() {
@@ -415,7 +418,7 @@ fn derive(history: &[SignedRoomScopedOperation], state: &ScopedSpaceState) -> De
         if unnamed {
             differences.insert(operation_id, Difference::Unnamed);
         }
-        if matches!(action, Action::OwnershipTransferred(_)) {
+        if matches!(action, Action::OwnershipOffered(_)) {
             froms.insert(operation_id, authority[0]);
         }
         let incarnations = |account: AccountId| {
@@ -629,11 +632,12 @@ fn authority_of(
     let body = &operation.unsigned.id_body;
     let author = body.author_account_id;
     // An acceptance proves its right through its invite, and a subject's
-    // record of its own leave or transfer needs no standing at all.
+    // record of its own leave or of the acceptance taking its ownership, and
+    // a close of an ownership offer (ADR 0063), need no standing at all.
     let own_record = match action {
         Action::RevocationCutoff(record) => {
             let own_chains = match records.action(record.revocation_id) {
-                Some(Action::OwnershipTransferred(_)) => true,
+                Some(Action::OwnershipAccepted(_)) => true,
                 Some(Action::Denial(denial)) => denial.kind == RoomScopedDenialKind::MEMBER_LEFT,
                 _ => false,
             };
@@ -641,9 +645,25 @@ fn authority_of(
         }
         _ => false,
     };
-    let needs_no_standing = matches!(action, Action::TargetInviteAccepted(_)) || own_record;
+    let needs_no_standing = matches!(
+        action,
+        Action::TargetInviteAccepted(_) | Action::OwnershipOfferClosed(_)
+    ) || own_record;
     if needs_no_standing {
         return (vec![genesis], false);
+    }
+    // An ownership acceptance names the incarnation its offer names, then
+    // the offer (ADR 0063).
+    if let Action::OwnershipAccepted(acceptance) = action
+        && let Some(Action::OwnershipOffered(offer)) = records.action(acceptance.offer_operation_id)
+    {
+        return (
+            vec![
+                offer.new_owner_membership_operation_id,
+                acceptance.offer_operation_id,
+            ],
+            false,
+        );
     }
     let past = &pasts[&operation_id];
     let channel = body.scope.kind == RoomScopeKind::CHANNEL_AUTHORITY;
@@ -848,27 +868,31 @@ fn ownership_in_view(
     let mut link = genesis;
     loop {
         let next = records.list.iter().find_map(|(operation, action)| {
-            let transfer_id = operation.unsigned.operation_id;
-            match action {
-                Action::OwnershipTransferred(transfer)
-                    if froms.get(&transfer_id) == Some(&link)
-                        && visible(transfer_id)
-                        && state.is_effective(transfer_id) =>
+            let acceptance_id = operation.unsigned.operation_id;
+            let Action::OwnershipAccepted(acceptance) = action else {
+                return None;
+            };
+            let offer_id = acceptance.offer_operation_id;
+            match records.action(offer_id) {
+                Some(Action::OwnershipOffered(offer))
+                    if froms.get(&offer_id) == Some(&link)
+                        && visible(acceptance_id)
+                        && state.is_effective(acceptance_id) =>
                 {
-                    Some((transfer_id, transfer))
+                    Some((acceptance_id, offer))
                 }
                 _ => None,
             }
         });
-        let Some((transfer_id, transfer)) = next else {
+        let Some((acceptance_id, offer)) = next else {
             return owned;
         };
-        if transfer.new_owner_account_id == author
-            && transfer.new_owner_membership_operation_id == incarnation
+        if offer.new_owner_account_id == author
+            && offer.new_owner_membership_operation_id == incarnation
         {
-            owned = Some(transfer_id);
+            owned = Some(acceptance_id);
         }
-        link = transfer_id;
+        link = acceptance_id;
     }
 }
 
@@ -985,11 +1009,11 @@ fn mark_differences(
             Action::ChannelKeyEpoch(announcement) if announcement.previous_epoch_id.is_none() => {
                 Some([&[3_u8][..], &announcement.epoch.channel_id.as_bytes()[..]].concat())
             }
-            // Plan slice S38: the transfers of one ownership, which canonical
-            // order settles in the fold and the conflict order in the
-            // subject model.
-            Action::OwnershipTransferred(_) => froms
-                .get(&operation_id)
+            // ADR 0063: the acceptances of one ownership, which canonical
+            // order settles in the fold and the dispute rule in the subject
+            // model.
+            Action::OwnershipAccepted(acceptance) => froms
+                .get(&acceptance.offer_operation_id)
                 .map(|from| [&[4_u8][..], &from.as_bytes()[..]].concat()),
             _ => None,
         };
@@ -999,7 +1023,7 @@ fn mark_differences(
         if let Action::RevocationCutoff(record) = action {
             let own_chains = matches!(
                 records.action(record.revocation_id),
-                Some(Action::OwnershipTransferred(_))
+                Some(Action::OwnershipAccepted(_))
             ) || matches!(
                 records.action(record.revocation_id),
                 Some(Action::Denial(denial)) if denial.kind == RoomScopedDenialKind::MEMBER_LEFT
@@ -2922,9 +2946,9 @@ impl<'a> Story<'a> {
         self.space_record(author, &control, parents)
     }
 
-    /// `author`'s transfer of the Space to `subject` under its incarnation
-    /// `membership` (plan slice S38).
-    fn transfer(
+    /// `author`'s offer of the Space to `subject` under its incarnation
+    /// `membership` (ADR 0063).
+    fn offer(
         &mut self,
         author: usize,
         subject: AccountId,
@@ -2932,14 +2956,70 @@ impl<'a> Story<'a> {
         parents: Vec<RoomOperationId>,
     ) -> RoomOperationId {
         self.tick();
-        let action = RoomOwnershipTransferredAction {
+        let action = RoomOwnershipOfferedAction {
             version: WireVersion::new(),
             new_owner_account_id: subject,
             new_owner_membership_operation_id: membership,
+            account_signature: hub_core::wire::Ed25519Signature::from_bytes([0; 64]),
             ext: Default::default(),
         };
-        let control = RoomScopedControlAction::ownership_transferred(&action).unwrap();
+        let control = RoomScopedControlAction::ownership_offered(&action).unwrap();
         self.space_record(author, &control, parents)
+    }
+
+    /// `author`'s acceptance of `offer` (ADR 0063), naming the offer among
+    /// its parents.
+    fn accept_offer(
+        &mut self,
+        author: usize,
+        offer: RoomOperationId,
+        mut parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        self.tick();
+        if !parents.contains(&offer) {
+            parents.push(offer);
+        }
+        let action = RoomOwnershipAcceptedAction {
+            version: WireVersion::new(),
+            offer_operation_id: offer,
+            account_signature: hub_core::wire::Ed25519Signature::from_bytes([0; 64]),
+            ext: Default::default(),
+        };
+        let control = RoomScopedControlAction::ownership_accepted(&action).unwrap();
+        self.space_record(author, &control, parents)
+    }
+
+    /// `author`'s close of `offer` (ADR 0063).
+    fn close_offer(
+        &mut self,
+        author: usize,
+        offer: RoomOperationId,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        self.tick();
+        let action = RoomOwnershipOfferClosedAction {
+            version: WireVersion::new(),
+            offer_operation_id: offer,
+            account_signature: hub_core::wire::Ed25519Signature::from_bytes([0; 64]),
+            ext: Default::default(),
+        };
+        let control = RoomScopedControlAction::ownership_offer_closed(&action).unwrap();
+        self.space_record(author, &control, parents)
+    }
+
+    /// `author`'s offer of the Space to `subject`, accepted at once by the
+    /// device `heir` of the subject: the handover (ADR 0063). Returns the
+    /// acceptance, the new owner's ownership record.
+    fn hand_over(
+        &mut self,
+        author: usize,
+        heir: usize,
+        subject: AccountId,
+        membership: RoomOperationId,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        let offer = self.offer(author, subject, membership, parents);
+        self.accept_offer(heir, offer, vec![offer])
     }
 
     /// The history's records with their derived headers.
@@ -4154,7 +4234,7 @@ fn unassignment_without_owner_read_is_valid_and_protects_transferred_owner() {
         let role = story.define_role(0, RoomPermissions::BAN, vec![manager]);
         let target = story.assign(0, role, MEMBER, member, vec![role]);
         let parent = if transferred {
-            story.transfer(0, MEMBER, member, vec![target])
+            story.hand_over(0, 2, MEMBER, member, vec![target])
         } else {
             target
         };
@@ -4191,7 +4271,17 @@ fn unassignment_without_owner_read_is_valid_and_protects_transferred_owner() {
 /// insertion in random batch splits gives the same verdicts, frontiers and
 /// cut components (design test 1 over one story).
 fn assert_order_independent(story: &Story<'_>, seed: u64) -> GovernanceEvaluator {
-    let inputs = story.inputs();
+    assert_order_independent_with(story, story.inputs(), seed)
+}
+
+/// [`assert_order_independent`] over explicitly derived inputs, for a test
+/// whose header authority the fold cannot derive (a later handover naming an
+/// acceptance that an earlier same-account fork makes concurrent).
+fn assert_order_independent_with(
+    story: &Story<'_>,
+    inputs: Vec<GovernanceInput>,
+    seed: u64,
+) -> GovernanceEvaluator {
     let evaluator = evaluate(&inputs);
     let expected = outcome(&evaluator);
     let records = Records::of(story.history());
@@ -4222,7 +4312,7 @@ fn owner_transfers_the_space() {
     let cast = cast();
     let mut story = Story::new(&cast, 40, member_bits());
     let (member, third) = join_both(&mut story);
-    let transfer = story.transfer(0, MEMBER, member, vec![member, third]);
+    let transfer = story.hand_over(0, 2, MEMBER, member, vec![member, third]);
     let evaluator = assert_order_independent(&story, 40);
     assert_eq!(verdict(&evaluator, transfer), GovernanceVerdict::Effective);
     assert_eq!(evaluator.owner(), Some(MEMBER));
@@ -4240,36 +4330,38 @@ fn owner_transfers_the_space() {
     assert_eq!(state.permission_of(OWNER), Some(member_bits()));
 }
 
-/// Plan slice S38: only the owner transfers. A member naming its own
-/// incarnation claims no ownership, so its transfer is refused.
+/// ADR 0063: only the owner offers. A member naming its own incarnation
+/// claims no ownership, so its offer is refused.
 #[test]
-fn non_owner_cannot_transfer() {
+fn non_owner_cannot_offer() {
     let cast = cast();
     let mut story = Story::new(&cast, 41, member_bits());
     let (_, third) = join_both(&mut story);
-    let by_member = story.transfer(2, THIRD, third, vec![third]);
+    let by_member = story.offer(2, THIRD, third, vec![third]);
     let evaluator = assert_order_independent(&story, 41);
     assert_eq!(
         verdict(&evaluator, by_member),
         GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
-            ScopedRejectReason::OwnershipTransferNotOwner
+            ScopedRejectReason::OwnershipOfferNotOwner
         ))
     );
     assert_eq!(evaluator.owner(), Some(OWNER));
     let state = fold(&story);
     assert_eq!(
         state.rejection_reason(by_member),
-        Some(&ScopedRejectReason::OwnershipTransferNotOwner)
+        Some(&ScopedRejectReason::OwnershipOfferNotOwner)
     );
     assert_eq!(state.owner_account_id(), Some(OWNER));
 }
 
-/// Plan slice S38: the new owner must be a member at the transfer. A
-/// transfer to a member its author had seen kicked has no effect, in the
-/// evaluator and in the fold; a kick the transfer had not seen meets the new
-/// owner instead (see [`new_owner_cannot_be_denied`]).
+/// ADR 0063 (design test T10): the heir must be a member at its
+/// acceptance. An acceptance that had seen the heir kicked has no effect, in
+/// the evaluator and in the fold, and the link is spent: nobody owns the
+/// Space, the founder included (the fold, an oracle without disputes, keeps
+/// its owner). A kick the acceptance had not seen meets the new owner
+/// instead (see [`new_owner_cannot_be_denied`]).
 #[test]
-fn transfer_to_a_non_member_fails() {
+fn handover_to_a_non_member_fails() {
     let cast = cast();
     let mut story = Story::new(&cast, 42, member_bits());
     let (_, third) = join_both(&mut story);
@@ -4280,48 +4372,19 @@ fn transfer_to_a_non_member_fails() {
         Some(third),
         vec![third],
     );
-    let after_kick = story.transfer(0, THIRD, third, vec![kick]);
+    let after_kick = story.hand_over(0, 4, THIRD, third, vec![kick]);
     let evaluator = assert_order_independent(&story, 42);
     assert_eq!(verdict(&evaluator, kick), GovernanceVerdict::Effective);
     assert_eq!(
         verdict(&evaluator, after_kick),
         no_effect(ScopedRejectReason::OwnershipTargetNotMember)
     );
-    assert_eq!(evaluator.owner(), Some(OWNER));
+    assert_eq!(evaluator.owner(), None);
     let state = fold(&story);
     assert_eq!(
         state.ineffective_reason(after_kick),
         Some(&ScopedRejectReason::OwnershipTargetNotMember)
     );
-}
-
-/// Plan slice S38: the owner's two devices hand the Space to two members
-/// concurrently. The conflict order picks the later transfer, whatever the
-/// arrival order and batch split, and the other has no effect; the fold,
-/// which lets canonical order decide, keeps exactly one of them too.
-#[test]
-fn concurrent_transfers_pick_one_owner_in_every_order() {
-    let cast = cast();
-    let mut story = Story::new(&cast, 44, member_bits());
-    let (member, third) = join_both(&mut story);
-    let to_member = story.transfer(0, MEMBER, member, vec![member, third]);
-    let to_third = story.transfer(1, THIRD, third, vec![member, third]);
-    let evaluator = assert_order_independent(&story, 44);
-    assert_eq!(verdict(&evaluator, to_third), GovernanceVerdict::Effective);
-    assert_eq!(
-        verdict(&evaluator, to_member),
-        no_effect(ScopedRejectReason::ConcurrentOwnershipTransfer)
-    );
-    assert_eq!(evaluator.owner(), Some(THIRD));
-    assert_eq!(evaluator.cut_component_size(to_member), 1);
-    let state = fold(&story);
-    assert_ne!(state.is_effective(to_member), state.is_effective(to_third));
-    let expected = if state.is_effective(to_member) {
-        MEMBER
-    } else {
-        THIRD
-    };
-    assert_eq!(state.owner_account_id(), Some(expected));
 }
 
 /// Plan slice S38: the new owner appoints an Admin; the old owner cannot,
@@ -4331,7 +4394,7 @@ fn new_owner_appoints_admins_and_the_old_one_cannot() {
     let cast = cast();
     let mut story = Story::new(&cast, 45, member_bits());
     let (member, third) = join_both(&mut story);
-    let transfer = story.transfer(0, MEMBER, member, vec![member, third]);
+    let transfer = story.hand_over(0, 2, MEMBER, member, vec![member, third]);
     let by_new = story.appoint(2, THIRD, third, vec![transfer]);
     let by_old = story.appoint(0, THIRD, third, vec![transfer]);
     let concurrent = story.appoint(1, THIRD, third, vec![third]);
@@ -4368,7 +4431,7 @@ fn new_owner_cannot_be_denied() {
     let cast = cast();
     let mut story = Story::new(&cast, 46, member_bits());
     let (member, third) = join_both(&mut story);
-    let transfer = story.transfer(0, MEMBER, member, vec![member, third]);
+    let transfer = story.hand_over(0, 2, MEMBER, member, vec![member, third]);
     let lagging = story.deny(
         4,
         RoomScopedDenialKind::GRANT_REVOKED,
@@ -4446,7 +4509,7 @@ fn kick_racing_a_transfer_under_a_rejoin(
         vec![third],
     );
     let rejoin = story.accept(3, invite, vec![invite]);
-    let transfer = story.transfer(0, MEMBER, rejoin, vec![rejoin]);
+    let transfer = story.hand_over(0, 2, MEMBER, rejoin, vec![rejoin]);
     (kick, rejoin, transfer)
 }
 
@@ -4515,7 +4578,7 @@ fn a_backdated_lagging_kick_cannot_undo_a_settled_transfer() {
     let invite_fourth = story.invite(0, FOURTH, vec![genesis]);
     let fourth = story.accept(5, invite_fourth, vec![invite_fourth]);
     let (member, third) = join_both(&mut story);
-    let transfer = story.transfer(0, MEMBER, member, vec![member, third]);
+    let transfer = story.hand_over(0, 2, MEMBER, member, vec![member, third]);
     story.builder.step = 0;
     let kick = story.deny(
         5,
@@ -4727,7 +4790,7 @@ fn the_ex_owner_cannot_reclaim_the_space_by_a_backdated_denial() {
     let cast = cast();
     let mut story = Story::new(&cast, 49, member_bits());
     let (member, third) = join_both(&mut story);
-    let transfer = story.transfer(0, MEMBER, member, vec![member, third]);
+    let transfer = story.hand_over(0, 2, MEMBER, member, vec![member, third]);
     let genesis = story.genesis;
     let ban = story.deny(
         1,
@@ -4764,7 +4827,7 @@ fn an_admin_cannot_void_a_settled_transfer_by_a_backdated_denial() {
     let appointment = story.appoint(0, THIRD, third, vec![third]);
     let invite_member = story.invite(0, MEMBER, vec![appointment]);
     let member = story.accept(2, invite_member, vec![invite_member]);
-    let transfer = story.transfer(0, MEMBER, member, vec![member]);
+    let transfer = story.hand_over(0, 2, MEMBER, member, vec![member]);
     let ban = story.deny(
         4,
         RoomScopedDenialKind::ACCOUNT_BANNED,
@@ -4820,9 +4883,9 @@ fn chained_transfers_hand_the_space_on() {
     let cast = cast();
     let mut story = Story::new(&cast, 47, member_bits());
     let (member, third) = join_both(&mut story);
-    let first = story.transfer(0, MEMBER, member, vec![member, third]);
-    let second = story.transfer(2, THIRD, third, vec![first]);
-    let again = story.transfer(0, THIRD, third, vec![first]);
+    let first = story.hand_over(0, 2, MEMBER, member, vec![member, third]);
+    let second = story.hand_over(2, 4, THIRD, third, vec![first]);
+    let again = story.offer(0, THIRD, third, vec![first]);
     let genesis = story.genesis;
     let by_middle = story.appoint(2, OWNER, genesis, vec![second]);
     let by_last = story.appoint(4, OWNER, genesis, vec![second]);
@@ -4832,7 +4895,7 @@ fn chained_transfers_hand_the_space_on() {
     }
     assert_eq!(
         verdict(&evaluator, again),
-        no_effect(ScopedRejectReason::OwnershipTransferNotOwner)
+        no_effect(ScopedRejectReason::OwnershipOfferNotOwner)
     );
     assert_eq!(
         verdict(&evaluator, by_middle),
@@ -4850,7 +4913,7 @@ fn chained_transfers_hand_the_space_on() {
     }
     assert_eq!(
         state.ineffective_reason(again),
-        Some(&ScopedRejectReason::OwnershipTransferNotOwner)
+        Some(&ScopedRejectReason::OwnershipOfferNotOwner)
     );
     assert_eq!(
         state.ineffective_reason(by_middle),
@@ -4995,7 +5058,7 @@ fn owner_invite_loses_effect_only_through_a_transfer() {
         let invite_member = story.invite(0, MEMBER, vec![genesis]);
         let member = story.accept(2, invite_member, vec![invite_member]);
         let invite = story.invite(0, THIRD, vec![member]);
-        let transfer = story.transfer(0, MEMBER, member, vec![invite]);
+        let transfer = story.hand_over(0, 2, MEMBER, member, vec![invite]);
         let used = story.accept(4, invite, vec![invite, transfer]);
         let evaluator = assert_order_independent(&story, seed);
         assert_eq!(verdict(&evaluator, transfer), GovernanceVerdict::Effective);
@@ -5036,7 +5099,7 @@ fn refused_ownership_claim_suppresses_no_loss() {
         Some(member),
         vec![third],
     );
-    let forged = story.transfer(4, MEMBER, member, vec![third]);
+    let forged = story.offer(4, MEMBER, member, vec![third]);
     let genesis = story.genesis;
     let claim = story.deny(
         2,
@@ -5065,7 +5128,7 @@ fn refused_ownership_claim_suppresses_no_loss() {
     assert_eq!(
         verdict(&evaluator, forged),
         GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
-            ScopedRejectReason::OwnershipTransferNotOwner
+            ScopedRejectReason::OwnershipOfferNotOwner
         ))
     );
     assert!(
@@ -8242,6 +8305,16 @@ mod infrastructure_tests;
 
 #[path = "incarnation_tests.rs"]
 mod incarnation_tests;
+
+#[path = "cutoff_chain_tests.rs"]
+mod cutoff_chain_tests;
+
+#[path = "ownership_handover_tests.rs"]
+mod ownership_handover_tests;
+#[path = "ownership_loop_tests.rs"]
+mod ownership_loop_tests;
+#[path = "self_leave_tests.rs"]
+mod self_leave_tests;
 
 /// R5-D-02: the word filter's records are ranked again only when one of them
 /// came, went or changed: a record of anything else leaves their ranking

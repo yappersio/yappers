@@ -928,7 +928,7 @@ impl DesktopState {
             .await?;
         let mut media = self.voice.media.lock().await;
         let identity = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             if !self.device_binding_is_current(&binding, &device) {
                 device.lock();
                 return Err(scoped_stale_binding());
@@ -1274,7 +1274,7 @@ impl DesktopState {
 
     /// The ready account's identity, checked under `self.operations`.
     async fn voice_identity(&self) -> Result<LocalIdentity, DesktopStateError> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         match self.ready_account()? {
             StartupAccount::Ready(identity) => Ok(identity),
             _ => unreachable!("ready_account returned a non-ready account"),

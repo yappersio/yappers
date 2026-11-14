@@ -53,7 +53,7 @@ export const RELAY_NOTICES = [
 
 export type RelayNotice = (typeof RELAY_NOTICES)[number];
 
-export const RELAY_TEST_ERRORS = ["invalid_url", "unreachable", "unavailable"] as const;
+export const RELAY_TEST_ERRORS = ["invalid_url", "unreachable", "unavailable", "private_address"] as const;
 
 export type RelayTestError = (typeof RELAY_TEST_ERRORS)[number];
 

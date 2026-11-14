@@ -93,7 +93,7 @@ impl DesktopState {
                 live.then(|| network.dm_history_snapshot()).flatten(),
             )
         };
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let account = self.event_account_id();
         let snapshot = snapshot.filter(|_| account.is_some() && running == account);
         Ok(DmHistorySyncStatusResponse::from_snapshot(
@@ -127,7 +127,7 @@ pub(crate) fn spawn_status_forwarder(app: AppHandle) {
                         network.subscribe_dm_history().filter(channel_is_live),
                     )
                 };
-                let _operation = state.operations.lock().await;
+                let _operation = state.operations.write().await;
                 let account = state.event_account_id();
                 let session = state.event_session_id();
                 let binding = live.filter(|_| account.is_some() && running == account);

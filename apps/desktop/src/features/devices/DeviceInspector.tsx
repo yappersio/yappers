@@ -1,7 +1,9 @@
 import { DeviceConnectionCue } from "./DeviceConnectionCue";
-import { Laptop, ShieldAlert, ShieldOff } from "lucide-react";
+import { KeyRound, Laptop, ShieldAlert, ShieldOff } from "lucide-react";
 import { useState } from "react";
 
+import { removeDevices } from "../../bridge/backend";
+import { commandErrorCode } from "../../bridge/commandErrors";
 import { formatDateTime } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
@@ -13,6 +15,8 @@ import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
+import { useUtilityStore } from "../../state/utility/utilityStore";
+import { DeviceRemovalCue } from "./DeviceRemovalCue";
 import { DeviceStateCue } from "./DeviceStateCue";
 import { DeviceCleanupPicker } from "./DeviceCleanupPicker";
 import { deviceRevokeRequest, type DeviceCleanupChoice } from "./deviceRevoke";
@@ -52,16 +56,39 @@ export function DeviceInspector({
   const { messages, localeTag } = useI18n();
   const text = messages.devices;
   const confirm = useConfirm();
+  const openModal = useUtilityStore((state) => state.openModal);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [retryingRemoval, setRetryingRemoval] = useState(false);
   const device = findProjectedDevice(projection, target);
   const name =
     device === null ? text.inspectorTitle : deviceDisplayName(device, projection.devices, text);
+
+  async function retryRemoval() {
+    if (device === null || device.removal !== "failed") return;
+    setRetryingRemoval(true);
+    try {
+      const result = await removeDevices([
+        { deviceId: device.deviceId, deviceGeneration: device.deviceGeneration },
+      ]);
+      if (result.snapshot !== null) canonicalStore.getState().acceptSnapshot(result.snapshot);
+      if (result.removed > 0) toast.show({ tone: "positive", title: text.restore.removed(result.removed) });
+      if (result.incomplete) toast.show({ tone: "warning", title: text.restore.removeIncomplete });
+    } catch (error) {
+      toast.show({
+        tone: "danger",
+        title: text.error(commandErrorCode(error)),
+        dedupeKey: "device-removal-retry",
+      });
+    } finally {
+      setRetryingRemoval(false);
+    }
+  }
 
   async function revoke() {
     const pending = device?.status === "pending";
     // Only an active device can have sent messages worth cleaning up.
     const cleanup: DeviceCleanupChoice | undefined =
-      device?.status === "active" ? { windowMs: null, deleted: null } : undefined;
+      device?.status === "active" ? { windowMs: null, deleted: null, error: null } : undefined;
     const request = deviceRevokeRequest({
       accountId: projection.accountId,
       target,
@@ -80,6 +107,12 @@ export function DeviceInspector({
       toast.show({ tone: "positive", title: pending ? text.removeDone : text.revoked });
       if (cleanup?.deleted != null) {
         toast.show({ tone: "positive", title: text.cleanupDone(cleanup.deleted) });
+      } else if (cleanup?.error != null) {
+        toast.show({
+          tone: "danger",
+          title: text.error(cleanup.error),
+          dedupeKey: "device-cleanup-failed",
+        });
       }
     }
   }
@@ -121,7 +154,21 @@ export function DeviceInspector({
               <dt data-type="section-label">{text.statusLabel}</dt>
               <dd className="device-status-facts">
                 <DeviceStateCue status={device.status} />
-                <DeviceConnectionCue accountId={projection.accountId} device={device} />
+                {device.removal != null
+                  ? <DeviceRemovalCue removal={device.removal} />
+                  : <DeviceConnectionCue accountId={projection.accountId} device={device} />}
+                {device.removal === "failed" && projection.isAdmin && (
+                  <HubButton
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    busy={retryingRemoval}
+                    disabled={retryingRemoval}
+                    onClick={() => void retryRemoval()}
+                  >
+                    {text.retryRemoval(1)}
+                  </HubButton>
+                )}
               </dd>
             </div>
             {device.name !== null && (
@@ -201,11 +248,20 @@ export function DeviceInspector({
             </dl>
           </HubDisclosure>
 
-          <RevokeSection
-            note={revokeNote(device, projection.isAdmin)}
-            text={text}
-            onRevoke={() => void revoke()}
-          />
+          {device.removal == null && (
+            <RevokeSection
+              note={revokeNote(device, projection.isAdmin)}
+              text={text}
+              onRevoke={() => void revoke()}
+              onEnableAdmin={() =>
+                void openModal({
+                  kind: "enable-device-admin",
+                  target: { accountId: projection.accountId },
+                  origin: "device-admin-trigger",
+                })
+              }
+            />
+          )}
         </>
       )}
     </SheetPanel>
@@ -217,10 +273,12 @@ function RevokeSection({
   note,
   text,
   onRevoke,
+  onEnableAdmin,
 }: {
   note: RevokeNote;
   text: MessageCatalog["devices"];
   onRevoke(): void;
+  onEnableAdmin(): void;
 }) {
   return (
     <section className="device-inspector-revoke">
@@ -233,6 +291,17 @@ function RevokeSection({
           onClick={onRevoke}
         >
           {note === "remove" ? text.removeDevice : text.revokeDevice}
+        </HubButton>
+      )}
+      {note === "needs-admin" && (
+        <HubButton
+          type="button"
+          variant="secondary"
+          icon={<KeyRound aria-hidden="true" size={16} />}
+          data-focus-origin="device-admin-trigger"
+          onClick={onEnableAdmin}
+        >
+          {text.enableAdmin}
         </HubButton>
       )}
     </section>

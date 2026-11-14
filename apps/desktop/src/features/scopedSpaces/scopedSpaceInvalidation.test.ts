@@ -82,6 +82,8 @@ const readyJoinRequests: ScopedQueryEntry = {
   spaceId: SPACE_ID,
   status: "ready",
   requests: [],
+  refusedCount: 0,
+  lastRefusedAtMs: null,
   requestGeneration: 1,
   errorCode: null,
 };
@@ -98,6 +100,7 @@ const readyRoles: ScopedQueryEntry = {
   spaceId: SPACE_ID,
   status: "ready",
   roles: [],
+  offers: [],
   requestGeneration: 1,
   errorCode: null,
 };
@@ -220,6 +223,82 @@ describe("applyScopedInvalidation: per-scope refetch, cached entries only", () =
     expect(fetchScopedSpaceRoles).not.toHaveBeenCalled();
   });
 
+  it("spaceMembers patches the named rows and nothing else", () => {
+    const store = createScopedSpaceQueryStore();
+    for (const [key, entry] of [
+      [scopedMembersKey(SPACE_ID), readyMembers],
+      [scopedRolesKey(SPACE_ID), readyRoles],
+      [scopedChannelsKey(SPACE_ID), readyChannels],
+      [scopedModerationKey(SPACE_ID), readyModeration],
+    ] as const) {
+      store.getState().replace(key, entry);
+    }
+    const accountIds = ["c".repeat(64), "d".repeat(64)];
+    applyScopedInvalidation(store, [{ kind: "spaceMembers", spaceId: SPACE_ID, accountIds }]);
+    expect(refreshScopedSpaceMemberRows).toHaveBeenCalledWith(store, SPACE_ID, accountIds);
+    expect(fetchScopedSpaceMembers).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceRoles).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceChannels).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceModeration).not.toHaveBeenCalled();
+
+    applyScopedInvalidation(store, [{ kind: "spaceMembers", spaceId: SPACE_ID, accountIds: null }]);
+    expect(fetchScopedSpaceMembers).toHaveBeenCalledExactlyOnceWith(store, SPACE_ID);
+    expect(fetchScopedSpaceRoles).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceChannels).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceModeration).not.toHaveBeenCalled();
+  });
+
+  it("spaceRoles refetches the roles alone", () => {
+    const store = createScopedSpaceQueryStore();
+    for (const [key, entry] of [
+      [scopedRolesKey(SPACE_ID), readyRoles],
+      [scopedMembersKey(SPACE_ID), readyMembers],
+      [scopedChannelsKey(SPACE_ID), readyChannels],
+      [scopedModerationKey(SPACE_ID), readyModeration],
+    ] as const) {
+      store.getState().replace(key, entry);
+    }
+    applyScopedInvalidation(store, [{ kind: "spaceRoles", spaceId: SPACE_ID }]);
+    expect(fetchScopedSpaceRoles).toHaveBeenCalledExactlyOnceWith(store, SPACE_ID);
+    expect(fetchScopedSpaceMembers).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceChannels).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceModeration).not.toHaveBeenCalled();
+  });
+
+  it("spaceChannels refetches the channel list alone", () => {
+    const store = createScopedSpaceQueryStore();
+    for (const [key, entry] of [
+      [scopedChannelsKey(SPACE_ID), readyChannels],
+      [scopedMembersKey(SPACE_ID), readyMembers],
+      [scopedRolesKey(SPACE_ID), readyRoles],
+      [scopedModerationKey(SPACE_ID), readyModeration],
+    ] as const) {
+      store.getState().replace(key, entry);
+    }
+    applyScopedInvalidation(store, [{ kind: "spaceChannels", spaceId: SPACE_ID }]);
+    expect(fetchScopedSpaceChannels).toHaveBeenCalledExactlyOnceWith(store, SPACE_ID);
+    expect(fetchScopedSpaceMembers).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceRoles).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceModeration).not.toHaveBeenCalled();
+  });
+
+  it("spaceModeration refetches the moderation standing alone", () => {
+    const store = createScopedSpaceQueryStore();
+    for (const [key, entry] of [
+      [scopedModerationKey(SPACE_ID), readyModeration],
+      [scopedMembersKey(SPACE_ID), readyMembers],
+      [scopedRolesKey(SPACE_ID), readyRoles],
+      [scopedChannelsKey(SPACE_ID), readyChannels],
+    ] as const) {
+      store.getState().replace(key, entry);
+    }
+    applyScopedInvalidation(store, [{ kind: "spaceModeration", spaceId: SPACE_ID }]);
+    expect(fetchScopedSpaceModeration).toHaveBeenCalledExactlyOnceWith(store, SPACE_ID);
+    expect(fetchScopedSpaceMembers).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceRoles).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceChannels).not.toHaveBeenCalled();
+  });
+
   it("space also refetches the Space's pending join requests, only when cached", () => {
     const store = createScopedSpaceQueryStore();
     const scope: InvalidationScope = { kind: "space", spaceId: SPACE_ID };
@@ -238,6 +317,7 @@ describe("applyScopedInvalidation: per-scope refetch, cached entries only", () =
     expect(loadScopedChannelMessages).not.toHaveBeenCalled();
 
     store.getState().replace(scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID), readyMessages);
+    store.getState().retain(store.getState().accountId ?? "", scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID));
     applyScopedInvalidation(store, [scope]);
     expect(loadScopedChannelMessages).toHaveBeenCalledWith(store, SPACE_ID, CHANNEL_ID);
   });
@@ -303,6 +383,7 @@ describe("applyScopedInvalidation: per-scope refetch, cached entries only", () =
     ] as const) {
       store.getState().replace(key, entry);
     }
+    store.getState().retain(store.getState().accountId ?? "", scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID));
     applyScopedInvalidation(store, [{ kind: "spaceChannel", spaceId: SPACE_ID, channelId: CHANNEL_ID }]);
     expect(loadScopedChannelMessages).toHaveBeenCalledWith(store, SPACE_ID, CHANNEL_ID);
     expect(fetchScopedSpaceChannels).toHaveBeenCalledWith(store, SPACE_ID);
@@ -315,6 +396,7 @@ describe("applyScopedInvalidation: per-scope refetch, cached entries only", () =
   it("handles channel scopes first, and asks for each entry once per event", () => {
     const store = createScopedSpaceQueryStore();
     store.getState().replace(scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID), readyMessages);
+    store.getState().retain(store.getState().accountId ?? "", scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID));
     store.getState().replace(scopedChannelsKey(SPACE_ID), readyChannels);
     store.getState().replace(scopedMembersKey(SPACE_ID), readyMembers);
     const order: string[] = [];
@@ -361,6 +443,7 @@ describe("applyScopedInvalidation: full refresh", () => {
     store.getState().replace(scopedRolesKey(SPACE_ID), readyRoles);
     store.getState().replace(scopedChannelAccessKey(SPACE_ID, CHANNEL_ID), readyChannelAccess);
     store.getState().replace(scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID), readyMessages);
+    store.getState().retain(store.getState().accountId ?? "", scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID));
     store
       .getState()
       .replace(scopedVoiceParticipantsKey(SPACE_ID, CHANNEL_ID), readyVoiceParticipants);

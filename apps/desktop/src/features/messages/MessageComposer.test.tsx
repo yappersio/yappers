@@ -63,7 +63,7 @@ describe("the DM composer's attachments (test round 1, T29h)", () => {
     expect(html).toContain("report.pdf");
     expect(html).toContain("photo.png");
     // A caption counts characters as a text DM does: the counter shows only near 4,000.
-    expect(html).not.toContain(" / 8,192");
+    expect(html).not.toContain(" / 16,384");
     expect(html).not.toContain(" / 4,000");
     // Files alone are a message: Send is available with an empty caption.
     expect(byRole(html, "button", "Send")?.attrs["aria-disabled"]).toBeUndefined();

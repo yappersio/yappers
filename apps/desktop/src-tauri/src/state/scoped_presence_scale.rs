@@ -167,13 +167,14 @@ impl DesktopState {
     ) -> Result<ScopedSpaceMembersPageResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let after = after.as_deref().map(parse_scoped_account_id).transpose()?;
-        let _operation = self.operations.lock().await;
-        self.ready_account()?;
         let page = self
-            .app
-            .scoped_rooms()
-            .space_members_page(room_id, after, limit.min(MAX_MEMBER_PAGE))
-            .map_err(map_scoped_projection_error)?;
+            .read_ready(|| {
+                self.app
+                    .scoped_rooms()
+                    .space_members_page(room_id, after, limit.min(MAX_MEMBER_PAGE))
+                    .map_err(map_scoped_projection_error)
+            })
+            .await?;
         Ok(ScopedSpaceMembersPageResponse {
             members: page
                 .members
@@ -200,14 +201,14 @@ impl DesktopState {
             .iter()
             .map(|account_id| parse_scoped_account_id(account_id))
             .collect::<Result<Vec<AccountId>, _>>()?;
-        // Held as the page command holds it; bounded by the cap above, a point read per account.
-        let _operation = self.operations.lock().await;
-        self.ready_account()?;
         let members = self
-            .app
-            .scoped_rooms()
-            .space_members_by_id(room_id, &accounts)
-            .map_err(map_scoped_projection_error)?;
+            .read_ready(|| {
+                self.app
+                    .scoped_rooms()
+                    .space_members_by_id(room_id, &accounts)
+                    .map_err(map_scoped_projection_error)
+            })
+            .await?;
         Ok(ScopedSpaceMembersByIdResponse {
             members: members.into_iter().map(scoped_space_member_dto).collect(),
         })
@@ -230,13 +231,14 @@ impl DesktopState {
                     .map_err(|_| scoped_invalid_input())
             })
             .transpose()?;
-        let _operation = self.operations.lock().await;
-        self.ready_account()?;
         let page = self
-            .app
-            .scoped_rooms()
-            .search_space_members(room_id, &query, after.as_deref(), limit)
-            .map_err(map_scoped_projection_error)?;
+            .read_ready(|| {
+                self.app
+                    .scoped_rooms()
+                    .search_space_members(room_id, &query, after.as_deref(), limit)
+                    .map_err(map_scoped_projection_error)
+            })
+            .await?;
         Ok(ScopedSpaceMemberSearchResponse {
             members: page
                 .members
@@ -315,7 +317,7 @@ impl DesktopState {
             .as_ref()
             .cloned()
             .ok_or_else(|| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         self.app
             .scoped_rooms()

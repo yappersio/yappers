@@ -49,6 +49,10 @@ export type PreviewScenarioName =
   | "dm-edited"
   | "space-several-typing"
   | "space-file-waiting"
+  | "ownership-offer-owner"
+  | "ownership-offer-heir"
+  | "ownership-accepted"
+  | "ownership-declined"
   // The six concept-mockup worlds (docs/design/mockups, fixtures/mockups.mjs):
   // never a bare `?scenario=`, only ever reached through a mockup-<exp>-chat
   // or mockup-<exp>-voice catalogue entry's own `world` field.

@@ -546,19 +546,19 @@ pub use scoped_room::{
     ScopedMessagePageRequest, ScopedMessageReply, ScopedMessageSearchCursor,
     ScopedMessageSearchError, ScopedMessageSearchPage, ScopedMessageSent, ScopedMessageView,
     ScopedModerationLogCursor, ScopedModerationLogPage, ScopedModerationLogRow,
-    ScopedNewcomerRestriction, ScopedOutgoingAttachment, ScopedPeerLink, ScopedPendingJoin,
-    ScopedPinnedPage, ScopedProjectionError, ScopedPrunePreview, ScopedPurgePreview,
-    ScopedPurgeWindow, ScopedReactionSummary, ScopedReadMarkerError, ScopedReplyState,
-    ScopedRequestSent, ScopedRoleLook, ScopedRoleSummary, ScopedRoomError, ScopedRoomUseCases,
-    ScopedSendPace, ScopedSendPacing, ScopedSendWait, ScopedSessionError, ScopedSessionVisibility,
-    ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary, ScopedSpaceBan, ScopedSpaceCreated,
-    ScopedSpaceDashboard, ScopedSpaceMember, ScopedSpaceMemberPage, ScopedSpaceMemberSearchPage,
-    ScopedSpaceModeration, ScopedSpaceSummary, ScopedStagedAttachments, ScopedSyncError,
-    ScopedSyncHandle, ScopedSyncingSpace, ScopedSyncingState, ScopedTextReference,
-    ScopedTextReferenceTarget, ScopedTypingChange, ScopedVoiceLinkRetry, ScopedVoiceLinkState,
-    ScopedVoiceLinkStatus, ScopedVoiceMediaError, ScopedVoiceParticipant,
-    establish_and_join_scoped_session, scoped_attachment_caption, scoped_session_accept,
-    scoped_session_initiate, spawn_scoped_sync,
+    ScopedNewcomerRestriction, ScopedOutgoingAttachment, ScopedOwnershipOfferSummary,
+    ScopedPeerLink, ScopedPendingJoin, ScopedPinnedPage, ScopedProjectionError, ScopedPrunePreview,
+    ScopedPurgePreview, ScopedPurgeWindow, ScopedReactionSummary, ScopedReadMarkerError,
+    ScopedReplyState, ScopedRequestSent, ScopedRoleLook, ScopedRoleSummary, ScopedRoomError,
+    ScopedRoomUseCases, ScopedSendPace, ScopedSendPacing, ScopedSendWait, ScopedSessionError,
+    ScopedSessionVisibility, ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary, ScopedSpaceBan,
+    ScopedSpaceCreated, ScopedSpaceDashboard, ScopedSpaceMember, ScopedSpaceMemberPage,
+    ScopedSpaceMemberSearchPage, ScopedSpaceModeration, ScopedSpaceSummary,
+    ScopedStagedAttachments, ScopedSyncError, ScopedSyncHandle, ScopedSyncingSpace,
+    ScopedSyncingState, ScopedTextReference, ScopedTextReferenceTarget, ScopedTypingChange,
+    ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceMediaError,
+    ScopedVoiceParticipant, establish_and_join_scoped_session, scoped_attachment_caption,
+    scoped_session_accept, scoped_session_initiate, spawn_scoped_sync,
 };
 pub use scoped_room::{
     MAX_SCOPED_HELD_MESSAGES, SCOPED_WORD_FILTER_DEFAULT_HOLD_DAYS, ScopedHeldMessage,
@@ -765,6 +765,9 @@ pub struct HubApp {
     dm_fetch_rotations: dm_attachments::FetchRotations,
     /// Test 0.0.1 #10: the attachment downloads running now, for their progress.
     attachment_downloads: attachment_downloads::AttachmentDownloads,
+    /// Numbers the attachment downloads a person asked for; an automatic fetch
+    /// waiting for a neighbour stands aside when one arrives.
+    manual_attachment_fetches: Arc<scoped_attachment_fetch::ManualAttachmentFetches>,
     /// Audit BE-03: an own attachment upload may lack its pin, so the next
     /// content maintenance pass runs `repair_scoped_attachment_pins`. Set at
     /// start and by a pin failure after an attachment send committed.
@@ -872,6 +875,17 @@ pub(crate) fn validated_sync_frontier_shared(
 }
 
 impl HubApp {
+    /// A person asked for an attachment download: an automatic fetch waiting
+    /// for a neighbour stops waiting, so the person's slot is not held.
+    pub fn note_manual_attachment_fetch(&self) {
+        self.manual_attachment_fetches.note();
+    }
+
+    /// How many manual attachment fetches have been asked for so far.
+    pub(crate) fn manual_attachment_fetch_epoch(&self) -> u64 {
+        self.manual_attachment_fetches.epoch()
+    }
+
     pub fn open(data_dir: Option<&Path>) -> StoreResult<Self> {
         Self::open_with_compaction(data_dir, None)
     }
@@ -968,6 +982,9 @@ impl HubApp {
             dm_pin_cleanup_wake: tokio::sync::Notify::new(),
             dm_fetch_rotations: dm_attachments::FetchRotations::default(),
             attachment_downloads: attachment_downloads::AttachmentDownloads::default(),
+            manual_attachment_fetches: Arc::new(
+                scoped_attachment_fetch::ManualAttachmentFetches::default(),
+            ),
             scoped_pin_repair_requested: std::sync::atomic::AtomicBool::new(true),
             state_invalidations: Arc::new(state_invalidation::StateInvalidationPublisher::new()),
             scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime::default(),
@@ -1914,6 +1931,19 @@ impl HubApp {
     #[must_use]
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    /// What a suspended app must not lose and need not keep: writes the diagnostics held,
+    /// puts every commit on disk, and drops the closure cache. Blocking; call it off the
+    /// async workers.
+    pub fn prepare_for_background(&self) {
+        if let Err(error) = self.store.flush_local_diagnostics() {
+            tracing::warn!(%error, "background: held diagnostics could not be written");
+        }
+        if let Err(error) = self.store.flush_all_to_disk() {
+            tracing::warn!(%error, "background: committed writes could not be put on disk");
+        }
+        self.store.release_room_scoped_closure_cache();
     }
 
     /// #37: this device's clock against our servers' (`message_clock`).

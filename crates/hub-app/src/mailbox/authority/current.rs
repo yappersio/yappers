@@ -46,6 +46,49 @@ pub(crate) fn prepare_for_test(
     materialize::prepare(store, device, card, now_ms)
 }
 
+/// Admits the signed device route of a sibling whose card the mailbox authority record carries.
+/// The card and route are verified again against this device's current complete authority; a
+/// stale or foreign card is ignored.
+fn adopt_sibling_routes(
+    app: &crate::HubApp,
+    account: hub_core::ids::AccountId,
+    device: &DeviceKeyBundle,
+    routes: &[reconcile::Route],
+    now_ms: u64,
+) {
+    let Ok(authority) = app.current_manifest_authority(account) else {
+        return;
+    };
+    let Ok(authority) = authority.governance().authority_snapshot() else {
+        return;
+    };
+    for remote in routes.iter().filter_map(|route| route.current.as_ref()) {
+        let Some(snapshot) = remote.snapshot.as_ref() else {
+            continue;
+        };
+        let Ok(card) =
+            hub_core::codec::decode_canonical_body::<HubCard>(snapshot.start().card.as_slice())
+        else {
+            continue;
+        };
+        if card.unsigned.account_id != account
+            || (card.unsigned.signer_device_id == device.device_id()
+                && card.unsigned.signer_device_generation == device.generation())
+        {
+            continue;
+        }
+        let Some(route) = card.unsigned.route.as_ref() else {
+            continue;
+        };
+        if let Err(error) = app.store().device_routes().admit(&authority, route, now_ms) {
+            tracing::debug!(
+                ?error,
+                "mailbox authority: a sibling route was not admitted"
+            );
+        }
+    }
+}
+
 /// Publishes a current manifest snapshot, preserving exact prefix/page bytes on retries.
 /// Call only from foreground/setup or the existing bounded publication worker.
 pub(crate) async fn publish(
@@ -158,6 +201,11 @@ pub(crate) async fn publish(
         now_ms,
     )
     .await?;
+    // A device restored empty from the words knows its siblings only by endpoint id. The account
+    // authority record names one sibling's verifiable card; admitting its signed route here lets
+    // the normal account sync reach the device that still holds the account documents. Whichever
+    // device publishes first, the other reads that card before replacing the record.
+    adopt_sibling_routes(app, account, &device, &routes, now_ms);
     report.stopped = resources
         .publication_stops
         .lock()

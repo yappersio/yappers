@@ -19,7 +19,8 @@ use hub_core::{
         ROOM_GOVERNANCE_CHECKPOINT_ACTION_BYTES, ROOM_ICON_ID_BYTES,
         ROOM_MESSAGE_APPROVED_ACTION_BYTES, ROOM_MESSAGE_PINNED_ACTION_BYTES,
         ROOM_MESSAGE_UNPINNED_ACTION_BYTES, ROOM_NAME_BYTES, ROOM_OBSERVED_UNBAN_ACTION_BYTES,
-        ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES, ROOM_REVOCATION_CUTOFF_ACTION_BYTES,
+        ROOM_OWNERSHIP_ACCEPTED_ACTION_BYTES, ROOM_OWNERSHIP_OFFER_CLOSED_ACTION_BYTES,
+        ROOM_OWNERSHIP_OFFERED_ACTION_BYTES, ROOM_REVOCATION_CUTOFF_ACTION_BYTES,
         ROOM_ROLE_ASSIGNED_ACTION_BYTES, ROOM_ROLE_DEFINED_ACTION_BYTES,
         ROOM_ROLE_DELETED_ACTION_BYTES, ROOM_ROLE_UNASSIGNED_ACTION_BYTES,
         ROOM_ROLE_UPDATED_ACTION_BYTES, ROOM_SCOPED_CHAIN_CUTOFF_BYTES, ROOM_SCOPED_CHAIN_CUTOFFS,
@@ -28,7 +29,7 @@ use hub_core::{
         ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES, ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES,
         ROOM_SPACE_UPDATED_ACTION_BYTES, ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES,
         ROOM_WORD_FILTER_ENTRY_BYTES, ROOM_WORD_FILTER_PAGE_ENTRIES,
-        ROOM_WORD_FILTER_SET_ACTION_BYTES, SMALL_EXTENSION_BYTES,
+        ROOM_WORD_FILTER_SET_ACTION_BYTES, SMALL_EXTENSION_BYTES, SPACE_TITLE_RECORD_SIGNED_BYTES,
     },
     room::RoomName,
     room_channel::{RoomChannelName, RoomChannelTopic},
@@ -3219,10 +3220,8 @@ fn channel_and_space_setting_kind_codes_are_twenty_eight_to_thirty_three() {
         assert_eq!(kind.code(), code);
         assert_eq!(RoomScopedControlKind::from_code(code).unwrap(), kind);
     }
-    // Code 34 is retired (ADR 0062) and 35 is
-    // OWNERSHIP_TRANSFERRED as of plan slice S38 -- see
-    // `ownership_transferred_kind_code_is_thirty_five` for the next
-    // unassigned one.
+    // Code 34 is retired (ADR 0062) and 35 is OWNERSHIP_OFFERED (ADR
+    // 0063) -- see `ownership_kind_codes_are_thirty_five_fifty_nine_and_sixty_one`.
 }
 
 #[test]
@@ -3232,65 +3231,141 @@ fn device_revoked_code_thirty_four_is_retired() {
     assert!(RoomScopedControlKind::from_code(34).is_err());
 }
 
-// ADR 0055 plan slice S38: ownership transfer.
+// ADR 0063: ownership offer, acceptance and close.
 
-/// The owner's transfer of the Space to account `[8; 32]` under its
-/// membership incarnation `[11; 32]`.
-fn ownership_transferred() -> RoomOwnershipTransferredAction {
-    RoomOwnershipTransferredAction {
+/// The owner's offer of the Space to account `[8; 32]` under its membership
+/// incarnation `[11; 32]`, carrying the root signature `[0x5a; 64]`.
+fn ownership_offered() -> RoomOwnershipOfferedAction {
+    RoomOwnershipOfferedAction {
         version: WireVersion::new(),
         new_owner_account_id: AccountId::from_bytes([8; 32]),
         new_owner_membership_operation_id: RoomOperationId::from_bytes([11; 32]),
+        account_signature: Ed25519Signature::from_bytes([0x5a; 64]),
         ext: Default::default(),
     }
 }
 
-/// The body assembled field by field -- V1 byte, new owner, membership
-/// incarnation -- matches the golden vector, and every transfer is exactly
-/// the bound; its wrapper is V1 byte, kind 35, the body's length prefix and
-/// the body. Nothing past the bound decodes.
+/// The heir's acceptance of offer `[12; 32]`, root signature `[0x6b; 64]`.
+fn ownership_accepted() -> RoomOwnershipAcceptedAction {
+    RoomOwnershipAcceptedAction {
+        version: WireVersion::new(),
+        offer_operation_id: RoomOperationId::from_bytes([12; 32]),
+        account_signature: Ed25519Signature::from_bytes([0x6b; 64]),
+        ext: Default::default(),
+    }
+}
+
+/// The close of offer `[12; 32]`, root signature `[0x7c; 64]`.
+fn ownership_offer_closed() -> RoomOwnershipOfferClosedAction {
+    RoomOwnershipOfferClosedAction {
+        version: WireVersion::new(),
+        offer_operation_id: RoomOperationId::from_bytes([12; 32]),
+        account_signature: Ed25519Signature::from_bytes([0x7c; 64]),
+        ext: Default::default(),
+    }
+}
+
+/// Each body assembled field by field matches its golden vector at its
+/// exact bound -- offer: V1 byte, heir, incarnation, signature; acceptance:
+/// V1 byte, offer, signature; close: V1 byte, offer, signature -- and its
+/// wrapper is V1 byte, kind 35, 59 or 61, the body's length prefix and the
+/// body. Nothing past a bound decodes.
 #[test]
-fn ownership_transferred_matches_its_golden_vector_at_its_exact_bound() {
-    let mut body = vec![0x01];
-    body.extend([8; 32]);
-    body.extend([11; 32]);
-    assert_eq!(body, vector("ownership_transfer.payload"));
-    assert_eq!(body.len(), ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES);
+fn ownership_records_match_their_golden_vectors_at_their_exact_bounds() {
+    let mut offered = vec![0x01];
+    offered.extend([8; 32]);
+    offered.extend([11; 32]);
+    offered.extend([0x5a; 64]);
+    assert_eq!(offered, vector("ownership_offered.payload"));
+    assert_eq!(offered.len(), ROOM_OWNERSHIP_OFFERED_ACTION_BYTES);
     assert_eq!(
-        encode_canonical_body(&ownership_transferred()).unwrap(),
-        body
+        encode_canonical_body(&ownership_offered()).unwrap(),
+        offered
     );
     assert_eq!(
-        decode_canonical_body::<RoomOwnershipTransferredAction>(&body).unwrap(),
-        ownership_transferred()
+        decode_canonical_body::<RoomOwnershipOfferedAction>(&offered).unwrap(),
+        ownership_offered()
     );
-    let action = RoomScopedControlAction::ownership_transferred(&ownership_transferred()).unwrap();
-    assert_eq!(action.kind, RoomScopedControlKind::OWNERSHIP_TRANSFERRED);
+    let action = RoomScopedControlAction::ownership_offered(&ownership_offered()).unwrap();
+    assert_eq!(action.kind, RoomScopedControlKind::OWNERSHIP_OFFERED);
     let mut wrapper = vec![0x01, 35];
-    wrapper.extend(prefixed(&body));
-    assert_eq!(wrapper, vector("ownership_transfer.wrapper"));
+    wrapper.extend(prefixed(&offered));
+    assert_eq!(wrapper, vector("ownership_offered.wrapper"));
     assert_eq!(encode_canonical_body(&action).unwrap(), wrapper);
     assert_eq!(
         action.decode().unwrap(),
-        DecodedRoomScopedControlAction::OwnershipTransferred(ownership_transferred())
+        DecodedRoomScopedControlAction::OwnershipOffered(ownership_offered())
     );
-    let oversized = vec![1; ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES + 1];
-    assert!(decode_canonical_body::<RoomOwnershipTransferredAction>(&oversized).is_err());
+    let oversized = vec![1; ROOM_OWNERSHIP_OFFERED_ACTION_BYTES + 1];
+    assert!(decode_canonical_body::<RoomOwnershipOfferedAction>(&oversized).is_err());
+
+    let mut accepted = vec![0x01];
+    accepted.extend([12; 32]);
+    accepted.extend([0x6b; 64]);
+    assert_eq!(accepted, vector("ownership_accepted.payload"));
+    assert_eq!(accepted.len(), ROOM_OWNERSHIP_ACCEPTED_ACTION_BYTES);
+    assert_eq!(
+        encode_canonical_body(&ownership_accepted()).unwrap(),
+        accepted
+    );
+    assert_eq!(
+        decode_canonical_body::<RoomOwnershipAcceptedAction>(&accepted).unwrap(),
+        ownership_accepted()
+    );
+    let action = RoomScopedControlAction::ownership_accepted(&ownership_accepted()).unwrap();
+    assert_eq!(action.kind, RoomScopedControlKind::OWNERSHIP_ACCEPTED);
+    let mut wrapper = vec![0x01, 59];
+    wrapper.extend(prefixed(&accepted));
+    assert_eq!(wrapper, vector("ownership_accepted.wrapper"));
+    assert_eq!(encode_canonical_body(&action).unwrap(), wrapper);
+    assert_eq!(
+        action.decode().unwrap(),
+        DecodedRoomScopedControlAction::OwnershipAccepted(ownership_accepted())
+    );
+    let oversized = vec![1; ROOM_OWNERSHIP_ACCEPTED_ACTION_BYTES + 1];
+    assert!(decode_canonical_body::<RoomOwnershipAcceptedAction>(&oversized).is_err());
+
+    let mut closed = vec![0x01];
+    closed.extend([12; 32]);
+    closed.extend([0x7c; 64]);
+    assert_eq!(closed, vector("ownership_offer_closed.payload"));
+    assert_eq!(closed.len(), ROOM_OWNERSHIP_OFFER_CLOSED_ACTION_BYTES);
+    assert_eq!(
+        encode_canonical_body(&ownership_offer_closed()).unwrap(),
+        closed
+    );
+    assert_eq!(
+        decode_canonical_body::<RoomOwnershipOfferClosedAction>(&closed).unwrap(),
+        ownership_offer_closed()
+    );
+    let action =
+        RoomScopedControlAction::ownership_offer_closed(&ownership_offer_closed()).unwrap();
+    assert_eq!(action.kind, RoomScopedControlKind::OWNERSHIP_OFFER_CLOSED);
+    let mut wrapper = vec![0x01, 61];
+    wrapper.extend(prefixed(&closed));
+    assert_eq!(wrapper, vector("ownership_offer_closed.wrapper"));
+    assert_eq!(encode_canonical_body(&action).unwrap(), wrapper);
+    assert_eq!(
+        action.decode().unwrap(),
+        DecodedRoomScopedControlAction::OwnershipOfferClosed(ownership_offer_closed())
+    );
+    let oversized = vec![1; ROOM_OWNERSHIP_OFFER_CLOSED_ACTION_BYTES + 1];
+    assert!(decode_canonical_body::<RoomOwnershipOfferClosedAction>(&oversized).is_err());
 }
 
-/// A transfer names a nonzero new owner and membership incarnation; every
-/// malformed or noncanonical body fails to decode.
+/// Every ownership record names nonzero identifiers; every malformed or
+/// noncanonical body fails to decode.
 #[test]
-fn ownership_transferred_rejects_malformed_bodies() {
-    ownership_transferred().validate_shape().unwrap();
+fn ownership_records_reject_malformed_bodies() {
+    ownership_offered().validate_shape().unwrap();
     for invalid in [
-        RoomOwnershipTransferredAction {
+        RoomOwnershipOfferedAction {
             new_owner_account_id: AccountId::from_bytes([0; 32]),
-            ..ownership_transferred()
+            ..ownership_offered()
         },
-        RoomOwnershipTransferredAction {
+        RoomOwnershipOfferedAction {
             new_owner_membership_operation_id: RoomOperationId::from_bytes([0; 32]),
-            ..ownership_transferred()
+            ..ownership_offered()
         },
     ] {
         assert_eq!(
@@ -3298,65 +3373,166 @@ fn ownership_transferred_rejects_malformed_bodies() {
             Err(RoomScopedControlShapeError::ZeroIdentifier)
         );
         assert!(encode_canonical_body(&invalid).is_err());
-        assert!(RoomScopedControlAction::ownership_transferred(&invalid).is_err());
+        assert!(RoomScopedControlAction::ownership_offered(&invalid).is_err());
     }
+    let zero_accepted = RoomOwnershipAcceptedAction {
+        offer_operation_id: RoomOperationId::from_bytes([0; 32]),
+        ..ownership_accepted()
+    };
+    assert_eq!(
+        zero_accepted.validate_shape(),
+        Err(RoomScopedControlShapeError::ZeroIdentifier)
+    );
+    assert!(RoomScopedControlAction::ownership_accepted(&zero_accepted).is_err());
+    let zero_closed = RoomOwnershipOfferClosedAction {
+        offer_operation_id: RoomOperationId::from_bytes([0; 32]),
+        ..ownership_offer_closed()
+    };
+    assert_eq!(
+        zero_closed.validate_shape(),
+        Err(RoomScopedControlShapeError::ZeroIdentifier)
+    );
+    assert!(RoomScopedControlAction::ownership_offer_closed(&zero_closed).is_err());
 
-    let body = vector("ownership_transfer.payload");
-    let rejects =
-        |input: &[u8]| decode_canonical_body::<RoomOwnershipTransferredAction>(input).is_err();
-    let mut wrong_version = body.clone();
-    wrong_version[0] = 2;
-    assert!(rejects(&wrong_version));
-    assert!(rejects(&body[..body.len() - 1]));
-    let mut trailing = body.clone();
-    trailing.push(0);
-    assert!(rejects(&trailing));
-    let mut zero_owner = body.clone();
-    zero_owner[1..33].fill(0);
-    assert!(rejects(&zero_owner));
-    let mut zero_membership = body;
-    zero_membership[33..65].fill(0);
-    assert!(rejects(&zero_membership));
+    fn rejects_mutations<T: hub_core::codec::CanonicalBody>(
+        body: Vec<u8>,
+        zero_ranges: &[(usize, usize)],
+    ) {
+        let rejects = |input: &[u8]| decode_canonical_body::<T>(input).is_err();
+        let mut wrong_version = body.clone();
+        wrong_version[0] = 2;
+        assert!(rejects(&wrong_version));
+        assert!(rejects(&body[..body.len() - 1]));
+        let mut trailing = body.clone();
+        trailing.push(0);
+        assert!(rejects(&trailing));
+        for &(from, to) in zero_ranges {
+            let mut zeroed = body.clone();
+            zeroed[from..to].fill(0);
+            assert!(rejects(&zeroed));
+        }
+    }
+    rejects_mutations::<RoomOwnershipOfferedAction>(
+        vector("ownership_offered.payload"),
+        &[(1, 33), (33, 65)],
+    );
+    rejects_mutations::<RoomOwnershipAcceptedAction>(
+        vector("ownership_accepted.payload"),
+        &[(1, 33)],
+    );
+    rejects_mutations::<RoomOwnershipOfferClosedAction>(
+        vector("ownership_offer_closed.payload"),
+        &[(1, 33)],
+    );
 }
 
-/// A transfer lives in the Space scope and never names its own author as
-/// the new owner; a channel's record of it names its author, the old owner,
-/// as the subject that lost something.
+/// Ownership records live in the Space scope. An offer never names its own
+/// author as the heir; an acceptance binds its offer, room and heir; a close
+/// binds its offer and room and comes from the offering account or the heir.
+/// A channel's record of what an acceptance takes may name any subject: only
+/// a reducer knows the old owner.
 #[test]
-fn ownership_transferred_lives_in_the_space_scope_and_names_another_owner() {
+fn ownership_records_live_in_the_space_scope_and_bind_their_offer() {
     // `envelope` authors every operation as account [2; 32].
-    let action = RoomScopedControlAction::ownership_transferred(&ownership_transferred()).unwrap();
-    let transfer = envelope(&action, false);
+    let action = RoomScopedControlAction::ownership_offered(&ownership_offered()).unwrap();
+    let offer = envelope(&action, false);
     assert_eq!(
-        decode_room_scoped_control_action(&transfer).unwrap(),
-        DecodedRoomScopedControlAction::OwnershipTransferred(ownership_transferred())
+        decode_room_scoped_control_action(&offer).unwrap(),
+        DecodedRoomScopedControlAction::OwnershipOffered(ownership_offered())
     );
     assert!(matches!(
         decode_room_scoped_control_action(&envelope(&action, true)),
         Err(RoomScopedControlDecodeError::WrongScope)
     ));
-    validate_ownership_transfer_context(&transfer).unwrap();
-    let to_self = RoomScopedControlAction::ownership_transferred(&RoomOwnershipTransferredAction {
+    validate_ownership_offer_context(&offer).unwrap();
+    let to_self = RoomScopedControlAction::ownership_offered(&RoomOwnershipOfferedAction {
         new_owner_account_id: AccountId::from_bytes([2; 32]),
-        ..ownership_transferred()
+        ..ownership_offered()
     })
     .unwrap();
     assert!(matches!(
-        validate_ownership_transfer_context(&envelope(&to_self, false)),
-        Err(RoomOwnershipTransferContextError::BindingMismatch)
+        validate_ownership_offer_context(&envelope(&to_self, false)),
+        Err(RoomOwnershipContextError::BindingMismatch)
     ));
     assert!(matches!(
-        validate_ownership_transfer_context(&envelope(
+        validate_ownership_offer_context(&envelope(
             &RoomScopedControlAction::denial(&ban()).unwrap(),
             false
         )),
-        Err(RoomOwnershipTransferContextError::WrongAction)
+        Err(RoomOwnershipContextError::WrongAction)
+    ));
+
+    // An offer to the envelope author [2; 32] stands in for one the heir
+    // answers; a third account's offer to it shares the binding.
+    let offer_to_author = envelope(
+        &RoomScopedControlAction::ownership_offered(&RoomOwnershipOfferedAction {
+            new_owner_account_id: AccountId::from_bytes([2; 32]),
+            ..ownership_offered()
+        })
+        .unwrap(),
+        false,
+    );
+    let accepting = |offer_id: RoomOperationId| {
+        envelope(
+            &RoomScopedControlAction::ownership_accepted(&RoomOwnershipAcceptedAction {
+                offer_operation_id: offer_id,
+                ..ownership_accepted()
+            })
+            .unwrap(),
+            false,
+        )
+    };
+    let acceptance = accepting(offer_to_author.unsigned.operation_id);
+    validate_ownership_acceptance_context(&offer_to_author, &acceptance).unwrap();
+    for (offer, acceptance) in [
+        // Another offer.
+        (
+            &offer_to_author,
+            accepting(RoomOperationId::from_bytes([3; 32])),
+        ),
+        // Not the heir: the offer names [8; 32].
+        (&offer, accepting(offer.unsigned.operation_id)),
+    ] {
+        assert!(matches!(
+            validate_ownership_acceptance_context(offer, &acceptance),
+            Err(RoomOwnershipContextError::BindingMismatch)
+        ));
+    }
+    assert!(matches!(
+        validate_ownership_acceptance_context(&acceptance, &acceptance),
+        Err(RoomOwnershipContextError::WrongAction)
+    ));
+
+    let closing = |offer_id: RoomOperationId| {
+        envelope(
+            &RoomScopedControlAction::ownership_offer_closed(&RoomOwnershipOfferClosedAction {
+                offer_operation_id: offer_id,
+                ..ownership_offer_closed()
+            })
+            .unwrap(),
+            false,
+        )
+    };
+    // The offering account closes its own offer; the heir closes one made
+    // to it.
+    validate_ownership_offer_closed_context(&offer, &closing(offer.unsigned.operation_id)).unwrap();
+    validate_ownership_offer_closed_context(
+        &offer_to_author,
+        &closing(offer_to_author.unsigned.operation_id),
+    )
+    .unwrap();
+    assert!(matches!(
+        validate_ownership_offer_closed_context(
+            &offer,
+            &closing(RoomOperationId::from_bytes([3; 32]))
+        ),
+        Err(RoomOwnershipContextError::BindingMismatch)
     ));
 
     let record_of = |subject: u8| {
         let record = RoomRevocationCutoffAction {
             version: WireVersion::new(),
-            revocation_id: transfer.unsigned.operation_id,
+            revocation_id: acceptance.unsigned.operation_id,
             subject_account_id: AccountId::from_bytes([subject; 32]),
             cutoffs: cutoffs(Vec::new()),
             ext: Default::default(),
@@ -3366,20 +3542,112 @@ fn ownership_transferred_lives_in_the_space_scope_and_names_another_owner() {
             true,
         )
     };
-    validate_revocation_cutoff_context(&transfer, &record_of(2)).unwrap();
-    assert!(matches!(
-        validate_revocation_cutoff_context(&transfer, &record_of(8)),
-        Err(RoomScopedDenialContextError::BindingMismatch)
-    ));
+    validate_revocation_cutoff_context(&acceptance, &record_of(2)).unwrap();
+    validate_revocation_cutoff_context(&acceptance, &record_of(8)).unwrap();
+    // An offer takes nothing.
+    assert!(validate_revocation_cutoff_context(&offer, &record_of(2)).is_err());
+}
+
+/// A title record's signed body is the digest of its whole id body with its
+/// account signature zeroed, for an offer, an acceptance and a close alike;
+/// every other record has none.
+#[test]
+fn ownership_title_records_sign_their_whole_id_body() {
+    let zero = Ed25519Signature::from_bytes([0; 64]);
+    let offer = envelope(
+        &RoomScopedControlAction::ownership_offered(&ownership_offered()).unwrap(),
+        false,
+    );
+    let (signed, signature) = SpaceTitleRecordSigned::of_operation(&offer).unwrap();
+    let draft = envelope(
+        &RoomScopedControlAction::ownership_offered(&RoomOwnershipOfferedAction {
+            account_signature: zero,
+            ..ownership_offered()
+        })
+        .unwrap(),
+        false,
+    );
+    assert_eq!(
+        signed,
+        SpaceTitleRecordSigned::of_id_body(&draft.unsigned.id_body).unwrap()
+    );
+    assert_eq!(signature, Ed25519Signature::from_bytes([0x5a; 64]));
+    let acceptance = envelope(
+        &RoomScopedControlAction::ownership_accepted(&ownership_accepted()).unwrap(),
+        false,
+    );
+    let (signed, signature) = SpaceTitleRecordSigned::of_operation(&acceptance).unwrap();
+    let draft = envelope(
+        &RoomScopedControlAction::ownership_accepted(&RoomOwnershipAcceptedAction {
+            account_signature: zero,
+            ..ownership_accepted()
+        })
+        .unwrap(),
+        false,
+    );
+    assert_eq!(
+        signed,
+        SpaceTitleRecordSigned::of_id_body(&draft.unsigned.id_body).unwrap()
+    );
+    assert_eq!(signature, Ed25519Signature::from_bytes([0x6b; 64]));
+    let close = envelope(
+        &RoomScopedControlAction::ownership_offer_closed(&ownership_offer_closed()).unwrap(),
+        false,
+    );
+    let (signed, signature) = SpaceTitleRecordSigned::of_operation(&close).unwrap();
+    let draft = envelope(
+        &RoomScopedControlAction::ownership_offer_closed(&RoomOwnershipOfferClosedAction {
+            account_signature: zero,
+            ..ownership_offer_closed()
+        })
+        .unwrap(),
+        false,
+    );
+    assert_eq!(
+        signed,
+        SpaceTitleRecordSigned::of_id_body(&draft.unsigned.id_body).unwrap()
+    );
+    assert_eq!(signature, Ed25519Signature::from_bytes([0x7c; 64]));
+    assert_eq!(
+        encode_canonical_body(&signed).unwrap().len(),
+        SPACE_TITLE_RECORD_SIGNED_BYTES
+    );
+    let other = envelope(
+        &RoomScopedControlAction::admin_appointed(&admin_appointed()).unwrap(),
+        false,
+    );
+    assert!(SpaceTitleRecordSigned::of_operation(&other).is_none());
+}
+
+/// ADR 0063 R6: the title-record kind test covers all three kinds and says
+/// no to every other record.
+#[test]
+fn title_record_kinds_are_recognized() {
+    for action in [
+        RoomScopedControlAction::ownership_offered(&ownership_offered()).unwrap(),
+        RoomScopedControlAction::ownership_accepted(&ownership_accepted()).unwrap(),
+        RoomScopedControlAction::ownership_offer_closed(&ownership_offer_closed()).unwrap(),
+    ] {
+        assert!(hub_core::room_scoped_control::is_title_record(&envelope(
+            &action, false
+        )));
+    }
+    assert!(!hub_core::room_scoped_control::is_title_record(&envelope(
+        &RoomScopedControlAction::admin_appointed(&admin_appointed()).unwrap(),
+        false
+    )));
 }
 
 #[test]
-fn ownership_transferred_kind_code_is_thirty_five() {
-    assert_eq!(RoomScopedControlKind::OWNERSHIP_TRANSFERRED.code(), 35);
-    assert_eq!(
-        RoomScopedControlKind::from_code(35).unwrap(),
-        RoomScopedControlKind::OWNERSHIP_TRANSFERRED
-    );
+fn ownership_kind_codes_are_thirty_five_fifty_nine_and_sixty_one() {
+    for (kind, code) in [
+        (RoomScopedControlKind::OWNERSHIP_OFFERED, 35),
+        (RoomScopedControlKind::OWNERSHIP_ACCEPTED, 59),
+        (RoomScopedControlKind::OWNERSHIP_OFFER_CLOSED, 61),
+    ] {
+        assert_eq!(kind.code(), code);
+        assert_eq!(RoomScopedControlKind::from_code(code).unwrap(), kind);
+    }
     // 36 is WORD_FILTER_SET since test round 1, T34 -- see
     // `word_filter_kind_codes_are_thirty_six_to_thirty_eight`.
     assert_eq!(

@@ -86,7 +86,7 @@ impl DesktopState {
         let context = self
             .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
             .await?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.readonly_device_binding(context)?;
         let binding = CursorBinding::new(&space_id, context);
         let after = cursor

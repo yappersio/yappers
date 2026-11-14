@@ -20,7 +20,7 @@ import { memberMenuItems, type MemberRowContext } from "./memberRowActions";
 import { useMemberRelation, type MemberRelation } from "./memberRelation";
 import { createMemberViewCache } from "./memberSections";
 import { useScopedModeration } from "./ScopedModerationDialog";
-import { useScopedOwnershipTransfer } from "./ScopedOwnershipTransfer";
+import { useScopedOwnershipOffer } from "./ScopedOwnershipOffer";
 import { usableScopedPermissions } from "./scopedSpaceCapabilities";
 import { fetchScopedSpaceModeration } from "./scopedSpaceQueries";
 import {
@@ -77,7 +77,7 @@ export function useScopedMemberMenuItems(
   const rolesEntry = useScopedSpaceQuery(accountId, scopedRolesKey(spaceId));
   const moderationEntry = useScopedSpaceQuery(accountId, scopedModerationKey(spaceId));
   const moderate = useScopedModeration(spaceId);
-  const transfer = useScopedOwnershipTransfer(spaceId, space?.name ?? "");
+  const transfer = useScopedOwnershipOffer(spaceId, space?.name ?? "");
   const relation = useMemberRelation(accountId, spaceId, localName, acceptSnapshot);
   // This menu has no panel to hold a refusal: it is raised as a toast with its reason, never dropped
   // (test 0.0.1 #150; the members panel shows its own).
@@ -134,7 +134,6 @@ export function useScopedMemberMenuItems(
       rolesEntry,
       held: permissions,
       hidingSelf: false,
-      nowMs: 0,
       register: () => undefined,
       onModerate: moderate,
       onTransfer: transfer.start,

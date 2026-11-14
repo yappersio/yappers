@@ -27,7 +27,7 @@ import { MESSAGE_LAB_CHANNEL, withMessageLab, withMessageLabDm } from "./fixture
 import { MOCKUP_EXPERIENCES } from "./fixtures/mockups.mjs";
 import { MAILBOX_RECOVERY_SCENARIOS, mailboxRecoveryFieldsFor } from "./fixtures/mailbox-recovery.mjs";
 import { BOOK_CLUB, DEFAULT_SPACES, SUNDAY_HIKES } from "./fixtures/spaces.mjs";
-import { accountId, channelId, minutesAgo, spaceId } from "./ids.mjs";
+import { accountId, channelId, hexId, minutesAgo, spaceId } from "./ids.mjs";
 import { PREVIEW_MAILBOX_SOURCE, mailboxConfiguration } from "./mailbox-backend.mjs";
 import { GALLERY_SCENARIOS } from "./scenarios/gallery.mjs";
 import { MOCKUPS_SCENARIOS } from "./scenarios/mockups.mjs";
@@ -111,6 +111,14 @@ export const PREVIEW_SCENARIOS = {
     "Like default, in privacy mode: a Space's relays offer the trust switch with its one-line hint (R7-4)",
   "space-relays-changed":
     "Like space-relays-privacy, with Film Club's relay changed since this device trusted it: the switch is off and says so",
+  "ownership-offer-owner":
+    "Like default, with Istanbul offered to Mert: the owner's waiting row and Withdraw",
+  "ownership-offer-heir":
+    "Like default, with Aiko offering Tokyo Crew to Deniz: the heir's notice, Accept and Decline",
+  "ownership-accepted":
+    "Like ownership-offer-heir after Deniz accepts: Tokyo Crew belongs to Deniz and the offer is gone",
+  "ownership-declined":
+    "Like ownership-offer-heir after Deniz declines: the offer is gone and Aiko stays owner",
 };
 
 export const PREVIEW_SCENARIO_NAMES = Object.keys(PREVIEW_SCENARIOS);
@@ -453,6 +461,33 @@ export function buildPreviewWorld(scenario, options = {}) {
     const tokyo = spaces.find((space) => space.spaceId === spaceId("tokyo"));
     if (tokyo !== undefined) tokyo.updateRequired = true;
   }
+  // ADR 0063: an open offer from each side, and the settled state after accepting or declining.
+  if (scenario.startsWith("ownership-")) {
+    const tokyo = spaces.find((space) => space.spaceId === spaceId("tokyo"));
+    const istanbul = spaces.find((space) => space.spaceId === spaceId("istanbul"));
+    if (scenario === "ownership-offer-owner" && istanbul !== undefined) {
+      istanbul.ownershipOffers.push({
+        offerId: hexId("ownership-offer:istanbul:mert"),
+        offeringAccountId: accountId("deniz"),
+        heirAccountId: accountId("mert"),
+      });
+    }
+    if (tokyo !== undefined && scenario !== "ownership-offer-owner") {
+      if (scenario !== "ownership-declined") {
+        tokyo.ownershipOffers.push({
+          offerId: hexId("ownership-offer:tokyo:deniz"),
+          offeringAccountId: accountId("aiko"),
+          heirAccountId: accountId("deniz"),
+        });
+      }
+      if (scenario === "ownership-accepted") {
+        tokyo.ownershipOffers = [];
+        tokyo.ownerAccountId = accountId("deniz");
+        const deniz = tokyo.members.find((member) => member.accountId === accountId("deniz"));
+        if (deniz !== undefined) deniz.isAdmin = true;
+      }
+    }
+  }
   // R7-4: this device trusted Film Club's earlier relay; the Space pins another one now.
   if (scenario === "space-relays-changed") {
     const filmClub = spaces.find((space) => space.spaceId === spaceId("film-club"));
@@ -478,6 +513,10 @@ export function buildPreviewWorld(scenario, options = {}) {
     "voice-storm": spacesRoute("tokyo", "general"),
     "voice-forwarded": spacesRoute("tokyo", "general"),
     "space-update-required": spacesRoute("tokyo", "general"),
+    "ownership-offer-owner": `/spaces/${spaceId("istanbul")}`,
+    "ownership-offer-heir": spacesRoute("tokyo", "general"),
+    "ownership-accepted": spacesRoute("tokyo", "general"),
+    "ownership-declined": spacesRoute("tokyo", "general"),
     "space-several-typing": spacesRoute("tokyo", "general"),
     "space-file-waiting": spacesRoute("tokyo", "general"),
     "screen-share-away": spacesRoute("tokyo", "general"),

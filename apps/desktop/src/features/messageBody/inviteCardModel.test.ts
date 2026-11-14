@@ -125,6 +125,14 @@ describe("the card for each answer", () => {
     });
   });
 
+  it("offers Load preview for a link the backend would not dial unasked", () => {
+    expect(inviteCardFacts(answer("needsClick", { details: null }))).toMatchObject({
+      tone: "plain",
+      action: "load",
+      actionDisabled: false,
+    });
+  });
+
   it("offers nothing to press for an invitation that cannot be used", () => {
     for (const status of ["expired", "revoked", "notForYou", "invalid", "needsUpdate"] as const) {
       expect(inviteCardFacts(answer(status)), status).toMatchObject({ tone: status, action: null });

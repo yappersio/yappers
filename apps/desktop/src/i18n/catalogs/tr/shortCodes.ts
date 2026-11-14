@@ -6,7 +6,9 @@ import type { MessageCatalog } from "../../types";
  * code; People's and Spaces' error messages ask this first.
  */
 export function shortCodeErrorMessage(code: string): string | null {
-  return code.startsWith("code_") || ["own_friend_code", "space_codes_full", "member_friend_code_unavailable", "short_code_failed"].includes(code)
+  return code.startsWith("code_") || ["own_friend_code", "space_codes_full", "member_friend_code_unavailable",
+    "member_unreachable", "member_invite_timeout", "member_friend_requests_refused", "member_invite_busy",
+    "short_code_failed"].includes(code)
     ? commandErrorMessage("tr", code, "shortCodes.shortCodeErrorMessage") : null;
 }
 

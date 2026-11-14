@@ -88,7 +88,7 @@ impl DesktopState {
             .event_account_id()
             .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
         {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             if !self.device_unlock_binding_is_current(&binding) {
                 return Err(DesktopStateError::SpaceAttachmentSelectionInvalid);
             }
@@ -118,7 +118,7 @@ impl DesktopState {
                 Ok(result) => result,
                 Err(_) => return Ok(None),
             };
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.device_unlock_binding_is_current(&binding)
             || self.event_account_id() != Some(account)
         {
@@ -164,7 +164,7 @@ impl DesktopState {
             .await
             .map_err(|_| DesktopStateError::StateUnavailable)?;
         {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             if !self.device_unlock_binding_is_current(&binding)
                 || self.event_account_id() != Some(account)
             {
@@ -176,7 +176,7 @@ impl DesktopState {
             drop(permit);
             // The attachment is immutable; its authority is not: check it again.
             self.stored_thumbnail_plaintext(target, true).await?;
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             if !self.device_unlock_binding_is_current(&binding)
                 || self.event_account_id() != Some(account)
             {
@@ -241,7 +241,7 @@ impl DesktopState {
             Some((_, image)) => clean_images::remember(key, image.clone(), 0, 0),
             None => clean_images::remember_failure(key),
         }
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.device_unlock_binding_is_current(&binding)
             || self.event_account_id() != Some(account)
         {

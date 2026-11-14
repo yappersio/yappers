@@ -22,7 +22,7 @@ import { feedbackStore } from "../../state/utility/feedbackStore";
 import { utilityStore } from "../../state/utility/utilityStore";
 import { createTargetRequestCoordinator } from "../feedback/targetRequestCoordinator";
 import { OnboardingCard } from "../onboarding/OnboardingCard";
-import { peekRecoverySource } from "./recoverySource";
+import { forgetStartedEmpty, peekRecoverySource, rememberStartedEmpty } from "./recoverySource";
 import { resolveRestoreAccountBackupSelection, stageRestoreAccountBackup, type RestoreBackupStageResult } from "../settings/accountStateExport";
 
 type RecoveryAccount = Extract<AccountSnapshot, { state: "recovery_required" }>;
@@ -40,10 +40,12 @@ export function AccountRecoveryGate({
   const { messages, localeTag } = useI18n();
   const copy = messages.recovery;
   const restore = account.restoreStatus ?? null;
+  const startEmpty = restore?.startEmpty === true;
   const confirm = useConfirm();
   // Authorizing and activating may install authority, which no longer starts over.
   const canStartOver =
-    restore !== null && restore.phase !== "authorizing_device" && restore.phase !== "activating";
+    restore !== null && restore.phase !== "authorizing_device" && restore.phase !== "activating"
+    && (!startEmpty || restore.phase === "incomplete");
   const refreshState = useCanonicalStore((state) => state.refreshState);
   const requests = useRef(createTargetRequestCoordinator());
   const [refreshing, setRefreshing] = useState(false);
@@ -52,6 +54,11 @@ export function AccountRecoveryGate({
   const fileSourceOpened = useRef(false);
   const currentTarget = useRef("");
   const olderSelection = useRef<{ id: string; targetKey: string } | null>(null);
+
+  // #179: a reload during the restore keeps the account's Start empty choice for this window.
+  useEffect(() => {
+    if (startEmpty && account.accountId !== null) rememberStartedEmpty(account.accountId);
+  }, [account.accountId, startEmpty]);
   const restoreKey = restore === null ? "" : JSON.stringify(restore.binding);
   const target = {
     targetId: restoreKey || account.accountId || "unbound-account",
@@ -156,6 +163,7 @@ export function AccountRecoveryGate({
       action: async (): Promise<ConfirmActionResult<void>> => {
         try {
           await abandonAccountRestore();
+          forgetStartedEmpty();
           return { ok: true };
         } catch (error) {
           return { ok: false, message: copy.startOverFailed(commandErrorCode(error)) };
@@ -165,7 +173,8 @@ export function AccountRecoveryGate({
   }
 
   const chosenSource = account.accountId === null ? null : peekRecoverySource(account.accountId);
-  const step = restore === null ? "" : chosenSource === "friend" && restore.phase !== "incomplete"
+  const step = restore === null ? "" : startEmpty && restore.phase !== "incomplete" ? copy.restoreStartingEmpty
+    : chosenSource === "friend" && restore.phase !== "incomplete"
     ? copy.restoreWaitingForFriend
     : restore.phase === "pending"
       ? copy.restorePhasePending

@@ -33,7 +33,7 @@ import { useStore } from "zustand";
 import {
   askFriendForRestoreBackup, confirmRestoreBackup, declineFriendBackup, mergeFriendBackup, removeDevices, restoreBackupAvailable,
   restoreBackupSearch, restoreDeviceReview, skipRestoreBackupSearch, type BackupMergeResult, type BackupMergeReview, type ContactSnapshot,
-  type OwnDeviceReview, type RestoreBackupSearch,
+  type DeviceSnapshot, type OwnDeviceReview, type RestoreBackupSearch,
 } from "../../bridge/backend";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import { listenForInvalidations } from "../../bridge/stateEvents";
@@ -47,6 +47,7 @@ import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCheckbox } from "../../shared/ui/primitive/HubCheckbox";
 import { canonicalStore, useCanonicalStore } from "../../state/canonical/canonicalStore";
+import { DeviceRemovalCue } from "../devices/DeviceRemovalCue";
 import { deviceDisplayName } from "../devices/deviceModel";
 import { completeBackupMerge, completeRestoreBackupInstall, unsetPreferenceDocuments } from "../settings/accountStateExport";
 
@@ -55,13 +56,14 @@ import { BackupMergeFacts } from "./BackupMergeFacts";
 import {
   closeRestoreAsk, dismissRestoreAsk, openRestoreAsk, restoreAskDismissed, restoreAskStore,
 } from "./restoreAskStore";
-import { takeRecoverySource, type RecoverySource } from "../recovery/recoverySource";
+import { startedEmptyRemembered, takeRecoverySource, type RecoverySource } from "../recovery/recoverySource";
 import {
   askOffersItself, coalescedReads, mergeSummary, preselectedDevices, restorePollMs, restoreStepHolds, searchOpen,
   type MergeSummary, type RestorePhase,
 } from "./restoreModel";
 
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
+const NO_DEVICES: readonly DeviceSnapshot[] = [];
 
 /** The installed copy's omissions, kept across the reload that applies its settings. */
 const OMISSIONS_KEY = "hub.restore.omissions.v1";
@@ -117,6 +119,9 @@ export function RestoreOwner({ accountId }: { accountId: string }) {
   const [devices, setDevices] = useState<OwnDeviceReview[] | null>(null);
   const reload = useRef(false);
   const completed = useRef(false);
+  // #179: the person chose Start empty; a later found copy is a bell item, never a blocking step.
+  const [startedEmpty, setStartedEmpty] = useState(false);
+  const startedEmptyRef = useRef(false);
   // A found copy the person said "Not now" to, by version, until the next start.
   const [deferred, setDeferred] = useState<string | null>(null);
   const phaseRef = useRef(phase);
@@ -141,7 +146,7 @@ export function RestoreOwner({ accountId }: { accountId: string }) {
       id: `backup-found:${next.version}`, kind: "backupFound", at: Date.now(), actor: "", context: next.kind === "confirm_install" ? next.holderName ?? "" : "",
       source: { type: "status", key: `backup-found:${next.version}`, route: "/settings/privacy" }, ext: {},
     });
-    if (phaseRef.current === "idle" && restoreStepHolds(next, continuedVersion(accountId))) setPhase("backup");
+    if (phaseRef.current === "idle" && !startedEmptyRef.current && restoreStepHolds(next, continuedVersion(accountId))) setPhase("backup");
     if (next.kind === "installed" && !completed.current) {
       completed.current = true;
       try {
@@ -230,20 +235,23 @@ export function RestoreOwner({ accountId }: { accountId: string }) {
 
   // #179: the source chosen with the recovery words. A device or a file suppresses the automatic
   // friend ask; a friend opens it as soon as the restored account may ask (the ask command needs a
-  // ready account), while no choice keeps the old automatic offer.
+  // ready account), while no choice keeps the old automatic offer. Start empty also survives a
+  // reload for this window session, so a copy found later stays a bell item, never a blocking step.
   const chosenSource = useRef<RecoverySource | null | undefined>(undefined);
   const sourceReadFor = useRef<string | null>(null);
   useEffect(() => {
     if (sourceReadFor.current === accountId) return;
     sourceReadFor.current = accountId;
     chosenSource.current = takeRecoverySource(accountId);
+    startedEmptyRef.current = chosenSource.current === "empty" || startedEmptyRemembered(accountId);
+    setStartedEmpty(startedEmptyRef.current);
   }, [accountId]);
 
   // #59: the ask offers itself once a first read shows no copy found or on its way.
   const offered = useRef(false);
   useEffect(() => {
     if (offered.current || chosenSource.current === undefined) return;
-    if (chosenSource.current === "device" || chosenSource.current === "file") {
+    if (chosenSource.current === "device" || chosenSource.current === "file" || chosenSource.current === "empty") {
       offered.current = true;
       return;
     }
@@ -364,11 +372,11 @@ export function RestoreOwner({ accountId }: { accountId: string }) {
     if (reload.current) window.location.reload();
   }
 
-  if (askOpen && phase !== "devices") {
+  if (askOpen && phase !== "devices" && !startedEmpty) {
     return <AskFriendDialog status={status} friends={contacts.filter((contact) => contact.state === "accepted")}
       onAsk={askFriend} onUnlock={unlockAsked} onDone={finishAsk} onClose={closeAsk} />;
   }
-  if (phase === "backup" && status !== null) {
+  if (!startedEmpty && phase === "backup" && status !== null) {
     return <BackupStep status={status} onAsk={available ? openRestoreAsk : undefined} onSkip={async () => {
       // Skipping is the person's "start fresh": a later backup may replace the old copies.
       const text = messages.devices.restore;
@@ -384,7 +392,7 @@ export function RestoreOwner({ accountId }: { accountId: string }) {
       }} onUnlock={async () => { await acceptStatus.current(await confirmRestoreBackup(true)); }} />;
   }
   if (phase === "devices" && devices !== null) return <DevicesStep devices={devices} onDone={finishDevices} />;
-  if (status?.kind === "confirm_install" && deferred !== status.version && phase !== "backup") {
+  if (!startedEmpty && status?.kind === "confirm_install" && deferred !== status.version && phase !== "backup") {
     return <ConfirmInstall status={status} onAnswer={async (install) => {
       if (!install) { setDeferred(status.version); return; }
       try {
@@ -449,7 +457,19 @@ function DevicesStep({ devices, onDone }: { devices: OwnDeviceReview[]; onDone()
   const { messages, localeTag } = useI18n();
   const text = messages.devices.restore;
   const confirm = useConfirm();
-  const [chosen, setChosen] = useState(() => preselectedDevices(devices));
+  const projectionDevices = useCanonicalStore((state) =>
+    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
+      ? state.loadState.snapshot.account.devices.items
+      : NO_DEVICES);
+  const removalIn = (list: readonly DeviceSnapshot[], device: OwnDeviceReview) =>
+    list.find((row) =>
+      row.deviceId === device.deviceId && row.deviceGeneration === device.deviceGeneration)?.removal ?? null;
+  const removalOf = (device: OwnDeviceReview) => removalIn(projectionDevices, device);
+  const [chosen, setChosen] = useState(() => {
+    const initial = preselectedDevices(devices);
+    for (const device of devices) if (removalOf(device) !== null) initial.delete(device.deviceId);
+    return initial;
+  });
   const [busy, setBusy] = useState(false);
   const named = devices.map((device) => ({ ...device, isLocal: false }));
   const now = Date.now();
@@ -459,45 +479,76 @@ function DevicesStep({ devices, onDone }: { devices: OwnDeviceReview[]; onDone()
     return text.lastSeen(ago === "now" ? new Intl.RelativeTimeFormat(localeTag, { numeric: "auto" }).format(0, "second")
       : new Intl.RelativeTimeFormat(localeTag, { numeric: "auto" }).format(-ago.value, ago.unit));
   };
+  const failed = devices.filter((device) => removalOf(device) === "failed");
+  const hasRemoval = devices.some((device) => removalOf(device) !== null);
 
-  async function remove() {
-    const picked = devices.filter((device) => chosen.has(device.deviceId));
-    const answer = await confirm({ title: text.removeTitle(picked.length), description: text.removeDescription,
-      confirmLabel: text.removeSelected(picked.length), tone: "danger" });
-    if (answer.status !== "confirmed") return;
+  async function runRemoval(targets: OwnDeviceReview[], closeWhenDone: boolean) {
+    if (targets.length === 0) return;
     setBusy(true);
     try {
-      const result = await removeDevices(picked.map(({ deviceId, deviceGeneration }) => ({ deviceId, deviceGeneration })));
+      const result = await removeDevices(targets.map(({ deviceId, deviceGeneration }) => ({ deviceId, deviceGeneration })));
       if (result.snapshot !== null) canonicalStore.getState().acceptSnapshot(result.snapshot);
       if (result.removed > 0) toast.show({ tone: "positive", title: text.removed(result.removed), dedupeKey: "restore-removed" });
       if (result.incomplete) toast.show({ tone: "warning", title: text.removeIncomplete, dedupeKey: "restore-remove-incomplete" });
-      onDone();
+      setChosen((current) => {
+        const next = new Set(current);
+        for (const device of targets) next.delete(device.deviceId);
+        return next;
+      });
+      const after = result.snapshot !== null && result.snapshot.account.state === "ready"
+        ? result.snapshot.account.devices.items
+        : projectionDevices;
+      // A removal still running (removing or publishing) stays on its row; only a finished one closes.
+      if (closeWhenDone && !targets.some((device) => removalIn(after, device) !== null)) onDone();
     } catch (error) {
-      setBusy(false);
       toast.show({ tone: "danger", title: messages.devices.error(commandErrorCode(error)), dedupeKey: "restore-remove-failed" });
+    } finally {
+      setBusy(false);
     }
+  }
+
+  async function remove() {
+    const picked = devices.filter((device) => chosen.has(device.deviceId));
+    if (picked.length === 0) return;
+    const answer = await confirm({ title: text.removeTitle(picked.length), description: text.removeDescription,
+      confirmLabel: text.removeSelected(picked.length), tone: "danger" });
+    if (answer.status !== "confirmed") return;
+    await runRemoval(picked, true);
   }
 
   return (
     <HubDialog open onClose={onDone} size="md" title={text.reviewTitle} description={text.reviewLead} closeLabel={messages.common.close}
       contentProps={{ "data-mobile-page": "" }}
       footer={<>
-        <HubButton variant="secondary" disabled={busy} onClick={onDone}>{text.keepAll}</HubButton>
-        <HubButton variant="danger" busy={busy} disabled={busy || chosen.size === 0} onClick={() => void remove()}>
-          {text.removeSelected(chosen.size)}
+        <HubButton variant="secondary" disabled={busy} onClick={onDone}>
+          {hasRemoval ? text.reviewDone : text.keepAll}
         </HubButton>
+        {failed.length > 0 && (
+          <HubButton variant="danger" busy={busy} disabled={busy} onClick={() => void runRemoval(failed, false)}>
+            {messages.devices.retryRemoval(failed.length)}
+          </HubButton>
+        )}
+        {chosen.size > 0 && (
+          <HubButton variant="danger" busy={busy} disabled={busy} onClick={() => void remove()}>
+            {text.removeSelected(chosen.size)}
+          </HubButton>
+        )}
       </>}>
       <ul data-scope="restore-devices" data-part="list" className="hub-has-scope hub-scope-restore-devices hub-has-part hub-part-list">
         {devices.map((device) => {
           const name = deviceDisplayName({ ...device, isLocal: false }, named, messages.devices);
           const platform = device.platform === null ? null : (text.platform[device.platform] ?? device.platform);
+          const removal = removalOf(device);
           return (
             <li key={device.deviceId} data-scope="restore-devices" data-part="row" data-unused={device.unused || undefined}
+              data-removal={removal ?? undefined}
               className="hub-has-scope hub-scope-restore-devices hub-has-part hub-part-row">
-              <HubCheckbox checked={chosen.has(device.deviceId)} disabled={busy}
+              <HubCheckbox checked={chosen.has(device.deviceId)} disabled={busy || removal !== null}
                 label={<span data-scope="restore-devices" data-part="text" className="hub-has-scope hub-scope-restore-devices hub-has-part hub-part-text">
                   <b dir="auto">{platform === null ? name : `${name} · ${platform}`}</b>
-                  <span data-type="caption">{seen(device.lastSeenMs)}</span>
+                  {removal === null
+                    ? <span data-type="caption">{seen(device.lastSeenMs)}</span>
+                    : <DeviceRemovalCue removal={removal} />}
                 </span>}
                 onCheckedChange={(checked) => setChosen((current) => {
                   const next = new Set(current);

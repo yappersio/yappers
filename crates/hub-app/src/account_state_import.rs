@@ -306,6 +306,12 @@ impl HubApp {
         if root.root().account_id() != owner {
             return Err(AccountBackupImportError::OwnerMismatch);
         }
+        // A valid file of another account is not a damaged one: name the mismatch before the
+        // owner-bound signature check can report it as a verification failure.
+        let parts = decode_account_backup(blob).map_err(|_| AccountBackupImportError::Malformed)?;
+        if parts.envelope.unsigned.metadata.owner != owner {
+            return Err(AccountBackupImportError::OwnerMismatch);
+        }
         let verified = verify_account_backup(blob, owner)?;
         if verified.envelope().unsigned.metadata.payload_schema != ACCOUNT_STATE_EXPORT_SCHEMA {
             return Err(AccountBackupImportError::Unsupported);

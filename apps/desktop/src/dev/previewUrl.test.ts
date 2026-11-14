@@ -19,6 +19,8 @@ describe("parsePreviewUrl", () => {
       relayLabelsOff: false,
       recovery: null,
       recoverySource: null,
+      profile: null,
+      profileSpace: null,
     });
   });
 

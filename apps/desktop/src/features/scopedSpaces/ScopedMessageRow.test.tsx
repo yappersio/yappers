@@ -23,8 +23,8 @@ import { pendingScopedMessage } from "./scopedSendQueue";
 
 // Previews stay off until the device setting is read, and static rendering sees only that first
 // state; these tests render with the Standard default, previews on.
-vi.mock("../messageBody/linkPolicyStore", async (original) => ({
-  ...(await original<typeof import("../messageBody/linkPolicyStore")>()),
+vi.mock("../messageBody/linkPreviewsSettingsStore", async (original) => ({
+  ...(await original<typeof import("../messageBody/linkPreviewsSettingsStore")>()),
   usePreviewsEnabled: () => true,
 }));
 

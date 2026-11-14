@@ -54,6 +54,7 @@ struct TestAccount {
     app: Arc<HubApp>,
     identity: LocalIdentity,
     unlocked: UnlockedLocalDevice,
+    password: String,
 }
 
 impl TestAccount {
@@ -73,11 +74,26 @@ impl TestAccount {
             app,
             identity,
             unlocked,
+            password: password.to_owned(),
         }
     }
 
     fn device(&self) -> &DeviceKeyBundle {
         self.unlocked.signing_device()
+    }
+
+    /// The account's root, unlocked with its password: the ceremony an
+    /// ownership offer or acceptance asks for (ADR 0063 F7).
+    fn root(&self) -> hub_crypto::RootVaultSession {
+        self.app
+            .store()
+            .vault()
+            .unlock_root_password(
+                hub_store::VaultKey::new(self.account_id(), hub_crypto::VaultRecordKind::Root),
+                &VaultPassword::new(&self.password),
+                1_000,
+            )
+            .expect("unlock the account root")
     }
 
     fn account_id(&self) -> AccountId {
@@ -125,6 +141,30 @@ fn import_scope(
 /// Imports `from`'s whole Space scope into `to`.
 fn import_space(from: &TestAccount, to: &TestAccount, room_id: RoomId) {
     import_scope(from, to, room_id, authoring::space_scope(room_id));
+}
+
+/// `owner` offers the Space to `heir`, which accepts on its own device
+/// (ADR 0063), and both hold the handover. Returns the acceptance.
+fn hand_over(owner: &TestAccount, heir: &TestAccount, room_id: RoomId, at: u64) -> RoomOperationId {
+    let offer = owner
+        .app
+        .scoped_rooms()
+        .offer_ownership(
+            owner.device(),
+            owner.root().root(),
+            room_id,
+            heir.account_id(),
+            at,
+        )
+        .expect("the owner offers the Space");
+    import_space(owner, heir, room_id);
+    let acceptance = heir
+        .app
+        .scoped_rooms()
+        .accept_ownership(heir.device(), heir.root().root(), room_id, offer, at + 5)
+        .expect("the heir accepts the Space");
+    import_space(heir, owner, room_id);
+    acceptance
 }
 
 /// Creates a Space and its channel `general` as `owner`, then admits every
@@ -787,6 +827,8 @@ fn summary_permissions_follow_an_assignment_and_an_unassignment() {
         &[
             StateInvalidationScope::SpaceList,
             StateInvalidationScope::Space { room_id },
+            // ADR 0063: the role read carries the open ownership offers, so every role write wakes it.
+            StateInvalidationScope::SpaceRoles { room_id },
         ]
     );
     let owner_state = space_state(&owner, room_id);
@@ -1413,16 +1455,13 @@ fn a_role_unassignment_without_an_owner_read_survives_reopen_and_owner_transfer(
         .scoped_rooms()
         .assign_role(owner.device(), room_id, role, target.account_id(), 2_050)
         .unwrap();
-    owner
-        .app
-        .scoped_rooms()
-        .transfer_ownership(owner.device(), room_id, target.account_id(), 2_060)
-        .unwrap();
+    hand_over(&owner, &target, room_id, 2_060);
     let TestAccount {
         _dir: directory,
         app,
         unlocked,
         identity,
+        ..
     } = owner;
     drop(unlocked);
     drop(app);
@@ -2354,29 +2393,36 @@ fn a_transfer_hands_the_space_on_and_only_the_new_owner_appoints_admins() {
     let quiet = channel_for(&owner, &[&carol], room_id, "quiet", 1_200);
     let owner_rooms = owner.app.scoped_rooms();
     let owner_device = owner.device();
-    let not_owner = ScopedRejectReason::OwnershipTransferNotOwner;
+    let not_owner = ScopedRejectReason::OwnershipOfferNotOwner;
     import_space(&owner, &carol, room_id);
     let before = space_operation_count(&owner, room_id);
     assert!(is_rejected(
-        owner_rooms.transfer_ownership(owner_device, room_id, owner_account, 2_000),
-        ScopedRejectReason::InvalidOwnershipTransferContext
+        owner_rooms.offer_ownership(
+            owner_device,
+            owner.root().root(),
+            room_id,
+            owner_account,
+            2_000
+        ),
+        ScopedRejectReason::InvalidOwnershipOfferContext
     ));
     assert!(is_not_member(
-        owner_rooms.transfer_ownership(owner_device, room_id, stranger, 2_010),
+        owner_rooms.offer_ownership(owner_device, owner.root().root(), room_id, stranger, 2_010),
         stranger
     ));
     assert!(is_rejected(
-        carol
-            .app
-            .scoped_rooms()
-            .transfer_ownership(carol.device(), room_id, bob_account, 2_020),
+        carol.app.scoped_rooms().offer_ownership(
+            carol.device(),
+            carol.root().root(),
+            room_id,
+            bob_account,
+            2_020
+        ),
         not_owner
     ));
     assert_eq!(space_operation_count(&owner, room_id), before);
 
-    let transfer = owner_rooms
-        .transfer_ownership(owner_device, room_id, bob_account, 2_100)
-        .expect("the owner hands the Space to bob");
+    let transfer = hand_over(&owner, &bob, room_id, 2_100);
     assert_owned_by(&owner, room_id, transfer, bob_account);
     assert!(!member_of(&owner, room_id, owner_account).is_owner);
     let owner_summary = summary_of(&owner, room_id);
@@ -2444,7 +2490,13 @@ fn a_transfer_hands_the_space_on_and_only_the_new_owner_appoints_admins() {
         owner_only
     ));
     assert!(is_rejected(
-        owner_rooms.transfer_ownership(owner_device, room_id, carol_account, 3_220),
+        owner_rooms.offer_ownership(
+            owner_device,
+            owner.root().root(),
+            room_id,
+            carol_account,
+            3_220
+        ),
         not_owner
     ));
     assert!(is_rejected(
@@ -2467,17 +2519,9 @@ fn every_device_converges_on_the_owner_a_chain_of_transfers_ends_with() {
     let bob_account = bob.account_id();
     let carol_account = carol.account_id();
     let (room_id, _) = room_with_members(&owner, &[&bob, &carol], 1_000);
-    let first = owner
-        .app
-        .scoped_rooms()
-        .transfer_ownership(owner.device(), room_id, bob_account, 2_000)
-        .expect("the owner hands the Space to bob");
-    import_space(&owner, &bob, room_id);
-    let second = bob
-        .app
-        .scoped_rooms()
-        .transfer_ownership(bob.device(), room_id, carol_account, 2_100)
-        .expect("bob hands the Space to carol");
+    let first = hand_over(&owner, &bob, room_id, 2_000);
+    import_space(&owner, &carol, room_id);
+    let second = hand_over(&bob, &carol, room_id, 2_100);
 
     let mut operations =
         authoring::fetch_scope_operations(bob.app.store(), authoring::space_scope(room_id))
@@ -2515,11 +2559,7 @@ fn a_lagging_moderators_kick_of_the_new_owner_has_no_effect() {
     let bob_membership = space_state(&owner, room_id)
         .membership(bob_account)
         .expect("bob is a member");
-    let transfer = owner
-        .app
-        .scoped_rooms()
-        .transfer_ownership(owner.device(), room_id, bob_account, 2_000)
-        .expect("the owner hands the Space to bob");
+    let transfer = hand_over(&owner, &bob, room_id, 2_000);
     let kick = carol
         .app
         .scoped_rooms()
@@ -2541,15 +2581,14 @@ fn a_lagging_moderators_kick_of_the_new_owner_has_no_effect() {
     }
 }
 
-/// Wave-3 review M3, end to end: the owner hands the Space to bob, sealing
-/// him the private channel `quiet`, while bob, not having seen the transfer,
-/// leaves. Once the devices exchange their Space scopes, every one holds the
-/// leave with effect and the transfer without: the owner stays owner and
-/// bob is out. The keys sealed to bob count for nothing -- the owner's next
-/// send in `quiet` rotates away from him -- and the owner can hand the Space
-/// on again.
+/// ADR 0063, end to end: the owner offers the Space to bob -- appointing
+/// him an Admin, which seals him the private channel `quiet` -- while bob,
+/// not having seen the offer, leaves. Bob cannot accept as a former member;
+/// the owner stays owner and bob is out. The owner's next send in `quiet`
+/// rotates away from him, and the owner offers the Space to carol instead,
+/// which closes the first offer in the same batch; carol accepts.
 #[test]
-fn a_transfer_racing_the_new_owners_leave_leaves_the_old_owner_in_charge() {
+fn an_heir_that_left_never_takes_the_space() {
     let owner = TestAccount::create("s38-race-owner");
     let bob = TestAccount::create("s38-race-bob");
     let carol = TestAccount::create("s38-race-carol");
@@ -2559,28 +2598,37 @@ fn a_transfer_racing_the_new_owners_leave_leaves_the_old_owner_in_charge() {
     let (room_id, _) = room_with_members(&owner, &[&bob, &carol], 1_000);
     let quiet = channel_for(&owner, &[&carol], room_id, "quiet", 1_200);
     let owner_rooms = owner.app.scoped_rooms();
-    let transfer = owner_rooms
-        .transfer_ownership(owner.device(), room_id, bob_account, 2_000)
-        .expect("the owner hands the Space to bob");
+    let offer = owner_rooms
+        .offer_ownership(
+            owner.device(),
+            owner.root().root(),
+            room_id,
+            bob_account,
+            2_000,
+        )
+        .expect("the owner offers the Space to bob");
     let leave = bob
         .app
         .scoped_rooms()
         .leave_space(bob.device(), room_id, 2_100)
-        .expect("bob, not having seen the transfer, leaves");
+        .expect("bob, not having seen the offer, leaves");
 
     import_space(&bob, &owner, room_id);
     import_space(&owner, &bob, room_id);
     import_space(&owner, &carol, room_id);
     for account in [&owner, &bob, &carol] {
         let state = space_state(account, room_id);
-        assert_eq!(
-            state.ineffective_reason(transfer),
-            Some(ScopedRejectReason::OwnershipTargetNotMember)
-        );
+        assert!(state.is_effective(offer));
         assert!(state.is_effective(leave));
         assert_eq!(state.owner_account_id(), Some(owner_account));
         assert!(!state.is_member(bob_account));
     }
+    assert!(
+        bob.app
+            .scoped_rooms()
+            .accept_ownership(bob.device(), bob.root().root(), room_id, offer, 2_200)
+            .is_err()
+    );
     assert!(member_of(&owner, room_id, owner_account).is_owner);
     assert!(summary_of(&owner, room_id).is_owner);
 
@@ -2588,12 +2636,96 @@ fn a_transfer_racing_the_new_owners_leave_leaves_the_old_owner_in_charge() {
     send(&owner, room_id, quiet, "after bob left", 2_500);
     assert_ne!(current_epoch(&owner, room_id, quiet), before);
 
-    let again = owner_rooms
-        .transfer_ownership(owner.device(), room_id, carol_account, 3_000)
-        .expect("the owner hands the Space on again");
+    let again = hand_over(&owner, &carol, room_id, 3_000);
     assert_owned_by(&owner, room_id, again, carol_account);
-    import_space(&owner, &carol, room_id);
     assert_owned_by(&carol, room_id, again, carol_account);
+    assert!(space_state(&owner, room_id).ownership_offers().is_empty());
+}
+
+/// ADR 0063: the roles read lists one open offer from each side's view --
+/// the owner's as `by_me`, the heir's as `mine` -- and drops it once the heir
+/// accepts or either side closes it. The offer stores no signing time, so
+/// the summary states none.
+#[test]
+fn the_roles_read_lists_open_ownership_offers_until_they_close() {
+    let owner = TestAccount::create("ownership-offers-owner");
+    let bob = TestAccount::create("ownership-offers-bob");
+    let bob_account = bob.account_id();
+    let (room_id, _) = room_with_members(&owner, &[&bob], 1_000);
+    let owner_rooms = owner.app.scoped_rooms();
+    let bob_rooms = bob.app.scoped_rooms();
+
+    assert!(
+        owner_rooms
+            .space_ownership_offers(room_id)
+            .unwrap()
+            .is_empty()
+    );
+    let offer = owner_rooms
+        .offer_ownership(
+            owner.device(),
+            owner.root().root(),
+            room_id,
+            bob_account,
+            2_000,
+        )
+        .expect("the owner offers the Space");
+    let owner_offers = owner_rooms.space_ownership_offers(room_id).unwrap();
+    assert_eq!(
+        owner_offers,
+        vec![hub_app::ScopedOwnershipOfferSummary {
+            offer_id: offer,
+            heir_account_id: bob_account,
+            mine: false,
+            by_me: true,
+        }]
+    );
+    import_space(&owner, &bob, room_id);
+    let bob_offers = bob_rooms.space_ownership_offers(room_id).unwrap();
+    assert_eq!(
+        bob_offers,
+        vec![hub_app::ScopedOwnershipOfferSummary {
+            offer_id: offer,
+            heir_account_id: bob_account,
+            mine: true,
+            by_me: false,
+        }]
+    );
+
+    // Declining closes it for both sides.
+    let closed = bob_rooms
+        .close_ownership_offer(bob.device(), bob.root().root(), room_id, offer, 2_100)
+        .expect("the heir declines");
+    assert_ne!(closed, offer);
+    assert!(
+        bob_rooms
+            .space_ownership_offers(room_id)
+            .unwrap()
+            .is_empty()
+    );
+    import_space(&bob, &owner, room_id);
+    assert!(
+        owner_rooms
+            .space_ownership_offers(room_id)
+            .unwrap()
+            .is_empty()
+    );
+
+    // An acceptance takes the offer off the list too.
+    let transfer = hand_over(&owner, &bob, room_id, 3_000);
+    assert!(
+        owner_rooms
+            .space_ownership_offers(room_id)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        bob_rooms
+            .space_ownership_offers(room_id)
+            .unwrap()
+            .is_empty()
+    );
+    assert_owned_by(&owner, room_id, transfer, bob_account);
 }
 
 /// P-SPACE-AUTHZ section 4: a reduction states nothing in channels, so bob,

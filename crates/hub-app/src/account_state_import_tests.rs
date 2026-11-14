@@ -194,6 +194,66 @@ fn older_files_keep_preferences_and_floor_and_conflicts_are_refused_unjournaled(
 }
 
 #[test]
+fn another_accounts_valid_backup_is_an_owner_mismatch_and_damaged_files_stay_invalid() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let target_dir = tempfile::tempdir().unwrap();
+    let password = VaultPassword::new("another-account-file");
+    let source = HubApp::open(Some(source_dir.path())).unwrap();
+    source
+        .create_seeded_account_fixture(WORDS, InitialVaultProtector::Password(&password))
+        .unwrap();
+    let source_root = unlock_root(&source, &password);
+    let backup = source
+        .export_account_state(Some(&source_root), preferences("dark"), &mut OsEntropy)
+        .unwrap()
+        .bytes()
+        .to_vec();
+    let target = HubApp::open(Some(target_dir.path())).unwrap();
+    target
+        .create_account(InitialVaultProtector::Password(&password))
+        .unwrap();
+    let identity = target.store().local_identity().unwrap().unwrap();
+    let target_root = unlock_root(&target, &password);
+    let own = target
+        .export_account_state(Some(&target_root), preferences("dark"), &mut OsEntropy)
+        .unwrap()
+        .bytes()
+        .to_vec();
+    let floor = target
+        .store()
+        .own_account_backup_versions()
+        .state(identity.account_id())
+        .unwrap();
+    assert!(matches!(
+        target.adopt_account_backup(Some(&target_root), &backup),
+        Err(AccountBackupImportError::OwnerMismatch)
+    ));
+    let mut flipped = own.clone();
+    let index = flipped.len() / 2;
+    flipped[index] ^= 1;
+    for damaged in [&own[..own.len() / 2], flipped.as_slice()] {
+        let result = target.adopt_account_backup(Some(&target_root), damaged);
+        assert!(
+            matches!(
+                result,
+                Err(AccountBackupImportError::Malformed | AccountBackupImportError::Crypto(_))
+            ),
+            "{result:?}"
+        );
+    }
+    assert!(target.pending_account_backup_adoption().unwrap().is_none());
+    assert_eq!(target.store().local_identity().unwrap(), Some(identity));
+    assert_eq!(
+        target
+            .store()
+            .own_account_backup_versions()
+            .state(identity.account_id())
+            .unwrap(),
+        floor
+    );
+}
+
+#[test]
 fn records_of_a_device_this_account_never_authorized_are_not_merged() {
     // Two independent seeded setups of the same words share the account id and root, but
     // neither governance authorizes the other's device.
