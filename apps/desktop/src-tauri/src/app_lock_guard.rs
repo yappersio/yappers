@@ -265,6 +265,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "rotate_friend_short_code",
     "rotate_permanent_friend_code",
     "runtime_e2e_drop_files",
+    "runtime_e2e_set_backup_path",
     "save_logs",
     "save_recovery_words",
     "scoped_accept_ownership",
