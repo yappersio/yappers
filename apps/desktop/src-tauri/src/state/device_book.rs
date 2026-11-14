@@ -221,7 +221,7 @@ impl DeviceBook {
         let Ok(Some(salvaged)) = read_settings_file::<StoredDeviceBook>(from) else {
             return false;
         };
-        let mut stored = self.stored.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut stored = self.stored.lock_unpoisoned();
         let mut changed = false;
         for booked in salvaged.devices {
             match stored.devices.iter_mut().find(|live| {

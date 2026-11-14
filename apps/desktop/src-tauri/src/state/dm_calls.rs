@@ -337,7 +337,7 @@ impl CallLog {
         let Ok(Some(file)) = read_settings_file::<CallLogFile>(from) else {
             return false;
         };
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut entries = self.entries.lock_unpoisoned();
         let mut next = entries.clone();
         for entry in file.entries {
             if !next.iter().any(|live| live.call_id == entry.call_id) {

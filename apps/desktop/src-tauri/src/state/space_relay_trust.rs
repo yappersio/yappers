@@ -112,7 +112,7 @@ impl DesktopSpaceRelayTrust {
         if write_settings_file(&self.path, &stored).is_err() {
             return false;
         }
-        *self.rooms.lock().unwrap_or_else(PoisonError::into_inner) = rooms;
+        *self.rooms.lock_unpoisoned() = rooms;
         true
     }
 
