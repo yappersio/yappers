@@ -8,6 +8,8 @@ use redb::{ReadableDatabase, ReadableTable};
 pub enum RoomScopedHistoryChoice {
     Last7Days,
     Last30Days,
+    /// #182: the newest 90 days, beside the join dialog's two shorter windows.
+    Last90Days,
     All,
 }
 
@@ -32,6 +34,7 @@ impl RoomScopedHistoryWindow {
         let days = match choice {
             RoomScopedHistoryChoice::Last7Days => 7,
             RoomScopedHistoryChoice::Last30Days => 30,
+            RoomScopedHistoryChoice::Last90Days => 90,
             RoomScopedHistoryChoice::All => 0,
         };
         let since_ms = if days == 0 {
@@ -58,7 +61,8 @@ impl RoomScopedHistoryWindow {
         bytes[1] = match self.choice {
             RoomScopedHistoryChoice::Last7Days => 1,
             RoomScopedHistoryChoice::Last30Days => 2,
-            RoomScopedHistoryChoice::All => 3,
+            RoomScopedHistoryChoice::Last90Days => 3,
+            RoomScopedHistoryChoice::All => 4,
         };
         bytes[2..10].copy_from_slice(&self.since_ms.to_be_bytes());
         bytes[10..18].copy_from_slice(&self.chosen_at_ms.to_be_bytes());
@@ -71,7 +75,8 @@ impl RoomScopedHistoryWindow {
         let choice = match bytes[1] {
             1 => RoomScopedHistoryChoice::Last7Days,
             2 => RoomScopedHistoryChoice::Last30Days,
-            3 => RoomScopedHistoryChoice::All,
+            3 => RoomScopedHistoryChoice::Last90Days,
+            4 => RoomScopedHistoryChoice::All,
             _ => return None,
         };
         let since_ms = u64::from_be_bytes(bytes[2..10].try_into().ok()?);
@@ -331,6 +336,18 @@ pub(crate) fn compare_cursor_in_write(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_ninety_day_window_starts_exactly_ninety_days_back() {
+        let now = 100 * 86_400_000;
+        let window = RoomScopedHistoryWindow::at(RoomScopedHistoryChoice::Last90Days, now);
+        assert_eq!(window.since_ms, now - 90 * 86_400_000);
+        assert!(window.windowed());
+        assert_eq!(
+            RoomScopedHistoryWindow::decode(&window.encode()),
+            Some(window)
+        );
+    }
+
     #[test]
     fn malformed_preferences_do_not_become_a_floor_or_a_completed_cursor() {
         assert!(RoomScopedHistoryWindow::decode(&[0; 18]).is_none());

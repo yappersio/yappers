@@ -545,6 +545,7 @@ export const scopedSpacesMessages = {
   joinHistoryLabel: "History",
   joinHistoryLast7Days: "7 days",
   joinHistoryLast30Days: "30 days",
+  joinHistoryLast90Days: "90 days",
   joinHistoryAll: "All",
   join: "Join",
   joining: "Joining…",

@@ -111,7 +111,7 @@ export function spaceHandlers(context) {
 
   const handlers = {
     scoped_choose_join_history(args) {
-      if (!['last_7_days','last_30_days','all'].includes(args.history)) refuse('scoped_invalid_input');
+      if (!['last_7_days','last_30_days','last_90_days','all'].includes(args.history)) refuse('scoped_invalid_input');
       state.joinHistoryChoices ??= new Map();
       state.joinHistoryChoices.set(args.spaceId,args.history);
       return null;
