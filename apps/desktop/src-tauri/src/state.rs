@@ -2668,13 +2668,15 @@ impl DesktopState {
     pub async fn import_account_with_password(
         &self,
         words: String,
-        password: Option<String>,
+        password: Option<Zeroizing<String>>,
     ) -> Result<AppSnapshot, DesktopStateError> {
         if words.len() > MAX_SEED_INPUT_BYTES {
             return Err(DesktopStateError::SeedInputTooLong);
         }
         let words = Zeroizing::new(words);
-        let password = password.map(app_lock::app_password_input).transpose()?;
+        let password = password
+            .map(app_lock::app_password_input_zeroizing)
+            .transpose()?;
         let _reservation = self
             .reserve_account_lifecycle(AccountLifecycleKind::Import)
             .await?;
@@ -4254,7 +4256,10 @@ mod restore_pending_tests {
         let directory = tempfile::tempdir().unwrap();
         let state = DesktopState::open(Some(directory.path())).unwrap();
         state
-            .import_account_with_password(SEED.to_owned(), Some("restore password".to_owned()))
+            .import_account_with_password(
+                SEED.to_owned(),
+                Some(zeroize::Zeroizing::new("restore password".to_owned())),
+            )
             .await
             .unwrap();
         let generation = state.network_generation_value.load(Ordering::Acquire);

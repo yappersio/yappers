@@ -958,7 +958,7 @@ pub fn import_account(
 ) -> BoxedCommandFuture<'_, AppSnapshot> {
     Box::pin(async move {
         let snapshot = state
-            .import_account_with_password(words, password)
+            .import_account_with_password(words, password.map(zeroize::Zeroizing::new))
             .await
             .map_err(CommandError::from)?;
         emit_revision(&app, snapshot.revision());

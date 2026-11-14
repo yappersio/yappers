@@ -74,7 +74,7 @@ pub enum SalvageDmError {
 }
 
 struct ArchivedRows {
-    account: AccountId,
+    account: Option<AccountId>,
     messages: Vec<crate::ArchivedMessage>,
     edits: Vec<crate::ArchivedEdit>,
     reactions: Vec<crate::ArchivedReaction>,
@@ -82,15 +82,37 @@ struct ArchivedRows {
     read_cursors: Vec<(AccountId, AccountId, u64)>,
 }
 
+/// Refuses a row of any account but `expected`, so a mixed archive never writes even its first
+/// matching row.
+fn check_account(
+    seen: &mut Option<AccountId>,
+    expected: AccountId,
+    row: AccountId,
+) -> Result<(), SalvageDmError> {
+    if row != expected {
+        return Err(SalvageDmError::WrongAccount);
+    }
+    seen.get_or_insert(row);
+    Ok(())
+}
+
 /// Reads the old archive rows from an already repaired copy. A missing table is empty; a broken
-/// table ends at that point, and damaged rows are dropped.
-fn read_rows(database_path: &Path) -> Option<ArchivedRows> {
-    let database = redb::ReadOnlyDatabase::open(database_path).ok()?;
-    let read = database.begin_read().ok()?;
+/// table ends at that point, and damaged rows are dropped. Every decoded row's account is
+/// checked, so one foreign row refuses the whole archive before anything is written.
+fn read_rows(
+    database_path: &Path,
+    expected_account: AccountId,
+) -> Result<ArchivedRows, SalvageDmError> {
+    let database =
+        redb::ReadOnlyDatabase::open(database_path).map_err(|_| SalvageDmError::Unreadable)?;
+    let read = database
+        .begin_read()
+        .map_err(|_| SalvageDmError::Unreadable)?;
     let mut account = None;
     let mut messages = Vec::new();
     if let Ok(table) = read.open_table(schema::MESSAGE_ARCHIVE_RECORDS) {
-        for row in table.iter().ok()?.flatten().take(MAX_ROWS) {
+        let rows = table.iter().map_err(|_| SalvageDmError::Unreadable)?;
+        for row in rows.flatten().take(MAX_ROWS) {
             let (key, value) = row;
             let Ok((row_account, archive_seq)) = keys::decode_record_key(key.value()) else {
                 continue;
@@ -98,13 +120,14 @@ fn read_rows(database_path: &Path) -> Option<ArchivedRows> {
             let Ok(message) = codec::decode_record(row_account, archive_seq, value.value()) else {
                 continue;
             };
-            account.get_or_insert(row_account);
+            check_account(&mut account, expected_account, row_account)?;
             messages.push(message);
         }
     }
     let mut edits = Vec::new();
     if let Ok(table) = read.open_table(schema::MESSAGE_ARCHIVE_EDITS) {
-        for row in table.iter().ok()?.flatten().take(MAX_ROWS) {
+        let rows = table.iter().map_err(|_| SalvageDmError::Unreadable)?;
+        for row in rows.flatten().take(MAX_ROWS) {
             let (key, value) = row;
             let Ok((row_account, target)) = changes::decode_change_key(key.value()) else {
                 continue;
@@ -112,36 +135,41 @@ fn read_rows(database_path: &Path) -> Option<ArchivedRows> {
             let Ok(edit) = changes::decode_edit(row_account, target, value.value()) else {
                 continue;
             };
-            account.get_or_insert(row_account);
+            check_account(&mut account, expected_account, row_account)?;
             edits.push(edit);
         }
     }
     let mut reactions = Vec::new();
     if let Ok(table) = read.open_table(schema::MESSAGE_ARCHIVE_REACTIONS) {
-        for row in table.iter().ok()?.flatten().take(MAX_ROWS) {
+        let rows = table.iter().map_err(|_| SalvageDmError::Unreadable)?;
+        for row in rows.flatten().take(MAX_ROWS) {
             let (key, value) = row;
             let Ok(reaction) = reactions::archived_reaction(key.value(), value.value()) else {
                 continue;
             };
+            check_account(&mut account, expected_account, reaction.account_id())?;
             reactions.push(reaction);
         }
     }
     let mut tombstones = Vec::new();
     if let Ok(table) = read.open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES) {
-        for row in table.iter().ok()?.flatten().take(MAX_ROWS) {
+        let rows = table.iter().map_err(|_| SalvageDmError::Unreadable)?;
+        for row in rows.flatten().take(MAX_ROWS) {
             let (key, value) = row;
-            let Ok((_, target)) = changes::decode_change_key(key.value()) else {
+            let Ok((row_account, target)) = changes::decode_change_key(key.value()) else {
                 continue;
             };
             let Ok(tombstone) = changes::decode_tombstone(value.value()) else {
                 continue;
             };
+            check_account(&mut account, expected_account, row_account)?;
             tombstones.push((tombstone.peer_account_id, target, tombstone.deleted_at_ms));
         }
     }
     let mut read_cursors = Vec::new();
     if let Ok(table) = read.open_table(schema::MESSAGE_ARCHIVE_READ_CURSORS) {
-        for row in table.iter().ok()?.flatten().take(MAX_ROWS) {
+        let rows = table.iter().map_err(|_| SalvageDmError::Unreadable)?;
+        for row in rows.flatten().take(MAX_ROWS) {
             let (key, value) = row;
             let Ok((row_account, peer)) = decode_conversation_key(key.value()) else {
                 continue;
@@ -149,11 +177,12 @@ fn read_rows(database_path: &Path) -> Option<ArchivedRows> {
             if value.value() == 0 {
                 continue;
             }
+            check_account(&mut account, expected_account, row_account)?;
             read_cursors.push((row_account, peer, value.value()));
         }
     }
-    Some(ArchivedRows {
-        account: account?,
+    Ok(ArchivedRows {
+        account,
         messages,
         edits,
         reactions,
@@ -207,6 +236,10 @@ fn clear_watermarks(database_path: &Path) -> ClearWatermarks {
 }
 
 /// Imports the old DM history into `store`, sealing each admitted row with `new_device`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one import names its destination, source, account, two devices, clock and cancel hook"
+)]
 pub fn import_dm_history(
     store: &Store,
     database_path: &Path,
@@ -214,17 +247,17 @@ pub fn import_dm_history(
     old_device: &DeviceKeyBundle,
     new_device: &DeviceKeyBundle,
     now_ms: u64,
+    cancelled: impl Fn() -> bool,
     mut progress: impl FnMut(&SalvageDmReport),
 ) -> Result<SalvageDmReport, SalvageDmError> {
-    let rows = read_rows(database_path).ok_or(SalvageDmError::Unreadable)?;
-    // Every row is this device's account history; whole rows of another account are refused
-    // before one is admitted.
-    if rows.account != expected_account {
-        return Err(SalvageDmError::WrongAccount);
-    }
+    let rows = read_rows(database_path, expected_account)?;
+    // An archive with no decodable row has nothing to import, not a failure.
+    let Some(account) = rows.account else {
+        return Ok(SalvageDmReport::default());
+    };
     let clears = clear_watermarks(database_path);
     let mut report = SalvageDmReport {
-        account: Some(rows.account),
+        account: Some(account),
         damaged: 0,
         ..Default::default()
     };
@@ -238,7 +271,10 @@ pub fn import_dm_history(
     let mut batch: Vec<(AccountId, AccountId, DecodedDmHistoryEntry)> =
         Vec::with_capacity(BATCH_ROWS);
     for message in &rows.messages {
-        let conversation = (rows.account, message.peer_account_id());
+        if cancelled() {
+            return Ok(report);
+        }
+        let conversation = (account, message.peer_account_id());
         let cleared = clears
             .through_ms
             .get(&conversation)
@@ -256,12 +292,12 @@ pub fn import_dm_history(
                 // A re-run finds its own admitted rows and never opens a writer for one.
                 if store
                     .message_archive()
-                    .has_message(rows.account, message.delivery_id())
+                    .has_message(account, message.delivery_id())
                 {
                     report.skipped += 1;
                     continue;
                 }
-                batch.push((rows.account, message.peer_account_id(), entry));
+                batch.push((account, message.peer_account_id(), entry));
                 if batch.len() >= BATCH_ROWS {
                     flush_batch(
                         store,
@@ -292,6 +328,9 @@ pub fn import_dm_history(
 
     let mut edit_targets = std::collections::BTreeSet::new();
     for edit in &rows.edits {
+        if cancelled() {
+            return Ok(report);
+        }
         let entry = match edit_entry(old_device, edit) {
             Ok(entry) => entry,
             Err(_) => {
@@ -315,7 +354,7 @@ pub fn import_dm_history(
             edit_targets.clear();
             edit_targets.insert(edit.target());
         }
-        batch.push((rows.account, edit.peer_account_id(), entry));
+        batch.push((account, edit.peer_account_id(), entry));
         if batch.len() >= BATCH_ROWS {
             flush_batch(
                 store,
@@ -344,6 +383,9 @@ pub fn import_dm_history(
 
     let mut reaction_targets = std::collections::BTreeSet::new();
     for reaction in &rows.reactions {
+        if cancelled() {
+            return Ok(report);
+        }
         let entry = match reaction_entry(old_device, reaction) {
             Ok(entry) => entry,
             Err(_) => {
@@ -365,7 +407,7 @@ pub fn import_dm_history(
             reaction_targets.clear();
             reaction_targets.insert(reaction.target());
         }
-        batch.push((rows.account, reaction.peer_account_id(), entry));
+        batch.push((account, reaction.peer_account_id(), entry));
         if batch.len() >= BATCH_ROWS {
             flush_batch(
                 store,
@@ -394,6 +436,9 @@ pub fn import_dm_history(
 
     let mut delete_targets = std::collections::BTreeSet::new();
     for (peer, target, deleted_at_ms) in &rows.tombstones {
+        if cancelled() {
+            return Ok(report);
+        }
         let entry = DecodedDmHistoryEntry::Delete(DmHistoryDelete {
             target: *target,
             deleted_at_ms: *deleted_at_ms,
@@ -413,7 +458,7 @@ pub fn import_dm_history(
             delete_targets.clear();
             delete_targets.insert(*target);
         }
-        batch.push((rows.account, *peer, entry));
+        batch.push((account, *peer, entry));
         if batch.len() >= BATCH_ROWS {
             flush_batch(
                 store,
@@ -441,9 +486,9 @@ pub fn import_dm_history(
     )?;
 
     let mut read_targets = std::collections::BTreeSet::new();
-    for (account, peer, through_created_at_ms) in &rows.read_cursors {
-        if *account != rows.account {
-            continue;
+    for (_row_account, peer, through_created_at_ms) in &rows.read_cursors {
+        if cancelled() {
+            return Ok(report);
         }
         let entry = DecodedDmHistoryEntry::Read(DmHistoryRead {
             through_created_at_ms: *through_created_at_ms,
@@ -463,7 +508,7 @@ pub fn import_dm_history(
             read_targets.clear();
             read_targets.insert(*peer);
         }
-        batch.push((rows.account, *peer, entry));
+        batch.push((account, *peer, entry));
         if batch.len() >= BATCH_ROWS {
             flush_batch(
                 store,
@@ -663,6 +708,7 @@ mod tests {
             &old_device,
             &new_device,
             2_000,
+            || false,
             |_| {},
         )
         .unwrap();
@@ -683,6 +729,7 @@ mod tests {
             &old_device,
             &new_device,
             2_001,
+            || false,
             |_| {},
         )
         .unwrap();
@@ -718,6 +765,7 @@ mod tests {
             &old_device,
             &new_device,
             2_000,
+            || false,
             |_| {},
         )
         .unwrap_err();
@@ -729,6 +777,121 @@ mod tests {
                 .unwrap()
                 .messages
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn an_empty_archive_is_nothing_to_import() {
+        let source_directory = tempdir().unwrap();
+        let source = Store::open(Some(source_directory.path())).unwrap();
+        drop(source);
+
+        let destination_directory = tempdir().unwrap();
+        let destination = Store::open(Some(destination_directory.path())).unwrap();
+        let report = import_dm_history(
+            &destination,
+            &source_directory.path().join("hub.redb"),
+            AccountId::from_bytes([0x11; 32]),
+            &crate::message_archive::tests::salvage_device(61),
+            &crate::message_archive::tests::salvage_device(62),
+            2_000,
+            || false,
+            |_| {},
+        )
+        .unwrap();
+
+        assert_eq!(report, SalvageDmReport::default());
+    }
+
+    #[test]
+    fn one_row_of_another_account_refuses_the_whole_archive() {
+        let source_directory = tempdir().unwrap();
+        let source = Store::open(Some(source_directory.path())).unwrap();
+        let (old_device, account, peer) =
+            crate::message_archive::tests::salvage_fixture(&source, 61);
+        let _ = crate::message_archive::tests::salvage_fixture(&source, 71);
+        drop(source);
+
+        let destination_directory = tempdir().unwrap();
+        let destination = Store::open(Some(destination_directory.path())).unwrap();
+        let error = import_dm_history(
+            &destination,
+            &source_directory.path().join("hub.redb"),
+            account,
+            &old_device,
+            &crate::message_archive::tests::salvage_device(62),
+            2_000,
+            || false,
+            |_| {},
+        )
+        .unwrap_err();
+
+        assert!(matches!(error, SalvageDmError::WrongAccount));
+        assert!(
+            destination
+                .message_archive()
+                .page(account, peer, None, 10)
+                .unwrap()
+                .messages
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_cancelled_import_stops_between_batches_and_the_next_run_finishes() {
+        let source_directory = tempdir().unwrap();
+        let source = Store::open(Some(source_directory.path())).unwrap();
+        let (old_device, account, peer) =
+            crate::message_archive::tests::salvage_messages_fixture(&source, 51, 5_000);
+        drop(source);
+
+        let destination_directory = tempdir().unwrap();
+        let destination = Store::open(Some(destination_directory.path())).unwrap();
+        let new_device = crate::message_archive::tests::salvage_device(52);
+        let checks = std::cell::Cell::new(0_u32);
+        let report = import_dm_history(
+            &destination,
+            &source_directory.path().join("hub.redb"),
+            account,
+            &old_device,
+            &new_device,
+            2_000,
+            || {
+                checks.set(checks.get() + 1);
+                checks.get() > 510
+            },
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(report.messages, 500);
+        assert_eq!(
+            destination
+                .message_archive()
+                .usage(account, peer)
+                .unwrap()
+                .conversation_messages,
+            500
+        );
+
+        let report = import_dm_history(
+            &destination,
+            &source_directory.path().join("hub.redb"),
+            account,
+            &old_device,
+            &new_device,
+            2_001,
+            || false,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(report.messages, 4_500);
+        assert_eq!(
+            destination
+                .message_archive()
+                .usage(account, peer)
+                .unwrap()
+                .conversation_messages,
+            5_000
         );
     }
 
@@ -751,6 +914,7 @@ mod tests {
             &old_device,
             &new_device,
             2_000,
+            || false,
             |_| {},
         )
         .unwrap();
@@ -774,6 +938,7 @@ mod tests {
             &old_device,
             &new_device,
             2_001,
+            || false,
             |_| {},
         )
         .unwrap();

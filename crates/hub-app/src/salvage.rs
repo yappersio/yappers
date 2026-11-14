@@ -173,8 +173,12 @@ fn empty_preferences() -> ExportPreferences {
 }
 
 impl HubApp {
-    /// Imports the old DM archive through the shared copied-history admission, one row at a
+    /// Imports the old DM archive through the shared copied-history admission, one batch at a
     /// time. Read cursors are hints; clears and tombstones keep cleared history out.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one import names its source, account, two devices, clock, cancel hook and progress"
+    )]
     pub fn salvage_import_dm_history(
         &self,
         database_path: &Path,
@@ -182,6 +186,7 @@ impl HubApp {
         old_device: &hub_crypto::DeviceKeyBundle,
         new_device: &hub_crypto::DeviceKeyBundle,
         now_ms: u64,
+        cancelled: impl Fn() -> bool,
         progress: impl FnMut(&SalvageDmReport),
     ) -> Result<SalvageDmReport, SalvageDmError> {
         import_dm_history(
@@ -191,6 +196,7 @@ impl HubApp {
             old_device,
             new_device,
             now_ms,
+            cancelled,
             progress,
         )
     }

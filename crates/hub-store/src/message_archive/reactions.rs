@@ -1043,6 +1043,9 @@ pub struct ArchivedReaction {
     encoded: Vec<u8>,
 }
 impl ArchivedReaction {
+    pub(crate) const fn account_id(&self) -> AccountId {
+        self.account
+    }
     pub const fn peer_account_id(&self) -> AccountId {
         self.peer
     }
