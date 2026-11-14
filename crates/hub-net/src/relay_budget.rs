@@ -7,7 +7,14 @@
 //! the rate it needs while it runs; blobs take what the higher priorities
 //! leave, up to [`RELAY_BLOB_SHARE_PERCENT`] of the relay's limit. With no
 //! call or share running, a relayed file therefore uses
-//! [`RELAY_BLOB_IDLE_BYTES_PER_SECOND`] instead of the old fixed 70 %.
+//! [`RELAY_BLOB_IDLE_BYTES_PER_SECOND`].
+//!
+//! A live call or voice session ([`crate::live_audio::LiveAudioSession`],
+//! shared by DM calls and Space voice links) holds files to
+//! [`RELAY_BLOB_CALL_SHARE_PERCENT`] until its last session ends, because the
+//! media lane does not claim its own relay rate yet. Even a relay full of
+//! calls leaves [`RELAY_BLOB_MIN_BYTES_PER_SECOND`], so a GET keeps making
+//! progress inside the fetcher's 30 s idle timeout.
 //!
 //! The budget lives in hub-net so voice, video and the blob protocol read the
 //! same one. This lane wires the blob side; the media lane owns the voice and
@@ -17,7 +24,7 @@ use std::{
     collections::BTreeMap,
     sync::{
         Arc, Mutex, OnceLock, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -27,6 +34,13 @@ use std::{
 pub const RELAY_CLIENT_BYTES_PER_SECOND: u64 = 2 * 1024 * 1024;
 /// The most of the relay a file transfer may take.
 pub const RELAY_BLOB_SHARE_PERCENT: u64 = 90;
+/// The most of the relay a file transfer may take while a call or voice
+/// session is active: the share files had before the one budget, restored
+/// until the media lane claims its own rate.
+pub const RELAY_BLOB_CALL_SHARE_PERCENT: u64 = 70;
+/// The least a relayed file gets, even when calls claim the whole relay: a
+/// GET below this trips the fetcher's 30 s idle timeout.
+pub const RELAY_BLOB_MIN_BYTES_PER_SECOND: u64 = 64 * 1024;
 /// What a relayed file may use when nothing higher priority runs.
 pub const RELAY_BLOB_IDLE_BYTES_PER_SECOND: u64 =
     RELAY_CLIENT_BYTES_PER_SECOND * RELAY_BLOB_SHARE_PERCENT / 100;
@@ -48,6 +62,8 @@ pub struct RelayBudget(Arc<BudgetState>);
 struct BudgetState {
     claims: Mutex<BTreeMap<u64, (RelayPriority, u64)>>,
     next_id: AtomicU64,
+    /// Live call or voice sessions on this device.
+    audio_sessions: AtomicUsize,
 }
 
 /// One protocol's claim, released when it drops.
@@ -55,6 +71,19 @@ struct BudgetState {
 pub struct RelayBudgetClaim {
     budget: RelayBudget,
     id: u64,
+}
+
+/// An active call or voice session's hold on this budget: files stay at the
+/// call share until it drops. See [`RelayBudget::enter_audio_session`].
+#[derive(Debug)]
+pub struct RelayAudioSessionClaim {
+    budget: RelayBudget,
+}
+
+impl Drop for RelayAudioSessionClaim {
+    fn drop(&mut self) {
+        self.budget.0.audio_sessions.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl Drop for RelayBudgetClaim {
@@ -92,8 +121,21 @@ impl RelayBudget {
         }
     }
 
+    /// Marks one call or voice session active on this device until the
+    /// returned guard drops. Every blob relayed by this budget stays at
+    /// [`RELAY_BLOB_CALL_SHARE_PERCENT`] while any is active.
+    #[must_use]
+    pub fn enter_audio_session(&self) -> RelayAudioSessionClaim {
+        self.0.audio_sessions.fetch_add(1, Ordering::AcqRel);
+        RelayAudioSessionClaim {
+            budget: self.clone(),
+        }
+    }
+
     /// What blobs may send now: the relay limit less every voice, video and
-    /// sync claim, capped at [`RELAY_BLOB_SHARE_PERCENT`].
+    /// sync claim, capped at [`RELAY_BLOB_SHARE_PERCENT`], or at
+    /// [`RELAY_BLOB_CALL_SHARE_PERCENT`] while a call or voice session runs,
+    /// and never under [`RELAY_BLOB_MIN_BYTES_PER_SECOND`].
     #[must_use]
     pub fn blob_bytes_per_second(&self) -> u64 {
         let claims = self.0.claims.lock().unwrap_or_else(PoisonError::into_inner);
@@ -102,9 +144,16 @@ impl RelayBudget {
             .filter(|(priority, _)| *priority != RelayPriority::Blobs)
             .map(|(_, rate)| *rate)
             .sum();
+        drop(claims);
+        let share = if self.0.audio_sessions.load(Ordering::Acquire) > 0 {
+            RELAY_BLOB_CALL_SHARE_PERCENT
+        } else {
+            RELAY_BLOB_SHARE_PERCENT
+        };
         RELAY_CLIENT_BYTES_PER_SECOND
             .saturating_sub(reserved)
-            .min(RELAY_BLOB_IDLE_BYTES_PER_SECOND)
+            .min(RELAY_CLIENT_BYTES_PER_SECOND * share / 100)
+            .max(RELAY_BLOB_MIN_BYTES_PER_SECOND)
     }
 
     /// What `priority` itself may use now: its plausible share after the
@@ -176,9 +225,46 @@ mod tests {
     }
 
     #[test]
-    fn a_relay_full_of_calls_leaves_files_nothing() {
+    fn an_active_call_holds_files_to_seventy_percent() {
+        let budget = RelayBudget::default();
+        let call = budget.enter_audio_session();
+        assert_eq!(
+            budget.blob_bytes_per_second(),
+            RELAY_CLIENT_BYTES_PER_SECOND * RELAY_BLOB_CALL_SHARE_PERCENT / 100
+        );
+        let second = budget.enter_audio_session();
+        assert_eq!(
+            budget.blob_bytes_per_second(),
+            RELAY_CLIENT_BYTES_PER_SECOND * RELAY_BLOB_CALL_SHARE_PERCENT / 100,
+            "a second session does not lower it further"
+        );
+        drop(call);
+        assert_eq!(
+            budget.blob_bytes_per_second(),
+            RELAY_CLIENT_BYTES_PER_SECOND * RELAY_BLOB_CALL_SHARE_PERCENT / 100,
+            "one session still holds the call share"
+        );
+        drop(second);
+        assert_eq!(
+            budget.blob_bytes_per_second(),
+            RELAY_BLOB_IDLE_BYTES_PER_SECOND,
+            "the last session ending restores the idle share"
+        );
+    }
+
+    #[test]
+    fn a_full_relay_still_leaves_files_the_floor() {
         let budget = RelayBudget::default();
         let _voice = budget.claim(RelayPriority::Voice, RELAY_CLIENT_BYTES_PER_SECOND);
-        assert_eq!(budget.blob_bytes_per_second(), 0);
+        assert_eq!(
+            budget.blob_bytes_per_second(),
+            RELAY_BLOB_MIN_BYTES_PER_SECOND,
+            "a GET must keep making progress inside its idle timeout"
+        );
+        let _call = budget.enter_audio_session();
+        assert_eq!(
+            budget.blob_bytes_per_second(),
+            RELAY_BLOB_MIN_BYTES_PER_SECOND
+        );
     }
 }

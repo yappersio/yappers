@@ -47,8 +47,10 @@ const BLOB_STREAM_MIN_RATE_BYTES_PER_SECOND: u64 = 16 * 1024;
 /// Windows in a row that may fail the minimum rate before the stream is reset.
 const BLOB_STREAM_FAILED_WINDOWS: u8 = 3;
 /// Serving on a relayed path takes at most 90 % of the one relay budget when
-/// no call or share runs (P-08); [`crate::RelayBudget`] lowers it while voice,
-/// video or sync claims run. The old fixed 70 % under-used the relay.
+/// no call or share runs, and 70 % while a call or voice session is active
+/// (P-08); [`crate::RelayBudget`] lowers it further while voice, video or
+/// sync claims run and never below 64 KiB/s. The old fixed 70 % under-used
+/// an idle relay.
 const RELAYED_SERVE_BYTES_PER_SECOND: u64 = crate::relay_budget::RELAY_BLOB_IDLE_BYTES_PER_SECOND;
 /// What relayed serving may send at once before the pace applies.
 const RELAYED_SERVE_BURST_BYTES: u64 = 256 * 1024;
@@ -834,7 +836,7 @@ mod tests {
     }
 
     /// P-08: the production pacer reads the one relay budget, so a file gets
-    /// 90 % at idle and what a voice claim leaves while a call runs.
+    /// 90 % at idle, 70 % while a call runs, and what a voice claim leaves.
     #[test]
     fn relayed_serving_reads_the_one_relay_budget() {
         let budget = crate::RelayBudget::default();
@@ -843,6 +845,12 @@ mod tests {
             pacer.bytes_per_second(),
             crate::RELAY_BLOB_IDLE_BYTES_PER_SECOND
         );
+        let call = budget.enter_audio_session();
+        assert_eq!(
+            pacer.bytes_per_second(),
+            crate::RELAY_CLIENT_BYTES_PER_SECOND * crate::RELAY_BLOB_CALL_SHARE_PERCENT / 100
+        );
+        drop(call);
         let _voice = budget.claim(crate::RelayPriority::Voice, 1024 * 1024);
         assert_eq!(pacer.bytes_per_second(), 2 * 1024 * 1024 - 1024 * 1024);
     }
