@@ -924,6 +924,18 @@ fn reserved_domains_are_never_reused() {
     ] {
         assert!(RESERVED_DOMAINS.contains(&retired));
     }
+    for retired in [
+        b"hub.stream-resume-capability.v1".as_slice(),
+        b"hub.byte-stream-session-proof.v1".as_slice(),
+        b"hub.stream-admission-capability-id.v1".as_slice(),
+        b"hub.stream-resume-capability-id.v1".as_slice(),
+        b"hub.stream-resume-nonce-id.v1".as_slice(),
+        b"hub.byte-stream-session-transcript-id.v1".as_slice(),
+        b"hub.push-wake-batch.v1".as_slice(),
+        b"hub.scoped-link-display-hint.v1".as_slice(),
+    ] {
+        assert!(RESERVED_DOMAINS.contains(&retired));
+    }
 }
 
 #[test]

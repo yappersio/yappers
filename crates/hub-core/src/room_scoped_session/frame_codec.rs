@@ -45,6 +45,9 @@ macro_rules! frame_kinds {
                             .ok_or_else(|| de::Error::invalid_length(0, &self))?;
                         Ok(match tag {
                             $($tag => frame_fields!(@deserialize sequence $variant $fields),)+
+                            tag if RETIRED_FRAME_KIND_TAGS.contains(&tag) => {
+                                RoomScopedFrameKind::Unknown { tag }
+                            }
                             tag => RoomScopedFrameKind::Unknown { tag },
                         })
                     }
@@ -100,6 +103,10 @@ macro_rules! frame_fields {
 }
 
 const FRAME_KIND_EXPECTED: &str = "a tagged scoped room session frame kind";
+
+/// Frame tags retired with the never-served fetch kinds. They stay unknown on
+/// decode and a later kind must take a fresh tag.
+pub(crate) const RETIRED_FRAME_KIND_TAGS: [u16; 6] = [4, 5, 6, 7, 52, 53];
 
 frame_kinds! {
     1 => Heads { scope, heads, page },
@@ -165,4 +172,21 @@ frame_kinds! {
     64 => ReportReceipt { topic, reports, ext },
     65 => ReportExchange { topic, offers, want, ext },
     66 => AuthorityHeads { heads, ext },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retired_frame_tags_stay_unknown() {
+        for tag in RETIRED_FRAME_KIND_TAGS {
+            let bytes = postcard::to_allocvec(&(tag, (), (), (), ())).unwrap();
+            assert_eq!(
+                postcard::from_bytes::<RoomScopedFrameKind>(&bytes).unwrap(),
+                RoomScopedFrameKind::Unknown { tag },
+                "tag {tag} must stay retired"
+            );
+        }
+    }
 }
