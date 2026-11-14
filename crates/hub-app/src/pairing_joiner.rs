@@ -537,6 +537,29 @@ impl PendingDevicePairing {
     where
         F: FnMut(DevicePairingProgress),
     {
+        #[cfg(test)]
+        if self
+            .comparison_service
+            .auto_match_comparisons_for_test_enabled()
+        {
+            let deadline = stage_deadline(
+                self.started,
+                tokio::time::Instant::now(),
+                Duration::from_millis(PAIRING_SESSION_CONTROL_TTL_MS),
+            );
+            loop {
+                if self
+                    .comparison_service
+                    .comparison_is_auto_confirmed_for_test(self.session_id)
+                {
+                    return Ok(());
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(DevicePairingError::ComparisonTimedOut);
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
         let control = Duration::from_millis(PAIRING_SESSION_CONTROL_TTL_MS);
         let deadline = stage_deadline(self.started, self.started, control);
         let prompt = match tokio::time::timeout_at(deadline, self.comparison_events.recv()).await {

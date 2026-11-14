@@ -211,6 +211,7 @@ async fn authenticated_service(
     LiveAuthenticatedPeer,
 ) {
     let service = fixture.service();
+    service.manual_comparison_for_test();
     service.create_local(fixture.qr_payload()).unwrap();
     let peer = live_authenticated_peer(fixture.approver_transport.clone()).await;
     let exporter = PairingExporterSecret::try_from_bytes([72; 32]).unwrap();
@@ -306,6 +307,24 @@ async fn joiner_withholds_its_tag_until_the_approver_tag_verifies() {
             .await
             .unwrap(),
         hub_net::PairingComparisonAnswer::Confirmed(_)
+    ));
+}
+
+#[tokio::test]
+#[cfg(windows)]
+async fn joiner_refuses_a_bootstrap_for_a_session_without_a_confirmed_comparison() {
+    use hub_net::PairingBootstrapService;
+
+    let fixture = Fixture::new();
+    let (service, peer) = authenticated_service(&fixture).await;
+    assert!(matches!(
+        PairingBootstrapService::bootstrap_transcript(
+            &service,
+            peer.peer(),
+            fixture.transcript.offer.session_id,
+        )
+        .await,
+        Err(PairingServiceError::Rejected)
     ));
 }
 

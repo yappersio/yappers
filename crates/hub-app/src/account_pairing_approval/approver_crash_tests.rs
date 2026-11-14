@@ -107,31 +107,6 @@ async fn an_approver_crash_after_its_commit_ends_with_the_joiner_holding_the_one
             )
             .await
             .unwrap();
-        let secret = PairingClient::new()
-            .compare(
-                node.endpoint(),
-                prepared.destination(),
-                prepared.transcript(),
-                None,
-                &mut OsEntropy,
-            )
-            .await
-            .unwrap();
-        loop {
-            match PairingClient::new()
-                .confirm_comparison(
-                    node.endpoint(),
-                    prepared.destination(),
-                    prepared.transcript(),
-                    &secret,
-                )
-                .await
-                .unwrap()
-            {
-                hub_net::PairingComparisonPoll::Confirmed(_) => break,
-                hub_net::PairingComparisonPoll::Pending(_) => {}
-            }
-        }
         let (joined_device, authorization_operation_id) = {
             let approval = approver.pairing_approval();
             let received = approval

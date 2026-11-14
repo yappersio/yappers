@@ -106,6 +106,20 @@ enum ComparisonState {
     Confirmed {
         secret: hub_crypto::pairing::PairingComparisonSecret,
     },
+    /// Test fixtures that never run X1 and are not about the comparison gate.
+    #[cfg(test)]
+    AutoConfirmed,
+}
+
+impl ComparisonState {
+    fn is_confirmed(&self) -> bool {
+        match self {
+            Self::Confirmed { .. } => true,
+            #[cfg(test)]
+            Self::AutoConfirmed => true,
+            _ => false,
+        }
+    }
 }
 
 impl fmt::Debug for PairingBootstrapInstalled {
@@ -312,7 +326,7 @@ impl<E, C> PairingConfirmationService<E, C> {
             device_limit_refusals,
             comparison_events,
             #[cfg(test)]
-            auto_match_comparison: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            auto_match_comparison: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             state: Arc::new(Mutex::new(PairingServiceState {
                 registry: PairingSessionRegistry::new(),
                 entropy,
@@ -437,7 +451,7 @@ impl<E, C> PairingConfirmationService<E, C> {
             let Some(handoff) = state.authenticated.get(&request.session_id) else {
                 return Err(PairingConfirmationServiceError::MissingAuthenticatedHandoff);
             };
-            if !matches!(handoff.comparison, ComparisonState::Confirmed { .. }) {
+            if !handoff.comparison.is_confirmed() {
                 return Err(PairingConfirmationServiceError::ComparisonNotConfirmed);
             }
             if handoff.claim.is_expired(now.monotonic_ms()) {
@@ -784,7 +798,20 @@ where
                 end = Some(PairingComparisonEndReason::InvalidProof);
                 return Err(PairingServiceError::ComparisonInvalid);
             }
-            if !matches!(handoff.comparison, ComparisonState::Awaiting) {
+            let auto_opens = {
+                #[cfg(test)]
+                {
+                    matches!(handoff.comparison, ComparisonState::AutoConfirmed)
+                        && self
+                            .auto_match_comparison
+                            .load(std::sync::atomic::Ordering::SeqCst)
+                }
+                #[cfg(not(test))]
+                {
+                    false
+                }
+            };
+            if !matches!(handoff.comparison, ComparisonState::Awaiting) && !auto_opens {
                 end = Some(PairingComparisonEndReason::Repeated);
                 return Err(PairingServiceError::ComparisonEnded);
             }
@@ -1110,7 +1137,7 @@ where
             .iter()
             .find(|(_, handoff)| {
                 handoff.claim.transcript().challenge.approver_endpoint_id == peer.endpoint_id()
-                    && !matches!(handoff.comparison, ComparisonState::Confirmed { .. })
+                    && !handoff.comparison.is_confirmed()
             })
             .map(|(session_id, _)| *session_id);
         drop(state);
@@ -1267,6 +1294,37 @@ where
     }
 
     #[cfg(test)]
+    pub(crate) fn auto_match_comparisons_for_test_enabled(&self) -> bool {
+        self.auto_match_comparison
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn comparison_is_auto_confirmed_for_test(
+        &self,
+        session_id: PairingSessionId,
+    ) -> bool {
+        self.lock_state().is_ok_and(|state| {
+            state.authenticated.get(&session_id).is_some_and(|handoff| {
+                matches!(
+                    handoff.comparison,
+                    ComparisonState::AutoConfirmed
+                        | ComparisonState::Offered { .. }
+                        | ComparisonState::Ready { .. }
+                        | ComparisonState::Confirmed { .. }
+                )
+            })
+        })
+    }
+
+    /// The T49 gate tests need the person to answer explicitly.
+    #[cfg(test)]
+    pub(crate) fn manual_comparison_for_test(&self) {
+        self.auto_match_comparison
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
     fn prepare_locked(
         &self,
         peer: AuthenticatedTransportPeer,
@@ -1329,7 +1387,7 @@ where
         }
         if let Some(handoff) = state.authenticated.get(&session_id)
             && peer.endpoint_id() != handoff.claim.transcript().challenge.approver_endpoint_id
-            && !matches!(handoff.comparison, ComparisonState::Confirmed { .. })
+            && !handoff.comparison.is_confirmed()
         {
             // D3: a second endpoint that knows the exact offer ends this comparison and
             // the session. It could already stop a pairing by claiming first.
@@ -1488,7 +1546,23 @@ where
                         session_secret,
                         verified_approver_manifest: pending.verified_approver_manifest,
                         bootstrap_install_event_pending: false,
-                        comparison: ComparisonState::Awaiting,
+                        comparison: {
+                            #[cfg(test)]
+                            {
+                                if self
+                                    .auto_match_comparison
+                                    .load(std::sync::atomic::Ordering::SeqCst)
+                                {
+                                    ComparisonState::AutoConfirmed
+                                } else {
+                                    ComparisonState::Awaiting
+                                }
+                            }
+                            #[cfg(not(test))]
+                            {
+                                ComparisonState::Awaiting
+                            }
+                        },
                         comparison_watch: watch::channel(None).0,
                     },
                 );

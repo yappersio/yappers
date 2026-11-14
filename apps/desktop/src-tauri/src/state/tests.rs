@@ -35,6 +35,75 @@ fn answer_pairing_words_for_an_unknown_session_is_pairing_not_active() {
     ));
 }
 
+/// T49: an answer for the approver's live session reaches its waiting sender.
+#[tokio::test]
+async fn answer_pairing_words_routes_to_the_approver() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    let session = hub_core::ids::PairingSessionId::from_bytes([8; 16]);
+    let (answer, decision) = tokio::sync::oneshot::channel();
+    *state.approver_comparison.lock().unwrap() = Some(ApproverComparison {
+        session_id: session,
+        prompt: hub_app::PairingComparisonPrompt {
+            session_id: session,
+            words: ["merge", "live", "lumber", "hard"],
+            account_id: hub_core::ids::AccountId::from_bytes([9; 32]),
+            display_name: None,
+            expires_in: std::time::Duration::from_secs(120),
+        },
+        expires_at_ms: 0,
+        confirmed: false,
+        answer: Some(answer),
+    });
+    state
+        .answer_pairing_words(encode_id(session.as_bytes()), true)
+        .unwrap();
+    assert_eq!(
+        decision.await.unwrap(),
+        hub_app::PairingComparisonDecision::Match
+    );
+    assert!(
+        state
+            .approver_comparison
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .confirmed
+    );
+}
+
+/// T49: answering must not wait on the network lock `approve_pairing` holds.
+#[tokio::test]
+async fn answer_pairing_words_does_not_wait_for_the_network_lock() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = std::sync::Arc::new(DesktopState::open(Some(directory.path())).unwrap());
+    let session = hub_core::ids::PairingSessionId::from_bytes([10; 16]);
+    let (answer, _decision) = tokio::sync::oneshot::channel();
+    *state.approver_comparison.lock().unwrap() = Some(ApproverComparison {
+        session_id: session,
+        prompt: hub_app::PairingComparisonPrompt {
+            session_id: session,
+            words: ["merge", "live", "lumber", "hard"],
+            account_id: hub_core::ids::AccountId::from_bytes([11; 32]),
+            display_name: None,
+            expires_in: std::time::Duration::from_secs(120),
+        },
+        expires_at_ms: 0,
+        confirmed: false,
+        answer: Some(answer),
+    });
+    let _network = state.network.lock().await;
+    let answering = std::sync::Arc::clone(&state);
+    tokio::time::timeout(std::time::Duration::from_secs(2), async move {
+        answering
+            .answer_pairing_words(encode_id(session.as_bytes()), true)
+            .unwrap();
+    })
+    .await
+    .expect("the answer waited on the network lock");
+}
+
 #[cfg(windows)]
 use super::friendship::{FriendInvitePublicationTestGate, FriendInvitePublicationTestGates};
 

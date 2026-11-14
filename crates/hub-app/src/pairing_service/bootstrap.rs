@@ -216,7 +216,7 @@ where
             .or_else(|| state.installed_bootstraps.get(&session_id))
             .ok_or(PairingConfirmationServiceError::MissingAuthenticatedHandoff)?;
         validate_handoff(peer, &handoff.claim, handoff.claim.transcript())?;
-        if !matches!(handoff.comparison, super::ComparisonState::Confirmed { .. }) {
+        if !handoff.comparison.is_confirmed() {
             return Err(PairingConfirmationServiceError::ComparisonNotConfirmed);
         }
         Ok(handoff.claim.transcript().clone())
@@ -251,7 +251,7 @@ where
                 })
                 .ok_or(PairingConfirmationServiceError::MissingAuthenticatedHandoff)?;
             validate_handoff(peer, &handoff.claim, &transcript)?;
-            if !matches!(handoff.comparison, super::ComparisonState::Confirmed { .. }) {
+            if !handoff.comparison.is_confirmed() {
                 return Err(PairingConfirmationServiceError::ComparisonNotConfirmed);
             }
             let mut nonce = [0_u8; 32];

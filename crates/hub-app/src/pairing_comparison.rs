@@ -109,6 +109,11 @@ pub(crate) async fn compare_and_confirm(
         Err(ProfileSearchError::ProfileUnavailable) => None,
         Err(error) => return Err(error.into()),
     };
+    let account_id = transcript.challenge.requested_account_id;
+    let frontier_before = app
+        .current_manifest_authority(account_id)
+        .ok()
+        .map(|authority| authority.manifest().manifest_id);
     let mut entropy = OsEntropy;
     let secret = PairingClient::new()
         .compare(
@@ -139,6 +144,14 @@ pub(crate) async fn compare_and_confirm(
             .await;
         return Err(PairingComparisonError::Mismatch);
     }
+    // D2: the network lock is not the only writer; the code the person scanned must still be
+    // unused and the account authority must not have moved while they read the words.
+    if !approval_is_unchanged(app, transcript, frontier_before.as_ref()) {
+        let _ = PairingClient::new()
+            .end_comparison(endpoint, destination, transcript)
+            .await;
+        return Err(PairingComparisonError::Rejected);
+    }
     loop {
         let poll = tokio::time::timeout_at(
             deadline,
@@ -154,6 +167,12 @@ pub(crate) async fn compare_and_confirm(
         .map_err(comparison_exchange_error)?;
         match poll {
             PairingComparisonPoll::Confirmed(confirm) => {
+                if !approval_is_unchanged(app, transcript, frontier_before.as_ref()) {
+                    let _ = PairingClient::new()
+                        .end_comparison(endpoint, destination.clone(), transcript)
+                        .await;
+                    return Err(PairingComparisonError::Rejected);
+                }
                 return ConfirmedPairingComparison::verify(&secret, transcript, &confirm);
             }
             PairingComparisonPoll::Pending(_) => {
@@ -166,6 +185,25 @@ pub(crate) async fn compare_and_confirm(
             }
         }
     }
+}
+
+fn approval_is_unchanged(
+    app: &HubApp,
+    transcript: &PairingPreAuthorizationTranscript,
+    frontier_before: Option<&hub_core::ids::ManifestId>,
+) -> bool {
+    if app
+        .pairing_approval()
+        .offer_was_approved(transcript.challenge.requested_account_id, &transcript.offer)
+        .unwrap_or(true)
+    {
+        return false;
+    }
+    let after = app
+        .current_manifest_authority(transcript.challenge.requested_account_id)
+        .ok()
+        .map(|authority| authority.manifest().manifest_id);
+    after.as_ref() == frontier_before
 }
 
 fn comparison_exchange_error(error: PairingClientError) -> PairingComparisonError {

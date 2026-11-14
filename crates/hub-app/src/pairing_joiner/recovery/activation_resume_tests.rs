@@ -88,31 +88,6 @@ async fn staged_target(authorize: bool) -> AuthorizedTarget {
         )
         .await
         .unwrap();
-    let secret = PairingClient::new()
-        .compare(
-            node.endpoint(),
-            prepared.destination(),
-            prepared.transcript(),
-            None,
-            &mut OsEntropy,
-        )
-        .await
-        .unwrap();
-    loop {
-        match PairingClient::new()
-            .confirm_comparison(
-                node.endpoint(),
-                prepared.destination(),
-                prepared.transcript(),
-                &secret,
-            )
-            .await
-            .unwrap()
-        {
-            hub_net::PairingComparisonPoll::Confirmed(_) => break,
-            hub_net::PairingComparisonPoll::Pending(_) => {}
-        }
-    }
     let approval = source.pairing_approval();
     let received = approval
         .request_authorization(
