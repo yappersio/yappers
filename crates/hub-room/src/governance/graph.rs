@@ -305,6 +305,22 @@ pub(super) struct Graph {
     /// ([`super::subject::dominates`]), for the same tests.
     #[cfg(test)]
     pub(super) causal_tests: std::sync::atomic::AtomicU64,
+    /// Every truncated-clock test that had to walk the causal past instead
+    /// ([`Self::in_past`]), for the scale measurements.
+    #[cfg(test)]
+    pub(super) causal_fallbacks: std::sync::atomic::AtomicU64,
+    /// Every checkpoint this evaluator's latest-checkpoint rule looked at
+    /// across all checkpoint judgments, for the scale measurements.
+    #[cfg(test)]
+    pub(super) checkpoint_subject_scans: std::sync::atomic::AtomicU64,
+    /// Every subject clock this evaluator's drafted headers wrote truncated,
+    /// for the scale measurements.
+    #[cfg(test)]
+    pub(super) truncated_clocks: std::sync::atomic::AtomicU64,
+    /// The largest subject clock this evaluator's drafted headers wrote, for
+    /// the scale measurements.
+    #[cfg(test)]
+    pub(super) max_clock_entries: std::sync::atomic::AtomicU64,
     pub(super) member_frontier_views: Mutex<MemberFrontierViews>,
     pub(super) member_point_queries: std::sync::atomic::AtomicU64,
     pub(super) nodes: Vec<Node>,

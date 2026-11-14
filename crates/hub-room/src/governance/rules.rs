@@ -5141,7 +5141,13 @@ impl<'a> Ctx<'a> {
     ) -> bool {
         let subject = SubjectId::of(&subject::checkpoint_subject(self.record(node).channel()));
         let author = self.record(node).author();
-        self.subject(subject).iter().copied().any(|other| {
+        let checkpoints = self.subject(subject);
+        #[cfg(test)]
+        self.graph.checkpoint_subject_scans.fetch_add(
+            checkpoints.len() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        checkpoints.iter().copied().any(|other| {
             let Action::GovernanceCheckpoint(earlier) = &self.record(other).action else {
                 return false;
             };

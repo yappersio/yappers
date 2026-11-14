@@ -50,12 +50,12 @@ use hub_core::{
         RoomChannelCreatedKind, RoomChannelSlowModeSetAction, RoomChannelType,
         RoomChannelUpdatedAction, RoomContentPrunedAction, RoomIconId, RoomMemberPurgedAction,
         RoomNewMemberWaitSetAction, RoomOwnershipAcceptedAction, RoomOwnershipOfferClosedAction,
-        RoomOwnershipOfferedAction, RoomRevocationCutoffAction,
-        RoomRoleAssignedAction, RoomRoleColor, RoomRoleDefinedAction, RoomRoleDeletedAction,
-        RoomRoleUnassignedAction, RoomRoleUpdatedAction, RoomScopedChainCutoff,
-        RoomScopedControlAction, RoomScopedDenialAction, RoomScopedDenialKind,
-        RoomScopedGenesisIdBody, RoomSpaceArchivedAction, RoomSpaceCreatedAction,
-        RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
+        RoomOwnershipOfferedAction, RoomRevocationCutoffAction, RoomRoleAssignedAction,
+        RoomRoleColor, RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
+        RoomRoleUpdatedAction, RoomScopedChainCutoff, RoomScopedControlAction,
+        RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedGenesisIdBody,
+        RoomSpaceArchivedAction, RoomSpaceCreatedAction, RoomSpaceCreatedKind,
+        RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
         RoomTargetInviteCancellationAction, decode_room_scoped_control_action,
         default_room_target_invite_expiry, derive_room_scoped_room_id, derive_space_key_line_id,
     },
@@ -6800,6 +6800,226 @@ fn the_5001st_join_has_no_effect_at_the_real_cap() {
     );
     assert_eq!(evaluator.state().member_count(), cap);
 }
+
+/// Builds and incrementally evaluates a `members`-member Space, renames a
+/// channel `channel_updates` times on one causal chain and records `losses`
+/// member leaves, then prints N4's truncated-clock fallback count and N5's
+/// frontier memory. Every record is signed under the production-derived header,
+/// so subject clocks truncate exactly as they do in a client.
+fn measure_member_space(members: usize, channel_updates: usize, losses: usize) {
+    let started = std::time::Instant::now();
+    let mut cast = cast();
+    for index in 0..members - 2 {
+        let mut account = [0xe1; 32];
+        account[..4].copy_from_slice(&(index as u32).to_be_bytes());
+        let mut manifest = [0xe2; 32];
+        manifest[..4].copy_from_slice(&(index as u32).to_be_bytes());
+        cast.push(Author {
+            key: DeviceKeyBundle::generate(1, &mut Entropy((index % 255 + 1) as u8)).unwrap(),
+            account: AccountId::from_bytes(account),
+            manifest: ManifestId::from_bytes(manifest),
+        });
+    }
+    let joiners: Vec<usize> = [2, 4].into_iter().chain(5..cast.len()).collect();
+    assert_eq!(joiners.len(), members);
+
+    let mut story = SignedPermissionStory::new(&cast, 84, member_bits());
+    let mut acceptances = Vec::with_capacity(joiners.len());
+    for (done, &author) in joiners.iter().enumerate() {
+        acceptances.push((author, story.join(author)));
+        if (done + 1) % 100 == 0 {
+            eprintln!(
+                "N4/N5: {}/{members} joins built in {:?}",
+                done + 1,
+                started.elapsed()
+            );
+        }
+    }
+    let channel = story.channel();
+    let mut previous_update = None;
+    let updates = channel_updates.min(members);
+    for (done, &author) in joiners.iter().take(updates).enumerate() {
+        let action = RoomScopedControlAction::channel_updated(&RoomChannelUpdatedAction {
+            version: WireVersion::new(),
+            name: Some(RoomChannelName::new(format!("member {} channel", author)).unwrap()),
+            topic: None,
+            icon: None,
+            ext: Default::default(),
+        })
+        .unwrap();
+        // One causal chain of updates, so every later clock joins all the
+        // chains before it and the production header truncates them.
+        story.parents = previous_update.map(|id| vec![id]);
+        previous_update = Some(story.control(author, Some(channel), action));
+        if (done + 1) % 100 == 0 {
+            eprintln!(
+                "N4/N5: {}/{updates} channel updates built in {:?}",
+                done + 1,
+                started.elapsed()
+            );
+        }
+    }
+    // Every join was admitted, so the fixture really is a live Space with a
+    // heavily shared subject.
+    let joined = story.evaluator.state().member_count();
+    assert!(joined >= members - 1, "only {joined} members joined");
+    // The losses: the records that keep a derived frontier for the
+    // evaluator's life.
+    let losses = losses.min(members);
+    for &(author, acceptance) in acceptances.iter().take(losses) {
+        let body = &story
+            .story
+            .history()
+            .iter()
+            .find(|operation| operation.unsigned.operation_id == acceptance)
+            .unwrap()
+            .unsigned
+            .id_body;
+        let cutoff = RoomScopedChainCutoff {
+            writer_membership_operation_id: None,
+            device_id: body.author_device_id,
+            device_generation: body.author_device_generation,
+            author_seq: body.author_seq,
+            last_operation_id: acceptance,
+        };
+        let action = RoomScopedControlAction::denial(&RoomScopedDenialAction {
+            version: WireVersion::new(),
+            kind: RoomScopedDenialKind::MEMBER_LEFT,
+            subject_account_id: cast[author].account,
+            grant_operation_id: Some(acceptance),
+            cutoffs: BoundedVec::new(vec![cutoff]).unwrap(),
+            ext: Default::default(),
+        })
+        .unwrap();
+        story.control(author, None, action);
+    }
+
+    // The losses were admitted too, leaving the rest of the Space live.
+    assert!(story.evaluator.state().member_count() >= members - 1 - losses);
+
+    let measurement = story.evaluator.measurements();
+    eprintln!(
+        "N4: {} truncated clocks written (largest clock {} entries); {} truncated-clock \
+         fallbacks to Graph::in_past among {} causal tests in a {members}-member Space with \
+         {updates} channel updates ({:.4}%); {} ancestry walk visits in all",
+        measurement.truncated_clocks,
+        measurement.max_clock_entries,
+        measurement.causal_fallbacks,
+        measurement.causal_tests,
+        if measurement.causal_tests == 0 {
+            0.0
+        } else {
+            100.0 * measurement.causal_fallbacks as f64 / measurement.causal_tests as f64
+        },
+        measurement.ancestry_walk_visits
+    );
+
+    let frontier = story.evaluator.frontier_measurement();
+    eprintln!(
+        "N5: {} of {} records hold a frontier, {} entries and ~{} bytes in all; ~{:.1} bytes \
+         per node and ~{:.1} per frontier record; the largest holds {} entries",
+        frontier.frontier_nodes,
+        frontier.nodes,
+        frontier.entries,
+        frontier.bytes,
+        if frontier.nodes == 0 {
+            0.0
+        } else {
+            frontier.bytes as f64 / frontier.nodes as f64
+        },
+        if frontier.frontier_nodes == 0 {
+            0.0
+        } else {
+            frontier.bytes as f64 / frontier.frontier_nodes as f64
+        },
+        frontier.max_entries
+    );
+    for (kind, (records, entries, bytes)) in frontier.by_kind {
+        eprintln!("N5 record kind {kind}: {records} records, {entries} entries, ~{bytes} bytes");
+    }
+    eprintln!(
+        "N4/N5: {members}-member fixture finished in {:?}",
+        started.elapsed()
+    );
+}
+
+/// N4/N5 prerun: the same fixture at 500 members, so a slow fixture is found
+/// before the 5,000-member run.
+#[test]
+#[ignore = "opt-in measurement prerun: signs a 500-member Space and 500 channel updates"]
+fn measure_five_hundred_member_fallbacks_and_frontier_memory() {
+    measure_member_space(500, 500, 50);
+}
+
+/// N4/N5 measurement: a Space at the real member cap, with the owner's invites
+/// and every member's acceptance signed under the production-derived header
+/// (so subject clocks truncate exactly as they do in a client), then a channel
+/// member renames. 1,100 updates pass the 1,024-entry subject-clock cap without
+/// taking the 1,500-update fixture past the 10-minute measurement limit.
+/// Ignored by default; prints the truncated-clock fallback count and the
+/// frontier memory the evaluator keeps.
+#[test]
+#[ignore = "opt-in measurement: signs a 5,000-member Space and 1,100 channel updates"]
+fn measure_five_thousand_member_fallbacks_and_frontier_memory() {
+    measure_member_space(hub_core::limits::MAX_SPACE_MEMBERS, 1_100, 100);
+}
+
+/// N6 measurement: checkpoints over a Space's life, each one judged by the
+/// latest-checkpoint rule, which scans every earlier checkpoint of its subject.
+/// Ignored by default; prints the scan count at two checkpoint counts.
+#[test]
+#[ignore = "opt-in measurement: signs up to 20 checkpoints and 5,120 invites"]
+fn measure_checkpoint_scan_cost_over_a_space_life() {
+    for checkpoints in [10_usize, 20] {
+        let fixture_started = std::time::Instant::now();
+        let cast = cast();
+        let mut story = Story::new(&cast, 86, member_bits());
+        let mut last = story.genesis;
+        let mut previous = None;
+        let mut ids = Vec::with_capacity(checkpoints);
+        for round in 0..checkpoints {
+            for index in 0..256_u32 {
+                let mut target = [0xf1; 32];
+                target[..4].copy_from_slice(&(round as u32 * 256 + index).to_be_bytes());
+                last = story.invite(0, AccountId::from_bytes(target), vec![last]);
+            }
+            let digest = evaluate(&story.inputs())
+                .checkpoint_digest_at(story.space(), &[last])
+                .unwrap();
+            story.tick();
+            let checkpoint =
+                story.space_record(0, &checkpoint_control(&digest, previous), vec![last]);
+            previous = Some(checkpoint);
+            ids.push(checkpoint);
+            eprintln!(
+                "N6: built {}/{checkpoints} checkpoints in {:?}",
+                round + 1,
+                fixture_started.elapsed()
+            );
+        }
+        let started = std::time::Instant::now();
+        let evaluator = evaluate(&story.inputs());
+        for id in &ids {
+            let _ = verdict(&evaluator, *id);
+        }
+        let scans = evaluator.measurements().checkpoint_subject_scans;
+        let pairs = (checkpoints * (checkpoints - 1) / 2) as u64;
+        eprintln!(
+            "N6: {checkpoints} checkpoints judged in {:?}; {} checkpoint records scanned \
+             ({} per checkpoint, {:.2}x the {pairs} pairs); the fixture took {:?} in all",
+            started.elapsed(),
+            scans,
+            scans / checkpoints as u64,
+            if pairs == 0 {
+                0.0
+            } else {
+                scans as f64 / pairs as f64
+            },
+            fixture_started.elapsed()
+        );
+    }
+}
+
 #[path = "join_link_tests.rs"]
 mod join_link_tests;
 #[path = "member_cap_convergence_tests.rs"]
