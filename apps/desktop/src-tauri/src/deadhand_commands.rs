@@ -179,7 +179,7 @@ pub(crate) fn install(app: &AppHandle) {
         crate::received_file_safety::wipe_mobile_caches(app);
     }
     let app = app.clone();
-    tauri::async_runtime::spawn(async move {
+    crate::crash_capture::spawn_logged(async move {
         // Code review P5 #7: it sleeps until its next deadline, or until its settings, the
         // password or the lock change; with the timer off it only waits for a change.
         loop {

@@ -127,7 +127,7 @@ fn relay_notice(
 /// status publisher is gone.
 pub(crate) fn spawn_events(app: AppHandle) {
     let mut statuses = app.state::<DesktopState>().subscribe_relay_status();
-    tauri::async_runtime::spawn(async move {
+    crate::crash_capture::spawn_logged(async move {
         // The status the task starts from brings no notice.
         let (mut pending, _, mut last_resort) = {
             let update = statuses.borrow_and_update();
@@ -162,7 +162,7 @@ pub(crate) fn spawn_events(app: AppHandle) {
 /// comes in (`state/last_resort_rebind.rs`), with a `reconnected` notice and
 /// a revision after each rebind.
 pub(crate) fn spawn_last_resort_rebind(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
+    crate::crash_capture::spawn_logged(async move {
         let state = app.state::<DesktopState>();
         state
             .run_last_resort_rebind(|revision| {
