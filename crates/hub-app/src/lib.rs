@@ -131,6 +131,7 @@ mod pairing_approver;
 mod pairing_authorization;
 mod pairing_bootstrap_source;
 mod pairing_catch_up;
+mod pairing_comparison;
 mod pairing_confirmation;
 mod pairing_joiner;
 mod pairing_recovery_ingress;
@@ -450,20 +451,25 @@ pub use pairing_bootstrap_source::PairingBootstrapSourceError;
 pub use pairing_catch_up::{
     PairingCatchUpError, PairingCatchUpReport, PairingCatchUpUseCases, PairingDocumentSyncReport,
 };
+pub use pairing_comparison::{
+    ConfirmedPairingComparison, PairingComparisonDecision, PairingComparisonError,
+    PairingComparisonFuture, PairingComparisonGate, PairingComparisonPrompt,
+};
 pub use pairing_confirmation::{
     AuthenticatedPairingClaim, PairingConfirmationError, PreparedPairingClaim,
     abort_pairing_confirmation,
 };
 pub use pairing_joiner::{
     DevicePairingError, DevicePairingProgress, DevicePairingReport, PAIRING_RELAY_ONLY_WAIT,
-    PairingRecoveryError, PairingRecoveryKind, PairingRecoveryStatus, PendingDevicePairing,
-    PendingPairingRecovery,
+    PairingComparisonHandle, PairingRecoveryError, PairingRecoveryKind, PairingRecoveryStatus,
+    PendingDevicePairing, PendingPairingRecovery,
 };
 pub use pairing_recovery_ingress::{PairingRecoveryIngress, PendingRecoveryIngress};
 pub use pairing_runtime::{PairingRuntimeError, PreparedPairingTranscript};
 pub use pairing_service::{
-    PairingBootstrapInstalled, PairingClock, PairingConfirmationService,
-    PairingConfirmationServiceError, PairingNow, PendingPairingClaim, SystemPairingClock,
+    PairingBootstrapInstalled, PairingClock, PairingComparisonEndReason, PairingComparisonEvent,
+    PairingConfirmationService, PairingConfirmationServiceError, PairingNow, PendingPairingClaim,
+    SystemPairingClock,
 };
 pub use pairing_session::{
     MAX_ACTIVE_PAIRING_SESSIONS, MAX_PAIRING_ATTEMPTS, MAX_PAIRING_SESSION_RECORDS,

@@ -28,6 +28,7 @@ impl PairingApproverServer {
         qr: &PairingQrPayload,
         mode: EndpointMode,
         relays: &RelayChoice,
+        gate: &dyn crate::PairingComparisonGate,
     ) -> Result<Self, PairingApproverError> {
         let node = app
             .unlock_local_device_platform_user()
@@ -96,9 +97,19 @@ impl PairingApproverServer {
                     &mut entropy,
                 )
                 .await?;
+            let comparison = crate::pairing_comparison::compare_and_confirm(
+                &app,
+                node.endpoint(),
+                destination.clone(),
+                &transcript,
+                node.shared_signing_device(),
+                wall_time_ms()?,
+                gate,
+            )
+            .await?;
             let received = app
                 .pairing_approval()
-                .request_authorization(node.endpoint(), destination.clone(), transcript)
+                .request_authorization(comparison, node.endpoint(), destination.clone(), transcript)
                 .await?;
             let prepared_authorization = app
                 .pairing_approval()
@@ -288,6 +299,8 @@ pub enum PairingApproverError {
     DeviceBind(#[from] LocalDeviceBindError),
     #[error(transparent)]
     RootUnlock(#[from] LocalRootUnlockError),
+    #[error(transparent)]
+    Comparison(#[from] crate::PairingComparisonError),
     #[error(transparent)]
     Activation(#[from] LocalAccountActivationError),
     #[error(transparent)]

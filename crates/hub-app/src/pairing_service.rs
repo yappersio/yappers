@@ -29,7 +29,7 @@ use hub_net::{
     PairingServiceError, PreparedPairingResponse,
 };
 use hub_store::{PairedIdentity, Store, StoreError, VaultAccessError, VaultKey};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 use crate::pairing_admission::{validate_pairing_claim_offer, verify_pairing_approver_proof};
 use crate::pairing_confirmation::complete_pairing_confirmation;
@@ -67,6 +67,45 @@ pub struct PairingValidationStarted {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PairingDeviceLimitReached {
     pub session_id: PairingSessionId,
+}
+
+/// T49 joiner-side comparison progress.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PairingComparisonEvent {
+    Ready(crate::PairingComparisonPrompt),
+    Confirmed,
+    Ended(PairingComparisonEndReason),
+}
+
+/// Why the joiner ended the comparison, and with it the session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairingComparisonEndReason {
+    Repeated,
+    InvalidProof,
+    Interrupted,
+    LocalMismatch,
+    PeerRejected,
+    SecondApprover,
+    TimedOut,
+}
+
+enum ComparisonState {
+    Awaiting,
+    Offered {
+        commit: hub_core::pairing::PairingComparisonCommit,
+        initiator_nonce: hub_core::wire::PairingNonce,
+        exporter: PairingExporterSecret,
+    },
+    Ready {
+        secret: hub_crypto::pairing::PairingComparisonSecret,
+        prompt: crate::PairingComparisonPrompt,
+        local: Option<crate::PairingComparisonDecision>,
+        approver_confirmed: bool,
+        ready_at_monotonic_ms: u64,
+    },
+    Confirmed {
+        secret: hub_crypto::pairing::PairingComparisonSecret,
+    },
 }
 
 impl fmt::Debug for PairingBootstrapInstalled {
@@ -214,6 +253,8 @@ struct AuthenticatedPairingHandoff {
     session_secret: PairingSessionSecret,
     verified_approver_manifest: hub_core::manifest::DeviceManifest,
     bootstrap_install_event_pending: bool,
+    comparison: ComparisonState,
+    comparison_watch: watch::Sender<Option<crate::PairingComparisonDecision>>,
 }
 
 pub struct PairingConfirmationService<E, C> {
@@ -225,6 +266,9 @@ pub struct PairingConfirmationService<E, C> {
     authorization_staged: broadcast::Sender<PairingAuthorizationStaged>,
     bootstrap_installs: broadcast::Sender<PairingBootstrapInstalled>,
     device_limit_refusals: broadcast::Sender<PairingDeviceLimitReached>,
+    comparison_events: broadcast::Sender<PairingComparisonEvent>,
+    #[cfg(test)]
+    auto_match_comparison: Arc<std::sync::atomic::AtomicBool>,
     state: Arc<Mutex<PairingServiceState<E>>>,
     clock: Arc<C>,
 }
@@ -240,6 +284,9 @@ impl<E, C> Clone for PairingConfirmationService<E, C> {
             authorization_staged: self.authorization_staged.clone(),
             bootstrap_installs: self.bootstrap_installs.clone(),
             device_limit_refusals: self.device_limit_refusals.clone(),
+            comparison_events: self.comparison_events.clone(),
+            #[cfg(test)]
+            auto_match_comparison: Arc::clone(&self.auto_match_comparison),
             state: Arc::clone(&self.state),
             clock: Arc::clone(&self.clock),
         }
@@ -253,6 +300,7 @@ impl<E, C> PairingConfirmationService<E, C> {
         let (authorization_staged, _) = broadcast::channel(AUTHORIZATION_STAGE_EVENT_CAPACITY);
         let (bootstrap_installs, _) = broadcast::channel(BOOTSTRAP_INSTALL_EVENT_CAPACITY);
         let (device_limit_refusals, _) = broadcast::channel(DEVICE_LIMIT_EVENT_CAPACITY);
+        let (comparison_events, _) = broadcast::channel(VALIDATION_STAGE_EVENT_CAPACITY);
         Self {
             initiator,
             bootstrap_store: None,
@@ -262,6 +310,9 @@ impl<E, C> PairingConfirmationService<E, C> {
             authorization_staged,
             bootstrap_installs,
             device_limit_refusals,
+            comparison_events,
+            #[cfg(test)]
+            auto_match_comparison: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             state: Arc::new(Mutex::new(PairingServiceState {
                 registry: PairingSessionRegistry::new(),
                 entropy,
@@ -323,6 +374,11 @@ impl<E, C> PairingConfirmationService<E, C> {
         self.device_limit_refusals.subscribe()
     }
 
+    #[must_use]
+    pub fn subscribe_comparison_events(&self) -> broadcast::Receiver<PairingComparisonEvent> {
+        self.comparison_events.subscribe()
+    }
+
     pub fn create_local(
         &self,
         payload: PairingQrPayload,
@@ -381,6 +437,9 @@ impl<E, C> PairingConfirmationService<E, C> {
             let Some(handoff) = state.authenticated.get(&request.session_id) else {
                 return Err(PairingConfirmationServiceError::MissingAuthenticatedHandoff);
             };
+            if !matches!(handoff.comparison, ComparisonState::Confirmed { .. }) {
+                return Err(PairingConfirmationServiceError::ComparisonNotConfirmed);
+            }
             if handoff.claim.is_expired(now.monotonic_ms()) {
                 state.authenticated.remove(&request.session_id);
                 return Err(PairingConfirmationServiceError::ExpiredAuthenticatedHandoff);
@@ -579,6 +638,7 @@ where
 {
     type Pending = PendingPairingClaim;
     type PreAuthorizationAdmission = ReservedPairingClaim;
+    type ComparisonPending = PairingSessionId;
 
     async fn admit_pre_authorization(
         &self,
@@ -673,6 +733,425 @@ where
             }
         }
     }
+
+    async fn comparison_transcript(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        session_id: PairingSessionId,
+    ) -> Result<PairingPreAuthorizationTranscript, PairingServiceError> {
+        let state = self
+            .lock_state()
+            .map_err(|_| PairingServiceError::Rejected)?;
+        let handoff = state
+            .authenticated
+            .get(&session_id)
+            .ok_or(PairingServiceError::Rejected)?;
+        if peer.endpoint_id() != handoff.claim.transcript().challenge.approver_endpoint_id {
+            return Err(PairingServiceError::Rejected);
+        }
+        Ok(handoff.claim.transcript().clone())
+    }
+
+    async fn begin_comparison(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        commit: hub_core::pairing::PairingComparisonCommit,
+        exporter: PairingExporterSecret,
+    ) -> Result<
+        (
+            hub_core::pairing::PairingComparisonReveal,
+            Self::ComparisonPending,
+        ),
+        PairingServiceError,
+    > {
+        let now = self.clock.now();
+        let session_id = commit.session_id;
+        let mut state = self
+            .lock_state()
+            .map_err(|_| PairingServiceError::Rejected)?;
+        let mut end = None;
+        let result = (|| {
+            let PairingServiceState {
+                authenticated,
+                entropy,
+                ..
+            } = &mut *state;
+            let handoff = authenticated
+                .get_mut(&session_id)
+                .ok_or(PairingServiceError::Rejected)?;
+            let transcript = handoff.claim.transcript();
+            if peer.endpoint_id() != transcript.challenge.approver_endpoint_id {
+                end = Some(PairingComparisonEndReason::InvalidProof);
+                return Err(PairingServiceError::ComparisonInvalid);
+            }
+            if !matches!(handoff.comparison, ComparisonState::Awaiting) {
+                end = Some(PairingComparisonEndReason::Repeated);
+                return Err(PairingServiceError::ComparisonEnded);
+            }
+            let digest = hub_core::pairing::derive_pairing_transcript_digest(transcript)
+                .map_err(|_| PairingServiceError::ComparisonInvalid)?;
+            if commit.session_id != transcript.offer.session_id
+                || commit.transcript_digest != digest
+                || commit.validate_shape().is_err()
+            {
+                end = Some(PairingComparisonEndReason::InvalidProof);
+                return Err(PairingServiceError::ComparisonInvalid);
+            }
+            let display_name = match &commit.approver_profile {
+                Some(bytes) => {
+                    let card = bytes
+                        .decode()
+                        .map_err(|_| PairingServiceError::ComparisonInvalid)?;
+                    if card.unsigned.account_id != transcript.challenge.requested_account_id
+                        || card.unsigned.signer_device_id != transcript.challenge.approver_device_id
+                        || card.unsigned.signer_device_generation
+                            != transcript.challenge.approver_device_generation
+                        || hub_crypto::verify_profile_card(
+                            &card,
+                            &handoff.verified_approver_manifest,
+                        )
+                        .is_err()
+                    {
+                        end = Some(PairingComparisonEndReason::InvalidProof);
+                        return Err(PairingServiceError::ComparisonInvalid);
+                    }
+                    Some(card.unsigned.display_name.clone())
+                }
+                None => None,
+            };
+            let mut nonce = [0_u8; 32];
+            entropy
+                .fill(&mut nonce)
+                .map_err(|_| PairingServiceError::ComparisonInvalid)?;
+            if nonce.iter().all(|byte| *byte == 0) {
+                end = Some(PairingComparisonEndReason::InvalidProof);
+                return Err(PairingServiceError::ComparisonInvalid);
+            }
+            let initiator_nonce = hub_core::wire::PairingNonce::from_bytes(nonce);
+            handoff.comparison = ComparisonState::Offered {
+                commit: commit.clone(),
+                initiator_nonce,
+                exporter,
+            };
+            let display = display_name;
+            Ok((
+                hub_core::pairing::PairingComparisonReveal {
+                    version: hub_core::wire::WireVersion::new(),
+                    session_id,
+                    transcript_digest: digest,
+                    role: hub_core::wire::PairingConfirmationRole::INITIATOR,
+                    nonce: initiator_nonce,
+                    ext: Default::default(),
+                },
+                display,
+            ))
+        })();
+        let (reveal, display_name) = match result {
+            Ok(value) => value,
+            Err(error) => {
+                if let Some(reason) = end {
+                    self.end_comparison_locked(
+                        &mut state,
+                        session_id,
+                        reason,
+                        now.wall_ms(),
+                        now.monotonic_ms(),
+                    );
+                }
+                return Err(error);
+            }
+        };
+        let _ = display_name;
+        Ok((reveal, session_id))
+    }
+
+    fn finish_comparison(
+        &self,
+        session_id: Self::ComparisonPending,
+        approver_reveal: hub_core::pairing::PairingComparisonReveal,
+    ) -> Result<(), PairingServiceError> {
+        let now = self.clock.now();
+        let mut state = self
+            .lock_state()
+            .map_err(|_| PairingServiceError::Rejected)?;
+        let mut end = None;
+        let result = (|| {
+            let handoff = state
+                .authenticated
+                .get_mut(&session_id)
+                .ok_or(PairingServiceError::ComparisonEnded)?;
+            let transcript = handoff.claim.transcript().clone();
+            let ComparisonState::Offered {
+                commit,
+                initiator_nonce,
+                exporter,
+            } = &handoff.comparison
+            else {
+                end = Some(PairingComparisonEndReason::Repeated);
+                return Err(PairingServiceError::ComparisonEnded);
+            };
+            let digest = hub_core::pairing::derive_pairing_transcript_digest(&transcript)
+                .map_err(|_| PairingServiceError::ComparisonInvalid)?;
+            if approver_reveal.session_id != session_id
+                || approver_reveal.transcript_digest != digest
+                || approver_reveal.role != hub_core::wire::PairingConfirmationRole::APPROVER
+            {
+                end = Some(PairingComparisonEndReason::InvalidProof);
+                return Err(PairingServiceError::ComparisonInvalid);
+            }
+            let secret = hub_crypto::pairing::derive_pairing_comparison(
+                exporter,
+                &transcript,
+                commit,
+                initiator_nonce,
+                &approver_reveal.nonce,
+            )
+            .map_err(|_| PairingServiceError::ComparisonInvalid)?;
+            let prompt = crate::PairingComparisonPrompt {
+                session_id,
+                words: secret.words(),
+                account_id: transcript.challenge.requested_account_id,
+                display_name: match &commit.approver_profile {
+                    Some(bytes) => bytes.decode().ok().map(|card| card.unsigned.display_name),
+                    None => None,
+                },
+                expires_in: std::time::Duration::from_millis(
+                    hub_core::limits::PAIRING_COMPARISON_TTL_MS,
+                ),
+            };
+            handoff.comparison = ComparisonState::Ready {
+                secret,
+                prompt: prompt.clone(),
+                local: None,
+                approver_confirmed: false,
+                ready_at_monotonic_ms: now.monotonic_ms(),
+            };
+            #[cfg(test)]
+            if self
+                .auto_match_comparison
+                .load(std::sync::atomic::Ordering::SeqCst)
+                && let ComparisonState::Ready { local, .. } = &mut handoff.comparison
+            {
+                *local = Some(crate::PairingComparisonDecision::Match);
+                let _ = handoff
+                    .comparison_watch
+                    .send(Some(crate::PairingComparisonDecision::Match));
+            }
+            let _ = self
+                .comparison_events
+                .send(PairingComparisonEvent::Ready(prompt));
+            Ok(())
+        })();
+        if let Err(error) = result {
+            if let Some(reason) = end {
+                self.end_comparison_locked(
+                    &mut state,
+                    session_id,
+                    reason,
+                    now.wall_ms(),
+                    now.monotonic_ms(),
+                );
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn abort_comparison(&self, session_id: Self::ComparisonPending) {
+        self.end_comparison(session_id, PairingComparisonEndReason::Interrupted);
+    }
+
+    async fn confirm_comparison(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        confirm: hub_core::pairing::PairingComparisonConfirm,
+    ) -> Result<hub_net::PairingComparisonAnswer, PairingServiceError> {
+        let now = self.clock.now();
+        let mut receiver = {
+            let mut state = self
+                .lock_state()
+                .map_err(|_| PairingServiceError::Rejected)?;
+            let mut handoff = state
+                .authenticated
+                .remove(&confirm.session_id)
+                .ok_or(PairingServiceError::ComparisonEnded)?;
+            if peer.endpoint_id() != handoff.claim.transcript().challenge.approver_endpoint_id {
+                state.authenticated.insert(confirm.session_id, handoff);
+                return Err(PairingServiceError::Rejected);
+            }
+            let transcript = handoff.claim.transcript().clone();
+            let comparison = std::mem::replace(&mut handoff.comparison, ComparisonState::Awaiting);
+            match comparison {
+                ComparisonState::Confirmed { secret } => {
+                    secret
+                        .verify_confirmation(
+                            hub_core::wire::PairingConfirmationRole::APPROVER,
+                            &transcript,
+                            &confirm.tag,
+                        )
+                        .map_err(|_| PairingServiceError::ComparisonInvalid)?;
+                    let answer = joiner_confirmation(&secret, &transcript, confirm.session_id)?;
+                    handoff.comparison = ComparisonState::Confirmed { secret };
+                    state.authenticated.insert(confirm.session_id, handoff);
+                    return Ok(hub_net::PairingComparisonAnswer::Confirmed(answer));
+                }
+                ComparisonState::Ready {
+                    secret,
+                    prompt,
+                    local,
+                    ..
+                } => {
+                    secret
+                        .verify_confirmation(
+                            hub_core::wire::PairingConfirmationRole::APPROVER,
+                            &transcript,
+                            &confirm.tag,
+                        )
+                        .map_err(|_| {
+                            let _ = self.comparison_events.send(PairingComparisonEvent::Ended(
+                                PairingComparisonEndReason::InvalidProof,
+                            ));
+                            PairingServiceError::ComparisonInvalid
+                        })?;
+                    if local == Some(crate::PairingComparisonDecision::Match) {
+                        let answer = joiner_confirmation(&secret, &transcript, confirm.session_id)?;
+                        handoff.comparison = ComparisonState::Confirmed { secret };
+                        state.authenticated.insert(confirm.session_id, handoff);
+                        let _ = self
+                            .comparison_events
+                            .send(PairingComparisonEvent::Confirmed);
+                        return Ok(hub_net::PairingComparisonAnswer::Confirmed(answer));
+                    }
+                    handoff.comparison = ComparisonState::Ready {
+                        secret,
+                        prompt,
+                        local,
+                        approver_confirmed: true,
+                        ready_at_monotonic_ms: now.monotonic_ms(),
+                    };
+                    let receiver = handoff.comparison_watch.subscribe();
+                    state.authenticated.insert(confirm.session_id, handoff);
+                    receiver
+                }
+                _ => {
+                    let _ = self.comparison_events.send(PairingComparisonEvent::Ended(
+                        PairingComparisonEndReason::InvalidProof,
+                    ));
+                    return Err(PairingServiceError::ComparisonEnded);
+                }
+            }
+        };
+        if !matches!(
+            *receiver.borrow(),
+            Some(crate::PairingComparisonDecision::Match)
+        ) {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_millis(hub_core::limits::PAIRING_COMPARISON_POLL_WAIT_MS),
+                receiver.changed(),
+            )
+            .await;
+        }
+        let mut state = self
+            .lock_state()
+            .map_err(|_| PairingServiceError::Rejected)?;
+        let mut handoff = state
+            .authenticated
+            .remove(&confirm.session_id)
+            .ok_or(PairingServiceError::ComparisonEnded)?;
+        let transcript = handoff.claim.transcript().clone();
+        let comparison = std::mem::replace(&mut handoff.comparison, ComparisonState::Awaiting);
+        match comparison {
+            ComparisonState::Ready {
+                secret,
+                prompt,
+                local,
+                approver_confirmed,
+                ready_at_monotonic_ms,
+            } => {
+                if local != Some(crate::PairingComparisonDecision::Match) {
+                    handoff.comparison = ComparisonState::Ready {
+                        secret,
+                        prompt,
+                        local,
+                        approver_confirmed,
+                        ready_at_monotonic_ms,
+                    };
+                    state.authenticated.insert(confirm.session_id, handoff);
+                    return Ok(hub_net::PairingComparisonAnswer::Pending(joiner_pending(
+                        &transcript,
+                        confirm.session_id,
+                    )?));
+                }
+                let answer = joiner_confirmation(&secret, &transcript, confirm.session_id)?;
+                handoff.comparison = ComparisonState::Confirmed { secret };
+                state.authenticated.insert(confirm.session_id, handoff);
+                let _ = self
+                    .comparison_events
+                    .send(PairingComparisonEvent::Confirmed);
+                Ok(hub_net::PairingComparisonAnswer::Confirmed(answer))
+            }
+            other => {
+                handoff.comparison = other;
+                state.authenticated.insert(confirm.session_id, handoff);
+                Ok(hub_net::PairingComparisonAnswer::Pending(joiner_pending(
+                    &transcript,
+                    confirm.session_id,
+                )?))
+            }
+        }
+    }
+
+    fn comparison_ended_by_peer(&self, peer: AuthenticatedTransportPeer) {
+        let Ok(state) = self.lock_state() else {
+            return;
+        };
+        let session = state
+            .authenticated
+            .iter()
+            .find(|(_, handoff)| {
+                handoff.claim.transcript().challenge.approver_endpoint_id == peer.endpoint_id()
+                    && !matches!(handoff.comparison, ComparisonState::Confirmed { .. })
+            })
+            .map(|(session_id, _)| *session_id);
+        drop(state);
+        if let Some(session_id) = session {
+            self.end_comparison(session_id, PairingComparisonEndReason::PeerRejected);
+        }
+    }
+}
+
+fn joiner_confirmation(
+    secret: &hub_crypto::pairing::PairingComparisonSecret,
+    transcript: &PairingPreAuthorizationTranscript,
+    session_id: PairingSessionId,
+) -> Result<hub_core::pairing::PairingComparisonConfirm, PairingServiceError> {
+    Ok(hub_core::pairing::PairingComparisonConfirm {
+        version: hub_core::wire::WireVersion::new(),
+        session_id,
+        transcript_digest: hub_core::pairing::derive_pairing_transcript_digest(transcript)
+            .map_err(|_| PairingServiceError::ComparisonInvalid)?,
+        role: hub_core::wire::PairingConfirmationRole::INITIATOR,
+        tag: secret
+            .confirmation(
+                hub_core::wire::PairingConfirmationRole::INITIATOR,
+                transcript,
+            )
+            .map_err(|_| PairingServiceError::ComparisonInvalid)?,
+        ext: Default::default(),
+    })
+}
+
+fn joiner_pending(
+    transcript: &PairingPreAuthorizationTranscript,
+    session_id: PairingSessionId,
+) -> Result<hub_core::pairing::PairingComparisonPending, PairingServiceError> {
+    Ok(hub_core::pairing::PairingComparisonPending {
+        version: hub_core::wire::WireVersion::new(),
+        session_id,
+        transcript_digest: hub_core::pairing::derive_pairing_transcript_digest(transcript)
+            .map_err(|_| PairingServiceError::ComparisonInvalid)?,
+        ext: Default::default(),
+    })
 }
 
 impl<E, C> PairingConfirmationService<E, C>
@@ -680,6 +1159,113 @@ where
     E: EntropySource,
     C: PairingClock,
 {
+    /// The person on this device answered the words.
+    pub fn answer_comparison(
+        &self,
+        session_id: PairingSessionId,
+        decision: crate::PairingComparisonDecision,
+    ) -> Result<(), PairingConfirmationServiceError> {
+        let now = self.clock.now();
+        let mut state = self.lock_state()?;
+        let Some(handoff) = state.authenticated.get_mut(&session_id) else {
+            return Err(PairingConfirmationServiceError::MissingAuthenticatedHandoff);
+        };
+        let ComparisonState::Ready { local, .. } = &mut handoff.comparison else {
+            return Err(PairingConfirmationServiceError::ComparisonNotReady);
+        };
+        if *local == Some(decision) {
+            return Ok(());
+        }
+        if local.is_some() {
+            return Err(PairingConfirmationServiceError::ComparisonAlreadyAnswered);
+        }
+        *local = Some(decision);
+        if decision == crate::PairingComparisonDecision::Mismatch {
+            self.end_comparison_locked(
+                &mut state,
+                session_id,
+                PairingComparisonEndReason::LocalMismatch,
+                now.wall_ms(),
+                now.monotonic_ms(),
+            );
+            return Ok(());
+        }
+        let _ = handoff.comparison_watch.send(Some(decision));
+        Ok(())
+    }
+
+    /// Ends a comparison that ran past its 120 second life; the attempt owner calls this.
+    pub(crate) fn comparison_timed_out(&self, session_id: PairingSessionId) {
+        let now = self.clock.now();
+        if let Ok(mut state) = self.lock_state() {
+            self.end_comparison_locked(
+                &mut state,
+                session_id,
+                PairingComparisonEndReason::TimedOut,
+                now.wall_ms(),
+                now.monotonic_ms(),
+            );
+        }
+    }
+
+    fn end_comparison(&self, session_id: PairingSessionId, reason: PairingComparisonEndReason) {
+        let now = self.clock.now();
+        if let Ok(mut state) = self.lock_state() {
+            self.end_comparison_locked(
+                &mut state,
+                session_id,
+                reason,
+                now.wall_ms(),
+                now.monotonic_ms(),
+            );
+        }
+    }
+
+    fn end_comparison_locked(
+        &self,
+        state: &mut PairingServiceState<E>,
+        session_id: PairingSessionId,
+        reason: PairingComparisonEndReason,
+        now_wall_ms: u64,
+        now_monotonic_ms: u64,
+    ) {
+        state.authenticated.remove(&session_id);
+        let _ = state
+            .registry
+            .cancel(session_id, now_wall_ms, now_monotonic_ms);
+        let _ = self
+            .comparison_events
+            .send(PairingComparisonEvent::Ended(reason));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn comparison_confirm_for_test(
+        &self,
+        session_id: PairingSessionId,
+        role: hub_core::wire::PairingConfirmationRole,
+    ) -> hub_core::pairing::PairingComparisonConfirm {
+        let state = self.lock_state().unwrap();
+        let handoff = state.authenticated.get(&session_id).unwrap();
+        let ComparisonState::Ready { secret, .. } = &handoff.comparison else {
+            panic!("comparison is not ready");
+        };
+        joiner_confirmation(secret, handoff.claim.transcript(), session_id)
+            .map(|mut confirm| {
+                confirm.role = role;
+                confirm.tag = secret
+                    .confirmation(role, handoff.claim.transcript())
+                    .unwrap();
+                confirm
+            })
+            .unwrap()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn auto_match_comparisons_for_test(&self) {
+        self.auto_match_comparison
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     #[cfg(test)]
     fn prepare_locked(
         &self,
@@ -740,6 +1326,21 @@ where
                 now.monotonic_ms(),
             );
             return Err(PairingConfirmationError::Admission(error).into());
+        }
+        if let Some(handoff) = state.authenticated.get(&session_id)
+            && peer.endpoint_id() != handoff.claim.transcript().challenge.approver_endpoint_id
+            && !matches!(handoff.comparison, ComparisonState::Confirmed { .. })
+        {
+            // D3: a second endpoint that knows the exact offer ends this comparison and
+            // the session. It could already stop a pairing by claiming first.
+            state.authenticated.remove(&session_id);
+            let _ = state
+                .registry
+                .cancel(session_id, now.wall_ms(), now.monotonic_ms());
+            let _ = self.comparison_events.send(PairingComparisonEvent::Ended(
+                PairingComparisonEndReason::SecondApprover,
+            ));
+            return Err(PairingConfirmationServiceError::DuplicateAuthenticatedHandoff);
         }
         if state.authenticated.contains_key(&session_id)
             || state.pending_handoffs.contains(&session_id)
@@ -887,6 +1488,8 @@ where
                         session_secret,
                         verified_approver_manifest: pending.verified_approver_manifest,
                         bootstrap_install_event_pending: false,
+                        comparison: ComparisonState::Awaiting,
+                        comparison_watch: watch::channel(None).0,
                     },
                 );
                 debug_assert!(replaced.is_none());
@@ -914,6 +1517,12 @@ pub enum PairingConfirmationServiceError {
     AuthenticatedHandoffLimit,
     #[error("authenticated pairing handoff already exists")]
     DuplicateAuthenticatedHandoff,
+    #[error("pairing comparison is not confirmed")]
+    ComparisonNotConfirmed,
+    #[error("pairing comparison is not ready")]
+    ComparisonNotReady,
+    #[error("pairing comparison was already answered")]
+    ComparisonAlreadyAnswered,
     #[error("pairing service has no matching pending handoff")]
     MissingPendingHandoff,
     #[error("pairing service has no matching authenticated handoff")]

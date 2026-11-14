@@ -29,9 +29,22 @@ pub enum PairingBlockingStage {
 }
 
 impl AccountNetworkSupervisor {
+    /// Test-only approval whose gate answers Match.
+    #[cfg(test)]
+    pub(crate) async fn approve_pairing_for_test(
+        &mut self,
+        qr: &PairingQrPayload,
+    ) -> Result<AccountPairingApprovalReport, AccountPairingApprovalError> {
+        let gate = crate::pairing_comparison::testing::RecordingGate::new(vec![
+            crate::PairingComparisonDecision::Match,
+        ]);
+        self.approve_pairing(qr, &gate).await
+    }
+
     pub async fn approve_pairing(
         &mut self,
         qr: &PairingQrPayload,
+        gate: &dyn crate::PairingComparisonGate,
     ) -> Result<AccountPairingApprovalReport, AccountPairingApprovalError> {
         qr.validate_shape().map_err(PairingRuntimeError::from)?;
         // The account runtime already owns relay fallback. Await its readiness
@@ -127,9 +140,24 @@ impl AccountNetworkSupervisor {
             )
             .await
             .map_err(PairingApprovalError::from)?;
+        let comparison = crate::pairing_comparison::compare_and_confirm(
+            &app,
+            &endpoint,
+            destination.clone(),
+            &transcript,
+            Arc::clone(&device),
+            wall_time_ms()?,
+            gate,
+        )
+        .await?;
         let approval = app.pairing_approval();
         let received = approval
-            .request_authorization(&endpoint, destination.clone(), transcript.clone())
+            .request_authorization(
+                comparison,
+                &endpoint,
+                destination.clone(),
+                transcript.clone(),
+            )
             .await?;
         let preparing_authorization_app = Arc::clone(&app);
         let prepared_authorization = match tokio::task::spawn_blocking(move || {
@@ -460,6 +488,8 @@ pub enum AccountPairingApprovalError {
     #[error(transparent)]
     RootUnlock(#[from] LocalRootUnlockError),
     #[error(transparent)]
+    Comparison(#[from] crate::PairingComparisonError),
+    #[error(transparent)]
     Activation(#[from] LocalAccountActivationError),
     #[error(transparent)]
     PairingRuntime(#[from] PairingRuntimeError),
@@ -623,8 +653,9 @@ mod tests {
             let qr = clone_pairing_qr(&payload);
             let service = PairingConfirmationService::with_bootstrap_store(Arc::clone(&device), secret,
                 OsEntropy, SystemPairingClock::new(), joiner.shared_store());
+            service.auto_match_comparisons_for_test();
             service.create_local(payload).unwrap();
-            let mut approval = Box::pin(supervisor.approve_pairing(&qr));
+            let mut approval = Box::pin(supervisor.approve_pairing_for_test(&qr));
             tokio::select! {
                 result = &mut approval => panic!("approval ended before the joiner was reachable: {result:?}"),
                 () = tokio::time::sleep(std::time::Duration::from_millis(200)) => {}
@@ -638,7 +669,7 @@ mod tests {
             assert!(joiner.store().pending_paired_identity().unwrap().is_some());
             // A closed local transport has a distinct end state, not a generic approval error.
             supervisor.active_runtime().unwrap().endpoint().close().await;
-            assert!(matches!(supervisor.approve_pairing(&qr).await, Err(AccountPairingApprovalError::NetworkNotReady(_))));
+            assert!(matches!(supervisor.approve_pairing_for_test(&qr).await, Err(AccountPairingApprovalError::NetworkNotReady(_))));
             // Closing the live endpoint deliberately faults its mailbox child.
             assert_eq!(supervisor.shutdown().await.unwrap_err().failure_class(), crate::AccountNetworkFailureClass::ChildShutdown);
             router.shutdown().await.unwrap();
@@ -687,11 +718,11 @@ mod tests {
             let qr = hub_core::pairing_code::decode_pairing_qr(pending.pairing_code()).unwrap();
             let joined_device = qr.offer.initiator_device_id;
             let session_id = pending.session_id();
-            let joiner_task = tokio::spawn(pending.complete());
+            let joiner_task = tokio::spawn(pending.complete_with_match_for_test());
 
             crate::pairing_approval::fail_bootstrap_for_test(session_id);
             assert!(matches!(
-                supervisor.approve_pairing(&qr).await,
+                supervisor.approve_pairing_for_test(&qr).await,
                 Err(AccountPairingApprovalError::Approval(error))
                     if matches!(*error, PairingApprovalError::Network(_))
             ));
@@ -712,7 +743,7 @@ mod tests {
                 "the joiner installed an identity it never confirmed"
             );
             assert!(matches!(
-                supervisor.approve_pairing(&qr).await,
+                supervisor.approve_pairing_for_test(&qr).await,
                 Err(AccountPairingApprovalError::Approval(error))
                     if matches!(*error, PairingApprovalError::CodeAlreadyUsed)
             ));
@@ -767,7 +798,7 @@ mod tests {
             let qr = hub_core::pairing_code::decode_pairing_qr(pending.pairing_code()).unwrap();
             let joined_device = qr.offer.initiator_device_id;
             let session_id = pending.session_id();
-            let joiner_task = tokio::spawn(pending.complete());
+            let joiner_task = tokio::spawn(pending.complete_with_match_for_test());
 
             // The approval starts with the app-password root open (as account creation leaves
             // it); the failpoint closes it after authorization, before the bootstrap fails.
@@ -776,7 +807,7 @@ mod tests {
                 closed_approver.close_app_password_root();
             });
             assert!(matches!(
-                supervisor.approve_pairing(&qr).await,
+                supervisor.approve_pairing_for_test(&qr).await,
                 Err(AccountPairingApprovalError::Approval(error))
                     if matches!(*error, PairingApprovalError::Network(_))
             ));
@@ -801,7 +832,7 @@ mod tests {
                 "the joiner installed an identity it never confirmed"
             );
             assert!(matches!(
-                supervisor.approve_pairing(&qr).await,
+                supervisor.approve_pairing_for_test(&qr).await,
                 Err(AccountPairingApprovalError::Approval(error))
                     if matches!(*error, PairingApprovalError::CodeAlreadyUsed)
             ));
@@ -872,7 +903,7 @@ mod tests {
             .await
             .unwrap();
             let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
-            let joiner_task = tokio::spawn(pending.complete());
+            let joiner_task = tokio::spawn(pending.complete_with_match_for_test());
 
             // Force exactly one transient CAS conflict during activation's
             // account-view rebuild -- the same shape a concurrent account-view
@@ -886,7 +917,7 @@ mod tests {
             let _forced =
                 crate::account_initialization::force_activation_candidate_changed(account_id, 1);
 
-            let approved = supervisor.approve_pairing(&qr).await.unwrap();
+            let approved = supervisor.approve_pairing_for_test(&qr).await.unwrap();
             assert!(matches!(
                 approved.network_refresh,
                 AccountNetworkRefresh::AuthorityApplied { .. }

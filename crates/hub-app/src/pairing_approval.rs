@@ -59,6 +59,7 @@ pub struct ReceivedPairingAuthorization {
     transcript: PairingPreAuthorizationTranscript,
     proposal: VerifiedPairingAuthorizationProposal,
     clock: Arc<dyn PairingClock>,
+    _confirmed: crate::ConfirmedPairingComparison,
 }
 
 /// Stable governance snapshot prepared before root authority is unlocked.
@@ -196,9 +197,12 @@ impl<'app> PairingApprovalUseCases<'app> {
             .map_err(PairingApprovalError::from)
     }
 
-    /// Fetches and verifies the new device's proposal over authenticated Iroh.
+    /// Fetches and verifies the new device's proposal over authenticated Iroh. The confirmed
+    /// comparison is the only way in: no proposal or root work exists before both people
+    /// matched the words.
     pub async fn request_authorization(
         &self,
+        confirmed: crate::ConfirmedPairingComparison,
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
         transcript: PairingPreAuthorizationTranscript,
@@ -211,6 +215,7 @@ impl<'app> PairingApprovalUseCases<'app> {
             transcript,
             proposal,
             clock: Arc::clone(&self.clock),
+            _confirmed: confirmed,
         })
     }
 

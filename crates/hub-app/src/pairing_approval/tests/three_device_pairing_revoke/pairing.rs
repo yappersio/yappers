@@ -45,6 +45,7 @@ pub(super) async fn blind_pair_and_catch_up<E: EntropySource>(
     let approval = approver_app.pairing_approval();
     let received = approval
         .request_authorization(
+            crate::pairing_comparison::confirmed_for_test(),
             &approver_endpoint,
             joiner_router.endpoint().addr(),
             joiner.transcript.clone(),

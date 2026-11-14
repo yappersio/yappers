@@ -155,7 +155,12 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
 
     let approval = approver_app.pairing_approval();
     let received = approval
-        .request_authorization(&endpoint, destination.clone(), fixture.transcript.clone())
+        .request_authorization(
+            crate::pairing_comparison::confirmed_for_test(),
+            &endpoint,
+            destination.clone(),
+            fixture.transcript.clone(),
+        )
         .await
         .unwrap();
     let prepared = approval.prepare_root_authorization(received).unwrap();
@@ -566,6 +571,7 @@ fn expired_root_stage_needs_fresh_unlock_for_clean_retry() {
         transcript: fixture.transcript.clone(),
         proposal: verified.clone(),
         clock: Arc::new(clock.clone()),
+        _confirmed: crate::pairing_comparison::confirmed_for_test(),
     };
     clock.set(PairingNow::new(0, 426_000));
     let prepared = approval.prepare_root_authorization(received).unwrap();
@@ -593,6 +599,7 @@ fn expired_root_stage_needs_fresh_unlock_for_clean_retry() {
         transcript: fixture.transcript.clone(),
         proposal: verified,
         clock: Arc::new(retry_clock),
+        _confirmed: crate::pairing_comparison::confirmed_for_test(),
     };
     let retry_prepared = retry.prepare_root_authorization(retry_received).unwrap();
     retry
@@ -620,6 +627,7 @@ fn root_stage_starts_after_stable_preparation() {
         transcript: fixture.transcript,
         proposal: verified,
         clock: Arc::new(clock.clone()),
+        _confirmed: crate::pairing_comparison::confirmed_for_test(),
     };
 
     clock.set(PairingNow::new(0, 426_000));
@@ -649,6 +657,7 @@ async fn stable_authorization_admits_valid_initial_route_after_commit() {
         transcript: fixture.transcript.clone(),
         proposal: verified,
         clock: Arc::new(clock),
+        _confirmed: crate::pairing_comparison::confirmed_for_test(),
     };
 
     let prepared = approval.prepare_root_authorization(received).unwrap();
@@ -695,6 +704,7 @@ async fn expired_initial_route_does_not_block_stable_authorization() {
         transcript: fixture.transcript.clone(),
         proposal: verified,
         clock: Arc::new(clock.clone()),
+        _confirmed: crate::pairing_comparison::confirmed_for_test(),
     };
 
     let prepared = approval.prepare_root_authorization(received).unwrap();
@@ -746,6 +756,7 @@ async fn forged_initial_route_does_not_block_stable_authorization() {
         transcript: fixture.transcript.clone(),
         proposal: verified,
         clock: Arc::new(clock),
+        _confirmed: crate::pairing_comparison::confirmed_for_test(),
     };
 
     let prepared = approval.prepare_root_authorization(received).unwrap();
@@ -792,6 +803,7 @@ async fn bootstrap_stage_starts_after_exact_bundle_freezes() {
         transcript: fixture.transcript.clone(),
         proposal: verified,
         clock: Arc::new(clock.clone()),
+        _confirmed: crate::pairing_comparison::confirmed_for_test(),
     };
     let prepared = approval.prepare_root_authorization(received).unwrap();
     let authorized = approval
@@ -847,6 +859,7 @@ async fn a_delivery_retry_after_the_target_activated_reports_the_delivered_devic
         transcript: fixture.transcript.clone(),
         proposal: verified,
         clock: Arc::new(clock),
+        _confirmed: crate::pairing_comparison::confirmed_for_test(),
     };
     let prepared = approval.prepare_root_authorization(received).unwrap();
     let authorized = approval
@@ -949,7 +962,12 @@ async fn an_unrelated_governance_advance_does_not_fail_the_frozen_delivery() {
         .unwrap();
     let approval = approver_app.pairing_approval();
     let received = approval
-        .request_authorization(&endpoint, destination.clone(), fixture.transcript.clone())
+        .request_authorization(
+            crate::pairing_comparison::confirmed_for_test(),
+            &endpoint,
+            destination.clone(),
+            fixture.transcript.clone(),
+        )
         .await
         .unwrap();
     let prepared = approval.prepare_root_authorization(received).unwrap();

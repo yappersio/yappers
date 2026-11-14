@@ -55,7 +55,7 @@ async fn staged_target(authorize: bool) -> AuthorizedTarget {
     .await
     .unwrap();
     let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
-    let joiner_task = tokio::spawn(pending.complete());
+    let joiner_task = tokio::spawn(pending.complete_with_match_for_test());
     let mailbox = EndpointConfig::new(SecretKey::from_bytes(&[0x5e; 32]), EndpointMode::LocalOnly)
         .bind()
         .await
@@ -88,9 +88,35 @@ async fn staged_target(authorize: bool) -> AuthorizedTarget {
         )
         .await
         .unwrap();
+    let secret = PairingClient::new()
+        .compare(
+            node.endpoint(),
+            prepared.destination(),
+            prepared.transcript(),
+            None,
+            &mut OsEntropy,
+        )
+        .await
+        .unwrap();
+    loop {
+        match PairingClient::new()
+            .confirm_comparison(
+                node.endpoint(),
+                prepared.destination(),
+                prepared.transcript(),
+                &secret,
+            )
+            .await
+            .unwrap()
+        {
+            hub_net::PairingComparisonPoll::Confirmed(_) => break,
+            hub_net::PairingComparisonPoll::Pending(_) => {}
+        }
+    }
     let approval = source.pairing_approval();
     let received = approval
         .request_authorization(
+            crate::pairing_comparison::confirmed_for_test(),
             node.endpoint(),
             prepared.destination(),
             prepared.transcript().clone(),

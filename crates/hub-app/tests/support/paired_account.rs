@@ -1,6 +1,9 @@
 //! Retry fixtures author on a real paired device with its own vault and document catch-up.
 #![deny(missing_docs, warnings)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "pairing_match.rs"]
+mod pairing_match;
+
 use hub_app::HubApp;
 use hub_app::{DeviceCatalogIngress, PeerGovernanceIngress, PendingDevicePairing};
 use hub_crypto::{DeviceKeyBundle, VaultPassword, VaultRecordKind};
@@ -29,7 +32,7 @@ pub(super) async fn join(
         .await
         .unwrap();
         let qr = hub_core::pairing_code::decode_pairing_qr(pending.pairing_code()).unwrap();
-        let joined = tokio::spawn(pending.complete());
+        let joined = tokio::spawn(pairing_match::complete_matching(pending));
         let now = hub_core::time::unix_now_ms_saturating();
         let node = owner
             .unlock_local_device_password(password, now)
@@ -69,6 +72,57 @@ pub(super) async fn join(
     .expect("real paired history fixture completes within its finite session")
 }
 
+/// A locally verified comparison for fixtures that drive C1 and C2 without a person.
+fn confirmed_comparison(
+    transcript: &hub_core::pairing::PairingPreAuthorizationTranscript,
+) -> hub_app::ConfirmedPairingComparison {
+    use hub_core::{
+        pairing::{
+            PairingComparisonCommit, PairingComparisonConfirm, derive_pairing_transcript_digest,
+        },
+        wire::{PairingComparisonCommitment, PairingConfirmationRole, PairingNonce, WireVersion},
+    };
+    let digest = derive_pairing_transcript_digest(transcript).unwrap();
+    let approver_nonce = PairingNonce::from_bytes([0x61; 32]);
+    let initiator_nonce = PairingNonce::from_bytes([0x62; 32]);
+    let commit = PairingComparisonCommit {
+        version: WireVersion::new(),
+        session_id: transcript.offer.session_id,
+        transcript_digest: digest,
+        commitment: PairingComparisonCommitment::from_bytes([0; 32]),
+        approver_profile: None,
+        ext: Default::default(),
+    };
+    let commitment = hub_crypto::pairing::pairing_comparison_commitment(
+        transcript.offer.session_id,
+        digest,
+        approver_nonce,
+    );
+    let mut commit = commit;
+    commit.commitment = commitment;
+    let exporter = hub_crypto::PairingExporterSecret::try_from_bytes([0x63; 32]).unwrap();
+    let secret = hub_crypto::pairing::derive_pairing_comparison(
+        &exporter,
+        transcript,
+        &commit,
+        &initiator_nonce,
+        &approver_nonce,
+    )
+    .unwrap();
+    let tag = secret
+        .confirmation(PairingConfirmationRole::INITIATOR, transcript)
+        .unwrap();
+    let confirm = PairingComparisonConfirm {
+        version: WireVersion::new(),
+        session_id: transcript.offer.session_id,
+        transcript_digest: digest,
+        role: PairingConfirmationRole::INITIATOR,
+        tag,
+        ext: Default::default(),
+    };
+    hub_app::ConfirmedPairingComparison::verify(&secret, transcript, &confirm).unwrap()
+}
+
 async fn authorize(
     owner: &HubApp,
     node: &hub_app::LocalDeviceNode,
@@ -99,7 +153,12 @@ async fn authorize(
         .unwrap();
     let approval = owner.pairing_approval();
     let received = approval
-        .request_authorization(node.endpoint(), destination.clone(), transcript)
+        .request_authorization(
+            confirmed_comparison(&transcript),
+            node.endpoint(),
+            destination.clone(),
+            transcript,
+        )
         .await
         .unwrap();
     let prepared = approval.prepare_root_authorization(received).unwrap();
