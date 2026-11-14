@@ -78,6 +78,9 @@ impl VoiceStateFlags {
     pub const SELF_DEAFENED: Self = Self(1 << 1);
     /// The participant leaves the channel; this state ends its join.
     pub const LEAVING: Self = Self(1 << 2);
+    /// Retired: bit 3 was the live-streaming flag, now carried by
+    /// [`VoiceStateExt::tracks`]. It is never assigned again.
+    pub const RESERVED_BITS: u8 = 1 << 3;
     const KNOWN_BITS: u8 = Self::SELF_MUTED.0 | Self::SELF_DEAFENED.0 | Self::LEAVING.0;
 
     #[must_use]
@@ -205,6 +208,7 @@ impl BitOr for PublishedTracks {
 extensions! {
     /// A voice state's extension region (P-VOICE-FORWARDERS, section 5.1). Every field is
     /// ignorable; a state without one is a build that takes part only in a mesh.
+    /// Field 10, the retired video flag, is never reused.
     pub struct VoiceStateExt {
         /// What the participant's build supports in a voice call.
         2 => voice_features: VoiceFeatures,
@@ -222,6 +226,9 @@ extensions! {
 }
 
 impl VoiceStateExt {
+    /// Retired extension fields; they are never assigned again.
+    pub const RESERVED_FIELDS: &'static [u16] = &[10];
+
     /// The participant's features, none when the field is absent.
     #[must_use]
     pub fn features(&self) -> VoiceFeatures {

@@ -295,6 +295,28 @@ fn unknown_voice_state_flag_bits_are_kept_and_ignored() {
     }
 }
 
+/// WF-15: the retired streaming flag bit and video field are recorded as
+/// reserved, so neither number is reused by a later field.
+#[test]
+fn the_retired_streaming_flag_bit_and_video_field_stay_reserved() {
+    assert_eq!(VoiceStateFlags::RESERVED_BITS, 1 << 3);
+    assert_eq!(
+        VoiceStateFlags::from_bits(1 << 3).known(),
+        VoiceStateFlags::NONE
+    );
+    assert_eq!(VoiceStateExt::RESERVED_FIELDS, &[10]);
+
+    // Field 10 travels as an unknown, ignorable field, byte for byte.
+    let mut encoded = vector("state.unsigned");
+    encoded.extend_from_slice(&[3, 10, 1, 1]);
+    let decoded = decode_canonical_body::<VoiceStateUnsigned>(&encoded).unwrap();
+    assert_eq!(
+        decoded.ext.unknown.iter().collect::<Vec<_>>(),
+        [(10, [1_u8].as_slice())]
+    );
+    assert_eq!(encode_canonical_body(&decoded).unwrap(), encoded);
+}
+
 #[test]
 fn voice_state_ext_round_trips_and_a_bare_state_reads_capacity_as_zero() {
     // A state without a region is a mesh-only build: no features, capacity
