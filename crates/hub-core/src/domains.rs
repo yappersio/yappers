@@ -395,8 +395,6 @@ pub enum IdentifierDomain {
     RelationshipFreezeEvidence,
     RelationshipLaneMapKey,
     RelationshipLaneMapValue,
-    RelationshipLaneOverflowWitness,
-    RelationshipSelectorOverflowWitness,
     RoomTargetJoinRequest,
     RoomChannel,
     RoomCategory,
@@ -461,10 +459,7 @@ impl IdentifierDomain {
             Self::RelationshipFreezeEvidence => "hub.relationship-freeze-evidence-id.v1",
             Self::RelationshipLaneMapKey => "hub.relationship-lane-map-key.v1",
             Self::RelationshipLaneMapValue => "hub.relationship-lane-map-value.v1",
-            Self::RelationshipLaneOverflowWitness => "hub.relationship-lane-overflow-witness.v1",
-            Self::RelationshipSelectorOverflowWitness => {
-                "hub.relationship-selector-overflow-witness.v1"
-            }
+
             Self::RoomTargetJoinRequest => "hub.room-target-join-request.v1",
             Self::RoomChannel => "hub.room-channel-id.v1",
             Self::RoomCategory => "hub.room-category-id.v1",

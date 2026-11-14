@@ -621,14 +621,6 @@ fn identifier_domain_registry_is_exact() {
             "hub.relationship-lane-map-value.v1",
         ),
         (
-            IdentifierDomain::RelationshipLaneOverflowWitness,
-            "hub.relationship-lane-overflow-witness.v1",
-        ),
-        (
-            IdentifierDomain::RelationshipSelectorOverflowWitness,
-            "hub.relationship-selector-overflow-witness.v1",
-        ),
-        (
             IdentifierDomain::RoomAuthorityScope,
             "hub.room-authority-scope-id.v1",
         ),
@@ -898,8 +890,6 @@ fn reserved_domains_are_never_reused() {
         IdentifierDomain::RelationshipFreezeEvidence,
         IdentifierDomain::RelationshipLaneMapKey,
         IdentifierDomain::RelationshipLaneMapValue,
-        IdentifierDomain::RelationshipLaneOverflowWitness,
-        IdentifierDomain::RelationshipSelectorOverflowWitness,
         IdentifierDomain::RoomTargetJoinRequest,
         IdentifierDomain::RoomChannel,
         IdentifierDomain::RoomCategory,

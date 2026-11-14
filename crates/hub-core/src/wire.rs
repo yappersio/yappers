@@ -874,8 +874,6 @@ open_u16_registry!(
         BLOCK = 2,
         UNBLOCK = 3,
         EXPIRE = 4,
-        LANE_OVERFLOW = 5,
-        SELECTOR_OVERFLOW = 6,
         RETIRE = 7,
     }
 );
