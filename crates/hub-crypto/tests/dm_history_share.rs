@@ -1,6 +1,7 @@
 //! #182: signing and verification of one DM-history share grant.
 
 use hub_core::{
+    codec::{decode_canonical_body, encode_canonical_body},
     dm_history_share::{DmHistoryShareGrantUnsigned, SignedDmHistoryShareGrant},
     ids::{AccountId, DeviceId},
     limits::DM_HISTORY_SHARE_GRANT_LIFETIME_MS,
@@ -22,6 +23,23 @@ impl EntropySource for PatternEntropy {
 
 const UNTIL_MS: u64 = 1_700_000_000_000;
 
+const SIGNATURE_VECTORS: &str =
+    include_str!("../../../testdata/wire/dm-history-share-grant-signature.txt");
+
+fn vector(name: &str) -> Vec<u8> {
+    let hex = SIGNATURE_VECTORS
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix(name)
+                .and_then(|rest| rest.strip_prefix('='))
+        })
+        .unwrap_or_else(|| panic!("golden vector {name}"));
+    (0..hex.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).unwrap())
+        .collect()
+}
+
 fn unsigned(device: &DeviceKeyBundle) -> DmHistoryShareGrantUnsigned {
     DmHistoryShareGrantUnsigned {
         version: WireVersion::new(),
@@ -40,13 +58,62 @@ fn unsigned(device: &DeviceKeyBundle) -> DmHistoryShareGrantUnsigned {
     }
 }
 
-#[test]
-fn a_grant_signs_and_verifies_with_its_device_key() {
+fn signed_fixture() -> (DeviceKeyBundle, SignedDmHistoryShareGrant) {
     let device = DeviceKeyBundle::generate(3, &mut PatternEntropy(0x5a)).unwrap();
     let signed = device
         .sign_dm_history_share_grant(unsigned(&device))
         .unwrap();
+    (device, signed)
+}
+
+#[test]
+fn a_grant_signs_and_verifies_with_its_device_key() {
+    let (device, signed) = signed_fixture();
     verify_dm_history_share_grant_signature(device.signing_key().public_key(), &signed).unwrap();
+}
+
+/// The device key, the signature and the signed body are pinned: they fix the domain string, the
+/// transcript message type and the exact signed bytes.
+#[test]
+fn the_signed_grant_matches_its_golden_signature() {
+    let (device, signed) = signed_fixture();
+    assert_eq!(
+        device.signing_key().public_key().as_bytes(),
+        vector("device_public_key").as_slice()
+    );
+    assert_eq!(
+        signed.device_signature.as_bytes(),
+        vector("signature").as_slice()
+    );
+    assert_eq!(encode_canonical_body(&signed).unwrap(), vector("signed"));
+
+    let public_key = Ed25519PublicKey::from_bytes(vector("device_public_key").try_into().unwrap());
+    let golden: SignedDmHistoryShareGrant = decode_canonical_body(&vector("signed")).unwrap();
+    assert_eq!(golden, signed);
+    verify_dm_history_share_grant_signature(public_key, &golden).unwrap();
+}
+
+#[test]
+#[ignore = "manual golden signature fixture regeneration"]
+fn print_dm_history_share_grant_signature() {
+    let (device, signed) = signed_fixture();
+    let mut output = String::from(
+        "# #182 DM-history-share grant signature: device key, signature, signed body.\n",
+    );
+    output.push_str("device_public_key=");
+    output.push_str(&data_encoding::HEXLOWER.encode(device.signing_key().public_key().as_bytes()));
+    output.push('\n');
+    output.push_str("signature=");
+    output.push_str(&data_encoding::HEXLOWER.encode(signed.device_signature.as_bytes()));
+    output.push('\n');
+    output.push_str("signed=");
+    output.push_str(&data_encoding::HEXLOWER.encode(&encode_canonical_body(&signed).unwrap()));
+    output.push('\n');
+    if let Some(path) = std::env::var_os("HUB_GOLDEN_OUTPUT") {
+        std::fs::write(path, output).unwrap();
+    } else {
+        print!("{output}");
+    }
 }
 
 #[test]
