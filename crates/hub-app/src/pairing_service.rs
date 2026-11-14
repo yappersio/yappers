@@ -467,7 +467,6 @@ impl<E, C> PairingConfirmationService<E, C> {
             request
                 .validate_for_transcript(handoff.claim.transcript())
                 .map_err(|_| PairingConfirmationServiceError::AuthorizationRequestMismatch)?;
-            handoff.authorization_staged = true;
             (
                 handoff.claim.clone(),
                 handoff.verified_approver_manifest.clone(),
@@ -625,6 +624,7 @@ impl<E, C> PairingConfirmationService<E, C> {
             state.authenticated.remove(&session_id);
             return Err(PairingConfirmationServiceError::ExpiredAuthenticatedHandoff);
         }
+        handoff.authorization_staged = true;
         Ok(handoff.claim.renew_for_bootstrap_stage(now.monotonic_ms()))
     }
 
