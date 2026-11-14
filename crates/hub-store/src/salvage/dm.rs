@@ -290,6 +290,7 @@ pub fn import_dm_history(
         &mut report,
     )?;
 
+    let mut edit_targets = std::collections::BTreeSet::new();
     for edit in &rows.edits {
         let entry = match edit_entry(old_device, edit) {
             Ok(entry) => entry,
@@ -298,6 +299,22 @@ pub fn import_dm_history(
                 continue;
             }
         };
+        // A second change to the same DM prepares against the overlay the first one wrote, so
+        // the first batch commits before it.
+        if !edit_targets.insert(edit.target()) {
+            flush_batch(
+                store,
+                new_device,
+                old_device,
+                &mut batch,
+                RowKind::Edit,
+                now_ms,
+                &mut entropy,
+                &mut report,
+            )?;
+            edit_targets.clear();
+            edit_targets.insert(edit.target());
+        }
         batch.push((rows.account, edit.peer_account_id(), entry));
         if batch.len() >= BATCH_ROWS {
             flush_batch(
@@ -310,6 +327,7 @@ pub fn import_dm_history(
                 &mut entropy,
                 &mut report,
             )?;
+            edit_targets.clear();
         }
         progress(&report);
     }
@@ -324,6 +342,7 @@ pub fn import_dm_history(
         &mut report,
     )?;
 
+    let mut reaction_targets = std::collections::BTreeSet::new();
     for reaction in &rows.reactions {
         let entry = match reaction_entry(old_device, reaction) {
             Ok(entry) => entry,
@@ -332,6 +351,20 @@ pub fn import_dm_history(
                 continue;
             }
         };
+        if !reaction_targets.insert(reaction.target()) {
+            flush_batch(
+                store,
+                new_device,
+                old_device,
+                &mut batch,
+                RowKind::Reaction,
+                now_ms,
+                &mut entropy,
+                &mut report,
+            )?;
+            reaction_targets.clear();
+            reaction_targets.insert(reaction.target());
+        }
         batch.push((rows.account, reaction.peer_account_id(), entry));
         if batch.len() >= BATCH_ROWS {
             flush_batch(
@@ -344,6 +377,7 @@ pub fn import_dm_history(
                 &mut entropy,
                 &mut report,
             )?;
+            reaction_targets.clear();
         }
         progress(&report);
     }
@@ -358,12 +392,27 @@ pub fn import_dm_history(
         &mut report,
     )?;
 
+    let mut delete_targets = std::collections::BTreeSet::new();
     for (peer, target, deleted_at_ms) in &rows.tombstones {
         let entry = DecodedDmHistoryEntry::Delete(DmHistoryDelete {
             target: *target,
             deleted_at_ms: *deleted_at_ms,
             ext: Default::default(),
         });
+        if !delete_targets.insert(*target) {
+            flush_batch(
+                store,
+                new_device,
+                old_device,
+                &mut batch,
+                RowKind::Delete,
+                now_ms,
+                &mut entropy,
+                &mut report,
+            )?;
+            delete_targets.clear();
+            delete_targets.insert(*target);
+        }
         batch.push((rows.account, *peer, entry));
         if batch.len() >= BATCH_ROWS {
             flush_batch(
@@ -376,6 +425,7 @@ pub fn import_dm_history(
                 &mut entropy,
                 &mut report,
             )?;
+            delete_targets.clear();
         }
         progress(&report);
     }
@@ -390,6 +440,7 @@ pub fn import_dm_history(
         &mut report,
     )?;
 
+    let mut read_targets = std::collections::BTreeSet::new();
     for (account, peer, through_created_at_ms) in &rows.read_cursors {
         if *account != rows.account {
             continue;
@@ -398,6 +449,20 @@ pub fn import_dm_history(
             through_created_at_ms: *through_created_at_ms,
             ext: Default::default(),
         });
+        if !read_targets.insert(*peer) {
+            flush_batch(
+                store,
+                new_device,
+                old_device,
+                &mut batch,
+                RowKind::Read,
+                now_ms,
+                &mut entropy,
+                &mut report,
+            )?;
+            read_targets.clear();
+            read_targets.insert(*peer);
+        }
         batch.push((rows.account, *peer, entry));
         if batch.len() >= BATCH_ROWS {
             flush_batch(
@@ -410,6 +475,7 @@ pub fn import_dm_history(
                 &mut entropy,
                 &mut report,
             )?;
+            read_targets.clear();
         }
         progress(&report);
     }
