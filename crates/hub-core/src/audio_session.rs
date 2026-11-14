@@ -1,11 +1,11 @@
 //! Canonical authenticated live-audio session handshake bodies.
 
-use crate::codec::{canonical_body, extensions};
-use crate::wire::closed_u16_registry;
+use crate::codec::{CanonicalShapeError, canonical_body, extensions};
+use crate::wire::{closed_u16_registry, open_u16_registry};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    audio::{AudioParticipant, AudioSessionContext},
+    audio::{AudioControlShapeError, AudioParticipant, AudioSessionContext},
     codec::{CanonicalWireError, WireBody, encode_canonical_body},
     domains::IdentifierDomain,
     ids::{CapabilityId, IrohEndpointId, PacketId},
@@ -32,7 +32,9 @@ closed_u16_registry!(
     error: AudioSessionShapeError = |_| AudioSessionShapeError::UnknownRole
 );
 
-closed_u16_registry!(
+open_u16_registry!(
+    /// Why a live-audio session offer was denied. Open: a code this build
+    /// does not know is read as `PROTOCOL`.
     AudioSessionDenyReason {
         UNAUTHORIZED = 1,
         EXPIRED = 2,
@@ -40,8 +42,19 @@ closed_u16_registry!(
         RESOURCE_LIMIT = 4,
         PROTOCOL = 5,
     }
-    error: AudioSessionShapeError = |_| AudioSessionShapeError::UnknownDenyReason
 );
+
+impl AudioSessionDenyReason {
+    /// This reason, or `PROTOCOL` for a code a later build named.
+    #[must_use]
+    pub const fn effective(self) -> Self {
+        if self.is_known() {
+            self
+        } else {
+            Self::PROTOCOL
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioSessionParticipantBinding {
@@ -155,9 +168,12 @@ impl AudioSessionParticipantBinding {
 
 impl AudioSessionParameters {
     pub fn validate_shape(self) -> Result<(), AudioSessionShapeError> {
-        self.context
-            .validate_shape()
-            .map_err(|_| AudioSessionShapeError::InvalidContext)?;
+        self.context.validate_shape().map_err(|error| match error {
+            AudioControlShapeError::UnknownScope(code) => {
+                AudioSessionShapeError::UnknownScope(code)
+            }
+            _ => AudioSessionShapeError::InvalidContext,
+        })?;
         self.offerer.validate_shape()?;
         self.answerer.validate_shape()?;
         if self.offerer.participant != self.context.offerer
@@ -407,7 +423,6 @@ impl AudioSessionDeny {
         if is_zero(self.session_id.as_bytes()) || self.transport_epoch == 0 {
             return Err(AudioSessionShapeError::ZeroIdentifier);
         }
-        AudioSessionDenyReason::from_code(self.reason.code())?;
         Ok(())
     }
 
@@ -475,6 +490,15 @@ pub fn derive_audio_session_transcript_id(
     )))
 }
 
+/// A shape error, with an unknown audio scope code reported as the unknown
+/// kind it is (critical) rather than as a malformed body.
+fn session_shape_error(error: AudioSessionShapeError) -> CanonicalShapeError {
+    match error {
+        AudioSessionShapeError::UnknownScope(code) => CanonicalShapeError::unknown(code),
+        _ => CanonicalShapeError::new("invalid audio-session body"),
+    }
+}
+
 fn validate_version(version: WireVersion) -> Result<(), AudioSessionShapeError> {
     if version == WireVersion::new() {
         Ok(())
@@ -491,14 +515,14 @@ canonical_body!(
     AudioSessionHello,
     "audio-session-hello-v1",
     AUDIO_SESSION_BODY_BYTES,
-    |value: &AudioSessionHello| (AudioSessionHello::validate_shape)(value);
+    |value: &AudioSessionHello| (AudioSessionHello::validate_shape)(value) => session_shape_error;
     ext = crate::limits::FRAME_EXTENSION_BYTES
 );
 canonical_body!(
     AudioSessionHelloTranscript,
     "audio-session-hello-transcript-v1",
     AUDIO_SESSION_BODY_BYTES,
-    |value: &AudioSessionHelloTranscript| (AudioSessionHelloTranscript::validate_shape)(value);
+    |value: &AudioSessionHelloTranscript| (AudioSessionHelloTranscript::validate_shape)(value) => session_shape_error;
     nested = |value: &AudioSessionHelloTranscript| {
 crate::codec::validate_nested_body(&value.initiator_hello)?;
 crate::codec::validate_nested_body(&value.responder_hello)?;
@@ -509,7 +533,7 @@ canonical_body!(
     AudioSessionTranscript,
     "audio-session-transcript-v1",
     AUDIO_SESSION_BODY_BYTES,
-    |value: &AudioSessionTranscript| (AudioSessionTranscript::validate_shape)(value);
+    |value: &AudioSessionTranscript| (AudioSessionTranscript::validate_shape)(value) => session_shape_error;
     nested = |value: &AudioSessionTranscript| crate::codec::validate_nested_body(&value.hello_transcript)
 );
 canonical_body!(
@@ -569,8 +593,8 @@ pub enum AudioSessionShapeError {
     UnsupportedVersion,
     #[error("live-audio session role is unknown")]
     UnknownRole,
-    #[error("live-audio session deny reason is unknown")]
-    UnknownDenyReason,
+    #[error("live-audio session audio scope kind {0} is unknown to this build")]
+    UnknownScope(u16),
     #[error("live-audio session contains a zero identifier")]
     ZeroIdentifier,
     #[error("live-audio session participant binding is invalid")]

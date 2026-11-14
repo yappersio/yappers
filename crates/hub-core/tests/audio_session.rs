@@ -101,7 +101,17 @@ fn protocol_constants_domains_and_limits_are_exact() {
         "hub.live-audio-session-transcript-id.v1"
     );
     assert!(postcard::from_bytes::<AudioSessionRole>(&[3]).is_err());
-    assert!(postcard::from_bytes::<AudioSessionDenyReason>(&[6]).is_err());
+    // The deny reason is open: a later code decodes and reads as PROTOCOL.
+    let future: AudioSessionDenyReason = postcard::from_bytes(&[6]).unwrap();
+    assert!(!future.is_known());
+    assert_eq!(future.effective(), AudioSessionDenyReason::PROTOCOL);
+    let mut deny = deny();
+    deny.reason = future;
+    let encoded = encode_canonical_body(&deny).unwrap();
+    assert_eq!(
+        hub_core::codec::decode_canonical_body::<AudioSessionDeny>(&encoded).unwrap(),
+        deny
+    );
 }
 
 #[test]

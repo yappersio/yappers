@@ -42,7 +42,7 @@
 //! [`VOICE_LINK_HEARTBEAT_INTERVAL_MS`]: crate::limits::VOICE_LINK_HEARTBEAT_INTERVAL_MS
 
 use crate::codec::canonical_body;
-use crate::wire::closed_u16_registry;
+use crate::wire::{closed_u16_registry, open_u16_registry};
 use std::fmt;
 
 use serde::{
@@ -107,10 +107,10 @@ impl VoiceLinkRole {
     }
 }
 
-closed_u16_registry!(
-    /// Closed voice link close registry. Codes 3, 6 and 8 are reserved and
-    /// unassigned, so the codes both registries share keep the values of
-    /// `RoomScopedCloseCode`.
+open_u16_registry!(
+    /// Voice link close registry. Codes 3, 6 and 8 are unassigned, so the
+    /// codes both registries share keep the values of `RoomScopedCloseCode`.
+    /// Open: a code this build does not know is read as `PROTOCOL`.
     VoiceLinkCloseReason {
         /// The sender ends the link: it left the channel, or the link is no
         /// longer wanted.
@@ -128,8 +128,19 @@ closed_u16_registry!(
         /// The peer sent nothing for three heartbeat intervals.
         TIMEOUT = 9,
     }
-    error: VoiceLinkShapeError = |_| VoiceLinkShapeError::UnknownCloseReason
 );
+
+impl VoiceLinkCloseReason {
+    /// This reason, or `PROTOCOL` for a code a later build named.
+    #[must_use]
+    pub const fn effective(self) -> Self {
+        if self.is_known() {
+            self
+        } else {
+            Self::PROTOCOL
+        }
+    }
+}
 
 /// Lower and upper bound of a `BUSY` close's `retry_after_ms`, the same range
 /// the scoped room session's `BUSY` close uses.
@@ -594,11 +605,20 @@ impl VoiceLinkFrameKind {
             Self::Close {
                 reason,
                 retry_after_ms,
-            } => match (*reason == VoiceLinkCloseReason::BUSY, retry_after_ms) {
-                (true, Some(value)) if VOICE_LINK_CLOSE_RETRY_AFTER_MS.contains(value) => Ok(()),
-                (false, None) => Ok(()),
-                _ => Err(VoiceLinkShapeError::InvalidCloseRetryAfter),
-            },
+            } => {
+                // A code this build does not know says nothing about the
+                // retry hint, so it is accepted either way.
+                if !reason.is_known() {
+                    return Ok(());
+                }
+                match (*reason == VoiceLinkCloseReason::BUSY, retry_after_ms) {
+                    (true, Some(value)) if VOICE_LINK_CLOSE_RETRY_AFTER_MS.contains(value) => {
+                        Ok(())
+                    }
+                    (false, None) => Ok(()),
+                    _ => Err(VoiceLinkShapeError::InvalidCloseRetryAfter),
+                }
+            }
             Self::Stream(control) => control
                 .validate_shape()
                 .map_err(|_| VoiceLinkShapeError::InvalidStreamControl),
@@ -930,8 +950,6 @@ pub enum VoiceLinkShapeError {
     VersionMismatch,
     #[error("voice link role code is unknown")]
     UnknownRole,
-    #[error("voice link close reason is unknown")]
-    UnknownCloseReason,
     #[error("voice link hello room id must not be zero")]
     ZeroRoomId,
     #[error("voice link hello channel id must not be zero")]

@@ -508,7 +508,7 @@ async fn read_message<T: WireBody>(
                 },
             ..
         }) => Err(VoiceLinkError::ClosedByPeer {
-            reason,
+            reason: reason.effective(),
             retry_after_ms,
         }),
         Err(CanonicalWireError::Unknown(UnknownPart::Kind(tag)))
@@ -929,7 +929,7 @@ impl VoiceLink {
                 reason,
                 retry_after_ms,
             } => Err(VoiceLinkError::ClosedByPeer {
-                reason,
+                reason: reason.effective(),
                 retry_after_ms,
             }),
             VoiceLinkFrameKind::Stream(control) => Ok(VoiceLinkControl::Stream(control)),

@@ -397,7 +397,7 @@ fn voice_link_bodies_meet_their_exact_bounds() {
 }
 
 #[test]
-fn voice_link_frame_tags_are_open_and_close_reasons_and_roles_closed_sets() {
+fn voice_link_frame_tags_and_close_reasons_are_open_and_roles_closed_sets() {
     // A tag this build does not know is unknown, never malformed.
     for tag in [0, 12, 0x7f] {
         let mut encoded = vector("heartbeat.frame");
@@ -410,15 +410,26 @@ fn voice_link_frame_tags_are_open_and_close_reasons_and_roles_closed_sets() {
             "tag {tag}"
         );
     }
+    // A close reason this build does not know decodes and reads as PROTOCOL.
     for code in [0, 3, 6, 8, 10] {
         let mut encoded = vector("close.frame");
         encoded[2] = code;
-        assert!(
-            decode_canonical_body::<VoiceLinkFrame>(&encoded).is_err(),
+        let reason = VoiceLinkCloseReason::from_code(u16::from(code)).unwrap();
+        assert!(!reason.is_known());
+        assert_eq!(reason.effective(), VoiceLinkCloseReason::PROTOCOL);
+        assert_eq!(
+            decode_canonical_body::<VoiceLinkFrame>(&encoded).unwrap(),
+            frame(VoiceLinkFrameKind::Close {
+                reason,
+                retry_after_ms: None,
+            }),
             "reason {code}"
         );
-        assert!(VoiceLinkCloseReason::from_code(u16::from(code)).is_err());
     }
+    // A later reason may carry a retry hint this build cannot interpret.
+    let mut busy = vector("busy.frame");
+    busy[2] = 10;
+    assert!(decode_canonical_body::<VoiceLinkFrame>(&busy).is_ok());
     for reason in [
         VoiceLinkCloseReason::DONE,
         VoiceLinkCloseReason::UNAUTHORIZED,
@@ -427,7 +438,9 @@ fn voice_link_frame_tags_are_open_and_close_reasons_and_roles_closed_sets() {
         VoiceLinkCloseReason::BUSY,
         VoiceLinkCloseReason::TIMEOUT,
     ] {
-        assert_eq!(VoiceLinkCloseReason::from_code(reason.code()), Ok(reason));
+        assert!(reason.is_known());
+        assert_eq!(reason.effective(), reason);
+        assert_eq!(VoiceLinkCloseReason::from_code(reason.code()), Some(reason));
     }
     assert_eq!(
         [1, 2, 4, 5, 7, 9],
