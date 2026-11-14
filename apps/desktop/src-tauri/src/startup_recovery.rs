@@ -36,6 +36,7 @@ use crate::state::{DesktopStartupFailure, DesktopState};
 /// How many siblings a move tries when the time-named one is taken.
 const MOVE_ASIDE_ATTEMPTS: u32 = 100;
 const FRESH_START_MARKER: &str = ".start-fresh-confirmed";
+const RECOVER_DATA_MARKER: &str = ".recover-data-confirmed";
 
 pub(crate) static PHASE_APP: OnceLock<AppHandle> = OnceLock::new();
 static OPTIMIZING: AtomicBool = AtomicBool::new(false);
@@ -237,10 +238,25 @@ pub async fn retry_startup_open(app: AppHandle) -> Result<(), StartupCommandErro
 /// so the next process has no managed database handles. Nothing is deleted.
 #[tauri::command]
 pub async fn move_data_aside_and_restart(app: AppHandle) -> Result<(), StartupCommandError> {
+    move_and_restart(app, false).await
+}
+
+/// The same move, but leaves a request naming the moved folder so "Recover data" finds it.
+#[tauri::command]
+pub async fn recover_data_and_restart(app: AppHandle) -> Result<(), StartupCommandError> {
+    move_and_restart(app, true).await
+}
+
+async fn move_and_restart(app: AppHandle, recover: bool) -> Result<(), StartupCommandError> {
     let startup = managed_startup(&app)?;
     let _busy = startup.busy.lock().await;
     let managed = app.try_state::<DesktopState>().is_some();
-    if !fresh_start_allowed(managed, startup.failure()) {
+    let allowed = if recover {
+        recover_data_allowed(managed, startup.failure())
+    } else {
+        fresh_start_allowed(managed, startup.failure())
+    };
+    if !allowed {
         return Err(StartupCommandError::new("startup_fresh_start_unavailable"));
     }
     let data_dir = startup.data_dir.lock_unpoisoned().clone();
@@ -249,7 +265,11 @@ pub async fn move_data_aside_and_restart(app: AppHandle) -> Result<(), StartupCo
     }
     let moved = tauri::async_runtime::spawn_blocking(move || {
         let data_dir = resolve_data_dir(data_dir)?;
-        move_aside_for_fresh_start(&data_dir, unix_seconds()).map(Some)
+        let moved = move_aside_for_fresh_start(&data_dir, unix_seconds())?;
+        if recover {
+            crate::state::salvage::write_move_request(&data_dir, &moved)?;
+        }
+        Ok::<Option<PathBuf>, io::Error>(Some(moved))
     })
     .await;
     finish_restart(&app, moved).await
@@ -346,11 +366,32 @@ pub(crate) fn fresh_start_allowed(managed: bool, failure: Option<DesktopStartupF
     })
 }
 
+/// D9: "Recover data" is also offered where only the old data is from a newer build, so the
+/// person can move it aside and salvage what this build reads (the database reports "another
+/// version"; keys and settings are still tried). A pending deadhand wipe never offers it.
+pub(crate) fn recover_data_allowed(managed: bool, failure: Option<DesktopStartupFailure>) -> bool {
+    failure.is_some_and(|failure| {
+        (failure.allows_fresh_start() || failure == DesktopStartupFailure::NewerAppRequired)
+            && (!managed
+                || failure.allows_managed_restart()
+                || failure == DesktopStartupFailure::NewerAppRequired)
+    })
+}
+
 pub(crate) fn finish_pending_fresh_start(data_dir: &Path) -> io::Result<()> {
-    match fs::metadata(data_dir.join(FRESH_START_MARKER)) {
+    let recover = data_dir.join(RECOVER_DATA_MARKER).is_file();
+    let marker = if recover {
+        RECOVER_DATA_MARKER
+    } else {
+        FRESH_START_MARKER
+    };
+    match fs::metadata(data_dir.join(marker)) {
         Ok(_) => {
             let moved = move_data_aside(data_dir, unix_seconds())?;
-            fs::remove_file(moved.join(FRESH_START_MARKER))
+            if recover {
+                crate::state::salvage::write_move_request(data_dir, &moved)?;
+            }
+            fs::remove_file(moved.join(marker))
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),

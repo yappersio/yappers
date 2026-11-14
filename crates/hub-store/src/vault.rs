@@ -615,6 +615,136 @@ pub fn read_vault_records(data_dir: &Path) -> StoreResult<Vec<VaultRecord>> {
     Ok(records)
 }
 
+/// The vault file `key` names in `data_dir`, without opening the store.
+#[must_use]
+pub(crate) fn salvage_vault_path(data_dir: &Path, key: VaultKey) -> PathBuf {
+    let kind = match key.kind {
+        VaultRecordKind::Root => "root",
+        VaultRecordKind::Device => "device",
+    };
+    data_dir.join(VAULT_DIR).join(format!(
+        "{}.{}.vault",
+        HEXLOWER.encode(key.account_id.as_bytes()),
+        kind
+    ))
+}
+
+/// Unlocks one old root vault for salvage, carrying its durable password throttle into
+/// `work_dir` so repeated wrong attempts are refused. The old folder is only read.
+pub(crate) fn salvage_unlock_root_password(
+    source_dir: &Path,
+    work_dir: &Path,
+    key: VaultKey,
+    password: &VaultPassword,
+    now_ms: u64,
+) -> Result<RootVaultSession, VaultAccessError> {
+    salvage_unlock_password(source_dir, work_dir, key, |record, throttle| {
+        record.unlock_root_password(password, throttle, now_ms)
+    })
+}
+
+/// Unlocks one old device vault for salvage, carrying its throttle as the root unlock does.
+pub(crate) fn salvage_unlock_device_password(
+    source_dir: &Path,
+    work_dir: &Path,
+    key: VaultKey,
+    password: &VaultPassword,
+    now_ms: u64,
+) -> Result<DeviceVaultSession, VaultAccessError> {
+    salvage_unlock_password(source_dir, work_dir, key, |record, throttle| {
+        record.unlock_device_password(password, throttle, now_ms)
+    })
+}
+
+fn salvage_unlock_password<T>(
+    source_dir: &Path,
+    work_dir: &Path,
+    key: VaultKey,
+    unlock: impl FnOnce(&VaultRecord, &mut UnlockThrottle) -> Result<T, VaultError>,
+) -> Result<T, VaultAccessError> {
+    let source_path = salvage_vault_path(source_dir, key);
+    let work_path = salvage_vault_path(work_dir, key);
+    let current = match load_bundle(&work_path, key) {
+        Ok(snapshot) => snapshot,
+        Err(StoreError::VaultNotFound) => load_bundle(&source_path, key)?,
+        Err(error) => return Err(error.into()),
+    };
+    let mut throttle = current.throttle;
+    let result = unlock(&current.record, &mut throttle);
+    if throttle != current.throttle {
+        if let Some(parent) = work_path.parent() {
+            fs::create_dir_all(parent).map_err(|source| vault_io("create", parent, source))?;
+        }
+        let revision = current
+            .revision
+            .checked_add(1)
+            .ok_or(StoreError::VaultCorrupt {
+                reason: "vault revision overflow",
+            })?;
+        persist_bundle(
+            &work_path,
+            &encode_bundle(
+                key,
+                &VaultSnapshot {
+                    revision,
+                    record: current.record.clone(),
+                    throttle,
+                },
+            )?,
+        )?;
+    }
+    result.map_err(VaultAccessError::Vault)
+}
+
+/// Unlocks one old root vault with the OS keystore, as this same user.
+pub(crate) fn salvage_unlock_root_windows(
+    source_dir: &Path,
+    key: VaultKey,
+) -> Result<RootVaultSession, VaultAccessError> {
+    let record = load_bundle(&salvage_vault_path(source_dir, key), key)?.record;
+    record
+        .unlock_root_windows()
+        .map_err(VaultAccessError::Vault)
+}
+
+/// Unlocks one old root vault with the platform key store (keychain, secret service or
+/// keystore).
+#[cfg(not(windows))]
+pub(crate) async fn salvage_unlock_root_platform_user(
+    source_dir: &Path,
+    key: VaultKey,
+) -> Result<RootVaultSession, VaultAccessError> {
+    let record = load_bundle(&salvage_vault_path(source_dir, key), key)?.record;
+    record
+        .unlock_root_platform_user()
+        .await
+        .map_err(VaultAccessError::Vault)
+}
+
+/// Unlocks one old device vault with the OS keystore, as this same user.
+pub(crate) fn salvage_unlock_device_windows(
+    source_dir: &Path,
+    key: VaultKey,
+) -> Result<DeviceVaultSession, VaultAccessError> {
+    let record = load_bundle(&salvage_vault_path(source_dir, key), key)?.record;
+    record
+        .unlock_device_windows()
+        .map_err(VaultAccessError::Vault)
+}
+
+/// Unlocks one old device vault with the platform key store.
+#[cfg(not(windows))]
+pub(crate) async fn salvage_unlock_device_platform_user(
+    source_dir: &Path,
+    key: VaultKey,
+) -> Result<DeviceVaultSession, VaultAccessError> {
+    let record = load_bundle(&salvage_vault_path(source_dir, key), key)?.record;
+    record
+        .unlock_device_platform_user()
+        .await
+        .map_err(VaultAccessError::Vault)
+}
+
 /// Deletes `data_dir`'s vault files, whatever they hold (test round 1, T44:
 /// the deadhand wipe). Nothing there is read first; see
 /// [`read_vault_records`].

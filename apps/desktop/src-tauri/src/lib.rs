@@ -68,6 +68,7 @@ mod reporting_commands;
 mod runtime_e2e;
 #[cfg(any(feature = "runtime-e2e", feature = "swarm-hooks"))]
 pub mod runtime_mailbox;
+mod salvage_commands;
 mod save_file_commands;
 mod scoped_attachment_commands;
 mod scoped_channel_access_commands;
@@ -454,7 +455,14 @@ pub fn run() {
             startup_recovery::retry_startup_open,
             startup_recovery::get_startup_phase,
             startup_recovery::move_data_aside_and_restart,
+            startup_recovery::recover_data_and_restart,
             startup_recovery::reset_revoked_device,
+            salvage_commands::salvage_status,
+            salvage_commands::salvage_scan,
+            salvage_commands::salvage_import,
+            salvage_commands::salvage_skip,
+            salvage_commands::list_old_data,
+            salvage_commands::delete_old_data,
             commands::get_desktop_build_provenance,
             commands::get_app_snapshot,
             state::mirror_spaces::scoped_mirror_spaces,

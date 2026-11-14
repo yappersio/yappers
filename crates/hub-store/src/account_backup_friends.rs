@@ -22,7 +22,11 @@ fn key(owner: AccountId, peer: AccountId) -> [u8; 64] {
     key
 }
 
-fn decode(owner: AccountId, bound: &[u8], bytes: &[u8]) -> Result<PendingBackupFriend, StoreError> {
+pub(crate) fn decode(
+    owner: AccountId,
+    bound: &[u8],
+    bytes: &[u8],
+) -> Result<PendingBackupFriend, StoreError> {
     if bytes.len() > 16_384 {
         return Err(StoreError::Corrupt("pending backup friend bound"));
     }

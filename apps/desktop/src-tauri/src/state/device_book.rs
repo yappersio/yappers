@@ -212,6 +212,44 @@ impl DeviceBook {
         }
     }
 
+    /// Imports a salvaged book through its typed reader and writer; whether it did. The salvaged
+    /// devices are merged into the live ones, so a live date or "I still use it" is never
+    /// replaced; a salvaged time fills only a live entry that has none. This device is booked
+    /// without a time when the copy lacks it, as the open does. Salvaged removals are left out:
+    /// they describe a removal the old machine started, not this one.
+    pub(super) fn import_salvaged(&self, from: &Path, local: Option<(String, u32)>) -> bool {
+        let Ok(Some(salvaged)) = read_settings_file::<StoredDeviceBook>(from) else {
+            return false;
+        };
+        let mut stored = self.stored.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut changed = false;
+        for booked in salvaged.devices {
+            match stored.devices.iter_mut().find(|live| {
+                live.device_id == booked.device_id
+                    && live.device_generation == booked.device_generation
+            }) {
+                Some(live) => {
+                    if live.added_at_ms.is_none() && booked.added_at_ms.is_some() {
+                        live.added_at_ms = booked.added_at_ms;
+                        changed = true;
+                    }
+                    if live.kept_until_ms.is_none() && booked.kept_until_ms.is_some() {
+                        live.kept_until_ms = booked.kept_until_ms;
+                        changed = true;
+                    }
+                }
+                None => changed |= stored.insert(booked),
+            }
+        }
+        if let Some((device_id, device_generation)) = local {
+            changed |= stored.insert(BookedDevice::new(&device_id, device_generation));
+        }
+        if changed {
+            save(&self.path, &stored);
+        }
+        true
+    }
+
     /// #180: marks where the removal of each of `devices` stands; `None` clears it. Written to
     /// the book before this returns, so a quit cannot forget a removal that is still running.
     pub(crate) fn set_removal(&self, devices: &[(String, u32)], removal: Option<DeviceRemoval>) {
@@ -423,6 +461,54 @@ mod tests {
         assert_eq!(added_at(&reopened, OTHER_ID, 2), Some(1_000));
         // Another key version of the same device is another device, with no time of its own.
         assert_eq!(added_at(&reopened, OTHER_ID, 3), None);
+    }
+
+    #[test]
+    fn a_salvaged_book_is_merged_and_never_replaces_a_live_entry() {
+        let directory = tempfile::tempdir().unwrap();
+        let book = DeviceBook::open(directory.path(), None);
+        book.note_added(OTHER_ID, 1, 1_000);
+        book.set_removal(&[(OTHER_ID.to_owned(), 1)], Some(DeviceRemoval::Failed));
+        let salvaged_path = directory.path().join("salvaged-device-book.json");
+        write_settings_file(
+            &salvaged_path,
+            &StoredDeviceBook {
+                devices: vec![
+                    BookedDevice {
+                        device_id: OTHER_ID.to_owned(),
+                        device_generation: 1,
+                        added_at_ms: Some(9_000),
+                        kept_until_ms: Some(8_000),
+                    },
+                    BookedDevice {
+                        device_id: "new-device".to_owned(),
+                        device_generation: 2,
+                        added_at_ms: Some(2_000),
+                        kept_until_ms: None,
+                    },
+                ],
+                removals: Vec::new(),
+            },
+        )
+        .unwrap();
+
+        assert!(book.import_salvaged(&salvaged_path, None));
+
+        assert_eq!(
+            added_at(&book, OTHER_ID, 1),
+            Some(1_000),
+            "the live date stays"
+        );
+        assert!(
+            book.kept(OTHER_ID, 1, 2_000,),
+            "the salvaged keep fills the live entry"
+        );
+        assert_eq!(added_at(&book, "new-device", 2), Some(2_000));
+        assert_eq!(
+            book.removal(OTHER_ID, 1),
+            Some(DeviceRemoval::Failed),
+            "a live removal is kept"
+        );
     }
 
     #[test]

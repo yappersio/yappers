@@ -1043,6 +1043,9 @@ pub struct ArchivedReaction {
     encoded: Vec<u8>,
 }
 impl ArchivedReaction {
+    pub(crate) const fn account_id(&self) -> AccountId {
+        self.account
+    }
     pub const fn peer_account_id(&self) -> AccountId {
         self.peer
     }
@@ -1074,7 +1077,7 @@ impl ArchivedReaction {
         open_reaction(device, &row)
     }
 }
-pub(super) fn archived_reaction(
+pub(crate) fn archived_reaction(
     key: &[u8],
     value: &[u8],
 ) -> Result<ArchivedReaction, MessageArchiveStoreError> {

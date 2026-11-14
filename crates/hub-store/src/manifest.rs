@@ -1,6 +1,6 @@
 //! Bounded trusted-manifest persistence and isolated candidate quarantine.
 
-mod value;
+pub(crate) mod value;
 use value::{decode_value, encode_value, validate_encoded_layout};
 
 use hub_core::{

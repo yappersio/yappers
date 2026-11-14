@@ -114,6 +114,8 @@ pub use room_scoped_admission::{
     RoomScopedAuthorChain, RoomScopedAuthorChainTip,
 };
 mod room_scoped_delivery;
+/// Read-only salvage of a damaged or moved-aside data folder ("Recover data").
+pub mod salvage;
 pub use room_scoped_delivery::{
     MAX_ROOM_SCOPED_DELIVERY_CHAINS_PER_CALL, MAX_ROOM_SCOPED_DELIVERY_WATERMARKS,
     RoomScopedDeliveryChain, RoomScopedDeliveryError,

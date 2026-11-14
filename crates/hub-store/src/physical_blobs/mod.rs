@@ -4,7 +4,7 @@
 //! custody, leases, grace, and exact collection claims.
 
 pub(crate) mod budget;
-mod codec;
+pub(crate) mod codec;
 #[cfg(test)]
 pub(crate) use codec::PHYSICAL_ROWS_READ;
 pub(crate) mod gc;

@@ -443,7 +443,7 @@ fn encode_meta(meta: &HeldBackupMeta) -> Vec<u8> {
     bytes
 }
 
-fn decode_meta(owner: AccountId, bytes: &[u8]) -> Option<HeldBackupMeta> {
+pub(crate) fn decode_meta(owner: AccountId, bytes: &[u8]) -> Option<HeldBackupMeta> {
     if bytes.len() != 94 {
         return None;
     }
