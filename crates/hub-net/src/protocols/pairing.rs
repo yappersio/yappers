@@ -28,7 +28,10 @@ use hub_crypto::{
     seal_pairing_confirmation, verify_account_governance_request_signature,
     verify_pairing_authorization_proposal,
 };
-use iroh::protocol::AcceptError;
+use iroh::{
+    endpoint::{ReadError, ReadExactError},
+    protocol::AcceptError,
+};
 use zeroize::Zeroizing;
 
 use crate::resources::AUTHORITY_PAGE_FRAME_TIMEOUT;
@@ -44,6 +47,10 @@ const EXPORTER_BYTES: usize = 32;
 /// P-DEVICE-CAP: the close code an approver ends a pairing with when its account already has
 /// its most devices, beside the generic failure code 1. An older joiner reads it as a failure.
 pub const PAIRING_DEVICE_LIMIT_CLOSE_CODE: u32 = 2;
+/// The joiner's close code for a session whose pre-authorization already finished, so another
+/// device of the approving account learns that the code was consumed instead of a generic
+/// failure. Code 3 is reserved for the T49 comparison end.
+pub const PAIRING_SESSION_FINISHED_CLOSE_CODE: u32 = 4;
 
 /// Application boundary for QR-secret verification and initiator confirmation.
 ///
@@ -276,14 +283,26 @@ impl<S> PairingHandler<S> {
 
 impl<S: PairingBootstrapService> HubProtocolHandler for PairingHandler<S> {
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
-        handle_pairing(
+        match handle_pairing(
             &connection,
             &self.service,
             &self.pre_authorization_resources,
             self.limits,
         )
         .await
-        .map_err(AcceptError::from_err)
+        {
+            Ok(()) => Ok(()),
+            // A finished session is not a transient failure: tell the second approver that the
+            // code was already used, so it shows the same copy as the first device.
+            Err(PairingServiceError::SessionFinished) => {
+                connection.close(
+                    PAIRING_SESSION_FINISHED_CLOSE_CODE.into(),
+                    b"pairing session already finished",
+                );
+                Ok(())
+            }
+            Err(error) => Err(AcceptError::from_err(error)),
+        }
     }
 }
 
@@ -340,6 +359,29 @@ fn is_device_limit_close(error: &HubStreamError) -> bool {
         HubStreamError::Connection(iroh::endpoint::ConnectionError::ApplicationClosed(close))
             if close.error_code.into_inner() == u64::from(PAIRING_DEVICE_LIMIT_CLOSE_CODE)
     )
+}
+
+/// Turns the joiner's [`PAIRING_SESSION_FINISHED_CLOSE_CODE`] into its own terminal error,
+/// whichever read or stream noticed the close.
+fn map_session_finished(mut error: PairingClientError) -> PairingClientError {
+    let closed = match &error {
+        PairingClientError::Stream(HubStreamError::Connection(closed)) => closed,
+        PairingClientError::Frame(FrameIoError::ReadHeader(ReadExactError::ReadError(
+            ReadError::ConnectionLost(closed),
+        )))
+        | PairingClientError::Frame(FrameIoError::ReadBody(ReadExactError::ReadError(
+            ReadError::ConnectionLost(closed),
+        ))) => closed,
+        _ => return error,
+    };
+    if matches!(
+        closed,
+        iroh::endpoint::ConnectionError::ApplicationClosed(close)
+            if close.error_code.into_inner() == u64::from(PAIRING_SESSION_FINISHED_CLOSE_CODE)
+    ) {
+        error = PairingClientError::SessionFinished;
+    }
+    error
 }
 
 pub(super) fn pairing_exchange_timeout(first: &PairingBody, limits: ProtocolLimits) -> Duration {
@@ -798,6 +840,7 @@ impl PairingClient {
             Ok(result) => result,
             Err(_) => Err(PairingClientError::Timeout),
         };
+        let result = result.map_err(map_session_finished);
         close_pairing_result(&connection, result, b"pairing confirmation complete").await
     }
 
@@ -881,7 +924,7 @@ impl PairingClient {
             Err(_) => Err(PairingClientError::Timeout),
         };
         connection.close(0u8.into(), b"pairing authorization proposal complete");
-        result
+        result.map_err(map_session_finished)
     }
 
     /// P-DEVICE-CAP: tells the joiner of `transcript` that this account already has its most
@@ -1189,14 +1232,16 @@ fn failed_bootstrap_delivery(installed: bool) -> PairingBootstrapDelivery {
 #[cfg(test)]
 mod tests {
     use super::{
-        PairingBootstrapDelivery, PairingResponseDelivery, PairingService, PairingServiceError,
-        PendingFinalize, bootstrap_confirmation_read_timeout, can_accept_account_governance_page,
-        checked_governance_body_bytes, failed_bootstrap_delivery,
+        PAIRING_SESSION_FINISHED_CLOSE_CODE, PairingBootstrapDelivery, PairingClientError,
+        PairingResponseDelivery, PairingService, PairingServiceError, PendingFinalize,
+        bootstrap_confirmation_read_timeout, can_accept_account_governance_page,
+        checked_governance_body_bytes, failed_bootstrap_delivery, map_session_finished,
         pairing_confirmation_read_timeout, pairing_exchange_timeout,
         pre_authorization_exchange_timeout, valid_account_governance_page_count,
     };
     use crate::{
-        AUTHORITY_TRANSFER_HARD_MAX, AuthenticatedTransportPeer, HubProtocol, ProtocolLimits,
+        AUTHORITY_TRANSFER_HARD_MAX, AuthenticatedTransportPeer, HubProtocol, HubStreamError,
+        ProtocolLimits,
     };
     use hub_core::{
         account_governance::{
@@ -1431,6 +1476,34 @@ mod tests {
             PairingBootstrapDelivery::FailedAfterInstall
         );
     }
+
+    #[test]
+    fn session_finished_close_maps_to_the_used_code_error() {
+        use iroh::endpoint::{ApplicationClose, ConnectionError};
+
+        let finished = || {
+            ConnectionError::ApplicationClosed(ApplicationClose {
+                error_code: PAIRING_SESSION_FINISHED_CLOSE_CODE.into(),
+                reason: b"pairing session already finished".to_vec().into(),
+            })
+        };
+        assert!(matches!(
+            map_session_finished(PairingClientError::Stream(HubStreamError::Connection(
+                finished()
+            ))),
+            PairingClientError::SessionFinished
+        ));
+        let other = ConnectionError::ApplicationClosed(ApplicationClose {
+            error_code: 1u8.into(),
+            reason: b"pairing failed".to_vec().into(),
+        });
+        assert!(matches!(
+            map_session_finished(PairingClientError::Stream(HubStreamError::Connection(
+                other
+            ))),
+            PairingClientError::Stream(_)
+        ));
+    }
 }
 
 fn export_pairing_secret(
@@ -1477,6 +1550,8 @@ pub enum PairingServiceError {
     UnexpectedConfirmationRole,
     #[error("pairing application rejected confirmation")]
     Rejected,
+    #[error("pairing session already finished")]
+    SessionFinished,
     #[error("the approver's account already has its most devices")]
     DeviceLimitReached,
     #[error("pairing governance page sequence is empty or incomplete")]
@@ -1515,6 +1590,8 @@ pub enum PairingClientError {
     AuthorizationProposalMismatch,
     #[error("pairing bootstrap bundle does not match transcript")]
     BootstrapBundleMismatch,
+    #[error("pairing session already finished")]
+    SessionFinished,
     #[error("pairing governance provider rejected request")]
     GovernanceProviderRejected,
     #[error("pairing governance page sequence is empty or incomplete")]

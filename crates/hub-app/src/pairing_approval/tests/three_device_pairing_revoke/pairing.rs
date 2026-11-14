@@ -54,7 +54,8 @@ pub(super) async fn blind_pair_and_catch_up<E: EntropySource>(
     let prepared = approval.prepare_root_authorization(received).unwrap();
     let authorized = approval
         .authorize_with_root(unlock_root_session(), prepared)
-        .unwrap();
+        .unwrap()
+        .0;
     let descriptor = match descriptor {
         Some(descriptor) => descriptor.clone(),
         None => add_account_document(approver_app, fixture, fixture.root.account_id()),

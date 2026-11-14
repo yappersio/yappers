@@ -101,7 +101,8 @@ async fn staged_target(authorize: bool) -> AuthorizedTarget {
         let ceremony = approval.prepare_root_authorization(received).unwrap();
         let authorized = approval
             .authorize_with_root(source.unlock_local_root_windows().unwrap(), ceremony)
-            .unwrap();
+            .unwrap()
+            .0;
         assert_eq!(authorized.device_id(), qr.offer.initiator_device_id);
         source.activate_local_account().unwrap().unwrap();
     }

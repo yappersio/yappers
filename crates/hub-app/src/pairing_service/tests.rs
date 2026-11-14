@@ -174,6 +174,36 @@ async fn authorization_reconnect_before_confirmation_is_rejected() {
     router.shutdown().await.unwrap();
 }
 
+/// DEV-03: a second approver of the same account, holding a code whose session already
+/// finished, is told the code was used rather than a generic refusal.
+#[tokio::test]
+#[cfg(windows)]
+async fn a_finished_session_refuses_the_next_approver_as_a_used_code() {
+    use hub_net::PairingServiceError;
+
+    let fixture = Fixture::new();
+    let service = fixture.service();
+    service.create_local(fixture.qr_payload()).unwrap();
+    let approver = live_authenticated_peer(fixture.approver_transport.clone()).await;
+    let exporter = PairingExporterSecret::try_from_bytes([72; 32]).unwrap();
+    let confirmation = fixture.approver_confirmation(&exporter);
+    let (_, pending) = service
+        .prepare_locked(
+            approver.peer(),
+            fixture.transcript.clone(),
+            exporter,
+            confirmation,
+        )
+        .unwrap();
+    PairingService::finalize(&service, pending, PairingResponseDelivery::Acknowledged).unwrap();
+
+    assert!(matches!(
+        PairingService::admit_pre_authorization(&service, approver.peer(), &fixture.transcript)
+            .await,
+        Err(PairingServiceError::SessionFinished)
+    ));
+}
+
 #[tokio::test]
 #[cfg(windows)]
 async fn same_approver_reconnect_gets_exact_device_signed_proposal() {

@@ -586,7 +586,14 @@ where
         transcript: &PairingPreAuthorizationTranscript,
     ) -> Result<Self::PreAuthorizationAdmission, PairingServiceError> {
         self.reserve_for_prepare(peer, transcript)
-            .map_err(rejected("admit"))
+            .map_err(|error| match error {
+                // The session id is terminally consumed: this approver is not the one that
+                // finished it, but the code it holds is spent either way.
+                PairingConfirmationServiceError::Registry(
+                    PairingSessionRegistryError::TerminalReplay,
+                ) => PairingServiceError::SessionFinished,
+                error => rejected("admit")(error),
+            })
     }
 
     fn abort_pre_authorization(&self, admission: Self::PreAuthorizationAdmission) {

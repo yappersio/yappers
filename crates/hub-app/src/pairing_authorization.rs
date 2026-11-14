@@ -86,6 +86,7 @@ pub(crate) fn authorize_prepared_pairing_device(
 ) -> Result<QuarantinedDeviceAuthorization, PairingRootAuthorizationError> {
     Ok(
         authorize_prepared_pairing_device_with_outcome(vault, prepared, store, |_| None)?
+            .0
             .authorization,
     )
 }
@@ -95,12 +96,14 @@ pub(crate) struct PairingDeviceAuthorizationOutcome {
     pub(crate) changed: bool,
 }
 
+/// Consumes `vault` to sign one authorization and hands the still-unlocked session back, so
+/// the same approval call can withdraw a pending device under the root it already unlocked.
 pub(crate) fn authorize_prepared_pairing_device_with_outcome(
     vault: RootVaultSession,
     prepared: PreparedPairingAuthorizationCeremony,
     store: &Store,
     pins: impl Fn(hub_core::mailbox::ids::StoreId) -> Option<hub_core::wire::Ed25519PublicKey>,
-) -> Result<PairingDeviceAuthorizationOutcome, PairingRootAuthorizationError> {
+) -> Result<(PairingDeviceAuthorizationOutcome, RootVaultSession), PairingRootAuthorizationError> {
     authorize_prepared_with_ttl(vault, prepared, store, ROOT_AUTHORIZATION_SESSION_TTL, pins)
 }
 
@@ -110,7 +113,7 @@ fn authorize_prepared_with_ttl(
     store: &Store,
     ttl: Duration,
     pins: impl Fn(hub_core::mailbox::ids::StoreId) -> Option<hub_core::wire::Ed25519PublicKey>,
-) -> Result<PairingDeviceAuthorizationOutcome, PairingRootAuthorizationError> {
+) -> Result<(PairingDeviceAuthorizationOutcome, RootVaultSession), PairingRootAuthorizationError> {
     let root = RootLockGuard::new(vault);
     let result = (|| {
         let account_id = root.root().account_id();
@@ -158,7 +161,7 @@ fn authorize_prepared_with_ttl(
         }
         Ok((plan, credentials))
     })();
-    root.lock();
+    let vault = root.into_session();
     let (plan, credentials) = result?;
 
     let (output, changed) = match plan {
@@ -247,10 +250,13 @@ fn authorize_prepared_with_ttl(
             "pairing completed with pending store enrollment"
         );
     }
-    Ok(PairingDeviceAuthorizationOutcome {
-        authorization: output,
-        changed,
-    })
+    Ok((
+        PairingDeviceAuthorizationOutcome {
+            authorization: output,
+            changed,
+        },
+        vault,
+    ))
 }
 
 fn mailbox_error(error: hub_store::mailbox::MailboxError) -> PairingRootAuthorizationError {
@@ -283,8 +289,8 @@ impl RootLockGuard {
         self.0.unlocked_elapsed()
     }
 
-    fn lock(self) {
-        self.0.lock();
+    fn into_session(self) -> RootVaultSession {
+        self.0
     }
 }
 

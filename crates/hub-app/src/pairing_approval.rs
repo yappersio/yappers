@@ -232,18 +232,20 @@ impl<'app> PairingApprovalUseCases<'app> {
         })
     }
 
-    /// Consumes and re-locks root authority before returning to async network work.
+    /// Consumes root authority for one authorization and returns the still-unlocked session.
+    /// The caller keeps it only until the approval call ends, for the abandoned-approval
+    /// withdrawal, and drops it with the existing root handle.
     pub fn authorize_with_root(
         &self,
         root: RootVaultSession,
         prepared: PreparedPairingAuthorization,
-    ) -> Result<AuthorizedPairingDevice, PairingApprovalError> {
+    ) -> Result<(AuthorizedPairingDevice, RootVaultSession), PairingApprovalError> {
         require_before_deadline(
             prepared.clock.now().monotonic_ms(),
             prepared.root_authorization_deadline_ms,
         )?;
         let catalog = self.app.mailbox_catalog().ok();
-        let outcome = authorize_prepared_pairing_device_with_outcome(
+        let (outcome, root) = authorize_prepared_pairing_device_with_outcome(
             root,
             prepared.ceremony,
             self.app.store(),
@@ -283,36 +285,40 @@ impl<'app> PairingApprovalUseCases<'app> {
         if !view_refresh_degraded && (outcome.changed || checkpoint_stale) {
             self.app.notify_account_state_changed(account_id);
         }
-        Ok(AuthorizedPairingDevice {
-            transcript: prepared.transcript,
-            authorization: outcome.authorization,
-            clock: prepared.clock,
-            view_refresh_degraded,
-            created: outcome.changed,
-        })
+        Ok((
+            AuthorizedPairingDevice {
+                transcript: prepared.transcript,
+                authorization: outcome.authorization,
+                clock: prepared.clock,
+                view_refresh_degraded,
+                created: outcome.changed,
+            },
+            root,
+        ))
     }
 
     /// Rolls back a pending authorization whose joiner never acknowledged the bootstrap.
     /// The device never completed the final transcript, so the approval leaves no active or
     /// pending device; a joiner that activated first wins and is left alone.
+    ///
+    /// `root` is the session [`Self::authorize_with_root`] returned for this same approval
+    /// call, so an app-password account is not asked to unlock a root the platform cannot seal.
     pub(crate) async fn withdraw_abandoned_pairing(
         &self,
+        root: RootVaultSession,
         authorized: &AuthorizedPairingDevice,
     ) -> Result<(), PairingApprovalError> {
         if !authorized.created() {
+            root.lock();
             return Ok(());
         }
         let account_id = authorized.account_id();
         let device_id = authorized.device_id();
         let device_generation = authorized.device_generation();
         if !authorized_pending(self.app.store(), account_id, device_id, device_generation)? {
+            root.lock();
             return Ok(());
         }
-        let root = self
-            .app
-            .unlock_local_root_platform_user()
-            .await
-            .map_err(PairingApprovalError::WithdrawRoot)?;
         let prepared = self
             .app
             .devices()
@@ -570,10 +576,20 @@ fn authorized_pending(
 /// Test-only failpoint: the next bootstrap for `session_id` fails before it dials the joiner.
 #[cfg(test)]
 pub(crate) fn fail_bootstrap_for_test(session_id: hub_core::ids::PairingSessionId) {
+    fail_bootstrap_after_for_test(session_id, || {});
+}
+
+/// Test-only failpoint with a step that runs first, for state that must change between
+/// authorization and the failed bootstrap (an app-password root being closed).
+#[cfg(test)]
+pub(crate) fn fail_bootstrap_after_for_test(
+    session_id: hub_core::ids::PairingSessionId,
+    before: impl FnOnce() + Send + 'static,
+) {
     failed_bootstraps()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push(session_id);
+        .push((session_id, Box::new(before)));
 }
 
 #[cfg(test)]
@@ -581,16 +597,23 @@ fn take_failed_bootstrap_for_test(session_id: hub_core::ids::PairingSessionId) -
     let mut failed = failed_bootstraps()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(index) = failed.iter().position(|session| *session == session_id) {
-        failed.remove(index);
+    if let Some(index) = failed
+        .iter()
+        .position(|(session, _)| *session == session_id)
+    {
+        let (_, before) = failed.remove(index);
+        before();
         return true;
     }
     false
 }
 
 #[cfg(test)]
-fn failed_bootstraps() -> &'static std::sync::Mutex<Vec<hub_core::ids::PairingSessionId>> {
-    static FAILED: std::sync::OnceLock<std::sync::Mutex<Vec<hub_core::ids::PairingSessionId>>> =
+type FailedBootstrap = (hub_core::ids::PairingSessionId, Box<dyn FnOnce() + Send>);
+
+#[cfg(test)]
+fn failed_bootstraps() -> &'static std::sync::Mutex<Vec<FailedBootstrap>> {
+    static FAILED: std::sync::OnceLock<std::sync::Mutex<Vec<FailedBootstrap>>> =
         std::sync::OnceLock::new();
     FAILED.get_or_init(|| std::sync::Mutex::new(Vec::new()))
 }
@@ -617,7 +640,7 @@ pub enum PairingApprovalError {
     #[error("pairing approval deadline overflowed")]
     DeadlineOverflow,
     #[error(transparent)]
-    Network(#[from] PairingClientError),
+    Network(PairingClientError),
     #[error(transparent)]
     Authorization(#[from] PairingRootAuthorizationError),
     #[error(transparent)]
@@ -626,10 +649,19 @@ pub enum PairingApprovalError {
     CurrentAuthority(#[from] crate::CurrentAccountAuthorityError),
     #[error(transparent)]
     RebuildAccountView(#[from] crate::RebuildAccountViewError),
-    #[error("withdrawing an abandoned pairing could not unlock the root: {0}")]
-    WithdrawRoot(#[source] crate::LocalRootUnlockError),
     #[error("withdrawing an abandoned pairing failed: {0}")]
     Withdraw(#[source] crate::DeviceManagementError),
+}
+
+impl From<PairingClientError> for PairingApprovalError {
+    fn from(error: PairingClientError) -> Self {
+        match error {
+            // Another device of this account finished the session: the code is spent, not the
+            // network's fault.
+            PairingClientError::SessionFinished => Self::CodeAlreadyUsed,
+            error => Self::Network(error),
+        }
+    }
 }
 
 #[cfg(test)]

@@ -112,7 +112,7 @@ async fn authorize(
             now,
         )
         .unwrap();
-    let authorized = approval.authorize_with_root(root, prepared).unwrap();
+    let authorized = approval.authorize_with_root(root, prepared).unwrap().0;
     let bootstrap = approval
         .prepare_bootstrap(node.shared_signing_device(), &authorized)
         .unwrap();

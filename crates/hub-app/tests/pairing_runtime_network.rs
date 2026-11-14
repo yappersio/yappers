@@ -419,7 +419,8 @@ async fn inline_to_paged_authorization_restart_recovers_and_finalizes_device_onl
                 approver.unlock_local_root_windows().unwrap(),
                 prepared_authorization,
             )
-            .unwrap();
+            .unwrap()
+            .0;
         let account_id = authorized.account_id();
         let joined_device_id = authorized.device_id();
         let post_authorization = approver.current_manifest_authority(account_id).unwrap();

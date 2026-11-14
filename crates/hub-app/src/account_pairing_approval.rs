@@ -125,7 +125,8 @@ impl AccountNetworkSupervisor {
                 device.encryption_key(),
                 &mut entropy,
             )
-            .await?;
+            .await
+            .map_err(PairingApprovalError::from)?;
         let approval = app.pairing_approval();
         let received = approval
             .request_authorization(&endpoint, destination.clone(), transcript.clone())
@@ -161,7 +162,7 @@ impl AccountNetworkSupervisor {
         let root = app.unlock_local_root_platform_user().await?;
         let authorizing_app = Arc::clone(&app);
         let authorized = match tokio::task::spawn_blocking(move || {
-            let authorized = authorizing_app
+            let (authorized, root) = authorizing_app
                 .pairing_approval()
                 .authorize_with_root(root, prepared_authorization)
                 .map_err(|error| PairingAuthorizationStageError::Authorization(Box::new(error)))?;
@@ -169,7 +170,7 @@ impl AccountNetworkSupervisor {
                 .activate_local_account()
                 .map_err(|error| PairingAuthorizationStageError::Activation(Box::new(error)))?
                 .ok_or(PairingAuthorizationStageError::AccountNotInitialized)?;
-            Ok::<_, PairingAuthorizationStageError>(authorized)
+            Ok::<_, PairingAuthorizationStageError>((authorized, root))
         })
         .await
         {
@@ -183,7 +184,7 @@ impl AccountNetworkSupervisor {
                     .await);
             }
         };
-        let authorized = match authorized {
+        let (authorized, root) = match authorized {
             Ok(authorized) => authorized,
             Err(PairingAuthorizationStageError::Authorization(error)) => {
                 if let Err(refresh) = self.refresh_pairing_routes().await {
@@ -237,7 +238,9 @@ impl AccountNetworkSupervisor {
             Ok(prepared) => prepared,
             Err(error) => {
                 let error = AccountPairingApprovalError::from(error);
-                return Err(withdraw_after_pairing_error(&approval, &authorized, error).await);
+                return Err(
+                    withdraw_after_pairing_error(&approval, root, &authorized, error).await,
+                );
             }
         };
         let local_device = (identity.device_id(), identity.device_generation());
@@ -254,9 +257,14 @@ impl AccountNetworkSupervisor {
             Ok(bootstrap) => bootstrap,
             Err(error) => {
                 let error = AccountPairingApprovalError::from(error);
-                return Err(withdraw_after_pairing_error(&approval, &authorized, error).await);
+                return Err(
+                    withdraw_after_pairing_error(&approval, root, &authorized, error).await,
+                );
             }
         };
+        // The joiner acknowledged its installed bootstrap: nothing is left to withdraw, so the
+        // approval's root does not outlive this call.
+        root.lock();
         // SW-17: the joiner acknowledged its installed bootstrap: it holds its credentials.
         app.note_sibling_contact(
             bootstrap.account_id,
@@ -397,10 +405,11 @@ fn clone_pairing_qr(qr: &PairingQrPayload) -> PairingQrPayload {
 /// approval's pending device could not be removed.
 async fn withdraw_after_pairing_error(
     approval: &PairingApprovalUseCases<'_>,
+    root: hub_crypto::RootVaultSession,
     authorized: &AuthorizedPairingDevice,
     pairing: AccountPairingApprovalError,
 ) -> AccountPairingApprovalError {
-    match approval.withdraw_abandoned_pairing(authorized).await {
+    match approval.withdraw_abandoned_pairing(root, authorized).await {
         Ok(()) => pairing,
         Err(withdrawal) => AccountPairingApprovalError::PairingAndWithdrawal {
             pairing: Box::new(pairing),
@@ -696,6 +705,95 @@ mod tests {
                         )
                 }),
                 "an abandoned approval left a device: {:?}",
+                devices.devices
+            );
+            assert!(
+                joiner.store().local_identity().unwrap().is_none(),
+                "the joiner installed an identity it never confirmed"
+            );
+            assert!(matches!(
+                supervisor.approve_pairing(&qr).await,
+                Err(AccountPairingApprovalError::Approval(error))
+                    if matches!(*error, PairingApprovalError::CodeAlreadyUsed)
+            ));
+            joiner_task.abort();
+            let _ = joiner_task.await;
+            supervisor.shutdown().await.unwrap();
+            mailbox.close().await;
+        })
+        .await
+        .unwrap();
+    }
+
+    /// DEV-03: an app-password account's root is not sealed to the platform user, so the
+    /// withdrawal must use the root the approval already unlocked. The stored app-password
+    /// session is closed between authorization and the failed bootstrap to prove it.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn an_abandoned_approval_of_an_app_password_account_leaves_no_device() {
+        use crate::{DeviceAuthorityStatus, HubApp, PendingDevicePairing};
+        use hub_crypto::VaultPassword;
+
+        const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
+            abandon abandon abandon about";
+
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            let password = VaultPassword::new("pairing-abandoned-app-password");
+            let approver_directory = tempfile::tempdir().unwrap();
+            let approver = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());
+            approver.create_seeded_password_account_fixture(MNEMONIC, &password);
+            let mailbox = hub_net::EndpointConfig::new(
+                iroh::SecretKey::from_bytes(&[0x6c; 32]),
+                hub_net::EndpointMode::LocalOnly,
+            )
+            .bind()
+            .await
+            .unwrap();
+            let mut supervisor = AccountNetworkSupervisor::start(
+                Arc::clone(&approver),
+                hub_net::EndpointMode::LocalOnly,
+            )
+            .await
+            .unwrap();
+            let joiner_directory = tempfile::tempdir().unwrap();
+            let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
+            let pending = PendingDevicePairing::start(
+                Arc::clone(&joiner),
+                hub_net::EndpointMode::LocalOnly,
+                &hub_net::RelayChoice::Default,
+            )
+            .await
+            .unwrap();
+            let qr = hub_core::pairing_code::decode_pairing_qr(pending.pairing_code()).unwrap();
+            let joined_device = qr.offer.initiator_device_id;
+            let session_id = pending.session_id();
+            let joiner_task = tokio::spawn(pending.complete());
+
+            // The approval starts with the app-password root open (as account creation leaves
+            // it); the failpoint closes it after authorization, before the bootstrap fails.
+            let closed_approver = Arc::clone(&approver);
+            crate::pairing_approval::fail_bootstrap_after_for_test(session_id, move || {
+                closed_approver.close_app_password_root();
+            });
+            assert!(matches!(
+                supervisor.approve_pairing(&qr).await,
+                Err(AccountPairingApprovalError::Approval(error))
+                    if matches!(*error, PairingApprovalError::Network(_))
+            ));
+            assert!(
+                approver.unlock_local_root_platform_user().await.is_err(),
+                "the test must leave no platform-user root to withdraw with"
+            );
+            let devices = approver.devices().list().unwrap();
+            assert!(
+                devices.devices.iter().all(|device| {
+                    device.device_id != joined_device
+                        || !matches!(
+                            device.status,
+                            DeviceAuthorityStatus::Active | DeviceAuthorityStatus::Pending
+                        )
+                }),
+                "an abandoned app-password approval left a device: {:?}",
                 devices.devices
             );
             assert!(

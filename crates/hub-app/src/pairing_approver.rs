@@ -105,19 +105,20 @@ impl PairingApproverServer {
                 .prepare_root_authorization(received)?;
             let root = app.unlock_local_root_platform_user().await?;
             let authorizing_app = Arc::clone(&app);
-            let authorized = tokio::task::spawn_blocking(move || {
+            let (authorized, root) = tokio::task::spawn_blocking(move || {
                 let approval = authorizing_app.pairing_approval();
-                let authorized = approval.authorize_with_root(root, prepared_authorization)?;
+                let (authorized, root) =
+                    approval.authorize_with_root(root, prepared_authorization)?;
                 authorizing_app
                     .activate_local_account()?
                     .ok_or(PairingApproverError::AccountNotInitialized)?;
-                Ok::<_, PairingApproverError>(authorized)
+                Ok::<_, PairingApproverError>((authorized, root))
             })
             .await
             .map_err(|_| PairingApproverError::BlockingTask)??;
-            Ok::<_, PairingApproverError>((destination, authorized))
+            Ok::<_, PairingApproverError>((destination, authorized, root))
         };
-        let (destination, authorized) = match authorizing.await {
+        let (destination, authorized, root) = match authorizing.await {
             Ok(authorized) => authorized,
             Err(error) => {
                 node.shutdown().await;
@@ -132,7 +133,8 @@ impl PairingApproverServer {
         {
             Ok(prepared) => prepared,
             Err(error) => {
-                let error = withdraw_after_pairing_error(&app, &authorized, error.into()).await;
+                let error =
+                    withdraw_after_pairing_error(&app, root, &authorized, error.into()).await;
                 node.shutdown().await;
                 return Err(error);
             }
@@ -201,11 +203,12 @@ impl PairingApproverServer {
         let report = match report_result {
             Ok(report) => report,
             Err(error) => {
-                let error = withdraw_after_pairing_error(&app, &authorized, error).await;
+                let error = withdraw_after_pairing_error(&app, root, &authorized, error).await;
                 let _ = router.shutdown().await;
                 return Err(error);
             }
         };
+        root.lock();
         Ok(Self { router, report })
     }
 
@@ -239,12 +242,13 @@ impl fmt::Debug for PairingApproverServer {
 
 async fn withdraw_after_pairing_error(
     app: &HubApp,
+    root: hub_crypto::RootVaultSession,
     authorized: &AuthorizedPairingDevice,
     pairing: PairingApproverError,
 ) -> PairingApproverError {
     match app
         .pairing_approval()
-        .withdraw_abandoned_pairing(authorized)
+        .withdraw_abandoned_pairing(root, authorized)
         .await
     {
         Ok(()) => pairing,
@@ -291,7 +295,7 @@ pub enum PairingApproverError {
     #[error(transparent)]
     ManifestAuthority(#[from] crate::ManifestAuthorityError),
     #[error(transparent)]
-    PairingClient(#[from] PairingClientError),
+    PairingClient(PairingClientError),
     #[error(transparent)]
     Approval(Box<PairingApprovalError>),
     #[error(transparent)]
@@ -314,5 +318,16 @@ pub enum PairingApproverError {
 impl From<PairingApprovalError> for PairingApproverError {
     fn from(error: PairingApprovalError) -> Self {
         Self::Approval(Box::new(error))
+    }
+}
+
+impl From<PairingClientError> for PairingApproverError {
+    fn from(error: PairingClientError) -> Self {
+        match error {
+            PairingClientError::SessionFinished => {
+                Self::Approval(Box::new(PairingApprovalError::CodeAlreadyUsed))
+            }
+            error => Self::PairingClient(error),
+        }
     }
 }

@@ -32,7 +32,8 @@ fn the_actual_root_ceremony_persists_the_small_seed_before_releasing_authorizati
         &f.store,
         |_| Some(owner_service().public_key()),
     )
-    .unwrap();
+    .unwrap()
+    .0;
     assert!(outcome.changed);
     let fragment = f
         .store
@@ -148,7 +149,8 @@ fn missing_service_pins_leave_slots_pending_without_blocking_root_pairing() {
         &f.store,
         |_| None,
     )
-    .unwrap();
+    .unwrap()
+    .0;
     assert!(outcome.changed);
     let after = f
         .store
