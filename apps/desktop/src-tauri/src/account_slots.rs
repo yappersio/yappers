@@ -434,6 +434,25 @@ impl AccountSlots {
         Ok(entry)
     }
 
+    /// The real slot-named directories under `accounts/` that the registry
+    /// does not name: what a removal cut short between dropping the entry and
+    /// wiping leaves behind. Pure logic; a start passes each path to
+    /// `hub_app::wipe_closed_data_dir` before any store opens.
+    pub fn unlisted_slot_dirs(&self) -> Result<Vec<PathBuf>, AccountSlotsError> {
+        let accounts_dir = self.accounts_dir();
+        Ok(slot_directories(&accounts_dir)?
+            .into_iter()
+            .filter(|slot| {
+                !self
+                    .registry
+                    .accounts
+                    .iter()
+                    .any(|entry| &entry.slot == slot)
+            })
+            .map(|slot| accounts_dir.join(slot))
+            .collect())
+    }
+
     /// The native route list. Every slot keeps its route; `notify` is its push
     /// choice, so "some slot has push on" is any `notify` in this list.
     #[must_use]
@@ -906,6 +925,61 @@ mod tests {
         let rebuilt = AccountSlots::open(rebuilt_root.path(), 1_800_000_002_000).unwrap();
         assert_eq!(rebuilt.active().slot, "0001020304050607");
         assert_eq!(rebuilt.active().created_at_ms, 0);
+    }
+
+    /// Item 4: a directory a removal left behind is listed for the start
+    /// sweep, and a valid registry never adopts it again.
+    #[test]
+    fn an_unlisted_slot_left_by_a_cut_short_removal_is_listed_and_never_adopted() {
+        let root = tempfile::tempdir().unwrap();
+        let mut slots = AccountSlots::open(root.path(), 0).unwrap();
+        let kept = slots.active().slot.clone();
+        let removed = slots.create_slot(0).unwrap().slot;
+        slots.remove_inactive(&slot(&removed)).unwrap();
+        let left = slots.slot_dir(&slot(&removed));
+        fs::write(left.join("deadhand.wipe"), b"HUBWIPE1").unwrap();
+
+        assert_eq!(slots.unlisted_slot_dirs().unwrap(), vec![left.clone()]);
+
+        let reopened = AccountSlots::open(root.path(), 0).unwrap();
+        assert!(reopened.entry(&slot(&removed)).is_none());
+        assert_eq!(reopened.accounts().len(), 1);
+        assert_eq!(reopened.active().slot, kept);
+        assert_eq!(reopened.unlisted_slot_dirs().unwrap(), vec![left]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unlisted_slot_symlink_is_never_listed() {
+        let root = tempfile::tempdir().unwrap();
+        let slots = AccountSlots::open(root.path(), 0).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(
+            outside.path(),
+            slots.accounts_dir().join("1011121314151617"),
+        )
+        .unwrap();
+
+        assert!(slots.unlisted_slot_dirs().unwrap().is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_unlisted_slot_junction_is_never_listed() {
+        let root = tempfile::tempdir().unwrap();
+        let slots = AccountSlots::open(root.path(), 0).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let junction = slots.accounts_dir().join("1011121314151617");
+        let created = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(outside.path())
+            .output()
+            .unwrap();
+        assert!(created.status.success());
+
+        assert!(slots.unlisted_slot_dirs().unwrap().is_empty());
+        fs::remove_dir(&junction).unwrap();
     }
 
     /// P8: the registry schema denies unknown fields and bounded values.
