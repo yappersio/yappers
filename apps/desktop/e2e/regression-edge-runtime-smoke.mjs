@@ -40,7 +40,7 @@ const harness = createRegressionFixture({
 });
 const {
   wait, clean, invoke, tryInvoke, snapshot, settle, createAccount, fixture,
-  remoteDevices, pairDevice, friend, createSpace, inviteToSpace, sendDm,
+  relaunch, remoteDevices, pairDevice, friend, createSpace, inviteToSpace, sendDm,
   restoreFromWords, removeDevices, describe, hardStop, dmTexts, spaceTexts, logicalState,
   corruptStore, startupCode, screenText,
 } = harness;
@@ -49,12 +49,7 @@ function check(id, step, operation) {
   if (only.size > 0 && !only.has(id)) return Promise.resolve(false);
   return harness.check(id, step, operation);
 }
-function killCdpListener(port) {
-  spawnSync("powershell.exe", [
-    "-NoProfile", "-NonInteractive", "-Command",
-    `$p=(Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1).OwningProcess; if ($p) { Stop-Process -Id $p -Force }`,
-  ], { stdio: "ignore", windowsHide: true });
-}
+
 
 
 await check("DEV-01", "pairing brings Spaces, channels and DM history", async () => {
@@ -1101,13 +1096,9 @@ await check("STA-01", "damaged database shows a code, Retry, then Start fresh ke
   assert.match(body, /Start fresh/i, "the screen has no Start fresh");
   const retried = await tryInvoke(A, "retry_startup_open");
   assert.equal(retried.ok, false, "Retry opened the damaged store");
-  await tryInvoke(A, "move_data_aside_and_restart");
-  await wait(() => A.child.exitCode !== null, "the app did not restart for Start fresh", 60_000);
-  // Tauri's restart re-execs outside the harness's job, on the same CDP port.
-  killCdpListener(A.port);
-  await f.forget("a");
-  await new Promise((resolve) => setTimeout(resolve, 500));
-  const restarted = await f.start("a");
+  const restarting = tryInvoke(A, "move_data_aside_and_restart");
+  const restarted = await relaunch(f, "a");
+  await restarting;
   await wait(async () => {
     const value = await tryInvoke(restarted, "get_app_snapshot");
     return value.ok && value.value.account.state === "uninitialized";

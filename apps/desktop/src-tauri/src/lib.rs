@@ -199,6 +199,11 @@ fn mobile_store_dir(app_data_dir: &std::path::Path) -> std::path::PathBuf {
 /// in a new process; iOS allows no relaunch, so the app ends and the next launch is a fresh
 /// start; the desktop restarts as before.
 pub(crate) async fn restart_app(app: &AppHandle) {
+    // H1: a harness run owns the restart and starts the client again itself.
+    #[cfg(feature = "runtime-e2e")]
+    if runtime_e2e::restart_exits() {
+        runtime_e2e::exit_for_restart();
+    }
     #[cfg(target_os = "android")]
     if !matches!(
         tauri::async_runtime::spawn_blocking(android_background::relaunch).await,

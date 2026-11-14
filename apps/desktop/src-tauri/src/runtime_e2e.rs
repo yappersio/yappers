@@ -17,6 +17,32 @@ pub(crate) fn background() -> bool {
     *BACKGROUND.get_or_init(|| std::env::var_os(BACKGROUND_ENV).is_some_and(|value| value == "1"))
 }
 
+/// H1: the harness owns restarts when this is `1`; the app exits with
+/// [`RESTART_EXIT_CODE`] instead of re-execing outside the harness's job.
+#[cfg(feature = "runtime-e2e")]
+const RESTART_EXITS_ENV: &str = "HUB_E2E_RESTART_EXITS";
+/// H1: the process exit a harness restart produces, distinct from a crash.
+#[cfg(feature = "runtime-e2e")]
+pub(crate) const RESTART_EXIT_CODE: i32 = 75;
+
+/// H1: whether a harness restart should exit instead of re-execing.
+#[cfg(feature = "runtime-e2e")]
+pub(crate) fn restart_exits() -> bool {
+    restart_exits_value(std::env::var_os(RESTART_EXITS_ENV).as_deref())
+}
+
+#[cfg(feature = "runtime-e2e")]
+fn restart_exits_value(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|value| value == "1")
+}
+
+/// H1: ends this process with the harness restart code (the harness then
+/// starts the same client on the same data dir).
+#[cfg(feature = "runtime-e2e")]
+pub(crate) fn exit_for_restart() -> ! {
+    std::process::exit(RESTART_EXIT_CODE);
+}
+
 /// Opens a window unfocused, unfocusable, outside the taskbar and off every screen. Its first
 /// show then does not activate it, and it stays shown: WebView2 can stop producing frames for a
 /// hidden or minimised window.
@@ -407,6 +433,15 @@ pub(crate) fn capture_notice(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "runtime-e2e")]
+    #[test]
+    fn only_the_value_one_owns_a_restart() {
+        assert!(restart_exits_value(Some(std::ffi::OsStr::new("1"))));
+        assert!(!restart_exits_value(Some(std::ffi::OsStr::new("0"))));
+        assert!(!restart_exits_value(None));
+        assert_eq!(RESTART_EXIT_CODE, 75);
+    }
 
     #[test]
     fn a_backup_path_is_consumed_once_and_can_be_cleared() {
