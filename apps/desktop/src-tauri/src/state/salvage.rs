@@ -162,11 +162,23 @@ struct SourceRequest {
     source: String,
 }
 
+/// Whether `candidate` is a moved-aside sibling of `data_dir`: the same rule deletion uses, so a
+/// request can never point the job at another folder or another tree.
+fn is_moved_aside_sibling(data_dir: &Path, candidate: &Path) -> bool {
+    let (Some(parent), Some(name)) = (candidate.parent(), candidate.file_name()) else {
+        return false;
+    };
+    let (Some(data_parent), Some(data_name)) = (data_dir.parent(), data_dir.file_name()) else {
+        return false;
+    };
+    parent == data_parent && is_moved_aside_name(data_name, name)
+}
+
 fn read_source_request(data_dir: &Path) -> Option<PathBuf> {
     let bytes = fs::read(data_dir.join(SOURCE_FILE)).ok()?;
     let request: SourceRequest = serde_json::from_slice(&bytes).ok()?;
     let source = PathBuf::from(request.source);
-    source.is_dir().then_some(source)
+    (source.is_dir() && is_moved_aside_sibling(data_dir, &source)).then_some(source)
 }
 
 fn write_source_request(data_dir: &Path, source: &Path) -> std::io::Result<()> {
@@ -513,19 +525,7 @@ impl DesktopState {
     pub(crate) fn delete_old_data(&self, path: &str) -> Result<(), SalvageCommandError> {
         let directory = data_dir(self);
         let candidate = PathBuf::from(path);
-        let parent = candidate
-            .parent()
-            .ok_or(SalvageCommandError::new("salvage_path_refused"))?;
-        let name = candidate
-            .file_name()
-            .ok_or(SalvageCommandError::new("salvage_path_refused"))?;
-        let data_parent = directory
-            .parent()
-            .ok_or(SalvageCommandError::new("salvage_path_refused"))?;
-        let data_name = directory
-            .file_name()
-            .ok_or(SalvageCommandError::new("salvage_path_refused"))?;
-        if parent != data_parent || !is_moved_aside_name(data_name, name) {
+        if !is_moved_aside_sibling(&directory, &candidate) {
             return Err(SalvageCommandError::new("salvage_path_refused"));
         }
         let metadata = fs::symlink_metadata(&candidate)
@@ -1126,6 +1126,27 @@ mod tests {
         let status = status_from_source(resolve_source(directory.path()));
         assert_eq!(status.state, "unavailable");
         assert!(status.source.is_none());
+    }
+
+    #[test]
+    fn a_source_request_must_name_a_moved_aside_sibling() {
+        let parent = tempfile::tempdir().unwrap();
+        let data = parent.path().join("data");
+        fs::create_dir_all(&data).unwrap();
+        let moved = parent.path().join("data.moved-20260101-000000");
+        fs::create_dir_all(&moved).unwrap();
+        write_source_request(&data, &moved).unwrap();
+        assert_eq!(read_source_request(&data), Some(moved.clone()));
+
+        let elsewhere = tempfile::tempdir().unwrap();
+        fs::create_dir_all(elsewhere.path().join("data.moved-20260102-000000")).unwrap();
+        write_source_request(&data, elsewhere.path()).unwrap();
+        assert_eq!(read_source_request(&data), None);
+
+        let named_wrong = parent.path().join("some-other-folder");
+        fs::create_dir_all(&named_wrong).unwrap();
+        write_source_request(&data, &named_wrong).unwrap();
+        assert_eq!(read_source_request(&data), None);
     }
 
     #[test]
