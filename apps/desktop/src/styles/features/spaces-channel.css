@@ -1354,14 +1354,14 @@
    Space) sets the channels and the voice side by side. */
 .hub-scope-spaces-dashboard.hub-part-body {
   display: grid;
+  flex: 1 1 auto;
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: var(--hub-space-3) var(--hub-gap-section);
-  padding: var(--hub-space-3) var(--hub-space-4) var(--hub-space-4);
+  padding: var(--hub-space-3) var(--hub-space-4) var(--hub-space-3);
 }
 
-.hub-scope-spaces-dashboard.hub-part-body > :is(.hub-part-facts, .hub-part-activity,
-  .hub-part-mentions-note) {
+.hub-scope-spaces-dashboard.hub-part-body > :is(.hub-part-activity, .hub-part-mentions-note) {
   grid-column: 1 / -1;
 }
 
@@ -1382,6 +1382,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--hub-space-1) var(--hub-space-3);
+  padding: 0 var(--hub-space-4) var(--hub-space-4);
   color: var(--hub-text-secondary);
 }
 
