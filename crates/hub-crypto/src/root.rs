@@ -8,7 +8,7 @@ use hub_core::{
     manifest::{DeviceManifestCheckpoint, DeviceManifestCheckpointUnsigned},
     wire::Ed25519PublicKey,
 };
-use zeroize::Zeroizing;
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::{
     CryptoError,
@@ -19,6 +19,9 @@ use crate::{
 pub struct RootSigningKey {
     signing_key: SigningSecret,
 }
+
+// The only field is a signing secret that zeroizes on drop (see provider.rs).
+impl ZeroizeOnDrop for RootSigningKey {}
 
 impl RootSigningKey {
     /// Crate-private mailbox transcript signing; public callers use typed mailbox issuance.

@@ -13,13 +13,16 @@ use hpke::{
 };
 use hub_core::wire::{Ed25519PublicKey, Ed25519Signature, X25519PublicKey};
 use rand_core::{CryptoRng, TryCryptoRng, TryRng};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::{CryptoError, EntropySource};
 
 const HPKE_KEY_SLOT_INFO: &[u8] = b"hub.hpke-key-slot.v1";
 
 pub(crate) struct SigningSecret(SigningKey);
+
+// ed25519-dalek's "zeroize" feature gives SigningKey a zeroizing Drop.
+impl ZeroizeOnDrop for SigningSecret {}
 
 impl SigningSecret {
     pub(crate) fn from_seed(seed: Zeroizing<[u8; 32]>) -> Self {
@@ -64,6 +67,9 @@ pub(crate) struct HpkeRecipientSecret {
     secret_key: Zeroizing<[u8; 32]>,
     public_key: X25519PublicKey,
 }
+
+// The secret is a Zeroizing buffer; the public key is not secret.
+impl ZeroizeOnDrop for HpkeRecipientSecret {}
 
 impl HpkeRecipientSecret {
     pub(crate) fn from_ikm(ikm: Zeroizing<[u8; 32]>) -> Self {

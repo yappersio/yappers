@@ -6,7 +6,10 @@ use hub_core::{
 
 use super::*;
 use super::{payload::encode_root_payload, types::MAX_MEMORY_KIB};
-use crate::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
+use crate::{
+    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
+    RootSigningKey,
+};
 
 use std::{collections::HashMap, sync::Mutex};
 
@@ -24,16 +27,19 @@ const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
 /// B3: an account switch drops the vault sessions it opened, and every
-/// secret they hold zeroizes as it goes.
+/// secret they hold zeroizes as it goes. The session markers are hand-written,
+/// so the test asserts their real secret field types, not the markers
+/// themselves: `RootVaultSession` holds `AccountMnemonic` and `RootSigningKey`,
+/// `DeviceVaultSession` holds `DeviceKeyBundle` and `IrohEndpointSecret`.
 #[test]
 fn vault_sessions_zeroize_their_secrets_on_drop() {
     fn assert_zeroized<T: zeroize::ZeroizeOnDrop>() {}
+    assert_zeroized::<AccountMnemonic>();
+    assert_zeroized::<RootSigningKey>();
+    assert_zeroized::<DeviceKeyBundle>();
+    assert_zeroized::<IrohEndpointSecret>();
     assert_zeroized::<RootVaultSession>();
     assert_zeroized::<DeviceVaultSession>();
-    // The field types the sessions rely on.
-    assert_zeroized::<bip39::Mnemonic>();
-    assert_zeroized::<ed25519_dalek::SigningKey>();
-    assert_zeroized::<Zeroizing<[u8; 32]>>();
 }
 
 #[test]
