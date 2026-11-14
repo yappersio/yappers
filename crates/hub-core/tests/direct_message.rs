@@ -9,7 +9,21 @@ use hub_core::{
 };
 
 fn vector(name: &str) -> Vec<u8> {
-    let hex = include_str!("../../../testdata/wire-v1/direct-message-vectors.txt")
+    vector_in(
+        include_str!("../../../testdata/wire-v1/direct-message-vectors.txt"),
+        name,
+    )
+}
+
+fn pin_vector(name: &str) -> Vec<u8> {
+    vector_in(
+        include_str!("../../../testdata/wire-v1/dm-pin-vectors.txt"),
+        name,
+    )
+}
+
+fn vector_in(source: &str, name: &str) -> Vec<u8> {
+    let hex = source
         .lines()
         .find_map(|line| {
             line.strip_prefix(name)
@@ -422,6 +436,70 @@ fn edit_and_delete_match_golden_bytes_and_round_trip() {
         encode_canonical_body(&maximum).unwrap().len(),
         DIRECT_MESSAGE_REACTION_BYTES
     );
+}
+
+/// #142: a pin record names its target and carries the pin flag, pinned or
+/// unpinned, with an ignorable extension region.
+#[test]
+fn a_direct_message_pin_round_trips_and_names_its_target() {
+    assert_eq!(
+        DIRECT_MESSAGE_PIN_CONTENT_TYPE,
+        "application/vnd.hub.direct-message-pin.v1"
+    );
+    for pinned in [true, false] {
+        let pin = DirectMessagePin {
+            version: WireVersion::new(),
+            target: DeliveryId::from_bytes([5; 16]),
+            pinned,
+            ext: Default::default(),
+        };
+        let encoded = encode_canonical_body(&pin).unwrap();
+        assert_eq!(encoded.len(), DIRECT_MESSAGE_PIN_BYTES);
+        assert_eq!(
+            encoded,
+            pin_vector(if pinned { "pin.pinned" } else { "pin.unpinned" })
+        );
+        assert_eq!(
+            decode_canonical_body::<DirectMessagePin>(&encoded).unwrap(),
+            pin
+        );
+        let mut even = encoded;
+        even.extend([3, 2, 1, 0xaa]);
+        let preserved = decode_canonical_body::<DirectMessagePin>(&even).unwrap();
+        assert_eq!(encode_canonical_body(&preserved).unwrap(), even);
+    }
+    let mut critical = encode_canonical_body(&DirectMessagePin {
+        version: WireVersion::new(),
+        target: DeliveryId::from_bytes([5; 16]),
+        pinned: true,
+        ext: Default::default(),
+    })
+    .unwrap();
+    critical.extend([2, 3, 0]);
+    assert!(matches!(
+        decode_canonical_body::<DirectMessagePin>(&critical),
+        Err(hub_core::codec::CanonicalWireError::Unknown(
+            hub_core::codec::UnknownPart::CriticalField(3)
+        ))
+    ));
+}
+
+/// #142: a pin of no delivery is invalid on encode and decode.
+#[test]
+fn a_direct_message_pin_with_a_zero_target_is_invalid() {
+    let pin = DirectMessagePin {
+        version: WireVersion::new(),
+        target: DeliveryId::from_bytes([0; 16]),
+        pinned: true,
+        ext: Default::default(),
+    };
+    assert_eq!(
+        pin.validate_shape(),
+        Err(DirectMessagePinError::InvalidTarget)
+    );
+    assert!(encode_canonical_body(&pin).is_err());
+    let bytes = postcard::to_allocvec(&pin).unwrap();
+    assert!(decode_canonical_body::<DirectMessagePin>(&bytes).is_err());
 }
 
 #[test]

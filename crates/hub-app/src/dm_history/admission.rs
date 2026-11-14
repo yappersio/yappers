@@ -168,6 +168,8 @@ pub(super) async fn apply_entry(
             read.through_created_at_ms,
             now,
         )?,
+        // #142's pin row is applied by the pin slice.
+        DecodedDmHistoryEntry::Pin(_) => false,
     };
     Ok(changed)
 }

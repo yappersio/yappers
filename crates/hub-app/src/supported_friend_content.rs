@@ -332,6 +332,15 @@ mod tests {
         }
     }
 
+    /// #142: the pin type is hyphenated, not under the direct-message type
+    /// prefix, so a reader without it parks it and shows no placeholder row.
+    #[test]
+    fn the_pin_content_type_shows_no_placeholder_on_a_reader_without_it() {
+        let pin = hub_core::direct_message::DIRECT_MESSAGE_PIN_CONTENT_TYPE;
+        assert!(!shows_placeholder(pin));
+        assert!(!pin.starts_with(VISIBLE_UNKNOWN_PREFIX));
+    }
+
     /// R5: a new DM and a friend request wake as mail, a call offer rings, and every other packet
     /// (edits, reactions, call controls, friend decisions, profile cards) wakes nobody.
     #[test]
