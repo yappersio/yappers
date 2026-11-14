@@ -755,7 +755,7 @@ macro_rules! open_u16_registry {
     (
         $(#[$meta:meta])*
         $name:ident {
-            $($(#[$constant_meta:meta])* $constant:ident = $code:literal),+ $(,)?
+            $($constant:ident = $code:literal),+ $(,)?
         }
         $(reserved [$($reserved:literal),+ $(,)?])?
     ) => {
@@ -764,8 +764,7 @@ macro_rules! open_u16_registry {
         pub struct $name(u16);
 
         impl $name {
-            $($(#[$constant_meta])*
-            #[doc = concat!("Registry code `", stringify!($constant), "`.")]
+            $(#[doc = concat!("Registry code `", stringify!($constant), "`.")]
             pub const $constant: Self = Self($code);)+
 
             /// Retired codes: they never decode and are never reused.
@@ -994,9 +993,9 @@ closed_u16_registry!(
         PROTOCOL_ERROR = 4,
     }
 );
-open_u16_registry!(
+closed_u16_registry!(
     /// Authorization scope for one live-audio session. Code 2, the retired legacy room audio, is
-    /// reserved. Open: a code this build does not know is `Unknown(Kind)`, critical.
+    /// reserved.
     AudioScopeKind {
         DIRECT = 1,
     }
@@ -1042,9 +1041,8 @@ impl AudioCodecProfile {
         self.is_video() || self.is_stream_audio()
     }
 }
-open_u16_registry!(
-    /// Durable rejection reason for a live-audio offer. Open: a code this
-    /// build does not know is read as `DECLINED`.
+closed_u16_registry!(
+    /// Durable rejection reason for a live-audio offer.
     AudioRejectReason {
         DECLINED = 1,
         BUSY = 2,
@@ -1053,22 +1051,8 @@ open_u16_registry!(
         EXPIRED = 5,
     }
 );
-
-impl AudioRejectReason {
-    /// This reason, or `DECLINED` for a code a later build named.
-    #[must_use]
-    pub const fn effective(self) -> Self {
-        if self.is_known() {
-            self
-        } else {
-            Self::DECLINED
-        }
-    }
-}
-
-open_u16_registry!(
-    /// Durable stop reason for a live-audio session. Open: a code this build
-    /// does not know is read as `CANCELLED`.
+closed_u16_registry!(
+    /// Durable stop reason for a live-audio session.
     AudioStopReason {
         CANCELLED = 1,
         AUTHORITY_CHANGED = 2,
@@ -1077,18 +1061,6 @@ open_u16_registry!(
         DEVICE_LOST = 5,
     }
 );
-
-impl AudioStopReason {
-    /// This reason, or `CANCELLED` for a code a later build named.
-    #[must_use]
-    pub const fn effective(self) -> Self {
-        if self.is_known() {
-            self
-        } else {
-            Self::CANCELLED
-        }
-    }
-}
 open_u16_registry!(
     /// Friendship decisions disclosed to the peer.
     FriendDecisionKind {

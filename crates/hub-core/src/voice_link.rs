@@ -110,22 +110,17 @@ impl VoiceLinkRole {
 open_u16_registry!(
     /// Voice link close registry. Codes 3, 6 and 8 are unassigned, so the
     /// codes both registries share keep the values of `RoomScopedCloseCode`.
-    /// Open: a code this build does not know is read as `PROTOCOL`.
+    /// `DONE` ends the link; `UNAUTHORIZED` refuses a peer outside the voice
+    /// channel or behind a block; `PROTOCOL` and `VERSION` refuse it;
+    /// `BUSY` carries `retry_after_ms`; `TIMEOUT` is three missed
+    /// heartbeats. Open: a code this build does not know is read as
+    /// `PROTOCOL`.
     VoiceLinkCloseReason {
-        /// The sender ends the link: it left the channel, or the link is no
-        /// longer wanted.
         DONE = 1,
-        /// The peer is not, or no longer, a participant of the sender's voice
-        /// channel with voice standing, or a block stands between them.
         UNAUTHORIZED = 2,
-        /// The peer broke the link protocol.
         PROTOCOL = 4,
-        /// The peer spoke another wire version.
         VERSION = 5,
-        /// The sender holds as many links as it may; `retry_after_ms` says when
-        /// to try again.
         BUSY = 7,
-        /// The peer sent nothing for three heartbeat intervals.
         TIMEOUT = 9,
     }
 );

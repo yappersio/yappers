@@ -11,7 +11,7 @@ use hub_core::{
         AudioScope, AudioScopeKind, AudioSessionContext, AudioStop, AudioStopReason,
         derive_audio_admission_capability_id, is_audio_control_content_type,
     },
-    codec::{CanonicalBody, CanonicalWireError, UnknownPart, decode_canonical_body},
+    codec::{CanonicalBody, decode_canonical_body},
     ids::{AccountId, AudioSessionId, DeviceId, ManifestId, PacketId, RoomId, RoomOperationId},
     limits::{
         AUDIO_CHANNELS, AUDIO_CONTROL_BODY_BYTES, AUDIO_CONTROL_TTL_MS, AUDIO_FRAME_DURATION_MS,
@@ -42,14 +42,14 @@ fn audio_controls_round_trip_with_exact_roles() {
 }
 
 #[test]
-fn audio_primitives_and_open_registries_are_exact() {
+fn audio_primitives_and_closed_registries_are_exact() {
     assert_eq!(AudioSessionId::BYTE_LEN, 16);
     assert_eq!(AudioAdmissionSecret::BYTE_LEN, 32);
     assert_eq!(AudioScopeKind::DIRECT.code(), 1);
     // Code 2, the retired legacy room audio, is reserved: it never decodes and is never reused.
     assert_eq!(AudioScopeKind::RESERVED, &[2]);
     assert!(AudioScopeKind::is_reserved(2));
-    assert_eq!(AudioScopeKind::from_code(2), None);
+    assert!(AudioScopeKind::from_code(2).is_err());
     assert!(postcard::from_bytes::<AudioScopeKind>(&[2]).is_err());
     assert_eq!(AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS.code(), 1);
     assert_eq!(AudioCodecProfile::H264_ANNEXB.code(), 2);
@@ -66,42 +66,15 @@ fn audio_primitives_and_open_registries_are_exact() {
     assert_eq!(AudioStopReason::CANCELLED.code(), 1);
     assert_eq!(AudioStopReason::PROTOCOL_ERROR.code(), 4);
     assert_eq!(AudioStopReason::DEVICE_LOST.code(), 5);
-    // Later scope, reject and stop codes decode; the scope one is critical and
-    // the reasons read as their generic code.
-    let future_scope: AudioScopeKind = postcard::from_bytes(&[3]).unwrap();
-    assert!(!future_scope.is_known());
-    let reject_reason: AudioRejectReason = postcard::from_bytes(&[6]).unwrap();
-    assert!(!reject_reason.is_known());
-    assert_eq!(reject_reason.effective(), AudioRejectReason::DECLINED);
-    let stop_reason: AudioStopReason = postcard::from_bytes(&[6]).unwrap();
-    assert!(!stop_reason.is_known());
-    assert_eq!(stop_reason.effective(), AudioStopReason::CANCELLED);
+    assert!(postcard::from_bytes::<AudioScopeKind>(&[0]).is_err());
     // The codec registry is open: a newer peer's codec decodes, unknown, and cannot be watched.
     assert!(
         !postcard::from_bytes::<AudioCodecProfile>(&[6])
             .unwrap()
             .is_known()
     );
-
-    // A body naming a scope kind this build does not know is unknown, never
-    // malformed.
-    let mut offer = offer();
-    offer.context.scope.kind = future_scope;
-    assert!(matches!(
-        encode_canonical_body(&offer),
-        Err(CanonicalWireError::Unknown(UnknownPart::Kind(3)))
-    ));
-    let mut reject = reject();
-    reject.reason = reject_reason;
-    let encoded = encode_canonical_body(&reject).unwrap();
-    assert_eq!(
-        decode_canonical_body::<AudioReject>(&encoded).unwrap(),
-        reject
-    );
-    let mut stop = stop();
-    stop.reason = stop_reason;
-    let encoded = encode_canonical_body(&stop).unwrap();
-    assert_eq!(decode_canonical_body::<AudioStop>(&encoded).unwrap(), stop);
+    assert!(postcard::from_bytes::<AudioRejectReason>(&[6]).is_err());
+    assert!(postcard::from_bytes::<AudioStopReason>(&[6]).is_err());
 }
 
 #[test]
