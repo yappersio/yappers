@@ -3101,6 +3101,35 @@ mod tests {
         assert_eq!(walked, TOTAL);
     }
 
+    /// The encoded size of the largest closure the existing scale fixture
+    /// builds: the same `MAX_SCOPED_LOG_ACTIONS + 50` chain as
+    /// `a_scope_past_the_work_limit_walks_through_the_scope_reader` -- the
+    /// two records a member of a full 5,000-member Space produces. If this
+    /// fits the phone cache, an oversized closure is not a real admission
+    /// pattern, so refusing to cache one is correct.
+    #[test]
+    fn the_largest_scale_fixture_closure_fits_the_phone_closure_cache() {
+        const PHONE_CLOSURE_CACHE_BYTES: usize = 16 * 1024 * 1024;
+        const TOTAL: u64 = MAX_SCOPED_LOG_ACTIONS as u64 + 50;
+        let account = Account::new(FIRST_MNEMONIC, 1, 1);
+        let closure = message_chain(&account, TOTAL);
+
+        let encoded: usize = closure
+            .iter()
+            .map(|operation| encode_canonical_body(operation).unwrap().len())
+            .sum();
+        let cached = encoded + closure.len() * CACHED_OPERATION_OVERHEAD_BYTES;
+        eprintln!(
+            "largest scale fixture closure: {TOTAL} operations, {encoded} encoded bytes, \
+             {cached} cached bytes"
+        );
+        assert!(
+            cached <= PHONE_CLOSURE_CACHE_BYTES,
+            "the largest scale fixture closure costs {cached} bytes, over the \
+             {PHONE_CLOSURE_CACHE_BYTES}-byte phone cache"
+        );
+    }
+
     #[test]
     fn work_limit_still_errors_through_the_cache() {
         let dir = tempfile::tempdir().unwrap();

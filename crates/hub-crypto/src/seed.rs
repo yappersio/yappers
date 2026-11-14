@@ -6,7 +6,7 @@ use bip39::{Language, Mnemonic};
 use hkdf::Hkdf;
 use hub_core::{ids::RecoveryTopicId, wire::RecoveryCapability};
 use sha2::Sha256;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::{CryptoError, EntropySource, RootSigningKey};
 
@@ -103,8 +103,10 @@ impl AccountMnemonic {
     /// Purpose-separated account-export key. Never exported outside Crypto.
     pub(crate) fn derive_account_backup_key(&self) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
         let seed = Zeroizing::new(self.0.to_seed_normalized(""));
-        let (mut prk, hkdf) = Hkdf::<Sha256>::extract(Some(ACCOUNT_BACKUP_HKDF_SALT), &seed[..]);
-        prk.as_mut_slice().zeroize();
+        // SEC-7: `Hkdf::new` drops the extract copy instead of returning it;
+        // the SHA-256 cores that hold the HMAC key are `ZeroizeOnDrop`
+        // (sha2's zeroize feature).
+        let hkdf = Hkdf::<Sha256>::new(Some(ACCOUNT_BACKUP_HKDF_SALT), &seed[..]);
         let mut key = Zeroizing::new([0_u8; 32]);
         hkdf.expand(ACCOUNT_BACKUP_HKDF_INFO, &mut key[..])
             .map_err(|_| CryptoError::RootDerivationFailed)?;
@@ -122,8 +124,8 @@ impl AccountMnemonic {
 
     pub fn derive_recovery_material(&self) -> Result<AccountRecoveryMaterial, CryptoError> {
         let seed = Zeroizing::new(self.0.to_seed_normalized(""));
-        let (mut prk, hkdf) = Hkdf::<Sha256>::extract(Some(RECOVERY_HKDF_SALT), &seed[..]);
-        prk.as_mut_slice().zeroize();
+        // SEC-7: see `derive_account_backup_key`.
+        let hkdf = Hkdf::<Sha256>::new(Some(RECOVERY_HKDF_SALT), &seed[..]);
 
         let mut capability = Zeroizing::new([0_u8; RecoveryCapability::BYTE_LEN]);
         hkdf.expand(RECOVERY_CAPABILITY_HKDF_INFO, &mut capability[..])
@@ -150,8 +152,9 @@ impl fmt::Debug for AccountMnemonic {
 }
 
 fn root_from_seed(seed: &[u8]) -> Result<RootSigningKey, CryptoError> {
-    let (mut prk, hkdf) = Hkdf::<Sha256>::extract(Some(ROOT_HKDF_SALT), seed);
-    prk.as_mut_slice().zeroize();
+    // SEC-7: `Hkdf::new` drops the extract copy instead of returning it; the
+    // SHA-256 cores that hold the HMAC key are `ZeroizeOnDrop`.
+    let hkdf = Hkdf::<Sha256>::new(Some(ROOT_HKDF_SALT), seed);
     let mut root_seed = Zeroizing::new([0_u8; 32]);
     hkdf.expand(ROOT_HKDF_INFO, &mut root_seed[..])
         .map_err(|_| CryptoError::RootDerivationFailed)?;
@@ -177,6 +180,14 @@ mod tests {
         RECOVERY_TOPIC_HKDF_INFO, ROOT_HKDF_INFO, ROOT_HKDF_SALT,
     };
     use crate::RootSigningKey;
+
+    /// SEC-7: the SHA-256 state behind every `Hkdf` wipes its key when it
+    /// drops, from sha2's `zeroize` feature.
+    #[test]
+    fn the_hkdf_hash_state_is_zeroize_on_drop() {
+        fn assert_zeroized<T: zeroize::ZeroizeOnDrop>() {}
+        assert_zeroized::<Sha256>();
+    }
 
     #[test]
     fn account_root_domain_labels_are_exact_and_purpose_separated() {

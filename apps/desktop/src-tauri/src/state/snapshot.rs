@@ -2,6 +2,7 @@
 //! builds it (code review C20, moved from `state.rs` unchanged).
 
 use super::*;
+use hub_core::sync::LockExt;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -229,7 +230,7 @@ impl DesktopState {
                     &self.app,
                     account,
                     now_ms()?,
-                    lock_unpoisoned(&self.friend_invite).clone(),
+                    self.friend_invite.lock_unpoisoned().clone(),
                     self.joiner_pairing_snapshot()?,
                     &self.device_book,
                 )?

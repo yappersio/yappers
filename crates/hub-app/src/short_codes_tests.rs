@@ -549,7 +549,7 @@ async fn a_friend_code_stands_for_the_invite_and_a_request_goes_out() {
             .short_codes()
             .friend_code(&registry, &invite, NOW_MS + 1_000)
             .await,
-        Ok(code),
+        Ok(code.clone()),
         "the kept code is the one handed out again"
     );
 
@@ -689,13 +689,13 @@ async fn a_short_friend_code_expires_after_a_day_and_is_made_anew() {
             .await
             .is_ok()
     );
-    assert_eq!(codes.current_friend_code(ends - 1), Ok(Some(code)));
+    assert_eq!(codes.current_friend_code(ends - 1), Ok(Some(code.clone())));
     assert_eq!(codes.current_friend_code(ends), Ok(None));
 
     let due = ends - crate::FRIEND_CODE_RENEW_BEFORE_MS;
     let report = codes.republish(&registry, due - 1).await.unwrap();
     assert!(!report.renewed_friend_code);
-    assert_eq!(codes.current_friend_code(due - 1), Ok(Some(code)));
+    assert_eq!(codes.current_friend_code(due - 1), Ok(Some(code.clone())));
     let report = codes.republish(&registry, due).await.unwrap();
     assert!(report.renewed_friend_code);
     let renewed = codes.current_friend_code(due).unwrap().unwrap();
@@ -954,7 +954,7 @@ async fn kept_codes_survive_a_restart_and_come_back_when_republished() {
     drop(app);
     let reopened = HubApp::open(Some(directory.path())).unwrap();
     let codes = reopened.short_codes();
-    assert_eq!(codes.current_friend_code(NOW_MS), Ok(Some(friend)));
+    assert_eq!(codes.current_friend_code(NOW_MS), Ok(Some(friend.clone())));
     assert_eq!(
         codes.space_codes(lasting.room_id, NOW_MS).unwrap(),
         vec![lasting]
@@ -1003,7 +1003,7 @@ async fn a_rotated_friend_code_replaces_the_old_one() {
         .await
         .unwrap();
     assert_ne!(old, new);
-    assert_eq!(codes.current_friend_code(NOW_MS), Ok(Some(new)));
+    assert_eq!(codes.current_friend_code(NOW_MS), Ok(Some(new.clone())));
 
     registry.clear();
     codes.republish(&registry, NOW_MS).await.unwrap();

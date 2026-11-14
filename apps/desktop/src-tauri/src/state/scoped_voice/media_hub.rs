@@ -16,10 +16,11 @@
 //! most [`MAX_PEER_VOLUMES`]. A change may apply without being saved -- while
 //! a slider is dragged -- and is saved once it settles.
 
+use hub_core::sync::LockExt;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Mutex, MutexGuard},
 };
 
 use hub_app::{MAX_PEER_GAIN_PERCENT, PeerVolume, VoiceMediaSettings, VoiceTuning};
@@ -113,7 +114,7 @@ impl MediaHub {
     }
 
     fn state(&self) -> MutexGuard<'_, HubState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.lock_unpoisoned()
     }
 
     /// Brings `media` under the hub: it is tuned and given every volume now,

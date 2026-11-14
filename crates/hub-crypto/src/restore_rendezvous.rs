@@ -37,7 +37,7 @@ use hub_core::{
     wire::{Ed25519PublicKey, WireVersion},
 };
 use sha2::Sha256;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::{
     CryptoError, DeviceKeyBundle, EntropySource,
@@ -67,8 +67,9 @@ pub struct RestoreRendezvousSecrets {
 impl RestoreRendezvousSecrets {
     /// Derives the secrets from the BIP39 seed of `account`'s recovery words.
     pub(crate) fn derive(seed: &[u8], account: AccountId) -> Result<Self, CryptoError> {
-        let (mut prk, hkdf) = Hkdf::<Sha256>::extract(Some(RENDEZVOUS_HKDF_SALT), seed);
-        prk.as_mut_slice().zeroize();
+        // SEC-7: `Hkdf::new` drops the extract copy; the SHA-256 cores that
+        // hold the HMAC key are `ZeroizeOnDrop`.
+        let hkdf = Hkdf::<Sha256>::new(Some(RENDEZVOUS_HKDF_SALT), seed);
         let expand = |info: &[u8]| {
             let mut output = Zeroizing::new([0_u8; 32]);
             hkdf.expand(info, &mut output[..])

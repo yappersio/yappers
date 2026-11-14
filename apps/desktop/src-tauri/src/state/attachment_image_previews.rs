@@ -12,10 +12,11 @@ use super::{
     },
     clean_images,
     dm_attachments::DmAttachmentErrorKind,
-    lock_unpoisoned, now_ms,
+    now_ms,
     scoped_spaces::ScopedErrorKind,
 };
 use hub_app::{CLEAN_IMAGE_INLINE_EDGE, attachment_inline_image_is_bounded};
+use hub_core::sync::LockExt;
 
 /// The clean copy of an inline GIF or WebP: a GIF as a fresh animation
 /// within the frame budget (or its first frame, past it), a static WebP after
@@ -93,7 +94,9 @@ impl DesktopState {
                 return Err(DesktopStateError::SpaceAttachmentSelectionInvalid);
             }
         }
-        let selected = lock_unpoisoned(&self.attachment_selections)
+        let selected = self
+            .attachment_selections
+            .lock_unpoisoned()
             .thumbnail_file(
                 &selection_token,
                 account,
@@ -124,7 +127,9 @@ impl DesktopState {
         {
             return Err(DesktopStateError::SpaceAttachmentSelectionInvalid);
         }
-        let current = lock_unpoisoned(&self.attachment_selections)
+        let current = self
+            .attachment_selections
+            .lock_unpoisoned()
             .thumbnail_file(
                 &selection_token,
                 account,

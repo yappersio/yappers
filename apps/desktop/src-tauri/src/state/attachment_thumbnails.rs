@@ -1,6 +1,7 @@
 //! Read-only, target-bound thumbnails for picked or downloaded DM and Space files.
 //! A preview never acquires, consumes or prunes its selection.
 
+use hub_core::sync::LockExt;
 use std::{fs::File, io::Read};
 
 use hub_app::{ATTACHMENT_THUMBNAIL_INPUT_MAX_BYTES, AttachmentThumbnail, attachment_thumbnail};
@@ -14,7 +15,7 @@ use super::{
         parse_room_id,
     },
     dm_attachments::DmAttachmentErrorKind,
-    lock_unpoisoned, now_ms, parse_account_id,
+    now_ms, parse_account_id,
     scoped_spaces::ScopedErrorKind,
 };
 
@@ -252,7 +253,9 @@ impl DesktopState {
         let account_id = self
             .event_account_id()
             .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
-        let selected = lock_unpoisoned(&self.attachment_selections)
+        let selected = self
+            .attachment_selections
+            .lock_unpoisoned()
             .thumbnail_file(
                 &selection_token,
                 account_id,
@@ -273,7 +276,9 @@ impl DesktopState {
         if self.event_account_id() != Some(account_id) {
             return Err(DesktopStateError::SpaceAttachmentSelectionInvalid);
         }
-        let current = lock_unpoisoned(&self.attachment_selections)
+        let current = self
+            .attachment_selections
+            .lock_unpoisoned()
             .thumbnail_file(
                 &selection_token,
                 account_id,
