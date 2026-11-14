@@ -16,6 +16,9 @@ import { metadataInboxEvent, type InboxEvent, type InboxItem } from "./inboxMode
 import type { Delivery } from "./notificationDecision";
 import type { Notice } from "./notificationText";
 import { logSuppressed } from "./notificationGateLog";
+import { lockedChatKeys } from "../../features/chatLock/chatLockStore";
+import { sourceIsLocked } from "../../features/chatLock/chatLockPurge";
+import { chatLockStore } from "../../features/chatLock/chatLockStore";
 export type InboxDeliverySink = (
   event: InboxItem,
   delivery: Delivery | null | undefined,
@@ -71,6 +74,10 @@ export function publishInboxEvent(
     return logSuppressed(event.kind, "kind_disabled");
   const prefs = notificationPreferencesStore.getState().preferences;
   const source = event.source;
+  // #173: a locked chat's row never enters the bell while the Locked view is closed; its
+  // content-free OS notice is delivered by the engine instead.
+  if (chatLockStore.getState().status?.sessionOpen !== true && sourceIsLocked(source, lockedChatKeys()))
+    return logSuppressed(event.kind, "chat_locked");
   if (
     (source.type === "channel" || source.type === "invite" || source.type === "report") &&
     source.space &&
