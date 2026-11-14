@@ -6213,6 +6213,78 @@ fn a_due_checkpoint_naming_an_ineffective_previous_has_no_effect() {
     );
 }
 
+/// Step 5 follow-up: a checkpoint's "had seen" answer walks only the depth
+/// gap above the other record instead of deriving and keeping a causal
+/// frontier for every old checkpoint. Two hundred concurrent checkpoints,
+/// then one above them, cost causal tests proportional to the checkpoints,
+/// not to their square.
+#[test]
+fn many_checkpoints_cost_linear_causal_tests() {
+    let mut cast = cast();
+    let manifest = cast[2].manifest;
+    for seed in 21_u8..=220 {
+        cast.push(Author {
+            key: DeviceKeyBundle::generate(1, &mut Entropy(seed)).unwrap(),
+            account: MEMBER,
+            manifest,
+        });
+    }
+    let checkpoints = 200_usize;
+    let mut story = Story::new(&cast, 78, member_bits());
+    join_both(&mut story);
+    let mut last = story.genesis;
+    for index in 1..=u8::MAX {
+        let mut target = [index; 32];
+        target[0] = 0xa7;
+        last = story.invite(0, AccountId::from_bytes(target), vec![]);
+    }
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[last])
+        .unwrap();
+    let drafting = evaluate(&story.inputs());
+    let control = checkpoint_control(&digest, None);
+    let mut written = Vec::with_capacity(checkpoints);
+    for author in 5..5 + checkpoints {
+        let (operation, id) =
+            sign_drafted_checkpoint(&mut story, &drafting, author, &control, vec![last]);
+        written.push((operation, id));
+    }
+    let heads: Vec<RoomOperationId> = written.iter().map(|(_, id)| *id).collect();
+    let mut new_records = 0_usize;
+    for chunk in heads.chunks(25) {
+        let mut target = [0xa8; 32];
+        target[1] = new_records as u8;
+        last = story.invite(0, AccountId::from_bytes(target), chunk.to_vec());
+        new_records += 1;
+    }
+    while new_records < 256 {
+        let mut target = [0xa8; 32];
+        target[1] = new_records as u8;
+        target[2] = (new_records >> 8) as u8;
+        last = story.invite(0, AccountId::from_bytes(target), vec![]);
+        new_records += 1;
+    }
+    let mut evaluator = evaluate(&story.inputs());
+    for (_, id) in &written {
+        assert_eq!(verdict(&evaluator, *id), GovernanceVerdict::Effective);
+    }
+    let digest = evaluator
+        .checkpoint_digest_at(story.space(), &[last])
+        .unwrap();
+    let control = checkpoint_control(&digest, Some(written[0].1));
+    let before = evaluator.causal_tests();
+    let (operation, id) = sign_drafted_checkpoint(&mut story, &evaluator, 0, &control, vec![last]);
+    evaluator.insert(vec![
+        GovernanceInput::from_operation(Arc::new(operation)).unwrap(),
+    ]);
+    assert_eq!(verdict(&evaluator, id), GovernanceVerdict::Effective);
+    let tested = evaluator.causal_tests() - before;
+    assert!(
+        tested <= 4 * checkpoints as u64,
+        "{checkpoints} checkpoints cost {tested} causal tests"
+    );
+}
+
 /// A checkpoint whose roots differ has no effect and is not refused, so its
 /// author's next record on the chain still has its own.
 #[test]

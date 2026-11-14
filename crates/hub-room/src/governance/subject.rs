@@ -730,16 +730,31 @@ pub(super) fn clock_for(graph: &Graph, node: NodeId, subject: SubjectId) -> Opti
 /// chain at one position do, are concurrent. A truncated clock that omits a
 /// chain falls back to the causal past.
 pub(super) fn dominates(graph: &Graph, node: NodeId, subject: SubjectId, other: NodeId) -> bool {
-    #[cfg(test)]
-    graph
-        .causal_tests
-        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if node == other {
         return false;
     }
     if is_checkpoint_subject(subject, graph.nodes[node].channel()) {
-        return graph.contains(graph.past_frontier(node), other);
+        let record = &graph.nodes[node];
+        let earlier = &graph.nodes[other];
+        // A checkpoint's clock is its own dot alone, so its causal past is
+        // the only answer. Only a record at a lower depth -- and sequence on
+        // its own chain -- can be in it; the walk stops at that depth rather
+        // than deriving and keeping a frontier per old checkpoint.
+        if earlier.depth >= record.depth
+            || (earlier.chain == record.chain && earlier.seq() >= record.seq())
+        {
+            return false;
+        }
+        #[cfg(test)]
+        graph
+            .causal_tests
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        return graph.reaches(node, other);
     }
+    #[cfg(test)]
+    graph
+        .causal_tests
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     holds_dot(graph, node, subject, other) && !holds_dot(graph, other, subject, node)
 }
 
