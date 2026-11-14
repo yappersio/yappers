@@ -55,7 +55,7 @@ export const salvageMessages = {
   keepRecovering: "Keep recovering",
   doneTitle: "Recovery finished",
   doneLead: "Your old data is kept in a separate folder until you delete it.",
-  doneDeleteHint: "You can delete it in Settings > Storage.",
+  openSettings: "Open Settings > Storage",
   summary: (read: string, damaged: string, skipped: string): string => {
     const parts = [read === "1" ? "1 item recovered." : `${read} items recovered.`];
     if (damaged !== "0") {

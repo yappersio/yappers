@@ -102,6 +102,7 @@ function render(
         onPasswordChange={() => {}}
         onImport={() => {}}
         onSkip={() => {}}
+        onOpenSettings={() => {}}
       />
     </I18nProvider>,
   );
@@ -251,7 +252,14 @@ describe("the recovery screen", () => {
     expect(html).toContain("Recovery finished");
     expect(html).toContain("218 items recovered. 2 damaged rows skipped. 1 item skipped.");
     expect(html).toContain("Your old data is kept in a separate folder until you delete it.");
-    expect(html).toContain("You can delete it in Settings &gt; Storage.");
+    expect(html).toContain("Open Settings &gt; Storage");
+    expect(html).not.toContain("You can delete it in Settings");
+  });
+
+  it("keeps the finished screen without a Settings button before an account exists", () => {
+    const html = render(status({ state: "completed" }), { selected: new Set(), accountReady: false });
+    expect(html).toContain("Recovery finished");
+    expect(html).not.toContain("Open Settings &gt; Storage");
   });
 
   it("names a failed import and offers the remaining categories again", () => {

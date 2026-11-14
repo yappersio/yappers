@@ -167,6 +167,7 @@ export interface SalvageFlowViewProps {
   onPasswordChange(value: string): void;
   onImport(): void;
   onSkip(): void;
+  onOpenSettings(): void;
   /** `false`: a static specimen (markup tests), rendered in place, not modal. */
   portal?: boolean;
 }
@@ -187,6 +188,7 @@ export function SalvageFlowView({
   onPasswordChange,
   onImport,
   onSkip,
+  onOpenSettings,
   portal,
 }: SalvageFlowViewProps) {
   const { messages, locale, localeTag } = useI18n();
@@ -237,7 +239,7 @@ export function SalvageFlowView({
                 formatNumber(totals.damaged, localeTag, 0),
                 formatNumber(totals.skipped, localeTag, 0),
               )}{" "}
-              {text.doneLead} {text.doneDeleteHint}
+              {text.doneLead}
             </span>
           )
         : phase === "failed"
@@ -310,6 +312,17 @@ export function SalvageFlowView({
       <HubButton type="button" variant="secondary" disabled={busy} onClick={onSkip}>
         {text.skip}
       </HubButton>
+    ) : phase === "completed" ? (
+      <>
+        {accountReady ? (
+          <HubButton type="button" variant="secondary" onClick={onOpenSettings}>
+            {text.openSettings}
+          </HubButton>
+        ) : null}
+        <HubButton type="button" variant="primary" onClick={onClose}>
+          {messages.common.close}
+        </HubButton>
+      </>
     ) : (
       <HubButton type="button" variant="primary" onClick={onClose}>
         {messages.common.close}

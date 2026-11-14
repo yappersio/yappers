@@ -6,6 +6,7 @@
 import { createStore } from "zustand/vanilla";
 import { useStore } from "zustand";
 import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router";
 
 import { commandErrorCode } from "../../bridge/commandErrors";
 import {
@@ -111,6 +112,7 @@ function SalvageFlowController({
   const { messages } = useI18n();
   const text = messages.salvage;
   const confirm = useConfirm();
+  const navigate = useNavigate();
   const [status, setStatus] = useState<SalvageStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [scanning, setScanning] = useState(false);
@@ -228,6 +230,11 @@ function SalvageFlowController({
     }
   }
 
+  function openSettings() {
+    onClose();
+    navigate("/settings/contribution");
+  }
+
   function skip() {
     if (busy || scanning) return;
     void (async () => {
@@ -276,6 +283,7 @@ function SalvageFlowController({
       onPasswordChange={setPassword}
       onImport={() => void startImport()}
       onSkip={skip}
+      onOpenSettings={openSettings}
     />
   );
 }

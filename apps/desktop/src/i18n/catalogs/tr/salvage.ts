@@ -57,7 +57,7 @@ export const salvageMessages: MessageCatalog["salvage"] = {
   keepRecovering: "Kurtarmaya devam et",
   doneTitle: "Kurtarma bitti",
   doneLead: "Eski verilerin, sen silene kadar ayrı bir klasörde saklanır.",
-  doneDeleteHint: "Ayarlar > Depolama'dan silebilirsin.",
+  openSettings: "Ayarlar > Depolama'yı aç",
   summary: (read: string, damaged: string, skipped: string): string => {
     const parts = [`${read} öğe kurtarıldı.`];
     if (damaged !== "0") parts.push(`${damaged} bozuk satır atlandı.`);
