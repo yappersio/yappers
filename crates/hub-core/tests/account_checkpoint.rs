@@ -11,8 +11,9 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{CanonicalWireError, UnknownPart, decode_canonical_body},
     domain::{
-        AccountCheckpoint, AccountCheckpointCoveredHead, AccountCheckpointProofOnlyHeads,
-        AccountOperationPayload, derive_account_checkpoint_current_digest,
+        ACCOUNT_CHECKPOINT_EXT_RETIRED, AccountCheckpoint, AccountCheckpointCoveredHead,
+        AccountCheckpointProofOnlyHeads, AccountOperationPayload,
+        derive_account_checkpoint_current_digest,
     },
     ids::{DeviceId, OperationId},
     limits::{ACCOUNT_CHECKPOINT_BYTES, ACCOUNT_CHECKPOINT_COVERED_HEADS},
@@ -199,6 +200,33 @@ fn checkpoint_region_keeps_ignorable_fields_and_refuses_critical_ones() {
     assert!(matches!(
         decode_canonical_body::<AccountCheckpoint>(&base),
         Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(3)))
+    ));
+}
+
+/// ap5-covered-lifetime.md: field 3 is reserved for retired selectors. This build never writes it,
+/// and a checkpoint carrying it is unknown to this build rather than malformed.
+#[test]
+fn a_checkpoint_with_the_reserved_retired_field_is_unknown_and_critical() {
+    assert_eq!(ACCOUNT_CHECKPOINT_EXT_RETIRED, 3);
+    assert_eq!(ACCOUNT_CHECKPOINT_EXT_RETIRED % 2, 1, "critical");
+
+    let written = encode_canonical_body(&proof_only_checkpoint()).unwrap();
+    let decoded = decode_canonical_body::<AccountCheckpoint>(&written).unwrap();
+    assert!(
+        decoded.ext.unknown.is_empty(),
+        "this build writes no unknown extension field"
+    );
+
+    let mut carrying = encode_canonical_body(&first()).unwrap();
+    carrying.extend([
+        0x02,
+        u8::try_from(ACCOUNT_CHECKPOINT_EXT_RETIRED).unwrap(),
+        0x00,
+    ]);
+    assert!(matches!(
+        decode_canonical_body::<AccountCheckpoint>(&carrying),
+        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(field)))
+            if field == ACCOUNT_CHECKPOINT_EXT_RETIRED
     ));
 }
 

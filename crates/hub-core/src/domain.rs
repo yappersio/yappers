@@ -98,6 +98,11 @@ extensions! {
     }
 }
 
+/// Reserved: field 3 of an account checkpoint's extension region. Odd, so critical: a build that
+/// does not know it refuses the checkpoint as unknown. A later build lists retired selectors here
+/// (ap5-covered-lifetime.md). This build never writes it.
+pub const ACCOUNT_CHECKPOINT_EXT_RETIRED: u16 = 3;
+
 /// C25: the built-in backdrop a profile shows as its banner, by its catalog key: 1 to
 /// [`PROFILE_BANNER_KEY_BYTES`] bytes of lowercase ASCII letters, digits and hyphens. It names a
 /// backdrop each viewer draws from its own assets, never image bytes; a viewer that does not know
