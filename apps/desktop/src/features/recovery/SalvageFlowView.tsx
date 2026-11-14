@@ -391,7 +391,7 @@ function CategoryCheckbox({
   return (
     <HubCheckbox
       checked={checked}
-      disabled={!choose || category.done || !importable}
+      disabled={!choose || category.done || !importable || required}
       label={categoryName(category.key, text)}
       description={categoryState(category, text, localeTag, messages.common.units)}
       onCheckedChange={(next) => onToggle(category.key, next)}
