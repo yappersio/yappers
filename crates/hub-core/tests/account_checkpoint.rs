@@ -202,6 +202,63 @@ fn checkpoint_region_keeps_ignorable_fields_and_refuses_critical_ones() {
     ));
 }
 
+/// Rule H (AP-5): a checkpoint whose third covered head is carried as proof only.
+fn proof_only_checkpoint() -> AccountCheckpoint {
+    let mut value = checkpoint(
+        Some(OperationId::from_bytes([9; 32])),
+        vec![head(3, 1, 300, 4), head(3, 2, 1, 5), head(7, 1, 2, 6)],
+        2,
+        TWO_DIGEST,
+    );
+    value.ext.proof_only = Some(BoundedVec::new(vec![2]).unwrap());
+    value
+}
+
+#[test]
+fn checkpoint_body_with_proof_only_has_checked_in_golden_bytes() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../testdata/wire-protocol/account-checkpoint-vectors.txt"
+    );
+    let input = std::fs::read_to_string(path).unwrap();
+    let mut lines = input
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'));
+    let line = lines.next().unwrap();
+    assert!(lines.next().is_none(), "one account checkpoint vector");
+    let (name, hex) = line.split_once('=').unwrap();
+    assert_eq!(name, "checkpoint-proof-only");
+    assert_eq!(hex.len() % 2, 0);
+    let golden: Vec<u8> = hex
+        .as_bytes()
+        .chunks_exact(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect();
+    let value = proof_only_checkpoint();
+    assert_eq!(encode_canonical_body(&value).unwrap(), golden);
+    assert_eq!(
+        decode_canonical_body::<AccountCheckpoint>(&golden).unwrap(),
+        value
+    );
+}
+
+#[test]
+#[ignore = "manual account checkpoint fixture regeneration"]
+fn print_account_checkpoint_vectors() {
+    let value = proof_only_checkpoint();
+    let mut output = String::from("# Hub account checkpoint vectors.\n");
+    output.push_str("checkpoint-proof-only=");
+    for byte in encode_canonical_body(&value).unwrap() {
+        output.push_str(&format!("{byte:02x}"));
+    }
+    output.push('\n');
+    if let Some(path) = std::env::var_os("HUB_GOLDEN_OUTPUT") {
+        std::fs::write(path, output).unwrap();
+    } else {
+        print!("{output}");
+    }
+}
+
 #[test]
 fn checkpoint_rides_the_account_operation_payload_and_an_older_reader_stores_it_as_unknown() {
     let body = encode_canonical_body(&first()).unwrap();

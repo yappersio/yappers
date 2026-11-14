@@ -60,7 +60,7 @@ use hub_viewbase::{
 
 use crate::{
     AccountCoreRecoveryError, HubApp, ProfileAuthoringError, ProfileWrite, RebuildAccountViewError,
-    account_view_publication::PreparedAccountViewPublication,
+    account_view_publication::{AccountViewPublicationError, PreparedAccountViewPublication},
     sync::{
         AccountDocumentDescriptor, DocumentActor, DocumentError, DocumentLimits, PublicationError,
         SignedOpDocument,
@@ -666,7 +666,7 @@ impl<'app> AccountCheckpointUseCases<'app> {
         if own_head(&prepared.sources, selector) != expected_head {
             return Ok(Step::Conflict);
         }
-        let Some(checkpoint) =
+        let Some((checkpoint, head_ids)) =
             prepare_rotating_account_checkpoint(applied, &prepared.sources, heads)
         else {
             return Ok(Step::Idle);
@@ -698,13 +698,33 @@ impl<'app> AccountCheckpointUseCases<'app> {
                 )
             })
             .collect();
-        let mut operations = Vec::with_capacity(current.len() + 1);
+        let mut operations = Vec::with_capacity(current.len() + head_ids.len() + 1);
         operations.push(operation.clone());
+        let mut carried_ids = BTreeSet::new();
         for operation_id in &current {
             let carried = accepted
                 .get(operation_id)
                 .ok_or(AccountCheckpointError::CurrentOperationMissing)?;
+            carried_ids.insert(*operation_id);
             operations.push((*carried).clone());
+        }
+        // Rule H (AP-5): every covered head is carried, also a superseded one. A head the sources
+        // no longer accept was frozen out, so its original comes from the applied container.
+        let applied_operations = prepared.applied_container_operations()?;
+        for operation_id in head_ids {
+            if !carried_ids.insert(operation_id) {
+                continue;
+            }
+            let head = accepted
+                .get(&operation_id)
+                .copied()
+                .or_else(|| {
+                    applied_operations
+                        .iter()
+                        .find(|operation| operation.unsigned.operation_id == operation_id)
+                })
+                .ok_or(AccountCheckpointError::CoveredHeadMissing)?;
+            operations.push(head.clone());
         }
         let mut container = SignedOpDocument::create_with_operations(
             descriptor.clone(),
@@ -1100,6 +1120,8 @@ pub enum AccountCheckpointError {
     CoreGenerationExhausted,
     #[error("a current operation of the rotation is not held")]
     CurrentOperationMissing,
+    #[error("a covered head operation of the rotation is not held")]
+    CoveredHeadMissing,
     #[error("local source changed too often while writing the account checkpoint")]
     ConcurrentSourceUpdates,
     #[error(transparent)]
@@ -1124,6 +1146,8 @@ pub enum AccountCheckpointError {
     CoreAuthoring(#[from] crate::sync::AccountCoreAuthoringError),
     #[error(transparent)]
     Publication(Box<PublicationError>),
+    #[error(transparent)]
+    Evidence(#[from] AccountViewPublicationError),
     #[error(transparent)]
     Rebuild(#[from] RebuildAccountViewError),
     #[error("account-core recovery failed")]

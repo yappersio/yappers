@@ -201,6 +201,7 @@ struct View {
     applied: Option<AppliedAccountCheckpoint>,
     sources: Vec<SourceReduction>,
     reduction: AccountReduction,
+    diagnostics: Vec<RotationDiagnostic>,
 }
 
 impl View {
@@ -285,6 +286,7 @@ fn fold(
         &rotations,
         applied,
     );
+    let diagnostics = reduced.rotation_diagnostics().to_vec();
     let (applied_checkpoint, reductions) = reduced.into_parts();
     let sources: Vec<_> = reductions
         .into_values()
@@ -307,6 +309,7 @@ fn fold(
         applied: applied_checkpoint,
         sources,
         reduction,
+        diagnostics,
     }
 }
 
@@ -464,7 +467,7 @@ impl Device {
         let view = self.view(world);
         let applied = view.applied.as_ref();
         let heads = &view.reduction.profile().heads;
-        let checkpoint =
+        let (checkpoint, head_ids) =
             prepare_rotating_account_checkpoint(applied, &view.sources, heads).unwrap();
         let current = rotating_current_set(
             &view.sources,
@@ -490,8 +493,17 @@ impl Device {
                 )
             })
             .collect();
-        for id in current {
-            self.store(generation, accepted[&id].clone());
+        for id in current.iter().chain(head_ids.iter()) {
+            if let Some(carried) = accepted.get(id) {
+                self.store(generation, (*carried).clone());
+            } else if let Some(applied) = applied
+                && let Some(carried) = self
+                    .documents
+                    .get(&applied.core_generation())
+                    .and_then(|operations| operations.get(id))
+            {
+                self.store(generation, carried.clone());
+            }
         }
         operation
     }
@@ -777,6 +789,152 @@ fn authored_profile_edits(world: &World, device: &Device, name: &str) -> usize {
                     .is_some_and(|set| set.display_name.as_str() == name)
         })
         .count()
+}
+
+/// Rule H (AP-5): a covered head is proven by the container's carried operation. A checkpoint
+/// naming a source sequence with an operation nobody signed is refused, and the sibling's later
+/// operations still apply.
+#[test]
+fn a_checkpoint_naming_a_head_nobody_signed_is_refused() {
+    let world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    let alice = devices[0].edit_profile(&world, "alice");
+    let bob = devices[1].edit_profile(&world, "bob");
+    settle(&world, &mut devices, &[(0, 1)]);
+    let view = devices[0].view(&world);
+    let heads = view.reduction.profile().heads.clone();
+    let (honest, _) = prepare_rotating_account_checkpoint(None, &view.sources, &heads).unwrap();
+    let invented = OperationId::from_bytes([0x77; 32]);
+    let mut covered: Vec<_> = honest.covered.as_slice().to_vec();
+    for head in &mut covered {
+        if (head.device_id, head.device_generation)
+            == (world.keys[1].device_id(), world.keys[1].generation())
+        {
+            head.source_seq = 777;
+            head.operation_id = invented;
+        }
+    }
+    let mut forged = honest;
+    forged.covered = BoundedVec::new(covered).unwrap();
+    devices[0].author_into(
+        &world,
+        2,
+        AccountOperationKind::ACCOUNT_CHECKPOINT,
+        &[],
+        encode_canonical_body(&forged).unwrap(),
+    );
+    for operation in [alice, bob] {
+        devices[0].store(2, operation);
+    }
+    let refused = devices[0].view(&world);
+    assert!(
+        refused.applied.is_none(),
+        "the invented covered head must not apply"
+    );
+    assert!(
+        refused
+            .diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, RotationDiagnostic::UnprovenCoveredHead { .. }))
+    );
+    let later = devices[1].edit_profile(&world, "bob later");
+    sync(&world, &mut devices, 0, 1);
+    let accepted = devices[0].view(&world);
+    assert!(
+        accepted
+            .reduction
+            .accepts_source_operation(later.unsigned.operation_id),
+        "the sibling's later operation is still accepted"
+    );
+    assert_eq!(accepted.profile_name(), "bob later");
+    let settled = settle(&world, &mut devices, &[(0, 1)]);
+    assert_eq!(settled.profile_name(), "bob later");
+}
+
+/// Rule H (AP-5): a superseded profile edit at a selector's head is carried as proof only, is not
+/// a current operation and is not folded; the profile equals the full-history fold.
+#[test]
+fn proof_only_head_operations_are_not_folded() {
+    use hub_viewbase::checkpoint::RotationOperationClass;
+
+    let world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    devices[0].edit_profile(&world, "alice");
+    let bob = devices[1].edit_profile(&world, "bob");
+    settle(&world, &mut devices, &[(0, 1)]);
+    devices[0].edit_profile(&world, "alice wins");
+    settle(&world, &mut devices, &[(0, 1)]);
+    let view = devices[0].view(&world);
+    let heads = view.reduction.profile().heads.clone();
+    let (checkpoint, _) =
+        prepare_rotating_account_checkpoint(view.applied.as_ref(), &view.sources, &heads).unwrap();
+    let proof_only = checkpoint
+        .ext
+        .proof_only
+        .as_ref()
+        .expect("the superseded sibling head is proof only");
+    assert_eq!(proof_only.as_slice().len(), 1);
+    let proof_index = usize::from(proof_only.as_slice()[0]);
+    assert_eq!(
+        checkpoint.covered.as_slice()[proof_index].operation_id,
+        bob.unsigned.operation_id
+    );
+    assert_eq!(
+        checkpoint.current_count, 1,
+        "only the surviving profile head is current"
+    );
+
+    devices[0].rotate(&world);
+    let rotated = devices[0].view(&world);
+    assert_eq!(rotated.profile_name(), "alice wins");
+    let applied = rotated.rotating().unwrap();
+    assert!(
+        !applied
+            .rotating_current_ids()
+            .contains(&bob.unsigned.operation_id)
+    );
+    let bodies = document_bodies(&world, &devices[0].documents);
+    let catalog = DocumentCatalog::new(world.account_id, &bodies).unwrap();
+    assert_eq!(
+        applied.classify(&bob, &catalog),
+        Some(RotationOperationClass::CoveredSuperseded)
+    );
+}
+
+/// Rule H (AP-5): a head operation its author's later revocation froze out still proves the head:
+/// the checkpoint stays applied (D6), and only the frozen operation leaves the fold.
+#[test]
+fn a_frozen_head_operation_still_proves_its_head() {
+    let mut world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    devices[0].edit_profile(&world, "alice");
+    let bob = devices[1].edit_profile(&world, "bob");
+    settle(&world, &mut devices, &[(0, 1)]);
+    let bob_later = devices[1].edit_profile(&world, "bob later");
+    settle(&world, &mut devices, &[(0, 1)]);
+    let checkpoint = devices[0].rotate(&world);
+    let rotated = devices[0].view(&world);
+    assert_eq!(
+        rotated.rotating().unwrap().operation_id(),
+        checkpoint.unsigned.operation_id
+    );
+    world.revoke(1, &bob);
+    let frozen = devices[0].view(&world);
+    assert_eq!(
+        frozen
+            .rotating()
+            .map(AppliedAccountCheckpoint::operation_id),
+        Some(checkpoint.unsigned.operation_id),
+        "the frozen head still proves its checkpoint"
+    );
+    assert!(
+        !frozen
+            .reduction
+            .accepts_source_operation(bob_later.unsigned.operation_id)
+    );
+    // The frozen edit was the only current profile operation; the older original stays covered
+    // and superseded, so the fold has no profile rather than a resurrected one.
+    assert_eq!(frozen.profile_name(), "");
 }
 
 /// B2: a profile edit concurrent with a rotation loses on every device, and its device writes

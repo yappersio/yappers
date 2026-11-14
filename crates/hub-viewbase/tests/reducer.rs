@@ -552,7 +552,7 @@ fn rotation_preserves_original_left_against_late_joined_and_rejoin_in_both_order
             !current.contains(&operation_id(&joined_a)),
             "ended Joined remains superseded"
         );
-        let checkpoint = prepare_rotating_account_checkpoint(None, &sources, &[]).unwrap();
+        let (checkpoint, _) = prepare_rotating_account_checkpoint(None, &sources, &[]).unwrap();
         assert_eq!(
             checkpoint.current_count,
             u64::try_from(current.len()).unwrap()
@@ -711,7 +711,7 @@ fn generation_three_uses_explicit_carried_origins_and_refuses_other_documents() 
     let before = fixture.account_sources(&history);
     let sources = ok_sources(&before);
     let expected = fixture.reduce(&sources, &fixture.documents).unwrap();
-    let checkpoint =
+    let (checkpoint, _) =
         prepare_rotating_account_checkpoint(None, &sources, &expected.profile().heads).unwrap();
     let origin = AccountDocumentDescriptor::account_core(fixture.account_id).unwrap();
     let container =
@@ -976,7 +976,7 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
     let before = fixture.account_sources(&old_ops);
     let before_sources = ok_sources(&before);
     let before_fold = fixture.reduce(&before_sources, &documents).unwrap();
-    let checkpoint =
+    let (checkpoint, _) =
         prepare_rotating_account_checkpoint(None, &before_sources, &before_fold.profile().heads)
             .unwrap();
     assert_eq!(

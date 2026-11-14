@@ -1536,6 +1536,10 @@ const _: () = assert!(
 /// P-ACCOUNT-LOG AL4: the most source selectors one `ACCOUNT_CHECKPOINT` covers, far above
 /// the active devices of an account plus their recent generations.
 pub const ACCOUNT_CHECKPOINT_COVERED_HEADS: usize = 256;
+/// Rule H (AP-5): the most covered-head indexes one checkpoint marks proof-only. The list is
+/// carried in the checkpoint's 256-byte extension region; 120 two-byte varint indexes plus their
+/// length are 242 bytes, which leaves the field framing within the region.
+pub const ACCOUNT_CHECKPOINT_PROOF_ONLY_HEADS: usize = 120;
 /// Exact maximum canonical `ACCOUNT_CHECKPOINT` core: V1 byte + optional previous checkpoint
 /// (1 + 32) + two-byte length prefix + 256 covered heads of (32-byte device + u32 varint +
 /// u64 varint + 32-byte operation = 79) + u64 varint count + 32-byte digest = 20,302.

@@ -167,6 +167,35 @@ pub(crate) struct PreparedAccountViewPublication {
     pub(crate) used_cached_authority: bool,
 }
 
+impl PreparedAccountViewPublication {
+    /// Rule H (AP-5): the operations of the applied checkpoint's container, as this preparation's
+    /// evidence holds them. A head operation the sources no longer accept (a revocation froze it
+    /// out) is taken from here, so the next rotation still carries its proof.
+    pub(crate) fn applied_container_operations(
+        &self,
+    ) -> Result<Vec<SignedOp>, AccountViewPublicationError> {
+        let Some(applied) = self.applied_checkpoint.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let descriptor = AccountDocumentDescriptor::account_core_generation(
+            applied.account_id(),
+            applied.core_generation(),
+        )?;
+        let document = self
+            .evidence
+            .documents()
+            .iter()
+            .find(|document| document.document_id == descriptor.document_id)
+            .ok_or(AccountViewPublicationError::EvidenceMismatch)?;
+        let (extracted, _) = SignedOpDocument::extract_saved(
+            descriptor,
+            &document.bytes,
+            DocumentLimits::production(),
+        )?;
+        Ok(extracted.operations)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum PrepareAcceptedArtifactIngressError {
     #[error(transparent)]

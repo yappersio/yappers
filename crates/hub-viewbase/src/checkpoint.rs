@@ -132,10 +132,15 @@ pub enum RotationDiagnostic {
     BrokenLineage {
         checkpoint: OperationId,
     },
-    /// AP-5: a covered head a checkpoint names is neither held nor covered by the applied
-    /// checkpoint.
-    UnheldCoveredHead {
+    /// Rule H (AP-5): a covered head's operation is not carried at that exact source position,
+    /// or its source reduction does not accept it or freeze it out.
+    UnprovenCoveredHead {
         checkpoint: OperationId,
+    },
+    /// Rule M (AP-5): a candidate covers less than a checkpoint that already applies below it.
+    NotMonotone {
+        checkpoint: OperationId,
+        below: OperationId,
     },
     RecomputedCurrentSetMismatch {
         checkpoint: OperationId,
@@ -259,12 +264,15 @@ impl AccountSourceReductions {
 
 /// The covered heads of the checkpoint a device holding `sources` under `applied` authors: every
 /// selector it holds is covered at its head. `None` when no selector has a head, or the selectors
-/// exceed what one checkpoint covers. The caller pins the rotation's current set.
+/// exceed what one checkpoint covers. The second value is the head operation of every covered
+/// selector, which the author carries into the new container (rule H). The caller pins the
+/// rotation's current set.
 fn prepare_account_checkpoint(
     applied: Option<&AppliedAccountCheckpoint>,
     sources: &[SourceReduction],
-) -> Option<AccountCheckpoint> {
+) -> Option<(AccountCheckpoint, Vec<OperationId>)> {
     let mut covered = Vec::new();
+    let mut heads = Vec::new();
     let mut current = BTreeSet::new();
     for reduction in sources {
         let accepted_head = reduction
@@ -287,6 +295,7 @@ fn prepare_account_checkpoint(
             source_seq,
             operation_id,
         });
+        heads.push(operation_id);
         current.extend(
             reduction
                 .accepted()
@@ -298,14 +307,19 @@ fn prepare_account_checkpoint(
         return None;
     }
     covered.sort_by_key(|head| (head.device_id, head.device_generation));
-    Some(AccountCheckpoint {
-        version: WireVersion::new(),
-        previous: applied.map(|applied| applied.operation_id),
-        covered: BoundedVec::new(covered).ok()?,
-        current_count: u64::try_from(current.len()).ok()?,
-        current_digest: derive_account_checkpoint_current_digest(&current),
-        ext: Default::default(),
-    })
+    heads.sort_unstable();
+    heads.dedup();
+    Some((
+        AccountCheckpoint {
+            version: WireVersion::new(),
+            previous: applied.map(|applied| applied.operation_id),
+            covered: BoundedVec::new(covered).ok()?,
+            current_count: u64::try_from(current.len()).ok()?,
+            current_digest: derive_account_checkpoint_current_digest(&current),
+            ext: Default::default(),
+        },
+        heads,
+    ))
 }
 
 /// AL6 current operations at the supplied covered heads. Policies, unknown kinds and
@@ -472,16 +486,47 @@ pub fn prepare_rotating_account_checkpoint(
     applied: Option<&AppliedAccountCheckpoint>,
     sources: &[SourceReduction],
     profile_heads: &[OperationId],
-) -> Option<AccountCheckpoint> {
-    let mut checkpoint = prepare_account_checkpoint(applied, sources)?;
+) -> Option<(AccountCheckpoint, Vec<OperationId>)> {
+    let (mut checkpoint, heads) = prepare_account_checkpoint(applied, sources)?;
     let current = rotating_current_set(
         sources,
         profile_heads,
         applied.map(AppliedAccountCheckpoint::operation_id),
     );
+    let proof_only = checkpoint
+        .covered
+        .as_slice()
+        .iter()
+        .enumerate()
+        .filter(|(_, head)| !current.contains(&head.operation_id))
+        .map(|(index, _)| u16::try_from(index).ok())
+        .collect::<Option<Vec<_>>>()?;
+    checkpoint.ext.proof_only = (!proof_only.is_empty())
+        .then(|| BoundedVec::new(proof_only))
+        .transpose()
+        .ok()?;
     checkpoint.current_count = u64::try_from(current.len()).ok()?;
     checkpoint.current_digest = derive_account_checkpoint_current_digest(&current);
-    Some(checkpoint)
+    if applied.is_some_and(|applied| !covers_at_least(&checkpoint, applied.checkpoint())) {
+        return None;
+    }
+    Some((checkpoint, heads))
+}
+
+/// Rule M (AP-5): whether `candidate` covers at least what `below` covers: every head of
+/// `below` has a head in `candidate` for the same selector at a greater source sequence, or at
+/// the same sequence with the same operation.
+#[must_use]
+pub fn covers_at_least(candidate: &AccountCheckpoint, below: &AccountCheckpoint) -> bool {
+    below.covered.as_slice().iter().all(|lower| {
+        candidate
+            .covered_head(lower.device_id, lower.device_generation)
+            .is_some_and(|head| {
+                head.source_seq > lower.source_seq
+                    || (head.source_seq == lower.source_seq
+                        && head.operation_id == lower.operation_id)
+            })
+    })
 }
 
 /// What a rotation would retire now (D4): the accepted account-core operations above the applied
@@ -774,12 +819,6 @@ fn reduce_account_sources_inner(
         .iter()
         .map(|candidate| (candidate.operation_id, candidate.core_generation))
         .collect();
-    let applied_checkpoint = applied.and_then(|id| {
-        candidates
-            .iter()
-            .find(|candidate| candidate.operation_id == id)
-            .map(|candidate| candidate.checkpoint.clone())
-    });
     for candidate in candidates {
         if !lineage_holds(&candidate, &lineage, applied, rotations) {
             diagnostics.push(RotationDiagnostic::BrokenLineage {
@@ -808,14 +847,8 @@ fn reduce_account_sources_inner(
             continue;
         };
         if let Some(mut current) = candidate_holds(&candidate, &reductions, &rotation.carried) {
-            if applied != Some(candidate.operation_id)
-                && !covered_heads_hold(
-                    &candidate.checkpoint,
-                    &reductions,
-                    applied_checkpoint.as_ref(),
-                )
-            {
-                diagnostics.push(RotationDiagnostic::UnheldCoveredHead {
+            if !head_proofs_hold(&candidate.checkpoint, &reductions, rotation) {
+                diagnostics.push(RotationDiagnostic::UnprovenCoveredHead {
                     checkpoint: candidate.operation_id,
                 });
                 continue;
@@ -998,33 +1031,31 @@ fn lineage_holds(
     })
 }
 
-/// AP-5: every covered head a successor checkpoint names is either still held by its source
-/// reduction or already covered by the applied checkpoint (retention may have detached the
-/// container that held it).
-fn covered_heads_hold(
+/// Rule H (AP-5): every covered head is proven by the container itself. The container carries the
+/// head operation at exactly the covered selector and sequence, and the source reduction under the
+/// candidate accepts it or froze it out; no local state is read.
+fn head_proofs_hold(
     checkpoint: &AccountCheckpoint,
     reductions: &BTreeMap<SourceSelectorKey, Result<SourceReduction, SourceReduceError>>,
-    applied: Option<&AccountCheckpoint>,
+    rotation: &RotatingCheckpointDocument,
 ) -> bool {
     checkpoint.covered.as_slice().iter().all(|head| {
-        reductions
-            .get(&(head.device_id, head.device_generation))
-            .and_then(|reduction| reduction.as_ref().ok())
-            .is_some_and(|reduction| {
-                reduction.covered().is_some_and(|covered| {
-                    covered.operation_id == head.operation_id
-                        && covered.source_seq >= head.source_seq
-                }) || reduction.accepted().iter().any(|accepted| {
-                    let operation = &accepted.operation().unsigned;
-                    operation.operation_id == head.operation_id
-                        && operation.id_body.source_seq == head.source_seq
-                })
+        let selector = (head.device_id, head.device_generation);
+        if rotation.carried.get(&head.operation_id) != Some(&(selector, head.source_seq)) {
+            return false;
+        }
+        reductions.get(&selector).is_some_and(|reduction| {
+            reduction.as_ref().is_ok_and(|reduction| {
+                reduction
+                    .accepted()
+                    .iter()
+                    .any(|accepted| accepted.operation().unsigned.operation_id == head.operation_id)
+                    || reduction.rejected().iter().any(|rejected| {
+                        rejected.operation_id == head.operation_id
+                            && rejected.reason == SourceRejectionReason::FreezeExcluded
+                    })
             })
-            || applied.is_some_and(|checkpoint| {
-                checkpoint
-                    .covered_head(head.device_id, head.device_generation)
-                    .is_some_and(|covered| covered.source_seq >= head.source_seq)
-            })
+        })
     })
 }
 
@@ -1089,6 +1120,31 @@ fn candidate_holds(
     {
         return None;
     }
+    // Rule H (AP-5): the proof-only indexes are sorted, unique and inside the covered heads.
+    let proof_only = candidate
+        .checkpoint
+        .ext
+        .proof_only
+        .as_ref()
+        .map_or_else(Vec::new, |indexes| indexes.as_slice().to_vec());
+    if !proof_only.windows(2).all(|pair| pair[0] < pair[1])
+        || proof_only
+            .iter()
+            .any(|index| usize::from(*index) >= candidate.checkpoint.covered.as_slice().len())
+    {
+        return None;
+    }
+    let proof_ids: BTreeSet<_> = proof_only
+        .iter()
+        .filter_map(|index| {
+            candidate
+                .checkpoint
+                .covered
+                .as_slice()
+                .get(usize::from(*index))
+                .map(|head| head.operation_id)
+        })
+        .collect();
     let mut current = BTreeSet::new();
     for head in candidate.checkpoint.covered.as_slice() {
         let Some(Ok(reduction)) = reductions.get(&(head.device_id, head.device_generation)) else {
@@ -1100,19 +1156,22 @@ fn candidate_holds(
                 .iter()
                 .map(|accepted| accepted.operation())
                 .filter(|operation| operation.unsigned.id_body.source_seq <= head.source_seq)
-                .map(|operation| operation.unsigned.operation_id),
+                .map(|operation| operation.unsigned.operation_id)
+                .filter(|operation_id| !proof_ids.contains(operation_id)),
         );
     }
     // The checkpoint pins exactly the operations its container carries at or below its covered
-    // heads. One that a revocation froze out of its source leaves the current set (D6); any
-    // other that its source does not accept makes the checkpoint wait.
+    // heads, except the proof-only heads, which prove a head and are never current. One that a
+    // revocation froze out of its source leaves the current set (D6); any other that its source
+    // does not accept makes the checkpoint wait.
     let pinned: BTreeSet<_> = carried
         .iter()
-        .filter(|(_, ((device, generation), seq))| {
-            candidate
-                .checkpoint
-                .covered_head(*device, *generation)
-                .is_some_and(|head| *seq <= head.source_seq)
+        .filter(|(id, ((device, generation), seq))| {
+            !proof_ids.contains(id)
+                && candidate
+                    .checkpoint
+                    .covered_head(*device, *generation)
+                    .is_some_and(|head| *seq <= head.source_seq)
         })
         .map(|(id, _)| *id)
         .collect();

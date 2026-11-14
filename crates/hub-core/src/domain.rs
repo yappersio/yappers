@@ -14,10 +14,11 @@ use crate::{
     ids::{AccountId, DeviceId, IrohEndpointId, OperationId, RoomId, RoomOperationId},
     limits::{
         ABOUT_STATUS_BYTES, ACCOUNT_CHECKPOINT_BYTES, ACCOUNT_CHECKPOINT_COVERED_HEADS,
-        ACCOUNT_OPERATION_BODY_BYTES, ACCOUNT_OPERATION_CAUSAL_REFS, DISPLAY_NAME_BYTES,
-        PROFILE_BANNER_KEY_BYTES, PROFILE_EXTENSION_BYTES, PROFILE_SMALL_AVATAR_BYTES,
-        SIGNED_OP_DOMAIN_PAYLOAD_BYTES, SMALL_EXTENSION_BYTES, SPACE_DIRECTORY_BOOTSTRAP_HINTS,
-        SPACE_DIRECTORY_JOINED_BYTES, SPACE_DIRECTORY_LEFT_BYTES,
+        ACCOUNT_CHECKPOINT_PROOF_ONLY_HEADS, ACCOUNT_OPERATION_BODY_BYTES,
+        ACCOUNT_OPERATION_CAUSAL_REFS, DISPLAY_NAME_BYTES, PROFILE_BANNER_KEY_BYTES,
+        PROFILE_EXTENSION_BYTES, PROFILE_SMALL_AVATAR_BYTES, SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
+        SMALL_EXTENSION_BYTES, SPACE_DIRECTORY_BOOTSTRAP_HINTS, SPACE_DIRECTORY_JOINED_BYTES,
+        SPACE_DIRECTORY_LEFT_BYTES,
     },
     profile_avatar::ProfileAvatarBlobRef,
     wire::{AccountOperationKind, SpaceDirectoryLeftReason, WireVersion},
@@ -31,6 +32,15 @@ pub type ProfileSmallAvatar = BoundedBytes<PROFILE_SMALL_AVATAR_BYTES>;
 /// The source selectors one account checkpoint covers, strictly sorted by selector.
 pub type AccountCheckpointCoveredHeads =
     BoundedVec<AccountCheckpointCoveredHead, ACCOUNT_CHECKPOINT_COVERED_HEADS>;
+
+extensions! {
+    pub struct AccountCheckpointExt {
+        /// Rule H (AP-5): indexes into `covered` whose head operation the container carries as
+        /// proof only. Such an operation proves the head but is never a current operation.
+        /// Critical: a reader that does not know the field would pin the wrong current set.
+        1 => proof_only: BoundedVec<u16, ACCOUNT_CHECKPOINT_PROOF_ONLY_HEADS>,
+    }
+}
 
 /// C25: the built-in backdrop a profile shows as its banner, by its catalog key: 1 to
 /// [`PROFILE_BANNER_KEY_BYTES`] bytes of lowercase ASCII letters, digits and hyphens. It names a
@@ -203,7 +213,7 @@ pub struct AccountCheckpoint {
     pub covered: AccountCheckpointCoveredHeads,
     pub current_count: u64,
     pub current_digest: [u8; 32],
-    pub ext: OpaqueExtensions,
+    pub ext: AccountCheckpointExt,
 }
 
 impl AccountCheckpoint {
@@ -417,6 +427,18 @@ impl CanonicalBody for AccountCheckpoint {
             return Err(CanonicalShapeError::new(
                 "covered head generation and sequence must be nonzero",
             ));
+        }
+        if let Some(proof_only) = &self.ext.proof_only {
+            let indexes = proof_only.as_slice();
+            if !indexes.windows(2).all(|pair| pair[0] < pair[1])
+                || indexes
+                    .iter()
+                    .any(|index| usize::from(*index) >= covered.len())
+            {
+                return Err(CanonicalShapeError::new(
+                    "proof-only indexes must be sorted, unique and below the covered heads",
+                ));
+            }
         }
         Ok(())
     }

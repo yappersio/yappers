@@ -383,7 +383,7 @@ impl Fixture {
         let prepared = self.prepared();
         let applied = prepared.applied_checkpoint.as_ref();
         let heads = &prepared.base.profile().heads;
-        let checkpoint =
+        let (checkpoint, head_ids) =
             prepare_rotating_account_checkpoint(applied, &prepared.sources, heads).unwrap();
         let current = rotating_current_set(
             &prepared.sources,
@@ -404,7 +404,10 @@ impl Fixture {
                 .iter()
                 .flat_map(SourceReduction::accepted)
                 .map(|accepted| accepted.operation())
-                .filter(|operation| current.contains(&operation.unsigned.operation_id))
+                .filter(|operation| {
+                    let id = operation.unsigned.operation_id;
+                    current.contains(&id) || head_ids.contains(&id)
+                })
                 .cloned(),
         );
         (operation, generation, container)
@@ -556,6 +559,60 @@ fn generation_one_store_declares_rotates_detaches_and_prunes_across_restarts() {
         fixture.maintain(unlocked.signing_device()),
         AccountCheckpointReport::default()
     );
+}
+
+/// Rule H (AP-5): the rotation carries every covered head operation into its container, so any
+/// device holding only the container can prove each covered head.
+#[test]
+fn a_rotation_carries_every_covered_head() {
+    let fixture = Fixture::new("al6-rule-h-heads");
+    let unlocked = fixture.unlock();
+    let device = unlocked.signing_device();
+    fixture.edit(device, "one");
+    fixture.edit(device, "two");
+    let rotated = fixture
+        .maintain(device)
+        .rotated
+        .expect("two superseded edits rotate the core");
+    let generation_two =
+        AccountDocumentDescriptor::account_core_generation(fixture.account_id, 2).unwrap();
+    let bytes = fixture
+        .app()
+        .store()
+        .documents()
+        .get(fixture.account_id, generation_two.document_id)
+        .unwrap()
+        .unwrap()
+        .bytes;
+    let (extracted, _) =
+        SignedOpDocument::extract_saved(generation_two, &bytes, DocumentLimits::production())
+            .unwrap();
+    let checkpoint_operation = extracted
+        .operations
+        .iter()
+        .find(|operation| operation.unsigned.operation_id == rotated)
+        .unwrap();
+    let payload = decode_canonical_body::<hub_core::domain::AccountOperationPayload>(
+        checkpoint_operation.unsigned.id_body.payload.as_slice(),
+    )
+    .unwrap();
+    let checkpoint = decode_canonical_body::<hub_core::domain::AccountCheckpoint>(
+        payload.operation_body.as_slice(),
+    )
+    .unwrap();
+    let carried: BTreeSet<_> = extracted
+        .operations
+        .iter()
+        .map(|operation| operation.unsigned.operation_id)
+        .collect();
+    assert!(!checkpoint.covered.as_slice().is_empty());
+    for head in checkpoint.covered.as_slice() {
+        assert!(
+            carried.contains(&head.operation_id),
+            "covered head {:?} is not carried",
+            head.operation_id
+        );
+    }
 }
 
 /// B1: a rotated account core holds original signed operations of the account's earlier core
