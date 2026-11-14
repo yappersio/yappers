@@ -13,6 +13,11 @@
 //! generation, a random nonzero number per share start, so a control of an
 //! earlier share never acts on a later one.
 //!
+//! `StreamCapacity`, `StreamParent`, `StreamChild`, `StreamReparent` and
+//! `StreamProgress` carry no extension region: a later field there is a new
+//! control tag in the open tag byte, the sanctioned growth path of ADR 0064.
+//! The bodies that already carry a region keep it.
+//!
 //! ## Frames
 //!
 //! Every video frame travels on a QUIC unidirectional stream of its own: its
