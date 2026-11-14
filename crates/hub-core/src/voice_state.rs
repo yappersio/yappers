@@ -161,10 +161,11 @@ impl VoiceFeatures {
 
 /// The media tracks one participant publishes, a bit set: bit 0 the camera,
 /// bit 1 the screen, bit 2 the screen's sound. A bit this build does not know
-/// is kept and means nothing here.
+/// is kept and means nothing here. A `u32`, so later tracks need no wire
+/// change.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct PublishedTracks(u8);
+pub struct PublishedTracks(u32);
 
 impl PublishedTracks {
     pub const NONE: Self = Self(0);
@@ -173,12 +174,12 @@ impl PublishedTracks {
     pub const SCREEN_SOUND: Self = Self(1 << 2);
 
     #[must_use]
-    pub const fn bits(self) -> u8 {
+    pub const fn bits(self) -> u32 {
         self.0
     }
 
     #[must_use]
-    pub const fn from_bits(bits: u8) -> Self {
+    pub const fn from_bits(bits: u32) -> Self {
         Self(bits)
     }
 

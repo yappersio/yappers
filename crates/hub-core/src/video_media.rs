@@ -211,9 +211,10 @@ impl<'de> Deserialize<'de> for VideoFrameFlags {
 
 /// The video codecs one viewer device decodes, a bit set. A bit this build
 /// does not know is a newer viewer's codec: it is kept, so the watch keeps
-/// its canonical encoding, and no codec this build sends matches it.
+/// its canonical encoding, and no codec this build sends matches it. A
+/// `u32`, so later codecs need no wire change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct VideoDecoders(u8);
+pub struct VideoDecoders(u32);
 
 impl VideoDecoders {
     pub const NONE: Self = Self(0);
@@ -221,12 +222,12 @@ impl VideoDecoders {
     pub const VP8: Self = Self(1 << 1);
 
     #[must_use]
-    pub const fn bits(self) -> u8 {
+    pub const fn bits(self) -> u32 {
         self.0
     }
 
     #[must_use]
-    pub const fn from_bits(bits: u8) -> Self {
+    pub const fn from_bits(bits: u32) -> Self {
         Self(bits)
     }
 
@@ -253,13 +254,13 @@ impl BitOr for VideoDecoders {
 
 impl Serialize for VideoDecoders {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_u8(self.0)
+        serializer.serialize_u32(self.0)
     }
 }
 
 impl<'de> Deserialize<'de> for VideoDecoders {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Ok(Self::from_bits(u8::deserialize(deserializer)?))
+        Ok(Self::from_bits(u32::deserialize(deserializer)?))
     }
 }
 
@@ -570,14 +571,14 @@ pub struct StreamServing {
     /// receives no video.
     pub encoding: Option<u8>,
     /// `UPLOAD` or `RELAY_BUDGET`; a code this build does not know is still
-    /// a lowering it acts on.
-    pub reason: u8,
+    /// a lowering it acts on. A `u16`, so later reasons need no wire change.
+    pub reason: u16,
     pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl StreamServing {
-    pub const UPLOAD: u8 = 1;
-    pub const RELAY_BUDGET: u8 = 2;
+    pub const UPLOAD: u16 = 1;
+    pub const RELAY_BUDGET: u16 = 2;
 
     pub fn validate_shape(&self) -> Result<(), VideoShapeError> {
         nonzero_generation(self.generation)?;

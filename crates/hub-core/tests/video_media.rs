@@ -474,6 +474,46 @@ fn unknown_decoder_and_flag_bits_are_kept_and_mean_nothing() {
     assert!(!flags.is_keyframe());
 }
 
+/// WF-14: decoder bits and serving reasons grow past one byte without a wire
+/// change.
+#[test]
+fn decoder_bits_and_serving_reasons_grow_past_a_byte() {
+    let decoders = VideoDecoders::from_bits(1 << 20);
+    assert_eq!(decoders.bits(), 1 << 20);
+    assert!(!decoders.decodes(AudioCodecProfile::H264_ANNEXB));
+    let control = StreamControl::Subscribe {
+        track: TrackKind::CAMERA,
+        request: StreamSubscribe {
+            encoding: Some(0),
+            max_temporal: 0,
+            decoders,
+            max_height: 0,
+            ext: StreamSubscribeExtensions::default(),
+        },
+    };
+    let encoded = encode_canonical_body(&control).unwrap();
+    assert_eq!(
+        decode_canonical_body::<StreamControl>(&encoded).unwrap(),
+        control
+    );
+
+    let serving = StreamControl::Serving {
+        track: TrackKind::SCREEN,
+        serving: StreamServing {
+            generation: GENERATION,
+            encoding: Some(0),
+            reason: 300,
+            ext: Default::default(),
+        },
+    };
+    serving.validate_shape().unwrap();
+    let encoded = encode_canonical_body(&serving).unwrap();
+    assert_eq!(
+        decode_canonical_body::<StreamControl>(&encoded).unwrap(),
+        serving
+    );
+}
+
 #[test]
 fn an_info_naming_an_unknown_codec_decodes_and_cannot_be_watched() {
     let codec = AudioCodecProfile::from_code(0x41).unwrap();
@@ -501,7 +541,7 @@ fn an_info_naming_an_unknown_codec_decodes_and_cannot_be_watched() {
     // No viewer of this build decodes it: the viewer cannot watch.
     let every = VideoDecoders::H264_ANNEXB | VideoDecoders::VP8;
     assert!(!every.decodes(codec));
-    assert!(!VideoDecoders::from_bits(u8::MAX).decodes(codec));
+    assert!(!VideoDecoders::from_bits(u32::MAX).decodes(codec));
 }
 
 #[test]

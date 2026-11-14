@@ -633,12 +633,13 @@ fn published_tracks_are_optional_signed_extension_twelve_and_keep_unknown_bits()
     assert!(decoded.ext.tracks().contains(PublishedTracks::SCREEN));
     assert!(decoded.ext.tracks().contains(PublishedTracks::SCREEN_SOUND));
 
-    // A newer build's track bit is kept, and the field stays ignorable.
+    // A newer build's track bit is kept, and the field stays ignorable; the
+    // set is a u32, so a track past the eighth bit fits.
     let mut unknown = plain.clone();
-    unknown.ext.tracks = Some(PublishedTracks::from_bits(0x80));
+    unknown.ext.tracks = Some(PublishedTracks::from_bits(1 << 20));
     let encoded = encode_canonical_body(&unknown).unwrap();
     let decoded = decode_canonical_body::<VoiceStateUnsigned>(&encoded).unwrap();
-    assert_eq!(decoded.ext.tracks().bits(), 0x80);
+    assert_eq!(decoded.ext.tracks().bits(), 1 << 20);
     assert_eq!(encode_canonical_body(&decoded).unwrap(), encoded);
 
     let mut malformed = old.clone();
