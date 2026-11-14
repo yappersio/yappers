@@ -205,7 +205,7 @@ const MAX_BOOK_BYTES: usize = BOOK_MAGIC.len()
 
 /// One short code this device shares: the code, the secret it was bound
 /// with, and when it expires. Its `Debug` hides the code and the secret.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct KeptShort {
     code: ShortCode,
     secret: ShortCodeSecret,
@@ -436,7 +436,11 @@ impl<'app> ShortCodes<'app> {
                 now_ms,
                 FriendCodeForm::Short,
                 |friend, publisher| {
-                    if friend.short.is_none_or(|short| short.is_due(now_ms)) {
+                    if friend
+                        .short
+                        .as_ref()
+                        .is_none_or(|short| short.is_due(now_ms))
+                    {
                         friend.short = Some(new_friend_short(publisher, now_ms)?);
                     }
                     Ok(())
@@ -556,9 +560,9 @@ impl<'app> ShortCodes<'app> {
         Ok(book
             .as_ref()
             .and_then(|book| book.friend.as_ref())
-            .and_then(|friend| friend.short)
+            .and_then(|friend| friend.short.as_ref())
             .filter(|short| short.is_live(now_ms))
-            .map(|short| short.code))
+            .map(|short| short.code.clone()))
     }
 
     /// The kept permanent friend code, if any.
@@ -812,7 +816,8 @@ impl<'app> ShortCodes<'app> {
         };
         match form {
             FriendCodeForm::Short => {
-                let Some(short) = friend.short.filter(|short| short.is_live(now_ms)) else {
+                let Some(short) = friend.short.as_ref().filter(|short| short.is_live(now_ms))
+                else {
                     return Ok(false);
                 };
                 let ticket = ShortTicket {
@@ -1364,7 +1369,10 @@ impl<'app> ShortCodes<'app> {
             let mut renewal = Ok(());
             self.update(|book| {
                 if let (Some(publisher), Some(friend)) = (&book.publisher, &mut book.friend)
-                    && friend.short.is_some_and(|short| short.is_due(now_ms))
+                    && friend
+                        .short
+                        .as_ref()
+                        .is_some_and(|short| short.is_due(now_ms))
                 {
                     match new_friend_short(publisher, now_ms) {
                         Ok(short) => {
@@ -1583,7 +1591,7 @@ fn friend_fingerprint(
     let mut hasher = blake3::Hasher::new_derive_key("hub.short-codes.held.v1");
     match form {
         FriendCodeForm::Short => {
-            let short = friend.short?;
+            let short = friend.short.as_ref()?;
             hasher.update(b"short");
             hasher.update(short.code.as_str().as_bytes());
             hasher.update(&short.expires_at_ms.to_be_bytes());
