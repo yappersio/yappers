@@ -49,7 +49,6 @@ function status(overrides: Partial<SalvageStatus> = {}): SalvageStatus {
       category({ key: "held_copies", read: 2 }),
       category({ key: "settings", read: 4 }),
       category({ key: "sent_files", read: 310, bytes: 1_200_000_000 }),
-      category({ key: "mailbox", read: 3 }),
     ],
     error: null,
     reminderAtMs: null,
@@ -89,7 +88,7 @@ function render(
             value === null
               ? []
               : value.categories
-                  .filter((row) => row.available && !row.done && row.key !== "mailbox")
+                  .filter((row) => row.available && !row.done)
                   .map((row) => row.key),
           )
         }
@@ -142,8 +141,7 @@ describe("the recovery screen", () => {
     expect(html).toContain("Available · 213 read · 2 damaged rows will be skipped");
     expect(html).toContain("DM history");
     expect(html).toContain("Available · 48,120 read · 37 damaged rows will be skipped");
-    expect(html).toContain("Mailbox tickets");
-    expect(html).toContain("Tickets are re-issued after the device change");
+    expect(html).not.toContain("Mailbox tickets");
     expect(html).toContain("Recover selected");
   });
 
@@ -225,7 +223,6 @@ describe("the recovery screen", () => {
           category({ key: "profile", done: true }),
           category({ key: "friends", read: 213, damaged: 2 }),
           category({ key: "settings", read: 4 }),
-          category({ key: "mailbox", read: 3 }),
         ],
       }),
       { busy: false },
@@ -310,7 +307,6 @@ describe("a category's state line", () => {
       stateRead: (count: string) => `${count} read`,
       stateDamaged: (count: string) => `${count} damaged`,
       stateSkipped: (count: string) => `${count} skipped`,
-      stateMailbox: "Mailbox",
       stateNeedsAccountKey: "Needs the account key",
       stateNeedsOldDeviceKey: "Needs the old device key",
       stateAfterAccountRestored: "After the account is restored",

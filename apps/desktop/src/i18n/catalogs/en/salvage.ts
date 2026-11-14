@@ -28,14 +28,12 @@ export const salvageMessages = {
   stateRead: (count: string) => `${count} read`,
   stateDamaged: (count: string) => `${count} damaged rows will be skipped`,
   stateSkipped: (count: string) => `${count} skipped`,
-  stateMailbox: "Tickets are re-issued after the device change",
   categoryKeys: "Account and device keys",
   categoryProfile: "Profile",
   categoryFriends: "Friends",
   categoryBlocks: "Blocked and ignored people",
   categorySpaces: "Spaces",
   categoryDmHistory: "DM history",
-  categoryMailbox: "Mailbox tickets",
   categoryBackupBuddies: "Backup buddies",
   categoryHeldCopies: "Backups you keep for friends",
   categorySettings: "Settings",
@@ -67,7 +65,6 @@ export const salvageMessages = {
     return parts.join(" ");
   },
   failedTitle: "Recovery stopped",
-  failedDetail: "Completed categories are kept. Try again to recover the rest.",
   retryRemaining: "Try again",
   stoppedTitle: "Recovery stopped",
   stoppedLead:

@@ -30,14 +30,12 @@ export const salvageMessages: MessageCatalog["salvage"] = {
   stateRead: (count: string) => `${count} okundu`,
   stateDamaged: (count: string) => `${count} bozuk satır atlanacak`,
   stateSkipped: (count: string) => `${count} atlandı`,
-  stateMailbox: "Biletler cihaz değişiminden sonra yeniden verilir",
   categoryKeys: "Hesap ve cihaz anahtarları",
   categoryProfile: "Profil",
   categoryFriends: "Arkadaşlar",
   categoryBlocks: "Engellenen ve yok sayılan kişiler",
   categorySpaces: "Space'ler",
   categoryDmHistory: "DM geçmişi",
-  categoryMailbox: "Posta kutusu biletleri",
   categoryBackupBuddies: "Yedek arkadaşları",
   categoryHeldCopies: "Arkadaşlar için tuttuğun yedekler",
   categorySettings: "Ayarlar",
@@ -65,7 +63,6 @@ export const salvageMessages: MessageCatalog["salvage"] = {
     return parts.join(" ");
   },
   failedTitle: "Kurtarma durdu",
-  failedDetail: "Tamamlanan bölümler korunur. Kalanları kurtarmak için tekrar dene.",
   retryRemaining: "Tekrar dene",
   stoppedTitle: "Kurtarma durdu",
   stoppedLead:

@@ -94,7 +94,6 @@ const CATEGORY_COPY_KEYS = {
   blocks: "categoryBlocks",
   spaces: "categorySpaces",
   dm_history: "categoryDmHistory",
-  mailbox: "categoryMailbox",
   backup_buddies: "categoryBackupBuddies",
   held_copies: "categoryHeldCopies",
   settings: "categorySettings",
@@ -124,7 +123,6 @@ export function categoryState(
   localeTag: string,
   units: ReturnType<typeof useI18n>["messages"]["common"]["units"],
 ): string {
-  if (category.key === "mailbox") return text.stateMailbox;
   if (category.anotherVersion) return text.stateAnotherVersion;
   if (category.unreadable) return text.stateUnreadable;
   if (!category.done && category.notFound && category.read === 0) return text.stateNotFound;

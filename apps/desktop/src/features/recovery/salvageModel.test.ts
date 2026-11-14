@@ -46,7 +46,6 @@ function status(overrides: Partial<SalvageStatus> = {}): SalvageStatus {
       category({ key: "dm_history", read: 48_120, damaged: 37 }),
       category({ key: "settings", read: 4 }),
       category({ key: "sent_files", read: 3, bytes: 1024 }),
-      category({ key: "mailbox", read: 3 }),
       category({ key: "identity", read: 1 }),
     ],
     error: null,
@@ -65,11 +64,10 @@ describe("the recovery categories", () => {
       "dm_history",
       "settings",
       "sent_files",
-      "mailbox",
     ]);
   });
 
-  it("selects everything the keys can import and leaves the re-issued mailbox out", () => {
+  it("selects everything the keys can import", () => {
     expect(defaultSelection(status(), true)).toEqual([
       "keys",
       "profile",

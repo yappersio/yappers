@@ -21,14 +21,12 @@ export const recoveryMessages: MessageCatalog["recovery"] = {
   startupDiskFullTitle: "Disk dolu",
   startupDiskFullDetail: "Biraz yer açıp tekrar dene. Hiçbir şey değişmedi.",
   startupCorruptTitle: "Verilerin bozuk",
-  startupCorruptDetail:
-    "Tekrar dene. Sürerse verilerini kurtar. Eski verilerin kenarda saklanır.",
+  startupCorruptDetail: "Tekrar dene. Sürerse verilerini kurtar.",
   startupPairingTitle: "Eşleştirmeye devam edilemedi",
   startupPairingDetail:
     "Yarım kalan eşleştirme okunamadı. Tekrar dene ya da günlükleri kaydet.",
   startupOpenTitle: "Yappers verilerini açamadı",
-  startupOpenDetail:
-    "Tekrar dene. Sürerse verilerini kurtar. Eski verilerin kenarda saklanır.",
+  startupOpenDetail: "Tekrar dene. Sürerse verilerini kurtar.",
   startupKeystoreTitle: "Anahtarlığını aç",
   startupKeystoreDetail:
     "Sistem anahtarlığı reddettiği ya da kullanılamadığı için Yappers cihaz anahtarını okuyamıyor. Anahtarlığı aç (Android'de keystore kurulumunu tamamla), sonra tekrar dene.",

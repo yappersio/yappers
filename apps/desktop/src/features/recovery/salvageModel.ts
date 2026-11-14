@@ -16,7 +16,6 @@ export const SALVAGE_CATEGORY_ORDER = [
   "held_copies",
   "settings",
   "sent_files",
-  "mailbox",
 ] as const;
 
 /** Categories whose import builds the account body and therefore needs the old root key. */
@@ -58,7 +57,7 @@ export function canImportCategory(
   accountReady: boolean,
 ): boolean {
   if (!category.available || category.done) return false;
-  if (category.key === "mailbox" || category.key === "identity") return false;
+  if (category.key === "identity") return false;
   if (category.key === "settings") return true;
   if (category.key === "keys") return status.rootReadable;
   if (category.key === "dm_history") {
