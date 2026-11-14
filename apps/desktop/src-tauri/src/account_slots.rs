@@ -199,7 +199,7 @@ impl AccountSlots {
     /// Reads the layout and registry, repairs what is missing, and creates a
     /// first slot when the root is fresh. A legacy root is refused; the caller
     /// maps that to `store_schema_reset_required`.
-    pub fn open(root: &Path) -> Result<Self, AccountSlotsError> {
+    pub fn open(root: &Path, now_ms: u64) -> Result<Self, AccountSlotsError> {
         if inspect_layout(root)? == AccountLayout::Legacy {
             return Err(AccountSlotsError::LegacyLayout);
         }
@@ -233,7 +233,7 @@ impl AccountSlots {
         let mut changed = rebuilding;
         changed |= reconcile(&mut registry, &accounts_dir, &directories, rebuilding)?;
         if registry.accounts.is_empty() {
-            let entry = new_entry(create_slot_directory(&accounts_dir)?)?;
+            let entry = new_entry(create_slot_directory(&accounts_dir)?, now_ms)?;
             registry.accounts.push(entry);
             changed = true;
         }
@@ -311,8 +311,8 @@ impl AccountSlots {
 
     /// Creates a new empty slot and appends it to the registry. It does not
     /// become active; the swap commits that after the old account is down.
-    pub fn create_slot(&mut self) -> Result<AccountEntry, AccountSlotsError> {
-        let entry = new_entry(create_slot_directory(&self.accounts_dir())?)?;
+    pub fn create_slot(&mut self, now_ms: u64) -> Result<AccountEntry, AccountSlotsError> {
+        let entry = new_entry(create_slot_directory(&self.accounts_dir())?, now_ms)?;
         self.registry.accounts.push(entry.clone());
         self.write()?;
         Ok(entry)
@@ -594,13 +594,13 @@ fn write_registry(root: &Path, registry: &AccountRegistry) -> Result<(), Account
         .map_err(|source| io_error("write the accounts registry", &path, source))
 }
 
-fn new_entry(slot: String) -> Result<AccountEntry, AccountSlotsError> {
+fn new_entry(slot: String, created_at_ms: u64) -> Result<AccountEntry, AccountSlotsError> {
     Ok(AccountEntry {
         slot,
         label: String::new(),
         display_name: None,
         account_id: None,
-        created_at_ms: 0,
+        created_at_ms,
         last_active_at_ms: 0,
         last_failure: None,
         push_route: generate_push_route()?,
@@ -681,7 +681,9 @@ fn reconcile(
         }
     });
     if !active.is_empty() && !registry.accounts.iter().any(|entry| entry.slot == active) {
-        let entry = new_entry(active.clone())?;
+        // A recreated active slot keeps the age its entry had; there is none
+        // here, so it is new to the registry and keeps the rebuild's 0.
+        let entry = new_entry(active.clone(), 0)?;
         registry.accounts.push(entry);
         changed = true;
     }
@@ -712,7 +714,8 @@ fn reconcile(
             if registry.accounts.iter().any(|entry| &entry.slot == slot) {
                 continue;
             }
-            let entry = new_entry(slot.clone())?;
+            // A slot adopted from its directory has no known age: it keeps 0.
+            let entry = new_entry(slot.clone(), 0)?;
             registry.accounts.push(entry);
             changed = true;
         }
@@ -872,10 +875,37 @@ mod tests {
         }
 
         let root = tempfile::tempdir().unwrap();
-        let slots = AccountSlots::open(root.path()).unwrap();
+        let slots = AccountSlots::open(root.path(), 0).unwrap();
         let valid = slot(&slots.active().slot);
         assert_eq!(valid.as_str(), slots.active().slot);
         assert!(slots.slot_dir(&valid).starts_with(slots.accounts_dir()));
+    }
+
+    /// Item 3: a slot created now records when, and a slot a rebuild adopts
+    /// from its directory has no known age.
+    #[test]
+    fn a_created_slot_records_its_creation_time_and_a_rebuilt_one_keeps_zero() {
+        let root = tempfile::tempdir().unwrap();
+        let mut slots = AccountSlots::open(root.path(), 1_800_000_000_000).unwrap();
+        assert_eq!(slots.active().created_at_ms, 1_800_000_000_000);
+        let created = slots.create_slot(1_800_000_001_000).unwrap();
+        assert_eq!(created.created_at_ms, 1_800_000_001_000);
+        assert_eq!(
+            slots.entry(&slot(&created.slot)).unwrap().created_at_ms,
+            1_800_000_001_000
+        );
+
+        let rebuilt_root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(
+            rebuilt_root
+                .path()
+                .join(ACCOUNTS_DIRECTORY)
+                .join("0001020304050607"),
+        )
+        .unwrap();
+        let rebuilt = AccountSlots::open(rebuilt_root.path(), 1_800_000_002_000).unwrap();
+        assert_eq!(rebuilt.active().slot, "0001020304050607");
+        assert_eq!(rebuilt.active().created_at_ms, 0);
     }
 
     /// P8: the registry schema denies unknown fields and bounded values.
@@ -967,7 +997,7 @@ mod tests {
             inspect_layout(root.path()).unwrap(),
             AccountLayout::Accounts
         );
-        assert!(AccountSlots::open(root.path()).is_ok());
+        assert!(AccountSlots::open(root.path(), 0).is_ok());
     }
 
     #[test]
@@ -975,7 +1005,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("hub.redb"), b"old store").unwrap();
         assert!(matches!(
-            AccountSlots::open(root.path()),
+            AccountSlots::open(root.path(), 0),
             Err(AccountSlotsError::LegacyLayout)
         ));
     }
@@ -983,7 +1013,7 @@ mod tests {
     #[test]
     fn a_fresh_root_gets_one_slot_and_a_durable_registry() {
         let root = tempfile::tempdir().unwrap();
-        let slots = AccountSlots::open(root.path()).unwrap();
+        let slots = AccountSlots::open(root.path(), 0).unwrap();
         assert_eq!(slots.accounts().len(), 1);
         assert_eq!(slots.active().slot, slots.accounts()[0].slot);
         assert!(slots.slot_dir(&slot(&slots.active().slot)).is_dir());
@@ -992,7 +1022,7 @@ mod tests {
         assert_eq!(stored, *slots.registry());
         assert!(!root.path().join(PUSH_ROUTES_FILE).exists());
 
-        let reopened = AccountSlots::open(root.path()).unwrap();
+        let reopened = AccountSlots::open(root.path(), 0).unwrap();
         assert_eq!(reopened.registry(), slots.registry());
     }
 
@@ -1011,7 +1041,7 @@ mod tests {
         );
         write_settings_file(&root.path().join(ACCOUNTS_FILE), &stored).unwrap();
 
-        let slots = AccountSlots::open(root.path()).unwrap();
+        let slots = AccountSlots::open(root.path(), 0).unwrap();
         let slots_now: Vec<&str> = slots
             .accounts()
             .iter()
@@ -1035,7 +1065,7 @@ mod tests {
             fs::create_dir_all(accounts.join("1011121314151617")).unwrap();
             fs::write(root.path().join(ACCOUNTS_FILE), bytes).unwrap();
 
-            let slots = AccountSlots::open(root.path()).unwrap();
+            let slots = AccountSlots::open(root.path(), 0).unwrap();
             assert_eq!(slots.accounts().len(), 2);
             assert!(slots.active().slot == "0001020304050607");
             assert_eq!(
@@ -1056,9 +1086,9 @@ mod tests {
     #[test]
     fn switching_updates_the_old_slots_last_use_and_clears_the_new_waiting_mark() {
         let root = tempfile::tempdir().unwrap();
-        let mut slots = AccountSlots::open(root.path()).unwrap();
+        let mut slots = AccountSlots::open(root.path(), 0).unwrap();
         let first = slots.active().slot.clone();
-        let second = slots.create_slot().unwrap().slot;
+        let second = slots.create_slot(0).unwrap().slot;
         slots.set_push_waiting(&slot(&second), true).unwrap();
         slots.set_active(&slot(&second), 1_800_000_000_000).unwrap();
 
@@ -1069,7 +1099,7 @@ mod tests {
         );
         assert!(!slots.entry(&slot(&second)).unwrap().push_waiting);
         assert_eq!(
-            AccountSlots::open(root.path()).unwrap().registry(),
+            AccountSlots::open(root.path(), 0).unwrap().registry(),
             slots.registry()
         );
     }
@@ -1077,7 +1107,7 @@ mod tests {
     #[test]
     fn labels_are_trimmed_bounded_and_local() {
         let root = tempfile::tempdir().unwrap();
-        let mut slots = AccountSlots::open(root.path()).unwrap();
+        let mut slots = AccountSlots::open(root.path(), 0).unwrap();
         let id = slot(&slots.active().slot);
         slots.rename(&id, "  Home  ").unwrap();
         assert_eq!(slots.entry(&id).unwrap().label, "Home");
@@ -1104,9 +1134,9 @@ mod tests {
     #[test]
     fn the_push_route_file_carries_each_slots_label_and_choice() {
         let root = tempfile::tempdir().unwrap();
-        let mut slots = AccountSlots::open(root.path()).unwrap();
+        let mut slots = AccountSlots::open(root.path(), 0).unwrap();
         let first = slots.active().slot.clone();
-        let second = slots.create_slot().unwrap().slot;
+        let second = slots.create_slot(0).unwrap().slot;
         slots.rename(&slot(&first), "Work").unwrap();
         slots.set_push_enabled(&slot(&first), true).unwrap();
         slots.set_push_enabled(&slot(&second), false).unwrap();
@@ -1130,9 +1160,9 @@ mod tests {
     #[test]
     fn an_active_slot_cannot_be_removed_and_an_inactive_one_can() {
         let root = tempfile::tempdir().unwrap();
-        let mut slots = AccountSlots::open(root.path()).unwrap();
+        let mut slots = AccountSlots::open(root.path(), 0).unwrap();
         let active = slots.active().slot.clone();
-        let inactive = slots.create_slot().unwrap().slot;
+        let inactive = slots.create_slot(0).unwrap().slot;
         assert!(matches!(
             slots.remove_inactive(&slot(&active)),
             Err(AccountSlotsError::ActiveSlot)
@@ -1142,13 +1172,16 @@ mod tests {
         // The caller wipes the removed slot's directory after the registry
         // stops naming it; a left-over directory would be adopted again.
         fs::remove_dir_all(slots.slot_dir(&slot(&inactive))).unwrap();
-        assert_eq!(AccountSlots::open(root.path()).unwrap().accounts().len(), 1);
+        assert_eq!(
+            AccountSlots::open(root.path(), 0).unwrap().accounts().len(),
+            1
+        );
     }
 
     #[test]
     fn the_switcher_avatar_path_is_inside_the_slot_and_bounded() {
         let root = tempfile::tempdir().unwrap();
-        let slots = AccountSlots::open(root.path()).unwrap();
+        let slots = AccountSlots::open(root.path(), 0).unwrap();
         let id = slot(&slots.active().slot);
         let path = slots.avatar_path(&id);
         assert_eq!(path, slots.slot_dir(&id).join(SWITCHER_AVATAR_FILE));
