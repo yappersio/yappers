@@ -15,7 +15,6 @@ use hub_core::{
         RelationshipPublication, RelationshipPublicationState, RelationshipStaging,
         derive_relationship_proof_hash,
     },
-    relationship_store::RelationshipQuarantineFrontier,
     wire::{PacketKind, PayloadClass, RelationshipEventKind, WireVersion},
 };
 use hub_crypto::{
@@ -38,7 +37,7 @@ use crate::{
 };
 
 use super::{
-    RelationshipRepository, RelationshipStoreError, keys, quarantine,
+    RelationshipRepository, RelationshipStoreError, keys,
     repository::{
         MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS, append_verified_lane_in_write, apply_usage_delta,
         persist_usage, read_account_usage, read_directory_usage,
@@ -75,7 +74,6 @@ struct PersistedDocumentMetrics {
 pub struct StagedRelationshipPublication {
     pub marker: RelationshipPublication,
     pub staging: RelationshipStaging,
-    pub frontier: RelationshipQuarantineFrontier,
     pub peer_governance_frontier: Option<PeerGovernanceFrontier>,
     pub document: Option<RelationshipDocumentSnapshot>,
 }
@@ -89,7 +87,6 @@ pub struct PublishedRelationshipPublication {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PublishedRelationshipRecovery {
     pub marker: RelationshipPublication,
-    pub frontier: RelationshipQuarantineFrontier,
     pub document: RelationshipDocumentSnapshot,
 }
 
@@ -265,7 +262,6 @@ impl RelationshipRepository<'_> {
                 ));
             }
         };
-        let frontier = quarantine::validate_frontier_in_write(&write, expected.local_account)?;
         let reservation_key = keys::reservation_key(expected.local_account, expected.document_id);
         let mut reservation = write
             .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
@@ -288,7 +284,6 @@ impl RelationshipRepository<'_> {
                 reservation_key.as_slice(),
                 reservation::encode(&reservation)?.as_slice(),
             )?;
-        quarantine::advance_frontier(&write, frontier)?;
 
         let marker_bytes = u64::try_from(marker_bytes)
             .map_err(|_| RelationshipStoreError::PublicationQuotaExceeded)?;
@@ -620,9 +615,6 @@ impl RelationshipRepository<'_> {
             }
         };
         validate_staged_marker(local_account, packet_id, &marker, &staging)?;
-        let frontier = quarantine::read_frontier_read(&read, local_account)?.ok_or(
-            RelationshipStoreError::Corrupt("relationship quarantine frontier is missing"),
-        )?;
         let descriptor =
             RelationshipDocumentDescriptor::new(staging.relationship_descriptor.clone())?;
         let peer_governance_frontier = crate::peer_governance::frontier_in_read(
@@ -635,7 +627,6 @@ impl RelationshipRepository<'_> {
         Ok(Some(StagedRelationshipPublication {
             marker,
             staging,
-            frontier,
             peer_governance_frontier,
             document,
         }))
@@ -698,14 +689,7 @@ impl RelationshipRepository<'_> {
                 "published relationship document does not include marker event",
             ));
         }
-        let frontier = quarantine::read_frontier_read(&read, local_account)?.ok_or(
-            RelationshipStoreError::Corrupt("relationship quarantine frontier is missing"),
-        )?;
-        Ok(Some(PublishedRelationshipRecovery {
-            marker,
-            frontier,
-            document,
-        }))
+        Ok(Some(PublishedRelationshipRecovery { marker, document }))
     }
 
     pub fn publish_staged_relationship_with_growth_admission(
@@ -897,11 +881,6 @@ impl RelationshipRepository<'_> {
                 )
             })
             .transpose()?;
-        let frontier =
-            quarantine::validate_frontier_in_write(&write, candidate.marker.local_account)?;
-        if frontier != candidate.frontier {
-            return Err(RelationshipStoreError::PublicationCasConflict);
-        }
         let key = keys::publication_key(candidate.marker.local_account, candidate.marker.packet_id);
         let current_marker = write
             .open_table(schema::RELATIONSHIP_PUBLICATION)?
@@ -1854,8 +1833,6 @@ pub(crate) fn publish_authored_relationship_in_write(
     )?;
     let previous_metrics = persisted_metrics(publication.previous_metrics())?;
     let next_metrics = persisted_metrics(publication.next_metrics())?;
-    quarantine::ensure_empty_frontier(write, local_account)?;
-    let frontier = quarantine::validate_frontier_in_write(write, local_account)?;
     if crate::governance::persisted_frontier_in_write(write, local_account)?
         != verified_lane.governance_heads()
     {
@@ -1945,9 +1922,6 @@ pub(crate) fn publish_authored_relationship_in_write(
             reservation::encode(&reservation)?.as_slice(),
         )?;
     persist_usage(write, &account_usage, &directory_usage)?;
-    if quarantine::validate_frontier_in_write(write, local_account)? != frontier {
-        return Err(RelationshipStoreError::PublicationCasConflict);
-    }
     Ok(AuthoredRelationshipPublication {
         target_event_id,
         document,
@@ -2207,9 +2181,6 @@ fn stage_in_write(
         }
         return Err(error);
     }
-
-    quarantine::ensure_empty_frontier(write, staging.local_account)?;
-    let frontier = quarantine::validate_frontier_in_write(write, staging.local_account)?;
     reservation.increment_publication_gate()?;
     let target = staging
         .records
@@ -2248,7 +2219,6 @@ fn stage_in_write(
     });
     crate::inbox::retention::pin_receipt(write, staging.packet_id, &receipt_witness)
         .map_err(|error| RelationshipStoreError::Inbox(Box::new(error)))?;
-    quarantine::advance_frontier(write, frontier)?;
     persist_usage(write, &account_usage, &directory_usage)?;
     Ok(RelationshipStagingDisposition::Staged)
 }
@@ -2265,7 +2235,6 @@ fn capacity_disposition(
     if !reservation.install_relationship_capacity_hold()? {
         return Ok(RelationshipStagingDisposition::Held);
     }
-    let frontier = quarantine::validate_frontier_in_write(write, local_account)?;
     let key = keys::reservation_key(local_account, reservation.document_id);
     write
         .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
@@ -2273,7 +2242,6 @@ fn capacity_disposition(
             key.as_slice(),
             reservation::encode(&reservation)?.as_slice(),
         )?;
-    quarantine::advance_frontier(write, frontier)?;
     Ok(RelationshipStagingDisposition::Held)
 }
 

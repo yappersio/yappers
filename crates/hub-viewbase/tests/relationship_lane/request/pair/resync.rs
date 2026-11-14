@@ -70,7 +70,6 @@ impl Resync {
                 request,
                 governance: Some(governance),
                 manifests: &self.sender.catalog,
-                quarantine: RelationshipLaneQuarantine::default(),
                 freeze_openings: std::sync::Arc::clone(&openings),
             })
         };
@@ -83,18 +82,14 @@ impl Resync {
             nodes.reverse();
             events.reverse();
         }
-        let lane = self.receiver.reduce(
-            &events,
-            &[],
-            &self.receiver.governance,
-            RelationshipLaneQuarantine::default(),
-        );
+        let lane = self
+            .receiver
+            .reduce(&events, &[], &self.receiver.governance);
         let local = reduce_relationship_direction(RelationshipDirectionInput {
             event_account: self.new.sender,
             peer_account: self.new.recipient,
             lanes: &[],
             requests: &nodes,
-            quarantine: RelationshipDirectionQuarantine::default(),
         })
         .unwrap();
         let peer = reduce_relationship_direction(RelationshipDirectionInput {
@@ -102,7 +97,6 @@ impl Resync {
             peer_account: self.new.sender,
             lanes: &[lane],
             requests: &[],
-            quarantine: RelationshipDirectionQuarantine::default(),
         })
         .unwrap();
         let (local, peer) = if flipped {

@@ -23,8 +23,6 @@ pub const MAX_RELATIONSHIP_EVENTS_PER_DOCUMENT: u64 = 4_096;
 pub const MAX_RELATIONSHIP_EVENT_BYTES_PER_DOCUMENT: u64 = 4 * 1024 * 1024;
 pub const MAX_RELATIONSHIP_PEERS_PER_ACCOUNT: u64 = hub_core::limits::MAX_RELATIONSHIP_PEERS as u64;
 pub const MAX_RELATIONSHIP_PEERS_PER_DIRECTORY: u64 = 16_384;
-pub const MAX_RELATIONSHIP_LANE_SELECTORS_PER_DIRECTION: usize =
-    hub_core::limits::RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS - 1;
 pub const MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS: usize =
     hub_core::limits::ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS;
 pub const MAX_RELATIONSHIP_EVENTS_PER_ACCOUNT: u64 =
@@ -54,8 +52,6 @@ pub struct RelationshipUsageSnapshot {
     pub materialized_document_count: u32,
     pub record_count: u64,
     pub saved_document_bytes: u64,
-    pub lane_quarantine_count: u32,
-    pub selector_quarantine_count: u32,
     pub active_publication_count: u32,
     pub event_publication_count: u64,
     pub staging_count: u32,
@@ -151,8 +147,6 @@ impl<'store> RelationshipRepository<'store> {
             materialized_document_count: usage.materialized_document_count,
             record_count: usage.record_count,
             saved_document_bytes: usage.saved_document_bytes,
-            lane_quarantine_count: usage.lane_quarantine_count,
-            selector_quarantine_count: usage.selector_quarantine_count,
             active_publication_count: usage.active_publication_count,
             event_publication_count: usage.event_publication_count,
             staging_count: usage.staging_count,
@@ -166,9 +160,6 @@ pub(super) fn append_verified_lane_in_write(
     verified: &RelationshipLaneReduction,
     admission: Option<&super::admission::CheckedRelationshipGrowthAdmission>,
 ) -> Result<RelationshipAppendOutcome, RelationshipStoreError> {
-    if verified.overflow_witness().is_some() {
-        return Err(RelationshipStoreError::LaneOverflowRequiresQuarantine);
-    }
     let selector = verified.selector();
     let (descriptor, document_id) = relationship_document(local_account, selector)?;
     super::admission::require_growth_in_write(
@@ -219,20 +210,6 @@ pub(super) fn append_verified_lane_in_write(
         )?
     };
     enforce_document_quota(document_count, document_bytes, new_ids.len(), new_bytes)?;
-    {
-        let index = write.open_table(schema::RELATIONSHIP_LANE_INDEX)?;
-        let selectors = direction_selectors(
-            local_account,
-            selector.event_account,
-            selector.peer_account,
-            &index,
-        )?;
-        if !selectors.contains(&selector)
-            && selectors.len() >= MAX_RELATIONSHIP_LANE_SELECTORS_PER_DIRECTION
-        {
-            return Err(RelationshipStoreError::SelectorOverflowRequiresQuarantine);
-        }
-    }
 
     let mut account_usage = read_account_usage(write, local_account)?;
     let mut directory_usage = read_directory_usage(write)?;
@@ -310,7 +287,6 @@ pub(super) fn append_verified_lane_in_write(
                 reservation_key.as_slice(),
                 reservation::encode(&reservation)?.as_slice(),
             )?;
-        super::quarantine::ensure_empty_frontier(write, local_account)?;
     }
     persist_usage(write, &account_usage, &directory_usage)?;
     Ok(RelationshipAppendOutcome {
@@ -330,9 +306,6 @@ fn prepare_verified_events(
 ) -> Result<PreparedEvents, RelationshipStoreError> {
     if events.is_empty() {
         return Err(RelationshipStoreError::EmptyLane);
-    }
-    if events.len() > hub_core::limits::RELATIONSHIP_LANE_EVENTS {
-        return Err(RelationshipStoreError::LaneOverflowRequiresQuarantine);
     }
     let mut by_id = BTreeMap::new();
     let mut encoded = BTreeMap::new();
@@ -508,35 +481,6 @@ where
     ))
 }
 
-fn direction_selectors<I>(
-    local_account: AccountId,
-    event_account: AccountId,
-    peer_account: AccountId,
-    index: &I,
-) -> Result<BTreeSet<RelationshipLaneSelector>, RelationshipStoreError>
-where
-    I: ReadableTable<&'static [u8], &'static [u8]>,
-{
-    let (start, end) = keys::document_range(local_account, event_account, peer_account);
-    let mut selectors = BTreeSet::new();
-    for entry in index.range(start.as_slice()..=end.as_slice())? {
-        let (key, marker) = entry?;
-        if !marker.value().is_empty() {
-            return Err(RelationshipStoreError::Corrupt(
-                "relationship lane index marker is not empty",
-            ));
-        }
-        let (_, selector, _, _) = keys::decode_lane_index_key(key.value())?;
-        selectors.insert(selector);
-        if selectors.len() > MAX_RELATIONSHIP_LANE_SELECTORS_PER_DIRECTION {
-            return Err(RelationshipStoreError::Corrupt(
-                "relationship selector count exceeds normal lane capacity",
-            ));
-        }
-    }
-    Ok(selectors)
-}
-
 fn enforce_document_quota(
     current_count: u64,
     current_bytes: u64,
@@ -653,29 +597,13 @@ pub(super) fn apply_usage_delta(
             .peer_reservation_bytes
             .checked_add(reservation::RESERVATION_QUOTA_BYTES)
             .ok_or(RelationshipStoreError::PeerQuotaExceeded)?;
-        account.reserved_lane_quarantine_slots = account
-            .reserved_lane_quarantine_slots
-            .checked_add(64)
-            .ok_or(RelationshipStoreError::PeerQuotaExceeded)?;
-        directory.reserved_lane_quarantine_slots = directory
-            .reserved_lane_quarantine_slots
-            .checked_add(64)
-            .ok_or(RelationshipStoreError::PeerQuotaExceeded)?;
-        account.reserved_selector_quarantine_slots = account
-            .reserved_selector_quarantine_slots
-            .checked_add(2)
-            .ok_or(RelationshipStoreError::PeerQuotaExceeded)?;
-        directory.reserved_selector_quarantine_slots = directory
-            .reserved_selector_quarantine_slots
-            .checked_add(2)
-            .ok_or(RelationshipStoreError::PeerQuotaExceeded)?;
     }
     Ok(())
 }
 
 /// Writes the account and directory usage. Every relationship write persists the usage in its
 /// transaction, so this is also where the account's view learns its evidence changed: the
-/// reservations, publications, staging and quarantine it reads move together with the usage.
+/// reservations, publications and staging it reads move together with the usage.
 pub(crate) fn persist_usage(
     write: &redb::WriteTransaction,
     account: &repository_usage::RelationshipUsage,

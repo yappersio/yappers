@@ -64,6 +64,25 @@ pub struct ValidatedAccountViewCheckpoint {
     retirement_frontiers: BTreeMap<AccountId, Vec<RelationshipEventId>>,
     live_friend_slots: usize,
     pending_inbound_peers: BTreeSet<AccountId>,
+    /// Rule G (AP-5): the account-core generation this view applied, written with the view on
+    /// publication as the sticky anchor and never part of the checkpoint body.
+    anchor_generation: Option<u32>,
+}
+
+impl ValidatedAccountViewCheckpoint {
+    /// Rule G (AP-5): the account-core generation this view applied.
+    #[must_use]
+    pub fn anchor_generation(&self) -> Option<u32> {
+        self.anchor_generation
+    }
+
+    /// Records the account-core generation this prepared view applied; the publication commit
+    /// raises the sticky anchor to it.
+    #[must_use]
+    pub fn with_anchor_generation(mut self, generation: Option<u32>) -> Self {
+        self.anchor_generation = generation;
+        self
+    }
 }
 
 impl ValidatedAccountViewCheckpoint {
@@ -408,6 +427,7 @@ pub fn prepare_account_view_checkpoint_with_intervals(
         retirement_frontiers: built.retirement_frontiers.clone(),
         live_friend_slots: built.live_friend_slots,
         pending_inbound_peers: built.pending_inbound_peers.clone(),
+        anchor_generation: None,
     })
 }
 
@@ -600,10 +620,6 @@ mod tests {
                 account_id,
                 governance_heads: BoundedVec::new(vec![]).unwrap(),
                 source_heads: base.snapshot().id_body.source_heads.clone(),
-                quarantine: hub_core::relationship_store::RelationshipQuarantineFrontier::empty(
-                    account_id,
-                )
-                .unwrap(),
                 documents: BoundedVec::new(documents).unwrap(),
                 peer_governance: BoundedVec::new(peer_frontiers).unwrap(),
             };

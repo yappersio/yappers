@@ -29,7 +29,6 @@ use hub_core::{
         derive_peer_governance_evidence_set_hash,
     },
     receipt::ReceiptUnsigned,
-    relationship_store::RelationshipQuarantineFrontier,
     view::{
         ContactView, RelationshipEventProvenance, RelationshipFreezeGovernanceIds,
         RelationshipGovernanceHeads,
@@ -444,7 +443,6 @@ fn put_accepted_checkpoint(
             account_id: local,
             governance_heads: local_manifest.id_body.governance_heads.clone(),
             source_heads: BoundedVec::new(Vec::new()).unwrap(),
-            quarantine: RelationshipQuarantineFrontier::empty(local).unwrap(),
             documents: AccountDocumentFrontiers::new(vec![AccountDocumentFrontier {
                 document_id: descriptor.derive_document_id().unwrap(),
                 descriptor,

@@ -20,8 +20,8 @@ use hub_core::{
     },
 };
 use hub_viewbase::{
-    RelationshipLaneInput, RelationshipLaneQuarantine, RelationshipLaneSelector,
-    ValidatedGovernanceClosure, reduce_relationship_lane,
+    RelationshipLaneInput, RelationshipLaneSelector, ValidatedGovernanceClosure,
+    reduce_relationship_lane,
 };
 
 /// Queues a real signed decision using the store's actual local governance.
@@ -141,7 +141,6 @@ fn queue_kind(
         events: &events,
         freeze_openings: &[],
         manifests: governance.manifest_catalog(),
-        quarantine: RelationshipLaneQuarantine::default(),
     })
     .unwrap();
     assert!(

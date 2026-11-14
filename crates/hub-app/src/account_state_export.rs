@@ -12,7 +12,11 @@ use hub_core::{
 };
 use hub_crypto::{EntropySource, RootVaultSession, account_backup::verify_account_backup};
 use hub_store::{LocalIdentity, OwnAccountBackupVersionError};
-use std::{collections::BTreeMap, io::Write, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Write,
+    path::Path,
+};
 use zeroize::Zeroizing;
 pub(crate) mod budget;
 
@@ -243,16 +247,44 @@ impl HubApp {
             .applied_checkpoint
             .as_ref()
             .map(|checkpoint| checkpoint.operation_id());
+        // Rule H (AP-5): a restored device must re-validate the applied checkpoint, so every
+        // covered head operation rides in the carry, also a proof-only or frozen-out one.
+        let head_ids: BTreeSet<_> = prepared
+            .applied_checkpoint
+            .as_ref()
+            .map(|checkpoint| {
+                checkpoint
+                    .checkpoint()
+                    .covered
+                    .as_slice()
+                    .iter()
+                    .map(|head| head.operation_id)
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut carry = BTreeMap::new();
         for source in &prepared.sources {
             for accepted in source.accepted() {
                 let operation = accepted.operation();
-                if !prepared
-                    .applied_checkpoint
-                    .as_ref()
-                    .is_some_and(|checkpoint| checkpoint.prunes(operation))
+                if head_ids.contains(&operation.unsigned.operation_id)
+                    || !prepared
+                        .applied_checkpoint
+                        .as_ref()
+                        .is_some_and(|checkpoint| checkpoint.prunes(operation))
                 {
                     carry.insert(operation.unsigned.operation_id, operation.clone());
+                }
+            }
+        }
+        if prepared.applied_checkpoint.is_some() {
+            for operation in prepared
+                .applied_container_operations()
+                .map_err(|_| AccountStateExportError::Incomplete)?
+            {
+                if head_ids.contains(&operation.unsigned.operation_id) {
+                    carry
+                        .entry(operation.unsigned.operation_id)
+                        .or_insert(operation);
                 }
             }
         }

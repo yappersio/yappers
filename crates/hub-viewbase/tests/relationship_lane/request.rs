@@ -10,10 +10,9 @@ use hub_core::{
     wire::ContactState,
 };
 use hub_viewbase::{
-    RelationshipDirectionInput, RelationshipDirectionQuarantine, RelationshipDocument,
-    RelationshipPairInput, RelationshipRequestInput, RelationshipRequestReduction,
-    RelationshipRequestStatus, reduce_relationship_direction, reduce_relationship_pair,
-    reduce_relationship_request,
+    RelationshipDirectionInput, RelationshipDocument, RelationshipPairInput,
+    RelationshipRequestInput, RelationshipRequestReduction, RelationshipRequestStatus,
+    reduce_relationship_direction, reduce_relationship_pair, reduce_relationship_request,
 };
 #[path = "../../../hub-core/tests/support/mailbox_request.rs"]
 mod canonical_fixture;
@@ -63,7 +62,6 @@ fn reduce(
         request,
         governance,
         manifests: catalog,
-        quarantine: RelationshipLaneQuarantine::default(),
     })
 }
 
@@ -101,7 +99,6 @@ fn mailbox_request_buffers_missing_authority_then_preserves_exact_provenance() {
         peer_account: r.recipient,
         lanes: &[],
         requests: &[reduced],
-        quarantine: RelationshipDirectionQuarantine::default(),
     })
     .unwrap();
     assert!(direction.heads().is_empty());
@@ -111,7 +108,6 @@ fn mailbox_request_buffers_missing_authority_then_preserves_exact_provenance() {
         peer_account: r.sender,
         lanes: &[],
         requests: &[],
-        quarantine: RelationshipDirectionQuarantine::default(),
     })
     .unwrap();
     for flipped in [false, true] {

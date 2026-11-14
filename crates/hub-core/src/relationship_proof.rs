@@ -94,6 +94,9 @@ impl CanonicalBody for RelationshipLaneProofCarrier {
     const MAX_BODY_BYTES: usize = RELATIONSHIP_LANE_PROOF_CARRIER_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        if !self.proof_kind.is_known() {
+            return Err(CanonicalShapeError::unknown(self.proof_kind.code()));
+        }
         RelationshipLaneProofCarrier::validate_shape(self)
             .map_err(|_| CanonicalShapeError::new("invalid relationship lane proof carrier"))
     }

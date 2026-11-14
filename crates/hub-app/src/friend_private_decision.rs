@@ -1,4 +1,5 @@
 use hub_core::{
+    account_view::AccountViewCheckpoint,
     bounded::LimitError,
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     governance::{DomainOperationPayload, OperationIdBody, SignedOpUnsigned, derive_operation_id},
@@ -9,16 +10,18 @@ use hub_core::{
         PrivateRelationshipPolicyBody, PrivateRelationshipPolicyPayload, RelationshipRetired,
         RequestExpired, RequestIgnored,
     },
+    view::TrustedRelationshipLaneHead,
     wire::{ContactState, DeviceOperationKind, PrivateRelationshipPolicyCode, WireVersion},
 };
 use hub_crypto::{CryptoError, DeviceKeyBundle, OsEntropy};
 use hub_store::{RelationshipStoreError, SourceHead, SourceSelector, SourceStoreError, StoreError};
+use std::collections::BTreeMap;
 
 use crate::{
     AcceptFriendRequestError, EndedFriendship, HubApp, LocalHubCardError, RebuildAccountViewError,
     RelationshipCloseIntent, RelationshipDeliveryKey, SettleWait,
     account_view_publication::lost_view_publication,
-    relationship_authoring::standing_friendships,
+    relationship_authoring::{standing_friendships_for_peers, standing_friendships_in_view},
     sync::{
         AccountDocumentDescriptor, DocumentActor, DocumentError, DocumentLimits, PublicationError,
     },
@@ -225,7 +228,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         )?;
         // Enqueue captures the ticket's mailbox destinations atomically with each removal.
         // Keep the ticket on any failure so a retry can enqueue the remaining removals.
-        let ended = self.end_standing_friendships(device, peer_account, created_at_ms)?;
+        let ended = self.end_standing_friendships_current(device, peer_account, created_at_ms)?;
         self.retire_peer_ticket(device, peer_account)?;
         self.revoke_peer_grants(device, peer_account);
         self.retire_ended_best_effort(device, peer_account, created_at_ms);
@@ -247,7 +250,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         peer_account: AccountId,
         created_at_ms: u64,
     ) -> Result<Vec<EndedFriendship>, FriendPrivateDecisionError> {
-        let ended = self.end_standing_friendships(device, peer_account, created_at_ms)?;
+        let ended = self.end_standing_friendships_current(device, peer_account, created_at_ms)?;
         self.retire_peer_ticket(device, peer_account)?;
         self.revoke_peer_grants(device, peer_account);
         if ended.is_empty() {
@@ -596,11 +599,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             .is_some())
     }
 
-    /// Ends every friendship the local account still holds with
-    /// `peer_account`, for [`Self::block_ending_friendship`] and
-    /// [`Self::remove_friend`]; nothing when none stands, which needs no
-    /// local HubCard.
-    fn end_standing_friendships(
+    fn end_standing_friendships_current(
         &self,
         device: &DeviceKeyBundle,
         peer_account: AccountId,
@@ -612,14 +611,64 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             .local_identity()?
             .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?
             .account_id();
-        // The friendships are read from the current view once any relationship publication in
-        // flight settles (`standing_friendships`), here and again in the removal itself.
-        if standing_friendships(self.app, account_id, peer_account)
-            .map_err(end_friendship_error)?
-            .is_empty()
-        {
+        let (view, _) = self
+            .app
+            .friend_view(account_id, SettleWait::Wait)
+            .map_err(|error| end_friendship_error(error.into()))?;
+        self.end_standing_friendships_in_view(
+            device,
+            peer_account,
+            created_at_ms,
+            view.checkpoint(),
+        )
+    }
+
+    /// Ends every friendship the local account still holds with
+    /// `peer_account`, for [`Self::block_ending_friendship`] and
+    /// [`Self::remove_friend`]; nothing when none stands, which needs no
+    /// local HubCard. `checkpoint` is the view read once for the pass.
+    fn end_standing_friendships_in_view(
+        &self,
+        device: &DeviceKeyBundle,
+        peer_account: AccountId,
+        created_at_ms: u64,
+        checkpoint: &AccountViewCheckpoint,
+    ) -> Result<Vec<EndedFriendship>, FriendPrivateDecisionError> {
+        // One ending at a time: the next reads the friendships after the previous one's removal
+        // is in the published view, so no friendship is ever removed twice (AP-1).
+        let _ending = self
+            .app
+            .friendship_endings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let account_id = self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?
+            .account_id();
+        let standing = standing_friendships_in_view(self.app, checkpoint, account_id, peer_account)
+            .map_err(end_friendship_error)?;
+        self.end_standing_friendships_standing(device, peer_account, created_at_ms, standing)
+    }
+
+    /// Authors the removals of `standing` for one peer, with no view read of its own.
+    fn end_standing_friendships_standing(
+        &self,
+        device: &DeviceKeyBundle,
+        peer_account: AccountId,
+        created_at_ms: u64,
+        standing: Vec<(RelationshipEventId, FriendRequestId)>,
+    ) -> Result<Vec<EndedFriendship>, FriendPrivateDecisionError> {
+        if standing.is_empty() {
             return Ok(Vec::new());
         }
+        let account_id = self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?
+            .account_id();
         let local_card = self
             .app
             .prepared_local_hub_card(created_at_ms)?
@@ -632,15 +681,114 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         crate::friend_test_hooks::here(crate::friend_test_hooks::Here::BetweenReads);
         self.app
             .friend_authoring()
-            .end_friendship(
+            .end_friendship_standing(
                 device,
                 authority,
                 local_card.card(),
                 peer_account,
                 created_at_ms,
+                standing,
                 &mut OsEntropy,
             )
             .map_err(end_friendship_error)
+    }
+
+    /// AP-1 over a whole pass (REL-3): one account-view evidence load finds every blocked or
+    /// ignored peer's standing friendship, then every removal is authored as one batch. A
+    /// removal written earlier in the batch therefore cannot make a later peer's evidence stale.
+    pub(crate) fn author_owed_friendships_in_view(
+        &self,
+        device: &DeviceKeyBundle,
+        checkpoint: &AccountViewCheckpoint,
+        heads_by_peer: &BTreeMap<AccountId, Vec<TrustedRelationshipLaneHead>>,
+        peers: &[AccountId],
+        created_at_ms: u64,
+    ) -> Result<usize, FriendPrivateDecisionError> {
+        let account_id = self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?
+            .account_id();
+        let mut endings = self
+            .app
+            .friendship_endings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let contacts = checkpoint.snapshot.id_body.contacts.as_slice();
+        let owing: Vec<_> = peers
+            .iter()
+            .copied()
+            .filter(|peer| {
+                contacts
+                    .binary_search_by_key(peer, |contact| contact.peer_account)
+                    .ok()
+                    .and_then(|index| contacts.get(index))
+                    .is_some_and(|contact| {
+                        contact.state == ContactState::BLOCKED
+                            || contact.state == ContactState::IGNORED
+                    })
+            })
+            .collect();
+        let standing = standing_friendships_for_peers(
+            self.app,
+            checkpoint,
+            account_id,
+            &owing,
+            heads_by_peer,
+            &mut endings,
+        )
+        .map_err(end_friendship_error)?;
+        let mut written = 0;
+        for (peer, standing) in standing {
+            match self.end_standing_friendships_standing(device, peer, created_at_ms, standing) {
+                Ok(ended) => written += ended.len(),
+                Err(error) => tracing::warn!(
+                    ?peer,
+                    %error,
+                    "owed friendship removal for one peer failed; the rest of the pass continues"
+                ),
+            }
+        }
+        Ok(written)
+    }
+
+    /// AP-1: the removal a block or an ignore owes. A block that beat an acceptance it had not
+    /// seen -- a sibling accepted the request meanwhile -- leaves that friendship standing in
+    /// public, so the peer would show a friend forever. After every applied account view, and
+    /// once when the device binds, each blocked or ignored peer that still holds a standing
+    /// friendship gets its ordinary removal, exactly as an explicit block sends it. Nothing is
+    /// authored when no friendship stands; a removal already written stands in the view, so
+    /// none is ever written twice. Returns how many removals it wrote.
+    /// [`Self::end_owed_friendships_in_view`] over a view read at call time.
+    #[cfg(test)]
+    pub(crate) fn end_owed_friendships(
+        &self,
+        device: &DeviceKeyBundle,
+        peer_account: AccountId,
+        created_at_ms: u64,
+    ) -> Result<usize, FriendPrivateDecisionError> {
+        let account_id = self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?
+            .account_id();
+        let (view, _) = self
+            .app
+            .friend_view(account_id, SettleWait::Wait)
+            .map_err(|error| end_friendship_error(error.into()))?;
+        let heads = crate::relationship_authoring::relationship_heads_by_peer(
+            view.checkpoint(),
+            account_id,
+        );
+        self.author_owed_friendships_in_view(
+            device,
+            view.checkpoint(),
+            &heads,
+            &[peer_account],
+            created_at_ms,
+        )
     }
 
     /// Plan slice S40b: lifts the local account's block of `peer_account`,
