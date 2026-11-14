@@ -51,6 +51,10 @@ export const recoveryMessages = {
   recoverData: "Recover data",
   recoverDataDetail:
     "We will set the damaged data aside, start clean, and bring back what can be read. Nothing is deleted.",
+  recoverNewerConfirmTitle: "Recover data from a newer version?",
+  recoverNewerConfirmDetail:
+    "This data was written by a newer Yappers. Recovering moves it aside; nothing is deleted. This version brings back only what it can read. Updating the app is the better choice.",
+  recoverNewerConfirm: "Move aside and recover",
   recoverDataFailed: (code: string): string =>
     commandErrorMessage("en", code, "recovery.recoverDataFailed"),
   freshStart: "Start fresh",

@@ -52,7 +52,6 @@ describe("startup schema rejection", () => {
       "store_busy",
       "store_disk_full",
       "keystore_unavailable",
-      "store_needs_newer_app",
       "deadhand_wipe_unfinished",
     ]) {
       expect(startupError(code), code).not.toContain("Recover data");
@@ -104,9 +103,13 @@ describe("startup schema rejection", () => {
     expect(markup).toContain('data-variant="danger"');
   });
 
-  it("never offers Start fresh for data a newer app wrote", () => {
+  it("offers Recover data as a secondary action for data a newer app wrote", () => {
     const markup = startupError("store_needs_newer_app");
     expect(markup).toContain("Update Yappers first");
+    expect(markup).toContain("Recover data");
+    expect(markup).toContain('data-variant="secondary"');
+    expect(markup).toContain("Retry");
+    expect(markup).not.toContain("Start fresh");
     expect(markup).not.toContain('data-variant="danger"');
   });
 

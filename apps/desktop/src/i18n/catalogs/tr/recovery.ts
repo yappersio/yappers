@@ -52,6 +52,10 @@ export const recoveryMessages: MessageCatalog["recovery"] = {
   recoverData: "Verileri kurtar",
   recoverDataDetail:
     "Bozuk verileri kenara alır, temiz başlar ve okunabilenleri geri getiririz. Hiçbir şey silinmez.",
+  recoverNewerConfirmTitle: "Daha yeni sürümün verileri kurtarılsın mı?",
+  recoverNewerConfirmDetail:
+    "Bu veriler daha yeni bir Yappers tarafından yazıldı. Kurtarma verileri kenara taşır; hiçbir şey silinmez. Bu sürüm yalnızca okuyabildiklerini geri getirir. Uygulamayı güncellemek daha iyi bir seçim.",
+  recoverNewerConfirm: "Kenara taşı ve kurtar",
   recoverDataFailed: (code: string): string =>
     commandErrorMessage("tr", code, "recovery.recoverDataFailed"),
   freshStart: "Sıfırdan başla",

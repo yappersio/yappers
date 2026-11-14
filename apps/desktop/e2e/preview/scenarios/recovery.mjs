@@ -10,6 +10,11 @@ export const RECOVERY_SCENARIOS = [
     params: { startupError: "store_corrupt" },
   },
   {
+    id: "recovery-newer-app",
+    world: "onboarding",
+    params: { startupError: "store_needs_newer_app" },
+  },
+  {
     id: "recovery-offer",
     world: "onboarding",
     salvage: { autoOffer: true, state: "available" },

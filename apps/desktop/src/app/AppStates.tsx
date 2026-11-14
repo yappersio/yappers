@@ -243,6 +243,18 @@ export function ErrorState({ code, onRetry }: { code: string; onRetry(): void })
       setRecovering(false);
     }
   };
+  // Data from a newer build keeps Update first: Recover moves it aside and only reads what this
+  // version understands, so it asks once before doing that.
+  const recoverNewerData = () => {
+    void confirm({
+      title: text.recoverNewerConfirmTitle,
+      description: text.recoverNewerConfirmDetail,
+      confirmLabel: text.recoverNewerConfirm,
+      cancelLabel: messages.common.cancel,
+    }).then((answer) => {
+      if (answer.status === "confirmed") void recoverData();
+    });
+  };
   const startFresh = async () => {
     if (SECOND_CONFIRMATION_CODES.has(code)) {
       const first = await confirm({
@@ -281,6 +293,7 @@ export function ErrorState({ code, onRetry }: { code: string; onRetry(): void })
     });
   };
   const canMoveAside = FRESH_START_CODES.has(code);
+  const canRecover = canMoveAside || code === "store_needs_newer_app";
   return (
     <OnboardingCard
       title={title}
@@ -304,12 +317,12 @@ export function ErrorState({ code, onRetry }: { code: string; onRetry(): void })
       actions={
         <>
           {/* Another build's schema stays refused however often it is opened again. */}
-          {canMoveAside ? (
+          {canRecover ? (
             <HubButton
-              variant="primary"
+              variant={canMoveAside ? "primary" : "secondary"}
               size="lg"
               busy={recovering}
-              onClick={() => void recoverData()}
+              onClick={canMoveAside ? () => void recoverData() : recoverNewerData}
             >
               {text.recoverData}
             </HubButton>
