@@ -240,6 +240,7 @@ export async function launchDesktopClient({
     await assertBackgroundSupported(expectedExe);
     env[RUNTIME_BACKGROUND_ENV] = "1";
   }
+
   const ownerState = beginOwnerLaunch(client.owner);
   let reservation;
   let ownedProcess;
@@ -414,6 +415,63 @@ export async function launchDesktopClient({
     }
     throw error;
   }
+}
+
+/**
+ * H2: runs an action that reloads the page (a multi-account switch, add or
+ * remove), waits for the old document to go and the new one to bind, and
+ * re-installs the page-error probe. The action's own rejection during
+ * navigation is ignored; the new page is the proof it worked.
+ */
+export async function waitForReload(app, action, { timeoutMs = 60_000 } = {}) {
+  assert.ok(app?.page, "a launched client is required");
+  const before = await app.page.evaluate(() => performance.timeOrigin).catch(() => null);
+  let actionError = null;
+  const acted = Promise.resolve()
+    .then(action)
+    .catch((error) => {
+      actionError = error;
+    });
+  try {
+    await pollUntil(
+      async () => {
+        const after = await app.page
+          .evaluate(() => performance.timeOrigin)
+          .catch(() => null);
+        if (after === null || after === before) return false;
+        return app.page
+          .evaluate(async () => {
+            if (typeof window.__TAURI_INTERNALS__?.invoke !== "function") return false;
+            try {
+              await window.__TAURI_INTERNALS__.invoke("accounts_bind_ui", {});
+              return true;
+            } catch (error) {
+              if (!/not found|unknown command|invalid command/i.test(String(error))) {
+                return false;
+              }
+              try {
+                await window.__TAURI_INTERNALS__.invoke("get_app_snapshot", {});
+                return true;
+              } catch {
+                return false;
+              }
+            }
+          })
+          .catch(() => false);
+      },
+      { timeoutMs, intervalMs: 100, message: `${app.label} did not reload` },
+    );
+  } finally {
+    await acted;
+  }
+  await app.browser?.installPageErrorProbe?.();
+  if (
+    actionError !== null &&
+    !/context|target|navigation|destroyed|closed/i.test(String(actionError))
+  ) {
+    throw actionError;
+  }
+  return app.page;
 }
 
 export async function stopDesktopClient(app) {

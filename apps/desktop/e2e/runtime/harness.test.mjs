@@ -18,8 +18,41 @@ import {
   RuntimeOperationTimeoutError,
   stopDesktopClient,
   terminateOwnedProcess,
+  waitForReload,
   withTimeout,
 } from "./harness.mjs";
+
+// H2: a fake page proves the old-document check and the probe re-install without a client.
+{
+  let reads = 0;
+  let bound = 0;
+  let probes = 0;
+  const fakeApp = {
+    label: "fake reload",
+    page: {
+      async evaluate(operation) {
+        const source = String(operation);
+        if (source.includes("timeOrigin")) {
+          reads += 1;
+          return reads === 1 ? 100 : 200;
+        }
+        if (source.includes("accounts_bind_ui")) {
+          bound += 1;
+          return true;
+        }
+        return true;
+      },
+    },
+    browser: {
+      async installPageErrorProbe() {
+        probes += 1;
+      },
+    },
+  };
+  await waitForReload(fakeApp, async () => {}, { timeoutMs: 2_000 });
+  assert.ok(bound > 0, "the new document never bound");
+  assert.equal(probes, 1, "the page-error probe was not re-installed");
+}
 
 const owner = await createRuntimeRoot("hub-runtime-harness-test-");
 const root = owner.path;
