@@ -106,6 +106,8 @@ pub const MEDIA_FRAME_REPLAY_WINDOW_FRAMES: usize = 256;
 /// `hub_audio` `MediaDatagram` wire encoding (48-byte header plus up to 1000
 /// bytes of Opus payload) plus the 16-byte XChaCha20-Poly1305 tag.
 pub const ENCRYPTED_MEDIA_FRAME_CIPHERTEXT_BYTES: usize = 1_064;
+/// Ceiling for one length-delimited DM call signal body this build skips.
+pub const CALL_SIGNAL_BODY_BYTES: usize = 1_024;
 // Sealed friend decisions use the ordinary packet body ceiling.
 pub const FRIEND_DECISION_BODY_BYTES: usize = 524_288;
 pub const DEVICE_MANIFEST_BODY_BYTES: usize = 262_144;

@@ -19,7 +19,11 @@
 
 use std::time::Duration;
 
-use tokio::time::timeout;
+use hub_core::limits::CALL_SIGNAL_BODY_BYTES;
+use tokio::{
+    io::{AsyncRead, AsyncReadExt},
+    time::timeout,
+};
 
 use crate::HubBiStream;
 
@@ -84,61 +88,97 @@ impl CallSignal {
     }
 }
 
-/// Reads the next signal. A code below `0x80` this build does not know is
-/// ignored; a code at or above `0x80` and its length-delimited body are
-/// skipped. It is not cancel-safe across an ignored frame: a read dropped
-/// after its first byte can leave the rest of that frame unread.
-pub async fn read_call_signal(control: &mut HubBiStream) -> Result<CallSignal, CallSignalError> {
-    loop {
-        let mut byte = [0_u8; 1];
-        match control.recv_mut().read(&mut byte).await {
-            Ok(Some(1)) => {
-                if let Some(signal) = CallSignal::from_code(byte[0]) {
-                    return Ok(signal);
+/// Reads call signals from one control stream. It remembers a skipped body's
+/// remaining bytes across calls, so it is cancel-safe inside `select!`: a read
+/// dropped mid-skip resumes at the same byte in the next call.
+#[derive(Debug, Default)]
+pub struct CallSignalReader {
+    state: ReadState,
+}
+
+#[derive(Debug, Default)]
+enum ReadState {
+    #[default]
+    Code,
+    Length {
+        value: u32,
+        shift: u8,
+    },
+    Body {
+        remaining: usize,
+    },
+}
+
+impl CallSignalReader {
+    /// Reads the next signal. A code below `0x80` this build does not know is
+    /// ignored; a code at or above `0x80` and its length-delimited body are
+    /// skipped. The skip state survives a cancelled call.
+    pub async fn read(&mut self, control: &mut HubBiStream) -> Result<CallSignal, CallSignalError> {
+        self.read_from(control.recv_mut()).await
+    }
+
+    async fn read_from<R: AsyncRead + Unpin>(
+        &mut self,
+        control: &mut R,
+    ) -> Result<CallSignal, CallSignalError> {
+        loop {
+            match self.state {
+                ReadState::Code => {
+                    let code = read_byte(control).await?;
+                    if let Some(signal) = CallSignal::from_code(code) {
+                        return Ok(signal);
+                    }
+                    if code >= 0x80 {
+                        self.state = ReadState::Length { value: 0, shift: 0 };
+                    }
                 }
-                if byte[0] < 0x80 {
-                    continue;
+                ReadState::Length { value, shift } => {
+                    let byte = read_byte(control).await?;
+                    let value = value | (u32::from(byte & 0x7f) << shift);
+                    if byte & 0x80 == 0 {
+                        let remaining =
+                            usize::try_from(value).map_err(|_| CallSignalError::BodyTooLarge)?;
+                        if remaining > CALL_SIGNAL_BODY_BYTES {
+                            return Err(CallSignalError::BodyTooLarge);
+                        }
+                        self.state = ReadState::Body { remaining };
+                    } else {
+                        let shift = shift + 7;
+                        if shift >= 35 {
+                            return Err(CallSignalError::MalformedBody);
+                        }
+                        self.state = ReadState::Length { value, shift };
+                    }
                 }
-                let body_len = read_varint_u32(control).await?;
-                skip_body(control, body_len).await?;
+                ReadState::Body { remaining } => {
+                    let mut buffer = [0_u8; 256];
+                    let take = remaining.min(buffer.len());
+                    match control.read(&mut buffer[..take]).await {
+                        Ok(0) => return Err(CallSignalError::Finished),
+                        Ok(read) => {
+                            let remaining = remaining - read;
+                            self.state = if remaining == 0 {
+                                ReadState::Code
+                            } else {
+                                ReadState::Body { remaining }
+                            };
+                        }
+                        Err(error) => return Err(CallSignalError::Read(error)),
+                    }
+                }
             }
-            Ok(_) => return Err(CallSignalError::Finished),
-            Err(error) => return Err(CallSignalError::Read(error)),
         }
     }
 }
 
-/// Reads a postcard varint `u32`.
-async fn read_varint_u32(control: &mut HubBiStream) -> Result<u32, CallSignalError> {
-    let mut value = 0_u32;
-    for shift in (0..35).step_by(7) {
-        let mut byte = [0_u8; 1];
-        match control.recv_mut().read(&mut byte).await {
-            Ok(Some(1)) => {}
-            Ok(_) => return Err(CallSignalError::Finished),
-            Err(error) => return Err(CallSignalError::Read(error)),
-        }
-        value |= u32::from(byte[0] & 0x7f) << shift;
-        if byte[0] & 0x80 == 0 {
-            return Ok(value);
-        }
+/// Reads one byte; `read` is cancel-safe, so a dropped call consumes nothing.
+async fn read_byte<R: AsyncRead + Unpin>(control: &mut R) -> Result<u8, CallSignalError> {
+    let mut byte = [0_u8; 1];
+    match control.read(&mut byte).await {
+        Ok(1) => Ok(byte[0]),
+        Ok(_) => Err(CallSignalError::Finished),
+        Err(error) => Err(CallSignalError::Read(error)),
     }
-    Err(CallSignalError::MalformedBody)
-}
-
-/// Skips exactly `len` bytes of a signal body.
-async fn skip_body(control: &mut HubBiStream, len: u32) -> Result<(), CallSignalError> {
-    let mut remaining = usize::try_from(len).unwrap_or(usize::MAX);
-    let mut buffer = [0_u8; 4096];
-    while remaining > 0 {
-        let take = remaining.min(buffer.len());
-        match control.recv_mut().read(&mut buffer[..take]).await {
-            Ok(Some(read)) if read > 0 => remaining -= read,
-            Ok(_) => return Err(CallSignalError::Finished),
-            Err(error) => return Err(CallSignalError::Read(error)),
-        }
-    }
-    Ok(())
 }
 
 /// Writes one signal within [`CALL_SIGNAL_WRITE_TIMEOUT`].
@@ -159,10 +199,12 @@ pub async fn write_call_signal(
 pub enum CallSignalError {
     #[error("call signal body length is malformed")]
     MalformedBody,
+    #[error("call signal body exceeds the {CALL_SIGNAL_BODY_BYTES}-byte limit")]
+    BodyTooLarge,
     #[error("the peer finished the call signal stream")]
     Finished,
     #[error("call signal read failed: {0}")]
-    Read(iroh::endpoint::ReadError),
+    Read(std::io::Error),
     #[error("call signal write failed: {0}")]
     Write(iroh::endpoint::WriteError),
     #[error("call signal write timed out")]
@@ -172,6 +214,12 @@ pub enum CallSignalError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        collections::VecDeque,
+        pin::Pin,
+        task::{Context, Poll},
+    };
+    use tokio::io::ReadBuf;
 
     const SIGNALS: [CallSignal; 7] = [
         CallSignal::Ringing,
@@ -242,5 +290,76 @@ mod tests {
                 CallSignal::AnsweredElsewhere,
             ]
         );
+    }
+
+    /// A scripted stream: each chunk is one read's worth of bytes, and a
+    /// `None` parks the reader until the test resumes it.
+    struct Scripted {
+        reads: VecDeque<Option<Vec<u8>>>,
+    }
+
+    impl Scripted {
+        fn new(reads: impl IntoIterator<Item = Option<Vec<u8>>>) -> Self {
+            Self {
+                reads: reads.into_iter().collect(),
+            }
+        }
+
+        fn resume(&mut self, bytes: Vec<u8>) {
+            if matches!(self.reads.front(), Some(None)) {
+                self.reads.pop_front();
+            }
+            self.reads.push_back(Some(bytes));
+        }
+    }
+
+    impl AsyncRead for Scripted {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _context: &mut Context<'_>,
+            buffer: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            match self.reads.front_mut() {
+                None => Poll::Ready(Ok(())),
+                Some(None) => Poll::Pending,
+                Some(Some(bytes)) => {
+                    let take = bytes.len().min(buffer.remaining());
+                    buffer.put_slice(&bytes[..take]);
+                    bytes.drain(..take);
+                    if bytes.is_empty() {
+                        self.reads.pop_front();
+                    }
+                    Poll::Ready(Ok(()))
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_body_split_across_reads_survives_a_cancel_and_is_skipped_exactly() {
+        let mut control = Scripted::new([Some(vec![0x80, 3, 0xaa]), None]);
+        let mut reader = CallSignalReader::default();
+        assert!(
+            timeout(Duration::from_millis(20), reader.read_from(&mut control))
+                .await
+                .is_err(),
+            "the reader must park mid-body"
+        );
+        control.resume(vec![0xbb, 0xcc, CallSignal::Connect.code()]);
+        assert_eq!(
+            reader.read_from(&mut control).await.unwrap(),
+            CallSignal::Connect
+        );
+    }
+
+    #[tokio::test]
+    async fn an_over_cap_body_is_refused() {
+        // Code 0x80, then varint 1,025.
+        let mut control = Scripted::new([Some(vec![0x80, 0x81, 0x08])]);
+        let mut reader = CallSignalReader::default();
+        assert!(matches!(
+            reader.read_from(&mut control).await,
+            Err(CallSignalError::BodyTooLarge)
+        ));
     }
 }
