@@ -832,6 +832,9 @@ pub enum DesktopStateError {
     FriendControl,
     FriendRequestNotSynced,
     FriendLimitReached,
+    /// Test 0.0.1 #84: the friend's current device route could not be used, so the action
+    /// did not reach them; their restored or changed device may still be syncing.
+    FriendRouteUnavailable,
     ContentTypeTooLong,
     InvalidContentType,
     PacketPayloadTooLarge,
