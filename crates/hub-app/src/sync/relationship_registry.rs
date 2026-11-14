@@ -383,7 +383,7 @@ impl HubApp {
 /// The records of `candidate` this device verifies before it commits them: each one `stored`
 /// does not hold byte for byte, and every record of a lane one of those adds to, as a lane
 /// reduces whole. The others passed this device's gate when they arrived and keep their
-/// verified rows, so evidence that moved since -- a frozen or quarantined author lane, a
+/// verified rows, so evidence that moved since -- a frozen or denied author lane, a
 /// contact's changed authority -- never refuses a commit that leaves their lane alone
 /// (0.0.1 test #80).
 fn records_to_verify(

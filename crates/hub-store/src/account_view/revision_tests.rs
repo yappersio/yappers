@@ -305,7 +305,7 @@ const EVIDENCE_WRITERS: &[EvidenceWriter] = &[
         },
     },
     EvidenceWriter {
-        name: "relationship reservation and quarantine frontier",
+        name: "relationship reservation frontier",
         setup: |_, _, _| {},
         write: |store, identity, peer| reserve(store, identity.account, peer.account),
     },
