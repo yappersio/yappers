@@ -9,6 +9,7 @@ export const connectionPrivacyMessages = {
   "standardIp": "Your contacts can see your IP",
   "private": "Private",
   "privateIp": "Hides your IP from others",
+  "privateLan": "Devices on the same home or office network connect directly; everything else goes through Yappers servers.",
   "privateRelay": "Through independent or Yappers-run relays",
   "privateSpeed": "Calls and screen shares may lose quality and FPS",
   "privateFiles": "File transfers may be slower, depending on how far away and how fast the relay is.",
