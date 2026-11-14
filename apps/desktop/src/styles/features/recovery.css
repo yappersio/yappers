@@ -38,3 +38,19 @@
     padding-block: var(--hub-space-2);
   }
 }
+
+/* Settings > Storage's old-data rows: the quiet reminder stays a line in the group, and the two
+   row actions share one end-aligned cluster. */
+.hub-scope-old-data.hub-part-reminder {
+  margin: 0;
+  padding-block: var(--hub-space-2);
+  color: var(--hub-text-secondary);
+}
+
+.hub-scope-old-data.hub-part-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--hub-space-2);
+  min-inline-size: 0;
+}

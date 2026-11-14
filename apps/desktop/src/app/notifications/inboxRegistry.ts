@@ -61,6 +61,7 @@ export const INBOX_KINDS = {
   downloadFailed: { category: "files", default: true, os: "on" },
   updateAvailable: { category: "app", default: true, os: "on" },
   deliveryDegraded: { category: "app", default: true, os: "on" },
+  oldDataReminder: { category: "app", default: true, os: "quiet" },
 } as const;
 export type InboxKind = keyof typeof INBOX_KINDS;
 export const inboxDefinition = (kind: InboxKind): Definition => INBOX_KINDS[kind];
