@@ -80,6 +80,8 @@ const NO_READER: ScopedReaderNote = { row: null, keep: new Set() };
 /** Notes kept per store: the channels read most recently. */
 const MAX_READER_NOTES = 64;
 const readers = new WeakMap<ScopedSpaceQueryStore, Map<string, ScopedReaderNote>>();
+/** N1: when each channel's reader rows were last re-read. */
+const readerReadAt = new WeakMap<ScopedSpaceQueryStore, Map<string, number>>();
 
 function readerNote(store: ScopedSpaceQueryStore, key: string): ScopedReaderNote {
   return readers.get(store)?.get(key) ?? NO_READER;
@@ -584,6 +586,10 @@ export function revalidateScopedReaderRows(
   channelId: string,
 ): Promise<void> {
   const key = scopedChannelMessagesKey(spaceId, channelId);
+  // N1: a reader scrolled up pays at most one 60-row read a second per channel.
+  const now = Date.now();
+  const last = readerReadAt.get(store)?.get(key);
+  if (last !== undefined && now - last < 1_000) return Promise.resolve();
   return coalesceLoad(store, `${key}|reader`, async () => {
     const row = readerNote(store, key).row;
     const current = messagesEntry(store, key);
@@ -592,6 +598,12 @@ export function revalidateScopedReaderRows(
     const index = window.messages.findIndex((message) => message.messageId === row);
     const half = SCOPED_READER_READ_LIMIT / 2;
     if (index < 0 || !scopedRowsStale(window, index, half, half - 1)) return;
+    let perStore = readerReadAt.get(store);
+    if (perStore === undefined) {
+      perStore = new Map();
+      readerReadAt.set(store, perStore);
+    }
+    perStore.set(key, Date.now());
     const { createOperationId } = window.messages[index];
     await readAround(store, spaceId, channelId, createOperationId, SCOPED_READER_READ_LIMIT);
   });

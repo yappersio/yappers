@@ -40,10 +40,10 @@ import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 
 import { ScopedInviteDialog } from "./ScopedInviteDialog";
-import { memberStatus, type MemberRowContext } from "./ScopedMemberRow";
+import { memberStatus, useMinuteNow, type MemberRowContext } from "./ScopedMemberRow";
 import { ScopedMemberSections } from "./ScopedMemberSections";
 import { useScopedModeration } from "./ScopedModerationDialog";
-import { useScopedOwnershipTransfer } from "./ScopedOwnershipTransfer";
+import { useScopedOwnershipOffer } from "./ScopedOwnershipOffer";
 import { ScopedRoleBadge } from "./ScopedRoleName";
 import { useRoleColor } from "./useRoleColor";
 import { useMemberRelation, type MemberRelation } from "./memberRelation";
@@ -71,10 +71,9 @@ import { scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdap
 import { usePeerLinkMap } from "./usePeerLinkMap";
 import { usePeersPending } from "./usePeersPending";
 import { voiceDeviceCode } from "./voiceStageModel";
-import { ScopedJoinRequestsNotice } from "./ScopedJoinRequestsSheet";
-import { useMemberSearch } from "./useMemberSearch";
+import { ScopedJoinRequestsNotice } from "./ScopedJoinRequestsSheet";import { useMemberSearch } from "./useMemberSearch";
 
-import { useScopedMemberPaging } from "./scopedMemberPaging";
+import { rememberScopedMemberOnScreen, useScopedMemberPaging } from "./scopedMemberPaging";
 
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
 const NO_MEMBERS: readonly ScopedSpaceMember[] = [];
@@ -114,7 +113,7 @@ function pad2(count: number): string {
  * Unblock, `memberRelation.ts`), then remove, ban, the owner's Admin changes
  * and ownership transfer, or
  * Leave Space on the reader's own row, each behind its confirmation
- * (`useScopedModeration`, `useScopedOwnershipTransfer`), also as the row's
+ * (`useScopedModeration`, `useScopedOwnershipOffer`), also as the row's
  * context menu;
  * nothing before the reader's standing is known. An account that may unban
  * sees the banned list after the members; an account that may invite (the
@@ -169,7 +168,7 @@ export function ScopedMemberPanel({
   const spaces = list?.kind === "spaceList" ? list.spaces : null;
   const spaceName = spaces?.find((space) => space.spaceId === spaceId)?.name ?? "";
   const moderate = useScopedModeration(spaceId);
-  const transfer = useScopedOwnershipTransfer(spaceId, spaceName);
+  const transfer = useScopedOwnershipOffer(spaceId, spaceName);
   // P-PRESENCE-SCALE section 3: the rows on screen ask for their members' newer cards, once each
   // while the panel shows this Space, and the list's end loads the next page of members.
   const askedCards = useRef(new Set<string>());
@@ -192,6 +191,7 @@ export function ScopedMemberPanel({
     .map(member => [member.accountId, member])).values()] : loadedMembers, [loadedMembers, searching, search.members]);
   const onShown = useCallback(
     (accountIds: string[], nearEnd: boolean) => {
+      rememberScopedMemberOnScreen(spaceId, accountIds[0] ?? null);
       const wanted = accountIds.filter((id) => id !== accountId && !askedCards.current.has(id));
       for (let at = 0; at < wanted.length; at += SCOPED_MEMBER_CARDS_PER_REQUEST) {
         const chunk = wanted.slice(at, at + SCOPED_MEMBER_CARDS_PER_REQUEST);
@@ -241,10 +241,19 @@ export function ScopedMemberPanel({
   const viewsOf = useMemo(() => createMemberViewCache(), []);
   const personPresenceOf = usePersonPresenceLookup(accountId);
   const projectPeoplePresence = useMemo(() => createMemberPersonPresenceProjection(), []);
+  // F5: a presence answer that changes nothing visible re-sorts and re-renders nothing.
+  const presenceKey = useMemo(
+    () => presence === null ? "" : `${presence.sharing}:` + presence.members
+      .map((member) => `${member.accountId}:${member.online ? 1 : 0}:${member.lastSeenMs ?? ""}:${member.mirror ? 1 : 0}`)
+      .sort().join("|"),
+    [presence],
+  );
+  const presenceRef = useRef(presence);
+  presenceRef.current = presence;
   const allViews = useMemo(
     () =>
-      projectPeoplePresence(viewsOf(members, presence, naming, roles), personPresenceOf.people),
-    [members, naming, presence, roles, viewsOf, personPresenceOf, projectPeoplePresence],
+      projectPeoplePresence(viewsOf(members, presenceRef.current, naming, roles), personPresenceOf.people),
+    [members, naming, presenceKey, roles, viewsOf, personPresenceOf, projectPeoplePresence],
   );
   const loadedIds = useMemo(() => new Set(loadedMembers.map(member => member.accountId)), [loadedMembers]);
   const indexedIds = useMemo(() => new Set(search.members.map(member => member.accountId)), [search.members]);
@@ -270,7 +279,7 @@ export function ScopedMemberPanel({
   }, [collapsed, dialect.grouping, localeTag, roles, views]);
 
   // Presence changes re-render with a fresh clock for "last seen".
-  const nowMs = useMemo(() => Date.now(), [presence, personPresenceOf]);
+  const nowMs = useMinuteNow();
   const standing = useMemo<ScopedLocalStanding>(
     () => ({ isOwner, isAdmin, permissions }),
     [isAdmin, isOwner, permissions],
@@ -288,7 +297,6 @@ export function ScopedMemberPanel({
       rolesEntry,
       held: permissions,
       hidingSelf: presence !== null && !presence.sharing,
-      nowMs,
       onModerate: moderate,
       onTransfer: transfer.start,
       relationOf,
@@ -299,9 +307,8 @@ export function ScopedMemberPanel({
       accountId,
       moderate,
       moderation,
-      nowMs,
       permissions,
-      presence,
+      presence?.sharing,
       relation.onRelation,
       relation.sending,
       relationOf,
@@ -326,8 +333,8 @@ export function ScopedMemberPanel({
     <MobileMembers items={mobileItems} phase={phase} error={phase === "error" ? text.errorMessage(entry?.errorCode ?? null) : null}
       searchComplete={!searching || search.complete}
       query={query} onQuery={setQuery} onRetry={() => void fetchScopedSpaceMembers(scopedSpaceQueryStore, spaceId)}
-      onShown={onShown} onOpen={view => openPersonProfile(view.accountId)}
-      statusOf={view => memberStatus(view, context, personPresenceOf, localeTag, admin).status}
+      onShown={onShown} onOpen={view => openPersonProfile(view.accountId, spaceId)}
+      statusOf={view => memberStatus(view, context, personPresenceOf, localeTag, admin, nowMs).status}
       actionsOf={(view, viewRoles) => memberMenuItems(view, { ...context, register: () => undefined }, messages, viewRoles)}
       onInvite={scopedSpaceCapabilities({ isOwner, permissions }).invite ? () => setMobileInviteOpen(true) : undefined}
       notice={<><ScopedJoinRequestsNotice spaceId={spaceId} />{moderationData?.status === "error" && <HubCallout tone="danger" title={admin.moderationUnavailable}>{text.errorMessage(moderationData.errorCode)}</HubCallout>}

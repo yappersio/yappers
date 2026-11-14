@@ -119,7 +119,7 @@ fn own_endpoint_labels(
 
 impl DesktopState {
     pub async fn connected_peers(&self) -> Result<ConnectedPeersResponse, DesktopStateError> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if self
             .shutting_down
             .load(std::sync::atomic::Ordering::Acquire)

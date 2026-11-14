@@ -58,7 +58,9 @@ pub enum DecodedRoomScopedControlAction {
     SpaceArchived(RoomSpaceArchivedAction),
     MessagePinned(RoomMessagePinnedAction),
     MessageUnpinned(RoomMessageUnpinnedAction),
-    OwnershipTransferred(RoomOwnershipTransferredAction),
+    OwnershipOffered(RoomOwnershipOfferedAction),
+    OwnershipAccepted(RoomOwnershipAcceptedAction),
+    OwnershipOfferClosed(RoomOwnershipOfferClosedAction),
     WordFilterSet(RoomWordFilterSetAction),
     WordFilterEntriesSet(RoomWordFilterEntriesSetAction),
     MessageApproved(RoomMessageApprovedAction),
@@ -344,10 +346,20 @@ impl RoomScopedControlAction {
     pub fn message_unpinned(body: &RoomMessageUnpinnedAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::MESSAGE_UNPINNED, body)
     }
-    pub fn ownership_transferred(
-        body: &RoomOwnershipTransferredAction,
+    pub fn ownership_offered(
+        body: &RoomOwnershipOfferedAction,
     ) -> Result<Self, CanonicalWireError> {
-        Self::encode(RoomScopedControlKind::OWNERSHIP_TRANSFERRED, body)
+        Self::encode(RoomScopedControlKind::OWNERSHIP_OFFERED, body)
+    }
+    pub fn ownership_accepted(
+        body: &RoomOwnershipAcceptedAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::OWNERSHIP_ACCEPTED, body)
+    }
+    pub fn ownership_offer_closed(
+        body: &RoomOwnershipOfferClosedAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::OWNERSHIP_OFFER_CLOSED, body)
     }
     pub fn word_filter_set(body: &RoomWordFilterSetAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::WORD_FILTER_SET, body)
@@ -496,9 +508,15 @@ impl RoomScopedControlAction {
                 .map(DecodedRoomScopedControlAction::MessagePinned),
             RoomScopedControlKind::MESSAGE_UNPINNED => decode_canonical_body(self.body.as_slice())
                 .map(DecodedRoomScopedControlAction::MessageUnpinned),
-            RoomScopedControlKind::OWNERSHIP_TRANSFERRED => {
+            RoomScopedControlKind::OWNERSHIP_OFFERED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::OwnershipOffered),
+            RoomScopedControlKind::OWNERSHIP_ACCEPTED => {
                 decode_canonical_body(self.body.as_slice())
-                    .map(DecodedRoomScopedControlAction::OwnershipTransferred)
+                    .map(DecodedRoomScopedControlAction::OwnershipAccepted)
+            }
+            RoomScopedControlKind::OWNERSHIP_OFFER_CLOSED => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::OwnershipOfferClosed)
             }
             RoomScopedControlKind::WORD_FILTER_SET => decode_canonical_body(self.body.as_slice())
                 .map(DecodedRoomScopedControlAction::WordFilterSet),
@@ -659,9 +677,11 @@ pub fn decode_room_scoped_control_action(
         | DecodedRoomScopedControlAction::MessageUnpinned(_) => channel,
         DecodedRoomScopedControlAction::SpaceUpdated(_)
         | DecodedRoomScopedControlAction::SpaceArchived(_) => public,
-        // ADR 0055 plan slice S38: ownership is Space-wide, like the Admin
-        // class only the owner appoints.
-        DecodedRoomScopedControlAction::OwnershipTransferred(_) => public,
+        // ADR 0063: ownership is Space-wide, like the Admin class only the
+        // owner appoints.
+        DecodedRoomScopedControlAction::OwnershipOffered(_)
+        | DecodedRoomScopedControlAction::OwnershipAccepted(_)
+        | DecodedRoomScopedControlAction::OwnershipOfferClosed(_) => public,
         // Test round 1, T34: every member enforces the word filter, so it is
         // Space-wide governance; an approval names a message of one channel
         // and reaches only its readers, as a pin does.

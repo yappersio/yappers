@@ -151,6 +151,35 @@
   vertical-align: bottom;
 }
 
+/* #180 on a phone: one row per device whose removal runs or failed, above the map. */
+.device-removal-notice {
+  display: grid;
+  margin-block-end: var(--hub-space-4);
+}
+
+.device-removal-notice > button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hub-space-3);
+  min-block-size: var(--hub-hit-min);
+  padding: var(--hub-space-3) 0;
+  border: 0;
+  border-block-end: var(--hub-line-width) solid var(--hub-line-default);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+.device-removal-notice > button > strong {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--hub-text-primary);
+}
+
 /* ------------------------------------------------------------------ */
 /* Device map and archived row (S). */
 
@@ -252,6 +281,16 @@
 .device-state-cue[data-device-state="inactive"] { color: var(--hub-text-tertiary); }
 .device-state-cue[data-device-state="conflict"] { color: var(--hub-accent-strong); }
 .device-state-cue[data-device-state="revoked"] { color: var(--hub-text-muted); }
+
+/* #180: a removal running in the background, or one that stopped; the row says where it stands. */
+.device-removal-cue {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+  color: var(--hub-text-secondary);
+}
+
+.device-removal-cue[data-device-removal="failed"] { color: var(--hub-warning); }
 
 /* ------------------------------------------------------------------ */
 /* Device inspector (C): a SheetPanel, so its text starts on the panel inset of the sheet in every

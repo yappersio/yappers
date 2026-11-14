@@ -9,7 +9,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex as StdMutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     task::{Context, Poll, ready},
     time::Duration,
@@ -75,6 +75,8 @@ struct MemoryVoiceState {
     links: HashMap<(CoreEndpointId, CoreEndpointId), Vec<Arc<MemoryVoiceShared>>>,
     paths: HashMap<(CoreEndpointId, CoreEndpointId), HubTransportPath>,
     rtts: HashMap<(CoreEndpointId, CoreEndpointId), Duration>,
+    /// Datagram bytes a pair's links report as still queued.
+    queued_datagrams: HashMap<(CoreEndpointId, CoreEndpointId), usize>,
     /// Every so many video streams of a pair are lost.
     video_losses: HashMap<(CoreEndpointId, CoreEndpointId), u64>,
     uploads: HashMap<CoreEndpointId, Arc<MemoryUpload>>,
@@ -147,6 +149,20 @@ impl MemoryVoiceNetwork {
         self.lock_state().rtts.insert(normalize_pair(a, b), rtt);
     }
 
+    /// Sets how many datagram bytes every link between `a` and `b`, now and
+    /// later, reports as still queued on its connection.
+    pub fn set_queued_datagram_bytes(&self, a: CoreEndpointId, b: CoreEndpointId, bytes: usize) {
+        let pair = normalize_pair(a, b);
+        let links = {
+            let mut state = self.lock_state();
+            state.queued_datagrams.insert(pair, bytes);
+            state.links.get(&pair).cloned().unwrap_or_default()
+        };
+        for shared in links {
+            shared.queued_datagram_bytes.store(bytes, Ordering::Release);
+        }
+    }
+
     /// T13: every `every`th video stream either side of a link between `a`
     /// and `b` opens from now on is lost: its reader's read fails as a reset
     /// stream's does. `0` loses none.
@@ -200,7 +216,8 @@ impl MemoryVoiceNetwork {
                 .get(&pair)
                 .copied()
                 .unwrap_or(HubTransportPath::Direct);
-            let shared = Arc::new(MemoryVoiceShared::new(path));
+            let queued = state.queued_datagrams.get(&pair).copied().unwrap_or(0);
+            let shared = Arc::new(MemoryVoiceShared::new(path, queued));
             state.links.entry(pair).or_default().push(shared.clone());
             shared
         };
@@ -278,6 +295,7 @@ enum MemoryVoiceSide {
 /// What both ends of one memory voice link share.
 struct MemoryVoiceShared {
     path: watch::Sender<HubTransportPath>,
+    queued_datagram_bytes: AtomicUsize,
     to_dialer: MemoryDatagrams,
     to_acceptor: MemoryDatagrams,
     video_to_dialer: MemoryVideoStreams,
@@ -286,9 +304,10 @@ struct MemoryVoiceShared {
 }
 
 impl MemoryVoiceShared {
-    fn new(path: HubTransportPath) -> Self {
+    fn new(path: HubTransportPath, queued_datagram_bytes: usize) -> Self {
         Self {
             path: watch::Sender::new(path),
+            queued_datagram_bytes: AtomicUsize::new(queued_datagram_bytes),
             to_dialer: MemoryDatagrams::new(),
             to_acceptor: MemoryDatagrams::new(),
             video_to_dialer: MemoryVideoStreams::new(),
@@ -502,6 +521,10 @@ impl VoiceLinkTransport for MemoryVoiceLink {
             Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => Ok(()),
             Err(mpsc::error::TrySendError::Closed(_)) => Err(VoiceLinkDatagramError::Closed),
         }
+    }
+
+    fn datagram_queued_bytes(&self) -> usize {
+        self.shared.queued_datagram_bytes.load(Ordering::Acquire)
     }
 
     fn read_datagram(&self) -> ScopedLinkFuture<'_, Result<Vec<u8>, ScopedLinkError>> {

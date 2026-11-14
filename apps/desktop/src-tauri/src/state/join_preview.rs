@@ -148,7 +148,7 @@ impl DesktopState {
         context: NetworkOperationContext,
         preview: ScopedJoinPreview,
     ) -> Result<ScopedJoinPreviewResponse, DesktopStateError> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ensure_join_preview_current(context)?;
         Ok(scoped_join_preview_response(preview))
     }

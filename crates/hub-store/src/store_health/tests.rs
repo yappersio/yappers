@@ -641,6 +641,37 @@ fn a_write_with_ample_free_space_does_not_scan_the_blobs() {
     assert_eq!(scans(&store), 1);
 }
 
+/// P-5: the pass after open reads the blobs and returns while a writer is
+/// still held elsewhere, so it never makes the first user action queue.
+#[test]
+fn an_under_budget_pass_never_takes_the_writer() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let store = &store;
+    let (held_tx, held_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let (result_tx, result_rx) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            store
+                .hold_writer_until(&held_tx, &release_rx)
+                .expect("the writer is held");
+        });
+        held_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the writer is held");
+        scope.spawn(move || {
+            let status = store.enforce_storage_budget(NOW_MS);
+            result_tx.send(status).expect("the result is received");
+        });
+        let status = result_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the under-budget pass does not wait for the writer");
+        assert!(!status.unwrap().full);
+        release_tx.send(()).expect("the writer is released");
+    });
+}
+
 fn own_owner(content: [u8; 32]) -> PhysicalBlobOwner {
     PhysicalBlobOwner {
         kind: PhysicalBlobOwnerKind::ScopedAttachment(ContentId::from_bytes(content)),

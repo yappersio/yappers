@@ -38,7 +38,7 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: &Value) -> Option<CmdResu
         }
         "spam_new_member_wait" => {
             async {
-                let minutes = u16::try_from(number("minutes", 0)).unwrap_or(u16::MAX);
+                let minutes = u32::try_from(number("minutes", 0)).unwrap_or(u32::MAX);
                 to_json(
                     &bot.state
                         .scoped_set_new_member_wait(get("spaceId")?, minutes)
@@ -49,7 +49,7 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: &Value) -> Option<CmdResu
         }
         "spam_slow_mode" => {
             async {
-                let seconds = u16::try_from(number("seconds", 0)).unwrap_or(u16::MAX);
+                let seconds = u32::try_from(number("seconds", 0)).unwrap_or(u32::MAX);
                 to_json(
                     &bot.state
                         .scoped_set_slow_mode(get("spaceId")?, get("channelId")?, seconds)

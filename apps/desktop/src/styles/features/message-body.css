@@ -476,6 +476,20 @@
   opacity: 0.7;
 }
 
+/* A narrow stage (a phone) puts the action under the copy, so a longer one such as Load preview
+   never squeezes the Space's name. */
+@container hub-stage (width < 560px) {
+  .hub-scope-messages-invite.hub-part-root {
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: var(--hub-space-2);
+  }
+
+  .hub-scope-messages-invite.hub-part-side {
+    grid-column: 2;
+    justify-self: start;
+  }
+}
+
 /* ------------------------------------------------------------------------------------------ */
 /* Link embeds                                                                                  */
 

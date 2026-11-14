@@ -240,7 +240,7 @@ impl DesktopState {
     ) -> Result<ScopedChannelAccessResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         let grants = self
             .app

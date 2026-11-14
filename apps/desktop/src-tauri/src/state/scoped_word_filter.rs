@@ -207,7 +207,11 @@ fn parse_word_filter_rule(
         })
         .collect::<Result<Vec<_>, DesktopStateError>>()?;
     presets.sort_by_key(|preset| preset.list.code());
-    // The settings' own shape: each list once, and 1 to 90 hold days.
+    // The writer's bound, checked here too so nothing is unlocked for a rule it refuses.
+    if !(1..=hub_core::limits::ROOM_WORD_FILTER_MAX_HOLD_DAYS).contains(&hold_days) {
+        return Err(scoped_invalid_input());
+    }
+    // The settings' own shape: each list once.
     let settings = RoomWordFilterSetAction {
         version: WireVersion::new(),
         presets: BoundedVec::new(presets.clone()).map_err(|_| scoped_invalid_input())?,
@@ -263,7 +267,7 @@ impl DesktopState {
         space_id: String,
     ) -> Result<ScopedWordFilterResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         let filter = self
             .app
@@ -350,7 +354,7 @@ impl DesktopState {
         text: String,
     ) -> Result<ScopedOutgoingTextCheckResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         let ScopedOutgoingTextCheck { blocked, held } = self
             .app

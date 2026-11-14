@@ -27,9 +27,10 @@
 //! decodes as `CanonicalWireError::Unknown`, and the reader answers it with
 //! [`VoiceLinkFrameKind::Unsupported`]; the sender of a notice ignores that
 //! answer, the sender of a request marks the feature missing on that link.
-//! Media travels as unreliable
-//! datagrams carrying the existing encrypted media frames
-//! ([`crate::audio_media::EncryptedMediaDatagram`]), named by the link's
+//! Media travels as unreliable datagrams carrying the existing encrypted media
+//! frames ([`crate::audio_media::EncryptedMediaDatagram`]), headed by a format
+//! byte, codec, key epoch and sequence and scoped to the link by the seal's
+//! associated data; the link names them by its
 //! [`derive_voice_link_media_session_id`]; a screen share's video travels on
 //! unidirectional streams, one per frame, named by the link's
 //! [`derive_voice_link_video_session_id`].

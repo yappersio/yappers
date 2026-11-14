@@ -110,9 +110,14 @@ impl From<redb::TableError> for StoreError {
 /// happened and offer the way forward that fits it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StoreFailureKind {
-    /// The data directory or a file in it could not be read or written: a full disk, a permission,
-    /// another program holding it.
+    /// The data directory or a file in it could not be read or written: a permission or another
+    /// unknown I/O failure.
     Io,
+    /// Another program holds the store file or the data folder (a sharing or lock violation).
+    /// Retrying after it closes is the way forward; the data is good.
+    Busy,
+    /// The disk has no space: free some and retry. The data is good.
+    DiskFull,
     /// Stored data failed a check: the database, an index, the vault or a journal.
     Corrupt,
     /// The database was written by a build with another schema.
@@ -130,14 +135,14 @@ impl StoreError {
     #[must_use]
     pub fn failure_kind(&self) -> StoreFailureKind {
         match self {
-            Self::DataDir(_)
-            | Self::DataDirLocked(_)
-            | Self::LockOpen { .. }
-            | Self::LockAcquire { .. }
-            | Self::VaultIo { .. }
-            | Self::IdentityInitIo { .. }
-            | Self::AccountBackupIo { .. }
-            | Self::SalvageIo(_) => StoreFailureKind::Io,
+            Self::DataDir(error) => io_failure_kind(error),
+            Self::DataDirLocked(_) => StoreFailureKind::Busy,
+            Self::LockOpen { source, .. }
+            | Self::LockAcquire { source, .. }
+            | Self::VaultIo { source, .. }
+            | Self::IdentityInitIo { source, .. }
+            | Self::AccountBackupIo { source, .. } => io_failure_kind(source),
+            Self::SalvageIo(error) => io_failure_kind(error),
             Self::DatabaseOpen { source, .. } => match source {
                 redb::DatabaseError::Storage(storage) => storage_failure_kind(storage),
                 redb::DatabaseError::RepairAborted => StoreFailureKind::Corrupt,
@@ -175,8 +180,88 @@ impl StoreError {
 
 fn storage_failure_kind(error: &redb::StorageError) -> StoreFailureKind {
     match error {
-        redb::StorageError::Io(_) | redb::StorageError::PreviousIo => StoreFailureKind::Io,
+        redb::StorageError::Io(error) => io_failure_kind(error),
+        redb::StorageError::PreviousIo => StoreFailureKind::Io,
         redb::StorageError::Corrupted(_) => StoreFailureKind::Corrupt,
         _ => StoreFailureKind::Other,
+    }
+}
+
+/// A held store file and a full disk are the two I/O failures whose data is certainly good, so
+/// they get their own startup codes and only Retry. Windows reports them as raw
+/// `ERROR_SHARING_VIOLATION` (32), `ERROR_LOCK_VIOLATION` (33) and `ERROR_DISK_FULL` (112) even
+/// where the standard kind is only `PermissionDenied`.
+fn io_failure_kind(error: &std::io::Error) -> StoreFailureKind {
+    #[cfg(windows)]
+    match error.raw_os_error() {
+        Some(32 | 33) => return StoreFailureKind::Busy,
+        Some(112) => return StoreFailureKind::DiskFull,
+        _ => {}
+    }
+    match error.kind() {
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => {
+            StoreFailureKind::DiskFull
+        }
+        std::io::ErrorKind::ResourceBusy => StoreFailureKind::Busy,
+        _ => StoreFailureKind::Io,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn database_open(error: std::io::Error) -> StoreError {
+        StoreError::DatabaseOpen {
+            path: std::path::PathBuf::from("hub.redb"),
+            source: redb::DatabaseError::Storage(redb::StorageError::Io(error)),
+        }
+    }
+
+    #[test]
+    fn a_busy_store_and_a_full_disk_keep_their_own_kind() {
+        assert_eq!(
+            database_open(std::io::Error::from(std::io::ErrorKind::ResourceBusy)).failure_kind(),
+            StoreFailureKind::Busy
+        );
+        assert_eq!(
+            database_open(std::io::Error::from(std::io::ErrorKind::StorageFull)).failure_kind(),
+            StoreFailureKind::DiskFull
+        );
+        assert_eq!(
+            database_open(std::io::Error::from(std::io::ErrorKind::QuotaExceeded)).failure_kind(),
+            StoreFailureKind::DiskFull
+        );
+        assert_eq!(
+            database_open(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+                .failure_kind(),
+            StoreFailureKind::Io
+        );
+    }
+
+    /// Windows names a held file and a full disk by raw code even when the standard kind is only
+    /// `PermissionDenied`; those are the codes the startup screen sees.
+    #[cfg(windows)]
+    #[test]
+    fn windows_sharing_lock_and_disk_full_codes_have_their_own_kind() {
+        for code in [32, 33] {
+            assert_eq!(
+                database_open(std::io::Error::from_raw_os_error(code)).failure_kind(),
+                StoreFailureKind::Busy,
+                "raw code {code}"
+            );
+        }
+        assert_eq!(
+            database_open(std::io::Error::from_raw_os_error(112)).failure_kind(),
+            StoreFailureKind::DiskFull
+        );
+    }
+
+    #[test]
+    fn a_held_data_folder_lock_is_busy() {
+        assert_eq!(
+            StoreError::DataDirLocked(std::path::PathBuf::from("data")).failure_kind(),
+            StoreFailureKind::Busy
+        );
     }
 }

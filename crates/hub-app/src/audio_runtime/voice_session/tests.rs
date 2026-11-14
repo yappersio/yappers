@@ -65,6 +65,105 @@ impl hub_net::voice_link::VoiceLinkAuthority for FairnessAuthority {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_skipped_frame_is_reported_as_send_pressure_once() {
+    use hub_core::ids::{ManifestId, RoomChannelId, RoomId};
+    use hub_crypto::{DeviceKeyBundle, IrohEndpointSecret, OsEntropy};
+    use hub_net::voice_link::{
+        MemoryVoiceNetwork, VoiceLinkCapacity, VoiceLinkParticipant, accept_voice_link,
+        dial_voice_link,
+    };
+    use std::sync::atomic::AtomicBool;
+
+    let room = RoomId::from_bytes([41; 32]);
+    let channel = RoomChannelId::from_bytes([42; 32]);
+    let participant = |marker: u8| VoiceLinkParticipant {
+        room_id: room,
+        channel_id: channel,
+        account_id: account(marker),
+        manifest_id: ManifestId::from_bytes([marker; 32]),
+        join_id: VoiceJoinId::from_bytes([marker; 16]),
+        device: Arc::new(DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap()),
+    };
+    let local = participant(1);
+    let remote = participant(2);
+    let endpoints: Vec<_> = (1..=2u8)
+        .map(|marker| IrohEndpointSecret::from_bytes([marker; 32]).endpoint_id())
+        .collect();
+    let network = MemoryVoiceNetwork::new();
+    let incoming = network.listen(endpoints[0]);
+    let capacity = VoiceLinkCapacity::new();
+    let remote_capacity = VoiceLinkCapacity::new();
+    let dialer = network.dialer(endpoints[1]);
+    let local_authority = FairnessAuthority {
+        local: local.clone(),
+        peer: remote.clone(),
+        peer_endpoint: endpoints[1],
+    };
+    let remote_authority = FairnessAuthority {
+        local: remote.clone(),
+        peer: local.clone(),
+        peer_endpoint: endpoints[0],
+    };
+    let (dialed, accepted) = tokio::join!(
+        dial_voice_link(
+            dialer.as_ref(),
+            hub_net::endpoint_addr_from_id(endpoints[0]).unwrap(),
+            &remote_capacity,
+            &remote,
+            &remote_authority,
+        ),
+        async {
+            let inbound = capacity
+                .admit_inbound(incoming.accept().await.unwrap(), true)
+                .unwrap();
+            accept_voice_link(inbound, &local_authority).await
+        }
+    );
+    let _remote_link = Arc::new(dialed.unwrap());
+    let (forward_inbox, _forward_receiver) = super::super::forward_control::forward_control_inbox();
+    let (ended, _) = mpsc::unbounded_channel();
+    let (events, _events) = mpsc::channel(8);
+    let mut space = SpaceLink::start(
+        SpaceLinkSetup {
+            link: Arc::new(accepted.unwrap()),
+            local_device: Arc::clone(&local.device),
+            peer_encryption_public_key: remote.device.encryption_key().public_key(),
+            peer_heard: Arc::new(AtomicBool::new(true)),
+            ended,
+            stream_inbox: None,
+            forward_inbox,
+        },
+        local.device.device_id(),
+        VoiceLinkId::new(1),
+        events,
+    )
+    .unwrap();
+
+    let binding = space.binding();
+    let frame = |sequence| MediaDatagram {
+        binding,
+        flags: 0,
+        sequence,
+        capture_timestamp_us: 1,
+        payload: vec![1; 40],
+    };
+    network.set_queued_datagram_bytes(endpoints[0], endpoints[1], 6 * 1024);
+    space
+        .send_media(&frame(1), runtime_time_ms().unwrap())
+        .unwrap();
+    assert_eq!(space.take_send_pressure(), 1);
+    assert_eq!(space.take_send_pressure(), 0);
+    assert_eq!(space.sent_frames(), 0);
+
+    network.set_queued_datagram_bytes(endpoints[0], endpoints[1], 0);
+    space
+        .send_media(&frame(2), runtime_time_ms().unwrap())
+        .unwrap();
+    assert_eq!(space.take_send_pressure(), 0);
+    assert_eq!(space.sent_frames(), 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn authenticated_media_and_command_flood_preserves_actual_playout_flush_remove_and_stop() {
     use super::super::{
         live_audio_media_channel,

@@ -328,7 +328,7 @@ impl DesktopState {
     /// End an explicitly refreshed, unbound QR before reserving its replacement.
     async fn retire_waiting_pairing(&self) -> Result<bool, DesktopStateError> {
         let (attempt_id, task) = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             if self.shutting_down.load(Ordering::Acquire) {
                 return Err(DesktopStateError::PairingStart);
             }
@@ -459,7 +459,7 @@ impl DesktopState {
         // The device's connection privacy choice, also while the network is unconfigured:
         // a Private choice pairs relay-only (R7-4).
         let mode = self.connection_privacy.mode();
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::PairingStart);
         }
@@ -498,7 +498,7 @@ impl DesktopState {
         // The device's connection privacy choice, also while the network is unconfigured:
         // a Private choice pairs relay-only (R7-4).
         let mode = self.connection_privacy.mode();
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::PairingRecovery);
         }
@@ -614,7 +614,7 @@ impl DesktopState {
         expires_at_ms: u64,
         replaced: bool,
     ) -> PairingStartOutcome {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let shutting_down = self.shutting_down.load(Ordering::Acquire);
         let account_check = self.require_uninitialized_account();
         let mut pairing = match self.joiner_pairing.lock() {
@@ -689,7 +689,7 @@ impl DesktopState {
     /// itself returned an error (nothing was produced to discard, so this is
     /// always non-destructive) and wakes anyone (shutdown) waiting on `done`.
     async fn restore_after_start_failure(&self, attempt_id: u64) {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let done = {
             let mut pairing = match self.joiner_pairing.lock() {
                 Ok(guard) => guard,
@@ -718,7 +718,7 @@ impl DesktopState {
         &self,
         attempt_id: u64,
     ) -> Result<JoinerPairingAction, DesktopStateError> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let (stale, done) = {
             let mut pairing = self
                 .joiner_pairing

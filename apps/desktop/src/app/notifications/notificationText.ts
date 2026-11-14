@@ -100,6 +100,11 @@ export function friendRequestNotice(copy: NotificationCopy, name: string): Notic
   return { title: copy.friendRequestTitle, body: copy.friendRequestBody(name) };
 }
 
+/** Several requests in one short window: one notice with their count, not one per person. */
+export function friendRequestsNotice(copy: NotificationCopy, count: string): Notice {
+  return { title: copy.friendRequestsTitle, body: copy.friendRequestsBody(count) };
+}
+
 export function friendAcceptedNotice(copy: NotificationCopy, name: string): Notice {
   return { title: copy.friendAcceptedTitle, body: copy.friendAcceptedBody(name) };
 }

@@ -75,7 +75,7 @@ export const SCOPED_MESSAGE_MAX_LENGTH = MESSAGE_TEXT_MAX_CHARACTERS;
  * (`hub_core::channel_message_payload::CHANNEL_MESSAGE_TEXT_BYTES`): emoji can pass this before
  * 4,000 characters, and the send refuses the text then, so Send waits for it as well.
  */
-export const SCOPED_MESSAGE_MAX_BYTES = 12_427;
+export const SCOPED_MESSAGE_MAX_BYTES = 16_000;
 const COUNTER: ComposerCounter = { showFrom: MESSAGE_COUNTER_FROM, maxBytes: SCOPED_MESSAGE_MAX_BYTES };
 
 /** Drafts per Space and channel for this session, oldest first (bounded). */

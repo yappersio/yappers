@@ -40,3 +40,14 @@ async fn a_silent_hint_leaves_half_the_establishment_window_for_discovery() {
     assert_eq!(dialer.calls.load(Ordering::Relaxed), 2);
     assert_eq!(started.elapsed(), SCOPED_SESSION_ESTABLISH_DEADLINE / 2);
 }
+
+#[test]
+fn online_members_rank_before_seen_ones_and_those_before_strangers() {
+    let online = (true, None);
+    let recently = (false, Some(2_000));
+    let long_ago = (false, Some(1_000));
+
+    assert!(dial_rank(Some(&online)) < dial_rank(Some(&recently)));
+    assert!(dial_rank(Some(&recently)) < dial_rank(Some(&long_ago)));
+    assert!(dial_rank(Some(&long_ago)) < dial_rank(None));
+}

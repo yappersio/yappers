@@ -847,6 +847,7 @@ async function capture(browser, group, options, defects, notes) {
         else await page.evaluate(s => window.__HUB_PREVIEW__.run([s]), step);
       }
       else if (step.kind === "scroll-target") await page.locator(step.selector).first().scrollIntoViewIfNeeded();
+      else if (step.kind === "fill") await page.evaluate(s => window.__HUB_PREVIEW__.run([s]), step);
       else if (step.kind === "wait-for") await page.locator(step.selector).first().waitFor({ state: "visible" });
       else if (step.kind === "wait") await page.waitForTimeout(step.ms);
       else if (step.kind === "key") await page.keyboard.press([step.ctrl && "Control", step.alt && "Alt", step.shift && "Shift", step.meta && "Meta", step.key].filter(Boolean).join("+"));

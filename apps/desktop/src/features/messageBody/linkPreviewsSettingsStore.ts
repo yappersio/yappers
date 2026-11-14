@@ -1,0 +1,66 @@
+// The host's link preview setting (M10): whether automatic previews load at all, and the
+// reader's explicit choice behind it. Private mode answers `allowed: false`, so every link fetch
+// refuses with `link_previews_off`; the UI shows previews as unavailable where the setting lives
+// instead of reporting a failure per link. The host is the only owner: no preview choice is kept
+// in this device's localStorage.
+
+import { useStore } from "zustand";
+import { createStore, type StoreApi } from "zustand/vanilla";
+
+import {
+  linkPreviewsGet,
+  linkPreviewsSet,
+  type LinkPreviewsSetting,
+} from "../../bridge/linkPreviewBridge";
+import { commandErrorCode } from "../../bridge/commandErrors";
+
+export interface LinkPreviewsState {
+  setting: LinkPreviewsSetting | null;
+  loading: boolean;
+  error: string | null;
+  load(): Promise<void>;
+  setEnabled(enabled: boolean): Promise<void>;
+}
+
+export type LinkPreviewsStore = StoreApi<LinkPreviewsState>;
+
+export function createLinkPreviewsStore(
+  read: () => Promise<LinkPreviewsSetting> = linkPreviewsGet,
+  write: (enabled: boolean) => Promise<LinkPreviewsSetting> = linkPreviewsSet,
+): LinkPreviewsStore {
+  let loading: Promise<void> | null = null;
+  return createStore<LinkPreviewsState>()((set) => ({
+    setting: null,
+    loading: false,
+    error: null,
+    load() {
+      if (loading !== null) return loading;
+      set({ loading: true });
+      loading = read().then(
+        (setting) => set({ setting, loading: false, error: null }),
+        (error: unknown) => set({ loading: false, error: commandErrorCode(error) }),
+      ).finally(() => { loading = null; });
+      return loading;
+    },
+    async setEnabled(enabled) {
+      try {
+        const setting = await write(enabled);
+        set({ setting, error: null });
+      } catch (error) {
+        set({ error: commandErrorCode(error) });
+        throw error;
+      }
+    },
+  }));
+}
+
+export const linkPreviewsStore = createLinkPreviewsStore();
+
+export function useLinkPreviewsSetting(): LinkPreviewsState {
+  return useStore(linkPreviewsStore);
+}
+
+/** False until the host says otherwise, so no link is fetched from a guess. */
+export function usePreviewsEnabled(): boolean {
+  return useStore(linkPreviewsStore, (state) => state.setting?.previews ?? false);
+}

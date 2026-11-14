@@ -140,7 +140,7 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
   transferLabel: "Yeni sahip",
   transferHint: "Bir şey değişmeden önce iki kez onaylarsın.",
   transferPickRequired: "Listeden bir üye seç.",
-  transferNobody: "Bu Space'te devredebileceğin başka kimse yok.",
+  offerNobody: "Bu Space'te teklif edebileceğin başka kimse yok.",
   backdropLabel: "Arka plan",
   backdropHint: "Yalnızca bu cihazda.",
   removeAvatarTitle: "Görsel kaldırılsın mı?",

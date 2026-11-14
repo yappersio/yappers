@@ -41,6 +41,8 @@ export function createInboxSpaceSources(
   let beforeSpaces: readonly ScopedSpaceSummary[] | null = null;
   const ownNames = new Map<string, string>(),
     rolesSeen = new Map<string, string>();
+  const offersSeen = new Map<string, Set<string>>();
+  const resolvedOffers = new Set<string>();
   const voiceSeen = new Map<string, Set<string>>();
   const markerFlights = new Map<string, Promise<string | null>>();
   const pendingMarkers = new Set<string>();
@@ -185,6 +187,43 @@ export function createInboxSpaceSources(
     }
   }
 
+  /** The owner's name for `space` from its loaded member row, else a friend's name. */
+  function ownerName(
+    space: string,
+    entries: readonly ScopedQueryEntry[],
+  ): string {
+    const members = entries.find(
+      (entry): entry is Extract<ScopedQueryEntry, { kind: "members" }> =>
+        entry.kind === "members" && entry.spaceId === space,
+    );
+    const owner = members?.members.find((member) => member.isOwner);
+    return (
+      (owner?.displayName ?? (owner === undefined ? undefined : contacts().names.get(owner.accountId))) ??
+      ""
+    );
+  }
+
+  function readOwnershipOffers(
+    entry: Extract<ScopedQueryEntry, { kind: "roles" }>,
+    entries: readonly ScopedQueryEntry[],
+    now: number,
+  ) {
+    const offers = entry.offers.filter((offer) => offer.mine);
+    const before = offersSeen.get(entry.spaceId);
+    const change = diff.diffOwnershipOffers(
+      before,
+      offers,
+      entry.spaceId,
+      spaceName(entry.spaceId),
+      ownerName(entry.spaceId, entries),
+      now,
+    );
+    // The first read states what is already open without a toast or a sound.
+    for (const event of change.events) emit(event, before === undefined);
+    for (const id of change.resolved) resolvedOffers.add(id);
+    offersSeen.set(entry.spaceId, new Set(offers.map((offer) => offer.offerId)));
+  }
+
   function readVoiceParticipants(
     entry: Extract<ScopedQueryEntry, { kind: "voiceParticipants" }>,
     now: number,
@@ -275,6 +314,9 @@ export function createInboxSpaceSources(
           case "members":
             readMemberRoles(entry, now);
             break;
+          case "roles":
+            readOwnershipOffers(entry, entries, now);
+            break;
           case "voiceParticipants":
             readVoiceParticipants(entry, now);
             break;
@@ -299,7 +341,11 @@ export function createInboxSpaceSources(
     return joinedSpaces;
   }
   return {
-    read: (now: number) => ({ joinedSpaces: readSpaceSources(now), channelCursors: cursors }),
+    read: (now: number) => ({
+      joinedSpaces: readSpaceSources(now),
+      channelCursors: cursors,
+      resolvedStatuses: resolvedOffers,
+    }),
     reset: () => backfillPlan.reset(),
     invalidateReadMarkers,
     // The owner clears `active()` first; closing the queue drops the catch-ups that wait.

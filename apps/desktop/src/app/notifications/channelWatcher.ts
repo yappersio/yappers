@@ -54,6 +54,10 @@ interface ChannelFacts {
 export function createChannelWatcher(context: WatcherContext): Watcher {
   const { deps } = context;
   const seen = new Map<string, ChannelSeen>();
+  /** F3: when each channel was last read, and a trailing read asked for meanwhile. */
+  const lastLook = new Map<string, number>();
+  const trailing = new Map<string, ReturnType<typeof setTimeout>>();
+  const LOOK_GAP_MS = 500;
 
   function readFacts(spaceId: string, channelId: string): ChannelFacts {
     const entries = deps.queryStore.getState().entries;
@@ -78,7 +82,12 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
     return [profileName, localName ?? null];
   }
 
-  async function evaluate(spaceId: string, channelId: string, observed: () => void): Promise<void> {
+  async function evaluate(
+    spaceId: string,
+    channelId: string,
+    observed: () => void,
+    mentionsReader: boolean,
+  ): Promise<void> {
     const key = `${spaceId}/${channelId}`;
     if (
       isSpaceMuted(context.preferences(), spaceId) ||
@@ -86,6 +95,22 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
       (!deps.emit && channelIsSilent(context.preferences(), { spaceId, channelId }))
     ) {
       seen.delete(key);
+      return;
+    }
+    // F3: a Space set to nothing is never read, whatever changed in it.
+    const earlyLevel = spaceNotificationLevel(
+      context.preferences(),
+      notificationLevelsStore.getState(),
+      spaceId,
+    );
+    if (earlyLevel === "nothing") {
+      logSuppressed("channelMessage", "level_nothing");
+      seen.delete(key);
+      return;
+    }
+    // F3 completion: at mentions level the backend's flag says whether a page is worth reading.
+    if (earlyLevel === "mentions" && !mentionsReader) {
+      logSuppressed("mention", "level_mentions");
       return;
     }
     let facts = readFacts(spaceId, channelId);
@@ -226,16 +251,47 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
     return;
   }
 
+  // The channels already looked at, the most recent one first: `seen` keeps them in the order of
+  // their last look, and the queue reads equal ranks in the order they were added.
+  const catchUp = new CatchUpQueue(
+    (key) => {
+      const slash = key.indexOf("/");
+      // A full event names no channel: read each watched channel even at mentions level.
+      return look(key.slice(0, slash), key.slice(slash + 1), true, true);
+    },
+    () => 0,
+  );
+
   /** One look at a channel, shared with the look an event of its own asks for. */
-  function look(spaceId: string, channelId: string): Promise<void> {
+  function look(
+    spaceId: string,
+    channelId: string,
+    paced = false,
+    mentionsReader = false,
+  ): Promise<void> {
+    const key = `channel:${spaceId}/${channelId}`;
+    const now = Date.now();
+    const last = lastLook.get(key);
+    if (paced && last !== undefined && now - last < LOOK_GAP_MS) {
+      // F3: catch-up reads one channel per half second; a trailing read catches up.
+      if (!trailing.has(key)) {
+        const timer = setTimeout(() => {
+          trailing.delete(key);
+          if (context.active()) catchUp.add([`${spaceId}/${channelId}`]);
+        }, LOOK_GAP_MS - (now - last));
+        trailing.set(key, timer);
+      }
+      return Promise.resolve();
+    }
+    lastLook.set(key, now);
     return context
-      .coalesce(`channel:${spaceId}/${channelId}`, async () => {
+      .coalesce(key, async () => {
         const finish = beginChannelLook(context.accountId, `${spaceId}/${channelId}`);
         let observed = false;
         try {
           await evaluate(spaceId, channelId, () => {
             observed = true;
-          });
+          }, mentionsReader);
         } finally {
           finish(observed);
         }
@@ -243,21 +299,14 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
       .catch(() => undefined);
   }
 
-  // The channels already looked at, the most recent one first: `seen` keeps them in the order of
-  // their last look, and the queue reads equal ranks in the order they were added.
-  const catchUp = new CatchUpQueue(
-    (key) => {
-      const slash = key.indexOf("/");
-      return look(key.slice(0, slash), key.slice(slash + 1));
-    },
-    () => 0,
-  );
   const gather = new CoalescingTimer(() => catchUp.add([...seen.keys()].reverse()));
 
   return {
     scopes(scopes: readonly InvalidationScope[]) {
       for (const scope of scopes) {
-        if (scope.kind === "spaceChannel") void look(scope.spaceId, scope.channelId);
+        if (scope.kind === "spaceChannel") {
+          void look(scope.spaceId, scope.channelId, false, scope.mentionsReader === true);
+        }
       }
     },
     full() {
@@ -268,6 +317,9 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
       return () => {
         gather.cancel();
         catchUp.setOpen(false);
+        for (const timer of trailing.values()) clearTimeout(timer);
+        trailing.clear();
+        lastLook.clear();
         seen.clear();
       };
     },

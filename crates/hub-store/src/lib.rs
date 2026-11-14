@@ -415,6 +415,7 @@ pub use source_log::{
     SourceCatalogEntry, SourceCatalogPage, SourceDocumentAppend, SourceHead, SourcePage,
     SourcePruneProgress, SourceSelector, SourceStoreError, SourceUsageSnapshot,
 };
+pub use startup_compaction::{CompactionOutcome, CompactionStatus};
 pub use store_health::{
     BlobDownloadReservation, CONTENT_STORAGE_FREE_RESERVE_BYTES,
     DEFAULT_CONTENT_STORAGE_BUDGET_BYTES, StorageBudgetStatus, StoreHealthReport, StoreTableHealth,

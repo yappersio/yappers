@@ -99,7 +99,7 @@ impl DesktopState {
                 }
             }
         }
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let mut account = lock_unpoisoned(&self.account);
         let mut pairing = lock_unpoisoned(&self.joiner_pairing);
         let JoinerPairingState::Active(active) = &*pairing else {

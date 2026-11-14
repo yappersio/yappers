@@ -23,7 +23,7 @@ describe("a full invalidation", () => {
 
   /** Lets the window that gathers a run of full notices pass, and the looks it starts finish. */
   async function afterTheWindow(harness: Harness) {
-    await vi.advanceTimersByTimeAsync(CATCH_UP_DELAY_MS);
+    await vi.advanceTimersByTimeAsync(Math.max(CATCH_UP_DELAY_MS, 500) + 500);
     await harness.settle();
   }
 
@@ -139,7 +139,7 @@ describe("a full invalidation", () => {
     it("looks at them two at a time, the one looked at most recently first", async () => {
       const { harness, started, open, peak } = await watchAll();
       await harness.emit([], { full: true });
-      await vi.advanceTimersByTimeAsync(CATCH_UP_DELAY_MS);
+      await vi.advanceTimersByTimeAsync(CATCH_UP_DELAY_MS + 500);
       await harness.settle();
       expect(started).toEqual([CHANNELS[5], CHANNELS[4]]);
       for (let step = 0; step < CHANNELS.length; step++) {

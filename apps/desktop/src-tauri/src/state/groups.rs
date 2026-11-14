@@ -119,7 +119,7 @@ pub struct GroupCallDto {
 
 impl DesktopState {
     pub async fn scoped_list_groups(&self) -> Result<Vec<GroupInfoDto>, DesktopStateError> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         Ok(self
             .app
@@ -135,7 +135,7 @@ impl DesktopState {
         group_id: String,
     ) -> Result<GroupInfoDto, DesktopStateError> {
         let room = parse_scoped_room_id(&group_id)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         Ok(self
             .app
@@ -228,7 +228,7 @@ impl DesktopState {
         group_id: String,
     ) -> Result<GroupCallDto, DesktopStateError> {
         let room = parse_scoped_room_id(&group_id)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         let call = self
             .app
@@ -254,7 +254,7 @@ impl DesktopState {
         group_id: String,
     ) -> Result<(), DesktopStateError> {
         let room = parse_scoped_room_id(&group_id)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         self.app
             .scoped_rooms()
@@ -268,7 +268,7 @@ impl DesktopState {
         dnd: bool,
     ) -> Result<(), DesktopStateError> {
         let room = parse_scoped_room_id(&group_id)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         self.app
             .scoped_rooms()
@@ -323,9 +323,12 @@ impl DesktopState {
             "remove_admin" => {
                 GroupActionDto::Many(self.scoped_remove_admin(group_id, account()?).await?)
             }
-            "transfer" => {
-                GroupActionDto::One(self.scoped_transfer_ownership(group_id, account()?).await?)
-            }
+            // ADR 0063: an offer the heir accepts; the platform user
+            // unlocks the root (groups pass no password).
+            "transfer" => GroupActionDto::One(
+                self.scoped_offer_ownership(group_id, account()?, None)
+                    .await?,
+            ),
             "delete" => GroupActionDto::One(self.scoped_delete_space(group_id).await?),
             _ => return Err(super::scoped_spaces::scoped_invalid_input()),
         };
@@ -372,7 +375,7 @@ impl DesktopState {
         room: hub_core::ids::RoomId,
     ) -> Result<(ScopedEndpointHint, Option<ScopedLinkDisplayHint>), DesktopStateError> {
         {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             self.ready_account()?;
             self.app
                 .scoped_rooms()
@@ -472,7 +475,7 @@ impl DesktopState {
         group_id: String,
     ) -> Result<Vec<GroupApprovalDto>, DesktopStateError> {
         let room = parse_scoped_room_id(&group_id)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         let mut requests = self
             .app
@@ -649,7 +652,7 @@ impl DesktopState {
         limit: usize,
     ) -> Result<GroupListPageDto, DesktopStateError> {
         let after = after.as_deref().map(parse_scoped_room_id).transpose()?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         let (groups, next) = self
             .app

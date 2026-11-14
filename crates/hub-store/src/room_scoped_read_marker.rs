@@ -878,6 +878,26 @@ mod tests {
         );
     }
 
+    /// H-3: a suspended app puts every waiting commit on disk without asking whether one
+    /// waits; a clean store writes nothing and stays clean.
+    #[test]
+    fn flush_all_to_disk_carries_deferred_commits_and_runs_on_a_clean_store() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let (account_id, room_id, channel_id) = scope();
+        store
+            .advance_room_scoped_read_marker(account_id, room_id, channel_id, position(1, 1))
+            .unwrap();
+        assert_eq!(deferred_off_disk(&store), 1);
+        store.flush_all_to_disk().unwrap();
+        assert_eq!(deferred_off_disk(&store), 0);
+
+        let clean_directory = tempfile::tempdir().unwrap();
+        let clean = Store::open(Some(clean_directory.path())).unwrap();
+        assert!(!clean.flush_relayed_admissions().unwrap());
+        clean.flush_all_to_disk().unwrap();
+    }
+
     /// Any durable commit after a move carries it to disk too, so the flusher
     /// has nothing left to write.
     #[test]

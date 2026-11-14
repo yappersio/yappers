@@ -4,6 +4,7 @@ import { MessageCircle, UserPlus } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 
+import { useSpacePresence } from "../../app/shell/spacePresence";
 import { executeMessagesContactIntent } from "../../app/targets/messagesContactHandoff";
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -12,9 +13,11 @@ import { MobilePublicProfile } from "../../mobile/MobilePersonCard";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { recentPress } from "../../shared/ui/motion/morphOrigin";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
+import { toast } from "../../shared/ui/overlay/toast";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { canonicalStore, useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
+import { deriveFriendRequestOutcome, FRIEND_REQUEST_NOTICE_MS, friendRequestNotice } from "../people/friendRequestSession";
 import { runMemberFriendRequest } from "../scopedSpaces/memberRelation";
 import { useAccountHints } from "../people/useAccountHints";
 import { utilityStore } from "../../state/utility/utilityStore";
@@ -25,9 +28,10 @@ import { TrustedFriendTag } from "../../shared/backup/BackupBuddyProfile";
 
 /**
  * Opens the profile of the person `peerAccountId` names, wherever a person is shown (a message's
- * author, a Space member): the reader's own name opens the profile editor instead.
+ * author, a Space member): the reader's own name opens the profile editor instead. `spaceId` is
+ * the Space the profile was opened from, when there is one; Add friend sends through that Space.
  */
-export function openPersonProfile(peerAccountId: string): void {
+export function openPersonProfile(peerAccountId: string, spaceId?: string): void {
   const load = canonicalStore.getState().loadState;
   if (load.kind !== "ready" || load.snapshot.account.state !== "ready") return;
   const accountId = load.snapshot.account.accountId;
@@ -36,7 +40,7 @@ export function openPersonProfile(peerAccountId: string): void {
       ? { kind: "profile-edit", target: { accountId }, origin: "profile-trigger" }
       : {
           kind: "person-profile",
-          target: { accountId, peerAccountId },
+          target: { accountId, peerAccountId, ...(spaceId === undefined ? {} : { spaceId }) },
           origin: "person-profile-trigger",
         },
   );
@@ -129,12 +133,15 @@ export function usePersonProfileActions({
   peerAccountId,
   name,
   contact,
+  spaceId,
   onClose,
 }: {
   accountId: string;
   peerAccountId: string;
   name: string;
   contact: ContactSnapshot | null;
+  /** The Space the profile was opened from, when it was opened from one (#224). */
+  spaceId?: string;
   onClose(): void;
 }): ReactNode {
   const { messages } = useI18n();
@@ -142,16 +149,28 @@ export function usePersonProfileActions({
   const navigate = useNavigate();
   const friend = contact?.state === "accepted" ? contact : null;
   const target = profileReport(peerAccountId, name);
-  const add = useProfileAddFriend(peerAccountId, name, contact);
+  const add = useProfileAddFriend(accountId, peerAccountId, name, contact, spaceId);
   if (friend === null && target === null && add === null) return null;
   return (
     <div className="report-profile-actions">
-      {add !== null && (
+      {add !== null && (add.askCode ? (
+        <HubButton variant="primary" icon={<UserPlus aria-hidden="true" />}
+          onClick={() => {
+            onClose();
+            void utilityStore.getState().openModal({
+              kind: "friend-request",
+              target: { accountId },
+              origin: "add-person-trigger",
+            });
+          }}>
+          {text.askForFriendCode}
+        </HubButton>
+      ) : (
         <HubButton variant="primary" icon={<UserPlus aria-hidden="true" />} busy={add.sending}
           onClick={add.send}>
           {messages.scopedSpaces.memberAddFriend}
         </HubButton>
-      )}
+      ))}
       {add?.failure != null && <p role="alert" data-type="caption" className="person-card-add-failure">
         {text.error(add.failure)}
       </p>}
@@ -183,17 +202,19 @@ export function PersonProfileModal({
   accountId,
   peerAccountId,
   contact,
+  spaceId,
   onClose,
 }: {
   accountId: string;
   peerAccountId: string;
   contact: ContactSnapshot | null;
+  spaceId?: string;
   onClose(): void;
 }) {
   const { messages } = useI18n();
   const { friend, name, shown } = usePersonProfileDetails(accountId, peerAccountId, contact);
   const [origin] = useState(() => recentPress()?.getBoundingClientRect() ?? null);
-  const actions = usePersonProfileActions({ accountId, peerAccountId, name, contact, onClose });
+  const actions = usePersonProfileActions({ accountId, peerAccountId, name, contact, spaceId, onClose });
 
   if (isMobileRuntime()) {
     return (
@@ -237,10 +258,25 @@ export function PersonProfileModal({
  * blocked, whom the reader shares a Space with (the request goes through that Space's member card,
  * `runMemberFriendRequest`). Null when it is not offered. A refusal is kept as its error code.
  */
-function useProfileAddFriend(peerAccountId: string, name: string, contact: ContactSnapshot | null) {
+function useProfileAddFriend(
+  accountId: string,
+  peerAccountId: string,
+  name: string,
+  contact: ContactSnapshot | null,
+  spaceId?: string,
+) {
   const { messages } = useI18n();
   const hints = useAccountHints(peerAccountId);
-  const space = hints.find((hint) => hint.kind === "sharedSpaces")?.spaces[0] ?? null;
+  // #224: the Space the profile was opened from; another shared Space only when it was opened
+  // somewhere else (a message, a call) that does not name one.
+  const sharedSpaceId = spaceId ??
+    hints.find((hint) => hint.kind === "sharedSpaces")?.spaces[0]?.spaceId ?? null;
+  // The Space's own presence knows every member, friends or not; the contact lane is the fallback.
+  const spacePresence = useSpacePresence(accountId, sharedSpaceId);
+  const memberPresence = spacePresence?.members.find((member) => member.accountId === peerAccountId);
+  const presenceOf = usePersonPresenceLookup(accountId);
+  const presence = presenceOf(peerAccountId, contact?.profile?.status ?? null).presence;
+  const offline = memberPresence !== undefined ? !memberPresence.online : presence?.state === "offline";
   const localName = useCanonicalStore((state) =>
     state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
       ? state.loadState.snapshot.account.profile?.displayName ?? null : null);
@@ -248,18 +284,29 @@ function useProfileAddFriend(peerAccountId: string, name: string, contact: Conta
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const offered = contact === null || contact.state === "ignored";
-  if (!offered || space === null) return null;
+  if (!offered || sharedSpaceId === null) return null;
   return {
     sending,
     failure,
+    /** #224: an offline member would leave the request waiting; offer the friend-code path instead. */
+    askCode: offline,
     send() {
       setSending(true);
       setFailure(null);
-      void runMemberFriendRequest(space.spaceId, peerAccountId, localName, acceptSnapshot)
-        .then((errorCode) => {
+      void runMemberFriendRequest(sharedSpaceId, peerAccountId, localName, acceptSnapshot)
+        .then((result) => {
           setSending(false);
-          if (errorCode === null) announceMessage(messages.shortCodes.memberRequestSent(name));
-          else setFailure(errorCode);
+          if (result.errorCode !== null) {
+            setFailure(result.errorCode);
+          } else if (result.notice !== null) {
+            const copy = messages.people.requestNotice[result.notice];
+            toast.show({
+              tone: "warning", title: copy.title, description: copy.detail,
+              duration: FRIEND_REQUEST_NOTICE_MS, owner: "friend-request",
+            });
+          } else {
+            announceMessage(messages.shortCodes.memberRequestSent(name));
+          }
         });
     },
   };

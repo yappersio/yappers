@@ -1,11 +1,15 @@
 //! Typed export data. Shape validity is not restored account authority.
 use crate::{
     bounded::{BoundedString, BoundedVec},
-    codec::{CanonicalBody, CanonicalShapeError, ExtensionRegion, OpaqueExtensions, private},
+    codec::{
+        CanonicalBody, CanonicalShapeError, ExtensionRegion, OpaqueExtensions,
+        decode_canonical_body, private,
+    },
     document::RelationshipDocumentIdBody,
     governance::SignedOp,
     ids::{AccountId, OperationId, RoomId},
     profile_avatar::ProfileAvatarBlobRef,
+    relationship_policy::PrivateRelationshipPolicyPayload,
     view::{ProfileView, SpaceDirectoryViews},
     wire::WireVersion,
 };
@@ -135,6 +139,12 @@ pub struct AccountStateExport {
 }
 fn bad() -> CanonicalShapeError {
     CanonicalShapeError::new("invalid account-state export")
+}
+/// Every domain payload an account document may carry: ordinary account operations and the
+/// private relationship policies (blocks, ignores) that travel in the same core.
+fn known_domain_payload(payload: &[u8]) -> bool {
+    decode_canonical_body::<crate::domain::AccountOperationPayload>(payload).is_ok()
+        || decode_canonical_body::<PrivateRelationshipPolicyPayload>(payload).is_ok()
 }
 impl private::Sealed for AccountStateExport {}
 impl CanonicalBody for AccountStateExport {
@@ -316,10 +326,7 @@ impl CanonicalBody for AccountStateExport {
             if body.account_id != self.owner
                 || body.carrier_kind != crate::wire::DeviceOperationKind::DOMAIN_OPERATION
                 || body.schema_version != 1
-                || crate::codec::decode_canonical_body::<crate::domain::AccountOperationPayload>(
-                    body.payload.as_slice(),
-                )
-                .is_err()
+                || !known_domain_payload(body.payload.as_slice())
             {
                 return Err(bad());
             }

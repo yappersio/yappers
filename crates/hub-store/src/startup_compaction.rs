@@ -1,7 +1,7 @@
 //! Optional optimization while the startup generation is still exclusively owned: when
 //! pages redb no longer uses are at least [`MIN_FREE_PERCENT`]% of the file and at least
 //! [`MIN_FREE_BYTES`], compaction gives them back to the disk.
-use redb::ReadableTable;
+use redb::{ReadableDatabase, ReadableTable};
 use std::{path::Path, time::Instant};
 
 use crate::{StoreResult, schema::META};
@@ -21,12 +21,20 @@ const MIN_FREE_BYTES: u64 = 50 * 1024 * 1024;
 const ATTEMPT: &str = "compaction_attempt_s";
 const SUCCESS: &str = "compaction_success_s";
 const OUTCOME: &str = "compaction_outcome";
-const MAX_BYTES: u64 = 2_000_000_000;
+/// An automatic compaction is never started on a file larger than this, because it cannot be
+/// cancelled; a compaction the user asked for has no size limit.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const AUTO_MAX_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+/// A phone's file cannot reach the desktop cap without filling its storage first.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+const AUTO_MAX_BYTES: u64 = 2_000_000_000;
+/// The user asked for a compaction at the next start (value 1).
+const REQUESTED: &str = "compaction_requested";
 /// [`OUTCOME`]: an attempt started; it stays if the compaction never finished.
 const OUTCOME_STARTED: u64 = 0;
 /// [`OUTCOME`]: the last compaction finished.
 const OUTCOME_COMPACTED: u64 = 1;
-/// [`OUTCOME`]: skipped, the file being over [`MAX_BYTES`].
+/// [`OUTCOME`]: skipped, the file being over [`AUTO_MAX_BYTES`].
 const OUTCOME_TOO_LARGE: u64 = 2;
 /// [`OUTCOME`]: checked, with too little unused space to compact.
 const OUTCOME_NOT_WORTH: u64 = 3;
@@ -60,12 +68,16 @@ fn attempt(
     min_free: u64,
     progress: &dyn Fn(bool),
 ) -> StoreResult<()> {
+    let requested = {
+        let read = database.begin_read()?;
+        read.open_table(META)?.get(REQUESTED)?.is_some()
+    };
     // A smaller file cannot hold enough unused pages: no walk over every table.
-    if bytes < min_free {
+    if !requested && bytes < min_free {
         return Ok(());
     }
     let write = crate::durable_write(database)?;
-    {
+    if !requested {
         let meta = write.open_table(META)?;
         // A time more than a day ahead is stale: a clock that was set ahead must not switch
         // compaction off until that date.
@@ -88,18 +100,22 @@ fn attempt(
         }
     }
     // The file length alone rules a file over the cap out: no walk over every table for it.
-    let skipped = bytes > MAX_BYTES;
+    let skipped = !requested && bytes > AUTO_MAX_BYTES;
     // The stats walk every table's tree. A file not worth compacting records its check too,
-    // so the next start waits like after a failure instead of walking them again.
-    let free = if skipped {
+    // so the next start waits like after a failure instead of walking them again. A
+    // requested run needs neither the walk nor the threshold.
+    let free = if skipped || requested {
         0
     } else {
         free_bytes(bytes, &write.stats()?)
     };
-    let worth = !skipped && worth_compacting(bytes, free, min_free);
+    let worth = requested || (!skipped && worth_compacting(bytes, free, min_free));
     {
         let mut meta = write.open_table(META)?;
         meta.insert(ATTEMPT, now)?;
+        if requested {
+            meta.remove(REQUESTED)?;
+        }
         let outcome = if skipped {
             OUTCOME_TOO_LARGE
         } else if worth {
@@ -111,7 +127,10 @@ fn attempt(
     }
     write.commit()?; // An interrupted/failed attempt also waits a week.
     if skipped {
-        tracing::info!(bytes, "startup compaction skipped: database exceeds 2 GB");
+        tracing::info!(
+            bytes,
+            "startup compaction skipped: database exceeds the automatic cap"
+        );
         return Ok(());
     }
     if !worth {
@@ -142,6 +161,63 @@ fn attempt(
     }
     write.commit()?;
     Ok(())
+}
+
+/// What the last startup compaction did, for Settings > Storage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompactionOutcome {
+    Started,
+    Compacted,
+    TooLarge,
+    NotWorth,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompactionStatus {
+    pub file_bytes: u64,
+    pub requested: bool,
+    pub last_success_s: Option<u64>,
+    pub last_outcome: Option<CompactionOutcome>,
+}
+
+impl crate::Store {
+    /// Asks for a compaction at the next start: the launch path is the only one that can run
+    /// it, without a live transaction or a second user of the database.
+    pub fn request_compaction(&self) -> StoreResult<()> {
+        let write = crate::durable_write(&self.database())?;
+        write.open_table(META)?.insert(REQUESTED, 1)?;
+        write.commit()?;
+        Ok(())
+    }
+
+    pub fn compaction_status(&self) -> StoreResult<CompactionStatus> {
+        let read = self.database().begin_read()?;
+        let (requested, last_success_s, last_outcome) = {
+            let meta = read.open_table(META)?;
+            let requested = meta.get(REQUESTED)?.is_some();
+            let last_success_s = meta.get(SUCCESS)?.map(|value| value.value());
+            let last_outcome = meta
+                .get(OUTCOME)?
+                .map(|value| value.value())
+                .and_then(|outcome| match outcome {
+                    OUTCOME_STARTED => Some(CompactionOutcome::Started),
+                    OUTCOME_COMPACTED => Some(CompactionOutcome::Compacted),
+                    OUTCOME_TOO_LARGE => Some(CompactionOutcome::TooLarge),
+                    OUTCOME_NOT_WORTH => Some(CompactionOutcome::NotWorth),
+                    _ => None,
+                });
+            (requested, last_success_s, last_outcome)
+        };
+        let file_bytes = std::fs::metadata(self.database_path())
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
+        Ok(CompactionStatus {
+            file_bytes,
+            requested,
+            last_success_s,
+            last_outcome,
+        })
+    }
 }
 
 #[cfg(test)]

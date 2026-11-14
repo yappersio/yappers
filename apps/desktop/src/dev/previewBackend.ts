@@ -29,6 +29,7 @@ import { galleryViewForScenario, mountTokenGallery } from "../shared/theme/Token
 import { installPreviewControls } from "./previewControls";
 import { seedPreviewFullQuality, seedPreviewLook, seedPreviewRelayLabelsOff } from "./previewLook";
 import { chooseOnboardingMode } from "../features/groups/chatPreferences";
+import { openPersonProfile } from "../features/profile/PersonProfileModal";
 import { setRecoverySource } from "../features/recovery/recoverySource";
 import { seedMockupLocalState } from "./previewMockupSeed";
 import { seedWorkspacePreview } from "./previewWorkspaceSeed";
@@ -158,6 +159,13 @@ export function installPreview(root: HTMLElement): boolean {
   if (installed !== undefined) {
     installPreviewControls({ scenario: installed.scenario, backend: installed.backend });
   }
+  // Previews only: open a person's profile directly, so a screenshot can show the profile's
+  // Add friend actions without hunting for its author or member row.
+  if (params.profile !== null && window.__HUB_PREVIEW__ !== undefined) {
+    const profile = params.profile;
+    const spaceId = params.profileSpace ?? undefined;
+    void window.__HUB_PREVIEW__.ready.then(() => openPersonProfile(profile, spaceId));
+  }
   // Previews only: start at the account recovery gate, and optionally pre-answer the source step.
   if (params.recovery !== null) {
     const test = (window as Window & { __HUB_TEST__?: { setRecovery(revision: number, status: unknown): void } }).__HUB_TEST__;
@@ -165,6 +173,7 @@ export function installPreview(root: HTMLElement): boolean {
       phase: params.recovery,
       reason: params.recovery === "incomplete" ? "history_not_found" : null,
       retrying: params.recovery === "incomplete",
+      startEmpty: params.recoverySource === "empty",
       binding: { accountId: previewIds.localAccountId, localDeviceId: previewIds.localDeviceId,
         localDeviceGeneration: 1, sessionId: "1", networkGeneration: "1", attemptGeneration: "1" },
     });

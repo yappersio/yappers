@@ -60,15 +60,39 @@ async fn an_offline_member_catches_up_after_the_owner_changed_devices_and_handed
     register(&restored, &mac, room_id);
     import_room(&old, &restored, room_id, channel_id);
     revoke(&restored, &old);
-    let transfer = restored
+    let offer = restored
         .app
         .scoped_rooms()
-        .transfer_ownership(&restored.device, room_id, mac.account_id(), test_now_ms())
-        .expect("the restored device hands the Space over");
+        .offer_ownership(
+            &restored.device,
+            restored.root().root(),
+            room_id,
+            mac.account_id(),
+            test_now_ms(),
+        )
+        .expect("the restored device offers the Space");
 
     let network = MemoryNetwork::new();
     let restored_runtime = spawn_runtime(&restored, &network);
     let mac_runtime = spawn_runtime(&mac, &network);
+    wait_for(|| {
+        space_state(&mac, room_id)
+            .ownership_offers()
+            .iter()
+            .any(|open| open.operation_id == offer)
+    })
+    .await;
+    let transfer = mac
+        .app
+        .scoped_rooms()
+        .accept_ownership(
+            &mac.device,
+            mac.root().root(),
+            room_id,
+            offer,
+            test_now_ms(),
+        )
+        .expect("C accepts the Space");
     wait_for(|| space_state(&mac, room_id).owner_account_id() == Some(mac.account_id())).await;
     let _ = restored_runtime.shutdown().await;
 

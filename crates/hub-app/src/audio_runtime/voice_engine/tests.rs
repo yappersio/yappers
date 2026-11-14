@@ -140,7 +140,6 @@ struct SealedLink {
     link: VoiceLinkId,
     binding: MediaBinding,
     speaker: VoiceSpeaker,
-    session_id: AudioSessionId,
     local: AudioMediaCipher,
     peer: AudioMediaCipher,
 }
@@ -183,7 +182,6 @@ fn sealed_links(count: u8) -> BTreeMap<VoiceLinkId, SealedLink> {
                     link,
                     binding: binding(marker),
                     speaker: speaker(marker),
-                    session_id: context.session_id,
                     local,
                     peer,
                 },
@@ -524,7 +522,7 @@ fn one_encode_is_sealed_once_for_each_of_74_links() {
         let sealed = links.get_mut(link).unwrap();
         assert_eq!(frame.binding, sealed.binding);
         let wire = seal_media_datagram(&mut sealed.local, frame, NOW_MS).unwrap();
-        let envelope = decode_encrypted_media_datagram(&wire, sealed.session_id).unwrap();
+        let envelope = decode_encrypted_media_datagram(&wire).unwrap();
         let plaintext = sealed.peer.open_frame(&envelope, NOW_MS).unwrap();
         assert_eq!(
             &decode_media_datagram(&plaintext, sealed.binding).unwrap(),

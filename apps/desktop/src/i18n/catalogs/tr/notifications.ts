@@ -121,6 +121,8 @@ export const notificationsMessages: MessageCatalog["notifications"] = {
     unknownActor: "Bilinmeyen kişi",
     friendRequestTitle: "Yeni arkadaşlık isteği",
     friendRequestBody: (name: string): string => `${name} seninle arkadaş olmak istiyor.`,
+    friendRequestsTitle: "Yeni arkadaşlık istekleri",
+    friendRequestsBody: (count: string): string => `${count} kişi seninle arkadaş olmak istiyor.`,
     friendAcceptedTitle: "Arkadaşlık isteği kabul edildi",
     friendAcceptedBody: (name: string): string => `${name} arkadaşlık isteğini kabul etti.`,
     lockedTitle: "Yappers",

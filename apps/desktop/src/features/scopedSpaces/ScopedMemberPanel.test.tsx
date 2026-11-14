@@ -373,6 +373,7 @@ describe("ScopedMemberPanel roles and Admins", () => {
     requestGeneration: 1,
     errorCode: null,
     spaceId: SPACE_ID,
+    offers: [],
     roles: [
       {
         roleId: MODERATORS_ROLE_ID,
@@ -794,7 +795,6 @@ describe("ScopedMemberSections windowing", () => {
             rolesEntry: null,
             held: MEMBER_PERMISSIONS,
             hidingSelf: false,
-            nowMs: 0,
             onModerate: () => {},
             onTransfer: () => {},
             relationOf: () => null,

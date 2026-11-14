@@ -59,8 +59,17 @@ impl AccountMnemonic {
         Ok(Self(mnemonic))
     }
 
+    /// Reads recovery words as people type them: case, repeated spaces, tabs and surrounding
+    /// newlines do not change the phrase. What counts as a word does not change.
     pub fn import(phrase: &str) -> Result<Self, CryptoError> {
-        let mnemonic = Mnemonic::parse_in(Language::English, phrase)
+        let normalized = Zeroizing::new(
+            phrase
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase(),
+        );
+        let mnemonic = Mnemonic::parse_in(Language::English, normalized.as_str())
             .map_err(|_| CryptoError::InvalidMnemonic)?;
         validate_word_count(mnemonic.word_count())?;
         Ok(Self(mnemonic))

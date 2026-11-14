@@ -490,14 +490,22 @@ impl Store {
         &self,
         now_ms: u64,
     ) -> Result<StorageBudgetStatus, PhysicalBlobStoreError> {
+        let budget = self.storage_budget();
+        let lease_now_ms = self.content_lease_now_ms();
+        let status = {
+            let read = self.database().begin_read()?;
+            budget::status_in_read(&read, budget, now_ms, lease_now_ms)?
+        };
+        if status
+            .own_bytes
+            .saturating_add(status.cache_bytes)
+            .saturating_add(status.pending_bytes)
+            <= status.budget_bytes
+        {
+            return Ok(status);
+        }
         let write = self.database().begin_write()?;
-        let status = budget::enforce_in_write(
-            &write,
-            self.storage_budget(),
-            now_ms,
-            self.content_lease_now_ms(),
-            None,
-        )?;
+        let status = budget::enforce_in_write(&write, budget, now_ms, lease_now_ms, None)?;
         write.commit()?;
         Ok(status)
     }

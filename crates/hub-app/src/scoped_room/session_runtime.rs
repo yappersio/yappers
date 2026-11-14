@@ -135,16 +135,18 @@
 //!   outbound target -- the active view -- the private-channel cover, a
 //!   sibling, an introduction or a Space being fetched;
 //!   [`ScopedRoomSessionRuntime::ensure_session_with`] serves one specific
-//!   fetch.
+//!   fetch. Candidates the presence book shows online go first, then the most
+//!   recently seen, then the rest in random order.
 //! - **A node-wide dial budget** ([`DialBudget`]): at most
-//!   [`MAX_CONCURRENT_DIALS`] attempts dialing at once -- one still running
-//!   after [`DIAL_HOLD`] is most likely dialing an unreachable address and
-//!   holds none -- and a token bucket that refills one dial per
-//!   [`DIAL_TOKEN_INTERVAL`] up to a burst of the outbound target of every
-//!   room the device dials in. A pass's dials past it wait for a later
-//!   pass, and a rotation waits for a token before it closes anything. Dials
-//!   asked for once -- a redemption, a targeted fetch, an introduction --
-//!   skip the bucket, though they hold dials too.
+//!   [`MAX_CONCURRENT_DIALS`] attempts dialing at once -- one that gets no
+//!   answer within [`DIAL_HOLD`] is most likely dialing an offline device and
+//!   stops holding a slot, though it still runs to its own deadline; the
+//!   token bucket still bounds how many dials start -- and a token bucket
+//!   that refills one dial per [`DIAL_TOKEN_INTERVAL`] up to a burst of the
+//!   outbound target of every room the device dials in. A pass's dials past it
+//!   wait for a later pass, and a rotation waits for a token before it closes
+//!   anything. Dials asked for once -- a redemption, a targeted fetch, an
+//!   introduction -- skip the bucket, though they hold dials too.
 //! - **Per-pair backoff with full jitter** ([`schedule_retry`]): the n-th
 //!   retry of a pair waits a uniformly random delay up to
 //!   min([`REDIAL_BACKOFF_CAP`], [`REDIAL_BACKOFF_BASE`] x 2^n), for a dial
@@ -400,6 +402,7 @@ use super::{
     spawn_scoped_sync,
     sweep::ScopedSweeps,
     sync,
+    voice_presence::presence_now_ms,
 };
 
 mod inbound_admission;
@@ -543,19 +546,18 @@ const MAX_FRIEND_BOOTSTRAP_DIALS: usize = 3;
 /// few enough that concurrent handshakes cannot starve each other.
 const MAX_CONCURRENT_DIALS: usize = 3;
 /// SYNC-ROBUST: how long an attempt holds one of the
-/// [`MAX_CONCURRENT_DIALS`]. A live peer answers a dial and its handshake
-/// well within it, so an attempt still running is most likely dialing an
-/// unreachable address until its [`SCOPED_SESSION_ESTABLISH_DEADLINE`], and
-/// from then on only the token bucket bounds it: three unreachable peers
-/// never stall every room's dials.
-const DIAL_HOLD: Duration = Duration::from_secs(5);
+/// [`MAX_CONCURRENT_DIALS`]. A dial with no answer after this long is most
+/// likely to an offline device and stops holding a slot; it still runs to
+/// its own [`SCOPED_SESSION_ESTABLISH_DEADLINE`], and the token bucket
+/// ([`DIAL_TOKEN_INTERVAL`]) still bounds how many dials start.
+const DIAL_HOLD: Duration = Duration::from_secs(1);
 /// How long one endpoint of a peer with several devices may hold up an
 /// outbound attempt's dial and S11a handshake before the attempt tries the
-/// peer's next: [`DIAL_HOLD`], which a live peer answers well within. One
-/// device that never answers thus cannot use up the
+/// peer's next. It has its own wait, longer than [`DIAL_HOLD`], so one
+/// device that never answers cannot use up the
 /// [`SCOPED_SESSION_ESTABLISH_DEADLINE`] the others need -- about four fit in
 /// it -- while the last endpoint keeps whatever the deadline leaves.
-const ENDPOINT_DIAL_CAP: Duration = DIAL_HOLD;
+const ENDPOINT_DIAL_CAP: Duration = Duration::from_secs(5);
 /// SYNC-ROBUST: the dial budget's refill, one dial token per this long.
 const DIAL_TOKEN_INTERVAL: Duration = Duration::from_secs(1);
 /// SYNC-ROBUST: the full-jitter ceiling of a pair's first retry; each
@@ -5837,6 +5839,13 @@ fn reconcile_targets_with_budget(
             .partition(|key| recent.contains_key(key));
         recent_first.sort_by_key(|key| Reverse(recent.get(key).copied()));
         shuffle_randomly(&mut rest);
+        let hints = presence_now_ms().map_or_else(BTreeMap::new, |now_ms| {
+            let accounts: Vec<_> = rest.iter().filter_map(|key| key.1.member()).collect();
+            app.scoped_room_runtime
+                .space_presence()
+                .dial_hints(room_id, &accounts, now_ms)
+        });
+        rest.sort_by_key(|key| dial_rank(key.1.member().and_then(|account| hints.get(&account))));
         recent_first.extend(rest);
         // Only these candidates and the covered peers are ever asked about.
         let asked: BTreeSet<AccountId> = recent_first
@@ -6382,6 +6391,16 @@ pub(super) fn note_rotation_traffic(quiet: &mut u32, rotate_at: &mut Option<Inst
 /// it already had -- exactly how [`schedule_retry`]'s own `jitter` closure
 /// treats the identical failure (falls back rather than propagating an
 /// error for something this deep in a best-effort scheduling pass).
+/// Where a dial candidate ranks by what presence knows of it: online first,
+/// then the most recently seen, then the rest.
+fn dial_rank(hint: Option<&(bool, Option<u64>)>) -> (u8, Reverse<u64>) {
+    match hint {
+        Some((true, _)) => (0, Reverse(0)),
+        Some((false, Some(seen))) => (1, Reverse(*seen)),
+        _ => (2, Reverse(0)),
+    }
+}
+
 fn shuffle_randomly<T>(items: &mut [T]) {
     let mut entropy = OsEntropy;
     for index in (1..items.len()).rev() {

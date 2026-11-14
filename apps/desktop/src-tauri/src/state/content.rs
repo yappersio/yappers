@@ -247,7 +247,7 @@ impl DesktopState {
             .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
             .await?;
         {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             self.require_content_binding(context, &LocalDeviceBinding::from_context(context))?;
         }
         // Counting what this device holds reads every blob: never under `operations`.
@@ -285,7 +285,7 @@ impl DesktopState {
         // scan of every copy runs under the content barrier, off the async
         // worker, and the binding is checked again before the result goes out.
         {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             self.require_content_binding(context, &input.binding)?;
         }
         let captured_at_ms = super::now_ms()?;
@@ -313,7 +313,7 @@ impl DesktopState {
             .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
             .await?;
         let revision = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             self.require_content_binding(context, &input.binding)?;
             self.commit_content_resource_policy(input.expected_revision, input.policy())?
         };
@@ -369,7 +369,7 @@ impl DesktopState {
         document: ContentContributionDocument,
     ) -> Result<(), DesktopStateError> {
         {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             let current = self
                 .app
                 .store()

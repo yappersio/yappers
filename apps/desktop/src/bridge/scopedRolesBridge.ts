@@ -7,7 +7,8 @@ import { BridgeValidationError } from "./commandErrors";
 // in `src-tauri/src/state/scoped_roles.rs`: `scoped_space_roles`,
 // `scoped_define_role`, `scoped_update_role`, `scoped_delete_role`,
 // `scoped_assign_role`, `scoped_unassign_role`, `scoped_appoint_admin`,
-// `scoped_remove_admin` and `scoped_transfer_ownership`.
+// `scoped_remove_admin`, `scoped_offer_ownership`, `scoped_accept_ownership`
+// and `scoped_close_ownership_offer`.
 //
 // A permission mask crosses as the list of its names (`ScopedPermission`),
 // never as raw bits: every list this sends is canonical -- names from the
@@ -91,9 +92,22 @@ export interface ScopedRoleSummary extends ScopedRoleLook {
   memberCount: number;
 }
 
+/** One open offer of the Space's ownership (ADR 0063). */
+export interface ScopedOwnershipOffer {
+  /** The offer record's own operation id, which accepting or closing names. */
+  offerId: string;
+  heirAccountId: string;
+  /** Whether the local account is the heir the offer names. */
+  mine: boolean;
+  /** Whether the local account is the owner who made the offer. */
+  byMe: boolean;
+}
+
 export interface ScopedSpaceRolesResponse {
   /** Every role standing in the Space, in the Space's role order: the order the roles were defined in, the first highest. */
   roles: ScopedRoleSummary[];
+  /** Every open ownership offer (ADR 0063); the governance record carries no signing time. */
+  offers: ScopedOwnershipOffer[];
 }
 
 export interface ScopedDefineRoleResponse {
@@ -222,11 +236,33 @@ function parseScopedRoleSummary(value: unknown): ScopedRoleSummary {
   };
 }
 
+function parseScopedOwnershipOffer(value: unknown): ScopedOwnershipOffer {
+  const offer = record(value, "Scoped ownership offer");
+  exactKeys(
+    offer,
+    ["offerId", "heirAccountId", "mine", "byMe"],
+    "Scoped ownership offer",
+  );
+  assertScopedId(offer.offerId, "offerId");
+  assertScopedId(offer.heirAccountId, "heirAccountId");
+  assertBoolean(offer.mine, "Scoped ownership offer mine");
+  assertBoolean(offer.byMe, "Scoped ownership offer byMe");
+  return {
+    offerId: offer.offerId,
+    heirAccountId: offer.heirAccountId,
+    mine: offer.mine,
+    byMe: offer.byMe,
+  };
+}
+
 function parseScopedSpaceRolesResponse(value: unknown): ScopedSpaceRolesResponse {
   const response = record(value, "Scoped space roles response");
-  exactKeys(response, ["roles"], "Scoped space roles response");
+  exactKeys(response, ["roles", "offers"], "Scoped space roles response");
   const roles = array(response.roles, "Scoped space roles roles").map(parseScopedRoleSummary);
-  return { roles };
+  const offers = array(response.offers, "Scoped space roles offers").map(
+    parseScopedOwnershipOffer,
+  );
+  return { roles, offers };
 }
 
 function parseScopedDefineRoleResponse(value: unknown): ScopedDefineRoleResponse {
@@ -380,15 +416,52 @@ export async function scopedRemoveAdmin(
   );
 }
 
-/** Owner-only: hands the Space to another current member. */
-export async function scopedTransferOwnership(
+/**
+ * Owner-only (ADR 0063): offers the Space to another current member, signed
+ * by the account root that `rootPassword` unlocks (the platform user without
+ * one). Nothing moves until the heir accepts.
+ */
+export async function scopedOfferOwnership(
   spaceId: string,
   accountId: string,
+  rootPassword?: string,
 ): Promise<ScopedOperationResponse> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(accountId, "accountId");
+  return invoke<unknown>("scoped_offer_ownership", {
+    spaceId,
+    accountId,
+    rootPassword: rootPassword ?? null,
+  }).then(parseScopedOperationResponse);
+}
+
+/** The heir accepts the open offer `offerId` (ADR 0063), root-signed. */
+export async function scopedAcceptOwnership(
+  spaceId: string,
+  offerId: string,
+  rootPassword?: string,
+): Promise<ScopedOperationResponse> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(offerId, "offerId");
   suppressInboxChange(`ownershipTransferred:${spaceId}`);
-  return invoke<unknown>("scoped_transfer_ownership", { spaceId, accountId }).then(
-    parseScopedOperationResponse,
-  );
+  return invoke<unknown>("scoped_accept_ownership", {
+    spaceId,
+    offerId,
+    rootPassword: rootPassword ?? null,
+  }).then(parseScopedOperationResponse);
+}
+
+/** Withdraws, declines or steps back from the offer `offerId` (ADR 0063), root-signed. */
+export async function scopedCloseOwnershipOffer(
+  spaceId: string,
+  offerId: string,
+  rootPassword?: string,
+): Promise<ScopedOperationResponse> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(offerId, "offerId");
+  return invoke<unknown>("scoped_close_ownership_offer", {
+    spaceId,
+    offerId,
+    rootPassword: rootPassword ?? null,
+  }).then(parseScopedOperationResponse);
 }

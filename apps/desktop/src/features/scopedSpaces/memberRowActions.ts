@@ -37,7 +37,6 @@ export interface MemberRowContext {
   held: readonly ScopedPermission[];
   /** Whether the reader hides its own status from others (the presence opt-out). */
   hidingSelf: boolean;
-  nowMs: number;
   /** A row's element for the list's FLIP moves, by item key (`null` when it unmounts). */
   register(key: string, element: HTMLElement | null): void;
   onModerate(target: ScopedModerationTarget, name: string): void;
@@ -227,10 +226,10 @@ export function memberMenuItems(
           onSelect: () => onModerate({ kind: "removeAdmin", accountId }, view.name),
         });
         break;
-      case "transferOwnership":
+      case "offerOwnership":
         items.push({
           id: action,
-          label: text.transferOwnershipEllipsis,
+          label: text.offerOwnershipEllipsis,
           tone: "danger",
           icon: createElement(Crown, { "aria-hidden": true, size: 15 }),
           onSelect: () => onTransfer(accountId, view.name, () => memberRowOf(accountId)),

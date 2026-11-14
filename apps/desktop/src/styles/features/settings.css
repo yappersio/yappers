@@ -468,6 +468,61 @@
   text-align: end;
 }
 
+/* #213: the latest Space file transfers, compact enough to scan in a bug report. */
+.hub-scope-settings-page.hub-part-transfers {
+  display: grid;
+  gap: var(--hub-space-2);
+  padding-block: var(--hub-space-3);
+  border-bottom: 1px solid var(--hub-border-quiet);
+  container: diagnostics-transfers / inline-size;
+}
+
+.hub-scope-settings-page.hub-part-transfers-scroll {
+  overflow-x: auto;
+}
+
+.hub-scope-settings-page.hub-part-transfers table {
+  inline-size: 100%;
+  border-collapse: collapse;
+  font: var(--hub-type-caption);
+  white-space: nowrap;
+}
+
+.hub-scope-settings-page.hub-part-transfers :is(th, td) {
+  padding: var(--hub-space-1) var(--hub-space-2);
+  border-bottom: 1px solid var(--hub-border-quiet);
+  text-align: start;
+}
+
+.hub-scope-settings-page.hub-part-transfers th {
+  color: var(--hub-text-muted);
+  font-weight: inherit;
+}
+
+.hub-scope-settings-page.hub-part-transfers td {
+  color: var(--hub-text-primary);
+}
+
+.hub-scope-settings-page.hub-part-transfers :is(th, td)[data-numeric] {
+  text-align: end;
+}
+
+.hub-scope-settings-page.hub-part-transfers tbody tr:last-child td {
+  border-bottom: none;
+}
+
+/* A phone keeps the four facts that fit; ranges and holders stay in the copied report. */
+@container diagnostics-transfers (width < 380px) {
+  .hub-scope-settings-page.hub-part-transfers :is(th, td) {
+    padding-inline: var(--hub-space-1);
+  }
+
+  .hub-scope-settings-page.hub-part-transfers :is(th, td):nth-child(3),
+  .hub-scope-settings-page.hub-part-transfers :is(th, td):nth-child(4) {
+    display: none;
+  }
+}
+
 .hub-scope-settings-page.hub-part-loading {
   display: flex;
   align-items: center;

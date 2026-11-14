@@ -36,6 +36,12 @@ const NETWORK_DIAGNOSTIC = {
   lastRefreshFailure: null,
   lifecycle: { capacity: 32, dropped: 0, firstAmbiguous: null, events: [] },
   friendPacketRejections: [],
+  attachmentTransfers: [
+    { bytes: 2_481_337, elapsedMs: 1_240, bytesPerSecond: 2_001_078, ranges: 4, holders: 2,
+      transport: "direct", rttMs: 24, meanRangeMs: 310, complete: true },
+    { bytes: 33_554_432, elapsedMs: 18_400, bytesPerSecond: 1_823_610, ranges: 12, holders: 3,
+      transport: "mixed", rttMs: 68, meanRangeMs: 1_530, complete: false },
+  ],
 };
 
 const SYNC_DIAGNOSTIC = {

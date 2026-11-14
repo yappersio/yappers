@@ -18,6 +18,11 @@ export async function currentDeviceRevocation(expected: SessionIdentity) {
   if (!matchesSessionIdentity(status, expected)) throw new BridgeValidationError("Revocation reader changed");
   return status;
 }
+/** A revoked device's "Set up this device again": the host keeps the old data aside and restarts
+ * into onboarding. It never answers on success; a refusal rejects with its code. */
+export async function resetRevokedDevice(): Promise<void> {
+  await invoke<unknown>("reset_revoked_device");
+}
 export function listenDeviceRevocation(onEvent: (status: CurrentDeviceRevocation) => void) {
   return listen<unknown>("current-device-revoked", (event) => {
     let status: CurrentDeviceRevocation;

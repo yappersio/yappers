@@ -271,7 +271,7 @@ impl DesktopState {
         }
         let authored_at_ms = now_ms()?;
         let binding = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             let StartupAccount::Ready(identity) = self.ready_account()? else {
                 unreachable!("ready_account returned a non-ready account")
             };
@@ -302,7 +302,7 @@ impl DesktopState {
                 self.app
                     .await_current_account_view(binding.account_id, deadline)
             });
-            let operation = self.operations.lock().await;
+            let operation = self.operations.write().await;
             if self.shutting_down.load(Ordering::Acquire)
                 || !binding.matches(
                     self.session_id,
@@ -390,7 +390,7 @@ impl DesktopState {
     }
 
     pub async fn recent_activity(&self) -> Result<RecentActivityResponse, DesktopStateError> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let StartupAccount::Ready(identity) = self.ready_account()? else {
             unreachable!("ready_account returned a non-ready account")
         };
@@ -427,7 +427,7 @@ impl DesktopState {
             .iter()
             .map(|id| parse_delivery_id(id))
             .collect::<Result<Vec<_>, _>>()?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let StartupAccount::Ready(identity) = self.ready_account()? else {
             unreachable!("ready_account returned a non-ready account")
         };
@@ -457,7 +457,7 @@ impl DesktopState {
         &self,
         after: Option<ActivityCursorSnapshot>,
     ) -> Result<ActivityPageResponse, DesktopStateError> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let StartupAccount::Ready(identity) = self.ready_account()? else {
             unreachable!("ready_account returned a non-ready account")
         };
@@ -552,7 +552,7 @@ impl DesktopState {
             gates.before_commit.clone()
         })
         .await;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.network_operation_is_current(context) {
             return Err(DesktopStateError::PacketNetworkUnavailable);
         }
@@ -608,7 +608,7 @@ impl DesktopState {
             gates.before_commit.clone()
         })
         .await;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.network_operation_is_current(context) {
             return Err(DesktopStateError::PacketNetworkUnavailable);
         }

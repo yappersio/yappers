@@ -11,9 +11,9 @@ use std::{
 use hub_core::{
     ids::{
         AccountId, ChainRef, ChannelKeyEpochId, DeviceId, RoomCategoryId, RoomChannelId,
-        RoomOperationId,
+        RoomOperationId, RoomScopeId,
     },
-    room_scope::RoomScopeIdBody,
+    room_scope::{RoomScopeIdBody, derive_room_scope_id},
     room_scoped_control::DecodedRoomScopedControlAction,
     room_scoped_governance::{
         GovernanceHeader, RoomScopedChainRefIdBody, decode_governance_record,
@@ -59,6 +59,12 @@ pub(super) enum Watch {
     CategoryOverridesOf(RoomCategoryId),
     /// Every `EPOCH(*, epoch)`.
     EpochId(ChannelKeyEpochId),
+    /// Every ownership record of one link (ADR 0063 OWN-4).
+    OwnershipLink(RoomOperationId),
+    /// Every acceptance or close of one ownership offer.
+    OwnershipOffer(RoomOperationId),
+    /// Every denial of one account signed by another account (ADR 0063 F1).
+    ForeignDenial(AccountId),
     /// Every record this build cannot apply whose unknown part is critical
     /// (P-FORWARD-COMPAT slice 4).
     CriticalUnknown,
@@ -86,6 +92,8 @@ pub(super) struct Node {
     pub(super) statement_free: bool,
     pub(super) anchor: Option<RoomScopedAnchor>,
     pub(super) chain: usize,
+    /// The record's scope id, derived once when stored (ADR 0063 R3/F1).
+    pub(super) scope_id: RoomScopeId,
     pub(super) presence: Presence,
     /// `up[k]` is the chain operation `2^k` positions below this one.
     pub(super) up: Vec<NodeId>,
@@ -109,6 +117,11 @@ pub(super) struct Node {
     /// other of them has in its own past. Fixed once present, from its
     /// parents' own; a pruned record's stub keeps them.
     pub(super) newest_losses: Vec<NodeId>,
+    /// Every self-leave in its causal past, itself included when it is one
+    /// (ADR 0063 F1).
+    pub(super) self_leaves_seen: Vec<NodeId>,
+    /// Every denial of its own author in its causal past, itself included.
+    pub(super) self_denials_seen: Vec<NodeId>,
     pub(super) verdict: GovernanceVerdict,
     /// Whether the record was removed ([`Graph::remove`]): its slot stays,
     /// reached by no index, until the next compaction drops it.
@@ -303,6 +316,18 @@ pub(super) struct Graph {
     /// Each record id to every stored record naming it: as a parent, in its
     /// header or in its action.
     pub(super) namers: BTreeMap<RoomOperationId, Vec<NodeId>>,
+    /// Each ownership link to the offers handing it on (ADR 0063 OWN-4).
+    pub(super) offers_by_link: BTreeMap<RoomOperationId, Vec<NodeId>>,
+    /// Each ownership offer to its acceptances.
+    pub(super) acceptances_by_offer: BTreeMap<RoomOperationId, Vec<NodeId>>,
+    /// Each ownership offer to its closes.
+    pub(super) closes_by_offer: BTreeMap<RoomOperationId, Vec<NodeId>>,
+    /// Each subject incarnation's self-losses (OWN-7): its own leaves and
+    /// cutoffs naming one, by (kind, subject, incarnation, scope).
+    pub(super) self_losses_by_key:
+        BTreeMap<(u8, AccountId, RoomOperationId, RoomScopeId), Vec<NodeId>>,
+    /// Each subject's denials authored by another account (ADR 0063 F1).
+    pub(super) foreign_denials: BTreeMap<AccountId, Vec<NodeId>>,
     /// Each bucket to its present records, in arrival order.
     buckets: BTreeMap<Watch, Vec<NodeId>>,
     /// Whether this graph is a checkpoint's recomputation: the checkpoints it
@@ -326,6 +351,118 @@ pub(super) struct Graph {
 impl Graph {
     pub(super) fn get(&self, operation_id: RoomOperationId) -> Option<NodeId> {
         self.by_id.get(&operation_id).copied()
+    }
+
+    /// The raw link of the offer `offer`: the record its `authority[0]`
+    /// names, once present.
+    pub(super) fn offer_link(&self, offer: NodeId) -> Option<NodeId> {
+        let first = self.nodes[offer].header.authority.as_slice().first()?;
+        self.get(*first)
+            .filter(|link| self.nodes[*link].is_present())
+    }
+
+    /// One account's acceptances of one logical link (ADR 0063 R1): walk the
+    /// acceptance chain upward without recursion until an offer or raw link
+    /// is missing or the record is not an acceptance, then resolve the
+    /// groups top down. Every present acceptance of the same author whose
+    /// offer names a member of the parent group joins this group.
+    pub(super) fn link_group(&self, node: NodeId) -> Vec<NodeId> {
+        let mut chain = Vec::new();
+        let mut current = node;
+        let mut seen = BTreeSet::new();
+        loop {
+            if !seen.insert(current) {
+                return vec![node];
+            }
+            if !matches!(
+                self.nodes[current].action,
+                DecodedRoomScopedControlAction::OwnershipAccepted(_)
+            ) {
+                break;
+            }
+            let Some((offer, _)) = super::cuts::accepted_offer(self, current) else {
+                return vec![node];
+            };
+            if !self.nodes[offer].is_present() {
+                return vec![node];
+            }
+            let Some(link) = self.offer_link(offer) else {
+                return vec![node];
+            };
+            chain.push(current);
+            current = link;
+        }
+        let mut group = BTreeSet::from([current]);
+        for acceptance in chain.into_iter().rev() {
+            let author = self.nodes[acceptance].author();
+            let mut members = BTreeSet::from([acceptance]);
+            for link in &group {
+                let Some(offers) = self.offers_by_link.get(&self.nodes[*link].id()) else {
+                    continue;
+                };
+                for offer in offers {
+                    if !self.nodes[*offer].is_present() {
+                        continue;
+                    }
+                    let Some(acceptances) = self.acceptances_by_offer.get(&self.nodes[*offer].id())
+                    else {
+                        continue;
+                    };
+                    for other in acceptances {
+                        if self.nodes[*other].is_present() && self.nodes[*other].author() == author
+                        {
+                            members.insert(*other);
+                        }
+                    }
+                }
+            }
+            group = members;
+        }
+        group.into_iter().collect()
+    }
+
+    /// The key of a self-loss (OWN-7): one subject's leave of itself, or one
+    /// of its cutoffs naming that same leave.
+    pub(super) fn self_loss_key(
+        &self,
+        node: NodeId,
+    ) -> Option<(u8, AccountId, RoomOperationId, RoomScopeId)> {
+        let record = &self.nodes[node];
+        let author = record.author();
+        let scope = record.scope_id;
+        match &record.action {
+            DecodedRoomScopedControlAction::Denial(denial)
+                if denial.kind
+                    == hub_core::room_scoped_control::RoomScopedDenialKind::MEMBER_LEFT
+                    && denial.subject_account_id == author =>
+            {
+                denial
+                    .grant_operation_id
+                    .map(|incarnation| (0, author, incarnation, scope))
+            }
+            DecodedRoomScopedControlAction::RevocationCutoff(cutoff)
+                if cutoff.subject_account_id == author =>
+            {
+                let loss = self.get(cutoff.revocation_id)?;
+                matches!(
+                    self.nodes[loss].action,
+                    DecodedRoomScopedControlAction::Denial(ref denial)
+                        if denial.kind
+                            == hub_core::room_scoped_control::RoomScopedDenialKind::MEMBER_LEFT
+                            && denial.subject_account_id == author
+                            && self.nodes[loss].author() == author
+                )
+                .then_some((1, author, cutoff.revocation_id, scope))
+            }
+            _ => None,
+        }
+    }
+
+    /// Every stored denial of `account` signed by another account.
+    pub(super) fn foreign_denials(&self, account: AccountId) -> &[NodeId] {
+        self.foreign_denials
+            .get(&account)
+            .map_or(&[], Vec::as_slice)
     }
 
     /// A bucket's present records.
@@ -354,6 +491,7 @@ impl Graph {
             body.author_device_id,
             body.author_device_generation,
         )?;
+        let scope_id = derive_room_scope_id(&body.scope).ok()?;
         let node = self.nodes.len();
         let operation_id = operation.unsigned.operation_id;
         let control = decode_governance_record(&operation)
@@ -371,6 +509,7 @@ impl Graph {
             statement_free,
             anchor,
             chain,
+            scope_id,
             presence: Presence::Waiting(Vec::new()),
             up: Vec::new(),
             held_from: 0,
@@ -379,12 +518,56 @@ impl Graph {
             checkpoint_frontier: OnceLock::new(),
             restored_checkpoint_frontier: false,
             newest_losses: Vec::new(),
+            self_leaves_seen: Vec::new(),
+            self_denials_seen: Vec::new(),
             verdict: GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new())),
             removed: false,
             digest: seeded_digest.map_or_else(OnceLock::new, OnceLock::from),
             member_summary: None,
         });
         self.by_id.insert(operation_id, node);
+        let offered_link = match &self.nodes[node].action {
+            DecodedRoomScopedControlAction::OwnershipOffered(_) => self.nodes[node]
+                .header
+                .authority
+                .as_slice()
+                .first()
+                .copied(),
+            _ => None,
+        };
+        let (accepted_offer, closed_offer) = match &self.nodes[node].action {
+            DecodedRoomScopedControlAction::OwnershipAccepted(acceptance) => {
+                (Some(acceptance.offer_operation_id), None)
+            }
+            DecodedRoomScopedControlAction::OwnershipOfferClosed(close) => {
+                (None, Some(close.offer_operation_id))
+            }
+            _ => (None, None),
+        };
+        let self_loss = self.self_loss_key(node);
+        if let Some(key) = self_loss {
+            self.self_losses_by_key.entry(key).or_default().push(node);
+        }
+        if let DecodedRoomScopedControlAction::Denial(denial) = &self.nodes[node].action
+            && denial.subject_account_id != self.nodes[node].author()
+        {
+            self.foreign_denials
+                .entry(denial.subject_account_id)
+                .or_default()
+                .push(node);
+        }
+        if let Some(link) = offered_link {
+            self.offers_by_link.entry(link).or_default().push(node);
+        }
+        if let Some(offer) = accepted_offer {
+            self.acceptances_by_offer
+                .entry(offer)
+                .or_default()
+                .push(node);
+        }
+        if let Some(offer) = closed_offer {
+            self.closes_by_offer.entry(offer).or_default().push(node);
+        }
         for id in self.references(node) {
             self.namers.entry(id).or_default().push(node);
         }
@@ -422,6 +605,31 @@ impl Graph {
         let chain = self.chains.len() - 1;
         self.chain_by_ref.insert(chain_ref, chain);
         Some(chain)
+    }
+
+    /// Whether `node` is a loss that gets a frontier ([`subject::is_loss`]):
+    /// every loss but a channel's revocation cutoff record naming another
+    /// such record, a shape its rule refuses (hub-core
+    /// `validate_revocation_cutoff_context`). Such a record names the
+    /// record, which is present before it is, so this is fixed at insert.
+    /// It never walks its causal past nor joins the cut graph: a chain of
+    /// them, each naming the one before, would otherwise walk the chain once
+    /// per link and recurse through the cut test once per link (review hunt
+    /// D2).
+    pub(super) fn is_frontier_loss(&self, node: NodeId) -> bool {
+        let action = &self.nodes[node].action;
+        if !subject::is_loss(action) {
+            return false;
+        }
+        let DecodedRoomScopedControlAction::RevocationCutoff(cutoff) = action else {
+            return true;
+        };
+        !self.get(cutoff.revocation_id).is_some_and(|named| {
+            matches!(
+                self.nodes[named].action,
+                DecodedRoomScopedControlAction::RevocationCutoff(_)
+            )
+        })
     }
 
     /// Every record `node` names, each once: as a parent, in its header or
@@ -465,6 +673,68 @@ impl Graph {
     /// record staying reads it.
     pub(super) fn remove(&mut self, node: NodeId) {
         let operation_id = self.nodes[node].id();
+        let offered_link = match &self.nodes[node].action {
+            DecodedRoomScopedControlAction::OwnershipOffered(_) => self.nodes[node]
+                .header
+                .authority
+                .as_slice()
+                .first()
+                .copied(),
+            _ => None,
+        };
+        let (accepted_offer, closed_offer) = match &self.nodes[node].action {
+            DecodedRoomScopedControlAction::OwnershipAccepted(acceptance) => {
+                (Some(acceptance.offer_operation_id), None)
+            }
+            DecodedRoomScopedControlAction::OwnershipOfferClosed(close) => {
+                (None, Some(close.offer_operation_id))
+            }
+            _ => (None, None),
+        };
+        let self_loss = self.self_loss_key(node);
+        let foreign_denial = match &self.nodes[node].action {
+            DecodedRoomScopedControlAction::Denial(denial)
+                if denial.subject_account_id != self.nodes[node].author() =>
+            {
+                Some(denial.subject_account_id)
+            }
+            _ => None,
+        };
+        let drop_node = |index: &mut BTreeMap<RoomOperationId, Vec<NodeId>>,
+                         key: RoomOperationId,
+                         node: NodeId| {
+            if let Some(nodes) = index.get_mut(&key) {
+                nodes.retain(|other| *other != node);
+                if nodes.is_empty() {
+                    index.remove(&key);
+                }
+            }
+        };
+        if let Some(link) = offered_link {
+            drop_node(&mut self.offers_by_link, link, node);
+        }
+        if let Some(offer) = accepted_offer {
+            drop_node(&mut self.acceptances_by_offer, offer, node);
+        }
+        if let Some(offer) = closed_offer {
+            drop_node(&mut self.closes_by_offer, offer, node);
+        }
+        if let Some(key) = self_loss
+            && let Some(nodes) = self.self_losses_by_key.get_mut(&key)
+        {
+            nodes.retain(|other| *other != node);
+            if nodes.is_empty() {
+                self.self_losses_by_key.remove(&key);
+            }
+        }
+        if let Some(subject) = foreign_denial
+            && let Some(nodes) = self.foreign_denials.get_mut(&subject)
+        {
+            nodes.retain(|other| *other != node);
+            if nodes.is_empty() {
+                self.foreign_denials.remove(&subject);
+            }
+        }
         self.by_id.remove(&operation_id);
         if self.nodes[node].is_present() {
             self.count(node, false);
@@ -501,6 +771,8 @@ impl Graph {
         record.checkpoint_frontier = OnceLock::new();
         record.restored_checkpoint_frontier = false;
         record.newest_losses = Vec::new();
+        record.self_leaves_seen = Vec::new();
+        record.self_denials_seen = Vec::new();
         record.verdict = GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new()));
         record.member_summary = None;
         self.member_counts
@@ -546,6 +818,8 @@ impl Graph {
             }
             renumber(&mut record.up);
             renumber(&mut record.newest_losses);
+            renumber(&mut record.self_leaves_seen);
+            renumber(&mut record.self_denials_seen);
             if let Some(frontier) = &mut record.frontier {
                 for maxima in frontier.maxima.values_mut() {
                     renumber(maxima);
@@ -580,6 +854,11 @@ impl Graph {
             .waiting
             .values_mut()
             .chain(self.namers.values_mut())
+            .chain(self.offers_by_link.values_mut())
+            .chain(self.acceptances_by_offer.values_mut())
+            .chain(self.closes_by_offer.values_mut())
+            .chain(self.self_losses_by_key.values_mut())
+            .chain(self.foreign_denials.values_mut())
             .chain(self.buckets.values_mut())
         {
             renumber(nodes);
@@ -772,7 +1051,7 @@ impl Graph {
         for watch in self.touched(node) {
             self.buckets.entry(watch).or_default().push(node);
         }
-        if subject::is_loss(&self.nodes[node].action)
+        if self.is_frontier_loss(node)
             || matches!(
                 self.nodes[node].action,
                 DecodedRoomScopedControlAction::GovernanceCheckpoint(_)
@@ -782,7 +1061,7 @@ impl Graph {
                 .seeded_frontiers
                 .remove(&self.nodes[node].id())
                 .and_then(|frontier| self.resolve_frontier(frontier));
-            if subject::is_loss(&self.nodes[node].action) {
+            if self.is_frontier_loss(node) {
                 let subject = self.loss_subject(node);
                 let mut frontier = match seeded {
                     // A stored frontier is whole or already reduced: either
@@ -800,6 +1079,13 @@ impl Graph {
             }
         }
         self.nodes[node].newest_losses = self.derive_newest_losses(node);
+        let denials = self.derive_self_denials_seen(node);
+        self.nodes[node].self_leaves_seen = denials
+            .iter()
+            .copied()
+            .filter(|denial| self.self_loss_key(*denial).is_some_and(|key| key.0 == 0))
+            .collect();
+        self.nodes[node].self_denials_seen = denials;
     }
 
     /// ADR 0061: a channel record's causal past in its scope, derived once
@@ -869,7 +1155,7 @@ impl Graph {
         for stub in self.stub_edges(node) {
             seen.extend(stub.newest_losses.iter().filter_map(|loss| self.get(*loss)));
         }
-        if subject::is_loss(&self.nodes[node].action) {
+        if self.is_frontier_loss(node) {
             seen.insert(node);
         }
         seen.iter()
@@ -999,7 +1285,7 @@ impl Graph {
             }
             let record = &self.nodes[current];
             let relevant = record.author() == subject
-                || subject::is_loss(&record.action)
+                || self.is_frontier_loss(current)
                 || match &record.action {
                     Action::SpaceCreated(action) => action.genesis.creator_account_id == subject,
                     Action::TargetInviteAccepted(action) => action.target_account_id == subject,
@@ -1038,7 +1324,8 @@ impl Graph {
     }
 
     /// The buckets a present record writes into: its written subjects and
-    /// their families, and for a critical record this build cannot apply,
+    /// their families, [`Watch::ForeignDenial`] for a denial of another
+    /// account, and for a critical record this build cannot apply,
     /// [`Watch::CriticalUnknown`].
     pub(super) fn touched(&self, node: NodeId) -> Vec<Watch> {
         let record = &self.nodes[node];
@@ -1047,6 +1334,25 @@ impl Graph {
             let subject = SubjectId::of(&write.subject);
             touched.push(Watch::Subject(subject));
             touched.extend(subject.families());
+        }
+        match &record.action {
+            DecodedRoomScopedControlAction::OwnershipOffered(_) => {
+                if let Some(link) = record.header.authority.as_slice().first() {
+                    touched.push(Watch::OwnershipLink(*link));
+                }
+            }
+            DecodedRoomScopedControlAction::OwnershipAccepted(acceptance) => {
+                touched.push(Watch::OwnershipOffer(acceptance.offer_operation_id));
+            }
+            DecodedRoomScopedControlAction::OwnershipOfferClosed(close) => {
+                touched.push(Watch::OwnershipOffer(close.offer_operation_id));
+            }
+            DecodedRoomScopedControlAction::Denial(denial)
+                if denial.subject_account_id != record.author() =>
+            {
+                touched.push(Watch::ForeignDenial(denial.subject_account_id));
+            }
+            _ => {}
         }
         if let DecodedRoomScopedControlAction::Unknown(unknown) = record.action
             && unknown.is_critical()
@@ -1127,6 +1433,26 @@ impl Graph {
             stubbed,
             partial_of: None,
         }
+    }
+
+    /// Every denial of `node`'s own author in its causal past, itself
+    /// included when it is one.
+    fn derive_self_denials_seen(&self, node: NodeId) -> Vec<NodeId> {
+        let author = self.nodes[node].author();
+        let mut seen: Vec<NodeId> = self
+            .walk_edges(node)
+            .flat_map(|parent| self.nodes[parent].self_denials_seen.iter().copied())
+            .collect();
+        if matches!(
+            self.nodes[node].action,
+            DecodedRoomScopedControlAction::Denial(ref denial)
+                if denial.subject_account_id == author
+        ) {
+            seen.push(node);
+        }
+        seen.sort_unstable();
+        seen.dedup();
+        seen
     }
 
     /// Whether `node` lies inside `frontier`: an ancestor-or-self of one of

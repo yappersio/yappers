@@ -202,7 +202,7 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
   const profileHost = usePersonProfileHost();
   const openProfile = profileHost === null || tile.accountId.trim().length === 0
     ? null
-    : (anchor: HTMLElement) => profileHost(tile.accountId, anchor);
+    : (anchor: HTMLElement) => profileHost(tile.accountId, anchor, spaceId);
   const menu = useVoiceParticipantMenu({
     accountId: tile.accountId,
     name: tile.name,
@@ -495,7 +495,7 @@ export const ScopedVoiceListRow = memo(function ScopedVoiceListRow({
   const profileHost = usePersonProfileHost();
   const openProfile = profileHost === null || tile.accountId.trim().length === 0
     ? null
-    : (anchor: HTMLElement) => profileHost(tile.accountId, anchor);
+    : (anchor: HTMLElement) => profileHost(tile.accountId, anchor, spaceId);
   const menu = useVoiceParticipantMenu({
     accountId: tile.accountId,
     name: tile.name,

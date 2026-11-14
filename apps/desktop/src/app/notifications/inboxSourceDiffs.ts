@@ -1,6 +1,7 @@
 import type { ContactSnapshot, DeviceSnapshot } from "../../bridge/backend";
 import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import type { ScopedJoinRequestSummary } from "../../bridge/scopedJoinBridge";
+import type { ScopedOwnershipOffer } from "../../bridge/scopedRolesBridge";
 import type { ScopedReaction } from "../../bridge/scopedMessageDto";
 import type { DmCallLogEntry } from "../../bridge/dmCallsBridge";
 import { dmCallEndNotice } from "../../features/messages/calls/dmCallModel";
@@ -163,6 +164,46 @@ export function diffOwnRole(
   return before !== undefined && before !== after
     ? [statusNews("roleChanged", `roles:${space}:${after}`, now, `/spaces/${space}`, name)]
     : [];
+}
+
+/** The one id an open ownership offer's notification and its resolution share. */
+export function ownershipOfferNoticeId(space: string, offerId: string): string {
+  return `ownership-offer:${space}:${offerId}`;
+}
+
+/**
+ * The local account's open ownership offers (ADR 0063) that this read has
+ * not seen: the first read states every one of them, a later one only the
+ * new offers, and every offer that disappeared resolves its notice. The
+ * offer carries no time of its own, so the notice is stamped now.
+ */
+export function diffOwnershipOffers(
+  before: ReadonlySet<string> | undefined,
+  offers: readonly ScopedOwnershipOffer[],
+  space: string,
+  name: string,
+  actor: string,
+  now: number,
+): { events: InboxEvent[]; resolved: string[] } {
+  const current = new Set(offers.map((offer) => offer.offerId));
+  const events = offers
+    .filter((offer) => before === undefined || !before.has(offer.offerId))
+    .map((offer) =>
+      statusNews(
+        "ownershipOffered",
+        ownershipOfferNoticeId(space, offer.offerId),
+        now,
+        `/spaces/${space}`,
+        name,
+        actor,
+      ),
+    );
+  const resolved = before === undefined
+    ? []
+    : [...before]
+        .filter((offerId) => !current.has(offerId))
+        .map((offerId) => ownershipOfferNoticeId(space, offerId));
+  return { events, resolved };
 }
 
 export function diffJoinRequests(

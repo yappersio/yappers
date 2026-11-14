@@ -65,6 +65,8 @@ export const callsMessages: MessageCatalog["calls"] = {
         return "Cevap verilmedi";
       case "declined":
         return incoming ? "Reddettin" : "Reddedildi";
+      case "declined_try_later":
+        return "Reddedildi. Daha sonra tekrar dene.";
       case "busy":
         return incoming ? "Cevapsız arama (meşguldün)" : "Meşgul";
       case "unavailable":
@@ -81,6 +83,7 @@ export const callsMessages: MessageCatalog["calls"] = {
   noticeBusyIncoming: (name: string) => `Sen aramadayken ${name} aradı`,
   noticeNoAnswer: (name: string) => `${name} cevap vermedi`,
   noticeDeclined: (name: string) => `${name} aramayı reddetti`,
+  noticeDeclinedTryLater: (name: string) => `${name} reddetti. Daha sonra tekrar dene.`,
   noticeBusy: (name: string) => `${name} başka bir aramada`,
   noticeUnavailable: (name: string) => `${name} şu an ulaşılamıyor`,
   noticeMissed: (name: string) => `Cevapsız arama: ${name}`,
@@ -92,6 +95,7 @@ export const callsMessages: MessageCatalog["calls"] = {
     `${channel} kanalındaki ses bitti: kanal artık yok.`,
   noticeVoiceLost: (channel: string) => `${channel} kanalındaki ses bitti.`,
   noticeVoiceLostUnknown: "Ses bitti.",
+  noticeVoiceConnectionLost: "Arama bitti: bağlantı koptu",
   noticeAudioDeviceLost:
     "Mikrofonun ya da hoparlörün durdu. Geri gelince yeniden bağlanır.",
   noticeAudioDeviceFallback:

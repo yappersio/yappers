@@ -18,7 +18,8 @@ import { LinkPreviewsView, SettingsLinkPreviewsGroup } from "./SettingsLinkPrevi
 
 /** What the container hands the controls, and what the store says it reads. */
 const seen = vi.hoisted(() => ({
-  previews: true,
+  host: { setting: { previews: true, choice: null, allowed: true } as { previews: boolean; choice: boolean | null; allowed: boolean } | null, loading: false, error: null as string | null },
+  privacy: { connectionPrivacy: "standard" as "standard" | "private" },
   trusted: [] as string[],
   onPreviewsChange: null as ((next: boolean) => void) | null,
   onUntrust: null as ((host: string) => void) | null,
@@ -34,8 +35,17 @@ vi.mock("../../shared/ui/overlay/useConfirm", () => ({
 
 vi.mock("../messageBody/linkPolicyStore", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../messageBody/linkPolicyStore")>()),
-  usePreviewsEnabled: () => seen.previews,
   useTrustedHosts: () => seen.trusted,
+}));
+
+vi.mock("../messageBody/linkPreviewsSettingsStore", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../messageBody/linkPreviewsSettingsStore")>()),
+  useLinkPreviewsSetting: () => seen.host,
+}));
+
+vi.mock("../connectionPrivacy/connectionPrivacyStore", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../connectionPrivacy/connectionPrivacyStore")>()),
+  useConnectionPrivacy: () => ({ settings: seen.privacy, error: null }),
 }));
 
 vi.mock("../../shared/ui/primitive/HubSwitch", async (importOriginal) => {
@@ -93,7 +103,7 @@ function all(html: string, match: (node: MarkupNode) => boolean): MarkupNode[] {
 }
 
 describe("the link previews group", () => {
-  it("is a device group with the previews switch, as it is set", () => {
+  it("is a device group with the previews switch, as the host says", () => {
     const html = drawView();
     expect(html).toContain("Link previews");
     expect(html).toContain("What links can load before you press them.");
@@ -105,6 +115,12 @@ describe("the link previews group", () => {
     const html = drawView();
     expect(html).toContain("Sites can see your IP.");
     expect(html).toContain("Shows images, titles and invite details.");
+  });
+
+  it("shows previews as unavailable once in Private mode", () => {
+    const html = drawView({ unavailable: true, previews: false });
+    expect(html).toContain("Link previews are off in Private mode. Switch to Standard to load them.");
+    expect(html).toContain('disabled=""');
   });
 
   it("says no site is trusted yet, with nothing to remove", () => {
@@ -137,14 +153,15 @@ describe("the link previews group", () => {
       "\u{d6}nizlemeleri y\u{fc}kle";
     expect(isChecked(html, previews)).toBe(true);
     expect(html).not.toContain("Load link previews");
-    const untrust = "docs.example.com sitesine g\u{fc}venmeyi b\u{131}rak";
+    const untrust = "docs.example.com sitesine g\u{fc}venmeyi b\u{0131}rak";
     expect(byRole(html, "button", untrust)).not.toBeNull();
   });
 });
 
 describe("the group on this device", () => {
   afterEach(() => {
-    seen.previews = true;
+    seen.host = { setting: { previews: true, choice: null, allowed: true }, loading: false, error: null };
+    seen.privacy = { connectionPrivacy: "standard" };
     seen.trusted = [];
     seen.onPreviewsChange = null;
     seen.onUntrust = null;
@@ -160,20 +177,21 @@ describe("the group on this device", () => {
     );
   }
 
-  it("shows what the store holds for this account", () => {
-    seen.previews = false;
+  it("shows what the host holds for this device", () => {
+    seen.host = { setting: { previews: false, choice: false, allowed: true }, loading: false, error: null };
     seen.trusted = ["docs.example.com"];
     const html = drawGroup();
     expect(isChecked(html, "Load link previews")).toBe(false);
     expect(byRole(html, "button", "Stop trusting docs.example.com")).not.toBeNull();
   });
 
-  it("turns previews off and on at once for the whole device", () => {
-    drawGroup();
-    seen.onPreviewsChange?.(false);
-    expect(linkPolicyStore.getState().policy.previews).toBe(false);
-    seen.onPreviewsChange?.(true);
-    expect(linkPolicyStore.getState().policy.previews).toBe(true);
+  it("disables the switch and says why in Private mode", () => {
+    seen.host = { setting: { previews: false, choice: null, allowed: false }, loading: false, error: null };
+    seen.privacy = { connectionPrivacy: "private" };
+    const html = drawGroup();
+    expect(isChecked(html, "Load link previews")).toBe(false);
+    expect(html).toContain("Link previews are off in Private mode.");
+    expect(html).toContain('disabled=""');
   });
 
   it("takes trust back for this account only after confirmation", async () => {

@@ -284,7 +284,7 @@ async fn stale_friend_request_and_accept_results_do_not_publish_state() {
         tokio::time::timeout(COMMAND_WAIT, request_gate.wait_until_entered())
             .await
             .expect("friend request must reach its commit gate");
-        let request_operation = pair.state_a.operations.lock().await;
+        let request_operation = pair.state_a.operations.write().await;
         pair.state_a.begin_network_generation();
         let request_revision = pair.state_a.revision();
         let request_condition = pair.state_a.network_diagnostic_condition();
@@ -317,7 +317,7 @@ async fn stale_friend_request_and_accept_results_do_not_publish_state() {
         super::mailbox_test_support::wait_accepted(&pair.state_a).await;
         assert_contact_state(&pair.state_a, "accepted");
         assert_contact_state(&pair.state_b, "accepted");
-        let accept_operation = pair.state_b.operations.lock().await;
+        let accept_operation = pair.state_b.operations.write().await;
         pair.state_b.begin_network_generation();
         let accept_revision = pair.state_b.revision();
         let accept_condition = pair.state_b.network_diagnostic_condition();

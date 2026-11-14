@@ -111,7 +111,7 @@ function role(roleId: string, name: string, look: Partial<ScopedRoleSummary>): S
 }
 
 function rolesEntry(roles: ScopedRoleSummary[]): ScopedSpaceRolesEntry {
-  return { kind: "roles", status: "ready", requestGeneration: 1, errorCode: null, spaceId: SPACE_ID, roles };
+  return { kind: "roles", status: "ready", requestGeneration: 1, errorCode: null, spaceId: SPACE_ID, roles, offers: [] };
 }
 
 const MODERATORS = role(MODS, "Moderators", { color: 0x3498db, badge: "crossed-swords", hoist: true });

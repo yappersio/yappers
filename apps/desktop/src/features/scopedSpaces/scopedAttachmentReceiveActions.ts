@@ -18,6 +18,7 @@ import {
   scopedCancelAttachmentWait,
   scopedExportAttachment,
   scopedFetchAttachment,
+  scopedRetryAttachmentWait,
 } from "../../bridge/scopedAttachmentsBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { uiSound } from "../../app/sounds/uiSounds";
@@ -87,6 +88,23 @@ export async function cancelScopedAttachmentFetch(
   try {
     await scopedCancelAttachmentFetch(spaceId, channelId, originOperationId);
     return { ok: true };
+  } catch (error) {
+    return { ok: false, errorCode: commandErrorCode(error) };
+  }
+}
+
+export type ScopedAttachmentRetryWaitResult =
+  | { ok: true; retried: boolean }
+  | { ok: false; errorCode: string };
+
+/** #212: tries a file that waits for a holder again now, resuming from the bytes already here. */
+export async function retryScopedAttachmentWait(
+  spaceId: string,
+  channelId: string,
+  originOperationId: string,
+): Promise<ScopedAttachmentRetryWaitResult> {
+  try {
+    return { ok: true, retried: await scopedRetryAttachmentWait(spaceId, channelId, originOperationId) };
   } catch (error) {
     return { ok: false, errorCode: commandErrorCode(error) };
   }

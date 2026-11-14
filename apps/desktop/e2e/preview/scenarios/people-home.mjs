@@ -11,6 +11,36 @@ export const PEOPLE_HOME_SCENARIOS = [
     { kind: "wait-for", selector: '.mobile-tab-search input' },
   ] },
   { id: "home", world: "default", route: "/home" },
+  {
+    id: "home-download",
+    world: "default",
+    route: "/home",
+    steps: [
+      { kind: "seed-inbox", variant: "download" },
+      { kind: "wait", ms: 600 },
+    ],
+  },
+  {
+    id: "home-download-hover",
+    world: "default",
+    route: "/home",
+    steps: [
+      { kind: "seed-inbox", variant: "download" },
+      { kind: "wait", ms: 300 },
+      { kind: "hover-target", selector: '[data-scope="home-recent"][data-part="row"][data-kind="downloadComplete"]' },
+      { kind: "wait", ms: 900 },
+    ],
+  },
+  {
+    id: "home-download-mobile",
+    world: "default",
+    route: "/home",
+    steps: [
+      { kind: "seed-inbox", variant: "download" },
+      { kind: "navigate", route: "/home" },
+      { kind: "wait", ms: 600 },
+    ],
+  },
   { id: "home-no-profile", world: "empty", route: "/home" },
   { id: "people-friends", world: "default", route: "/people" },
   { id: "people-empty", world: "empty", route: "/people" },

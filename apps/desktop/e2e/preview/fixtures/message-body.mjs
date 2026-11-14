@@ -70,6 +70,8 @@ function lab() {
   ] });
   add("deniz", 274, null, { attachments: [file("ferry-horn.mp3", "audio/mpeg", 204_331)], delivery: "sent" });
   add("deniz", 273, null, { attachments: [file("ferry-timetable-2026.pdf", "application/pdf", 1_402_118)] });
+  // The last message is the private link whose card offers Load preview (M-06).
+  add("mert", 272, "A private one: yapinvite1:NEEDSCLICKsecretgarden07GGGG");
   return messages;
 }
 

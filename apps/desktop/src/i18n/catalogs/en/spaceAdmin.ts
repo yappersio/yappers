@@ -143,7 +143,7 @@ export const spaceAdminMessages = {
   transferLabel: "New owner",
   transferHint: "You confirm twice before anything changes.",
   transferPickRequired: "Choose a member from the list.",
-  transferNobody: "There is nobody else in this Space to hand it to.",
+  offerNobody: "There is nobody else in this Space to offer it to.",
   backdropLabel: "Backdrop",
   backdropHint: "Only on this device.",
   removeAvatarTitle: "Remove the Space avatar?",

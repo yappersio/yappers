@@ -56,6 +56,7 @@ export type PreviewStep =
     }
   | { readonly kind: "wait"; readonly ms: number }
   | { readonly kind: "wait-for" | "click-target" | "scroll-target"; readonly selector: string }
+  | { readonly kind: "fill"; readonly selector: string; readonly value: string }
   | { readonly kind: "context-menu"; readonly selector: string; readonly keyboard?: boolean }
   | { readonly kind: "assert-inbox"; readonly names: Readonly<Record<string, string>>;
       readonly readElsewhere?: boolean }
@@ -411,6 +412,17 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
         }
         if (step.kind === "click-target") document.querySelector<HTMLElement>(step.selector)?.click();
         if (step.kind === "scroll-target") document.querySelector<HTMLElement>(step.selector)?.scrollIntoView({ block: "center" });
+        break;
+      }
+      case "fill": {
+        const target = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(step.selector);
+        if (target !== null) {
+          // React reads the native setter's value; a plain assignment would be skipped as unchanged.
+          const prototype = target instanceof HTMLTextAreaElement
+            ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+          Object.getOwnPropertyDescriptor(prototype, "value")?.set?.call(target, step.value);
+          target.dispatchEvent(new Event("input", { bubbles: true }));
+        }
         break;
       }
       case "pairing-script":

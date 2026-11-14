@@ -40,7 +40,7 @@ use crate::scoped_room::{
     RetryFetchFuture, RetryOutcome, RetryRequest, RetrySource, ScopedRoomSessionClient,
     WaitAdmission, WaitProgress, fetched_elsewhere, interrupted, waits_for_holder,
 };
-use crate::{AttachmentFetchIntent, AttachmentFetchMetadata, HubApp};
+use crate::{AttachmentFetchIntent, AttachmentFetchMetadata, AttachmentFetchPurpose, HubApp};
 
 /// See the module doc.
 #[derive(Clone)]
@@ -96,6 +96,9 @@ impl AccountAttachmentFetcher {
         intent: &AttachmentFetchIntent,
     ) -> Result<ScopedAttachmentFetchOutcome, ScopedAttachmentFetchError> {
         let _foreground = self.guards.foreground.begin();
+        if intent.purpose == AttachmentFetchPurpose::Manual {
+            self.app.note_manual_attachment_fetch();
+        }
         let blobs = self
             .blobs
             .as_ref()

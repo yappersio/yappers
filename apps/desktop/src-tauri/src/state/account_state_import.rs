@@ -95,7 +95,7 @@ impl DesktopState {
             .capture_device_unlock_binding(DesktopStateError::BackupUnavailable)
             .await
             .map_err(|_| error("account_export_stale"))?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.require_app_unlocked()
             .map_err(|_| error("account_export_waiting_unlock"))?;
         let StartupAccount::Ready(identity) = self
@@ -116,7 +116,7 @@ impl DesktopState {
         &self,
         prepared: &PreparedAccountBackupAction,
     ) -> Result<(), Error> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.require_app_unlocked()
             .map_err(|_| error("account_export_waiting_unlock"))?;
         if !self.device_unlock_binding_is_current(&prepared.binding)

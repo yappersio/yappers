@@ -19,6 +19,21 @@ interface ScopedMemberPagingState {
 
 export const scopedMemberPaging = createStore<ScopedMemberPagingState>(() => ({ pages: {} }));
 
+/**
+ * The first member row each Space's list showed, kept outside the store: a refetch reads up to
+ * the page holding it, so the row the reader is looking at stays on screen (F4 follow-up).
+ */
+const onScreen = new Map<string, string>();
+
+export function rememberScopedMemberOnScreen(spaceId: string, accountId: string | null): void {
+  if (accountId === null) onScreen.delete(spaceId);
+  else onScreen.set(spaceId, accountId);
+}
+
+export function scopedMemberOnScreen(spaceId: string): string | null {
+  return onScreen.get(spaceId) ?? null;
+}
+
 export function setScopedMemberPaging(spaceId: string, paging: ScopedMemberPaging): void {
   const current = scopedMemberPaging.getState().pages[spaceId];
   if (current?.next === paging.next && current.total === paging.total) return;
@@ -27,6 +42,7 @@ export function setScopedMemberPaging(spaceId: string, paging: ScopedMemberPagin
 
 /** Forgets every Space's paging: another account's Spaces are not these. */
 export function resetScopedMemberPaging(): void {
+  onScreen.clear();
   scopedMemberPaging.setState({ pages: {} });
 }
 

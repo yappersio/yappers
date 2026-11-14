@@ -176,6 +176,10 @@ export function relayHandlers(context) {
       if (canonicalRelayUrl(args.url) === null) {
         return { ok: false, connectMs: null, error: "invalid_url" };
       }
+      const host = new URL(args.url).hostname;
+      if (host === "localhost" || host === "[::1]" || /^127\./u.test(host)) {
+        return { ok: false, connectMs: null, error: "private_address" };
+      }
       if (context.offline || context.world.serverDown) {
         return { ok: false, connectMs: null, error: "unreachable" };
       }

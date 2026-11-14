@@ -55,6 +55,10 @@ pub(super) async fn restore(exec: &Exec) -> Result<(), String> {
             .is_some_and(|rows| rows.iter().any(|r| r == &exported))
     })
     .await?;
+    // Issue #53: the buddy must see the held copy without waiting for a slow poll.
+    exec.log
+        .write(&json!({"event":"coverage_issue_53_buddy_verified",
+        "account":a.id,"peer":b.id,"held":exported}));
     let slot = exec.fleet.slot(source).ok_or("restore slot missing")?;
     let mut failures = Vec::new();
     for file in [false, true] {
@@ -101,7 +105,8 @@ pub(super) async fn restore(exec: &Exec) -> Result<(), String> {
                 tokio::time::sleep(Duration::from_millis(500)).await;
             };
             let visible = call(exec, source, "contacts", json!({})).await?;
-            exec.log.write(&json!({"event":"coverage_restore_installed","file":file,"account":a.id,
+            // Issues #58/#59: the restored account must get the held copy and its contacts back.
+            exec.log.write(&json!({"event":"coverage_issue_58_59_restore_installed","file":file,"account":a.id,
                 "declaredContacts":installed["contacts"],"visibleContacts":visible["contacts"].as_array().map(Vec::len),
                 "recordsLeft":installed["recordsLeft"],"version":installed["version"],"ciphertextHash":installed["ciphertextHash"]}));
             if installed["contacts"].as_u64() != Some(expected.len() as u64)
@@ -146,6 +151,9 @@ pub(super) async fn restore(exec: &Exec) -> Result<(), String> {
                 .map_err(|e| format!("post-restore DM after reopened ready network and accepted contact (file={file}): {e}"))?;
             wait_dm(exec, buddy, &aid, &nonce).await
                 .map_err(|e| format!("{e}; restored sender reported {sent}"))?;
+            // Issues #58/#59: a restored account reaches an accepted friend after the copy lands.
+            exec.log.write(&json!({"event":"coverage_issue_58_59_post_restore_dm","file":file,
+                "account":a.id,"peer":b.id,"delivery":sent}));
             Ok(())
         }.await;
         if let Err(error) = result {

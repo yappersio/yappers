@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { SystemNotificationRequest } from "../../bridge/notificationBridge";
 import { parseNoticeTarget } from "./noticeTarget";
-import { readNoticeTargetFacts } from "./noticeTargetFacts";
+import { FRIEND_REQUEST_COALESCE_MS } from "./friendWatcher";import { readNoticeTargetFacts } from "./noticeTargetFacts";
 import { createNotificationEngine } from "./notificationEngine";
 import {
   NOW,
@@ -81,6 +81,8 @@ describe("the conversation a notification names", () => {
     const harness = createHarness({ contacts: [friend(ALICE, "Alice")] });
     await harness.start();
     harness.acceptContacts([friend(ALICE, "Alice"), request(BOB, "Bob")]);
+    await new Promise((resolve) => setTimeout(resolve, FRIEND_REQUEST_COALESCE_MS + 50));
+    await harness.settle();
     expect(harness.notifier.show).toHaveBeenCalledTimes(1);
     expect(harness.targets).toEqual([{ kind: "person", accountId: BOB }]);
   });
@@ -192,6 +194,7 @@ describe("a click on the notification the desktop showed", () => {
   it("opens the People page for the person who asked to be a friend", async () => {
     const { harness, sent, actions, click, stop } = await withSystemNotifier();
     harness.acceptContacts([friend(ALICE, "Alice"), request(BOB, "Bob")]);
+    await new Promise((resolve) => setTimeout(resolve, FRIEND_REQUEST_COALESCE_MS + 50));
     await harness.settle();
     expect(sent).toHaveLength(1);
     expect(click()).toBe("opened");
@@ -203,6 +206,7 @@ describe("a click on the notification the desktop showed", () => {
   it("opens the profile of the person once they are a friend", async () => {
     const { harness, sent, actions, click, stop } = await withSystemNotifier();
     harness.acceptContacts([friend(ALICE, "Alice"), request(BOB, "Bob")]);
+    await new Promise((resolve) => setTimeout(resolve, FRIEND_REQUEST_COALESCE_MS + 50));
     await harness.settle();
     harness.acceptContacts([friend(ALICE, "Alice"), friend(BOB, "Bob")]);
     expect(sent).toHaveLength(1);

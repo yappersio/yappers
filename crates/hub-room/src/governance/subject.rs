@@ -27,7 +27,7 @@
 //! | `ROLE_ASSIGNED` | `ASSIGN(inc, role)` | `ROLE(role)`, `ADMIN(inc)`, `SPACE_FIELD(owner)` |
 //! | `ROLE_UNASSIGNED` | `ASSIGN(inc, role)` | `ADMIN(inc)` |
 //! | `ADMIN_APPOINTED` / `_REMOVED` | `ADMIN(incarnation)` | -- |
-//! | `OWNERSHIP_TRANSFERRED` | `SPACE_FIELD(owner)` | -- |
+//! | `OWNERSHIP_OFFERED` | `SPACE_FIELD(owner)` | -- |
 //! | `WORD_FILTER_SET` | `SPACE_FIELD(word filter)` | -- |
 //! | `WORD_FILTER_ENTRIES_SET` | `WORD_FILTER_PAGE(page)` | -- |
 //! | `MESSAGE_APPROVED` | `APPROVAL(c, revision)` | -- |
@@ -127,7 +127,8 @@ impl GranteeId {
     }
 }
 
-/// The subject every ownership transfer writes (plan slice S38).
+/// The subject every ownership offer, acceptance and close writes (ADR
+/// 0063).
 pub(super) const OWNER: SubjectId = SubjectId::SpaceField(SpaceField::Owner.code());
 
 impl SubjectId {
@@ -211,8 +212,8 @@ impl SubjectId {
 }
 
 /// Whether a kind is a loss or a channel's record of one, which gets a
-/// frontier when it becomes present. An ownership transfer is its author's
-/// loss of ownership (plan slice S38).
+/// frontier when it becomes present. An ownership acceptance is the offering
+/// account's loss of ownership (ADR 0063); an offer is no loss.
 #[must_use]
 pub fn is_loss(action: &DecodedRoomScopedControlAction) -> bool {
     matches!(
@@ -224,7 +225,7 @@ pub fn is_loss(action: &DecodedRoomScopedControlAction) -> bool {
             | DecodedRoomScopedControlAction::AdminRemoved(_)
             | DecodedRoomScopedControlAction::ChannelAccessRevoked(_)
             | DecodedRoomScopedControlAction::RevocationCutoff(_)
-            | DecodedRoomScopedControlAction::OwnershipTransferred(_)
+            | DecodedRoomScopedControlAction::OwnershipAccepted(_)
             | DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_)
             | DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_)
             | DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(_)
@@ -259,9 +260,9 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
         Action::AdminRemoved(removal) => vec![removal.appointment_operation_id],
         Action::ChannelAccessRevoked(revocation) => vec![revocation.grant_operation_id],
         Action::MessageUnpinned(unpin) => vec![unpin.pin_operation_id],
-        Action::OwnershipTransferred(transfer) => {
-            vec![transfer.new_owner_membership_operation_id]
-        }
+        Action::OwnershipOffered(offer) => vec![offer.new_owner_membership_operation_id],
+        Action::OwnershipAccepted(acceptance) => vec![acceptance.offer_operation_id],
+        Action::OwnershipOfferClosed(close) => vec![close.offer_operation_id],
         Action::ChannelPermissionOverrideSet(action) => match action.target {
             RoomPermissionOverrideTarget::Role { role_id } => vec![role_id],
             _ => Vec::new(),
@@ -479,7 +480,10 @@ pub(crate) fn implied_subject_keys<'a>(
             }
             _ => return None,
         },
-        Action::OwnershipTransferred(_) => vec![SubjectKey::SpaceField(SpaceField::Owner)],
+        // ADR 0063: every title record of the Space writes its owner field.
+        Action::OwnershipOffered(_)
+        | Action::OwnershipAccepted(_)
+        | Action::OwnershipOfferClosed(_) => vec![SubjectKey::SpaceField(SpaceField::Owner)],
         Action::WordFilterSet(_) => vec![SubjectKey::SpaceField(SpaceField::WordFilter)],
         Action::WordFilterEntriesSet(set) => vec![SubjectKey::WordFilterPage(set.page)],
         Action::MessageApproved(approval) => vec![SubjectKey::Approval {
@@ -777,7 +781,9 @@ pub(super) fn conflict_class(action: &DecodedRoomScopedControlAction) -> u8 {
         | Action::MessageApproved(_)
         | Action::RoleDefined(_)
         | Action::RoleUpdated(_)
-        | Action::OwnershipTransferred(_)
+        | Action::OwnershipOffered(_)
+        | Action::OwnershipAccepted(_)
+        | Action::OwnershipOfferClosed(_)
         | Action::SpaceEveryonePermissionsSet(_)
         | Action::ChannelPermissionOverrideSet(_)
         | Action::CategoryPermissionOverrideSet(_)

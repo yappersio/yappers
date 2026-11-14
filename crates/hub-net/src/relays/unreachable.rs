@@ -38,6 +38,9 @@ pub(crate) enum DeadBy {
     LastResort,
     /// The custom relays' fallback found them down (`super::fallback`).
     Fallback,
+    /// A probe found one of our relays dead while another is the connected home relay
+    /// (`super::liveness`).
+    Liveness,
 }
 
 type Table = HashMap<EndpointId, BTreeMap<DeadBy, BTreeSet<RelayUrl>>>;

@@ -12,22 +12,25 @@
 // list); its deletion both and the member rows, whose roles it ends. An
 // assignment or unassignment changes a member row and the role's member
 // count, and an Admin appointment or removal only a member row. An ownership
-// transfer (S38) changes the member rows (the Owner and Admin standings), the
-// Space list (who owns it, and the local account's own standing) and the
-// moderation standing that rides on it.
+// offer or close (ADR 0063) changes the role list (which carries the open
+// offers); an acceptance also changes the member rows (the Owner and Admin
+// standings), the Space list (who owns it, and the local account's own
+// standing) and the moderation standing that rides on it.
 //
 // A role's look (test round 1, T10) rides on its definition and update, always
 // in full: an update states the whole look, so what the role form shows is
 // what the role becomes (a cleared colour or badge is `null`).
 
 import {
+  scopedAcceptOwnership,
   scopedAppointAdmin,
   scopedAssignRole,
+  scopedCloseOwnershipOffer,
   scopedCutMemberUse,
   scopedDefineRole,
   scopedDeleteRole,
+  scopedOfferOwnership,
   scopedRemoveAdmin,
-  scopedTransferOwnership,
   scopedUnassignRole,
   scopedUpdateRole,
   type ScopedPermission,
@@ -169,18 +172,79 @@ export async function cutScopedMemberUseAction(
   }
 }
 
-export async function transferScopedOwnershipAction(
+/** An empty password means the device has none: the backend takes `null`. */
+function rootPasswordArgument(rootPassword: string): string | undefined {
+  return rootPassword.length === 0 ? undefined : rootPassword;
+}
+
+/** The owner offers the Space to `accountId` (ADR 0063), root-signed. */
+export async function offerScopedOwnershipAction(
   store: ScopedSpaceQueryStore,
   spaceId: string,
   accountId: string,
+  rootPassword: string,
 ): Promise<ScopedActionResult> {
   try {
-    await scopedTransferOwnership(spaceId, accountId);
+    await scopedOfferOwnership(spaceId, accountId, rootPasswordArgument(rootPassword));
     await Promise.all([
+      fetchScopedSpaceRoles(store, spaceId),
       fetchScopedSpaceMembers(store, spaceId),
       fetchScopedSpaceList(store),
       fetchScopedSpaceModeration(store, spaceId),
     ]);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, errorCode: commandErrorCode(error) };
+  }
+}
+
+/** The owner withdraws the open offer `offerId` (ADR 0063), root-signed. */
+export async function withdrawScopedOwnershipOfferAction(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  offerId: string,
+  rootPassword: string,
+): Promise<ScopedActionResult> {
+  try {
+    await scopedCloseOwnershipOffer(spaceId, offerId, rootPasswordArgument(rootPassword));
+    await fetchScopedSpaceRoles(store, spaceId);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, errorCode: commandErrorCode(error) };
+  }
+}
+
+/** The heir accepts the open offer `offerId` (ADR 0063), root-signed. */
+export async function acceptScopedOwnershipAction(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  offerId: string,
+  rootPassword: string,
+): Promise<ScopedActionResult> {
+  try {
+    await scopedAcceptOwnership(spaceId, offerId, rootPasswordArgument(rootPassword));
+    await Promise.all([
+      fetchScopedSpaceRoles(store, spaceId),
+      fetchScopedSpaceMembers(store, spaceId),
+      fetchScopedSpaceList(store),
+      fetchScopedSpaceModeration(store, spaceId),
+    ]);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, errorCode: commandErrorCode(error) };
+  }
+}
+
+/** The heir declines the open offer `offerId` (ADR 0063), root-signed. */
+export async function declineScopedOwnershipOfferAction(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  offerId: string,
+  rootPassword: string,
+): Promise<ScopedActionResult> {
+  try {
+    await scopedCloseOwnershipOffer(spaceId, offerId, rootPasswordArgument(rootPassword));
+    await fetchScopedSpaceRoles(store, spaceId);
     return { ok: true };
   } catch (error) {
     return { ok: false, errorCode: commandErrorCode(error) };

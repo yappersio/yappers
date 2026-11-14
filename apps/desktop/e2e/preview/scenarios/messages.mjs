@@ -24,6 +24,24 @@ const inboxMenu = [
 ];
 
 export const MESSAGES_SCENARIOS = [
+  {
+    id: "message-invite-load-preview",
+    world: "message-body",
+    steps: [
+      { kind: "scroll-target", selector: '[data-scope="messages-invite"][data-tone="plain"]' },
+      { kind: "wait", ms: 600 },
+    ],
+  },
+  {
+    id: "message-invite-loaded",
+    world: "message-body",
+    steps: [
+      { kind: "scroll-target", selector: '[data-scope="message-group"]:has-text("A private one:")' },
+      { kind: "click-target", selector: '[data-scope="messages-invite"][data-tone="plain"] button' },
+      { kind: "wait-for", selector: '[data-scope="messages-invite"][data-tone="open"]' },
+      { kind: "wait", ms: 400 },
+    ],
+  },
   { id: "notifications-layout", world: "default", route: "/spaces", steps: [
     ...inboxOpen, ...inboxMenu,
     { kind: "hover-target", selector: "[data-inbox-item]" },
@@ -57,6 +75,16 @@ export const MESSAGES_SCENARIOS = [
   { id: "backup-profile-note", world: "default", route: "/people", steps: [{ kind: "seed-inbox", variant: "profile-note" }, { kind: "scroll-target", selector: ".backup-buddy-link" }] },
   { id: "notifications-settings", world: "default", route: "/settings/notifications" },
   { id: "notifications-diagnostics", world: "default", route: "/settings/diagnostics" },
+  {
+    id: "diagnostics-transfers",
+    world: "default",
+    route: "/settings/diagnostics",
+    steps: [
+      { kind: "wait-for", selector: '[data-part="transfers"]' },
+      { kind: "scroll-target", selector: '[data-part="transfers"]' },
+      { kind: "wait", ms: 600 },
+    ],
+  },
   { id: "notifications-delivery", world: "default", route: "/settings/diagnostics/delivery" },
   { id: "mobile-group-invite-controls", world: "default", route: "/messages", steps: [
     { kind: "seed-group-controls" },

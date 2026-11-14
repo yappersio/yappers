@@ -13,6 +13,11 @@
 //!   ranges ([`swarm`]), each range under its own permit. A failing holder is replaced, and a
 //!   busy one (its permit book full) is asked again later; the typed error says whether no
 //!   peer was connected, every peer refused, or every transfer failed.
+//! - **Neighbours first.** In a Space of 32 or more members, an automatic fetch that no
+//!   connected peer served waits a random half to all of up to 2 s before it dials the
+//!   author, polling every 100 ms for a session peer's `ObjectHave`; when one arrives it asks
+//!   its connected peers once more and, if that serves it, never dials the author. A fetch a
+//!   person clicked starts at once.
 //! - **The GET** is the blob store's verified range fetch. A bare endpoint-id dial works even
 //!   in `LocalOnly` because iroh reuses the live session's known paths for that id across
 //!   ALPNs. Every range a holder serves rides the one connection its first range opened
@@ -30,7 +35,11 @@ mod swarm;
 
 use std::{
     collections::{BTreeSet, HashMap},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
 };
 
 use hub_core::{
@@ -40,7 +49,7 @@ use hub_core::{
     },
     room_scoped_session::RoomScopedAttachmentPermitRefusal,
 };
-use hub_crypto::DeviceKeyBundle;
+use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_net::{
     BlobStoreError, EndpointHintError, FilesystemBlobStore, IrohEndpoint, PreparedSpaceBlobRange,
     ScopedAttachmentPin, SpaceAttachmentPinInstall, SpaceBlobFetchPreparation,
@@ -52,9 +61,9 @@ use hub_store::{
 
 use crate::{
     AttachmentFetchIntent, AttachmentFetchIntentError, AttachmentFetchMetadata,
-    AttachmentFetchPhase, HubApp, ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError,
-    ScopedAttachmentState, ScopedMessageAttachmentReference, ScopedMessageContent,
-    ScopedProjectionError, StateInvalidationScope,
+    AttachmentFetchPhase, AttachmentFetchPurpose, HubApp, ScopedAttachmentPermitGrant,
+    ScopedAttachmentPermitRequestError, ScopedAttachmentState, ScopedMessageAttachmentReference,
+    ScopedMessageContent, ScopedProjectionError, StateInvalidationScope,
     attachment_fetch_deadline::{CONNECT_DEADLINE, PERSIST_DEADLINE, PLAN_DEADLINE, within},
     scoped_room::{ContentAuthorDevices, ScopedAttachmentProvider, ScopedRoomSessionClient},
 };
@@ -67,6 +76,57 @@ use swarm::{
 /// How long a fetch waits for a targeted dial to its holder: the session
 /// runtime's own establish deadline (20 s), and a margin for its answer.
 pub(crate) const TARGETED_DIAL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(25);
+
+/// Fewest members of a Space whose fetches wait for a neighbour.
+const NEIGHBOUR_WAIT_MIN_MEMBERS: usize = 32;
+/// The wait grows by this per member, up to [`NEIGHBOUR_WAIT_MAX`].
+const NEIGHBOUR_WAIT_PER_MEMBER: Duration = Duration::from_millis(4);
+const NEIGHBOUR_WAIT_MAX: Duration = Duration::from_secs(2);
+const NEIGHBOUR_POLL: Duration = Duration::from_millis(100);
+/// A message posted at least this long ago has already had its viewers.
+const NEIGHBOUR_FRESH_MS: u64 = 60_000;
+
+/// Numbers every fetch a person asked for, so a waiting automatic fetch stands
+/// aside instead of holding one of the download slots a person waits on.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ManualAttachmentFetches(Arc<AtomicU64>);
+
+impl ManualAttachmentFetches {
+    /// A person asked for an attachment download.
+    pub(crate) fn note(&self) {
+        self.0.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// The number of manual requests so far.
+    pub(crate) fn epoch(&self) -> u64 {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+/// How long a fetch in a Space of `members` waits for a neighbour's copy: nothing
+/// under 32 members, else between half and all of min(2 s, members x 4 ms), by `draw`.
+fn neighbour_wait(members: usize, draw: u64) -> Duration {
+    if members < NEIGHBOUR_WAIT_MIN_MEMBERS {
+        return Duration::ZERO;
+    }
+    let max = NEIGHBOUR_WAIT_PER_MEMBER
+        .saturating_mul(u32::try_from(members).unwrap_or(u32::MAX))
+        .min(NEIGHBOUR_WAIT_MAX);
+    let half = max / 2;
+    half + half * u32::try_from(draw % 1_000).unwrap_or(0) / 1_000
+}
+
+/// Whether a message posted at `created_at_ms` is fresh enough that its first
+/// viewers may still be waiting for a neighbour.
+fn posted_recently(created_at_ms: u64, now_ms: u64) -> bool {
+    now_ms.saturating_sub(created_at_ms) < NEIGHBOUR_FRESH_MS
+}
+
+/// Whether this fetch waits for a neighbour: only an automatic fetch of a
+/// fresh message does. A person's click and an old message start at once.
+fn waits_for_a_neighbour(intent: &AttachmentFetchIntent, created_at_ms: u64, now_ms: u64) -> bool {
+    intent.purpose == AttachmentFetchPurpose::Automatic && posted_recently(created_at_ms, now_ms)
+}
 
 /// Result of a successful [`fetch_scoped_attachment_ciphertext`]: the exact
 /// identity the downloaded (or already-local) ciphertext is now custodied
@@ -563,6 +623,16 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
         ciphertext_blob_hash: reference.ciphertext_blob_hash,
         ciphertext_bytes: reference.ciphertext_bytes,
     };
+    let now_ms = hub_core::time::unix_now_ms().unwrap_or(u64::MAX);
+    let created_at_ms = crate::run_store_work(|| {
+        app.scoped_rooms()
+            .scoped_message_view(device, room_id, channel_id, create_operation_id)
+            .ok()
+            .flatten()
+            .map(|view| view.created_at_ms)
+    });
+    let wait_for_neighbour =
+        created_at_ms.is_some_and(|created| waits_for_a_neighbour(intent, created, now_ms));
     let _progress = app
         .attachment_downloads
         .track(crate::RunningAttachmentDownload {
@@ -594,6 +664,7 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
             .ok()
             .flatten()
         },
+        wait_for_neighbour,
     )
     .await;
     let (custody, provider_account_id) = match fetched {
@@ -840,6 +911,7 @@ pub(crate) async fn fetch_scoped_space_avatar_ciphertext(
         &expected,
         reference.author_account_id,
         || None,
+        false,
     )
     .await?;
     wake_space_projection(&app, room_id);
@@ -892,6 +964,7 @@ pub(crate) async fn fetch_scoped_member_photo_ciphertext(
         &expected,
         Some(account_id),
         || None,
+        false,
     )
     .await?;
     if let Ok(Some(identity)) = app.store().local_identity() {
@@ -969,6 +1042,7 @@ async fn fetch_with_targeted_retry(
     expected: &ExpectedScopedCiphertext,
     holder_account_id: Option<AccountId>,
     uploader_device_id: Option<DeviceId>,
+    wait_for_neighbour: bool,
 ) -> Result<(VerifiedSpaceBlobDownload, Option<AccountId>), ScopedCiphertextFetchError> {
     let swarm = ConnectedHolders {
         app,
@@ -981,7 +1055,8 @@ async fn fetch_with_targeted_retry(
         author_account_id: holder_account_id,
     };
     let mut asked = BTreeSet::new();
-    let first_attempt = fetch_from_a_connected_peer(&swarm, uploader_device_id, &mut asked).await;
+    let mut first_attempt =
+        fetch_from_a_connected_peer(&swarm, uploader_device_id, &mut asked).await;
     let Some(holder_account_id) =
         holder_account_id.filter(|_| holder_reach(&first_attempt).is_some())
     else {
@@ -999,6 +1074,22 @@ async fn fetch_with_targeted_retry(
             );
             ContentAuthorDevices::default()
         });
+    if wait_for_neighbour && !author.own_account {
+        match wait_for_a_neighbour(
+            app,
+            &swarm,
+            room_id,
+            expected,
+            uploader_device_id,
+            &mut asked,
+            first_attempt,
+        )
+        .await
+        {
+            NeighbourOutcome::Settled(result) => return result,
+            NeighbourOutcome::Continue(attempt) => first_attempt = attempt,
+        }
+    }
     // The service pin owns the whole asynchronous handoff, including a caller
     // paused between ensure and the permit retry. It remains bounded and is
     // released on success, refusal, error or cancellation of this future.
@@ -1085,6 +1176,71 @@ fn holder_reach<T>(attempt: &Result<T, ScopedCiphertextFetchError>) -> Option<u8
         Err(ScopedCiphertextFetchError::EveryTransferFailed(_)) => Some(2),
         _ => None,
     }
+}
+
+/// What waiting for a neighbour left the fetch doing.
+enum NeighbourOutcome {
+    /// The neighbour's announcement led to an answer the fetch ends with.
+    Settled(Result<(VerifiedSpaceBlobDownload, Option<AccountId>), ScopedCiphertextFetchError>),
+    /// No neighbour served it, so the fetch goes on to dial the author with this attempt.
+    Continue(Result<(VerifiedSpaceBlobDownload, Option<AccountId>), ScopedCiphertextFetchError>),
+}
+
+/// Waits for a session peer to announce the file, then asks the connected peers once more
+/// (see the module doc's "Neighbours first"). The first attempt is handed back unchanged
+/// when no announcement comes.
+async fn wait_for_a_neighbour(
+    app: &Arc<HubApp>,
+    swarm: &ConnectedHolders<'_>,
+    room_id: RoomId,
+    expected: &ExpectedScopedCiphertext,
+    uploader_device_id: Option<DeviceId>,
+    asked: &mut BTreeSet<(AccountId, DeviceId)>,
+    first_attempt: Result<
+        (VerifiedSpaceBlobDownload, Option<AccountId>),
+        ScopedCiphertextFetchError,
+    >,
+) -> NeighbourOutcome {
+    let wait = neighbour_wait(
+        app.scoped_rooms().space_member_count(room_id),
+        neighbour_draw(),
+    );
+    if wait.is_zero() {
+        return NeighbourOutcome::Continue(first_attempt);
+    }
+    let deadline = tokio::time::Instant::now() + wait;
+    let manual_epoch = app.manual_attachment_fetch_epoch();
+    while tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(NEIGHBOUR_POLL).await;
+        if app.manual_attachment_fetch_epoch() != manual_epoch {
+            // A person wants a download now: give the slot back instead of
+            // finishing this wait.
+            return NeighbourOutcome::Continue(first_attempt);
+        }
+        let holders = app
+            .scoped_rooms()
+            .announced_attachment_holders(room_id, expected.content_id);
+        if holders.is_empty() {
+            continue;
+        }
+        asked.retain(|(account, _)| !holders.contains(account));
+        let retry = fetch_from_a_connected_peer(swarm, uploader_device_id, asked).await;
+        return match holder_reach(&retry) {
+            None => NeighbourOutcome::Settled(retry),
+            Some(_) => NeighbourOutcome::Continue(further(first_attempt, retry)),
+        };
+    }
+    NeighbourOutcome::Continue(first_attempt)
+}
+
+/// Eight random bytes as a draw for [`neighbour_wait`], zero when entropy fails.
+fn neighbour_draw() -> u64 {
+    let mut bytes = [0_u8; 8];
+    let mut entropy = OsEntropy;
+    if entropy.fill(&mut bytes).is_err() {
+        return 0;
+    }
+    u64::from_le_bytes(bytes)
 }
 
 /// `retry` unless it is curable and got no further than `earlier`, which then stands.
@@ -1230,6 +1386,7 @@ async fn fetch_and_keep(
     expected: &ExpectedScopedCiphertext,
     holder_account_id: Option<AccountId>,
     uploader: impl FnOnce() -> Option<DeviceId>,
+    wait_for_neighbour: bool,
 ) -> Result<(PhysicalBlobOwnerKind, Option<AccountId>), ScopedCiphertextFetchError> {
     let custody = fetched_custody(app, expected.content_id, holder_account_id);
     let cache = matches!(
@@ -1260,6 +1417,7 @@ async fn fetch_and_keep(
                 expected,
                 holder_account_id,
                 uploader(),
+                wait_for_neighbour,
             )
             .await?
         }
@@ -1959,5 +2117,76 @@ mod tests {
         );
         drop(verified);
         blobs.shutdown().await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod neighbour_wait_tests {
+    use super::*;
+
+    fn intent(purpose: AttachmentFetchPurpose) -> AttachmentFetchIntent {
+        AttachmentFetchIntent {
+            purpose,
+            expected_metadata: AttachmentFetchMetadata {
+                file_name: "file.bin".to_owned(),
+                media_type: "application/octet-stream".to_owned(),
+                plaintext_bytes: 1,
+            },
+        }
+    }
+
+    #[test]
+    fn waits_between_half_and_all_of_the_bounded_per_member_time() {
+        assert_eq!(neighbour_wait(31, 0), Duration::ZERO);
+        assert_eq!(neighbour_wait(31, 999), Duration::ZERO);
+
+        assert_eq!(neighbour_wait(32, 0), Duration::from_millis(64));
+        assert!(neighbour_wait(32, 999) >= Duration::from_millis(64));
+        assert!(neighbour_wait(32, 999) < Duration::from_millis(128));
+
+        assert_eq!(neighbour_wait(5_000, 0), Duration::from_secs(1));
+        assert!(neighbour_wait(5_000, 999) >= Duration::from_secs(1));
+        assert!(neighbour_wait(5_000, 999) < Duration::from_secs(2));
+
+        assert_eq!(neighbour_wait(50_000, 0), Duration::from_secs(1));
+        assert!(neighbour_wait(50_000, 999) < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn an_old_message_fetches_with_no_neighbour_wait() {
+        let automatic = intent(AttachmentFetchPurpose::Automatic);
+        let now = 10_000_000;
+        assert!(waits_for_a_neighbour(&automatic, now - 59_999, now));
+        assert!(!waits_for_a_neighbour(&automatic, now - 60_000, now));
+        assert!(!waits_for_a_neighbour(&automatic, now - 3_600_000, now));
+        assert!(!waits_for_a_neighbour(
+            &intent(AttachmentFetchPurpose::Manual),
+            now - 1_000,
+            now
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_manual_fetch_ends_an_automatic_wait() {
+        let manual = ManualAttachmentFetches::default();
+        let epoch = manual.epoch();
+        let waiting = async {
+            for _ in 0..20 {
+                tokio::time::sleep(NEIGHBOUR_POLL).await;
+                if manual.epoch() != epoch {
+                    return true;
+                }
+            }
+            false
+        };
+        let request = async {
+            tokio::time::sleep(NEIGHBOUR_POLL * 2).await;
+            manual.note();
+        };
+        let (ended, ()) = tokio::join!(waiting, request);
+        assert!(
+            ended,
+            "the automatic wait did not yield to the manual fetch"
+        );
     }
 }

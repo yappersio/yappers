@@ -199,6 +199,15 @@ describe("the card as a group", () => {
     }
   });
 
+  it("offers Load preview for a link it would not dial unasked, and says why", () => {
+    const html = draw(preview("needsClick", false));
+    expect(textContent(buttons(html)[0]!)).toBe("Load preview");
+    expect(textContent(parts(html, "detail")[0]!)).toBe(
+      "Private link. Load its preview.",
+    );
+    expect(card(html).attrs["data-tone"]).toBe("plain");
+  });
+
   it("keeps a Space name in its own direction, and marks it as user text", () => {
     const named = (spaceName: string) =>
       draw({

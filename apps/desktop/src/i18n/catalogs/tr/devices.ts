@@ -8,6 +8,11 @@ export const deviceMessages: MessageCatalog["devices"] = {
   thisDeviceRevokedShort: "Cihaz kaldırıldı",
   thisDeviceRevoked: "Bu cihaz kaldırıldı",
   thisDeviceRevokedDetail: "Artık bağlanamaz. Geri girmek için kurtarma kelimelerini ya da başka cihazını kullan.",
+  setUpAgain: "Bu cihazı yeniden kur",
+  setUpAgainTitle: "Bu cihaz yeniden kurulsun mu?",
+  setUpAgainDetail:
+    "Bu cihaz eşleştirmeden ya da kelimelerinle geri yüklemeden başlar. Eski veriler bu bilgisayarda bir kenarda tutulur, silinmez.",
+  setUpAgainConfirm: "Yeniden kur",
   title: "Cihazlar",
   backToSettings: "Ayarlara dön",
   adminState: "Hesap yönetimi",
@@ -102,7 +107,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
   revokeLocalNote: "Bu cihazı kullandığın için buradan kaldırılamaz.",
   revokedNote: "Bu cihazın oturumu kapatıldı.",
   revokeNeedsAdminNote:
-    "Cihaz kaldırmak için önce bu cihazda hesap yönetimini aç.",
+    "Cihaz kaldırmak için bu cihazda hesap yönetimini kurtarma kelimelerinle aç.",
   revokeUnavailableNote: "Bu cihaz şu an kaldırılamaz.",
   removedTitle: "Cihaz bulunamadı",
   removedDescription: "Bu cihaz artık hesabının cihaz listesinde yok.",
@@ -126,7 +131,6 @@ export const deviceMessages: MessageCatalog["devices"] = {
   cleanupCounting: "Sayılıyor...",
   cleanupCount: (count: number) =>
     count === 0 ? "Silinecek bir şey yok" : `${count} mesaj silinecek`,
-  cleanupCountFailed: "Şu an sayılamadı",
   cleanupDone: (count: number) => `${count} mesaj silindi`,
   revoked: "Cihaz kaldırıldı",
   neverConnectedNote: "Bu cihaz eşleşmeyi hiç tamamlamadı.",
@@ -165,6 +169,18 @@ export const deviceMessages: MessageCatalog["devices"] = {
         return "Etkin değil";
     }
   },
+  removal: (removal: NonNullable<DeviceSnapshot["removal"]>): string => {
+    switch (removal) {
+      case "removing":
+        return "Kaldırılıyor…";
+      case "publishing":
+        return "Kaldırma tamamlanıyor…";
+      case "failed":
+        return "Kaldırma tamamlanamadı";
+    }
+  },
+  retryRemoval: (count: number) => count === 1 ? "Kaldırmayı yeniden dene" : `${count} kaldırmayı yeniden dene`,
+  removalTitle: "Cihaz kaldırmaları",
   // #32/#34: geri yükleme adımı (yedek araması, sonra kullanmadığın cihazlar) ve kullanılmayan cihaz şeridi.
   restore: {
     title: "Hesabın geri yükleniyor",
@@ -187,6 +203,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
     notSeen: "Geri yüklemeden beri görülmedi",
     removeSelected: (count: number) => `Seçilenleri kaldır (${count})`,
     keepAll: "Hepsini tut",
+    reviewDone: "Tamam",
     removeTitle: (count: number) => `${count} cihaz kaldırılsın mı?`,
     removeDescription: "Artık mesajlarını almazlar. Elinde olan bir cihazı yeniden eşleştirebilirsin.",
     removed: (count: number) => `${count} cihaz kaldırıldı`,

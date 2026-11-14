@@ -137,7 +137,7 @@ describe("deriveOnboardingStage", () => {
     const snapshot = readySnapshot(10, false, "ready");
     if (snapshot.account.state !== "ready") throw new Error("ready");
     snapshot.account.profile = null;
-    snapshot.account.mailboxRecovery = { retrying: true };
+    snapshot.account.mailboxRecovery = { retrying: true, reason: "mailbox_unavailable" };
     expect(deriveOnboardingStage({ kind: "ready", snapshot }, localEntry)).toEqual({
       kind: "product",
       accountId: "account-id",

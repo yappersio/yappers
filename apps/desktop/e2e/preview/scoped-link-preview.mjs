@@ -50,7 +50,7 @@ export function linkPreviewHandlers(context) {
     });
   }
 
-  function joinPreview(link) {
+  function joinPreview(link, userAsked) {
     const kind = link.startsWith("yapjoin1:") || link.includes("join?link=yapjoin1") ? "join" : "invite";
     const raw = link.startsWith("yappers://") ? link.slice(link.indexOf("link=") + 5) : link;
     const spaceId = hexId(`preview:invite:${raw}`);
@@ -58,6 +58,10 @@ export function linkPreviewHandlers(context) {
     const marker = (name) => raw.toUpperCase().includes(name);
     if (marker("INVALID")) {
       return { status: "invalid", spaceId: null, linkKind: null, linkText: null, hintedName: null, details: null };
+    }
+    // A link to a private address dials nothing until the reader asks for its preview (M-06).
+    if (marker("NEEDSCLICK") && !userAsked) {
+      return { status: "needsClick", ...linked, hintedName: "Secret Garden", details: null };
     }
     if (marker("UNREACHABLE")) {
       return { status: "unreachable", ...linked, hintedName: "Film Photography Club", details: null };
@@ -96,7 +100,7 @@ export function linkPreviewHandlers(context) {
       }
       // The `network-starting` world (C27): nothing is read before the network runs.
       if (context.world?.networkStarting) throw { code: "scoped_network_unavailable" };
-      const answer = joinPreview(args.linkOrCode);
+      const answer = joinPreview(args.linkOrCode, args.userAsked === true);
       return args.linkOrCode.toUpperCase().includes("SLOW") ? later(answer, SLOW_MS) : answer;
     },
 

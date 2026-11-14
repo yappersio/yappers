@@ -238,7 +238,7 @@ impl Driver {
 }
 
 /// The connected home relay among `statuses`, if any.
-fn connected(statuses: &[iroh::endpoint::RelayStatus]) -> Option<RelayUrl> {
+pub(super) fn connected(statuses: &[iroh::endpoint::RelayStatus]) -> Option<RelayUrl> {
     statuses
         .iter()
         .find(|status| status.is_connected())

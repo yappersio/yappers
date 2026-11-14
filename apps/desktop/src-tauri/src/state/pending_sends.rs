@@ -131,7 +131,7 @@ impl DesktopState {
             .unlock_device_outside_operations(DesktopStateError::PendingSendStorage)
             .await?;
         let rows = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             if !self.device_binding_is_current(&binding, &device) {
                 device.lock();
                 return Err(DesktopStateError::PendingSendStorage);
@@ -198,7 +198,7 @@ impl DesktopState {
         } else {
             (PendingSendState::Queued, None)
         };
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let owner = self.pending_send_owner()?;
         hub_app::run_store_work(|| {
             self.app
@@ -215,7 +215,7 @@ impl DesktopState {
         request_id: String,
     ) -> Result<bool, DesktopStateError> {
         let request_id = parse_send_request_id(&request_id)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let owner = self.pending_send_owner()?;
         hub_app::run_store_work(|| self.app.store().discard_pending_send(owner, request_id))
             .map_err(map_pending_send_error)

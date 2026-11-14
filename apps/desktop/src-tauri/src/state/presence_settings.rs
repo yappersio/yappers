@@ -218,7 +218,7 @@ impl DesktopState {
         &self,
         settings: PresenceSettings,
     ) -> Result<PresenceSettings, DesktopStateError> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::PresenceSettingsUnavailable);
         }
@@ -242,7 +242,7 @@ impl DesktopState {
             .as_deref()
             .map(parse_scoped_channel_id)
             .transpose()?;
-        let operation = self.operations.lock().await;
+        let operation = self.operations.write().await;
         trace.locked();
         self.ready_account()?;
         let scoped = self.app.scoped_rooms();
@@ -426,7 +426,7 @@ struct ContactPresenceDto {
 impl DesktopState {
     /// Local read of current accepted contacts and existing signed visible Space evidence.
     pub async fn contact_presence(&self) -> Result<ContactPresenceResponse, DesktopStateError> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let super::StartupAccount::Ready(identity) = self.ready_account()? else {
             return Err(DesktopStateError::FriendNetworkUnavailable);
         };

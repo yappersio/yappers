@@ -1,12 +1,12 @@
 //! Per-recipient live-audio media-frame encryption for one pairwise
 //! live-audio session (`docs/mvp-plan.md` section 3.7).
 //!
-//! [`AudioMediaCipher`] owns this session's outgoing [`MediaFrameSealer`]
-//! and the incoming [`MediaFrameOpener`]s for the session's one peer
-//! device, plus the media-frame key grants that install them. It is built
-//! once per session and outlives any transport-level reconnection within
-//! it: nothing here ever reconstructs the sealer, so a path change never
-//! resets its nonce counter or the opener's replay window. Key epochs
+//! [`AudioMediaCipher`] owns one link's outgoing [`MediaFrameSealer`] and the
+//! incoming [`MediaFrameOpener`]s for that link's one peer device, plus the
+//! media-frame key grants that install them. A link has one cipher for its
+//! whole life and never reuses it: nothing here ever reconstructs the sealer,
+//! so a path change never resets its nonce counter or the opener's replay
+//! window. Key epochs
 //! rotate through [`AudioMediaCipher::begin_rotation`]: the new sealer only
 //! becomes active once the peer's matching grant proves it is ready (an
 //! implicit acknowledgement carried by the ordinary reciprocal grant, not a
@@ -380,8 +380,6 @@ impl AudioMediaCipher {
             .checked_add(1)
             .ok_or(AudioMediaCipherError::SequenceExhausted)?;
         Ok(EncryptedMediaDatagram {
-            session_id: self.session_id,
-            receiver_device_id: self.peer.device_id,
             key_epoch: aad.key_epoch,
             sequence,
             codec,
@@ -400,11 +398,6 @@ impl AudioMediaCipher {
         envelope: &EncryptedMediaDatagram,
         now_ms: u64,
     ) -> Result<Vec<u8>, AudioMediaCipherError> {
-        if envelope.session_id != self.session_id
-            || envelope.receiver_device_id != self.local_device.device_id()
-        {
-            return Err(AudioMediaCipherError::WrongRecipient);
-        }
         if self.previous_opener_deadline_ms != 0 && now_ms >= self.previous_opener_deadline_ms {
             self.previous_opener = None;
             self.previous_opener_deadline_ms = 0;
@@ -496,8 +489,6 @@ pub enum AudioMediaCipherError {
     GrantSelectorMismatch,
     #[error("live-audio media-frame key rotation is already in progress")]
     RotationInProgress,
-    #[error("live-audio encrypted media frame is not addressed to this device or session")]
-    WrongRecipient,
     #[error("live-audio media-frame opener is not installed for this frame's key epoch")]
     NoMatchingOpener,
     #[error(transparent)]

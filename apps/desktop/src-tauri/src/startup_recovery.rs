@@ -278,41 +278,77 @@ async fn move_and_restart(app: AppHandle, recover: bool) -> Result<(), StartupCo
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
+    if managed {
+        return confirm_managed_fresh_start(&app, data_dir).await;
+    }
     let moved = tauri::async_runtime::spawn_blocking(move || {
-        let data_dir = match data_dir {
-            Some(data_dir) => data_dir,
-            None => hub_store::DataDir::resolve(None)
-                .map_err(|error| io::Error::other(error.to_string()))?
-                .path()
-                .to_path_buf(),
-        };
-        if managed {
-            // Restart closes every managed store handle before the next process moves the folder.
-            let marker = if recover {
-                RECOVER_DATA_MARKER
-            } else {
-                FRESH_START_MARKER
-            };
-            fs::File::create(data_dir.join(marker))?.sync_all()?;
-            Ok::<Option<PathBuf>, io::Error>(None)
-        } else {
-            let moved = move_aside_for_fresh_start(&data_dir, unix_seconds())?;
-            if recover {
-                crate::state::salvage::write_move_request(&data_dir, &moved)?;
-            }
-            Ok(Some(moved))
+        let data_dir = resolve_data_dir(data_dir)?;
+        let moved = move_aside_for_fresh_start(&data_dir, unix_seconds())?;
+        if recover {
+            crate::state::salvage::write_move_request(&data_dir, &moved)?;
         }
+        Ok::<Option<PathBuf>, io::Error>(Some(moved))
     })
     .await;
+    finish_restart(&app, moved).await
+}
+
+/// A revoked device's "Set up this device again": the same Start fresh the startup screen uses.
+/// It moves the data folder (and everything in it) aside, never deletes it, and restarts into
+/// onboarding, where pairing and restoring from the recovery words already live. Refused unless
+/// this exact device is revoked.
+#[tauri::command]
+pub async fn reset_revoked_device(app: AppHandle) -> Result<(), StartupCommandError> {
+    let startup = managed_startup(&app)?;
+    let state = app
+        .try_state::<DesktopState>()
+        .ok_or(StartupCommandError::new("device_reset_unavailable"))?;
+    let _busy = startup.busy.lock().await;
+    state
+        .confirm_revoked_device_reset()
+        .await
+        .map_err(|error| {
+            StartupCommandError::new(match error {
+                crate::state::DesktopStateError::DeviceNotRevoked => "device_not_revoked",
+                _ => "device_reset_unavailable",
+            })
+        })?;
+    let data_dir = startup
+        .data_dir
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    confirm_managed_fresh_start(&app, data_dir).await
+}
+
+/// The managed Start fresh: the marker it leaves moves the folder at the next start, after the
+/// process's store and log handles are gone. The answer never comes, so the screen stays busy.
+async fn confirm_managed_fresh_start(
+    app: &AppHandle,
+    data_dir: Option<PathBuf>,
+) -> Result<(), StartupCommandError> {
+    let marked = tauri::async_runtime::spawn_blocking(move || {
+        let data_dir = resolve_data_dir(data_dir)?;
+        confirm_fresh_start(&data_dir)
+    })
+    .await;
+    finish_restart(app, marked.map(|marked| marked.map(|()| None))).await
+}
+
+/// The one place a confirmed Start fresh restarts: `moved` names the sibling the data folder went
+/// to, or `None` when a marker waits for the next process.
+async fn finish_restart(
+    app: &AppHandle,
+    moved: Result<io::Result<Option<PathBuf>>, tauri::Error>,
+) -> Result<(), StartupCommandError> {
     match moved {
         Ok(Ok(target)) => {
             tracing::warn!(
                 moved = target.is_some(),
-                recover,
                 "confirmed fresh start; restarting"
             );
             // As the deadhand's restart: the answer never comes, so the screen stays busy.
-            crate::restart_app(&app).await;
+            crate::restart_app(app).await;
             std::future::pending().await
         }
         Ok(Err(error)) => {
@@ -324,6 +360,22 @@ async fn move_and_restart(app: AppHandle, recover: bool) -> Result<(), StartupCo
             Err(StartupCommandError::new("startup_fresh_start_failed"))
         }
     }
+}
+
+/// The data directory a Start fresh moves: the one setup resolved, or the default.
+fn resolve_data_dir(data_dir: Option<PathBuf>) -> io::Result<PathBuf> {
+    Ok(match data_dir {
+        Some(data_dir) => data_dir,
+        None => hub_store::DataDir::resolve(None)
+            .map_err(|error| io::Error::other(error.to_string()))?
+            .path()
+            .to_path_buf(),
+    })
+}
+
+/// Leaves the marker a managed Start fresh consumes at its next start.
+pub(crate) fn confirm_fresh_start(data_dir: &Path) -> io::Result<()> {
+    fs::File::create(data_dir.join(FRESH_START_MARKER))?.sync_all()
 }
 
 /// S3/S1: whether the startup screen may offer Start fresh for `failure`. A failure found before

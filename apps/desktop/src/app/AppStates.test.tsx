@@ -47,6 +47,57 @@ describe("startup schema rejection", () => {
     expect(markup).toContain("Local data could not be read");
     expect(markup).toContain("<button");
   });
+
+  it("keeps a keystore refusal retry-only", () => {
+    const markup = startupError("keystore_unavailable");
+    expect(markup).toContain("Unlock your keychain");
+    expect(markup).toContain("Retry");
+    expect(markup).not.toContain('data-variant="danger"');
+  });
+
+  it("offers a persistent keystore refusal a fresh start after its warning", () => {
+    const markup = startupError("keystore_unavailable_persistent");
+    expect(markup).toContain("Your keychain keeps refusing");
+    expect(markup).toContain("refused several times");
+    expect(markup).toContain("Start fresh");
+    expect(markup).toContain('data-variant="danger"');
+  });
+
+  it("sends an unreadable version to an update first, with Start fresh still available", () => {
+    const markup = startupError("store_version_unreadable");
+    expect(markup).toContain("Update Yappers first");
+    expect(markup).toContain("moves the data aside; nothing is deleted");
+    expect(markup).toContain('data-variant="danger"');
+  });
+
+  it("never offers Start fresh for data a newer app wrote", () => {
+    const markup = startupError("store_needs_newer_app");
+    expect(markup).toContain("Update Yappers first");
+    expect(markup).not.toContain('data-variant="danger"');
+  });
+
+  it("keeps a held data folder and a full disk retry-only", () => {
+    const busy = startupError("store_busy");
+    expect(busy).toContain("Another program is using your data");
+    expect(busy).toContain("Retry");
+    expect(busy).not.toContain('data-variant="danger"');
+    const full = startupError("store_disk_full");
+    expect(full).toContain("The disk is full");
+    expect(full).toContain("Retry");
+    expect(full).not.toContain('data-variant="danger"');
+  });
+
+  it("keeps an unfinished wipe retry-only", () => {
+    const markup = startupError("deadhand_wipe_unfinished");
+    expect(markup).toContain("Finish cleanup first");
+    expect(markup).toContain("Retry");
+    expect(markup).not.toContain('data-variant="danger"');
+  });
+
+  it("explains a fresh start that could not run or move the folder", () => {
+    expect(startupError("startup_fresh_start_unavailable")).toContain("Start fresh isn&#x27;t available");
+    expect(startupError("startup_fresh_start_failed")).toContain("Your data wasn&#x27;t moved");
+  });
 });
 
 describe("startup loading", () => {

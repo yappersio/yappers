@@ -1,6 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { encodeFrameMessage, type FrameHeader } from "./screenShareFrame";
 import {
@@ -153,6 +153,13 @@ function frameMessage(sequence: number, keyframe = false): ArrayBuffer {
   return encodeFrameMessage({ ...HEADER, sequence, keyframe }, new Uint8Array([sequence]));
 }
 
+/** Standard base64 of a frame message, as the Android request carries it. */
+function base64Of(buffer: ArrayBuffer): string {
+  let binary = "";
+  for (const byte of new Uint8Array(buffer)) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
 /** Lets the microtasks and the timers that are due run: what the bridge defers happens. */
 async function tick() {
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -162,6 +169,10 @@ beforeEach(() => {
   vi.mocked(invoke).mockReset();
   vi.mocked(listen).mockReset();
   (Channel as unknown as { instances: unknown[] }).instances.length = 0;
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe("settings and state", () => {
@@ -569,6 +580,17 @@ describe("a share's handle", () => {
       await expect(handle.pushFrame(message)).resolves.toBe(outcome);
       expect(invoke).toHaveBeenLastCalledWith("screen_share_push_frame", message);
     }
+  });
+
+  it("pushes a frame message as one base64 string on Android", async () => {
+    const handle = await live();
+    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Linux; Android 14)" });
+    const message = frameMessage(2, true);
+    vi.mocked(invoke).mockResolvedValue("accepted");
+    await expect(handle.pushFrame(message)).resolves.toBe("accepted");
+    expect(invoke).toHaveBeenLastCalledWith("screen_share_push_frame", {
+      frame: base64Of(message),
+    });
   });
 
   it("refuses an outcome it does not know", async () => {
