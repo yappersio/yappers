@@ -6,7 +6,6 @@
 import { createStore } from "zustand/vanilla";
 import { useStore } from "zustand";
 import { useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router";
 
 import { commandErrorCode } from "../../bridge/commandErrors";
 import {
@@ -19,7 +18,9 @@ import {
 import { useI18n } from "../../i18n/I18nProvider";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
-import type { AccountSnapshot } from "../../bridge/backend";
+import { productRouter } from "../../app/router/router";
+import { productLocationState } from "../../app/router/routeDescriptors";
+import type { AccountSnapshot, AppSnapshot } from "../../bridge/backend";
 import { SalvageFlowView } from "./SalvageFlowView";
 import { defaultSelection, importSelection } from "./salvageModel";
 import {
@@ -66,10 +67,12 @@ export function recoveryOfferAction(
  * either way.
  */
 export function SalvageOwner() {
-  const accountState = useCanonicalStore((state) =>
-    state.loadState.kind === "ready" ? state.loadState.snapshot.account.state : null,
+  const account = useCanonicalStore((state) =>
+    state.loadState.kind === "ready" ? state.loadState.snapshot.account : null,
   );
-  const accountReady = accountState !== null && accountState !== "uninitialized";
+  const accountState = account?.state ?? null;
+  const accountReady = account?.state === "ready";
+  const accountId = account?.state === "ready" ? account.accountId : null;
   useEffect(() => {
     if (!peekRecoveryOfferPending()) return;
     if (recoveryOfferAction(accountState, null) === "clear") {
@@ -92,27 +95,38 @@ export function SalvageOwner() {
       alive = false;
     };
   }, [accountState]);
-  return <SalvageFlowHost accountReady={accountReady} />;
+  return <SalvageFlowHost accountReady={accountReady} accountId={accountId} />;
 }
 
-function SalvageFlowHost({ accountReady }: { accountReady: boolean }) {
+function SalvageFlowHost({
+  accountReady,
+  accountId,
+}: {
+  accountReady: boolean;
+  accountId: string | null;
+}) {
   const open = useStore(flow, (state) => state.open);
   return open ? (
-    <SalvageFlowController accountReady={accountReady} onClose={closeSalvageFlow} />
+    <SalvageFlowController
+      accountReady={accountReady}
+      accountId={accountId}
+      onClose={closeSalvageFlow}
+    />
   ) : null;
 }
 
 function SalvageFlowController({
   accountReady,
+  accountId,
   onClose,
 }: {
   accountReady: boolean;
+  accountId: string | null;
   onClose(): void;
 }) {
   const { messages } = useI18n();
   const text = messages.salvage;
   const confirm = useConfirm();
-  const navigate = useNavigate();
   const [status, setStatus] = useState<SalvageStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [scanning, setScanning] = useState(false);
@@ -232,7 +246,10 @@ function SalvageFlowController({
 
   function openSettings() {
     onClose();
-    navigate("/settings/contribution");
+    if (accountId === null) return;
+    void productRouter.navigate("/settings/contribution", {
+      state: productLocationState(accountId),
+    });
   }
 
   function skip() {
