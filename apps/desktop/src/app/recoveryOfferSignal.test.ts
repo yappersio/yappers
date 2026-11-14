@@ -4,7 +4,6 @@ import {
   clearRecoveryOfferPending,
   markRecoveryOfferPending,
   peekRecoveryOfferPending,
-  takeRecoveryOfferPending,
 } from "./recoveryOfferSignal";
 
 function memoryStorage(): Storage {
@@ -26,17 +25,16 @@ describe("the recovery offer flag", () => {
     vi.stubGlobal("window", { localStorage: memoryStorage() });
   });
 
-  it("offers a marked restart once and then forgets it", () => {
+  it("keeps a marked restart until it is cleared", () => {
     markRecoveryOfferPending();
     expect(peekRecoveryOfferPending()).toBe(true);
     expect(peekRecoveryOfferPending()).toBe(true);
-    expect(takeRecoveryOfferPending()).toBe(true);
-    expect(takeRecoveryOfferPending()).toBe(false);
+    clearRecoveryOfferPending();
+    expect(peekRecoveryOfferPending()).toBe(false);
   });
 
   it("never offers a start that was not marked for recovery", () => {
     expect(peekRecoveryOfferPending()).toBe(false);
-    expect(takeRecoveryOfferPending()).toBe(false);
   });
 
   it("clears a mark whose restart was refused", () => {
@@ -61,6 +59,5 @@ describe("the recovery offer flag", () => {
     });
     expect(() => markRecoveryOfferPending()).not.toThrow();
     expect(peekRecoveryOfferPending()).toBe(false);
-    expect(takeRecoveryOfferPending()).toBe(false);
   });
 });

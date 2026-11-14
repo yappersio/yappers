@@ -18,12 +18,12 @@ import {
 import { useI18n } from "../../i18n/I18nProvider";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
+import type { AccountSnapshot } from "../../bridge/backend";
 import { SalvageFlowView } from "./SalvageFlowView";
 import { defaultSelection, importSelection } from "./salvageModel";
 import {
   clearRecoveryOfferPending,
   peekRecoveryOfferPending,
-  takeRecoveryOfferPending,
 } from "../../app/recoveryOfferSignal";
 
 const flow = createStore<{ open: boolean }>(() => ({ open: false }));
@@ -38,10 +38,31 @@ export function closeSalvageFlow(): void {
   flow.setState({ open: false });
 }
 
+/** What a pending offer does at a start: keep waiting, offer again, or forget the mark. */
+export function recoveryOfferAction(
+  accountState: AccountSnapshot["state"] | null,
+  status: SalvageStatus | null,
+): "wait" | "offer" | "clear" {
+  if (accountState === null) return "wait";
+  if (accountState !== "uninitialized") return "clear";
+  if (status === null) return "wait";
+  if (
+    status.source === null ||
+    status.state === "unavailable" ||
+    status.state === "completed" ||
+    status.state === "skipped"
+  ) {
+    return "clear";
+  }
+  return "offer";
+}
+
 /**
- * Mounts the one recovery screen and offers it once after a "Recover data" restart. A deliberate
- * "Start fresh" leaves no offer flag, so it never opens a screen the person did not ask for; the
- * old folder is still listed in Settings > Storage.
+ * Mounts the one recovery screen and offers it after a "Recover data" restart. The offer keeps its
+ * flag while the account is uninitialized, so "Not now" offers again on the next start instead of
+ * leaving an empty app with no way to the old data. A deliberate "Start fresh" leaves no flag, and
+ * an account, a completed job or a skipped one clears it; Settings > Storage lists the folder
+ * either way.
  */
 export function SalvageOwner() {
   const accountState = useCanonicalStore((state) =>
@@ -49,23 +70,19 @@ export function SalvageOwner() {
   );
   const accountReady = accountState !== null && accountState !== "uninitialized";
   useEffect(() => {
-    if (accountState === null) return;
-    if (accountState !== "uninitialized") {
-      // A stale flag from an earlier start never follows an account that is already open.
-      takeRecoveryOfferPending();
+    if (!peekRecoveryOfferPending()) return;
+    if (recoveryOfferAction(accountState, null) === "clear") {
+      clearRecoveryOfferPending();
       return;
     }
-    if (!peekRecoveryOfferPending()) return;
+    if (accountState === null) return;
     let alive = true;
     void salvageStatus()
       .then((status) => {
         if (!alive) return;
-        if (status.source !== null && status.state !== "unavailable") {
-          takeRecoveryOfferPending();
-          openSalvageFlow();
-        } else {
-          clearRecoveryOfferPending();
-        }
+        const action = recoveryOfferAction(accountState, status);
+        if (action === "clear") clearRecoveryOfferPending();
+        if (action === "offer") openSalvageFlow();
       })
       .catch(() => {
         // The offer waits for the next start; Settings still lists the folder.
