@@ -154,6 +154,7 @@ export function installPreview(root: HTMLElement): boolean {
     liveClock: params.liveClock,
     crowd: entry.crowd,
     voiceIdle: entry.voiceIdle,
+    salvage: entry.salvage,
   });
   const installed = window.__HUB_PREVIEW__;
   if (installed !== undefined) {

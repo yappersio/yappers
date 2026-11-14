@@ -153,8 +153,6 @@ pub(crate) const ROOM_SCOPED_GOV_CHAINS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::GOV_CHAINS;
 pub(crate) const ROOM_SCOPED_GOV_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::GOV_CHECKPOINTS;
-pub(crate) const ROOM_SCOPED_GOV_MEMBER_COUNTS: TableDefinition<&[u8], &[u8]> =
-    crate::room_scoped_index::GOV_MEMBER_COUNTS;
 pub(crate) const ROOM_SCOPED_GOV_ATTESTATIONS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::GOV_ATTESTATIONS;
 pub(crate) const ROOM_SCOPED_GOV_STUBS: TableDefinition<&[u8], &[u8]> =

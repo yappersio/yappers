@@ -282,9 +282,7 @@ pub(crate) fn with_whole_loss_frontiers<T>(run: impl FnOnce() -> T) -> T {
     result
 }
 mod input;
-mod member_count;
-mod member_count_accounts;
-mod member_count_cache;
+mod member_chains;
 mod rules;
 mod sharded;
 mod state;
@@ -299,7 +297,6 @@ pub use author::{
 pub use checkpoint::CheckpointDigest;
 pub use graph::Frontier;
 pub use input::governance_chain_ref;
-pub use member_count_cache::{MEMBER_COUNT_CACHE_BYTES, MemberCountCache};
 pub use state::{
     BundleEpochStanding, GovernanceDenial, GovernanceJoinLink, GovernanceLossRecord,
     GovernanceOwnershipOffer, GovernanceState, GovernanceWordFilterPart,
@@ -482,8 +479,7 @@ impl GovernanceEvaluator {
     /// against `now_ms`.
     #[must_use]
     pub fn new(room_id: RoomId, now_ms: u64) -> Self {
-        let mut graph = Graph::default();
-        graph.member_cap = hub_core::limits::MAX_SPACE_MEMBERS;
+        let graph = Graph::default();
         Self {
             room_id,
             now_ms,
@@ -495,97 +491,6 @@ impl GovernanceEvaluator {
             future_dated: BTreeSet::new(),
             tracker: None,
         }
-    }
-
-    /// Overrides the member cap for deterministic small-history tests before inserting records.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn with_member_cap(mut self, member_cap: usize) -> Self {
-        assert!(
-            self.graph.nodes.is_empty(),
-            "set the member cap before inserting records"
-        );
-        self.graph.member_cap = member_cap;
-        self
-    }
-
-    /// Seeds local cache candidates. Every count read still validates its cap and freshly
-    /// computed causal fingerprint.
-    pub fn seed_member_counts(&mut self, candidates: BTreeMap<RoomOperationId, MemberCountCache>) {
-        self.graph
-            .member_counts
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .extend(candidates);
-    }
-
-    /// Count rows changed by evaluation since the previous durable writer drained them.
-    pub fn drain_member_count_records(&self) -> Vec<(RoomOperationId, MemberCountCache)> {
-        let dirty = std::mem::take(
-            &mut *self
-                .graph
-                .dirty_member_counts
-                .lock()
-                .unwrap_or_else(|p| p.into_inner()),
-        );
-        let counts = self
-            .graph
-            .member_counts
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        dirty
-            .into_iter()
-            .filter_map(|id| Some((id, *counts.get(&id)?)))
-            .collect()
-    }
-
-    /// Prepares a count and full frontier before a replaceable record becomes a stub.
-    /// Unknown legacy ancestry has no count proof and cannot be newly pruned through this API.
-    pub fn prepare_member_count_summary(
-        &mut self,
-        operation: RoomOperationId,
-    ) -> Result<MemberCountCache, GovernanceWait> {
-        let node = self
-            .graph
-            .get(operation)
-            .ok_or(GovernanceWait::Missing(vec![operation]))?;
-        self.graph.checkpoint_frontier(node);
-        let ctx = Ctx::new(&self.graph, &self.cuts, self.now_ms);
-        ctx.live_members_in_past(node)
-            .map_err(|_| GovernanceWait::Dependency)?
-            .ok_or(GovernanceWait::Dependency)?;
-        self.graph
-            .member_counts
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(&operation)
-            .copied()
-            .ok_or(GovernanceWait::Dependency)
-    }
-
-    #[doc(hidden)]
-    /// Completed bounded parent-map recounts and ancestry-walk recount attempts.
-    /// Validated scalar cache hits do not recount and do not increment this metric.
-    pub fn member_count_walks(&self) -> u64 {
-        self.graph
-            .member_count_walks
-            .load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    #[doc(hidden)]
-    pub fn member_count_cache_hits(&self) -> u64 {
-        self.graph
-            .member_count_cache_hits
-            .load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    #[doc(hidden)]
-    /// Causal records visited by recount walks, including unique direct parents
-    /// read by completed bounded parent-map recounts.
-    pub fn member_count_visits(&self) -> u64 {
-        self.graph
-            .member_count_visits
-            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     #[cfg(test)]
@@ -626,48 +531,6 @@ impl GovernanceEvaluator {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    #[cfg(test)]
-    pub(crate) fn ancestry_in_past_for_test(
-        &self,
-        operation: RoomOperationId,
-        ancestor: RoomOperationId,
-    ) -> Option<bool> {
-        let node = self.graph.get(operation)?;
-        let other = self.graph.get(ancestor)?;
-        Some(self.graph.in_past(node, other))
-    }
-
-    #[doc(hidden)]
-    // Includes examined account-radix nodes when unioning ordinary causal maps.
-    pub fn member_count_point_queries(&self) -> u64 {
-        self.graph
-            .member_point_queries
-            .load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    /// Drops one optional derived count; subsequent reads recompute it from current evidence.
-    pub fn forget_member_count_cache(&self, operation: RoomOperationId) {
-        self.graph
-            .member_counts
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(&operation);
-    }
-
-    #[doc(hidden)]
-    pub fn causal_member_count(
-        &self,
-        operation: RoomOperationId,
-    ) -> Result<Option<u32>, GovernanceWait> {
-        let node = self
-            .graph
-            .get(operation)
-            .ok_or(GovernanceWait::Missing(vec![operation]))?;
-        Ctx::new(&self.graph, &self.cuts, self.now_ms)
-            .live_members_in_past(node)
-            .map_err(|_| GovernanceWait::Dependency)
-    }
-
     /// Test oracle for the exact scope -> (records, ORIGINAL bytes) map.
     /// The reused scoped_space test module must not expose Graph internals.
     #[cfg(test)]
@@ -675,22 +538,6 @@ impl GovernanceEvaluator {
         &self,
     ) -> std::collections::BTreeMap<Option<hub_core::ids::RoomChannelId>, (u64, u64)> {
         self.graph.totals.clone()
-    }
-
-    #[doc(hidden)]
-    pub fn member_count_frontier_is_cached(&self, operation: RoomOperationId) -> bool {
-        self.graph
-            .get(operation)
-            .is_some_and(|node| self.graph.nodes[node].checkpoint_frontier.get().is_some())
-    }
-
-    #[doc(hidden)]
-    pub fn ensure_member_count_frontier(&self, operation: RoomOperationId) -> bool {
-        let Some(node) = self.graph.get(operation) else {
-            return false;
-        };
-        self.graph.checkpoint_frontier(node);
-        true
     }
 
     /// Stores `records` and judges every record they change (see the module
@@ -1109,35 +956,17 @@ impl GovernanceEvaluator {
                 if self.deferred.contains(&node) {
                     continue;
                 }
-                let (verdict, summary, reads) = {
+                let (verdict, reads) = {
                     let ctx = Ctx::new(&self.graph, &self.cuts, self.now_ms);
                     #[cfg(test)]
                     self.graph
                         .judgments
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let verdict = ctx.judge(node);
-                    let summary = if self.graph.nodes[node].is_present() {
-                        ctx.member_summary(node, &verdict).ok()
-                    } else {
-                        None
-                    };
-                    (verdict, summary, ctx.into_reads())
+                    (verdict, ctx.into_reads())
                 };
                 self.replace_reads(node, reads);
-                let summary_changed = self.graph.nodes[node]
-                    .member_summary
-                    .as_ref()
-                    .map(|summary| (summary.fingerprint, summary.complete))
-                    != summary
-                        .as_ref()
-                        .map(|summary| (summary.fingerprint, summary.complete));
-                self.graph.nodes[node].member_summary = summary;
                 if self.graph.nodes[node].verdict == verdict {
-                    if summary_changed {
-                        for reader in self.dependents(node) {
-                            dirty.insert((self.graph.nodes[reader].depth, reader));
-                        }
-                    }
                     continue;
                 }
                 let count = changes.entry(node).or_insert(0);

@@ -10,7 +10,12 @@ import { discardInbox } from "./notifications/inboxStore";
 
 import { useCallback, useEffect, useState } from "react";
 
-import { commandErrorCode, moveDataAsideAndRestart, observeStartupPhase } from "../bridge/backend";
+import {
+  commandErrorCode,
+  moveDataAsideAndRestart,
+  observeStartupPhase,
+  recoverDataAndRestart,
+} from "../bridge/backend";
 import { safeDiagnosticCode } from "../features/feedback/feedbackModel";
 import type { OnboardingStage } from "../features/onboarding/model/deriveStage";
 import { OnboardingCard } from "../features/onboarding/OnboardingCard";
@@ -30,6 +35,10 @@ import { HubButton, type HubButtonState } from "../shared/ui/primitive/HubButton
 import { HubSpinner } from "../shared/ui/primitive/HubSpinner";
 import { HubStatus } from "../shared/ui/primitive/HubStatus";
 import { useCanonicalStore, type LoadState } from "../state/canonical/canonicalStore";
+import {
+  clearRecoveryOfferPending,
+  markRecoveryOfferPending,
+} from "./recoveryOfferSignal";
 
 /** The loading state waits this long before it shows (design-system 10.14). */
 const LOADING_SHOW_DELAY_MS = 300;
@@ -170,10 +179,14 @@ export function ErrorState({ code, onRetry }: { code: string; onRetry(): void })
   const { messages, locale } = useI18n();
   const confirm = useConfirm();
   const [retrying, setRetrying] = useState(false);
+  const [recovering, setRecovering] = useState(false);
   const [saveState, setSaveState] = useState<HubButtonState>("idle");
   // Any new startup answer (the same failure again included) ends the busy state.
   const load = useCanonicalStore((state) => state.loadState);
-  useEffect(() => setRetrying(false), [load]);
+  useEffect(() => {
+    setRetrying(false);
+    setRecovering(false);
+  }, [load]);
   const diagnosticCode = safeDiagnosticCode(code);
   const schema = code === "store_schema_reset_required";
   const known = [
@@ -214,8 +227,35 @@ export function ErrorState({ code, onRetry }: { code: string; onRetry(): void })
       }
     }, [messages.diagnostics]),
   );
+  const text = messages.recovery;
+  const recoverData = async () => {
+    setRecovering(true);
+    // The fresh start reads this flag to offer the recovery; a refused move clears it again.
+    markRecoveryOfferPending();
+    try {
+      await recoverDataAndRestart();
+    } catch (error) {
+      clearRecoveryOfferPending();
+      toast.show({
+        tone: "danger",
+        title: messages.recovery.recoverDataFailed(commandErrorCode(error)),
+      });
+      setRecovering(false);
+    }
+  };
+  // Data from a newer build keeps Update first: Recover moves it aside and only reads what this
+  // version understands, so it asks once before doing that.
+  const recoverNewerData = () => {
+    void confirm({
+      title: text.recoverNewerConfirmTitle,
+      description: text.recoverNewerConfirmDetail,
+      confirmLabel: text.recoverNewerConfirm,
+      cancelLabel: messages.common.cancel,
+    }).then((answer) => {
+      if (answer.status === "confirmed") void recoverData();
+    });
+  };
   const startFresh = async () => {
-    const text = messages.recovery;
     if (SECOND_CONFIRMATION_CODES.has(code)) {
       const first = await confirm({
         title:
@@ -252,10 +292,17 @@ export function ErrorState({ code, onRetry }: { code: string; onRetry(): void })
       },
     });
   };
+  const canMoveAside = FRESH_START_CODES.has(code);
+  const canRecover = canMoveAside || code === "store_needs_newer_app";
   return (
     <OnboardingCard
       title={title}
-      lead={<p>{detail}</p>}
+      lead={
+        <>
+          <p>{detail}</p>
+          {canMoveAside ? <p>{text.recoverDataDetail}</p> : null}
+        </>
+      }
       feedback={
         <p
           data-scope="onboarding"
@@ -270,9 +317,19 @@ export function ErrorState({ code, onRetry }: { code: string; onRetry(): void })
       actions={
         <>
           {/* Another build's schema stays refused however often it is opened again. */}
+          {canRecover ? (
+            <HubButton
+              variant={canMoveAside ? "primary" : "secondary"}
+              size="lg"
+              busy={recovering}
+              onClick={canMoveAside ? () => void recoverData() : recoverNewerData}
+            >
+              {text.recoverData}
+            </HubButton>
+          ) : null}
           {!schema && (
             <HubButton
-              variant="primary"
+              variant={canMoveAside ? "secondary" : "primary"}
               size="lg"
               busy={retrying}
               onClick={() => {
@@ -291,8 +348,8 @@ export function ErrorState({ code, onRetry }: { code: string; onRetry(): void })
           >
             {messages.diagnostics.saveLogs}
           </HubButton>
-          {FRESH_START_CODES.has(code) && (
-            <HubButton variant="danger" size="lg" onClick={startFresh}>
+          {canMoveAside && (
+            <HubButton variant="danger" size="lg" disabled={recovering} onClick={startFresh}>
               {messages.recovery.freshStart}
             </HubButton>
           )}

@@ -281,6 +281,10 @@ pub enum ScopedAttachmentTransferError {
     /// transport failure occurred.
     #[error("connecting to the provider's endpoint over iroh-blobs failed")]
     Connect,
+    /// Every pooled blob connection this account may hold is in use by
+    /// another fetch. The holder is fine; the request waits and is retried.
+    #[error("the blob connection pool is full")]
+    PoolFull,
     /// The provider refused [`iroh_blobs::ALPN`] in the handshake (D7,
     /// `PeerLacksProtocol`): its build needs to update.
     #[error("the provider's endpoint does not speak iroh-blobs; it needs to update")]
@@ -1568,12 +1572,16 @@ impl PermitPacing {
         SHARED.get_or_init(PermitPacing::default)
     }
 
-    /// When a permit request to `key` may go, booking the next slot.
+    /// When a permit request to `key` may go, booking the next slot. A
+    /// holder whose booked slot has passed is forgotten first: a request for
+    /// it would start at `now` anyway, and the map then holds only the
+    /// holders asked in the last interval.
     fn schedule(&self, key: (AccountId, DeviceId)) -> tokio::time::Instant {
         let interval =
             Duration::from_nanos(u64::from(1_000_000_000_u32 / PERMIT_REQUESTS_PER_SECOND));
         let now = tokio::time::Instant::now();
         let mut pacing = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        pacing.retain(|_, slot| *slot > now);
         let next = pacing.entry(key).or_insert(now);
         let at = (*next).max(now);
         *next = at + interval;
@@ -1727,7 +1735,7 @@ impl HolderSwarm {
                     ScopedAttachmentTransferError::PeerLacksProtocol
                 }
                 hub_net::AlpnConnectError::Connect(_) => ScopedAttachmentTransferError::Connect,
-                hub_net::AlpnConnectError::PoolFull => ScopedAttachmentTransferError::Connect,
+                hub_net::AlpnConnectError::PoolFull => ScopedAttachmentTransferError::PoolFull,
             })
     }
 }
@@ -1845,6 +1853,13 @@ impl SwarmSource for HolderSwarm {
             HolderFailure::Refused(ScopedAttachmentPermitRequestError::Refused(
                 RoomScopedAttachmentPermitRefusal::BUSY
             ))
+        )
+    }
+
+    fn waits_for_local_slot(failure: &HolderFailure) -> bool {
+        matches!(
+            failure,
+            HolderFailure::Transfer(ScopedAttachmentTransferError::PoolFull)
         )
     }
 
@@ -2102,6 +2117,42 @@ mod tests {
             times[12] - times[0] >= Duration::from_secs(1),
             "the thirteenth request waits for the next second"
         );
+    }
+
+    /// P7 5.3: the pacer forgets a holder once its booked slot has passed,
+    /// so the one process-wide map does not grow with every holder ever
+    /// asked.
+    #[tokio::test(start_paused = true)]
+    async fn permit_pacing_forgets_holders_whose_slot_has_passed() {
+        let pacing = PermitPacing::default();
+        for byte in 0..=u8::MAX {
+            pacing.schedule((account(byte), DeviceId::from_bytes([byte; 32])));
+        }
+        assert_eq!(pacing.0.lock().unwrap().len(), 256);
+        tokio::time::advance(Duration::from_millis(100)).await;
+        pacing.schedule((account(0), DeviceId::from_bytes([0; 32])));
+        assert_eq!(
+            pacing.0.lock().unwrap().len(),
+            1,
+            "only the holder just asked still has a future slot"
+        );
+    }
+
+    /// A full blob connection pool is this device's own temporary limit, not
+    /// a broken or busy holder: the swarm waits for a local slot and asks
+    /// again without spending the holder's busy budget. A real connection
+    /// failure still drops it.
+    #[test]
+    fn a_full_connection_pool_waits_instead_of_spending_the_busy_budget() {
+        let pool_full = HolderFailure::Transfer(ScopedAttachmentTransferError::PoolFull);
+        assert!(<HolderSwarm as SwarmSource>::waits_for_local_slot(
+            &pool_full
+        ));
+        assert!(!<HolderSwarm as SwarmSource>::busy(&pool_full));
+        assert!(!<HolderSwarm as SwarmSource>::rate_limited(&pool_full));
+        assert!(!<HolderSwarm as SwarmSource>::busy(
+            &HolderFailure::Transfer(ScopedAttachmentTransferError::Connect)
+        ));
     }
 
     /// P7 5.3: the pacer is shared by every fetch, so a second fetch cannot
