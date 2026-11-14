@@ -53,7 +53,9 @@ export function useMessageBody(
   const alone = useMemo(() => isOnlyAtom(document, SPACE_LINK_TAG), [document]);
   const invites = useMemo(() => inviteCardLinks(document), [document]);
   const plans = useMemo(
-    () => planEmbeds(collectLinks(document)).filter((plan) => previews || plan.kind !== "image"),
+    () => planEmbeds(collectLinks(document)).filter(
+      (plan) => previews || (plan.kind !== "image" && plan.kind !== "link"),
+    ),
     [document, previews],
   );
   const mentionsReader = useMemo(

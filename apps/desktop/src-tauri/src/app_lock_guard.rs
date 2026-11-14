@@ -66,6 +66,7 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "get_startup_phase",
     "get_startup_store_notice",
     "link_previews_get",
+    "lock_indicators",
     "lock_settings_status",
     "log_notification_gate",
     "mailbox_settings",

@@ -18,7 +18,11 @@ function setup(mode: AppLockParams["mode"] = "set", failures = 0) {
   const events: { event: string; payload: unknown }[] = [];
   const backend = createAppLockBackend({
     emit: (event, payload) => events.push({ event, payload }),
-    params: { mode, failures },
+    params: {
+      mode,
+      failures,
+      indicators: { mirroredSpaces: 0, heldBackups: 0, privateMode: false },
+    },
     pause: async () => undefined,
     now: () => now,
   });
@@ -38,10 +42,24 @@ function setup(mode: AppLockParams["mode"] = "set", failures = 0) {
 
 describe("where a preview device starts", () => {
   it("reads the URL: no password, unlocked, locked, or a fresh start with the keys sealed", async () => {
-    expect(readLockParams("")).toEqual({ mode: "none", failures: 0 });
-    expect(readLockParams("?lock=nonsense")).toEqual({ mode: "none", failures: 0 });
-    expect(readLockParams("?lock=sealed&failures=3")).toEqual({ mode: "sealed", failures: 3 });
-    expect(readLockParams("?lock=locked&failures=-2")).toEqual({ mode: "locked", failures: 0 });
+    const none = { mirroredSpaces: 0, heldBackups: 0, privateMode: false };
+    expect(readLockParams("")).toEqual({ mode: "none", failures: 0, indicators: none });
+    expect(readLockParams("?lock=nonsense")).toEqual({ mode: "none", failures: 0, indicators: none });
+    expect(readLockParams("?lock=sealed&failures=3")).toEqual({
+      mode: "sealed",
+      failures: 3,
+      indicators: none,
+    });
+    expect(readLockParams("?lock=locked&failures=-2")).toEqual({
+      mode: "locked",
+      failures: 0,
+      indicators: none,
+    });
+    expect(readLockParams("?lock=locked&mirrors=2&backups=1&private=1")).toEqual({
+      mode: "locked",
+      failures: 0,
+      indicators: { mirroredSpaces: 2, heldBackups: 1, privateMode: true },
+    });
     expect((await setup("none").status())).toMatchObject({ passwordSet: false, locked: false });
     expect((await setup("set").status())).toMatchObject({ passwordSet: true, locked: false });
     expect((await setup("locked").status())).toMatchObject({ locked: true, keysSealed: false });
@@ -53,12 +71,35 @@ describe("where a preview device starts", () => {
     expect((await status()).retryAtMs).toBe(clock() + 4_000);
   });
 
-  it("handles the five commands and no other", () => {
+  it("handles the six commands and no other", () => {
     const { backend } = setup();
-    for (const command of ["app_password_status", "app_password_set", "app_password_remove", "app_unlock", "app_lock"]) {
+    for (const command of [
+      "app_password_status",
+      "app_password_set",
+      "app_password_remove",
+      "app_unlock",
+      "app_lock",
+      "lock_indicators",
+    ]) {
       expect(backend.handles(command)).toBe(true);
     }
     expect(backend.handles("get_app_snapshot")).toBe(false);
+  });
+
+  it("answers the lock's content-free indicators (#171)", async () => {
+    const backend = createAppLockBackend({
+      emit: () => undefined,
+      params: {
+        mode: "locked",
+        failures: 0,
+        indicators: { mirroredSpaces: 3, heldBackups: 1, privateMode: true },
+      },
+    });
+    await expect(backend.invoke("lock_indicators")).resolves.toEqual({
+      mirroredSpaces: 3,
+      heldBackups: 1,
+      privateMode: true,
+    });
   });
 });
 
