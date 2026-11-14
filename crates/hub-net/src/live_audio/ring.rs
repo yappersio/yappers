@@ -243,6 +243,16 @@ mod tests {
             .collect()
     }
 
+    /// ADR 0064: the ring's one-byte codes are constants of generation 1.
+    #[test]
+    fn the_call_signal_codes_are_pinned() {
+        assert_eq!(
+            SIGNALS.map(CallSignal::code),
+            [1, 2, 3, 4, 5, 6, 7],
+            "RINGING, BUSY, ACCEPT, DECLINE, CONNECT, CANCEL, ANSWERED_ELSEWHERE"
+        );
+    }
+
     #[test]
     fn every_call_signal_round_trips_its_code() {
         for (signal, name) in [
