@@ -588,6 +588,42 @@ impl HubApp {
     }
 }
 
+/// Wipes a data directory whose store is already closed, as removing an
+/// account slot does: the keys go first, then every file, every folder Start
+/// fresh moved aside beside it, and finally the directory itself. The wipe
+/// marker makes it crash-safe: a start that finds the marker finishes the
+/// wipe through [`deadhand_start`], and a directory that cannot be removed
+/// keeps its incomplete marker for that start to retry.
+///
+/// A missing directory is already wiped. Anything that is not a real
+/// directory -- a file, a symlink or a junction -- is refused and never
+/// followed.
+pub async fn wipe_closed_data_dir(data_dir: &Path) -> Result<(), DeadhandError> {
+    match fs::symlink_metadata(data_dir) {
+        Ok(metadata) if is_real_directory(&metadata) => {}
+        Ok(_) => {
+            return Err(io_error(
+                "wipe a closed data directory",
+                data_dir,
+                std::io::Error::new(ErrorKind::InvalidInput, "not a real directory"),
+            ));
+        }
+        Err(source) if source.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(source) => return Err(io_error("read a closed data directory", data_dir, source)),
+    }
+    write_wipe_marker(data_dir)?;
+    finish_wipe(data_dir, &[]).await?;
+    match fs::remove_dir(data_dir) {
+        Ok(()) => {}
+        Err(source) if source.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(source) => return Err(io_error("remove a wiped data directory", data_dir, source)),
+    }
+    if let Some(parent) = data_dir.parent() {
+        sync_directory(parent).map_err(|source| io_error("sync directory", parent, source))?;
+    }
+    Ok(())
+}
+
 /// Runs at the start of a process, before the store in `data_dir` opens: it
 /// retries a wipe that could not delete everything after the keys were gone,
 /// finishes a wipe that was begun (by any trigger, or cut short by a crash),

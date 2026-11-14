@@ -543,6 +543,70 @@ async fn the_wipe_destroys_moved_aside_folders_and_nothing_else_beside_the_data_
     );
 }
 
+#[tokio::test]
+async fn wiping_a_closed_slot_takes_its_folder_and_its_moved_aside_siblings() {
+    let root = tempfile::tempdir().unwrap();
+    let slot = "9f3c2a1b7d4e5f60";
+    let data_dir = root.path().join(slot);
+    let moved = root.path().join(format!("{slot}.moved-20261006-141320"));
+    drop(password_account(&data_dir, "app password"));
+    drop(password_account(&moved, "old password"));
+    // Look-alikes a closed wipe must not touch.
+    let lookalike = root.path().join(format!("{slot}.moved-backup"));
+    fs::create_dir_all(&lookalike).unwrap();
+    let unrelated = root.path().join("other.moved-20261006-141320");
+    fs::create_dir_all(&unrelated).unwrap();
+
+    wipe_closed_data_dir(&data_dir).await.unwrap();
+
+    assert!(!data_dir.exists());
+    assert!(!moved.exists());
+    assert!(lookalike.exists());
+    assert!(unrelated.exists());
+}
+
+#[tokio::test]
+async fn a_closed_wipe_cut_short_at_each_crash_point_is_finished_at_the_next_start() {
+    for destroy_keys_first in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let app = password_account(directory.path(), "app password");
+        if destroy_keys_first {
+            destroy_keys(directory.path()).await.unwrap();
+        }
+        // The marker is the first durable step; a crash before or after the
+        // keys both leave this same state behind.
+        write_wipe_marker(directory.path()).unwrap();
+        drop(app);
+        if destroy_keys_first {
+            assert!(!directory.path().join("vault").exists());
+        } else {
+            assert!(directory.path().join("vault").exists());
+        }
+
+        assert_eq!(
+            deadhand_start(directory.path(), T0, &[]).await.unwrap(),
+            DeadhandStart::FinishedWipe
+        );
+        assert!(entries(directory.path()).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_closed_wipe_refuses_a_file_and_ignores_a_missing_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let missing = root.path().join("9f3c2a1b7d4e5f60");
+    wipe_closed_data_dir(&missing).await.unwrap();
+
+    let file = root.path().join("not-a-slot");
+    fs::write(&file, b"keep").unwrap();
+    assert!(
+        wipe_closed_data_dir(&file)
+            .await
+            .is_err_and(|error| matches!(error, DeadhandError::Io { .. }))
+    );
+    assert_eq!(fs::read(&file).unwrap(), b"keep");
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn the_wipe_never_follows_a_junction_with_a_moved_aside_name() {

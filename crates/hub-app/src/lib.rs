@@ -332,7 +332,7 @@ pub use content_serve::ContentServePolicyRuntime;
 pub use deadhand::{
     DEADHAND_INACTIVITY_DAYS, DeadhandError, DeadhandRecoveryProof, DeadhandSettings,
     DeadhandStart, MAX_PANIC_SHORTCUT_BYTES, deadhand_start, is_moved_aside_name,
-    remove_old_mobile_store,
+    remove_old_mobile_store, wipe_closed_data_dir,
 };
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
 pub(crate) use delivery_retry::ExactDeliveryRetryOutcome;
