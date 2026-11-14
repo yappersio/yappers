@@ -6,20 +6,26 @@ use hub_core::{
         MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_BYTES, MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_PAGES,
         assemble_account_governance_pages,
     },
-    codec::encode_canonical_body,
+    codec::{CanonicalBytes, encode_canonical_body},
     control::{PairingBody, PairingControlError},
     ids::{IrohEndpointId, PairingSessionId},
-    limits::PAIRING_SESSION_CONTROL_TTL_MS,
+    limits::{PAIRING_COMPARISON_POLL_WAIT_MS, PAIRING_SESSION_CONTROL_TTL_MS, PROFILE_CARD_BYTES},
     manifest_authority::ManifestAuthorityPage,
     message::MessageType,
     pairing::{
-        PairingAuthorizationProposal, PairingAuthorizationRequest, PairingConfirmation,
-        PairingPreAuthorizationTranscript, PairingSessionSecret,
+        PairingAuthorizationProposal, PairingAuthorizationRequest, PairingComparisonCommit,
+        PairingComparisonConfirm, PairingComparisonPending, PairingComparisonReveal,
+        PairingConfirmation, PairingPreAuthorizationTranscript, PairingSessionSecret,
+        derive_pairing_transcript_digest,
     },
     pairing_bootstrap::{
         PairingBootstrapBundle, PairingBootstrapConfirmation, PairingBootstrapEnvelope,
     },
-    wire::{PairingCarrierKind, PairingConfirmationRole},
+    profile_card::ProfileCard,
+    wire::{PairingCarrierKind, PairingConfirmationRole, PairingNonce},
+};
+use hub_crypto::pairing::{
+    PairingComparisonSecret, derive_pairing_comparison, pairing_comparison_commitment,
 };
 use hub_crypto::{
     CryptoError, DeviceEncryptionKey, EntropySource, PAIRING_EXPORTER_LABEL, PairingExporterSecret,
@@ -51,6 +57,8 @@ pub const PAIRING_DEVICE_LIMIT_CLOSE_CODE: u32 = 2;
 /// device of the approving account learns that the code was consumed instead of a generic
 /// failure. Code 3 is reserved for the T49 comparison end.
 pub const PAIRING_SESSION_FINISHED_CLOSE_CODE: u32 = 4;
+/// T49: either side ends the comparison, and with it the whole pairing session.
+pub const PAIRING_COMPARISON_ENDED_CLOSE_CODE: u32 = 3;
 
 /// Application boundary for QR-secret verification and initiator confirmation.
 ///
@@ -59,6 +67,7 @@ pub const PAIRING_SESSION_FINISHED_CLOSE_CODE: u32 = 4;
 pub trait PairingService: Send + Sync + std::fmt::Debug + 'static {
     type Pending: Send + 'static;
     type PreAuthorizationAdmission: Send + 'static;
+    type ComparisonPending: Send + 'static;
 
     /// Admits a QR transcript before authority pages can consume retained
     /// process memory. Implementations must retain enough state to make
@@ -100,6 +109,58 @@ pub trait PairingService: Send + Sync + std::fmt::Debug + 'static {
     /// P-DEVICE-CAP: the authenticated `peer` closed a connection with
     /// [`PAIRING_DEVICE_LIMIT_CLOSE_CODE`]. Only a session whose approver it is may end on it.
     fn device_limit_reached(&self, peer: AuthenticatedTransportPeer);
+
+    /// Completes the transcript for `session_id` so the handler can bind comparison frames.
+    fn comparison_transcript(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        session_id: PairingSessionId,
+    ) -> impl Future<Output = Result<PairingPreAuthorizationTranscript, PairingServiceError>> + Send;
+
+    /// Opens X1: verifies the commit against the handoff and returns the initiator nonce.
+    fn begin_comparison(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        commit: PairingComparisonCommit,
+        exporter: PairingExporterSecret,
+    ) -> impl Future<
+        Output = Result<(PairingComparisonReveal, Self::ComparisonPending), PairingServiceError>,
+    > + Send;
+
+    /// Opens the commitment with the approver nonce and derives the comparison secret.
+    fn finish_comparison(
+        &self,
+        pending: Self::ComparisonPending,
+        approver_reveal: PairingComparisonReveal,
+    ) -> Result<(), PairingServiceError>;
+
+    /// Releases an unfinished X1; the comparison cannot be re-rolled in this session.
+    fn abort_comparison(&self, pending: Self::ComparisonPending);
+
+    /// Handles one X2 frame and answers the joiner's own tag or a pending frame.
+    fn confirm_comparison(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        confirm: PairingComparisonConfirm,
+    ) -> impl Future<Output = Result<PairingComparisonAnswer, PairingServiceError>> + Send;
+
+    /// The authenticated `peer` closed with [`PAIRING_COMPARISON_ENDED_CLOSE_CODE`].
+    fn comparison_ended_by_peer(&self, peer: AuthenticatedTransportPeer);
+}
+
+/// The joiner's answer to one X2 comparison confirmation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PairingComparisonAnswer {
+    Confirmed(PairingComparisonConfirm),
+    Pending(PairingComparisonPending),
+}
+
+/// One approver-side X2 result: the joiner confirmed (its tag is verified) or is still waiting
+/// for its own person.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PairingComparisonPoll {
+    Confirmed(PairingComparisonConfirm),
+    Pending(PairingComparisonPending),
 }
 
 /// Application boundary for reconnect bootstrap, durable quarantine install,
@@ -301,6 +362,13 @@ impl<S: PairingBootstrapService> HubProtocolHandler for PairingHandler<S> {
                 );
                 Ok(())
             }
+            Err(PairingServiceError::ComparisonEnded) => {
+                connection.close(
+                    PAIRING_COMPARISON_ENDED_CLOSE_CODE.into(),
+                    b"pairing comparison ended",
+                );
+                Ok(())
+            }
             Err(error) => Err(AcceptError::from_err(error)),
         }
     }
@@ -349,16 +417,51 @@ pub(super) async fn accept_pairing_stream<S: PairingService>(
             service.device_limit_reached(peer);
             Err(PairingServiceError::DeviceLimitReached)
         }
+        Err(error) if is_comparison_ended_close(&error) => {
+            service.comparison_ended_by_peer(peer);
+            Err(PairingServiceError::ComparisonEnded)
+        }
         Err(error) => Err(error.into()),
     }
 }
 
 fn is_device_limit_close(error: &HubStreamError) -> bool {
+    is_application_close(error, PAIRING_DEVICE_LIMIT_CLOSE_CODE)
+}
+
+fn is_comparison_ended_close(error: &HubStreamError) -> bool {
+    is_application_close(error, PAIRING_COMPARISON_ENDED_CLOSE_CODE)
+}
+
+fn is_application_close(error: &HubStreamError, code: u32) -> bool {
     matches!(
         error,
         HubStreamError::Connection(iroh::endpoint::ConnectionError::ApplicationClosed(close))
-            if close.error_code.into_inner() == u64::from(PAIRING_DEVICE_LIMIT_CLOSE_CODE)
+            if close.error_code.into_inner() == u64::from(code)
     )
+}
+
+/// Turns either side's [`PAIRING_COMPARISON_ENDED_CLOSE_CODE`] into the terminal comparison
+/// error, whichever read or stream noticed the close.
+fn map_comparison_ended(mut error: PairingClientError) -> PairingClientError {
+    let closed = match &error {
+        PairingClientError::Stream(HubStreamError::Connection(closed)) => closed,
+        PairingClientError::Frame(FrameIoError::ReadHeader(ReadExactError::ReadError(
+            ReadError::ConnectionLost(closed),
+        )))
+        | PairingClientError::Frame(FrameIoError::ReadBody(ReadExactError::ReadError(
+            ReadError::ConnectionLost(closed),
+        ))) => closed,
+        _ => return error,
+    };
+    if matches!(
+        closed,
+        iroh::endpoint::ConnectionError::ApplicationClosed(close)
+            if close.error_code.into_inner() == u64::from(PAIRING_COMPARISON_ENDED_CLOSE_CODE)
+    ) {
+        error = PairingClientError::ComparisonEnded;
+    }
+    error
 }
 
 /// Turns the joiner's [`PAIRING_SESSION_FINISHED_CLOSE_CODE`] into its own terminal error,
@@ -420,6 +523,16 @@ pub(super) async fn handle_pairing_from_first<S: PairingBootstrapService>(
     pre_authorization_resources: &PairingPreAuthorizationResources,
     limits: ProtocolLimits,
 ) -> Result<(), PairingServiceError> {
+    match comparison_first_frame(first.control_kind)? {
+        Some(ComparisonFirstFrame::Commit) => {
+            return handle_comparison_commit(connection, peer, stream, first, service, limits)
+                .await;
+        }
+        Some(ComparisonFirstFrame::Confirm) => {
+            return handle_comparison_confirm(peer, stream, first, service, limits).await;
+        }
+        None => {}
+    }
     if first.control_kind == PairingCarrierKind::AUTHORIZATION_REQUEST {
         return handle_authorization_reconnect(peer, stream, first, service, limits).await;
     }
@@ -467,6 +580,90 @@ pub(super) async fn handle_pairing_from_first<S: PairingBootstrapService>(
         .finish_response(crate::resources::finish_timeout(connection))
         .await?;
     pending.acknowledge()?;
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ComparisonFirstFrame {
+    Commit,
+    Confirm,
+}
+
+/// Only a commit (X1) or a confirmation (X2) may open a comparison connection.
+fn comparison_first_frame(
+    kind: PairingCarrierKind,
+) -> Result<Option<ComparisonFirstFrame>, PairingServiceError> {
+    match kind {
+        PairingCarrierKind::COMPARISON_COMMIT => Ok(Some(ComparisonFirstFrame::Commit)),
+        PairingCarrierKind::COMPARISON_CONFIRM => Ok(Some(ComparisonFirstFrame::Confirm)),
+        PairingCarrierKind::COMPARISON_REVEAL | PairingCarrierKind::COMPARISON_PENDING => Err(
+            PairingServiceError::Body(PairingControlError::UnexpectedKind),
+        ),
+        _ => Ok(None),
+    }
+}
+
+/// X1: the approver commits, the joiner reveals its nonce, the approver opens.
+async fn handle_comparison_commit<S: PairingBootstrapService>(
+    connection: &HubConnection,
+    peer: AuthenticatedTransportPeer,
+    mut stream: crate::HubBiStream,
+    first: PairingBody,
+    service: &S,
+    limits: ProtocolLimits,
+) -> Result<(), PairingServiceError> {
+    let commit = first.decode_comparison_commit()?;
+    let transcript = service
+        .comparison_transcript(peer, commit.session_id)
+        .await?;
+    if commit.session_id != transcript.offer.session_id
+        || commit.transcript_digest
+            != derive_pairing_transcript_digest(&transcript)
+                .map_err(|_| PairingServiceError::ComparisonInvalid)?
+    {
+        return Err(PairingServiceError::ComparisonInvalid);
+    }
+    let exporter_secret = export_pairing_secret(connection, &transcript)?;
+    let (reveal, pending) = service
+        .begin_comparison(peer, commit, exporter_secret)
+        .await?;
+    let mut pending = PendingComparison::new(service, pending);
+    let response = PairingBody::from_comparison_reveal(&transcript, &reveal)?;
+    write_wire_body(stream.send_mut(), &response, limits.frame_write_timeout).await?;
+    let approver_reveal = read_pairing_body(&mut stream, limits)
+        .await?
+        .decode_comparison_reveal_for(&transcript, PairingConfirmationRole::APPROVER)?;
+    stream.require_request_end(FINISH_TIMEOUT).await?;
+    pending.finish(approver_reveal)?;
+    stream.finish_response(FINISH_TIMEOUT).await?;
+    Ok(())
+}
+
+/// X2: the approver confirms; the joiner answers with its tag or a pending frame.
+async fn handle_comparison_confirm<S: PairingBootstrapService>(
+    peer: AuthenticatedTransportPeer,
+    mut stream: crate::HubBiStream,
+    first: PairingBody,
+    service: &S,
+    limits: ProtocolLimits,
+) -> Result<(), PairingServiceError> {
+    let transcript = service
+        .comparison_transcript(peer, first.session_id)
+        .await?;
+    let confirm =
+        first.decode_comparison_confirm_for(&transcript, PairingConfirmationRole::APPROVER)?;
+    let answer = service.confirm_comparison(peer, confirm).await?;
+    let response = match answer {
+        PairingComparisonAnswer::Confirmed(confirm) => {
+            PairingBody::from_comparison_confirm(&transcript, &confirm)?
+        }
+        PairingComparisonAnswer::Pending(pending) => {
+            PairingBody::from_comparison_pending(&transcript, &pending)?
+        }
+    };
+    write_wire_body(stream.send_mut(), &response, limits.frame_write_timeout).await?;
+    stream.require_request_end(FINISH_TIMEOUT).await?;
+    stream.finish_response(FINISH_TIMEOUT).await?;
     Ok(())
 }
 
@@ -639,6 +836,39 @@ struct PendingFinalize<'a, S: PairingService> {
 struct PendingPreAuthorization<'a, S: PairingService> {
     service: &'a S,
     admission: Option<S::PreAuthorizationAdmission>,
+}
+
+struct PendingComparison<'a, S: PairingService> {
+    service: &'a S,
+    pending: Option<S::ComparisonPending>,
+}
+
+impl<'a, S: PairingService> PendingComparison<'a, S> {
+    fn new(service: &'a S, pending: S::ComparisonPending) -> Self {
+        Self {
+            service,
+            pending: Some(pending),
+        }
+    }
+
+    fn finish(
+        &mut self,
+        approver_reveal: PairingComparisonReveal,
+    ) -> Result<(), PairingServiceError> {
+        let pending = self
+            .pending
+            .take()
+            .expect("pairing comparison is consumed once");
+        self.service.finish_comparison(pending, approver_reveal)
+    }
+}
+
+impl<S: PairingService> Drop for PendingComparison<'_, S> {
+    fn drop(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            self.service.abort_comparison(pending);
+        }
+    }
 }
 
 impl<'a, S: PairingService> PendingPreAuthorization<'a, S> {
@@ -925,6 +1155,214 @@ impl PairingClient {
         };
         connection.close(0u8.into(), b"pairing authorization proposal complete");
         result.map_err(map_session_finished)
+    }
+
+    /// X1: commit to a fresh approver nonce, reveal both nonces, and derive the words.
+    pub async fn compare(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        transcript: &PairingPreAuthorizationTranscript,
+        approver_profile: Option<&ProfileCard>,
+        entropy: &mut impl EntropySource,
+    ) -> Result<PairingComparisonSecret, PairingClientError> {
+        transcript.validate_shape()?;
+        let expected_initiator = iroh_endpoint_id(transcript.offer.initiator_endpoint_id)
+            .map_err(|_| PairingClientError::EndpointMismatch)?;
+        let expected_approver = iroh_endpoint_id(transcript.challenge.approver_endpoint_id)
+            .map_err(|_| PairingClientError::EndpointMismatch)?;
+        if destination.id != expected_initiator || endpoint.id() != expected_approver {
+            return Err(PairingClientError::EndpointMismatch);
+        }
+        let digest = derive_pairing_transcript_digest(transcript)
+            .map_err(|_| PairingClientError::ComparisonInvalid)?;
+        let mut approver_nonce_bytes = [0_u8; 32];
+        entropy
+            .fill(&mut approver_nonce_bytes)
+            .map_err(CryptoError::from)?;
+        if approver_nonce_bytes.iter().all(|byte| *byte == 0) {
+            return Err(PairingClientError::ComparisonInvalid);
+        }
+        let approver_nonce = PairingNonce::from_bytes(approver_nonce_bytes);
+        let commit = PairingComparisonCommit {
+            version: hub_core::wire::WireVersion::new(),
+            session_id: transcript.offer.session_id,
+            transcript_digest: digest,
+            commitment: pairing_comparison_commitment(
+                transcript.offer.session_id,
+                digest,
+                approver_nonce,
+            ),
+            approver_profile: approver_profile
+                .map(CanonicalBytes::<ProfileCard, PROFILE_CARD_BYTES>::from_value)
+                .transpose()
+                .map_err(|_| PairingClientError::ComparisonInvalid)?,
+            ext: Default::default(),
+        };
+        let commit_body = PairingBody::from_comparison_commit(transcript, &commit)?;
+
+        let connection = self.dialer.connect(endpoint, destination).await?;
+        if connection.remote_id() != expected_initiator {
+            connection.close(1u8.into(), b"pairing comparison endpoint mismatch");
+            return Err(PairingClientError::EndpointMismatch);
+        }
+        let result = match tokio::time::timeout(self.dialer.limits().connection_timeout, async {
+            let exporter_secret = export_pairing_secret(&connection, transcript)?;
+            let approver_reveal = PairingComparisonReveal {
+                version: hub_core::wire::WireVersion::new(),
+                session_id: transcript.offer.session_id,
+                transcript_digest: digest,
+                role: PairingConfirmationRole::APPROVER,
+                nonce: approver_nonce,
+                ext: Default::default(),
+            };
+            let mut stream = connection.open_bi().await?;
+            write_wire_body(
+                stream.send_mut(),
+                &commit_body,
+                self.dialer.limits().frame_write_timeout,
+            )
+            .await?;
+            let revealed = read_pairing_body(&mut stream, self.dialer.limits())
+                .await?
+                .decode_comparison_reveal_for(transcript, PairingConfirmationRole::INITIATOR)?;
+            let approver_body = PairingBody::from_comparison_reveal(transcript, &approver_reveal)?;
+            write_wire_body(
+                stream.send_mut(),
+                &approver_body,
+                self.dialer.limits().frame_write_timeout,
+            )
+            .await?;
+            stream.finish_request()?;
+            stream.require_response_end(FINISH_TIMEOUT).await?;
+            derive_pairing_comparison(
+                &exporter_secret,
+                transcript,
+                &commit,
+                &revealed.nonce,
+                &approver_nonce,
+            )
+            .map_err(|_| PairingClientError::ComparisonInvalid)
+        })
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(PairingClientError::Timeout),
+        };
+        let result = result.map_err(map_comparison_ended);
+        connection.close(0u8.into(), b"pairing comparison complete");
+        result
+    }
+
+    /// One X2: send the approver's tag, then read the joiner's tag or a pending frame.
+    pub async fn confirm_comparison(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        transcript: &PairingPreAuthorizationTranscript,
+        secret: &PairingComparisonSecret,
+    ) -> Result<PairingComparisonPoll, PairingClientError> {
+        transcript.validate_shape()?;
+        let expected_initiator = iroh_endpoint_id(transcript.offer.initiator_endpoint_id)
+            .map_err(|_| PairingClientError::EndpointMismatch)?;
+        let expected_approver = iroh_endpoint_id(transcript.challenge.approver_endpoint_id)
+            .map_err(|_| PairingClientError::EndpointMismatch)?;
+        if destination.id != expected_initiator || endpoint.id() != expected_approver {
+            return Err(PairingClientError::EndpointMismatch);
+        }
+        let digest = derive_pairing_transcript_digest(transcript)
+            .map_err(|_| PairingClientError::ComparisonInvalid)?;
+        let tag = secret
+            .confirmation(PairingConfirmationRole::APPROVER, transcript)
+            .map_err(|_| PairingClientError::ComparisonInvalid)?;
+        let confirm = PairingComparisonConfirm {
+            version: hub_core::wire::WireVersion::new(),
+            session_id: transcript.offer.session_id,
+            transcript_digest: digest,
+            role: PairingConfirmationRole::APPROVER,
+            tag,
+            ext: Default::default(),
+        };
+        let confirm_body = PairingBody::from_comparison_confirm(transcript, &confirm)?;
+        let connection = self.dialer.connect(endpoint, destination).await?;
+        if connection.remote_id() != expected_initiator {
+            connection.close(1u8.into(), b"pairing comparison endpoint mismatch");
+            return Err(PairingClientError::EndpointMismatch);
+        }
+        let result = match tokio::time::timeout(
+            Duration::from_millis(PAIRING_COMPARISON_POLL_WAIT_MS)
+                .saturating_add(self.dialer.limits().frame_read_timeout),
+            async {
+                let mut stream = connection.open_bi().await?;
+                write_wire_body(
+                    stream.send_mut(),
+                    &confirm_body,
+                    self.dialer.limits().frame_write_timeout,
+                )
+                .await?;
+                stream.finish_request()?;
+                let response = read_pairing_body(&mut stream, self.dialer.limits()).await?;
+                let answer = match response.control_kind {
+                    PairingCarrierKind::COMPARISON_CONFIRM => {
+                        let confirm = response.decode_comparison_confirm_for(
+                            transcript,
+                            PairingConfirmationRole::INITIATOR,
+                        )?;
+                        secret
+                            .verify_confirmation(
+                                PairingConfirmationRole::INITIATOR,
+                                transcript,
+                                &confirm.tag,
+                            )
+                            .map_err(|_| PairingClientError::ComparisonInvalid)?;
+                        PairingComparisonPoll::Confirmed(confirm)
+                    }
+                    PairingCarrierKind::COMPARISON_PENDING => PairingComparisonPoll::Pending(
+                        response.decode_comparison_pending_for(transcript)?,
+                    ),
+                    _ => return Err(PairingClientError::ComparisonInvalid),
+                };
+                stream.require_response_end(FINISH_TIMEOUT).await?;
+                Ok(answer)
+            },
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(PairingClientError::Timeout),
+        };
+        let result = result.map_err(map_comparison_ended);
+        connection.close(0u8.into(), b"pairing comparison poll complete");
+        result
+    }
+
+    /// Ends the comparison and the session by closing with
+    /// [`PAIRING_COMPARISON_ENDED_CLOSE_CODE`].
+    pub async fn end_comparison(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        transcript: &PairingPreAuthorizationTranscript,
+    ) -> Result<(), PairingClientError> {
+        transcript.validate_shape()?;
+        let expected_initiator = iroh_endpoint_id(transcript.offer.initiator_endpoint_id)
+            .map_err(|_| PairingClientError::EndpointMismatch)?;
+        let expected_approver = iroh_endpoint_id(transcript.challenge.approver_endpoint_id)
+            .map_err(|_| PairingClientError::EndpointMismatch)?;
+        if destination.id != expected_initiator || endpoint.id() != expected_approver {
+            return Err(PairingClientError::EndpointMismatch);
+        }
+        let connection = self.dialer.connect(endpoint, destination).await?;
+        if connection.remote_id() != expected_initiator {
+            connection.close(1u8.into(), b"pairing comparison endpoint mismatch");
+            return Err(PairingClientError::EndpointMismatch);
+        }
+        connection.close(
+            PAIRING_COMPARISON_ENDED_CLOSE_CODE.into(),
+            b"pairing comparison ended",
+        );
+        let _ = tokio::time::timeout(FINISH_TIMEOUT, connection.closed()).await;
+        Ok(())
     }
 
     /// P-DEVICE-CAP: tells the joiner of `transcript` that this account already has its most
@@ -1232,12 +1670,13 @@ fn failed_bootstrap_delivery(installed: bool) -> PairingBootstrapDelivery {
 #[cfg(test)]
 mod tests {
     use super::{
-        PAIRING_SESSION_FINISHED_CLOSE_CODE, PairingBootstrapDelivery, PairingClientError,
-        PairingResponseDelivery, PairingService, PairingServiceError, PendingFinalize,
-        bootstrap_confirmation_read_timeout, can_accept_account_governance_page,
-        checked_governance_body_bytes, failed_bootstrap_delivery, map_session_finished,
-        pairing_confirmation_read_timeout, pairing_exchange_timeout,
-        pre_authorization_exchange_timeout, valid_account_governance_page_count,
+        ComparisonFirstFrame, PAIRING_SESSION_FINISHED_CLOSE_CODE, PairingBootstrapDelivery,
+        PairingClientError, PairingComparisonAnswer, PairingResponseDelivery, PairingService,
+        PairingServiceError, PendingFinalize, bootstrap_confirmation_read_timeout,
+        can_accept_account_governance_page, checked_governance_body_bytes, comparison_first_frame,
+        failed_bootstrap_delivery, map_session_finished, pairing_confirmation_read_timeout,
+        pairing_exchange_timeout, pre_authorization_exchange_timeout,
+        valid_account_governance_page_count,
     };
     use crate::{
         AUTHORITY_TRANSFER_HARD_MAX, AuthenticatedTransportPeer, HubProtocol, HubStreamError,
@@ -1247,7 +1686,7 @@ mod tests {
         account_governance::{
             MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_BYTES, MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_PAGES,
         },
-        control::{ControlPayload, PairingBody},
+        control::{ControlPayload, PairingBody, PairingControlError},
         governance::GovernanceRefs,
         ids::{
             AccountId, DeviceId, GovernanceOpId, ManifestAuthorityBindingId, ManifestId, PacketId,
@@ -1260,7 +1699,8 @@ mod tests {
             ManifestAuthorityCommitment, ManifestAuthorityPage, ManifestAuthoritySubject,
         },
         pairing::{
-            PairingAuthorizationProposal, PairingAuthorizationRequest, PairingConfirmation,
+            PairingAuthorizationProposal, PairingAuthorizationRequest, PairingComparisonCommit,
+            PairingComparisonConfirm, PairingComparisonReveal, PairingConfirmation,
             PairingPreAuthorizationTranscript,
         },
         wire::{Ed25519Signature, PairingCarrierKind, WireVersion},
@@ -1321,6 +1761,7 @@ mod tests {
     impl PairingService for FinalizeRecorder {
         type Pending = ();
         type PreAuthorizationAdmission = ();
+        type ComparisonPending = ();
 
         async fn admit_pre_authorization(
             &self,
@@ -1362,6 +1803,44 @@ mod tests {
         }
 
         fn device_limit_reached(&self, _: AuthenticatedTransportPeer) {}
+
+        async fn comparison_transcript(
+            &self,
+            _: AuthenticatedTransportPeer,
+            _: PairingSessionId,
+        ) -> Result<PairingPreAuthorizationTranscript, PairingServiceError> {
+            Err(PairingServiceError::Rejected)
+        }
+
+        async fn begin_comparison(
+            &self,
+            _: AuthenticatedTransportPeer,
+            _: PairingComparisonCommit,
+            _: PairingExporterSecret,
+        ) -> Result<(PairingComparisonReveal, Self::ComparisonPending), PairingServiceError>
+        {
+            Err(PairingServiceError::Rejected)
+        }
+
+        fn finish_comparison(
+            &self,
+            _: Self::ComparisonPending,
+            _: PairingComparisonReveal,
+        ) -> Result<(), PairingServiceError> {
+            Ok(())
+        }
+
+        fn abort_comparison(&self, _: Self::ComparisonPending) {}
+
+        async fn confirm_comparison(
+            &self,
+            _: AuthenticatedTransportPeer,
+            _: PairingComparisonConfirm,
+        ) -> Result<PairingComparisonAnswer, PairingServiceError> {
+            Err(PairingServiceError::Rejected)
+        }
+
+        fn comparison_ended_by_peer(&self, _: AuthenticatedTransportPeer) {}
     }
 
     #[test]
@@ -1478,6 +1957,33 @@ mod tests {
     }
 
     #[test]
+    fn comparison_frames_are_refused_as_first_frames_of_other_steps() {
+        assert_eq!(
+            comparison_first_frame(PairingCarrierKind::COMPARISON_COMMIT).unwrap(),
+            Some(ComparisonFirstFrame::Commit)
+        );
+        assert_eq!(
+            comparison_first_frame(PairingCarrierKind::COMPARISON_CONFIRM).unwrap(),
+            Some(ComparisonFirstFrame::Confirm)
+        );
+        for kind in [
+            PairingCarrierKind::COMPARISON_REVEAL,
+            PairingCarrierKind::COMPARISON_PENDING,
+        ] {
+            assert!(matches!(
+                comparison_first_frame(kind),
+                Err(PairingServiceError::Body(
+                    PairingControlError::UnexpectedKind
+                ))
+            ));
+        }
+        assert_eq!(
+            comparison_first_frame(PairingCarrierKind::PRE_AUTHORIZATION).unwrap(),
+            None
+        );
+    }
+
+    #[test]
     fn session_finished_close_maps_to_the_used_code_error() {
         use iroh::endpoint::{ApplicationClose, ConnectionError};
 
@@ -1552,6 +2058,10 @@ pub enum PairingServiceError {
     Rejected,
     #[error("pairing session already finished")]
     SessionFinished,
+    #[error("pairing comparison ended")]
+    ComparisonEnded,
+    #[error("pairing comparison proof is invalid")]
+    ComparisonInvalid,
     #[error("the approver's account already has its most devices")]
     DeviceLimitReached,
     #[error("pairing governance page sequence is empty or incomplete")]
@@ -1592,6 +2102,10 @@ pub enum PairingClientError {
     BootstrapBundleMismatch,
     #[error("pairing session already finished")]
     SessionFinished,
+    #[error("pairing comparison ended")]
+    ComparisonEnded,
+    #[error("pairing comparison proof is invalid")]
+    ComparisonInvalid,
     #[error("pairing governance provider rejected request")]
     GovernanceProviderRejected,
     #[error("pairing governance page sequence is empty or incomplete")]

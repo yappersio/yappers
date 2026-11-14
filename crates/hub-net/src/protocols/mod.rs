@@ -39,8 +39,9 @@ pub use manifest_refresh::{
 };
 pub use pairing::{
     PairingBootstrapDelivery, PairingBootstrapService, PairingClient, PairingClientError,
-    PairingGovernanceProvider, PairingHandler, PairingResponseDelivery, PairingService,
-    PairingServiceError, PreparedPairingBootstrap, PreparedPairingResponse,
+    PairingComparisonAnswer, PairingComparisonPoll, PairingGovernanceProvider, PairingHandler,
+    PairingResponseDelivery, PairingService, PairingServiceError, PreparedPairingBootstrap,
+    PreparedPairingResponse,
 };
 pub use pairing_dispatch::{PairingCombinedHandler, PairingRecoveryHandler};
 pub use pairing_recovery::{

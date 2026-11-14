@@ -22,8 +22,10 @@ use hub_core::{
     },
     pairing::{
         PairingApproverChallenge, PairingAuthorizationProposal, PairingAuthorizationRequest,
-        PairingDirectAddresses, PairingPreAuthorizationTranscript, PairingRelayUrls,
-        PairingSessionOffer, PairingSessionSecret,
+        PairingComparisonCommit, PairingComparisonConfirm, PairingComparisonPending,
+        PairingComparisonReveal, PairingDirectAddresses, PairingPreAuthorizationTranscript,
+        PairingRelayUrls, PairingSessionOffer, PairingSessionSecret,
+        derive_pairing_transcript_digest,
     },
     pairing_bootstrap::{PairingBootstrapConfirmation, PairingBootstrapEnvelope},
     pairing_recovery::{PairingRecoveryInstalled, PairingRecoveryRequest},
@@ -32,6 +34,7 @@ use hub_core::{
         PairingNonce, WireVersion,
     },
 };
+use hub_crypto::pairing::{PairingComparisonSecret, derive_pairing_comparison};
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PairingExporterSecret,
     PairingRecoveryExporterSecret, create_pairing_authorization_proposal,
@@ -40,9 +43,9 @@ use hub_crypto::{
 use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder,
     PairingBootstrapDelivery, PairingBootstrapService, PairingClient, PairingClientError,
-    PairingHandler, PairingRecoveryService, PairingRecoveryServiceError, PairingResponseDelivery,
-    PairingService, PairingServiceError, PreparedPairingBootstrap, PreparedPairingRecovery,
-    PreparedPairingResponse,
+    PairingComparisonAnswer, PairingComparisonPoll, PairingHandler, PairingRecoveryService,
+    PairingRecoveryServiceError, PairingResponseDelivery, PairingService, PairingServiceError,
+    PreparedPairingBootstrap, PreparedPairingRecovery, PreparedPairingResponse,
 };
 use iroh::SecretKey;
 use tokio::sync::Mutex;
@@ -81,6 +84,7 @@ impl fmt::Debug for ConfirmService {
 impl PairingService for ConfirmService {
     type Pending = ();
     type PreAuthorizationAdmission = ();
+    type ComparisonPending = ();
 
     async fn admit_pre_authorization(
         &self,
@@ -176,6 +180,43 @@ impl PairingService for ConfirmService {
     fn device_limit_reached(&self, peer: AuthenticatedTransportPeer) {
         self.device_limit_refusals.lock().unwrap().push(peer);
     }
+
+    async fn comparison_transcript(
+        &self,
+        _peer: AuthenticatedTransportPeer,
+        _session_id: PairingSessionId,
+    ) -> Result<PairingPreAuthorizationTranscript, PairingServiceError> {
+        Err(PairingServiceError::Rejected)
+    }
+
+    async fn begin_comparison(
+        &self,
+        _peer: AuthenticatedTransportPeer,
+        _commit: PairingComparisonCommit,
+        _exporter: PairingExporterSecret,
+    ) -> Result<(PairingComparisonReveal, Self::ComparisonPending), PairingServiceError> {
+        Err(PairingServiceError::Rejected)
+    }
+
+    fn finish_comparison(
+        &self,
+        (): Self::ComparisonPending,
+        _approver_reveal: PairingComparisonReveal,
+    ) -> Result<(), PairingServiceError> {
+        Ok(())
+    }
+
+    fn abort_comparison(&self, (): Self::ComparisonPending) {}
+
+    async fn confirm_comparison(
+        &self,
+        _peer: AuthenticatedTransportPeer,
+        _confirm: PairingComparisonConfirm,
+    ) -> Result<PairingComparisonAnswer, PairingServiceError> {
+        Err(PairingServiceError::Rejected)
+    }
+
+    fn comparison_ended_by_peer(&self, _peer: AuthenticatedTransportPeer) {}
 }
 
 impl PairingBootstrapService for ConfirmService {
@@ -187,6 +228,271 @@ impl PairingBootstrapService for ConfirmService {
         _session_id: PairingSessionId,
     ) -> Result<PairingPreAuthorizationTranscript, PairingServiceError> {
         Err(PairingServiceError::Rejected)
+    }
+
+    async fn prepare_bootstrap(
+        &self,
+        _peer: AuthenticatedTransportPeer,
+        _transcript: PairingPreAuthorizationTranscript,
+        _exporter_secret: PairingExporterSecret,
+        _envelope: PairingBootstrapEnvelope,
+    ) -> Result<PreparedPairingBootstrap<Self::BootstrapPending>, PairingServiceError> {
+        Err(PairingServiceError::Rejected)
+    }
+
+    async fn verify_bootstrap_pages(
+        &self,
+        _pending: &mut Self::BootstrapPending,
+        _pages: Vec<AccountGovernancePage>,
+    ) -> Result<(), PairingServiceError> {
+        Err(PairingServiceError::Rejected)
+    }
+
+    async fn install_bootstrap(
+        &self,
+        _pending: &mut Self::BootstrapPending,
+    ) -> Result<(), PairingServiceError> {
+        Err(PairingServiceError::Rejected)
+    }
+
+    async fn prepare_bootstrap_confirmation(
+        &self,
+        _pending: &mut Self::BootstrapPending,
+    ) -> Result<PairingBootstrapConfirmation, PairingServiceError> {
+        Err(PairingServiceError::Rejected)
+    }
+
+    fn finalize_bootstrap(
+        &self,
+        _pending: Self::BootstrapPending,
+        _delivery: PairingBootstrapDelivery,
+    ) {
+    }
+}
+
+struct ComparisonPending {
+    commit: PairingComparisonCommit,
+    initiator_nonce: PairingNonce,
+    exporter: PairingExporterSecret,
+}
+
+struct ComparisonState {
+    pending: Option<ComparisonPending>,
+    secret: Option<PairingComparisonSecret>,
+}
+
+struct ComparisonService {
+    transcript: PairingPreAuthorizationTranscript,
+    state: Arc<std::sync::Mutex<ComparisonState>>,
+    local_confirmed: Arc<AtomicU8>,
+    ended: Arc<std::sync::Mutex<Vec<AuthenticatedTransportPeer>>>,
+}
+
+impl std::fmt::Debug for ComparisonService {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ComparisonService")
+            .finish_non_exhaustive()
+    }
+}
+
+impl ComparisonService {
+    fn new(transcript: PairingPreAuthorizationTranscript) -> Self {
+        Self {
+            transcript,
+            state: Arc::new(std::sync::Mutex::new(ComparisonState {
+                pending: None,
+                secret: None,
+            })),
+            local_confirmed: Arc::new(AtomicU8::new(0)),
+            ended: Arc::new(std::sync::Mutex::new(Vec::new())),
+        }
+    }
+
+    fn transcript_for(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        session_id: PairingSessionId,
+    ) -> Result<PairingPreAuthorizationTranscript, PairingServiceError> {
+        if peer.endpoint_id() != self.transcript.challenge.approver_endpoint_id
+            || session_id != self.transcript.offer.session_id
+        {
+            return Err(PairingServiceError::Rejected);
+        }
+        Ok(self.transcript.clone())
+    }
+}
+
+impl PairingService for ComparisonService {
+    type Pending = ();
+    type PreAuthorizationAdmission = ();
+    type ComparisonPending = ();
+
+    async fn admit_pre_authorization(
+        &self,
+        _peer: AuthenticatedTransportPeer,
+        _transcript: &PairingPreAuthorizationTranscript,
+    ) -> Result<Self::PreAuthorizationAdmission, PairingServiceError> {
+        Err(PairingServiceError::Rejected)
+    }
+
+    fn abort_pre_authorization(&self, (): Self::PreAuthorizationAdmission) {}
+
+    async fn prepare(
+        &self,
+        (): Self::PreAuthorizationAdmission,
+        _peer: AuthenticatedTransportPeer,
+        _transcript: PairingPreAuthorizationTranscript,
+        _authority_pages: Vec<ManifestAuthorityPage>,
+        _exporter_secret: PairingExporterSecret,
+        _approver_confirmation: hub_core::pairing::PairingConfirmation,
+    ) -> Result<PreparedPairingResponse<Self::Pending>, PairingServiceError> {
+        Err(PairingServiceError::Rejected)
+    }
+
+    fn finalize(
+        &self,
+        (): Self::Pending,
+        _delivery: PairingResponseDelivery,
+    ) -> Result<(), PairingServiceError> {
+        Ok(())
+    }
+
+    async fn authorization_proposal(
+        &self,
+        _peer: AuthenticatedTransportPeer,
+        _request: PairingAuthorizationRequest,
+    ) -> Result<PairingAuthorizationProposal, PairingServiceError> {
+        Err(PairingServiceError::Rejected)
+    }
+
+    fn device_limit_reached(&self, _peer: AuthenticatedTransportPeer) {}
+
+    async fn comparison_transcript(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        session_id: PairingSessionId,
+    ) -> Result<PairingPreAuthorizationTranscript, PairingServiceError> {
+        self.transcript_for(peer, session_id)
+    }
+
+    async fn begin_comparison(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        commit: PairingComparisonCommit,
+        exporter: PairingExporterSecret,
+    ) -> Result<(PairingComparisonReveal, Self::ComparisonPending), PairingServiceError> {
+        self.transcript_for(peer, commit.session_id)?;
+        let digest = derive_pairing_transcript_digest(&self.transcript)
+            .map_err(|_| PairingServiceError::ComparisonInvalid)?;
+        if commit.transcript_digest != digest
+            || commit.validate_shape().is_err()
+            || self.state.lock().unwrap().pending.is_some()
+        {
+            return Err(PairingServiceError::ComparisonInvalid);
+        }
+        let initiator_nonce = PairingNonce::from_bytes([0x55; 32]);
+        self.state.lock().unwrap().pending = Some(ComparisonPending {
+            commit,
+            initiator_nonce,
+            exporter,
+        });
+        Ok((
+            PairingComparisonReveal {
+                version: WireVersion::new(),
+                session_id: self.transcript.offer.session_id,
+                transcript_digest: digest,
+                role: PairingConfirmationRole::INITIATOR,
+                nonce: initiator_nonce,
+                ext: Default::default(),
+            },
+            (),
+        ))
+    }
+
+    fn finish_comparison(
+        &self,
+        (): Self::ComparisonPending,
+        approver_reveal: PairingComparisonReveal,
+    ) -> Result<(), PairingServiceError> {
+        let mut state = self.state.lock().unwrap();
+        let pending = state
+            .pending
+            .take()
+            .ok_or(PairingServiceError::ComparisonInvalid)?;
+        let secret = derive_pairing_comparison(
+            &pending.exporter,
+            &self.transcript,
+            &pending.commit,
+            &pending.initiator_nonce,
+            &approver_reveal.nonce,
+        )
+        .map_err(|_| PairingServiceError::ComparisonInvalid)?;
+        state.secret = Some(secret);
+        Ok(())
+    }
+
+    fn abort_comparison(&self, (): Self::ComparisonPending) {
+        self.state.lock().unwrap().pending = None;
+    }
+
+    async fn confirm_comparison(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        confirm: PairingComparisonConfirm,
+    ) -> Result<PairingComparisonAnswer, PairingServiceError> {
+        self.transcript_for(peer, confirm.session_id)?;
+        let state = self.state.lock().unwrap();
+        let secret = state
+            .secret
+            .as_ref()
+            .ok_or(PairingServiceError::ComparisonInvalid)?;
+        secret
+            .verify_confirmation(
+                PairingConfirmationRole::APPROVER,
+                &self.transcript,
+                &confirm.tag,
+            )
+            .map_err(|_| PairingServiceError::ComparisonInvalid)?;
+        if self.local_confirmed.load(Ordering::SeqCst) == 0 {
+            return Ok(PairingComparisonAnswer::Pending(PairingComparisonPending {
+                version: WireVersion::new(),
+                session_id: self.transcript.offer.session_id,
+                transcript_digest: derive_pairing_transcript_digest(&self.transcript)
+                    .map_err(|_| PairingServiceError::ComparisonInvalid)?,
+                ext: Default::default(),
+            }));
+        }
+        let tag = secret
+            .confirmation(PairingConfirmationRole::INITIATOR, &self.transcript)
+            .map_err(|_| PairingServiceError::ComparisonInvalid)?;
+        Ok(PairingComparisonAnswer::Confirmed(
+            PairingComparisonConfirm {
+                version: WireVersion::new(),
+                session_id: self.transcript.offer.session_id,
+                transcript_digest: derive_pairing_transcript_digest(&self.transcript)
+                    .map_err(|_| PairingServiceError::ComparisonInvalid)?,
+                role: PairingConfirmationRole::INITIATOR,
+                tag,
+                ext: Default::default(),
+            },
+        ))
+    }
+
+    fn comparison_ended_by_peer(&self, peer: AuthenticatedTransportPeer) {
+        self.ended.lock().unwrap().push(peer);
+    }
+}
+
+impl PairingBootstrapService for ComparisonService {
+    type BootstrapPending = ();
+
+    async fn bootstrap_transcript(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        session_id: PairingSessionId,
+    ) -> Result<PairingPreAuthorizationTranscript, PairingServiceError> {
+        self.transcript_for(peer, session_id)
     }
 
     async fn prepare_bootstrap(
@@ -331,6 +637,152 @@ async fn device_limit_close_reaches_the_joiner_as_its_own_error() {
     })
     .await
     .expect("the joiner hears the device-limit refusal");
+    assert_eq!(reported.endpoint_id().as_bytes(), client.id().as_bytes());
+
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn comparison_runs_commit_reveal_open_in_order() {
+    let fixture = Fixture::new();
+    let service = ComparisonService::new(fixture.transcript.clone());
+    let state = Arc::clone(&service.state);
+    let server = EndpointConfig::new(fixture.initiator_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let handler = PairingHandler::new(service).with_recovery(server.id(), RejectRecoveryService);
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(HubProtocol::Pairing, handler)
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(fixture.approver_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+
+    let secret = PairingClient::new()
+        .compare(
+            &client,
+            router.endpoint().addr(),
+            &fixture.transcript,
+            None,
+            &mut PatternEntropy(70),
+        )
+        .await
+        .unwrap();
+    {
+        let state = state.lock().unwrap();
+        assert!(
+            state.pending.is_none(),
+            "X1 still holds its pending comparison"
+        );
+        assert_eq!(secret.words(), state.secret.as_ref().unwrap().words());
+    }
+
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn comparison_confirm_answers_pending_until_the_joiner_confirms() {
+    let fixture = Fixture::new();
+    let service = ComparisonService::new(fixture.transcript.clone());
+    let local_confirmed = Arc::clone(&service.local_confirmed);
+    let server = EndpointConfig::new(fixture.initiator_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let handler = PairingHandler::new(service).with_recovery(server.id(), RejectRecoveryService);
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(HubProtocol::Pairing, handler)
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(fixture.approver_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let secret = PairingClient::new()
+        .compare(
+            &client,
+            router.endpoint().addr(),
+            &fixture.transcript,
+            None,
+            &mut PatternEntropy(70),
+        )
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        PairingClient::new()
+            .confirm_comparison(
+                &client,
+                router.endpoint().addr(),
+                &fixture.transcript,
+                &secret,
+            )
+            .await
+            .unwrap(),
+        PairingComparisonPoll::Pending(_)
+    ));
+    local_confirmed.store(1, Ordering::SeqCst);
+    let confirmed = PairingClient::new()
+        .confirm_comparison(
+            &client,
+            router.endpoint().addr(),
+            &fixture.transcript,
+            &secret,
+        )
+        .await
+        .unwrap();
+    match confirmed {
+        PairingComparisonPoll::Confirmed(confirm) => {
+            assert_eq!(confirm.role, PairingConfirmationRole::INITIATOR);
+        }
+        PairingComparisonPoll::Pending(_) => panic!("the joiner confirmed but stayed pending"),
+    }
+
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn comparison_ended_close_code_reaches_the_service() {
+    let fixture = Fixture::new();
+    let service = ComparisonService::new(fixture.transcript.clone());
+    let ended = Arc::clone(&service.ended);
+    let server = EndpointConfig::new(fixture.initiator_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let handler = PairingHandler::new(service).with_recovery(server.id(), RejectRecoveryService);
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(HubProtocol::Pairing, handler)
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(fixture.approver_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+
+    PairingClient::new()
+        .end_comparison(&client, router.endpoint().addr(), &fixture.transcript)
+        .await
+        .unwrap();
+    let reported = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Some(peer) = ended.lock().unwrap().first().copied() {
+                break peer;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the joiner hears the comparison end");
     assert_eq!(reported.endpoint_id().as_bytes(), client.id().as_bytes());
 
     client.close().await;
