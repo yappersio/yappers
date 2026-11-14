@@ -379,15 +379,15 @@ fn unknown_close_code_decodes_and_reads_as_retry_later() {
 }
 
 #[test]
-fn a_share_decision_entry_is_an_even_unknown_kind() {
+fn a_share_decision_entry_is_an_even_known_kind() {
     let entry = decision_entry();
     assert_eq!(entry.kind, DmHistoryEntryKind::SHARE_DECISION);
     assert_eq!(entry.kind.code() % 2, 0);
     entry.validate_shape().unwrap();
-    assert!(matches!(
-        entry.decode(),
-        Err(CanonicalWireError::Unknown(UnknownPart::Kind(8)))
-    ));
+    assert_eq!(
+        entry.decode().unwrap(),
+        hub_core::dm_history::DecodedDmHistoryEntry::ShareDecision(decision())
+    );
 
     let bytes = postcard::to_allocvec(&entry).unwrap();
     let decoded: DmHistoryEntry = postcard::from_bytes(&bytes).unwrap();
