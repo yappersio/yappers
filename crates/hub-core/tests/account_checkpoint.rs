@@ -266,6 +266,19 @@ fn proof_only_bitmap_round_trips_and_refuses_bits_past_the_covered_heads() {
         encode_canonical_body(&out_of_range),
         Err(CanonicalWireError::InvalidShape { .. })
     ));
+
+    // None and an all-zero bitmap are one meaning, so a present one must mark a head.
+    let mut all_zero = checkpoint(
+        None,
+        vec![head(3, 1, 1, 4), head(3, 2, 1, 5), head(7, 1, 1, 6)],
+        0,
+        EMPTY_DIGEST,
+    );
+    all_zero.ext.proof_only = Some(AccountCheckpointProofOnlyHeads::default());
+    assert!(matches!(
+        encode_canonical_body(&all_zero),
+        Err(CanonicalWireError::InvalidShape { .. })
+    ));
 }
 
 #[test]

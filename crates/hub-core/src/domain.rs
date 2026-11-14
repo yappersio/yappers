@@ -485,6 +485,11 @@ impl CanonicalBody for AccountCheckpoint {
             ));
         }
         if let Some(proof_only) = &self.ext.proof_only {
+            if proof_only.is_empty() {
+                return Err(CanonicalShapeError::new(
+                    "a present proof-only bitmap marks at least one head",
+                ));
+            }
             proof_only.validate_against(covered.len())?;
         }
         Ok(())
