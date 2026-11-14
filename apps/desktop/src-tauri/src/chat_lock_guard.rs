@@ -22,6 +22,8 @@ pub(crate) enum TargetSpec {
     Field(&'static str, ChatLockKind),
     /// A typed target object (`kind`: `directMessage` or `spaceChannel`).
     Typed(&'static str),
+    /// A field inside a command's input object.
+    Nested(&'static str, &'static str, ChatLockKind),
 }
 
 const DM: ChatLockKind = ChatLockKind::Dm;
@@ -176,6 +178,401 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
         TargetSpec::Field("groupId", ROOM),
     ),
     ("scoped_voice_join", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_held_messages", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_approve_message", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_moderation_log", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_prune_preview", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_prune_content", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_purge_preview", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_purge_member", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_ban_member", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_delete_channel", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_delete_space", TargetSpec::Field("spaceId", ROOM)),
+    ("private_report_facts", TargetSpec::Field("spaceId", ROOM)),
+    ("private_reports", TargetSpec::Field("spaceId", ROOM)),
+    ("resolve_private_report", TargetSpec::Field("spaceId", ROOM)),
+    (
+        "submit_private_report",
+        TargetSpec::Nested("input", "spaceId", ROOM),
+    ),
+];
+
+/// #173 B7: `Free` commands that name a chat but carry nothing derived from its messages.
+/// Each reason is why the command may run while that chat is locked and the session is closed.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
+    (
+        "block_contact",
+        "relationship state only; no message content is read or changed.",
+    ),
+    (
+        "create_space_short_code",
+        "link or code metadata only; no message content.",
+    ),
+    (
+        "discard_dm_attachment_selection",
+        "pending attachment-selection bookkeeping only; no chat message is read.",
+    ),
+    (
+        "discard_space_attachment_selection",
+        "pending attachment-selection bookkeeping only; no chat message is read.",
+    ),
+    (
+        "ignore_contact",
+        "relationship state only; no message content is read or changed.",
+    ),
+    (
+        "remove_dm_attachment_selection_file",
+        "pending attachment-selection bookkeeping only; no chat message is read.",
+    ),
+    (
+        "remove_friend",
+        "relationship state only; no message content is read or changed.",
+    ),
+    (
+        "remove_ignored_request",
+        "relationship state only; no message content is read or changed.",
+    ),
+    (
+        "remove_space_attachment_selection_file",
+        "pending attachment-selection bookkeeping only; no chat message is read.",
+    ),
+    (
+        "report_delivery_status",
+        "report receipt metadata only; no message text.",
+    ),
+    (
+        "request_friend_from_space",
+        "friend-request metadata only; no message content.",
+    ),
+    (
+        "scoped_accept_ownership",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_appoint_admin",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_approve_join_request",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_archive_category",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_assign_role",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_cancel_invite",
+        "link or code metadata only; no message content.",
+    ),
+    (
+        "scoped_cancel_pending_join",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_category_permissions",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_channel_access",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_channel_permissions",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_channel_typers",
+        "presence, typing or voice metadata only; no message content.",
+    ),
+    (
+        "scoped_check_outgoing_text",
+        "word-filter settings and the caller's own draft only; no stored message.",
+    ),
+    (
+        "scoped_choose_join_history",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_clear_space_avatar",
+        "profile or Space image metadata only; no message content.",
+    ),
+    (
+        "scoped_close_ownership_offer",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_create_category",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_create_channel",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_create_group_link",
+        "link or code metadata only; no message content.",
+    ),
+    (
+        "scoped_create_invite_link",
+        "link or code metadata only; no message content.",
+    ),
+    (
+        "scoped_create_join_link",
+        "link or code metadata only; no message content.",
+    ),
+    (
+        "scoped_cut_member_use",
+        "Space metadata only; no message content.",
+    ),
+    (
+        "scoped_define_role",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_delete_role",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_deny_join_request",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_fetch_space_avatar",
+        "profile or Space image metadata only; no message content.",
+    ),
+    (
+        "scoped_grant_channel_access",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_history_policy",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_join_guard",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_join_link_text",
+        "link or code metadata only; no message content.",
+    ),
+    (
+        "scoped_join_links",
+        "link or code metadata only; no message content.",
+    ),
+    (
+        "scoped_join_policy",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_keep_own_channel_permissions",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_kick_member",
+        "membership state only; no message content.",
+    ),
+    (
+        "scoped_leave_space",
+        "membership state only; no message content.",
+    ),
+    (
+        "scoped_member_photo",
+        "profile or Space image metadata only; no message content.",
+    ),
+    (
+        "scoped_move_channel",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_move_channel_and_sync",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_offer_ownership",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_pending_join_requests",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_remove_admin",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_remove_syncing_space",
+        "local sync state only; no message content.",
+    ),
+    (
+        "scoped_rename_category",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_rename_space",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_replace_channel_access",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_request_member_cards",
+        "Space metadata only; no message content.",
+    ),
+    (
+        "scoped_retry_syncing_space",
+        "local sync state only; no message content.",
+    ),
+    (
+        "scoped_revoke_channel_access",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_revoke_join_link",
+        "link or code metadata only; no message content.",
+    ),
+    (
+        "scoped_search_space_members",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_send_pacing",
+        "channel pacing settings only; no message content.",
+    ),
+    (
+        "scoped_set_category_permission_override",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_set_channel_permission_override",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_set_history_policy",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_set_join_policy",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_set_new_member_wait",
+        "channel pacing settings only; no message content.",
+    ),
+    (
+        "scoped_set_on_screen",
+        "the on-screen marker only; no message content.",
+    ),
+    (
+        "scoped_set_slow_mode",
+        "channel pacing settings only; no message content.",
+    ),
+    (
+        "scoped_set_space_avatar",
+        "profile or Space image metadata only; no message content.",
+    ),
+    (
+        "scoped_set_space_relay_trust",
+        "relay settings only; no message content.",
+    ),
+    (
+        "scoped_set_space_relays",
+        "relay settings only; no message content.",
+    ),
+    (
+        "scoped_set_word_filter",
+        "word-filter settings and the caller's own draft only; no stored message.",
+    ),
+    (
+        "scoped_space_avatar_image",
+        "profile or Space image metadata only; no message content.",
+    ),
+    (
+        "scoped_space_bans",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_space_channels",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_space_members_by_id",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_space_members_page",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_space_moderation",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_space_presence",
+        "presence, typing or voice metadata only; no message content.",
+    ),
+    (
+        "scoped_space_relays",
+        "relay settings only; no message content.",
+    ),
+    (
+        "scoped_space_roles",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_sync_channel_permissions",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_targeted_invites",
+        "link or code metadata only; no message content.",
+    ),
+    (
+        "scoped_unassign_role",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_unban_member",
+        "membership state only; no message content.",
+    ),
+    (
+        "scoped_update_channel",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_update_role",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_voice_participants",
+        "presence, typing or voice metadata only; no message content.",
+    ),
+    (
+        "scoped_word_filter",
+        "word-filter settings and the caller's own draft only; no stored message.",
+    ),
+    (
+        "screen_share_streamers",
+        "presence, typing or voice metadata only; no message content.",
+    ),
+    (
+        "space_join_link_code",
+        "link or code metadata only; no message content.",
+    ),
+    (
+        "space_short_codes",
+        "link or code metadata only; no message content.",
+    ),
+    (
+        "unblock_contact",
+        "relationship state only; no message content is read or changed.",
+    ),
 ];
 
 /// Commands whose handler runs and removes a locked chat's content itself.
@@ -328,8 +725,6 @@ pub(crate) const FREE: &[&str] = &[
     "persist_backup_preferences",
     "prepare_friend_invite",
     "preview_content_resource_settings",
-    "private_report_facts",
-    "private_reports",
     "profile_avatar",
     "push_settings_get",
     "push_settings_set",
@@ -350,7 +745,6 @@ pub(crate) const FREE: &[&str] = &[
     "request_friend_from_space",
     "request_storage_compaction",
     "reset_revoked_device",
-    "resolve_private_report",
     "resolve_restore_account_backup_selection",
     "resolve_short_code",
     "restore_backup_available",
@@ -373,10 +767,8 @@ pub(crate) const FREE: &[&str] = &[
     "scoped_accept_ownership",
     "scoped_appoint_admin",
     "scoped_approve_join_request",
-    "scoped_approve_message",
     "scoped_archive_category",
     "scoped_assign_role",
-    "scoped_ban_member",
     "scoped_cancel_invite",
     "scoped_cancel_pending_join",
     "scoped_category_permissions",
@@ -396,13 +788,10 @@ pub(crate) const FREE: &[&str] = &[
     "scoped_create_space",
     "scoped_cut_member_use",
     "scoped_define_role",
-    "scoped_delete_channel",
     "scoped_delete_role",
-    "scoped_delete_space",
     "scoped_deny_join_request",
     "scoped_fetch_space_avatar",
     "scoped_grant_channel_access",
-    "scoped_held_messages",
     "scoped_history_policy",
     "scoped_join_guard",
     "scoped_join_link_text",
@@ -415,17 +804,12 @@ pub(crate) const FREE: &[&str] = &[
     "scoped_list_spaces",
     "scoped_member_photo",
     "scoped_mirror_spaces",
-    "scoped_moderation_log",
     "scoped_move_channel",
     "scoped_move_channel_and_sync",
     "scoped_offer_ownership",
     "scoped_pending_join_requests",
     "scoped_pending_joins",
     "scoped_preview_join",
-    "scoped_prune_content",
-    "scoped_prune_preview",
-    "scoped_purge_member",
-    "scoped_purge_preview",
     "scoped_redeem_invite_link",
     "scoped_redeem_join_link",
     "scoped_remove_admin",
@@ -522,7 +906,6 @@ pub(crate) const FREE: &[&str] = &[
     "start_account_restore_empty",
     "start_device_pairing",
     "storage_compaction_status",
-    "submit_private_report",
     "summon_main_window",
     "test_mailbox",
     "test_relay",
@@ -583,6 +966,10 @@ fn target_from_payload(spec: &TargetSpec, payload: &InvokeBody) -> Option<ChatLo
                 _ => None,
             }
         }
+        TargetSpec::Nested(object, key, kind) => payload
+            .get(*object)?
+            .get(*key)
+            .and_then(|value| target_from_value(value, *kind)),
     }
 }
 
@@ -666,6 +1053,135 @@ mod tests {
         assert!(unknown.is_empty(), "not registered: {unknown:?}");
     }
 
+    /// Every `#[tauri::command]`'s argument names, read from the crate's sources.
+    fn command_signatures() -> std::collections::BTreeMap<String, BTreeSet<String>> {
+        use std::path::Path;
+
+        fn visit(directory: &Path, files: &mut Vec<std::path::PathBuf>) -> std::io::Result<()> {
+            for entry in std::fs::read_dir(directory)? {
+                let path = entry?.path();
+                if path.is_dir() {
+                    visit(&path, files)?;
+                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                    files.push(path);
+                }
+            }
+            Ok(())
+        }
+
+        fn arguments(source: &str) -> Vec<String> {
+            let mut names = Vec::new();
+            let mut depth = 0_usize;
+            let mut start = 0_usize;
+            let mut push = |part: &str| {
+                if let Some(colon) = part.find(':') {
+                    if let Some(name) = part[..colon].split_whitespace().last() {
+                        names.push(name.to_owned());
+                    }
+                }
+            };
+            for (index, character) in source.char_indices() {
+                match character {
+                    '(' | '<' | '[' => depth += 1,
+                    ')' | '>' | ']' => depth = depth.saturating_sub(1),
+                    ',' if depth == 0 => {
+                        push(&source[start..index]);
+                        start = index + 1;
+                    }
+                    _ => {}
+                }
+            }
+            push(&source[start..]);
+            names
+        }
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        visit(&root, &mut files).expect("the command sources are readable");
+        let mut signatures = std::collections::BTreeMap::new();
+        for file in files {
+            let source = std::fs::read_to_string(&file).expect("a command source is readable");
+            let mut rest = source.as_str();
+            while let Some(marker) = rest.find("#[tauri::command]") {
+                let after = &rest[marker..];
+                let Some(function) = after.find("fn ") else {
+                    break;
+                };
+                let signature = &after[function + "fn ".len()..];
+                let name: String = signature
+                    .chars()
+                    .take_while(|character| character.is_alphanumeric() || *character == '_')
+                    .collect();
+                let Some(open) = signature.find('(') else {
+                    break;
+                };
+                let mut depth = 0_usize;
+                let mut close = None;
+                for (index, character) in signature[open..].char_indices() {
+                    match character {
+                        '(' => depth += 1,
+                        ')' => {
+                            depth = depth.saturating_sub(1);
+                            if depth == 0 {
+                                close = Some(open + index);
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let Some(close) = close else { break };
+                signatures.insert(
+                    name,
+                    arguments(&signature[open + 1..close]).into_iter().collect(),
+                );
+                rest = &after[function + "fn ".len()..];
+            }
+        }
+        signatures
+    }
+
+    /// #173 B7: a free command that names a chat must be listed with its reason.
+    #[test]
+    fn free_commands_that_name_a_chat_are_metadata_only() {
+        let signatures = command_signatures();
+        assert!(signatures.len() > 300, "the parse found the commands");
+        let chat: BTreeSet<&str> = [
+            "peerAccountId",
+            "peer_account_id",
+            "spaceId",
+            "space_id",
+            "groupId",
+            "group_id",
+        ]
+        .into_iter()
+        .collect();
+        let metadata: BTreeSet<&str> = METADATA_ONLY.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            metadata.len(),
+            METADATA_ONLY.len(),
+            "a metadata name repeats"
+        );
+        for name in FREE {
+            let Some(arguments) = signatures.get(*name) else {
+                continue;
+            };
+            if arguments
+                .iter()
+                .any(|argument| chat.contains(argument.as_str()))
+            {
+                assert!(
+                    metadata.contains(name),
+                    "{name} names a chat and is not in METADATA_ONLY"
+                );
+            }
+        }
+        for (name, reason) in METADATA_ONLY {
+            assert!(FREE.contains(name), "{name} is not a free command");
+            assert!(!reason.trim().is_empty(), "{name} needs a reason");
+        }
+    }
+
     fn payload_for(spec: &TargetSpec, dm: &str, room: &str) -> InvokeBody {
         let body = match spec {
             TargetSpec::Field(key, ChatLockKind::Dm) => serde_json::json!({ *key: dm }),
@@ -674,6 +1190,12 @@ mod tests {
                 serde_json::json!({ *key: {
                     "kind": "directMessage", "peerAccountId": dm
                 }})
+            }
+            TargetSpec::Nested(object, key, ChatLockKind::Dm) => {
+                serde_json::json!({ *object: { *key: dm } })
+            }
+            TargetSpec::Nested(object, key, ChatLockKind::Room) => {
+                serde_json::json!({ *object: { *key: room } })
             }
         };
         InvokeBody::Json(body)
