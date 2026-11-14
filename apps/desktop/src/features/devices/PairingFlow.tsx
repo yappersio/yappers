@@ -2,7 +2,14 @@ import { flushSync } from "react-dom";
 import { Link2 } from "lucide-react";
 import { useId, useRef, useState, type FormEvent } from "react";
 
-import { approvePairing, commandErrorCode, type AppSnapshot } from "../../bridge/backend";
+import {
+  answerPairingWords,
+  approvePairing,
+  commandErrorCode,
+  type AppSnapshot,
+  type PairingApprovalSnapshot,
+} from "../../bridge/backend";
+import { ComparisonWords } from "../../shared/ui/pairing/ComparisonWords";
 import { useI18n } from "../../i18n/I18nProvider";
 import { beginModalAsyncOperation } from "../../shared/utility/modalAsyncOperation";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
@@ -29,6 +36,10 @@ export function PairDeviceStatus({
   mobile,
   onClose,
   portal,
+  comparison,
+  accountId,
+  accountDisplayName,
+  onAnswerWords,
 }: {
   approved: boolean;
   busy: boolean;
@@ -36,19 +47,45 @@ export function PairDeviceStatus({
   onClose(): void;
   /** `false`: a static specimen (markup tests), rendered in place, not modal. */
   portal?: boolean;
+  comparison?: PairingApprovalSnapshot | null;
+  accountId?: string;
+  accountDisplayName?: string | null;
+  onAnswerWords?(sessionId: string, matches: boolean): void;
 }) {
   const { messages } = useI18n();
+  const words = comparison ?? null;
   return (
     <HubStatusDialog
       open
       portal={portal}
       onClose={onClose}
       size="md"
-      title={approved ? messages.devices.pairingApproved : messages.devices.pairNewDevice}
+      title={approved
+        ? messages.devices.pairingApproved
+        : words !== null
+          ? messages.devices.comparisonTitle
+          : messages.devices.pairNewDevice}
       closeLabel={messages.common.close}
-      step={approved ? "" : messages.devices.pairingConnecting}
+      step={approved || words !== null ? "" : messages.devices.pairingConnecting}
       result={approved ? messages.devices.pairingApprovedDetail : null}
-      tip={approved ? undefined : {
+      content={words !== null && accountId !== undefined ? (
+        <ComparisonWords
+          words={words.words}
+          accountLabel={messages.devices.comparisonApproverAccount}
+          accountId={accountId}
+          displayName={accountDisplayName ?? null}
+          noName={messages.devices.comparisonNoName}
+          step={words.confirmed
+            ? messages.devices.comparisonApproverConfirmed
+            : messages.devices.comparisonApproverStep}
+          confirmed={words.confirmed}
+          primary={messages.devices.comparisonMatch}
+          secondary={messages.devices.comparisonMismatch}
+          tip={<p>{messages.devices.comparisonWhyBody}</p>}
+          onAnswer={(matches) => onAnswerWords?.(words.sessionId, matches)}
+        />
+      ) : undefined}
+      tip={approved ? undefined : words !== null ? undefined : {
         label: messages.common.details,
         children: messages.devices.pairingAuthorityExplanation,
       }}
@@ -75,12 +112,16 @@ export function PairDeviceStatus({
 export function PairDeviceModal({
   sessionId,
   accountId,
+  accountDisplayName,
+  pairingApproval,
   onSnapshot,
   onClose,
   portal,
 }: {
   sessionId: number;
   accountId: string;
+  accountDisplayName: string | null;
+  pairingApproval: PairingApprovalSnapshot | null;
   onSnapshot(snapshot: AppSnapshot): void;
   onClose(): void;
   /** `false`: a static specimen (markup tests), rendered in place, not modal. */
@@ -176,9 +217,19 @@ export function PairDeviceModal({
 
   // The approval running, or its result: one shared status surface, never an inline spinner or a
   // second result block under the form.
+  function answerWords(wordsSession: string, matches: boolean) {
+    void answerPairingWords(wordsSession, matches)
+      .then(onSnapshot)
+      .catch((error: unknown) => setErrorCode(commandErrorCode(error)));
+  }
+
   if (busy || approved) {
     return <PairDeviceStatus approved={approved} busy={busy} mobile={mobile}
-      onClose={approved ? onClose : close} portal={portal} />;
+      onClose={approved ? onClose : close} portal={portal}
+      comparison={pairingApproval}
+      accountId={accountId}
+      accountDisplayName={accountDisplayName}
+      onAnswerWords={answerWords} />;
   }
 
   return (

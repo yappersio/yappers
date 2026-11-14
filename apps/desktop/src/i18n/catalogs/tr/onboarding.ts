@@ -152,6 +152,19 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   pairDeviceDetail:
     "Hesabının açık olduğu cihazla tara.",
   pairingQrCode: "Cihaz eşleştirme QR kodu",
+  comparisonTitle: "Kelimeleri karşılaştır",
+  comparisonJoinerStep: "Diğer cihazın dört kelime gösteriyor. Aynıysa devam et.",
+  comparisonJoinerAccount: "Katılacağın hesap",
+  comparisonNoName: "Ad belirlenmemiş",
+  comparisonMatch: "Aynı",
+  comparisonMismatch: "Farklı",
+  comparisonJoinerConfirmed: "Şimdi diğer cihazında onayla.",
+  comparisonWhy: "Kelimeler neden var?",
+  comparisonWhyBody:
+    "Kelimeler aynıysa iki cihazın birbiriyle konuşuyor; kodunu kopyalayan biri araya giremez. Diğer cihazda kelime yoksa \"Farklı\"yı seç.",
+  comparisonSecondApprover: "Eşleştirme durduruldu",
+  comparisonSecondApproverDetail:
+    "Bu kodu başka bir cihaz da kullanmayı denedi, eşleştirme durduruldu. Baştan başla ve yeni kodu kimseyle paylaşma.",
   pairingCode: "Eşleştirme kodu",
   copyPairingCode: "Kopyala",
   pairingCodeCopied: "Kopyalandı",
@@ -199,6 +212,11 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
         return "Diğer cihaz bulunamadı";
       case "device_limit":
         return "Cihaz sınırına ulaşıldı";
+      case "words_mismatch":
+      case "words_rejected":
+      case "words_timed_out":
+      case "second_approver":
+        return "Eşleştirme durduruldu";
       case "interrupted":
         return "Eşleştirme yarıda kaldı";
       case "sync_refused":

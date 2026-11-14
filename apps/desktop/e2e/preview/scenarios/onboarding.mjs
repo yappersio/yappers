@@ -58,6 +58,11 @@ export const ONBOARDING_SCENARIOS = [
   },
   { id: "onboarding-pairing-waiting", world: "onboarding", steps: [pickExperience, pickPrivacy, startPairing] },
   {
+    id: "onboarding-pairing-words",
+    world: "onboarding",
+    steps: [pickExperience, pickPrivacy, { kind: "pairing-script", name: "words" }, startPairing],
+  },
+  {
     id: "onboarding-pairing-device-limit",
     world: "onboarding",
     steps: [pickExperience, pickPrivacy, { kind: "pairing-script", name: "deviceLimit" }, startPairing],

@@ -114,6 +114,15 @@ export const deviceMessages = {
     "This device is no longer in your account's device list.",
   detailHelp:
     "Shows one of your devices. Revoking it signs it out of your account.",
+  comparisonTitle: "Check the words",
+  comparisonApproverStep: "The new device shows four words. Continue only if they are the same.",
+  comparisonApproverAccount: "Adding to",
+  comparisonNoName: "No name set",
+  comparisonMatch: "They match",
+  comparisonMismatch: "They don't match",
+  comparisonApproverConfirmed: "Waiting for the new device…",
+  comparisonWhyBody:
+    "Matching words mean your two devices are talking to each other, not to someone who copied your code. No words on the other device? Choose \"They don't match\".",
   pairingAuthorityExplanation:
     "The new device gets full access to your account.",
   pairingEnterCode: "Enter code instead",

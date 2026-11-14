@@ -17,7 +17,7 @@ export const ACCOUNT_RESTORE_REASONS = [
 ] as const;
 
 const READY_ACCOUNT_KEYS = ["state", "accountId", "deviceId", "deviceGeneration", "profile",
-  "friendInvite", "contacts", "devices", "isAdmin", "backupPending"];
+  "friendInvite", "contacts", "devices", "isAdmin", "backupPending", "pairingApproval"];
 const RECOVERY_ACCOUNT_KEYS = ["state", "accountId", "deviceId", "deviceGeneration",
   "backupPending"];
 const DEVICE_KEYS = ["deviceId", "deviceGeneration", "status", "isLocal", "irohEndpointId", "name",
@@ -25,6 +25,8 @@ const DEVICE_KEYS = ["deviceId", "deviceGeneration", "status", "isLocal", "irohE
 /** Each pairing state's fields besides `state` and `session_id`. */
 const PAIRING_FIELDS = {
   waiting: ["pairing_code", "expires_at_ms", "replaced_previous_session"],
+  comparing: ["words", "approver_account_id", "approver_display_name", "expires_at_ms",
+    "confirmed"],
   catching_up: [],
   installing: [],
   cancelling: [],
@@ -132,6 +134,7 @@ export function parseAppSnapshot(value: unknown): AppSnapshot {
     array(account.contacts, "Contacts").forEach(parseContact);
     assertBoolean(account.isAdmin, "Account admin");
     parseDevices(account.devices);
+    if (account.pairingApproval != null) parsePairingApproval(account.pairingApproval);
   }
   return validateRestoreSnapshot(snapshot as unknown as AppSnapshot);
 }
@@ -162,9 +165,19 @@ function parsePairing(value: unknown): void {
     assertSafeCount(pairing.expires_at_ms, "Pairing expiry");
     assertBoolean(pairing.replaced_previous_session, "Pairing replacement");
   }
+  if (state === "comparing") {
+    const words = array(pairing.words, "Comparison words");
+    if (words.length !== 4) throw new BridgeValidationError("Comparison words length");
+    words.forEach((word) => assertNonEmptyString(word, "Comparison word"));
+    assertScopedId(pairing.approver_account_id, "Comparison account");
+    assertOptionalString(pairing.approver_display_name, "Comparison display name");
+    assertSafeCount(pairing.expires_at_ms, "Comparison expiry");
+    assertBoolean(pairing.confirmed, "Comparison confirmation");
+  }
   if (state === "recovery" || state === "discard_required" || state === "failed") {
     assertClosedValue(pairing.reason,
-      ["timed_out", "source_unavailable", "device_limit", "interrupted", "sync_refused", "failed"],
+      ["timed_out", "source_unavailable", "device_limit", "words_mismatch", "words_rejected",
+        "words_timed_out", "second_approver", "interrupted", "sync_refused", "failed"],
       "Pairing failure");
   }
   if (state === "recovery") {
@@ -172,6 +185,20 @@ function parsePairing(value: unknown): void {
     assertBoolean(pairing.bootstrap_pending, "Pairing bootstrap");
   }
   if (state === "discard_required") assertBoolean(pairing.discard_started, "Pairing discard");
+}
+
+function parsePairingApproval(value: unknown): void {
+  const approval = record(value, "Pairing approval");
+  exactKeys(approval, ["sessionId", "words", "accountId", "displayName", "expiresAtMs",
+    "confirmed"], "Pairing approval");
+  assertNonEmptyString(approval.sessionId, "Pairing approval session");
+  const words = array(approval.words, "Pairing approval words");
+  if (words.length !== 4) throw new BridgeValidationError("Pairing approval words length");
+  words.forEach((word) => assertNonEmptyString(word, "Pairing approval word"));
+  assertScopedId(approval.accountId, "Pairing approval account");
+  assertOptionalString(approval.displayName, "Pairing approval name");
+  assertSafeCount(approval.expiresAtMs, "Pairing approval expiry");
+  assertBoolean(approval.confirmed, "Pairing approval confirmation");
 }
 
 function parseDevices(value: unknown): void {

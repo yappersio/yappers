@@ -31,6 +31,15 @@ function stepFields(step, startedAtMs) {
         replaced_previous_session: false,
         expires_at_ms: step.expired === true ? startedAtMs - 60_000 : startedAtMs + CODE_LIFETIME_MS,
       };
+    case "comparing":
+      return {
+        state: "comparing",
+        words: step.words,
+        approver_account_id: step.approverAccountId,
+        approver_display_name: step.approverDisplayName ?? null,
+        expires_at_ms: startedAtMs + CODE_LIFETIME_MS,
+        confirmed: step.confirmed === true,
+      };
     case "catching_up":
     case "installing":
       return { state: step.state };
@@ -107,6 +116,13 @@ export function createPairingBackend() {
       requireSession(args.sessionId);
       const script = PAIRING_SCRIPTS[session.script];
       session.index = Math.min(session.index + 1, script.length - 1);
+      return view();
+    },
+    answer_pairing_words(args) {
+      if (session === null || session.id !== args.sessionId) refuse("pairing_not_active");
+      const step = PAIRING_SCRIPTS[session.script][session.index];
+      if (step.state !== "comparing") refuse("pairing_not_active");
+      step.confirmed = args.matches === true;
       return view();
     },
     cancel_device_pairing(args) {

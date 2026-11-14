@@ -85,6 +85,8 @@ export interface HubStatusDialogProps extends HubStatusStageProps {
   onClose(): void;
   title: ReactNode;
   closeLabel: string;
+  /** Replaces the shared stage's animation and step line (the T49 words). */
+  content?: ReactNode;
   /** The one extra detail, behind one (?) in the header. */
   tip?: HubStatusTip;
   /** The action buttons, at the dialog's bottom. */
@@ -109,6 +111,7 @@ export function HubStatusDialog({
   closeLabel,
   tip,
   footer,
+  content,
   size = "sm",
   mobilePresentation = "compact",
   morphFrom,
@@ -136,7 +139,7 @@ export function HubStatusDialog({
       }
       footer={footer}
     >
-      <HubStatusStage {...stage} />
+      {content ?? <HubStatusStage {...stage} />}
     </HubDialog>
   );
 }

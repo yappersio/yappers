@@ -10,6 +10,7 @@ import { KeyRound, Link2, Plus } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 import {
+  answerPairingWords,
   cancelDevicePairing,
   commandErrorCode,
   resumeDevicePairing,
@@ -137,6 +138,11 @@ export function Onboarding({
         onCancel={() => void onSession(cancelDevicePairing, onReturnToEntry)}
         onRetry={() => void startPairing()}
         onResume={() => void onSession(resumeDevicePairing)}
+        onAnswerWords={(pairingSession, matches) => {
+          void answerPairingWords(pairingSession, matches)
+            .then(onImported)
+            .catch((cause: unknown) => setError(copy.error(commandErrorCode(cause))));
+        }}
       />
     );
   }
