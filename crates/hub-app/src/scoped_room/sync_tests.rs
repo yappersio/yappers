@@ -96,7 +96,7 @@ use hub_core::{
         RoomScopedAttachmentPermitRefusal, RoomScopedAttachmentPermitResult,
         RoomScopedAuthorityEnvelopes, RoomScopedAuthorityRequestNonce,
         RoomScopedAuthorityResponsePage, RoomScopedFrame, RoomScopedFrameKind,
-        RoomScopedObjectBatch, RoomScopedObjectPush, derive_room_scoped_gossip_topic,
+        RoomScopedObjectPush,
     },
     room_scoped_writer::{
         RoomScopedSegmentIdBody, RoomScopedWriterActionKind, RoomScopedWriterOpenedAction,
@@ -926,75 +926,6 @@ async fn a_peer_that_does_not_know_a_fork_learns_its_floor() {
     assert_eq!(
         sync::topic_heads_digest(owner.app.store(), room_id, topic).unwrap(),
         sync::topic_heads_digest(observer.app.store(), room_id, topic).unwrap()
-    );
-}
-
-/// S10: an `Objects` frame loses only the objects of a withheld topic, not
-/// the whole frame; a frame carrying nothing else is still withheld.
-#[tokio::test]
-async fn objects_frame_withholds_only_the_lost_topics_objects() {
-    let owner = TestAccount::create("s10-objects-owner").await;
-    let member = TestAccount::create("s10-objects-member").await;
-    let (room_id, channel_a) = join_space_with_members(&owner, &[&member], 1_000);
-    let channel_b = owner
-        .app
-        .scoped_rooms()
-        .create_channel(owner.device(), room_id, "second", 1_500)
-        .expect("create the second channel");
-    for (channel_id, text, at) in [(channel_a, "first", 2_000), (channel_b, "second", 2_010)] {
-        owner
-            .app
-            .scoped_rooms()
-            .send_text(owner.device(), room_id, channel_id, text, at)
-            .expect("the owner sends");
-    }
-    let payload = |channel_id: RoomChannelId| {
-        let lane = channel_lane(&owner, room_id, channel_id, owner.account_id());
-        writer_lane_payload(&owner.app, room_id, channel_id, owner.account_id(), lane).1
-    };
-    let objects_a = payload(channel_a);
-    let objects_b = payload(channel_b);
-    assert!(!objects_a.is_empty() && !objects_b.is_empty());
-    let lost = derive_room_scoped_gossip_topic(&authoring::channel_scope(room_id, channel_a))
-        .expect("derive the lost channel's topic")
-        .expect("the channel has a gossip topic");
-    let (queue, mut frames) = sync::WriterQueue::new_for_test();
-    queue.withhold_topics(&[lost]);
-    let objects =
-        RoomScopedObjectBatch::new([objects_a.clone(), objects_b.clone()].concat()).unwrap();
-    assert!(
-        queue
-            .enqueue_bulk(RoomScopedFrame {
-                version: WireVersion::new(),
-                kind: RoomScopedFrameKind::Objects { objects },
-            })
-            .unwrap()
-    );
-    let written = frames.try_recv().expect("the partial frame is queued");
-    let RoomScopedFrameKind::Objects { objects } = &written.frame.kind else {
-        panic!("expected Objects");
-    };
-    assert_eq!(objects.len(), objects_b.len());
-    assert_eq!(
-        objects
-            .as_slice()
-            .iter()
-            .map(|object| &object.commitment)
-            .collect::<Vec<_>>(),
-        objects_b
-            .iter()
-            .map(|object| &object.commitment)
-            .collect::<Vec<_>>()
-    );
-    let only_lost = RoomScopedObjectBatch::new(objects_a).unwrap();
-    assert!(
-        !queue
-            .enqueue_bulk(RoomScopedFrame {
-                version: WireVersion::new(),
-                kind: RoomScopedFrameKind::Objects { objects: only_lost },
-            })
-            .unwrap(),
-        "a frame of only withheld objects is dropped whole"
     );
 }
 
@@ -2678,12 +2609,10 @@ async fn live_edit_and_delete_reach_connected_peer() {
 /// Authors one message with a single attachment through
 /// [`super::ScopedRoomUseCases::send_with_attachments`], in a fresh source
 /// file under its own temp directory.
-// Keep source bytes, staging storage and the independently controlled author timestamp explicit.
-#[allow(clippy::too_many_arguments)]
+// Keep source bytes and the independently controlled author timestamp explicit.
 async fn send_attachment_message(
     account: &TestAccount,
     blobs: &FilesystemBlobStore,
-    staging_dir: &std::path::Path,
     room_id: RoomId,
     channel_id: RoomChannelId,
     text: &str,
@@ -2712,7 +2641,6 @@ async fn send_attachment_message(
             channel_id,
             text,
             vec![attachment],
-            staging_dir,
             now_ms,
         )
         .await
@@ -2832,11 +2760,9 @@ async fn attachment_permit_grants_member_with_channel_access() {
 
     let blobs_dir = tempfile::tempdir().unwrap();
     let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
-    let staging_dir = tempfile::tempdir().unwrap();
     let sent = send_attachment_message(
         &owner,
         &blobs,
-        staging_dir.path(),
         room_id,
         channel_id,
         "a file",
@@ -2904,11 +2830,9 @@ async fn attachment_permit_refuses_member_without_channel_access() {
 
     let blobs_dir = tempfile::tempdir().unwrap();
     let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
-    let staging_dir = tempfile::tempdir().unwrap();
     let sent = send_attachment_message(
         &owner,
         &blobs,
-        staging_dir.path(),
         room_id,
         channel_id,
         "hidden",
@@ -3012,11 +2936,9 @@ async fn attachment_permit_refuses_when_not_custodied() {
 
     let blobs_dir = tempfile::tempdir().unwrap();
     let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
-    let staging_dir = tempfile::tempdir().unwrap();
     let sent = send_attachment_message(
         &owner,
         &blobs,
-        staging_dir.path(),
         room_id,
         channel_id,
         "owner's file",
@@ -3105,11 +3027,9 @@ async fn attachment_permit_refuses_after_message_deleted() {
 
     let blobs_dir = tempfile::tempdir().unwrap();
     let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
-    let staging_dir = tempfile::tempdir().unwrap();
     let sent = send_attachment_message(
         &owner,
         &blobs,
-        staging_dir.path(),
         room_id,
         channel_id,
         "going away",
@@ -3349,11 +3269,9 @@ async fn attachment_permit_request_grants_with_provider_endpoint() {
 
     let blobs_dir = tempfile::tempdir().unwrap();
     let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
-    let staging_dir = tempfile::tempdir().unwrap();
     let sent = send_attachment_message(
         &owner,
         &blobs,
-        staging_dir.path(),
         room_id,
         channel_id,
         "a file",
@@ -3422,11 +3340,9 @@ async fn a_granted_attachment_permit_marks_its_session_serving_until_its_hold_en
 
     let blobs_dir = tempfile::tempdir().unwrap();
     let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
-    let staging_dir = tempfile::tempdir().unwrap();
     let sent = send_attachment_message(
         &owner,
         &blobs,
-        staging_dir.path(),
         room_id,
         channel_id,
         "a file",
@@ -3525,11 +3441,9 @@ async fn a_session_serving_its_peer_a_transfer_outlives_the_zero_target_reconcil
         .unwrap();
     let blobs_dir = tempfile::tempdir().unwrap();
     let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
-    let staging_dir = tempfile::tempdir().unwrap();
     let sent = send_attachment_message(
         &owner,
         &blobs,
-        staging_dir.path(),
         room_id,
         channel_id,
         "a file",
@@ -3626,11 +3540,9 @@ async fn attachment_permit_request_returns_typed_refusal() {
 
     let blobs_dir = tempfile::tempdir().unwrap();
     let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
-    let staging_dir = tempfile::tempdir().unwrap();
     let sent = send_attachment_message(
         &owner,
         &blobs,
-        staging_dir.path(),
         room_id,
         channel_id,
         "hidden",
@@ -3751,16 +3663,8 @@ async fn unsolicited_and_duplicate_attachment_permit_responses_are_ignored() {
 
     let blobs_dir = tempfile::tempdir().unwrap();
     let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
-    let staging_dir = tempfile::tempdir().unwrap();
     let sent = send_attachment_message(
-        &owner,
-        &blobs,
-        staging_dir.path(),
-        room_id,
-        channel_id,
-        "a file",
-        b"hello",
-        1_100,
+        &owner, &blobs, room_id, channel_id, "a file", b"hello", 1_100,
     )
     .await;
     let reference = attachment_reference(&owner, room_id, channel_id, sent.operation_id);
@@ -3869,11 +3773,9 @@ async fn attachment_permit_grant_survives_a_cold_epoch_key_cache() {
 
     let blobs_dir = tempfile::tempdir().unwrap();
     let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
-    let staging_dir = tempfile::tempdir().unwrap();
     let sent = send_attachment_message(
         &owner,
         &blobs,
-        staging_dir.path(),
         room_id,
         channel_id,
         "still here",
@@ -3951,11 +3853,9 @@ async fn retry_after_partial_download_still_redeems_a_fresh_permit() {
 
     let blobs_dir = tempfile::tempdir().unwrap();
     let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
-    let staging_dir = tempfile::tempdir().unwrap();
     let sent = send_attachment_message(
         &owner,
         &blobs,
-        staging_dir.path(),
         room_id,
         channel_id,
         "a file",

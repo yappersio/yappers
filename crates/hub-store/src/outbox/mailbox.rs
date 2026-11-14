@@ -146,7 +146,6 @@ impl OutboxRepository<'_> {
             )),
             Some(input.expected_frontier),
             None,
-            None,
             Some(EnqueueEffects {
                 profile_publication: None,
                 archive: None,
@@ -176,7 +175,6 @@ impl OutboxRepository<'_> {
             },
             None,
             Some(input.expected_frontier),
-            None,
             None,
             Some(EnqueueEffects {
                 profile_publication: None,
@@ -227,7 +225,6 @@ impl OutboxRepository<'_> {
             },
             None,
             Some(expected_frontier),
-            None,
             None,
             Some(EnqueueEffects {
                 profile_publication,

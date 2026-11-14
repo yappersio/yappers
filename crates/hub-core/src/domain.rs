@@ -14,10 +14,11 @@ use crate::{
     ids::{AccountId, DeviceId, IrohEndpointId, OperationId, RoomId, RoomOperationId},
     limits::{
         ABOUT_STATUS_BYTES, ACCOUNT_CHECKPOINT_BYTES, ACCOUNT_CHECKPOINT_COVERED_HEADS,
-        ACCOUNT_OPERATION_BODY_BYTES, ACCOUNT_OPERATION_CAUSAL_REFS, DISPLAY_NAME_BYTES,
-        PROFILE_BANNER_KEY_BYTES, PROFILE_EXTENSION_BYTES, PROFILE_SMALL_AVATAR_BYTES,
-        SIGNED_OP_DOMAIN_PAYLOAD_BYTES, SMALL_EXTENSION_BYTES, SPACE_DIRECTORY_BOOTSTRAP_HINTS,
-        SPACE_DIRECTORY_JOINED_BYTES, SPACE_DIRECTORY_LEFT_BYTES,
+        ACCOUNT_CHECKPOINT_PROOF_ONLY_BITMAP_BYTES, ACCOUNT_OPERATION_BODY_BYTES,
+        ACCOUNT_OPERATION_CAUSAL_REFS, DISPLAY_NAME_BYTES, PROFILE_BANNER_KEY_BYTES,
+        PROFILE_EXTENSION_BYTES, PROFILE_SMALL_AVATAR_BYTES, SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
+        SMALL_EXTENSION_BYTES, SPACE_DIRECTORY_BOOTSTRAP_HINTS, SPACE_DIRECTORY_JOINED_BYTES,
+        SPACE_DIRECTORY_LEFT_BYTES,
     },
     profile_avatar::ProfileAvatarBlobRef,
     wire::{AccountOperationKind, SpaceDirectoryLeftReason, WireVersion},
@@ -31,6 +32,71 @@ pub type ProfileSmallAvatar = BoundedBytes<PROFILE_SMALL_AVATAR_BYTES>;
 /// The source selectors one account checkpoint covers, strictly sorted by selector.
 pub type AccountCheckpointCoveredHeads =
     BoundedVec<AccountCheckpointCoveredHead, ACCOUNT_CHECKPOINT_COVERED_HEADS>;
+
+/// Rule H (AP-5): the covered-head indexes whose head operation a checkpoint carries as proof
+/// only. Bit `index % 8` of byte `index / 8` marks covered head `index`, least-significant bit
+/// first. A checkpoint covers at most [`ACCOUNT_CHECKPOINT_COVERED_HEADS`] heads, so the bitmap
+/// marks every one of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct AccountCheckpointProofOnlyHeads([u8; ACCOUNT_CHECKPOINT_PROOF_ONLY_BITMAP_BYTES]);
+
+impl AccountCheckpointProofOnlyHeads {
+    /// Marks `index`; returns false when the index is past the bitmap.
+    pub fn mark(&mut self, index: usize) -> bool {
+        let Some(byte) = self.0.get_mut(index / 8) else {
+            return false;
+        };
+        *byte |= 1 << (index % 8);
+        true
+    }
+
+    #[must_use]
+    pub fn contains(&self, index: usize) -> bool {
+        self.0
+            .get(index / 8)
+            .is_some_and(|byte| byte & (1 << (index % 8)) != 0)
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.iter().all(|byte| *byte == 0)
+    }
+
+    /// The marked indexes below `covered_len`, ascending.
+    pub fn indexes(&self, covered_len: usize) -> impl Iterator<Item = usize> + '_ {
+        self.0
+            .iter()
+            .enumerate()
+            .flat_map(move |(byte_index, byte)| {
+                (0..8).filter_map(move |bit| {
+                    let index = byte_index * 8 + bit;
+                    (index < covered_len && byte & (1 << bit) != 0).then_some(index)
+                })
+            })
+    }
+
+    /// Refuses a bitmap with a bit at or above the checkpoint's `covered_len`.
+    pub fn validate_against(&self, covered_len: usize) -> Result<(), CanonicalShapeError> {
+        if self.0.iter().enumerate().any(|(byte_index, byte)| {
+            (0..8).any(|bit| byte & (1 << bit) != 0 && byte_index * 8 + bit >= covered_len)
+        }) {
+            return Err(CanonicalShapeError::new(
+                "proof-only bits must be below the covered heads",
+            ));
+        }
+        Ok(())
+    }
+}
+
+extensions! {
+    pub struct AccountCheckpointExt {
+        /// Rule H (AP-5): covered-head indexes whose head operation the container carries as
+        /// proof only. Such an operation proves the head but is never a current operation.
+        /// Critical: a reader that does not know the field would pin the wrong current set.
+        1 => proof_only: AccountCheckpointProofOnlyHeads,
+    }
+}
 
 /// C25: the built-in backdrop a profile shows as its banner, by its catalog key: 1 to
 /// [`PROFILE_BANNER_KEY_BYTES`] bytes of lowercase ASCII letters, digits and hyphens. It names a
@@ -203,7 +269,7 @@ pub struct AccountCheckpoint {
     pub covered: AccountCheckpointCoveredHeads,
     pub current_count: u64,
     pub current_digest: [u8; 32],
-    pub ext: OpaqueExtensions,
+    pub ext: AccountCheckpointExt,
 }
 
 impl AccountCheckpoint {
@@ -417,6 +483,14 @@ impl CanonicalBody for AccountCheckpoint {
             return Err(CanonicalShapeError::new(
                 "covered head generation and sequence must be nonzero",
             ));
+        }
+        if let Some(proof_only) = &self.ext.proof_only {
+            if proof_only.is_empty() {
+                return Err(CanonicalShapeError::new(
+                    "a present proof-only bitmap marks at least one head",
+                ));
+            }
+            proof_only.validate_against(covered.len())?;
         }
         Ok(())
     }

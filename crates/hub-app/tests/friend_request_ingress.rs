@@ -2938,6 +2938,4 @@ mod current_admission;
 mod friend_packet_authority_tests;
 #[path = "friend_request_ingress/proofless_runtime_tests.rs"]
 mod proofless_runtime_tests;
-#[path = "friend_request_ingress/stream_control_tests.rs"]
-mod stream_control_tests;
 mod support;

@@ -10,6 +10,7 @@
 
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
+    domains::{SignatureDomain, signature_preimage},
     ids::IrohEndpointId,
     push::{
         PUSH_GATEWAY_KEY_ID_BYTES, PUSH_REGISTRATION_PADDED_BYTES, PushGatewayKeyId,
@@ -30,8 +31,6 @@ use crate::{
 
 const REGISTRATION_INFO: &[u8] = b"hub.push-registration.v1";
 const GATEWAY_KEY_ID_CONTEXT: &str = "hub.push-gateway-key-id.v1";
-/// What a mailbox's signature over a wake batch body is prefixed with.
-pub const PUSH_WAKE_BATCH_SIGNATURE_DOMAIN: &[u8] = b"hub.push-wake-batch.v1";
 
 /// The id a gateway key is named by in registrations.
 #[must_use]
@@ -148,7 +147,8 @@ pub fn open_push_registration(
 /// The message a mailbox signs for a wake batch whose canonical body is `body`.
 #[must_use]
 pub fn push_wake_batch_signing_message(body: &[u8]) -> Vec<u8> {
-    [PUSH_WAKE_BATCH_SIGNATURE_DOMAIN, body].concat()
+    signature_preimage(SignatureDomain::PushWakeBatch, body)
+        .expect("a bounded wake batch fits its signature transcript")
 }
 
 /// `signed`'s body, once its signature by the mailbox it names checks out.
@@ -231,6 +231,32 @@ mod tests {
         assert_eq!(
             open_push_registration(&restored, mailbox, &sealed).unwrap(),
             fcm
+        );
+    }
+
+    #[test]
+    fn maximal_tokens_fit_the_padded_registration() {
+        use hub_core::push::{MAX_PUSH_TOKEN_BYTES, MAX_PUSH_VOIP_TOKEN_BYTES};
+        let gateway = PushGatewaySecret::generate(&mut Counter(1)).unwrap();
+        let mailbox = IrohEndpointId::from_bytes([7; 32]);
+        let plain = PushRegistrationPlain {
+            version: WireVersion::new(),
+            platform: PushPlatform::APNS,
+            environment: PushEnvironment::PRODUCTION,
+            token: BoundedBytes::new(vec![0x51; MAX_PUSH_TOKEN_BYTES]).unwrap(),
+            voip_token: Some(BoundedBytes::new(vec![0x52; MAX_PUSH_VOIP_TOKEN_BYTES]).unwrap()),
+            created_at_ms: 1_700_000_000_000,
+            ext: PushRegistrationPlainExt::default(),
+        };
+        let sealed =
+            seal_push_registration(gateway.public_key(), mailbox, &plain, &mut Counter(3)).unwrap();
+        assert_eq!(
+            sealed.ciphertext.len(),
+            SEALED_PUSH_REGISTRATION_CIPHERTEXT_BYTES
+        );
+        assert_eq!(
+            open_push_registration(&gateway, mailbox, &sealed).unwrap(),
+            plain
         );
     }
 

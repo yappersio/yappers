@@ -740,7 +740,6 @@ async fn a_read_only_channel_refuses_a_members_attachment_send() {
     let blobs = FilesystemBlobStore::load(blob_dir.path())
         .await
         .expect("load a blob store");
-    let staging_dir = tempfile::tempdir().expect("create a staging directory");
     let source_dir = tempfile::tempdir().expect("create a source directory");
     let source_path = source_dir.path().join("proposal.txt");
     std::fs::write(&source_path, b"may I attach this?").expect("write a test source file");
@@ -760,7 +759,6 @@ async fn a_read_only_channel_refuses_a_members_attachment_send() {
             news,
             "may I?",
             vec![attachment],
-            staging_dir.path(),
             2_100,
         )
         .await;

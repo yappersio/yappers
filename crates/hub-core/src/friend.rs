@@ -17,7 +17,6 @@ use crate::{
     packet::{PacketEnvelope, PacketShapeError},
     receipt::Receipt,
     sender_authority::{ArtifactAuthorityCarrier, ArtifactSubject},
-    stream::is_stream_control_content_type,
     wire::{PacketKind, PayloadClass, WireVersion},
 };
 
@@ -88,9 +87,7 @@ impl FriendDecisionBody {
 
 impl FriendPacketBody {
     pub fn validate_immutable_shape(&self) -> Result<(), FriendCarrierError> {
-        let payload_class = if is_stream_control_content_type(self.packet.content_type.as_str())
-            || is_audio_control_content_type(self.packet.content_type.as_str())
-        {
+        let payload_class = if is_audio_control_content_type(self.packet.content_type.as_str()) {
             PayloadClass::SESSION_CONTROL
         } else {
             PayloadClass::INLINE

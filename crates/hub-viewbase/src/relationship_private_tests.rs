@@ -9,9 +9,7 @@ use hub_core::{
     },
     relationship_policy::{
         ContactBlocked, ContactUnblocked, PrivateOperationParents, PrivateRelationshipParents,
-        PrivateRelationshipPolicyBody, PrivateRelationshipPolicyPayload,
-        RelationshipLaneOverflowWitnessBody, RelationshipLaneOverflowWitnessHash,
-        RelationshipLaneOverflowed, RequestIgnored, derive_relationship_lane_overflow_witness_hash,
+        PrivateRelationshipPolicyBody, PrivateRelationshipPolicyPayload, RequestIgnored,
     },
     wire::{DeviceOperationKind, Ed25519Signature, PrivateRelationshipPolicyCode, WireVersion},
 };
@@ -21,9 +19,9 @@ use crate::{
         RelationshipPairInput, RelationshipPairReduction, reduce_relationship_pair,
     },
     relationship_private::{
-        PrivateRelationshipOverflowPolicy, PrivateRelationshipPolicyBufferReason,
-        PrivateRelationshipPolicyInput, PrivateRelationshipPolicyKind,
-        PrivateRelationshipPolicyRejectionReason, reduce_private_relationship_policies,
+        PrivateRelationshipPolicyBufferReason, PrivateRelationshipPolicyInput,
+        PrivateRelationshipPolicyKind, PrivateRelationshipPolicyRejectionReason,
+        reduce_private_relationship_policies,
     },
     source::AcceptedSourceOperation,
 };
@@ -202,49 +200,6 @@ fn relationship_private_block_stands_when_its_named_request_is_gone() {
 }
 
 #[test]
-fn relationship_private_signed_overflow_needs_no_local_witness() {
-    let local = account(1);
-    let peer = account(2);
-    let pair = empty_pair(local, peer);
-    let device_id = DeviceId::from_bytes([4; 32]);
-    let event_ids = (1..=65)
-        .map(|marker| RelationshipEventId::from_bytes([marker; 32]))
-        .collect::<Vec<_>>();
-    let witness =
-        RelationshipLaneOverflowWitnessBody::from_candidate(peer, local, device_id, 1, &event_ids)
-            .unwrap();
-    let witness_hash = derive_relationship_lane_overflow_witness_hash(&witness).unwrap();
-    let accepted = lane_overflow(local, peer, device_id, 1, witness_hash, 1);
-    let independent_denial = lane_overflow(
-        local,
-        peer,
-        device_id,
-        1,
-        RelationshipLaneOverflowWitnessHash::from_bytes([8; 32]),
-        2,
-    );
-
-    let result = reduce(local, peer, &[&accepted, &independent_denial], &pair);
-
-    assert!(result.accepted().iter().any(|policy| {
-        policy.operation_id == operation_id(&accepted)
-            && policy.kind == PrivateRelationshipPolicyKind::LaneOverflow
-            && matches!(
-                &policy.overflow,
-                Some(PrivateRelationshipOverflowPolicy::Lane(body))
-                    if body.device_id == device_id && body.device_generation == 1
-            )
-    }));
-    assert!(
-        result
-            .accepted()
-            .iter()
-            .any(|policy| policy.operation_id == operation_id(&independent_denial))
-    );
-    assert!(result.rejected().is_empty());
-}
-
-#[test]
 fn relationship_private_malformed_policy_is_visible_unscoped() {
     let local = account(1);
     let peer = account(2);
@@ -361,33 +316,6 @@ fn unblock(
         })
         .unwrap(),
         operation_parents,
-        vec![],
-    )
-}
-
-fn lane_overflow(
-    local: AccountId,
-    peer: AccountId,
-    device_id: DeviceId,
-    device_generation: u32,
-    witness_hash: RelationshipLaneOverflowWitnessHash,
-    marker: u8,
-) -> AcceptedSourceOperation {
-    policy(
-        local,
-        marker,
-        PrivateRelationshipPolicyCode::LANE_OVERFLOW,
-        encode_canonical_body(&RelationshipLaneOverflowed {
-            ext: Default::default(),
-            version: WireVersion::new(),
-            event_account: peer,
-            peer_account: local,
-            device_id,
-            device_generation,
-            witness_hash,
-        })
-        .unwrap(),
-        vec![],
         vec![],
     )
 }

@@ -1,12 +1,15 @@
 // The requests this device sent (#35), in the Spaces list (the dashboard, or the empty Spaces
-// page): each Space it asked to join by name and avatar, "Waiting for approval" with Cancel
-// request (asked first), or "Request declined" with Dismiss. Text left, the button right. The
-// row stays a row; opening it shows the same state on the shared status layout (#184): the look's
-// large animation, one step line, and Cancel request or Dismiss at the bottom. Nothing renders
-// while there are none.
+// page) and in the desktop dock: each Space it asked to join by name and avatar, "Waiting for a
+// member" while nobody answered the link (#165), "Waiting for approval" once the link device
+// stored it, or "Request declined" with Dismiss. Text left, the button right. The row stays a row;
+// opening it shows the same state on the shared status layout (#184): the look's large animation,
+// one step line, and Cancel request or Dismiss at the bottom. Nothing renders while there are
+// none. `PendingJoinStatusHost` mounts once (in the switcher's host) so a dock row can open it.
 
 import { Hourglass, XCircle } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useStore } from "zustand";
+import { createStore } from "zustand/vanilla";
 
 import type { ScopedPendingJoin } from "../../bridge/scopedJoinBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
@@ -42,6 +45,13 @@ export function ScopedPendingJoinsView({ joins }: { joins: readonly ScopedPendin
   );
 }
 
+/** What a pending request's row and status say now. */
+function pendingJoinState(join: Pick<ScopedPendingJoin, "status" | "waitingForMember">,
+  text: { pendingJoinWaiting: string; pendingJoinWaitingForMember: string; pendingJoinDeclined: string }): string {
+  if (join.status === "declined") return text.pendingJoinDeclined;
+  return join.waitingForMember ? text.pendingJoinWaitingForMember : text.pendingJoinWaiting;
+}
+
 /** One request's state on the shared status layout (#184); a static specimen with `portal={false}`. */
 export function PendingJoinStatus({
   join,
@@ -72,11 +82,11 @@ export function PendingJoinStatus({
       mobilePresentation="compact"
       title={<span data-user-text="" dir="auto">{name}</span>}
       closeLabel={messages.common.close}
-      step={declined ? "" : text.pendingJoinWaiting}
+      step={declined ? "" : pendingJoinState(join, text)}
       result={declined ? text.pendingJoinDeclined : null}
       tip={declined ? undefined : {
         label: messages.common.details,
-        children: text.joinRequestSentDetail,
+        children: join.waitingForMember ? text.joinQueuedDetail : text.joinRequestSentDetail,
       }}
       dismissLocked={busy}
       busy={busy}
@@ -89,33 +99,69 @@ export function PendingJoinStatus({
   );
 }
 
-function PendingJoinRow({ join }: { join: ScopedPendingJoin }) {
+/** The status of one request, opened from anywhere (the dock, the Spaces list). */
+const pendingStatus = createStore<{ spaceId: string | null }>(() => ({ spaceId: null }));
+
+/** Opens the status of this device's pending join for `spaceId`. */
+export function openPendingJoinStatus(spaceId: string): void {
+  pendingStatus.setState({ spaceId });
+}
+
+/** Mounts once; renders the open pending join's status while the request exists. */
+export function PendingJoinStatusHost() {
+  const spaceId = useStore(pendingStatus, (state) => state.spaceId);
+  const join = useScopedPendingJoins().find((candidate) => candidate.spaceId === spaceId) ?? null;
+  useEffect(() => {
+    if (spaceId !== null && join === null) pendingStatus.setState({ spaceId: null });
+  }, [join, spaceId]);
+  if (join === null) return null;
+  return <PendingJoinStatusController join={join} onClose={() => pendingStatus.setState({ spaceId: null })} />;
+}
+
+function PendingJoinStatusController({ join, onClose }: { join: ScopedPendingJoin; onClose(): void }) {
+  const { busy, letGo } = usePendingJoinCancel(join);
+  return <PendingJoinStatus join={join} open busy={busy} onClose={onClose}
+    onCancel={() => void letGo().then((gone) => { if (gone) onClose(); })} />;
+}
+
+function usePendingJoinCancel(join: ScopedPendingJoin) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
   const confirm = useConfirm();
   const [busy, setBusy] = useState(false);
-  const [statusOpen, setStatusOpen] = useState(false);
-  const name = join.spaceName ?? text.pendingJoinUnnamed;
   const declined = join.status === "declined";
+  const name = join.spaceName ?? text.pendingJoinUnnamed;
 
-  async function letGo() {
+  async function letGo(): Promise<boolean> {
     if (!declined) {
       const answer = await confirm({ title: text.pendingJoinCancelTitle(name), description: text.pendingJoinCancelDescription,
         confirmLabel: text.pendingJoinCancel, tone: "danger" });
-      if (answer.status !== "confirmed") return;
+      if (answer.status !== "confirmed") return false;
     }
     setBusy(true);
     try {
       await cancelScopedPendingJoin(join.spaceId, join.requestedAtMs);
+      return true;
     } catch (error) {
       toast.show({ tone: "danger", title: text.errorMessage(commandErrorCode(error)), dedupeKey: `pending-join:${join.spaceId}` });
+      return false;
     } finally {
       setBusy(false);
     }
   }
 
+  return { busy, declined, name, letGo };
+}
+
+function PendingJoinRow({ join }: { join: ScopedPendingJoin }) {
+  const { messages } = useI18n();
+  const text = messages.scopedSpaces;
+  const { busy, declined, name, letGo } = usePendingJoinCancel(join);
+  const [statusOpen, setStatusOpen] = useState(false);
+
   return (
     <li data-scope="pending-joins" data-part="row" data-status={join.status}
+      data-waiting-for-member={join.waitingForMember ? "" : undefined}
       className="hub-has-scope hub-scope-pending-joins hub-has-part hub-part-row">
       <button type="button" data-scope="pending-joins" data-part="open" aria-haspopup="dialog"
         className="hub-has-scope hub-scope-pending-joins hub-has-part hub-part-open"
@@ -126,7 +172,7 @@ function PendingJoinRow({ join }: { join: ScopedPendingJoin }) {
           <b data-user-text="" dir="auto">{name}</b>
           <span data-scope="pending-joins" data-part="status" className="hub-has-scope hub-scope-pending-joins hub-has-part hub-part-status">
             {declined ? <XCircle aria-hidden="true" size={14} /> : <Hourglass aria-hidden="true" size={14} />}
-            {declined ? text.pendingJoinDeclined : text.pendingJoinWaiting}
+            {pendingJoinState(join, text)}
           </span>
         </span>
       </button>

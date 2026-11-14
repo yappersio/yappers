@@ -29,7 +29,7 @@ use hub_core::{
         CheckpointEntry, CheckpointList, CheckpointStubCommitment, checkpoint_pages,
         checkpoint_root,
     },
-    ids::{RoomChannelId, RoomOperationId},
+    ids::{AccountId, RoomChannelId, RoomOperationId},
     limits::{GOVERNANCE_CHECKPOINT_DUE_BYTES, GOVERNANCE_CHECKPOINT_DUE_RECORDS},
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
@@ -62,28 +62,12 @@ pub struct CheckpointDigest {
     pub state_root: [u8; 32],
     pub stub_count: u32,
     pub stub_root: [u8; 32],
-    /// Live members in the recomputed state, local metadata outside the commitments.
-    /// Loading a seeded digest does not recompute its covered history.
-    pub members: u32,
 }
 
-/// A digest's stored length: two counters, three commitments, then the
-/// member count.
-const DIGEST_BYTES: usize = 8 + 8 + 3 * (4 + 32) + 4;
+/// A digest's stored length: two counters and three commitments.
+const DIGEST_BYTES: usize = 8 + 8 + 3 * (4 + 32);
 
 impl CheckpointDigest {
-    /// A Space's live members require a founding record on their own chain and a state row.
-    /// These signed commitments bound unsigned local metadata without replaying history.
-    /// Channel digests must not use this Space-only check.
-    #[must_use]
-    pub fn validated_space_members(&self) -> Option<u32> {
-        Some(self.members).filter(|members| {
-            *members > 0
-                && *members <= self.covered_chains
-                && *members <= self.state_rows
-                && u64::from(*members) <= self.covered_records
-        })
-    }
     /// The digest as the governance checkpoints table stores it.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -98,7 +82,6 @@ impl CheckpointDigest {
             bytes.extend_from_slice(&count.to_be_bytes());
             bytes.extend_from_slice(root);
         }
-        bytes.extend_from_slice(&self.members.to_be_bytes());
         bytes
     }
 
@@ -120,7 +103,6 @@ impl CheckpointDigest {
             state_root: root_at(56)?,
             stub_count: u32_at(88)?,
             stub_root: root_at(92)?,
-            members: u32_at(DIGEST_BYTES - 4)?,
         })
     }
 
@@ -328,12 +310,21 @@ fn coverage(
     (records, covered_bytes, chains, root)
 }
 
-pub(super) fn precheck(
+/// What a checkpoint's own causal past covers.
+pub(super) struct Coverage {
+    records: u64,
+    bytes: u64,
+    chains: u32,
+    root: [u8; 32],
+}
+
+/// Measures `node`'s own causal past, taking a restored boundary's counts
+/// when this device verified it before.
+pub(super) fn coverage_of(
     graph: &Graph,
     node: NodeId,
     action: &RoomGovernanceCheckpointAction,
-    base: (u64, u64),
-) -> Option<crate::ScopedRejectReason> {
+) -> Coverage {
     let (records, bytes, chains, root) = if restored_boundary_matches(graph, node, action) {
         let digest = graph.nodes[node]
             .digest
@@ -349,15 +340,71 @@ pub(super) fn precheck(
         let (covered, stubs) = covered_with_stubs(graph, &[node], false);
         coverage(graph, &covered, &stubs)
     };
-    if records.saturating_sub(base.0) < GOVERNANCE_CHECKPOINT_DUE_RECORDS
-        && bytes.saturating_sub(base.1) < GOVERNANCE_CHECKPOINT_DUE_BYTES
-    {
-        Some(crate::ScopedRejectReason::CheckpointNotDue)
-    } else if chains != action.covered_chains || root != action.covered_root {
+    let _ = graph.nodes[node].covered.set((records, bytes));
+    Coverage {
+        records,
+        bytes,
+        chains,
+        root,
+    }
+}
+
+/// Whether `coverage` lies a due number of records or bytes above `base`.
+pub(super) fn due(coverage: &Coverage, base: (u64, u64)) -> bool {
+    coverage.records.saturating_sub(base.0) >= GOVERNANCE_CHECKPOINT_DUE_RECORDS
+        || coverage.bytes.saturating_sub(base.1) >= GOVERNANCE_CHECKPOINT_DUE_BYTES
+}
+
+/// Whether the covered roots equal the action's.
+pub(super) fn precheck(
+    coverage: &Coverage,
+    action: &RoomGovernanceCheckpointAction,
+) -> Option<crate::ScopedRejectReason> {
+    if coverage.chains != action.covered_chains || coverage.root != action.covered_root {
         Some(crate::ScopedRejectReason::CheckpointMismatch)
     } else {
         None
     }
+}
+
+/// The two record and byte coverage bases over `checkpoints`: the greatest
+/// over those whose author is `author`, whatever their verdict, and the
+/// greatest over those with effect. Only the first can make a checkpoint of
+/// `author` `Reject`; another member's effective checkpoint can only make it
+/// `NoEffect`, and one without effect raises neither.
+pub(super) fn due_bases(
+    graph: &Graph,
+    checkpoints: impl IntoIterator<Item = NodeId>,
+    author: AccountId,
+) -> ((u64, u64), (u64, u64)) {
+    let mut own = (0, 0);
+    let mut effective = (0, 0);
+    for node in checkpoints {
+        let record = &graph.nodes[node];
+        let counts = covered_counts(graph, node);
+        if record.author() == author {
+            own = (own.0.max(counts.0), own.1.max(counts.1));
+        }
+        if record.verdict.is_effective() {
+            effective = (effective.0.max(counts.0), effective.1.max(counts.1));
+        }
+    }
+    (own, effective)
+}
+
+/// How many records and bytes `node`'s own causal past covers, from its
+/// judgment, its digest, or measured now without replaying its governance.
+pub(super) fn covered_counts(graph: &Graph, node: NodeId) -> (u64, u64) {
+    if let Some(counts) = graph.nodes[node].covered.get() {
+        return *counts;
+    }
+    if let Some(digest) = graph.nodes[node].digest.get() {
+        return (digest.covered_records, digest.covered_bytes);
+    }
+    let (covered, stubs) = covered_with_stubs(graph, &[node], false);
+    let (records, bytes, _, _) = coverage(graph, &covered, &stubs);
+    let _ = graph.nodes[node].covered.set((records, bytes));
+    (records, bytes)
 }
 
 /// How many checkpoint digests a graph keeps by covered root.
@@ -381,8 +428,7 @@ fn digest(
     }
     drop(cache);
 
-    let mut evaluator =
-        GovernanceEvaluator::new(scope.room_id, u64::MAX).with_member_cap(graph.member_cap);
+    let mut evaluator = GovernanceEvaluator::new(scope.room_id, u64::MAX);
     evaluator.graph.nested = true;
     let (judged, judged_stubs) = judged_from(graph, covered, covered_stubs);
     evaluator.seed_stubs(
@@ -417,7 +463,6 @@ fn digest(
             .collect(),
     );
     let state = evaluator.state();
-    let members = u32::try_from(state.members().count()).unwrap_or(u32::MAX);
     let state_entries = match scope.channel_id {
         Some(channel_id) => state.channel_checkpoint_entries(channel_id),
         None => state.space_checkpoint_entries(),
@@ -435,7 +480,6 @@ fn digest(
         state_root,
         stub_count,
         stub_root,
-        members,
     };
     cache = graph
         .checkpoint_digests
@@ -592,27 +636,36 @@ impl GovernanceEvaluator {
     }
 
     /// The previous checkpoint a checkpoint of the Space's scope (`channel`
-    /// `None`) or of `channel`'s authority scope written now names, when one
-    /// is due (P-SPACE-CHECKPOINTS section 3, slice SC5): `Some(None)` for
-    /// the scope's first, `None` while fewer than
+    /// `None`) or of `channel`'s authority scope written by `author` now
+    /// names, when one is due (P-SPACE-CHECKPOINTS section 3, slice SC5):
+    /// `Some(None)` for the scope's first, `None` while fewer than
     /// `GOVERNANCE_CHECKPOINT_DUE_RECORDS` records and
-    /// `GOVERNANCE_CHECKPOINT_DUE_BYTES` lie above the newest effective one.
-    /// O(1) but for the scope's checkpoints, never a scan of its records.
+    /// `GOVERNANCE_CHECKPOINT_DUE_BYTES` lie above the component-wise greatest
+    /// coverage of the effective checkpoints and the checkpoints `author`
+    /// wrote, whatever their verdict. Only the author's own checkpoints can
+    /// make a checkpoint not due (`Reject`); another member's effective
+    /// checkpoint can only make it `NoEffect`. O(1) but for the scope's
+    /// checkpoints, never a scan of its records.
     #[must_use]
     pub fn checkpoint_due(
         &self,
         channel: Option<RoomChannelId>,
+        author: AccountId,
     ) -> Option<Option<RoomOperationId>> {
         // Seeded originals remain part of the record and byte counts: a stub
         // keeps its original's measured body length.
         let (records, bytes) = self.graph.totals.get(&channel).copied().unwrap_or_default();
-        let newest = self.newest_checkpoint(channel);
-        let (base_records, base_bytes) = newest
-            .map(|(_, digest)| (digest.covered_records, digest.covered_bytes))
-            .unwrap_or_default();
+        let subject = SubjectId::of(&checkpoint_subject(channel));
+        let checkpoints = self.graph.bucket(Watch::Subject(subject)).iter().copied();
+        let (own, effective) = due_bases(&self.graph, checkpoints, author);
+        let base_records = own.0.max(effective.0);
+        let base_bytes = own.1.max(effective.1);
         let due = records.saturating_sub(base_records) >= GOVERNANCE_CHECKPOINT_DUE_RECORDS
             || bytes.saturating_sub(base_bytes) >= GOVERNANCE_CHECKPOINT_DUE_BYTES;
-        due.then(|| newest.map(|(operation_id, _)| operation_id))
+        due.then(|| {
+            self.newest_checkpoint(channel)
+                .map(|(operation_id, _)| operation_id)
+        })
     }
 
     /// The newest effective checkpoint of the Space's scope (`channel`

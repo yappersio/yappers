@@ -30,7 +30,6 @@ use hub_core::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
     },
     receipt::ReceiptUnsigned,
-    relationship_store::RelationshipQuarantineFrontier,
     view::{
         ContactView, RelationshipEventProvenance, RelationshipFreezeGovernanceIds,
         RelationshipGovernanceHeads,
@@ -1195,7 +1194,6 @@ fn install_accepted_checkpoint(store: &Store, fixture: &Fixture) {
             account_id: fixture.account,
             governance_heads: AccountGovernanceHeads::new(Vec::new()).unwrap(),
             source_heads: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
-            quarantine: RelationshipQuarantineFrontier::empty(fixture.account).unwrap(),
             documents: AccountDocumentFrontiers::new(vec![AccountDocumentFrontier {
                 document_id: descriptor.derive_document_id().unwrap(),
                 descriptor,

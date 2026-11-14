@@ -75,7 +75,6 @@ fn reconstructs_exact_authorization_anchor_after_unrelated_governance_and_persis
         request: &request,
         governance: Some(&current),
         manifests: &catalog,
-        quarantine: RelationshipLaneQuarantine::default(),
         freeze_openings: std::sync::Arc::from([]),
     });
     assert_eq!(node.status(), &RelationshipRequestStatus::Accepted);
@@ -159,7 +158,6 @@ fn deriving_the_author_anchor_after_freeze_retains_history_without_admitting_pen
         request: &request,
         governance: Some(&current),
         manifests: &catalog,
-        quarantine: RelationshipLaneQuarantine::default(),
         freeze_openings: std::sync::Arc::from([]),
     });
     assert_eq!(

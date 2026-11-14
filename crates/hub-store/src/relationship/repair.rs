@@ -159,9 +159,6 @@ fn rebuild_inner(database: &redb::Database) -> Result<bool, RelationshipStoreErr
             };
             let lane = lanes.entry((account, selector)).or_default();
             lane.insert(event_id, event);
-            if lane.len() > hub_core::limits::RELATIONSHIP_LANE_EVENTS {
-                return Err(RelationshipStoreError::LaneOverflowRequiresQuarantine);
-            }
         }
     }
     // Compute and validate every expected cache before changing a table.

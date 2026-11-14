@@ -244,8 +244,6 @@ pub enum OutboxStoreError {
     PeerGovernance(#[from] crate::PeerGovernanceStoreError),
 
     #[error(transparent)]
-    StreamSession(#[from] crate::StreamSessionStoreError),
-    #[error(transparent)]
     AudioSession(#[from] crate::AudioSessionStoreError),
     #[error(transparent)]
     MessageArchive(#[from] crate::MessageArchiveStoreError),
@@ -382,7 +380,6 @@ mod tests {
             derive_peer_governance_evidence_set_hash,
         },
         receipt::ReceiptUnsigned,
-        relationship_store::RelationshipQuarantineFrontier,
         view::{
             ContactView, RelationshipEventProvenance, RelationshipFreezeGovernanceIds,
             RelationshipGovernanceHeads, SpaceDirectoryViews, TrustedSourceHeads,
@@ -1637,7 +1634,6 @@ mod tests {
                 account_id: local_account,
                 governance_heads: AccountGovernanceHeads::new(Vec::new()).unwrap(),
                 source_heads: TrustedSourceHeads::new(Vec::new()).unwrap(),
-                quarantine: RelationshipQuarantineFrontier::empty(local_account).unwrap(),
                 documents: AccountDocumentFrontiers::new(vec![AccountDocumentFrontier {
                     document_id,
                     descriptor,

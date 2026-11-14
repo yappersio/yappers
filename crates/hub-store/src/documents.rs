@@ -1886,7 +1886,7 @@ fn encode_persisted_document(
     Ok(encoded)
 }
 
-fn decode_document(
+pub(crate) fn decode_document(
     key_account_id: AccountId,
     key_document_id: DocumentId,
     encoded: &[u8],
@@ -2172,7 +2172,9 @@ fn document_key(account_id: AccountId, document_id: DocumentId) -> [u8; DOCUMENT
     key
 }
 
-fn decode_document_key(key: &[u8]) -> Result<(AccountId, DocumentId), DocumentStoreError> {
+pub(crate) fn decode_document_key(
+    key: &[u8],
+) -> Result<(AccountId, DocumentId), DocumentStoreError> {
     if key.len() != DOCUMENT_KEY_BYTES {
         return Err(DocumentStoreError::Corrupt(
             "document key length is invalid",

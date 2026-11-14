@@ -19,8 +19,9 @@ use hub_core::{
     limits::{PAIRING_BOOTSTRAP_CATALOG_PAGE_RECORDS, PAIRING_BOOTSTRAP_GOVERNANCE_PAGE_RECORDS},
     pairing::{PairingPreAuthorizationTranscript, derive_pairing_transcript_digest},
     pairing_bootstrap::{
-        PairingBootstrapBundle, PairingBootstrapCatchUpPlan, PairingBootstrapDocumentHint,
-        PairingBootstrapDocuments, PairingBootstrapHash, derive_pairing_bootstrap_hash,
+        PairingBootstrapBundle, PairingBootstrapBundleExt, PairingBootstrapCatchUpPlan,
+        PairingBootstrapDocumentHint, PairingBootstrapDocuments, PairingBootstrapHash,
+        derive_pairing_bootstrap_hash,
     },
     pairing_recovery::{PairingRecoveryDeviceSelector, PairingRecoveryRequest},
     wire::WireVersion,
@@ -386,7 +387,7 @@ impl PairingBootstrapSource {
         .ok()?;
         let pages = self.paginate(request, &closure, &envelopes)?;
         let assembled = assemble_account_governance_pages(request, &pages).ok()?;
-        if assembled.envelopes != envelopes || assembled.closure != closure {
+        if assembled.envelopes.as_slice() != envelopes.as_slice() || assembled.closure != closure {
             return None;
         }
         Some(pages)
@@ -554,7 +555,17 @@ fn build_bundle(
     };
 
     Ok(PairingBootstrapBundle {
-        ext: Default::default(),
+        // Rule G (AP-5): the joiner starts from this device's sticky anchor, so it applies the
+        // account's current checkpoints rather than refusing them at generation one.
+        ext: PairingBootstrapBundleExt {
+            anchor_core_generation: Some(
+                store
+                    .account_views()
+                    .anchor_generation(account_id)
+                    .map_err(|_| PairingBootstrapSourceError::InvalidBootstrap)?,
+            ),
+            ..Default::default()
+        },
         version: WireVersion::new(),
         session_id,
         transcript_digest,

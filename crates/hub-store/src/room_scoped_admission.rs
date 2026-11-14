@@ -1294,6 +1294,7 @@ impl Store {
     /// instead of failing; an operation without one is refused before
     /// anything is written. The caller prunes only operations a retained
     /// one may name, never a head. A repeated prune deletes nothing new.
+    /// Freeze decision 2026-11-13: must gain no production caller before finality ships (P-SPACE-CHECKPOINTS, "Freeze decisions").
     pub fn prune_room_scoped_operations(
         &self,
         scope_id: RoomScopeId,

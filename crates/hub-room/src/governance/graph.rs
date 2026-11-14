@@ -28,8 +28,7 @@ use hub_core::{
 use super::{
     GovernanceRejectReason, GovernanceVerdict, GovernanceWait,
     checkpoint::CheckpointDigest,
-    member_count::{MemberChains, MemberFrontierViews, MemberSummary},
-    member_count_cache::MemberCountCache,
+    member_chains::MemberChains,
     stub::Stub,
     subject::{self, SubjectId},
 };
@@ -129,7 +128,10 @@ pub(super) struct Node {
     /// A checkpoint's recomputation at its causal frontier, once a judgment
     /// asked for it (P-SPACE-CHECKPOINTS): fixed, since its past is.
     pub(super) digest: OnceLock<CheckpointDigest>,
-    pub(super) member_summary: Option<MemberSummary>,
+    /// How many records and bytes a checkpoint's own causal past covers,
+    /// measured by its judgment even when it has no effect: what a later
+    /// checkpoint's due check subtracts.
+    pub(super) covered: OnceLock<(u64, u64)>,
 }
 
 impl Node {
@@ -281,14 +283,7 @@ thread_local! {
 /// Every stored record, indexed.
 #[derive(Default)]
 pub(super) struct Graph {
-    /// Local admission verdict cap, inherited by checkpoint recomputations.
-    pub(super) member_cap: usize,
     pub(super) member_chains: MemberChains,
-    pub(super) member_counts: Mutex<BTreeMap<RoomOperationId, MemberCountCache>>,
-    pub(super) dirty_member_counts: Mutex<BTreeSet<RoomOperationId>>,
-    pub(super) member_count_walks: std::sync::atomic::AtomicU64,
-    pub(super) member_count_cache_hits: std::sync::atomic::AtomicU64,
-    pub(super) member_count_visits: std::sync::atomic::AtomicU64,
     /// Checkpoint digests by the root of the records they cover, the most
     /// recent first (verified-6 H3): a checkpoint covering a frontier
     /// already digested -- its author's own draft, a concurrent one --
@@ -321,8 +316,6 @@ pub(super) struct Graph {
     /// the scale measurements.
     #[cfg(test)]
     pub(super) max_clock_entries: std::sync::atomic::AtomicU64,
-    pub(super) member_frontier_views: Mutex<MemberFrontierViews>,
-    pub(super) member_point_queries: std::sync::atomic::AtomicU64,
     pub(super) nodes: Vec<Node>,
     pub(super) by_id: BTreeMap<RoomOperationId, NodeId>,
     pub(super) chains: Vec<Chain>,
@@ -539,7 +532,7 @@ impl Graph {
             verdict: GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new())),
             removed: false,
             digest: seeded_digest.map_or_else(OnceLock::new, OnceLock::from),
-            member_summary: None,
+            covered: OnceLock::new(),
         });
         self.by_id.insert(operation_id, node);
         let offered_link = match &self.nodes[node].action {
@@ -790,15 +783,6 @@ impl Graph {
         record.self_leaves_seen = Vec::new();
         record.self_denials_seen = Vec::new();
         record.verdict = GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new()));
-        record.member_summary = None;
-        self.member_counts
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&operation_id);
-        self.dirty_member_counts
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&operation_id);
     }
 
     /// How many slots removed records hold ([`Graph::remove`]).
@@ -1139,14 +1123,12 @@ impl Graph {
             _ => return,
         };
         let chain = record.chain;
-        let seq = record.seq();
         if let Some(account) = founder {
             self.member_chains.record_founder(account, chain);
         }
         if let Some(account) = denied {
             self.member_chains.record_denier(account, chain);
         }
-        self.member_chains.record_marker(chain, seq, node);
     }
 
     /// `node`'s newest losses seen, by id, ascending.

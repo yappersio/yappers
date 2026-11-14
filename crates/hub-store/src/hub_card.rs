@@ -31,7 +31,7 @@ use crate::{
 
 pub(crate) mod local_route;
 mod state;
-mod stored;
+pub(crate) mod stored;
 use stored::{decode_stored_value, decode_value};
 
 use state::{

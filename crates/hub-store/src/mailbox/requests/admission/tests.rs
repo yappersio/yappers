@@ -66,7 +66,6 @@ pub(in crate::mailbox::requests) fn projection_with_relationships(
             account_id: local,
             governance_heads: BoundedVec::new(evidence.governance_frontier().to_vec()).unwrap(),
             source_heads: base.snapshot().id_body.source_heads.clone(),
-            quarantine: evidence.quarantine_frontier().clone(),
             documents: BoundedVec::new(
                 evidence
                     .documents()

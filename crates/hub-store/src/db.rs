@@ -330,23 +330,8 @@ impl Store {
     }
 
     #[must_use]
-    pub fn stream_sessions(&self) -> crate::StreamSessionRepository<'_> {
-        crate::StreamSessionRepository::new(self)
-    }
-
-    #[must_use]
     pub fn audio_sessions(&self) -> crate::AudioSessionRepository<'_> {
         crate::AudioSessionRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn stream_resumes(&self) -> crate::StreamResumeRepository<'_> {
-        crate::StreamResumeRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn stream_resume_tickets(&self) -> crate::StreamResumeTicketRepository<'_> {
-        crate::StreamResumeTicketRepository::new(self)
     }
 
     /// The database to use now, never waiting for a reopen (see
@@ -505,11 +490,24 @@ impl Drop for Store {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static DURABLE_WRITES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many durable writes began since the last call, for tests that bound commits.
+#[cfg(test)]
+pub(crate) fn take_durable_writes_for_test() -> u64 {
+    DURABLE_WRITES.with(|count| count.replace(0))
+}
+
 /// A write transaction on disk before its commit returns, with every commit before it
 /// (two-phase, quick repair): the one setup every durable store write uses. The bot swarm's
 /// write churn (`swarm_hooks`) counts it at its caller.
 #[cfg_attr(feature = "swarm-hooks", track_caller)]
 pub(crate) fn durable_write(database: &redb::Database) -> StoreResult<redb::WriteTransaction> {
+    #[cfg(test)]
+    DURABLE_WRITES.with(|count| count.set(count.get() + 1));
     #[cfg(feature = "swarm-hooks")]
     let site = std::panic::Location::caller();
     let mut write = database.begin_write()?;

@@ -59,23 +59,27 @@ pub(super) struct DesktopSpaceRelayTrust {
     rooms: Mutex<BTreeMap<RoomId, Vec<String>>>,
 }
 
+/// The trusted Spaces a stored file holds, keeping the same bounds the open applies.
+fn parse_rooms(saved: BTreeMap<String, Vec<String>>) -> BTreeMap<RoomId, Vec<String>> {
+    saved
+        .into_iter()
+        .filter_map(|(key, relays)| {
+            let room = parse_scoped_room_id(&key).ok()?;
+            let valid = *room.as_bytes() != [0; 32]
+                && key == encode_id(room.as_bytes())
+                && !relays.is_empty()
+                && relays.len() <= MAX_TRUSTED_RELAYS_PER_SPACE;
+            valid.then_some((room, relays))
+        })
+        .take(MAX_TRUSTED_SPACES)
+        .collect()
+}
+
 impl DesktopSpaceRelayTrust {
     pub(super) fn open(data_dir: &Path) -> Self {
         let path = data_dir.join(FILE);
         let rooms = match read_settings_file::<BTreeMap<String, Vec<String>>>(&path) {
-            Ok(saved) => saved
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|(key, relays)| {
-                    let room = parse_scoped_room_id(&key).ok()?;
-                    let valid = *room.as_bytes() != [0; 32]
-                        && key == encode_id(room.as_bytes())
-                        && !relays.is_empty()
-                        && relays.len() <= MAX_TRUSTED_RELAYS_PER_SPACE;
-                    valid.then_some((room, relays))
-                })
-                .take(MAX_TRUSTED_SPACES)
-                .collect(),
+            Ok(saved) => parse_rooms(saved.unwrap_or_default()),
             Err(error) => {
                 tracing::warn!(%error, "Space relay trust could not be read; trusting none");
                 BTreeMap::new()
@@ -85,6 +89,31 @@ impl DesktopSpaceRelayTrust {
             path,
             rooms: Mutex::new(rooms),
         }
+    }
+
+    /// Imports a salvaged file through its typed reader, refusing one with any invalid entry;
+    /// writes through the one save path and makes the rooms current.
+    pub(super) fn import_salvaged(&self, from: &Path) -> bool {
+        let Ok(Some(saved)) = read_settings_file::<BTreeMap<String, Vec<String>>>(from) else {
+            return false;
+        };
+        if saved.len() > MAX_TRUSTED_SPACES {
+            return false;
+        }
+        let expected = saved.len();
+        let rooms = parse_rooms(saved);
+        if rooms.len() != expected {
+            return false;
+        }
+        let stored: BTreeMap<String, &Vec<String>> = rooms
+            .iter()
+            .map(|(room, relays)| (encode_id(room.as_bytes()), relays))
+            .collect();
+        if write_settings_file(&self.path, &stored).is_err() {
+            return false;
+        }
+        *self.rooms.lock_unpoisoned() = rooms;
+        true
     }
 
     pub(super) fn current(&self) -> BTreeMap<RoomId, Vec<String>> {

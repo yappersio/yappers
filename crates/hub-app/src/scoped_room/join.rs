@@ -400,7 +400,7 @@ pub(super) async fn establish_and_join_scoped_session_outcome(
         } = opening.kind
         {
             return Err(ScopedJoinError::ClosedByPeer {
-                code: code.code(),
+                code: code.reader_code().code(),
                 retry_after_ms,
             });
         }
@@ -931,7 +931,7 @@ async fn run_issuer_join(
                     retry_after_ms,
                 } => {
                     return Err(ScopedJoinError::ClosedByPeer {
-                        code: code.code(),
+                        code: code.reader_code().code(),
                         retry_after_ms,
                     });
                 }
@@ -951,7 +951,7 @@ async fn run_issuer_join(
             retry_after_ms,
         } => {
             return Err(ScopedJoinError::ClosedByPeer {
-                code: code.code(),
+                code: code.reader_code().code(),
                 retry_after_ms,
             });
         }
@@ -1073,7 +1073,7 @@ async fn finish_ticket_join_inner(
             retry_after_ms,
         } => {
             return Err(ScopedJoinError::ClosedByPeer {
-                code: code.code(),
+                code: code.reader_code().code(),
                 retry_after_ms,
             });
         }
@@ -1255,7 +1255,7 @@ async fn run_invitee_join(
                 retry_after_ms,
             } => {
                 return Err(ScopedJoinError::ClosedByPeer {
-                    code: code.code(),
+                    code: code.reader_code().code(),
                     retry_after_ms,
                 });
             }
@@ -1460,7 +1460,7 @@ async fn run_link_issuer_join(
             retry_after_ms,
         } => {
             return Err(ScopedJoinError::ClosedByPeer {
-                code: code.code(),
+                code: code.reader_code().code(),
                 retry_after_ms,
             });
         }
@@ -1682,7 +1682,7 @@ async fn run_link_issuer_join(
             retry_after_ms,
         } => {
             return Err(ScopedJoinError::ClosedByPeer {
-                code: code.code(),
+                code: code.reader_code().code(),
                 retry_after_ms,
             });
         }
@@ -2225,7 +2225,7 @@ async fn run_link_requester_join(
                 code,
                 retry_after_ms,
             } => Err(ScopedJoinError::ClosedByPeer {
-                code: code.code(),
+                code: code.reader_code().code(),
                 retry_after_ms,
             }),
             _ if skipped < SCOPED_JOIN_MAX_SKIPPED_FRAMES => {

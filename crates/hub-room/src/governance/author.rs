@@ -15,6 +15,7 @@
 use hub_core::{
     bounded::BoundedVec,
     channel_key_epoch::derive_channel_key_epoch_id,
+    codec::OpaqueExtensions,
     ids::{AccountId, ChainRef, DeviceId, RoomOperationId},
     limits::{GOVERNANCE_NAMED_IDS, SUBJECT_CLOCK_ENTRIES},
     room_category::derive_room_category_id,
@@ -36,7 +37,7 @@ use super::{
     graph::{NodeId, Watch},
     input::governance_chain_ref,
     rules::Ctx,
-    subject::{SubjectId, written_clock},
+    subject::{SubjectId, is_checkpoint_subject, written_clock},
 };
 
 /// How many clock entries one header states at most, over all its writes
@@ -411,6 +412,11 @@ impl GovernanceEvaluator {
             let id = SubjectId::of(&subject);
             let heads = subject_heads(&ctx, id, &draft.scope, GOVERNANCE_NAMED_IDS);
             let clock = joined(&ctx, &heads, id, Some((own, draft.author_seq)));
+            let share = if is_checkpoint_subject(id, draft.scope.channel_id) {
+                1
+            } else {
+                share
+            };
             let clock = clock_of(clock, Some(own), share);
             #[cfg(test)]
             {
@@ -452,6 +458,7 @@ impl GovernanceEvaluator {
             writes: BoundedVec::new(written).map_err(|_| GovernanceDraftError::Underivable)?,
             reads: BoundedVec::new(read).map_err(|_| GovernanceDraftError::Underivable)?,
             authority: BoundedVec::new(authority).map_err(|_| GovernanceDraftError::Underivable)?,
+            ext: OpaqueExtensions::empty(),
         })
     }
 }
@@ -630,6 +637,7 @@ pub fn acceptance_header(
         reads: BoundedVec::new(Vec::new()).map_err(|_| GovernanceDraftError::Underivable)?,
         authority: BoundedVec::new(vec![invite_id])
             .map_err(|_| GovernanceDraftError::Underivable)?,
+        ext: OpaqueExtensions::empty(),
     })
 }
 

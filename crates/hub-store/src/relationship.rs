@@ -5,7 +5,6 @@ mod audit;
 pub(crate) mod codec;
 pub(crate) mod keys;
 mod publication;
-pub(crate) mod quarantine;
 mod reduction;
 mod repair;
 mod repository;
@@ -39,19 +38,13 @@ pub use publication::{
     RelationshipPublicationPageRecord, RelationshipStagingDisposition,
     StagedRelationshipPublication,
 };
-pub use quarantine::{
-    MAX_LANE_QUARANTINE_PER_ACCOUNT, MAX_LANE_QUARANTINE_PER_DIRECTORY,
-    MAX_SELECTOR_QUARANTINE_PER_ACCOUNT, MAX_SELECTOR_QUARANTINE_PER_DIRECTORY,
-    RelationshipLaneQuarantineSnapshot, RelationshipQuarantineOutcome,
-    RelationshipSelectorQuarantineSnapshot,
-};
 pub use repository::{
     MAX_RELATIONSHIP_EVENT_BYTES_PER_ACCOUNT, MAX_RELATIONSHIP_EVENT_BYTES_PER_DIRECTORY,
     MAX_RELATIONSHIP_EVENT_BYTES_PER_DOCUMENT, MAX_RELATIONSHIP_EVENTS_PER_ACCOUNT,
     MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY, MAX_RELATIONSHIP_EVENTS_PER_DOCUMENT,
-    MAX_RELATIONSHIP_LANE_SELECTORS_PER_DIRECTION, MAX_RELATIONSHIP_PEERS_PER_ACCOUNT,
-    MAX_RELATIONSHIP_PEERS_PER_DIRECTORY, RelationshipAppendOutcome, RelationshipLaneSnapshot,
-    RelationshipRepository, RelationshipUsageSnapshot,
+    MAX_RELATIONSHIP_PEERS_PER_ACCOUNT, MAX_RELATIONSHIP_PEERS_PER_DIRECTORY,
+    RelationshipAppendOutcome, RelationshipLaneSnapshot, RelationshipRepository,
+    RelationshipUsageSnapshot,
 };
 pub use retirement::{
     PreparedRelationshipRetirement, RelationshipInboundOrderEntry, RelationshipInboundOrderPage,
@@ -89,24 +82,8 @@ pub enum RelationshipStoreError {
     InvalidVerifiedEvent,
     #[error("local account is outside the relationship selector")]
     LocalAccountOutsideSelector,
-    #[error("relationship lane overflow must enter quarantine")]
-    LaneOverflowRequiresQuarantine,
-    #[error("relationship selector overflow must enter quarantine")]
-    SelectorOverflowRequiresQuarantine,
-    #[error("relationship lane reduction has no overflow witness")]
-    MissingLaneOverflowWitness,
-    #[error("relationship direction reduction has no overflow witness")]
-    MissingSelectorOverflowWitness,
-    #[error("relationship overflow capability omits persisted evidence")]
-    StaleOverflowReduction,
-    #[error("relationship quarantine requires an existing peer reservation")]
+    #[error("relationship requires an existing peer reservation")]
     MissingPeerReservation,
-    #[error("relationship lane quarantine quota exceeded")]
-    LaneQuarantineQuotaExceeded,
-    #[error("relationship selector quarantine quota exceeded")]
-    SelectorQuarantineQuotaExceeded,
-    #[error("relationship quarantine frontier revision exhausted")]
-    QuarantineFrontierRevisionExhausted,
     #[error("relationship publication gate count exhausted")]
     PublicationGateOverflow,
     #[error("relationship staging does not match verified lane authority")]
@@ -134,8 +111,6 @@ pub enum RelationshipStoreError {
     PeerHeld,
     #[error("relationship publication page request is invalid")]
     InvalidPageRequest,
-    #[error("published relationship quarantine needs policy-publication validation")]
-    PublishedQuarantineUnavailable,
     #[error("relationship lane reduction omits or changes persisted evidence")]
     StaleLaneReduction,
     #[error("relationship document event quota exceeded")]

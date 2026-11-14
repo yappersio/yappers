@@ -20,7 +20,6 @@ use crate::{
     },
     manifest::DeviceManifest,
     peer_governance::PeerGovernanceFrontier,
-    relationship_store::RelationshipQuarantineFrontier,
     view::{
         ContactView, ProfileView, SpaceDirectoryViews, TrustedRelationshipLaneHead,
         TrustedSourceHeads, validate_space_directory_views,
@@ -37,6 +36,10 @@ pub type AccountDocumentFrontiers =
 pub type AccountPeerGovernanceFrontiers =
     BoundedVec<PeerGovernanceFrontier, { crate::limits::MAX_RETAINED_RELATIONSHIP_PEERS }>;
 
+/// One device-local account-view row (WF-28): stored and reduced on this device, never sent as a
+/// wire body. The applied account checkpoint leaves the device only as the `AccountStateExport`
+/// checkpoint operation it names, and its generation as the pairing bootstrap's W2 value; neither
+/// is carried in this body.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountViewIdBody {
     pub version: WireVersion,
@@ -49,6 +52,7 @@ pub struct AccountViewIdBody {
     pub space_directory: SpaceDirectoryViews,
 }
 
+/// One device-local view snapshot (WF-28): a store row, not a wire body.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountViewSnapshot {
     pub version: WireVersion,
@@ -64,17 +68,18 @@ pub struct AccountDocumentFrontier {
     pub heads: SyncHeads,
 }
 
+/// One device-local evidence frontier (WF-28): a store row, not a wire body.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountEvidenceFrontier {
     pub version: WireVersion,
     pub account_id: AccountId,
     pub governance_heads: AccountGovernanceHeads,
     pub source_heads: TrustedSourceHeads,
-    pub quarantine: RelationshipQuarantineFrontier,
     pub documents: AccountDocumentFrontiers,
     pub peer_governance: AccountPeerGovernanceFrontiers,
 }
 
+/// One device-local view checkpoint (WF-28): a store row, not a wire body.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountViewCheckpoint {
     pub version: WireVersion,
@@ -210,12 +215,6 @@ impl AccountEvidenceFrontier {
             return Err(AccountViewError::GovernanceHeadsNotSortedUnique);
         }
         validate_source_heads(&self.source_heads)?;
-        self.quarantine
-            .validate_shape()
-            .map_err(|_| AccountViewError::InvalidQuarantine)?;
-        if self.quarantine.local_account != self.account_id {
-            return Err(AccountViewError::AccountMismatch);
-        }
         if !self
             .documents
             .as_slice()
@@ -405,8 +404,6 @@ pub enum AccountViewError {
     DocumentsNotSortedUnique,
     #[error("governance heads are not sorted and unique")]
     GovernanceHeadsNotSortedUnique,
-    #[error("relationship quarantine frontier is invalid")]
-    InvalidQuarantine,
     #[error("peer-governance frontier is invalid")]
     InvalidPeerGovernance,
     #[error("peer-governance frontiers are not sorted and unique")]

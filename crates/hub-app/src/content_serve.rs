@@ -1582,7 +1582,6 @@ fn record_provider_activity(
             endpoint_id_prefix,
             authorized_peer_account_id,
         }),
-        stream_detail: None,
     };
     let _ = crate::run_store_work(|| {
         app.activity().record_local_diagnostic(

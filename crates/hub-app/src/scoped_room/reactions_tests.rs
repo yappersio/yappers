@@ -1535,8 +1535,6 @@ async fn send_attachment(
         file_name: ContentFileName::new("file.bin".to_owned()).expect("file name"),
         media_type: ContentType::new("application/octet-stream".to_owned()).expect("media type"),
     };
-    let staging = dir.join("staging");
-    std::fs::create_dir_all(&staging).expect("create the staging directory");
     let sent = owner
         .app
         .scoped_rooms()
@@ -1547,7 +1545,6 @@ async fn send_attachment(
             channel_id,
             "with a file",
             vec![attachment],
-            &staging,
             now_ms,
         )
         .await

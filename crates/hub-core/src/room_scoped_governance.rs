@@ -40,8 +40,8 @@ use serde::{
 use crate::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, UnknownPart,
-        decode_canonical_body, encode_canonical_body, private,
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, OpaqueExtensions,
+        UnknownPart, decode_canonical_body, encode_canonical_body, private, validate_nested_body,
     },
     domains::IdentifierDomain,
     ids::{
@@ -51,9 +51,9 @@ use crate::{
     limits::{
         GOVERNANCE_HEADER_BODY_BYTES, GOVERNANCE_HEADER_READS, GOVERNANCE_HEADER_WRITES,
         GOVERNANCE_NAMED_IDS, ROOM_OPERATION_BODY_BYTES, ROOM_SCOPED_CHAIN_REF_ID_BODY_BYTES,
-        ROOM_SCOPED_CONTROL_EXTENSION_BYTES, ROOM_WORD_FILTER_PAGES, SUBJECT_CLOCK_BYTES,
-        SUBJECT_CLOCK_ENTRIES, SUBJECT_KEY_BYTES, SUBJECT_READ_BYTES, SUBJECT_WRITE_BYTES,
-        UNKNOWN_SUBJECT_BODY_BYTES,
+        ROOM_SCOPED_CONTROL_EXTENSION_BYTES, ROOM_WORD_FILTER_PAGES, SMALL_EXTENSION_BYTES,
+        SUBJECT_CLOCK_BYTES, SUBJECT_CLOCK_ENTRIES, SUBJECT_KEY_BYTES, SUBJECT_READ_BYTES,
+        SUBJECT_WRITE_BYTES, UNKNOWN_SUBJECT_BODY_BYTES,
     },
     room_operation::RoomOperationKind,
     room_scope::RoomScopeIdBody,
@@ -920,6 +920,10 @@ pub struct GovernanceHeader {
     /// is never sorted. Empty for the genesis itself (see the module
     /// documentation).
     pub authority: BoundedVec<RoomOperationId, GOVERNANCE_NAMED_IDS>,
+    /// This header's own extension region, nested inside the record (one zero
+    /// byte when empty): a later header field is a new field here, never a new
+    /// record kind.
+    pub ext: OpaqueExtensions,
 }
 
 impl GovernanceHeader {
@@ -1169,7 +1173,8 @@ canonical_body!(
     GovernanceHeader,
     "governance-header-v1",
     GOVERNANCE_HEADER_BODY_BYTES,
-    GovernanceHeader::validate_shape
+    GovernanceHeader::validate_shape;
+    ext = SMALL_EXTENSION_BYTES
 );
 impl private::Sealed for GovernanceRecord {}
 impl CanonicalBody for GovernanceRecord {
@@ -1181,6 +1186,10 @@ impl CanonicalBody for GovernanceRecord {
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.action.ext)
+    }
+
+    fn validate_nested_regions(&self) -> Result<(), CanonicalWireError> {
+        validate_nested_body(&self.header)
     }
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

@@ -44,6 +44,12 @@ export const SHELL_SCENARIOS = [
       { kind: "wait", ms: 600 },
     ],
   },
+  {
+    id: "shell-lock-indicators",
+    world: "default",
+    route: "/home",
+    params: { lock: "locked", mirrors: "2", backups: "1", private: "0" },
+  },
   { id: "shell-status-offline", world: "offline", route: "/home" },
   { id: "shell-not-found", world: "default", route: "/this-route-does-not-exist" },
   { id: "shell-settings-redirect", world: "default", route: "/settings/unknown-section" },

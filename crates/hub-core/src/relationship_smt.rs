@@ -87,7 +87,7 @@ pub struct RelationshipLaneHead {
     pub device_id: DeviceId,
     pub device_generation: u32,
     pub peer_account: AccountId,
-    pub lane_seq: u16,
+    pub lane_seq: u32,
     pub event_id: RelationshipEventId,
 }
 

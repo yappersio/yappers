@@ -98,7 +98,6 @@ async fn an_oversized_caption_commits_nothing_and_bounded_or_empty_captions_stil
                     room,
                     channel,
                     attachments.clone(),
-                    owner.staging_dir(),
                     now,
                 )
                 .await
@@ -125,7 +124,6 @@ async fn an_oversized_caption_commits_nothing_and_bounded_or_empty_captions_stil
                     channel,
                     &over,
                     attachments.clone(),
-                    owner.staging_dir(),
                     now,
                 )
                 .await;
@@ -168,7 +166,6 @@ async fn an_oversized_caption_commits_nothing_and_bounded_or_empty_captions_stil
             channel,
             &exact,
             most,
-            owner.staging_dir(),
             now,
         )
         .await
@@ -188,7 +185,6 @@ async fn an_oversized_caption_commits_nothing_and_bounded_or_empty_captions_stil
             channel,
             "",
             vec![only],
-            owner.staging_dir(),
             now,
         )
         .await
@@ -202,7 +198,6 @@ async fn an_oversized_caption_commits_nothing_and_bounded_or_empty_captions_stil
             channel,
             "",
             Vec::new(),
-            owner.staging_dir(),
             now,
         )
         .await;
@@ -269,7 +264,6 @@ async fn a_pin_failure_after_the_commit_returns_the_message_and_a_restart_repair
             channel,
             "committed before its pin",
             vec![file],
-            owner.staging_dir(),
             2_000,
         )
         .await

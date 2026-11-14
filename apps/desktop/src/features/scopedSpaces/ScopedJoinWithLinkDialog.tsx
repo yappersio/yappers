@@ -131,10 +131,28 @@ export function joinDialogReducer(
 export type JoinAttempt =
   | { kind: "joined"; spaceId: string }
   | { kind: "pending" }
+  /** #165: nobody answered; the join waits on this device for a member. */
+  | { kind: "queued"; spaceId: string }
   /** A failure for the code field's own line. */
   | { kind: "fieldError"; message: string }
   /** Any other failure, for the dialog's feedback line. */
   | { kind: "failed"; message: string; errorCode?: "scoped_space_full" | "scoped_rejected" };
+
+/**
+ * Whether the dialog's Join action can run for `preview` and `note` (pure):
+ * a Space already here, a joinable link, or a link nobody answered, which is
+ * queued on this device (#165). A code that never resolved has no link to
+ * queue.
+ */
+export function joinSubmitReady(preview: JoinPreviewState, note: string): boolean {
+  const answer = preview.phase === "ready" ? preview.answer : null;
+  if (answer === null) return false;
+  if (answer.status === "alreadyMember") return true;
+  if (answer.status === "open" && answer.details?.admission !== "invite_only") {
+    return answer.details?.admission !== "approval" || joinNoteFits(note);
+  }
+  return answer.status === "unreachable" && answer.linkText !== null;
+}
 
 /**
  * Redeems what the dialog holds. An empty field and a code's own failures
@@ -160,6 +178,8 @@ export async function attemptScopedJoin(
       return { kind: "joined", spaceId: result.spaceId };
     case "requestPending":
       return { kind: "pending" };
+    case "queued":
+      return { kind: "queued", spaceId: result.spaceId };
     case "error": {
       if (result.errorCode === "scoped_space_full") {
         return { kind: "failed", message: text.spaceFull, errorCode: "scoped_space_full" };
@@ -268,10 +288,7 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
   // Every joinable Space offers the history window; it is stored right before the join.
   const showHistory = preview.phase === "ready" && answer?.status === "open" &&
     answer.spaceId !== null && answer.details?.admission !== "invite_only";
-  const canSubmit = !full && preview.phase === "ready" && answer !== null &&
-    (answer.status === "alreadyMember" ||
-      (answer.status === "open" && answer.details?.admission !== "invite_only" &&
-        (!asksApproval || joinNoteFits(state.note))));
+  const canSubmit = !full && joinSubmitReady(preview, state.note);
 
   return (
     <ScopedJoinDialogView
@@ -359,6 +376,13 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
             // dialog; the backend completes the join when it is approved.
             close();
             toast.show({ tone: "positive", title: text.joinRequestSent, description: text.joinRequestSentDetail, dedupeKey: "join-request-sent" });
+            refreshScopedJoins();
+            return { ok: true };
+          case "queued":
+            // #165: no member answered. The join waits in the Spaces list ("Waiting for a
+            // member") and the backend asks again in the background.
+            close();
+            toast.show({ tone: "info", title: text.joinQueued, description: text.joinQueuedDetail, duration: 3_500, dedupeKey: "join-queued" });
             refreshScopedJoins();
             return { ok: true };
           case "joined":

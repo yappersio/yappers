@@ -186,6 +186,29 @@ pub(crate) fn encrypt_content_container_with_content_id(
     )
 }
 
+/// The BLAKE3 hash of exactly `plaintext_bytes` from `reader`, for callers
+/// that stream-encrypt into a sink that cannot seek back: the container
+/// manifest sits before the chunks, so its plaintext hash must be known
+/// before the first ciphertext byte is written.
+pub fn plaintext_content_hash(
+    reader: &mut impl Read,
+    plaintext_bytes: u64,
+) -> Result<[u8; 32], ContentCryptoError> {
+    let mut hasher = blake3::Hasher::new();
+    let mut buffer = [0_u8; 65_536];
+    let mut remaining = plaintext_bytes;
+    while remaining > 0 {
+        let want = usize::try_from(remaining.min(buffer.len() as u64))
+            .expect("chunk read length is bounded by a small fixed buffer");
+        reader
+            .read_exact(&mut buffer[..want])
+            .map_err(ContentCryptoError::from)?;
+        hasher.update(&buffer[..want]);
+        remaining -= want as u64;
+    }
+    Ok(*hasher.finalize().as_bytes())
+}
+
 /// Narrow variant of [`encrypt_content_container_with_content_id`] for
 /// callers whose content key is deterministically derived rather than drawn
 /// fresh, such as an ADR 0055 channel-epoch message key. The nonce prefix is
@@ -211,6 +234,132 @@ pub(crate) fn encrypt_content_container_with_key(
         content_key,
         nonce_prefix,
     )
+}
+
+/// The streaming counterpart of [`encrypt_content_container`]: draws a fresh
+/// content id, content key and nonce prefix, and writes a complete container
+/// to a plain `Write` with the manifest already known, so an import stream
+/// needs no seek and the caller hashes the plaintext once ahead of it with
+/// [`plaintext_content_hash`]. The plaintext is hashed again as it is
+/// encrypted; a source that changed since the caller's pass is refused with
+/// [`ContentCryptoError::PlaintextHashMismatch`]. The ciphertext hash comes
+/// from the blob import.
+pub fn encrypt_content_container_stream(
+    reader: &mut impl Read,
+    plaintext_bytes: u64,
+    writer: &mut impl Write,
+    plaintext_blake3: [u8; 32],
+    entropy: &mut impl EntropySource,
+) -> Result<EncryptedContent, ContentCryptoError> {
+    let mut content_id = [0_u8; 32];
+    entropy
+        .fill(&mut content_id)
+        .map_err(|_| ContentCryptoError::EntropyUnavailable)?;
+    let mut content_key = Zeroizing::new([0_u8; 32]);
+    entropy
+        .fill(&mut content_key[..])
+        .map_err(|_| ContentCryptoError::EntropyUnavailable)?;
+    let mut nonce_prefix = [0_u8; 16];
+    entropy
+        .fill(&mut nonce_prefix)
+        .map_err(|_| ContentCryptoError::EntropyUnavailable)?;
+    encrypt_content_container_stream_with_material(
+        reader,
+        plaintext_bytes,
+        writer,
+        ContentId::from_bytes(content_id),
+        ContentKey::from_secret_bytes(content_key),
+        plaintext_blake3,
+        nonce_prefix,
+    )
+}
+
+/// The streaming counterpart of [`encrypt_content_container_with_key`]:
+/// writes a complete container to a plain `Write` with the manifest already
+/// known, so an import stream needs no seek and the caller hashes the
+/// plaintext once ahead of it. The ciphertext hash comes from the blob import.
+pub(crate) fn encrypt_content_container_stream_with_key(
+    reader: &mut impl Read,
+    plaintext_bytes: u64,
+    writer: &mut impl Write,
+    content_id: ContentId,
+    content_key: ContentKey,
+    plaintext_blake3: [u8; 32],
+    entropy: &mut impl EntropySource,
+) -> Result<EncryptedContent, ContentCryptoError> {
+    let mut nonce_prefix = [0_u8; 16];
+    entropy
+        .fill(&mut nonce_prefix)
+        .map_err(|_| ContentCryptoError::EntropyUnavailable)?;
+    encrypt_content_container_stream_with_material(
+        reader,
+        plaintext_bytes,
+        writer,
+        content_id,
+        content_key,
+        plaintext_blake3,
+        nonce_prefix,
+    )
+}
+
+fn encrypt_content_container_stream_with_material(
+    reader: &mut impl Read,
+    plaintext_bytes: u64,
+    writer: &mut impl Write,
+    content_id: ContentId,
+    content_key: ContentKey,
+    plaintext_blake3: [u8; 32],
+    nonce_prefix: [u8; 16],
+) -> Result<EncryptedContent, ContentCryptoError> {
+    let header = ContentContainerHeader::new(content_id, nonce_prefix, plaintext_bytes)?;
+    let container_key = derive_container_key(&content_key, content_id)?;
+    let cipher = XChaCha20Poly1305::new_from_slice(&container_key[..])
+        .map_err(|_| ContentCryptoError::KeyDerivationFailed)?;
+
+    writer.write_all(&header.encode())?;
+    let manifest = ContentManifest::for_header(header, plaintext_blake3);
+    let mut manifest_ciphertext = Zeroizing::new(manifest.encode());
+    let manifest_aad = header.manifest_aad().map_err(ContentFormatError::from)?;
+    let manifest_tag = cipher
+        .encrypt_inout_detached(
+            &XNonce::from(header.manifest_nonce()),
+            &manifest_aad,
+            (&mut manifest_ciphertext[..]).into(),
+        )
+        .map_err(|_| ContentCryptoError::EncryptionFailed)?;
+    writer.write_all(&manifest_ciphertext[..])?;
+    writer.write_all(manifest_tag.as_ref())?;
+
+    let mut written = (CONTENT_CONTAINER_HEADER_BYTES + CONTENT_MANIFEST_CIPHERTEXT_BYTES) as u64;
+    let mut plaintext_hash = blake3::Hasher::new();
+    for chunk_index in 0..header.chunk_count {
+        let chunk_len = header.chunk_plaintext_len(chunk_index)? as usize;
+        let mut chunk = Zeroizing::new(vec![0_u8; chunk_len]);
+        read_exact_plaintext(reader, &mut chunk[..])?;
+        plaintext_hash.update(&chunk);
+        let nonce = header.chunk_nonce(chunk_index)?;
+        let aad = header.chunk_aad(chunk_index)?;
+        let tag = cipher
+            .encrypt_inout_detached(&XNonce::from(nonce), &aad, (&mut chunk[..]).into())
+            .map_err(|_| ContentCryptoError::EncryptionFailed)?;
+        writer.write_all(&chunk)?;
+        writer.write_all(tag.as_ref())?;
+        written = written.saturating_add(chunk_len as u64 + CONTENT_AEAD_TAG_BYTES as u64);
+    }
+    ensure_plaintext_end(reader)?;
+    if *plaintext_hash.finalize().as_bytes() != plaintext_blake3 {
+        return Err(ContentCryptoError::PlaintextHashMismatch);
+    }
+    if written != header.ciphertext_bytes()? {
+        return Err(ContentCryptoError::CiphertextSizeMismatch);
+    }
+
+    Ok(EncryptedContent {
+        header,
+        manifest,
+        ciphertext_bytes: written,
+        content_key,
+    })
 }
 
 fn encrypt_content_container_with_material(

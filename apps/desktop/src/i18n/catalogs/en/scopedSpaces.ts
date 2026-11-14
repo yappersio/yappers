@@ -658,6 +658,7 @@ export const scopedSpacesMessages = {
   // #35: the requests this device sent, in the Spaces list; #36: the requests an approver sees.
   pendingJoinsTitle: "Requests sent",
   pendingJoinWaiting: "Waiting for approval",
+  pendingJoinWaitingForMember: "Waiting for a member",
   pendingJoinDeclined: "Request declined",
   pendingJoinUnnamed: "A Space",
   pendingJoinCancel: "Cancel request",
@@ -666,6 +667,8 @@ export const scopedSpacesMessages = {
   pendingJoinCancelDescription: "You can ask again with the same code or link.",
   joinRequestSent: "Request sent",
   joinRequestSentDetail: "The Space shows in your list while it waits for approval.",
+  joinQueued: "Join queued",
+  joinQueuedDetail: "We'll ask again when a member comes online.",
   joinDeclined: (name: string) => `${name} declined your request`,
   openSpace: "Open",
   joinRequestsReview: "Review",

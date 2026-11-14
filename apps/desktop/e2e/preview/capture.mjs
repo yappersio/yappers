@@ -121,6 +121,7 @@ const ROUTES = {
   spaces: "/spaces",
   tokyo: `/spaces/${space("tokyo")}`,
   "tokyo-general": channelRoute("tokyo", "general"),
+  "tokyo-message-lab": channelRoute("tokyo", "message-lab"),
   "tokyo-trip-planning": channelRoute("tokyo", "trip-planning"),
   "tokyo-mods": channelRoute("tokyo", "mods"),
   "tokyo-lounge": channelRoute("tokyo", "lounge"),
@@ -179,6 +180,7 @@ const SCENARIO_ROUTES = {
   onboarding: ["entry"],
   offline: ["home", "messages-aiko", "tokyo", "tokyo-general", "activity", "settings-mailbox"],
   "space-file-waiting": ["tokyo-general"],
+  "message-body": ["tokyo-message-lab"],
   startup: ["entry"],
 };
 
