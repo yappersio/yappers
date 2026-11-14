@@ -18,6 +18,7 @@ use hub_core::ids::AccountId;
 use hub_store::salvage::{SalvageCategory, SalvageKeys, SalvageReader, SalvageReport};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager as _};
+use zeroize::Zeroizing;
 
 use super::{DesktopState, settings_file::write_settings_file};
 
@@ -503,6 +504,7 @@ impl DesktopState {
         categories: Vec<String>,
         password: Option<String>,
     ) -> Result<SalvageStatusDto, SalvageCommandError> {
+        let password = password.map(Zeroizing::new);
         if !claim_job_slot() {
             return Err(SalvageCommandError::new("salvage_busy"));
         }
@@ -649,7 +651,10 @@ fn delete_old_data_now(directory: &Path, candidate: &Path) -> Result<(), Salvage
     Ok(())
 }
 
-async fn run_import(app: AppHandle, password: Option<String>) -> Result<(), &'static str> {
+async fn run_import(
+    app: AppHandle,
+    password: Option<Zeroizing<String>>,
+) -> Result<(), &'static str> {
     let state = app.state::<DesktopState>();
     let directory = data_dir(&state);
     let mut journal = load_journal(&directory).ok_or("salvage_unavailable")?;
@@ -673,7 +678,7 @@ async fn run_import(app: AppHandle, password: Option<String>) -> Result<(), &'st
         let _ = save_journal(&directory, &journal);
         return Err("salvage_wrong_account");
     }
-    let password_text = password;
+    let password_text = password.as_ref().map(|password| password.as_str());
     let selected = journal.selected.clone();
     let old_account = keys.account_id();
     let mut account_outcome: Option<SalvageCategoryDone> = None;
@@ -699,7 +704,7 @@ async fn run_import(app: AppHandle, password: Option<String>) -> Result<(), &'st
         } else {
             match category {
                 SalvageCategory::Keys => {
-                    import_keys(&state, &source, &work, &keys, password_text.as_deref()).await
+                    import_keys(&state, &source, &work, &keys, password_text).await
                 }
                 SalvageCategory::Identity => Ok(SalvageCategoryDone::default()),
                 SalvageCategory::Profile
@@ -713,15 +718,8 @@ async fn run_import(app: AppHandle, password: Option<String>) -> Result<(), &'st
                     } else if let Some(error) = account_failure {
                         Err(error)
                     } else {
-                        match import_account(
-                            &state,
-                            &source,
-                            &work,
-                            &keys,
-                            password_text.as_deref(),
-                            &journal,
-                        )
-                        .await
+                        match import_account(&state, &source, &work, &keys, password_text, &journal)
+                            .await
                         {
                             Ok(done) => {
                                 account_outcome = Some(done.clone());
@@ -740,7 +738,7 @@ async fn run_import(app: AppHandle, password: Option<String>) -> Result<(), &'st
                         database.as_deref(),
                         &source,
                         &keys,
-                        password_text.as_deref(),
+                        password_text,
                         &work,
                     )
                     .await
