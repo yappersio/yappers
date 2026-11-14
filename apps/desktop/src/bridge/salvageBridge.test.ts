@@ -6,6 +6,7 @@ import {
   listOldData,
   parseOldData,
   parseSalvageStatus,
+  SALVAGE_NOTE_CODES,
   SALVAGE_OUTCOMES,
   salvageImport,
   salvageScan,
@@ -32,7 +33,7 @@ function rawCategory(overrides: Record<string, unknown> = {}) {
     unreadable: false,
     not_found: false,
     outcome: "skipped",
-    note: null,
+    note_code: null,
     ...overrides,
   };
 }
@@ -111,6 +112,19 @@ describe("the salvage status", () => {
     }
   });
 
+  it("reads every note code and allows none", () => {
+    for (const noteCode of SALVAGE_NOTE_CODES) {
+      expect(
+        parseSalvageStatus(
+          rawStatus({
+            categories: [rawCategory({ outcome: "noted", note_code: noteCode })],
+          }),
+        ).categories[0].noteCode,
+      ).toBe(noteCode);
+    }
+    expect(parseSalvageStatus(rawStatus()).categories[0].noteCode).toBeNull();
+  });
+
   it("accepts every state, a missing source and a missing reminder", () => {
     for (const state of [
       "unavailable",
@@ -146,6 +160,15 @@ describe("the salvage status", () => {
     })],
     ["a category with no outcome", rawStatus({
       categories: [rawCategory({ outcome: undefined })],
+    })],
+    ["a category with an unknown note code", rawStatus({
+      categories: [rawCategory({ note_code: "left_out" })],
+    })],
+    ["a category with a missing note code", rawStatus({
+      categories: [rawCategory({ note_code: undefined })],
+    })],
+    ["a category with a text note", rawStatus({
+      categories: [rawCategory({ note: "The old database could not be read" })],
     })],
     ["a missing category list", rawStatus({ categories: undefined })],
     ["a source as a number", rawStatus({ source: 5 })],

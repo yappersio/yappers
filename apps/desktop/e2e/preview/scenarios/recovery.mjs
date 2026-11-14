@@ -59,10 +59,10 @@ export const RECOVERY_SCENARIOS = [
       state: "scanned",
       importStepMs: 50,
       categories: {
-        settings: {
-          note: "push-settings.json was left out: its owner has no typed file reader",
-          read: 4,
-          skipped: 1,
+        dm_history: {
+          note_code: "database_unreadable",
+          read: 48_120,
+          damaged: 37,
         },
       },
     },
@@ -70,7 +70,7 @@ export const RECOVERY_SCENARIOS = [
       { kind: "wait-for", selector: '[data-scope="salvage"][data-part="categories"]' },
       { kind: "click", role: "button", nameKey: "salvage.importSelected" },
       { kind: "wait", ms: 1_600 },
-      { kind: "scroll", role: "checkbox", nameKey: "salvage.categorySettings" },
+      { kind: "scroll", role: "checkbox", nameKey: "salvage.categoryDmHistory" },
     ],
   },
   {

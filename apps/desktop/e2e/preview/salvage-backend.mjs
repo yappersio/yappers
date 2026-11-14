@@ -55,7 +55,7 @@ const DEFAULT_OLD_DATA = [
 
 function categoryOutcome(overrides) {
   if (overrides.outcome !== undefined) return overrides.outcome;
-  if (overrides.done === true) return overrides.note ? "noted" : "imported";
+  if (overrides.done === true) return overrides.note_code ? "noted" : "imported";
   if (overrides.another_version === true) return "another_version";
   if (overrides.unreadable === true) return "unreadable";
   if (overrides.not_found === true) return "not_found";
@@ -77,7 +77,7 @@ function categoryDto(key, overrides = {}) {
     unreadable: false,
     not_found: false,
     outcome: categoryOutcome(overrides),
-    note: null,
+    note_code: null,
     ...overrides,
   };
 }
@@ -163,7 +163,7 @@ export function createSalvageBackend(world) {
     const category = journal.categories[key];
     if (category !== undefined) {
       category.done = true;
-      category.outcome = category.note === null ? "imported" : "noted";
+      category.outcome = category.note_code === null ? "imported" : "noted";
       category.read = category.read === 0 ? 1 : category.read;
       category.skipped = config.failCode === "salvage_disk_full" ? category.read : category.skipped;
     }

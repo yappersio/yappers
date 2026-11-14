@@ -70,25 +70,26 @@ describe("the preview recovery job", () => {
     });
   });
 
-  it("finishes a category with a note as noted, not imported", async () => {
+  it("finishes a category with a note code as noted, not imported", async () => {
     const job = backend({
       state: "scanned",
       importStepMs: 100,
       categories: {
-        settings: {
-          note: "push-settings.json was left out: its owner has no typed file reader",
-          skipped: 1,
+        dm_history: {
+          note_code: "database_unreadable",
+          read: 48_120,
+          damaged: 37,
         },
       },
     });
-    await job.invoke("salvage_import", { categories: ["settings"] });
+    await job.invoke("salvage_import", { categories: ["dm_history"] });
     await vi.advanceTimersByTimeAsync(200);
     const done = parseSalvageStatus(await job.invoke("salvage_status"));
     expect(done.state).toBe("completed");
-    expect(done.categories.find((row) => row.key === "settings")).toMatchObject({
+    expect(done.categories.find((row) => row.key === "dm_history")).toMatchObject({
       done: true,
       outcome: "noted",
-      note: "push-settings.json was left out: its owner has no typed file reader",
+      noteCode: "database_unreadable",
     });
   });
 

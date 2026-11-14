@@ -24,7 +24,7 @@ function category(overrides: Partial<SalvageCategory> = {}): SalvageCategory {
     unreadable: false,
     notFound: false,
     outcome: "skipped",
-    note: null,
+    noteCode: null,
     ...overrides,
   };
 }
@@ -278,28 +278,49 @@ describe("the recovery screen", () => {
     expect(html).not.toContain("You can delete it in Settings");
   });
 
-  it("shows a noted category's own note instead of calling it recovered", () => {
+  it("words a noted category's code instead of calling it recovered", () => {
     const html = render(
       status({
         state: "completed",
         categories: [
           category({
-            key: "settings",
+            key: "dm_history",
             done: true,
             outcome: "noted",
-            note: "push-settings.json was left out: its owner has no typed file reader",
-            read: 4,
+            noteCode: "database_unreadable",
+            read: 48_120,
           }),
           category({ key: "friends", read: 213, outcome: "skipped" }),
         ],
       }),
       { selected: new Set() },
     );
-    expect(html).toContain(
-      "push-settings.json was left out: its owner has no typed file reader",
-    );
+    expect(html).toContain("The old database couldn&#x27;t be read");
+    expect(html).not.toContain("push-settings.json");
     expect(html).not.toContain("Recovered");
     expect(html).toContain("Not recovered");
+    expect(html).toContain("0 items recovered.");
+  });
+
+  it("words a noted category's code in Turkish too", () => {
+    const html = render(
+      status({
+        state: "completed",
+        categories: [
+          category({
+            key: "dm_history",
+            done: true,
+            outcome: "noted",
+            noteCode: "database_unreadable",
+            read: 48_120,
+          }),
+        ],
+      }),
+      { selected: new Set(), locale: "tr" },
+    );
+    expect(html).toContain("Eski veritabanı okunamadı");
+    expect(html).not.toContain("The old database");
+    expect(html).not.toContain("Kurtarıldı");
   });
 
   it("keeps the finished screen without a Settings button before an account exists", () => {
@@ -355,6 +376,11 @@ describe("a category's state line", () => {
       stateAnotherVersion: "Another version",
       stateUnreadable: "Unreadable",
       stateNotFound: "Not found",
+      noteAccountAlreadyRestored: "Already on this device",
+      noteDatabaseUnreadable: "The old database couldn't be read",
+      noteFileIndexUnreadable: "The old file list couldn't be read",
+      noteFileStoreMissing: "The old files are missing",
+      noteReissuedAfterDeviceChange: "Re-issued automatically",
       stateRead: (count: string) => `${count} read`,
       stateDamaged: (count: string) => `${count} damaged`,
       stateSkipped: (count: string) => `${count} skipped`,
@@ -396,7 +422,7 @@ describe("a category's state line", () => {
           key: "settings",
           done: true,
           outcome: "noted",
-          note: "push-settings.json was left out",
+          noteCode: "file_index_unreadable",
           read: 4,
         }),
         status(),
@@ -405,7 +431,7 @@ describe("a category's state line", () => {
         "en",
         units,
       ),
-    ).toBe("push-settings.json was left out · 4 read");
+    ).toBe("The old file list couldn't be read · 4 read");
     expect(
       categoryState(
         category({ outcome: "failed" }),

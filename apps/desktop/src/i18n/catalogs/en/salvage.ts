@@ -1,6 +1,6 @@
 // The recovery flow and Settings > Storage's old data (design: data-recovery-mode.md). The
 // backend's category labels are English data, never shown; these keys word them. A category's
-// note is human text from the host and is shown as written.
+// note code picks its line here; no host text is shown.
 export const salvageMessages = {
   offerTitle: "Recover your old data",
   offerStep: "Your old data is kept aside. Nothing was deleted.",
@@ -25,6 +25,11 @@ export const salvageMessages = {
   stateAnotherVersion: "Written by another version, can't be read",
   stateUnreadable: "Couldn't be read",
   stateNotFound: "Not found in the old data",
+  noteAccountAlreadyRestored: "Already on this device",
+  noteDatabaseUnreadable: "The old database couldn't be read",
+  noteFileIndexUnreadable: "The old file list couldn't be read",
+  noteFileStoreMissing: "The old files are missing",
+  noteReissuedAfterDeviceChange: "Re-issued automatically",
   stateNeedsAccountKey: "Needs the account key",
   stateNeedsOldDeviceKey: "Needs the old device key",
   stateAfterAccountRestored: "After the account is restored",

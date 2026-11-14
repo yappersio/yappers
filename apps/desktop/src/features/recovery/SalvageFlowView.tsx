@@ -121,6 +121,14 @@ const OUTCOME_COPY = {
   unreadable: "stateUnreadable",
 } as const;
 
+const NOTE_COPY = {
+  account_already_restored: "noteAccountAlreadyRestored",
+  database_unreadable: "noteDatabaseUnreadable",
+  file_index_unreadable: "noteFileIndexUnreadable",
+  file_store_missing: "noteFileStoreMissing",
+  reissued_after_device_change: "noteReissuedAfterDeviceChange",
+} as const;
+
 /** One row's state line: what it actually did, then the counts the scan found. */
 export function categoryState(
   category: SalvageCategory,
@@ -137,7 +145,11 @@ export function categoryState(
   if (outcome === "imported") {
     parts.push(text.stateRecovered);
   } else if (outcome === "noted") {
-    parts.push(category.note ?? text.stateNotImported);
+    parts.push(
+      category.noteCode === null
+        ? text.stateNotImported
+        : text[NOTE_COPY[category.noteCode]],
+    );
   } else if (outcome === "skipped") {
     // A finished job leaves an unselected category behind; before that the row is still on offer.
     parts.push(
