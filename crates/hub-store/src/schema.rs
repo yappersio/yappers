@@ -307,10 +307,10 @@ pub(crate) const RELATIONSHIP_STAGING: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_staging");
 pub(crate) const ACCOUNT_VIEW_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("account_view_checkpoints");
-// AP-5: per account, the account-checkpoint operation its source reduction last applied, written
-// in the same commit as the account view that applied it.
-pub(crate) const ACCOUNT_APPLIED_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("account_applied_checkpoints");
+// Rule G (AP-5): per account, the highest account-core generation this device applied or was
+// seeded with, a 4-byte big-endian value. It only rises; a publication never removes it.
+pub(crate) const ACCOUNT_CORE_ANCHORS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("account_core_anchors");
 // P-ACCOUNT-LOG AL1 (schema 81): each account's account-view evidence revision, bumped by every
 // write that changes a row the evidence loader reads (see `account_evidence`).
 pub(crate) const ACCOUNT_EVIDENCE_REVISION: TableDefinition<&[u8], u64> =
@@ -486,7 +486,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 31] = [
     RELATIONSHIP_EVENT_PUBLICATION,
     RELATIONSHIP_STAGING,
     ACCOUNT_VIEW_CHECKPOINTS,
-    ACCOUNT_APPLIED_CHECKPOINTS,
+    ACCOUNT_CORE_ANCHORS,
     PEER_GOVERNANCE_EVIDENCE,
     PEER_GOVERNANCE_FRONTIER,
     PEER_GOVERNANCE_REFRESH,

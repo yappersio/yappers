@@ -193,8 +193,8 @@ struct Device {
     head: Option<(u64, OperationId)>,
     /// Every operation the device ever stored, for the keep-everything oracle.
     history: BTreeMap<OperationId, SignedOp>,
-    /// AP-5: the checkpoint the device's last published view applied, as the store persists it.
-    applied: std::cell::Cell<Option<OperationId>>,
+    /// Rule G (AP-5): the sticky account-core generation this device applied or was seeded with.
+    anchor: std::cell::Cell<u32>,
 }
 
 struct View {
@@ -237,12 +237,12 @@ fn document_bodies(
     bodies.into_values().collect()
 }
 
-/// Folds `documents` as a store holding exactly them does, under `applied` -- the checkpoint the
-/// device's last published view applied, as the store persists it.
+/// Folds `documents` as a store holding exactly them does, under `anchor` -- the sticky
+/// account-core generation the store holds for the device.
 fn fold(
     world: &World,
     documents: &BTreeMap<u32, BTreeMap<OperationId, SignedOp>>,
-    applied: Option<OperationId>,
+    anchor: u32,
 ) -> View {
     let bodies = document_bodies(world, documents);
     let catalog = DocumentCatalog::new(world.account_id, &bodies).unwrap();
@@ -284,7 +284,7 @@ fn fold(
         &world.manifests,
         &catalog,
         &rotations,
-        applied,
+        anchor,
     );
     let diagnostics = reduced.rotation_diagnostics().to_vec();
     let (applied_checkpoint, reductions) = reduced.into_parts();
@@ -320,17 +320,16 @@ impl Device {
             documents: BTreeMap::from([(1, BTreeMap::new())]),
             head: None,
             history: BTreeMap::new(),
-            applied: std::cell::Cell::new(None),
+            anchor: std::cell::Cell::new(1),
         }
     }
 
     fn view(&self, world: &World) -> View {
-        let view = fold(world, &self.documents, self.applied.get());
-        self.applied.set(
-            view.applied
-                .as_ref()
-                .map(AppliedAccountCheckpoint::operation_id),
-        );
+        let view = fold(world, &self.documents, self.anchor.get());
+        if let Some(applied) = view.rotating() {
+            self.anchor
+                .set(self.anchor.get().max(applied.core_generation()));
+        }
         view
     }
 
@@ -474,7 +473,16 @@ impl Device {
             heads,
             applied.map(AppliedAccountCheckpoint::operation_id),
         );
-        let generation = self.documents.keys().max().copied().unwrap_or(1) + 1;
+        let anchor = self.anchor.get();
+        let mut generation =
+            anchor.max(applied.map_or(1, AppliedAccountCheckpoint::core_generation)) + 1;
+        while self.documents.contains_key(&generation) {
+            generation += 1;
+        }
+        assert!(
+            generation <= anchor.saturating_add(hub_core::limits::CORE_GENERATION_WINDOW),
+            "an honest rotation stays inside the anchor window"
+        );
         let operation = self.author_into(
             world,
             generation,
@@ -730,7 +738,7 @@ fn settle(world: &World, devices: &mut [Device], order: &[(usize, usize)]) -> Vi
                         .extend(operations.clone());
                 }
             }
-            let full = fold(world, &everything, None);
+            let full = fold(world, &everything, 1);
             assert_eq!(full.reduction.snapshot(), views[0].reduction.snapshot());
             return views.into_iter().next().unwrap();
         }
@@ -1084,6 +1092,200 @@ fn a_restart_does_not_displace_an_applicable_checkpoint() {
     );
 }
 
+/// Rule G (AP-5): a fresh device seeded at the applied generation and holding only that
+/// container applies the same checkpoint as a device with full history.
+#[test]
+fn a_device_holding_only_the_newest_container_applies_it() {
+    let world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    devices[0].edit_profile(&world, "alice");
+    devices[1].edit_profile(&world, "bob");
+    settle(&world, &mut devices, &[(0, 1)]);
+    let checkpoint = devices[0].rotate(&world);
+    settle(&world, &mut devices, &[(0, 1)]);
+    let full = devices[0].view(&world);
+    let mut fresh = Device::new(2);
+    fresh.documents.clear();
+    fresh.anchor.set(full.rotating().unwrap().core_generation());
+    fresh.documents.insert(2, devices[0].documents[&2].clone());
+    let view = fresh.view(&world);
+    assert_eq!(
+        view.rotating().map(AppliedAccountCheckpoint::operation_id),
+        Some(checkpoint.unsigned.operation_id)
+    );
+    assert_eq!(view.reduction.snapshot(), full.reduction.snapshot());
+}
+
+/// Rule G (AP-5): a device anchored at generation three catches up from containers seven and
+/// eight alone, and applies the same view as its siblings.
+#[test]
+fn a_device_three_rotations_behind_catches_up_from_the_newest_two_containers() {
+    let world = World::new(1);
+    let mut device = Device::new(0);
+    device.edit_profile(&world, "start");
+    for name in 0..7 {
+        device.edit_profile(&world, &format!("edit {name}"));
+        device.rotate(&world);
+    }
+    let full = device.view(&world);
+    assert_eq!(full.rotating().unwrap().core_generation(), 8);
+    let mut fresh = Device::new(0);
+    fresh.documents.clear();
+    fresh.anchor.set(3);
+    for generation in [7, 8] {
+        fresh
+            .documents
+            .insert(generation, device.documents[&generation].clone());
+    }
+    let caught_up = fresh.view(&world);
+    assert_eq!(caught_up.rotating().unwrap().core_generation(), 8);
+    assert_eq!(caught_up.reduction.snapshot(), full.reduction.snapshot());
+}
+
+/// Rule G (AP-5): three containers delivered in every order, with a rebuild after each delivery,
+/// end on the same applied checkpoint.
+#[test]
+fn containers_arriving_in_any_order_end_in_one_applied_checkpoint() {
+    let world = World::new(1);
+    let mut device = Device::new(0);
+    device.edit_profile(&world, "start");
+    for name in 0..3 {
+        device.edit_profile(&world, &format!("edit {name}"));
+        device.rotate(&world);
+    }
+    let containers: BTreeMap<u32, _> = [2, 3, 4]
+        .into_iter()
+        .map(|generation| (generation, device.documents[&generation].clone()))
+        .collect();
+    let orders = [
+        [2, 3, 4],
+        [2, 4, 3],
+        [3, 2, 4],
+        [3, 4, 2],
+        [4, 2, 3],
+        [4, 3, 2],
+    ];
+    let mut applied = None;
+    for order in orders {
+        let mut fresh = Device::new(0);
+        fresh.documents.clear();
+        for generation in order {
+            fresh
+                .documents
+                .insert(generation, containers[&generation].clone());
+            let view = fresh.view(&world);
+            applied = view.rotating().map(|applied| applied.operation_id());
+        }
+        assert!(applied.is_some(), "every order applies a checkpoint");
+        if let Some(expected) = applied {
+            assert_eq!(
+                expected,
+                device.view(&world).rotating().unwrap().operation_id(),
+                "the last rebuild of every order applies the same checkpoint"
+            );
+        }
+    }
+}
+
+/// Rule G (AP-5) out-of-order arrival: a container missing one carried operation waits, and
+/// applies once it arrives.
+#[test]
+fn a_partly_synced_container_waits_and_then_applies() {
+    let world = World::new(1);
+    let mut device = Device::new(0);
+    device.edit_profile(&world, "start");
+    device.rotate(&world);
+    let full = device.view(&world);
+    let head = full.rotating().unwrap().checkpoint().covered.as_slice()[0].operation_id;
+    let mut fresh = Device::new(0);
+    fresh.documents.clear();
+    fresh.anchor.set(2);
+    let mut partial = device.documents[&2].clone();
+    let carried = partial.remove(&head).expect("the head is carried");
+    fresh.documents.insert(2, partial);
+    let waiting = fresh.view(&world);
+    assert!(waiting.applied.is_none());
+    assert!(
+        waiting
+            .diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, RotationDiagnostic::MissingCarriedSet { .. }))
+    );
+    fresh.documents.get_mut(&2).unwrap().insert(head, carried);
+    let complete = fresh.view(&world);
+    assert_eq!(
+        complete
+            .rotating()
+            .map(AppliedAccountCheckpoint::operation_id),
+        Some(full.rotating().unwrap().operation_id())
+    );
+}
+
+/// Rule G (AP-5): an attacker's empty container at generation 49,999 and its checkpoint at
+/// 50,000 give no lineage; the honest next rotation opens the next free generation above its
+/// anchor, not 50,001.
+#[test]
+fn a_junk_previous_gives_no_lineage() {
+    let world = World::new(1);
+    let mut device = Device::new(0);
+    let head = device.edit_profile(&world, "honest");
+    device.rotate(&world);
+    let key = &world.keys[0];
+    let junk_head = AccountCheckpointCoveredHead {
+        device_id: key.device_id(),
+        device_generation: key.generation(),
+        source_seq: head.unsigned.id_body.source_seq,
+        operation_id: head.unsigned.operation_id,
+    };
+    let junk = hand_checkpoint(
+        None,
+        vec![junk_head],
+        &BTreeSet::from([head.unsigned.operation_id]),
+    );
+    let junk_op = device.author_into(
+        &world,
+        49_999,
+        AccountOperationKind::ACCOUNT_CHECKPOINT,
+        &[],
+        encode_canonical_body(&junk).unwrap(),
+    );
+    device.store(49_999, head.clone());
+    let later = hand_checkpoint(
+        Some(junk_op.unsigned.operation_id),
+        vec![junk_head],
+        &BTreeSet::from([head.unsigned.operation_id]),
+    );
+    device.author_into(
+        &world,
+        50_000,
+        AccountOperationKind::ACCOUNT_CHECKPOINT,
+        &[],
+        encode_canonical_body(&later).unwrap(),
+    );
+    device.store(50_000, junk_op);
+    let refused = device.view(&world);
+    assert!(
+        refused
+            .rotating()
+            .is_some_and(|applied| applied.core_generation() == 2),
+        "the honest rotation stays applied"
+    );
+    assert_eq!(
+        refused
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| matches!(diagnostic, RotationDiagnostic::BrokenLineage { .. }))
+            .count(),
+        2
+    );
+    let next = device.rotate(&world);
+    assert_eq!(
+        next.unsigned.id_body.document_id,
+        world.core(3).document_id,
+        "the next free generation above the anchor is three"
+    );
+}
+
 /// B2: a profile edit concurrent with a rotation loses on every device, and its device writes
 /// it again on top exactly once, whichever device hears of which first.
 #[test]
@@ -1432,7 +1634,7 @@ fn a_compromised_checkpoint_with_a_huge_generation_is_refused() {
         &world.manifests,
         &catalog,
         &rotations,
-        None,
+        device.anchor.get(),
     );
     assert!(
         reduced

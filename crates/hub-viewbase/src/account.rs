@@ -64,23 +64,23 @@ pub struct ValidatedAccountViewCheckpoint {
     retirement_frontiers: BTreeMap<AccountId, Vec<RelationshipEventId>>,
     live_friend_slots: usize,
     pending_inbound_peers: BTreeSet<AccountId>,
-    /// AP-5: the account-checkpoint operation the source reduction applied, written with the
-    /// view on publication and never part of the checkpoint body.
-    applied_checkpoint: Option<OperationId>,
+    /// Rule G (AP-5): the account-core generation this view applied, written with the view on
+    /// publication as the sticky anchor and never part of the checkpoint body.
+    anchor_generation: Option<u32>,
 }
 
 impl ValidatedAccountViewCheckpoint {
-    /// AP-5: the account-checkpoint operation this view applied.
+    /// Rule G (AP-5): the account-core generation this view applied.
     #[must_use]
-    pub fn applied_checkpoint(&self) -> Option<OperationId> {
-        self.applied_checkpoint
+    pub fn anchor_generation(&self) -> Option<u32> {
+        self.anchor_generation
     }
 
-    /// Records the account checkpoint this prepared view applied; the publication commit
-    /// persists it.
+    /// Records the account-core generation this prepared view applied; the publication commit
+    /// raises the sticky anchor to it.
     #[must_use]
-    pub fn with_applied_checkpoint(mut self, applied: Option<OperationId>) -> Self {
-        self.applied_checkpoint = applied;
+    pub fn with_anchor_generation(mut self, generation: Option<u32>) -> Self {
+        self.anchor_generation = generation;
         self
     }
 }
@@ -427,7 +427,7 @@ pub fn prepare_account_view_checkpoint_with_intervals(
         retirement_frontiers: built.retirement_frontiers.clone(),
         live_friend_slots: built.live_friend_slots,
         pending_inbound_peers: built.pending_inbound_peers.clone(),
-        applied_checkpoint: None,
+        anchor_generation: None,
     })
 }
 

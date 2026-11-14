@@ -26,6 +26,7 @@ use hub_core::{
     },
     governance::SignedOp,
     ids::{AccountId, DeviceId, OperationId},
+    limits::CORE_GENERATION_WINDOW,
     wire::{AccountOperationKind, DeviceOperationKind, DocumentKind, WireVersion},
 };
 
@@ -747,7 +748,7 @@ pub fn reduce_verified_account_sources(
         SourceAdmission::VerifiedInput,
         None,
         &BTreeMap::new(),
-        None,
+        1,
     )
 }
 
@@ -760,7 +761,7 @@ pub fn reduce_verified_account_sources_with_rotation(
     manifests: &ManifestCatalog,
     documents: &DocumentCatalog,
     rotations: &BTreeMap<u32, RotatingCheckpointDocument>,
-    applied: Option<OperationId>,
+    anchor_generation: u32,
 ) -> AccountSourceReductions {
     reduce_account_sources_inner(
         account_id,
@@ -770,7 +771,7 @@ pub fn reduce_verified_account_sources_with_rotation(
         SourceAdmission::VerifiedInput,
         Some(documents),
         rotations,
-        applied,
+        anchor_generation,
     )
 }
 
@@ -788,7 +789,7 @@ pub fn reduce_store_admitted_account_sources_with_rotation(
     manifests: &ManifestCatalog,
     documents: &DocumentCatalog,
     rotations: &BTreeMap<u32, RotatingCheckpointDocument>,
-    applied: Option<OperationId>,
+    anchor_generation: u32,
 ) -> AccountSourceReductions {
     let admitted = store_admitted
         .values()
@@ -803,7 +804,7 @@ pub fn reduce_store_admitted_account_sources_with_rotation(
         SourceAdmission::StoreAdmitted(&admitted),
         Some(documents),
         rotations,
-        applied,
+        anchor_generation,
     )
 }
 
@@ -816,7 +817,7 @@ fn reduce_account_sources_inner(
     admission: SourceAdmission<'_>,
     documents: Option<&DocumentCatalog>,
     rotations: &BTreeMap<u32, RotatingCheckpointDocument>,
-    applied: Option<OperationId>,
+    anchor_generation: u32,
 ) -> AccountSourceReductions {
     let mut diagnostics = Vec::new();
     let mut candidates = documents.map_or_else(Vec::new, |documents| {
@@ -832,7 +833,7 @@ fn reduce_account_sources_inner(
         .collect();
     let mut best: Option<ApplicableCandidate> = None;
     for candidate in candidates {
-        if !lineage_holds(&candidate, &lineage, applied, rotations) {
+        if !lineage_holds(&candidate, &lineage, anchor_generation) {
             diagnostics.push(RotationDiagnostic::BrokenLineage {
                 checkpoint: candidate.operation_id,
             });
@@ -1026,38 +1027,23 @@ fn checkpoint_candidates(
     candidates.into_values().collect()
 }
 
-/// AP-5: a checkpoint's generation lineage. A checkpoint that names a previous checkpoint
-/// applies only when that previous one is held and of a lower generation: a rotation never goes
-/// back, and never rests on a checkpoint nobody holds.
+/// Rule G (AP-5): a checkpoint's generation lineage. A checkpoint that names a previous
+/// checkpoint applies only when that previous one is held and of a lower generation: a rotation
+/// never goes back, and never rests on a checkpoint nobody holds. Every checkpoint, restart
+/// included, opens at most [`CORE_GENERATION_WINDOW`] generations above the device's sticky
+/// anchor. Gaps stay legal.
 ///
-/// A first checkpoint (`previous == None`) may not open a generation beyond the newest container
-/// held beside its own: a device that holds the newest container of generation N starts at most
-/// N + 1. Without another container, the baseline is the origin generation one.
-///
-/// The applied checkpoint itself is trusted: a rebuild applies it again even after retention
-/// detached the containers its covered heads named.
+/// No local state other than the anchor is read, so a device holding only the newest container
+/// judges it like a device with full history.
 fn lineage_holds(
     candidate: &Candidate,
     lineage: &BTreeMap<OperationId, u32>,
-    applied: Option<OperationId>,
-    rotations: &BTreeMap<u32, RotatingCheckpointDocument>,
+    anchor_generation: u32,
 ) -> bool {
-    if applied == Some(candidate.operation_id) {
-        return true;
+    if candidate.core_generation > anchor_generation.saturating_add(CORE_GENERATION_WINDOW) {
+        return false;
     }
-    if candidate.checkpoint.previous.is_none() {
-        let newest_held = rotations
-            .keys()
-            .copied()
-            .filter(|generation| *generation != candidate.core_generation)
-            .max();
-        // Gaps stay legal; only a first checkpoint jumping beyond every container held beside its
-        // own (the newest, plus one) is refused. A store holding no other rotating container has
-        // no comparison to make, and the candidate's covered heads still have to be held.
-        return newest_held
-            .is_none_or(|generation| candidate.core_generation <= generation.saturating_add(1));
-    }
-    candidate.checkpoint.previous.is_some_and(|previous| {
+    candidate.checkpoint.previous.is_none_or(|previous| {
         lineage
             .get(&previous)
             .is_some_and(|generation| *generation < candidate.core_generation)

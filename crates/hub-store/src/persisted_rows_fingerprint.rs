@@ -18,7 +18,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "account_view_accepted_contacts",
     "account_view_accepted_peers",
     "account_view_checkpoints",
-    "account_applied_checkpoints",
+    "account_core_anchors",
     "account_view_touched_pairs",
     "audio_sessions",
     "backup_held_copies",

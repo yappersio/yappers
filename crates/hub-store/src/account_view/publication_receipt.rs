@@ -70,11 +70,8 @@ impl PublicationRegistry {
 mod tests {
     use super::*;
     use hub_core::{
-        account_view::AccountEvidenceFrontier,
-        bounded::BoundedVec,
-        governance::GovernanceRefs,
-        ids::{IrohEndpointId, OperationId},
-        wire::WireVersion,
+        account_view::AccountEvidenceFrontier, bounded::BoundedVec, governance::GovernanceRefs,
+        ids::IrohEndpointId, wire::WireVersion,
     };
     use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
     use hub_viewbase::{
@@ -154,22 +151,28 @@ mod tests {
             BTreeMap::new(),
         )
         .unwrap()
-        .with_applied_checkpoint(Some(OperationId::from_bytes([91; 32])));
+        .with_anchor_generation(Some(5));
         let first = store
             .account_views()
             .publish_rebuilt_checkpoint_with_receipt(&candidate, &view)
             .unwrap();
         assert_eq!(
-            store.account_views().applied_checkpoint(account).unwrap(),
-            Some(OperationId::from_bytes([91; 32])),
-            "the applied checkpoint is written with the view"
+            store.account_views().anchor_generation(account).unwrap(),
+            5,
+            "the anchor is written with the view"
         );
         assert!(first.matches(&view));
         assert!(store.account_views().receipt_is_current(&first).unwrap());
+        let no_rotation = view.clone().with_anchor_generation(None);
         let second = store
             .account_views()
-            .publish_rebuilt_checkpoint_with_receipt(&candidate, &view)
+            .publish_rebuilt_checkpoint_with_receipt(&candidate, &no_rotation)
             .unwrap();
+        assert_eq!(
+            store.account_views().anchor_generation(account).unwrap(),
+            5,
+            "a publication that applied nothing never lowers the anchor"
+        );
         assert_eq!(first.revision(), second.revision());
         assert!(second.generation() > first.generation());
         assert!(
@@ -232,12 +235,9 @@ mod tests {
         drop(store);
         let reopened = crate::Store::open(Some(dir.path())).unwrap();
         assert_eq!(
-            reopened
-                .account_views()
-                .applied_checkpoint(account)
-                .unwrap(),
-            Some(OperationId::from_bytes([91; 32])),
-            "the applied checkpoint survives a restart"
+            reopened.account_views().anchor_generation(account).unwrap(),
+            5,
+            "the anchor survives a restart"
         );
         assert!(
             !reopened

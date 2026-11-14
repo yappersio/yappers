@@ -1536,6 +1536,10 @@ const _: () = assert!(
 /// P-ACCOUNT-LOG AL4: the most source selectors one `ACCOUNT_CHECKPOINT` covers, far above
 /// the active devices of an account plus their recent generations.
 pub const ACCOUNT_CHECKPOINT_COVERED_HEADS: usize = 256;
+/// Rule G (AP-5): how far above a device's sticky account-core anchor generation a checkpoint may
+/// open. Honest devices stay within it; a device beyond it stops applying newer checkpoints until
+/// it is paired again.
+pub const CORE_GENERATION_WINDOW: u32 = 1_024;
 /// Rule H (AP-5): the most covered-head indexes one checkpoint marks proof-only. The list is
 /// carried in the checkpoint's 256-byte extension region; 120 two-byte varint indexes plus their
 /// length are 242 bytes, which leaves the field framing within the region.

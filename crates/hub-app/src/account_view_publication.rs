@@ -847,13 +847,13 @@ fn prepare_account_view_from_evidence(
         },
         |catalog| catalog,
     );
-    let applied_id = evidence.applied_checkpoint();
+    let anchor_generation = evidence.anchor_generation();
     let (applied_checkpoint, source_reductions, account_documents) = reduce_local_account_evidence(
         account_id,
         local_governance,
         local_manifests,
         &evidence,
-        applied_id,
+        anchor_generation,
     )?;
     let document_catalog = DocumentCatalog::new(account_id, &account_documents)?;
     let input = AccountReducerInput {
@@ -889,10 +889,10 @@ fn prepare_account_view_from_evidence(
         unrelated_blocks,
         unrelated_intervals,
     )?
-    .with_applied_checkpoint(
+    .with_anchor_generation(
         applied_checkpoint
             .as_ref()
-            .map(hub_viewbase::checkpoint::AppliedAccountCheckpoint::operation_id),
+            .map(hub_viewbase::checkpoint::AppliedAccountCheckpoint::core_generation),
     );
     Ok(PreparedAccountViewPublication {
         evidence,
@@ -916,7 +916,7 @@ fn reduce_local_account_evidence(
     governance: &CompleteGovernance,
     manifests: &ManifestCatalog,
     evidence: &UntrustedAccountViewEvidence,
-    applied: Option<OperationId>,
+    anchor_generation: u32,
 ) -> Result<
     (
         Option<AppliedAccountCheckpoint>,
@@ -992,7 +992,7 @@ fn reduce_local_account_evidence(
         manifests,
         &catalog,
         &rotations,
-        applied,
+        anchor_generation,
     );
     for diagnostic in reduced.rotation_diagnostics() {
         tracing::debug!(

@@ -188,7 +188,7 @@ const EXPECTED_TABLES: [&str; 241] = [
     "relationship_event_publication",
     "relationship_staging",
     "account_view_checkpoints",
-    "account_applied_checkpoints",
+    "account_core_anchors",
     "account_evidence_revision",
     "peer_governance_evidence",
     "peer_governance_frontier",

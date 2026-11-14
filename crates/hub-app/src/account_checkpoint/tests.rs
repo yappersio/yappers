@@ -561,6 +561,82 @@ fn generation_one_store_declares_rotates_detaches_and_prunes_across_restarts() {
     );
 }
 
+/// Rule G (AP-5): a rotation opens the smallest generation above `max(anchor, applied)` that no
+/// held container occupies, and refuses to open one beyond the anchor window.
+#[test]
+fn rotation_skips_a_held_container_and_stays_inside_the_window() {
+    assert_eq!(next_core_generation(1, None, &BTreeSet::new()), Some(2));
+    assert_eq!(
+        next_core_generation(1, None, &BTreeSet::from([2, 3])),
+        Some(4)
+    );
+    assert_eq!(
+        next_core_generation(1, None, &(2..=1024).collect()),
+        Some(1025)
+    );
+    assert_eq!(
+        next_core_generation(1, None, &(2..=1025).collect()),
+        None,
+        "the next free generation lies beyond the window"
+    );
+
+    let fixture = Fixture::new("al6-window");
+    let unlocked = fixture.unlock();
+    let device = unlocked.signing_device();
+    fixture.edit(device, "one");
+    // Junk containers at a + 1 and a + 2 are held but do not apply, so the anchor stays one.
+    for generation in [2, 3] {
+        let descriptor =
+            AccountDocumentDescriptor::account_core_generation(fixture.account_id, generation)
+                .unwrap();
+        let stored =
+            hub_store::DocumentDescriptor::new(fixture.account_id, descriptor.body.clone())
+                .unwrap();
+        let mut document = SignedOpDocument::create(
+            descriptor,
+            DocumentActor::new(device.device_id(), device.generation()).unwrap(),
+            DocumentLimits::production(),
+        )
+        .unwrap();
+        let bytes = document.save().unwrap();
+        fixture
+            .app()
+            .store()
+            .documents()
+            .compare_and_replace(&stored, None, &[], &bytes)
+            .unwrap();
+    }
+    assert_eq!(
+        fixture
+            .app()
+            .store()
+            .account_views()
+            .anchor_generation(fixture.account_id)
+            .unwrap(),
+        1
+    );
+    fixture.edit(device, "two");
+    fixture.edit(device, "three");
+    let rotated = fixture
+        .maintain(device)
+        .rotated
+        .expect("the rotation opens the next free generation");
+    let prepared = fixture.prepared();
+    assert_eq!(
+        prepared.applied_checkpoint.as_ref().unwrap().operation_id(),
+        rotated
+    );
+    assert_eq!(
+        prepared
+            .applied_checkpoint
+            .as_ref()
+            .unwrap()
+            .core_generation(),
+        4,
+        "generations two and three are held, so four is the first free one"
+    );
+}
+
 /// Rule H (AP-5): the rotation carries every covered head operation into its container, so any
 /// device holding only the container can prove each covered head.
 #[test]
@@ -1175,6 +1251,85 @@ fn a_backup_with_frozen_rotations_restores_into_generation_one() {
 #[test]
 fn a_backup_with_frozen_rotations_restores_later_signed_origins() {
     backup_with_frozen_rotations_restores_signed_state(true);
+}
+
+/// Rule G (AP-5): a restore seeds the backup's anchor before its first rebuild, so the restored
+/// device applies the backup's rotation and bounds any later one by that anchor.
+#[test]
+fn a_restore_seeds_the_anchor_before_its_first_rebuild() {
+    let fixture = Fixture::new("al6-restore-anchor");
+    let mut sibling = fixture.authorize_sibling();
+    fixture.declare_sibling(&mut sibling);
+    sibling_state(&fixture, &mut sibling, "restored");
+    let newest = two_sibling_rotations(&fixture, &mut sibling);
+    let root = fixture
+        .app()
+        .store()
+        .vault()
+        .unlock_root_password(
+            VaultKey::new(fixture.account_id, VaultRecordKind::Root),
+            &fixture.password,
+            NOW,
+        )
+        .unwrap();
+    let backup = fixture
+        .app()
+        .export_account_state(Some(&root), backup_test_preferences(), &mut OsEntropy)
+        .unwrap();
+    let recipient = fixture.empty_backup_recipient("al6-restore-anchor");
+    assert_eq!(
+        recipient
+            .app()
+            .store()
+            .account_views()
+            .anchor_generation(fixture.account_id)
+            .unwrap(),
+        1,
+        "the empty recipient starts at the default anchor"
+    );
+    let recipient_root = recipient
+        .app()
+        .store()
+        .vault()
+        .unlock_root_password(
+            VaultKey::new(recipient.account_id, VaultRecordKind::Root),
+            &recipient.password,
+            NOW,
+        )
+        .unwrap();
+    let adoption = recipient
+        .app()
+        .adopt_account_backup(Some(&recipient_root), backup.bytes())
+        .unwrap();
+    assert!(adoption.account_records_merged > 0);
+    assert_eq!(
+        recipient
+            .app()
+            .store()
+            .account_views()
+            .anchor_generation(recipient.account_id)
+            .unwrap(),
+        3,
+        "the restore seeds the generation the backup applied"
+    );
+    let prepared = recipient.prepared();
+    assert_eq!(
+        prepared.applied_checkpoint.as_ref().unwrap().operation_id(),
+        newest.unsigned.operation_id
+    );
+    assert_eq!(
+        prepared
+            .applied_checkpoint
+            .as_ref()
+            .unwrap()
+            .core_generation(),
+        3
+    );
+    assert_eq!(
+        next_core_generation(3, Some(3), &(4..=1027).collect()),
+        None,
+        "a full window above the seeded anchor refuses the next generation"
+    );
 }
 
 fn backup_with_frozen_rotations_restores_signed_state(later_origin: bool) {

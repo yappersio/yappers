@@ -211,8 +211,9 @@ pub struct UntrustedAccountViewEvidence {
     growth_only: bool,
     prepared_cas: Option<prepared_cas::PreparedAccountEvidenceCas>,
     account_id: AccountId,
-    /// AP-5: the account-checkpoint operation the last published view applied.
-    applied_checkpoint: Option<OperationId>,
+    /// Rule G (AP-5): the sticky account-core generation this device applied or was seeded with;
+    /// one when it has none.
+    anchor_generation: u32,
     publication: Option<RelationshipPublication>,
     governance_frontier: Vec<GovernanceOpId>,
     governance: Vec<GovernanceEnvelope>,
@@ -231,9 +232,9 @@ impl UntrustedAccountViewEvidence {
     pub fn account_id(&self) -> AccountId {
         self.account_id
     }
-    /// AP-5: the account-checkpoint operation the last published view applied.
-    pub fn applied_checkpoint(&self) -> Option<OperationId> {
-        self.applied_checkpoint
+    /// Rule G (AP-5): the sticky account-core generation this device applied or was seeded with.
+    pub fn anchor_generation(&self) -> u32 {
+        self.anchor_generation
     }
     pub fn publication(&self) -> Option<&RelationshipPublication> {
         self.publication.as_ref()
@@ -550,7 +551,7 @@ fn derive_revoke_target_head(
         &manifests,
         &documents,
         &rotations,
-        evidence.applied_checkpoint(),
+        evidence.anchor_generation(),
     )
     .into_parts()
     .1;
@@ -779,46 +780,34 @@ impl<'store> AccountViewRepository<'store> {
         crate::account_evidence::revision_in_read(&read, account_id)
     }
 
-    /// AP-5: the account-checkpoint operation this account's last published view applied.
-    pub fn applied_checkpoint(
+    /// Rule G (AP-5): the sticky account-core generation this device applied or was seeded with;
+    /// one when the account has no row.
+    pub fn anchor_generation(
         &self,
         account_id: AccountId,
-    ) -> Result<Option<OperationId>, AccountViewCheckpointStoreError> {
+    ) -> Result<u32, AccountViewCheckpointStoreError> {
         let read = self.store.database().begin_read()?;
-        let table = read.open_table(schema::ACCOUNT_APPLIED_CHECKPOINTS)?;
+        let table = read.open_table(schema::ACCOUNT_CORE_ANCHORS)?;
         let Some(value) = table.get(account_id.as_bytes().as_slice())? else {
-            return Ok(None);
+            return Ok(1);
         };
-        let bytes: [u8; 32] = value.value().try_into().map_err(|_| {
+        let bytes: [u8; 4] = value.value().try_into().map_err(|_| {
             AccountViewCheckpointStoreError::Store(StoreError::Corrupt(
-                "applied account checkpoint is not an operation id",
+                "account core anchor is not a generation",
             ))
         })?;
-        Ok(Some(OperationId::from_bytes(bytes)))
+        Ok(u32::from_be_bytes(bytes).max(1))
     }
 
-    /// AP-5: records the checkpoint a restored backup applied, so the first rebuild of a new
-    /// device keeps the rotation the backup carried before its publication replaces it.
-    pub fn seed_applied_checkpoint(
+    /// Rule G (AP-5): records a generation this device applied or was seeded with. The anchor
+    /// only rises, and a publication never removes it.
+    pub fn seed_core_anchor(
         &self,
         account_id: AccountId,
-        applied: Option<OperationId>,
+        generation: u32,
     ) -> Result<(), AccountViewCheckpointStoreError> {
         let write = crate::durable_write(&self.store.database())?;
-        {
-            let mut table = write.open_table(schema::ACCOUNT_APPLIED_CHECKPOINTS)?;
-            match applied {
-                Some(checkpoint_id) => {
-                    table.insert(
-                        account_id.as_bytes().as_slice(),
-                        checkpoint_id.as_bytes().as_slice(),
-                    )?;
-                }
-                None => {
-                    table.remove(account_id.as_bytes().as_slice())?;
-                }
-            }
-        }
+        raise_core_anchor_in_write(&write, account_id, generation)?;
         write.commit()?;
         Ok(())
     }
@@ -1278,19 +1267,8 @@ impl<'store> AccountViewRepository<'store> {
             candidate.account_id.as_bytes().as_slice(),
             checkpoint_bytes.as_slice(),
         )?;
-        {
-            let mut applied = write.open_table(schema::ACCOUNT_APPLIED_CHECKPOINTS)?;
-            match validated.applied_checkpoint() {
-                Some(checkpoint_id) => {
-                    applied.insert(
-                        candidate.account_id.as_bytes().as_slice(),
-                        checkpoint_id.as_bytes().as_slice(),
-                    )?;
-                }
-                None => {
-                    applied.remove(candidate.account_id.as_bytes().as_slice())?;
-                }
-            }
+        if let Some(generation) = validated.anchor_generation() {
+            raise_core_anchor_in_write(&write, candidate.account_id, generation)?;
         }
         crate::account_blocks::replace_in_write(&write, candidate.account_id, validated.blocks())?;
         crate::account_blocks::record_intervals_in_write(
@@ -1483,6 +1461,28 @@ fn check_evidence_oracle(store: &Store, read: &redb::ReadTransaction, account_id
     );
 }
 
+/// Rule G (AP-5): `new = max(stored, generation)`, never lowered or removed.
+fn raise_core_anchor_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    generation: u32,
+) -> Result<(), StoreError> {
+    let mut table = write.open_table(schema::ACCOUNT_CORE_ANCHORS)?;
+    let stored = table
+        .get(account_id.as_bytes().as_slice())?
+        .and_then(|value| <[u8; 4]>::try_from(value.value()).ok())
+        .map(u32::from_be_bytes)
+        .unwrap_or(1);
+    let raised = stored.max(generation);
+    if table.get(account_id.as_bytes().as_slice())?.is_none() || raised > stored {
+        table.insert(
+            account_id.as_bytes().as_slice(),
+            raised.to_be_bytes().as_slice(),
+        )?;
+    }
+    Ok(())
+}
+
 fn load_evidence_in_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,
@@ -1501,11 +1501,13 @@ fn load_evidence_in_read_inner(
     sync_peer: Option<AccountId>,
     growth_only: bool,
 ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
-    let applied_checkpoint = read
-        .open_table(schema::ACCOUNT_APPLIED_CHECKPOINTS)?
+    let anchor_generation = read
+        .open_table(schema::ACCOUNT_CORE_ANCHORS)?
         .get(account_id.as_bytes().as_slice())?
-        .and_then(|value| <[u8; 32]>::try_from(value.value()).ok())
-        .map(OperationId::from_bytes);
+        .and_then(|value| <[u8; 4]>::try_from(value.value()).ok())
+        .map(u32::from_be_bytes)
+        .unwrap_or(1)
+        .max(1);
     let governance = governance::snapshot_in_read(read, account_id)?;
     let sources = source_log::account_snapshot_in_read(read, account_id)?
         .into_iter()
@@ -1592,7 +1594,7 @@ fn load_evidence_in_read_inner(
         growth_only,
         prepared_cas: Some(prepared_cas),
         account_id,
-        applied_checkpoint,
+        anchor_generation,
         publication,
         governance_frontier: governance.frontier,
         governance: governance.operations,

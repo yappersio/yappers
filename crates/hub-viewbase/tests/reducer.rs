@@ -431,7 +431,7 @@ fn store_admitted_and_verified_input_have_distinct_signature_boundaries() {
             &fixture.manifests,
             &fixture.documents,
             &BTreeMap::new(),
-            None,
+            1,
         )
     };
     assert_eq!(
@@ -653,7 +653,7 @@ fn rotation_preserves_original_left_against_late_joined_and_rejoin_in_both_order
                     &fixture.manifests,
                     &documents,
                     &BTreeMap::from([(2, provenance.clone())]),
-                    None,
+                    1,
                 );
                 assert!(
                     ok_sources(&reduced).iter().any(|source| source
@@ -898,7 +898,7 @@ fn generation_three_uses_explicit_carried_origins_and_refuses_other_documents() 
         &fixture.manifests,
         &catalog,
         &BTreeMap::from([(3, provenance)]),
-        None,
+        1,
     );
     let compacted = reduce_account_with_rotation(
         AccountReducerInput {
@@ -1086,7 +1086,7 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
             &fixture.manifests,
             &documents,
             &BTreeMap::from([(2, provenance)]),
-            None,
+            1,
         )
     };
     let missing = extract(std::slice::from_ref(&checkpoint_op)).unwrap().0;
@@ -1279,7 +1279,7 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
             &revoked_manifests,
             &documents,
             &BTreeMap::from([(2, provenance.clone())]),
-            None,
+            1,
         );
         let checkpoint = sources
             .checkpoint()

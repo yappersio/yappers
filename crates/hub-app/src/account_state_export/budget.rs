@@ -1,5 +1,9 @@
 //! Fixed allocations keep the recovery list independent of optional signed carry.
 use super::*;
+use hub_core::{
+    codec::decode_canonical_body,
+    domain::{AccountCheckpoint, AccountOperationPayload},
+};
 use serde::Serialize;
 use std::cmp::Reverse;
 
@@ -154,12 +158,38 @@ fn account_carry(snapshot: &mut AccountStateExport) -> Result<(), AccountStateEx
             .or_insert_with(Vec::new)
             .push(operation);
     }
+    // Rule H (AP-5): the applied checkpoint and every covered head it names are the evidence a
+    // restored device needs to re-validate the rotation, so their groups are kept first.
+    let required: BTreeSet<_> = snapshot
+        .account_carry
+        .as_slice()
+        .iter()
+        .find(|operation| Some(operation.unsigned.operation_id) == snapshot.applied_checkpoint)
+        .and_then(|operation| {
+            decode_canonical_body::<AccountOperationPayload>(
+                operation.unsigned.id_body.payload.as_slice(),
+            )
+            .ok()
+        })
+        .and_then(|payload| {
+            decode_canonical_body::<AccountCheckpoint>(payload.operation_body.as_slice()).ok()
+        })
+        .map(|checkpoint| {
+            checkpoint
+                .covered
+                .as_slice()
+                .iter()
+                .map(|head| head.operation_id)
+                .chain(snapshot.applied_checkpoint)
+                .collect()
+        })
+        .unwrap_or_default();
     let mut groups: Vec<_> = groups.into_values().collect();
     groups.sort_by_key(|records| {
         (
             !records
                 .iter()
-                .any(|op| Some(op.unsigned.operation_id) == snapshot.applied_checkpoint),
+                .any(|op| required.contains(&op.unsigned.operation_id)),
             Reverse(
                 records
                     .iter()
