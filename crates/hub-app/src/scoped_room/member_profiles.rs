@@ -669,6 +669,7 @@ impl SessionMemberProfiles {
                 account_id: self.peer,
                 held_manifest_generation,
                 held_revision,
+                held_invite_sealed_at_ms: 0,
             }]);
             if let Ok(wanted) = wanted {
                 frames.push(profile_frame(RoomScopedFrameKind::MemberCardsRequest {
@@ -1033,6 +1034,7 @@ impl ScopedRoomUseCases {
                         .by_account
                         .get(account_id)
                         .map_or(0, |name| name.profile_revision),
+                    held_invite_sealed_at_ms: 0,
                 })
                 .collect()
         });

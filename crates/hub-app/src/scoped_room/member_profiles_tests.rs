@@ -604,6 +604,7 @@ fn cards_request_at_generation(
                         account_id,
                         held_manifest_generation,
                         held_revision,
+                        held_invite_sealed_at_ms: 0,
                     },
                 )
                 .collect(),
@@ -625,6 +626,7 @@ fn cards_request(room_id: RoomId, mut wanted: Vec<(AccountId, u64)>) -> RoomScop
                     account_id,
                     held_manifest_generation: 0,
                     held_revision,
+                    held_invite_sealed_at_ms: 0,
                 })
                 .collect(),
         )
@@ -770,7 +772,8 @@ async fn lost_member_profile_cache_is_refetched_after_restart_over_an_authentica
         Some(vec![RoomScopedWantedCard {
             account_id: member_id,
             held_manifest_generation: 0,
-            held_revision: 0
+            held_revision: 0,
+            held_invite_sealed_at_ms: 0,
         }])
     );
     assert!(
@@ -890,7 +893,8 @@ async fn a_store_reopen_forgets_the_kept_names_and_asks_for_the_lost_card() {
         Some(vec![RoomScopedWantedCard {
             account_id: member_id,
             held_manifest_generation: 0,
-            held_revision: 0
+            held_revision: 0,
+            held_invite_sealed_at_ms: 0,
         }])
     );
     peer.stop().await;
@@ -1413,6 +1417,7 @@ async fn the_rows_on_screen_ask_for_their_cards_once_a_minute() {
             account_id: member_id,
             held_manifest_generation: 0,
             held_revision: 0,
+            held_invite_sealed_at_ms: 0,
         }]),
         "the greeting asks for the peer's own card"
     );
@@ -1427,6 +1432,7 @@ async fn the_rows_on_screen_ask_for_their_cards_once_a_minute() {
             account_id: member_id,
             held_manifest_generation: 0,
             held_revision: 0,
+            held_invite_sealed_at_ms: 0,
         }]),
         "the member's card, never the local account's own"
     );
