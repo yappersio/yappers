@@ -84,6 +84,14 @@ impl DesktopConnectionPrivacy {
         self.choice() == ConnectionPrivacy::Private
     }
 
+    /// Imports a salvaged file through this owner's typed reader and save path; whether it did.
+    pub(super) fn import_salvaged(&self, from: &Path) -> bool {
+        let Ok(Some(saved)) = read_settings_file::<Saved>(from) else {
+            return false;
+        };
+        self.save(saved.connection_privacy).is_ok()
+    }
+
     fn save(&self, choice: ConnectionPrivacy) -> Result<(), DesktopStateError> {
         write_settings_file(
             &self.path,

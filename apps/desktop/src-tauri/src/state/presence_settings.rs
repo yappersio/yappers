@@ -173,6 +173,15 @@ impl DesktopPresenceSettings {
         self.stored().hidden_since_ms
     }
 
+    /// Imports a salvaged file through this owner's typed reader and save
+    /// path; whether it did.
+    pub(super) fn import_salvaged(&self, from: &Path, now_ms: u64) -> bool {
+        let Ok(Some(stored)) = read_settings_file::<StoredPresenceSettings>(from) else {
+            return false;
+        };
+        self.save(stored.settings(), now_ms).is_ok()
+    }
+
     /// Persists `settings` at `now_ms` and makes them current: sharing
     /// turned off hides from `now_ms`, and sharing that stays off keeps its
     /// time. A write that fails still turns off, for this run, whatever

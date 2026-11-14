@@ -48,7 +48,7 @@
 //! them into the desktop's DM call events.
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
@@ -201,6 +201,11 @@ impl DesktopDmCalls {
         })
     }
 
+    /// Imports a salvaged call log through its owner's typed reader and writer.
+    pub(super) fn import_log_salvaged(&self, from: &Path) -> bool {
+        self.log.import_salvaged(from)
+    }
+
     fn changed(&self) {
         self.changes
             .send_modify(|changes| *changes = changes.wrapping_add(1));
@@ -322,6 +327,21 @@ impl CallLog {
             entries: Mutex::new(entries),
             ended,
         }
+    }
+
+    /// Imports a salvaged log through its typed reader and writer, keeping the newest entries;
+    /// whether it did.
+    fn import_salvaged(&self, from: &Path) -> bool {
+        let Ok(Some(mut file)) = read_settings_file::<CallLogFile>(from) else {
+            return false;
+        };
+        let excess = file.entries.len().saturating_sub(MAX_CALL_LOG_ENTRIES);
+        file.entries.drain(..excess);
+        if write_settings_file(&self.path, &file).is_err() {
+            return false;
+        }
+        *self.entries.lock().unwrap_or_else(PoisonError::into_inner) = file.entries;
+        true
     }
 
     /// Logs one ended call and announces it.

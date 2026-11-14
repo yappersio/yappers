@@ -211,6 +211,20 @@ impl DeviceBook {
         }
     }
 
+    /// Imports a salvaged book through its typed reader and writer; whether it did. This device
+    /// is booked without a time when the copy lacks it, as the open does.
+    pub(super) fn import_salvaged(&self, from: &Path, local: Option<(String, u32)>) -> bool {
+        let Ok(Some(mut stored)) = read_settings_file::<StoredDeviceBook>(from) else {
+            return false;
+        };
+        if let Some((device_id, device_generation)) = local {
+            stored.insert(BookedDevice::new(&device_id, device_generation));
+        }
+        save(&self.path, &stored);
+        *self.stored.lock().unwrap_or_else(PoisonError::into_inner) = stored;
+        true
+    }
+
     /// #180: marks where the removal of each of `devices` stands; `None` clears it. Written to
     /// the book before this returns, so a quit cannot forget a removal that is still running.
     pub(crate) fn set_removal(&self, devices: &[(String, u32)], removal: Option<DeviceRemoval>) {

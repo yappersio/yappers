@@ -700,7 +700,7 @@ async fn run_import(app: AppHandle, password: Option<String>) -> Result<(), &'st
                 )
                 .await
             }
-            SalvageCategory::Settings => import_settings(&source, &directory).await,
+            SalvageCategory::Settings => import_settings(&state, &source, &directory).await,
             SalvageCategory::Mailbox => Ok(SalvageCategoryDone {
                 note: Some("Tickets are re-issued after the device change".to_owned()),
                 ..Default::default()
@@ -904,50 +904,140 @@ async fn import_dm(
     })
 }
 
+/// Counts one existing settings file as imported or refused; a missing file is not counted.
+fn tally_setting(path: &Path, imported: bool, read: &mut u64, skipped: &mut u64) {
+    if !path.is_file() {
+        return;
+    }
+    if imported {
+        *read += 1;
+    } else {
+        *skipped += 1;
+    }
+}
+
+/// Each settings file goes through the module that owns it, so its typed reader refuses a bad
+/// value and its writer updates the in-memory owner. `push-settings.json` is left out: that
+/// owner stores the device's push registration opaquely and has no typed file reader.
 async fn import_settings(
+    state: &DesktopState,
     source: &Path,
     destination: &Path,
 ) -> Result<SalvageCategoryDone, &'static str> {
-    const SETTINGS: &[&str] = &[
-        "relay-settings.json",
-        "presence-settings.json",
-        "connection-privacy.json",
-        "push-settings.json",
-        "screen-share-settings.json",
-        "voice-settings.json",
-        "voice-peer-volumes.json",
-        "device-book.json",
-        "space-relay-trust.json",
-        "dm-call-log.json",
-        "backup-settings.json",
-        "backup-preferences.json",
-        "mailbox-settings.json",
-    ];
     let mut read = 0;
     let mut skipped = 0;
-    for name in SETTINGS {
-        let from = source.join(name);
-        let bytes = match fs::read(&from) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(_) => {
-                skipped += 1;
-                continue;
-            }
-        };
-        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-            skipped += 1;
-            continue;
-        };
-        if write_settings_file(&destination.join(name), &value).is_err() {
-            skipped += 1;
-        } else {
-            read += 1;
-        }
-    }
+
+    let path = source.join("relay-settings.json");
+    tally_setting(
+        &path,
+        state.relay_settings.import_salvaged(&path),
+        &mut read,
+        &mut skipped,
+    );
+
+    let path = source.join("presence-settings.json");
+    tally_setting(
+        &path,
+        state.presence_settings.import_salvaged(&path, now_ms()),
+        &mut read,
+        &mut skipped,
+    );
+
+    let path = source.join("connection-privacy.json");
+    tally_setting(
+        &path,
+        state.connection_privacy.import_salvaged(&path),
+        &mut read,
+        &mut skipped,
+    );
+
+    let path = source.join("screen-share-settings.json");
+    tally_setting(
+        &path,
+        state.screen_share.import_salvaged(&path),
+        &mut read,
+        &mut skipped,
+    );
+
+    let path = source.join("voice-settings.json");
+    let imported = state.voice.import_salvaged(&path).await;
+    tally_setting(&path, imported, &mut read, &mut skipped);
+
+    let path = source.join("voice-peer-volumes.json");
+    tally_setting(
+        &path,
+        state.voice.import_peer_volumes_salvaged(&path),
+        &mut read,
+        &mut skipped,
+    );
+
+    let local_device = state
+        .app
+        .store()
+        .local_identity()
+        .ok()
+        .flatten()
+        .map(|identity| {
+            (
+                hex_device(identity.device_id()),
+                identity.device_generation(),
+            )
+        });
+    let path = source.join("device-book.json");
+    tally_setting(
+        &path,
+        state.device_book.import_salvaged(&path, local_device),
+        &mut read,
+        &mut skipped,
+    );
+
+    let path = source.join("space-relay-trust.json");
+    tally_setting(
+        &path,
+        state.space_relay_trust.import_salvaged(&path),
+        &mut read,
+        &mut skipped,
+    );
+
+    let path = source.join("dm-call-log.json");
+    tally_setting(
+        &path,
+        state.dm_calls.import_log_salvaged(&path),
+        &mut read,
+        &mut skipped,
+    );
+
+    let path = source.join("backup-settings.json");
+    tally_setting(
+        &path,
+        super::backup_production::import_backup_settings(destination, &path),
+        &mut read,
+        &mut skipped,
+    );
+
+    let path = source.join("backup-preferences.json");
+    tally_setting(
+        &path,
+        state.import_backup_preferences_salvaged(&path),
+        &mut read,
+        &mut skipped,
+    );
+
+    let path = source.join("mailbox-settings.json");
+    tally_setting(
+        &path,
+        state.mailbox_settings.import_salvaged(&path),
+        &mut read,
+        &mut skipped,
+    );
+
+    state.apply_presence_settings();
     Ok(SalvageCategoryDone {
         read,
         skipped,
+        note: Some(
+            "push-settings.json was left out: its owner has no typed file reader".to_owned(),
+        ),
         ..Default::default()
     })
 }

@@ -394,6 +394,15 @@ impl DesktopScreenShare {
         *lock(&self.stream_volume)
     }
 
+    /// Imports a salvaged file through this owner's typed reader and save path; whether it did.
+    pub(super) fn import_salvaged(&self, from: &Path) -> bool {
+        let Ok(Some(settings)) = read_settings_file::<ScreenShareSettingsFile>(from) else {
+            return false;
+        };
+        self.save(settings.help_relay, settings.stream_volume.volume())
+            .is_ok()
+    }
+
     /// Persists "Help relay calls and streams" and the stream volume, and makes them
     /// current.
     fn save(&self, help_relay: bool, stream_volume: PeerVolume) -> Result<(), DesktopStateError> {

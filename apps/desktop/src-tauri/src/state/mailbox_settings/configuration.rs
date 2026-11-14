@@ -1,4 +1,5 @@
 //! Explicit provider choice and retained pins use the existing bounded catalog configuration.
+use super::super::settings_file::write_settings_file;
 use super::{CatalogSources, DesktopStateError, MailboxCatalogSource, catalog};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -69,6 +70,23 @@ impl DesktopMailboxSettings {
             unavailable: AtomicBool::new(false),
         }
     }
+    /// Imports a salvaged choice through the typed reader, refusing a catalog that does not
+    /// compile; writes through the one settings writer and makes it current.
+    pub(in crate::state) fn import_salvaged(&self, from: &Path) -> bool {
+        let Ok(setting) = read_setting(from) else {
+            return false;
+        };
+        if catalog::compile(&self.sources(&setting)).is_err() {
+            return false;
+        }
+        if write_settings_file(&self.path, &setting).is_err() {
+            return false;
+        }
+        *self.choice.lock().unwrap_or_else(PoisonError::into_inner) = setting;
+        self.unavailable.store(false, Ordering::Release);
+        true
+    }
+
     pub(super) fn choice(&self) -> MailboxSetting {
         self.choice
             .lock()
