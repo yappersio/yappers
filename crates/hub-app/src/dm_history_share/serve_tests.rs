@@ -36,7 +36,9 @@ use hub_net::{
     EndpointConfig, EndpointMode, HubDialer, HubProtocol, HubRouterBuilder, IrohEndpoint,
     read_frame, write_frame,
 };
-use hub_store::{CopiedArchiveMessage, InitialIdentity, LocalIdentity};
+use hub_store::{
+    CopiedArchiveMessage, IncomingShare, IncomingShareState, InitialIdentity, LocalIdentity,
+};
 use hub_viewbase::validate_complete_governance;
 
 use super::DmHistoryShareHandler;
@@ -539,6 +541,18 @@ impl ShareClient {
         .decode()
         .unwrap()
     }
+
+    async fn read_close(&mut self) -> hub_core::dm_history_share::DmHistoryShareClose {
+        let frame = self.read().await;
+        let DmHistorySharePayload::Close(close) = frame.payload().unwrap() else {
+            panic!("expected CLOSE");
+        };
+        close
+    }
+
+    fn finish_send(&mut self) {
+        self.send.send_mut().finish().unwrap();
+    }
 }
 
 fn hello(grant: &SignedDmHistoryShareGrant) -> DmHistoryShareFrame {
@@ -729,6 +743,192 @@ async fn pages_hold_whole_groups_up_to_the_entry_cap_and_end_done() {
     );
 
     drop(client);
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_served_grant_is_gone_when_the_same_device_asks_again() {
+    let requester = account(REQUESTER_WORDS, &[25]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[35]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    archive_message(&friend, requester.account, 1);
+    let server = FriendServer::start(&friend);
+    let now = now_ms();
+    let grant = signed_grant(&friend, &requester, now);
+
+    let mut client = ShareClient::connect(&requester, &friend).await;
+    client.send(&hello(&grant)).await;
+    client.send(&want(None)).await;
+    let frame = client.read().await;
+    let DmHistorySharePayload::Page(page) = frame.payload().unwrap() else {
+        panic!("expected a page");
+    };
+    assert!(page.done);
+    // A WANT after the done page ends the grant instead of building another page.
+    client.send(&want(None)).await;
+    assert_eq!(
+        client.read_close().await.code,
+        hub_core::dm_history_share::DmHistoryShareCloseCode::GONE
+    );
+    let row = friend
+        .app
+        .store()
+        .dm_history_share_incoming(friend.account, requester.account)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.state, IncomingShareState::Served);
+    drop(client);
+
+    let mut again = ShareClient::connect(&requester, &friend).await;
+    again.send(&hello(&grant)).await;
+    assert_eq!(
+        again.read_close().await.code,
+        hub_core::dm_history_share::DmHistoryShareCloseCode::GONE
+    );
+    drop(again);
+
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_with_an_older_other_request_row_serves_a_newer_grant_once() {
+    let requester = account(REQUESTER_WORDS, &[26]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[36]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    archive_message(&friend, requester.account, 1);
+    let now = now_ms();
+    friend
+        .app
+        .store()
+        .put_dm_history_share_incoming(&IncomingShare {
+            account_id: friend.account,
+            peer_account_id: requester.account,
+            request_id: [0x99; 16],
+            days: 7,
+            requester_device_id: hub_core::ids::DeviceId::from_bytes([0x66; 32]),
+            requester_device_generation: 1,
+            received_at_ms: now.saturating_sub(600_000),
+            state: IncomingShareState::Pending,
+            decided_at_ms: None,
+            grant_expires_at_ms: None,
+        })
+        .unwrap();
+    let server = FriendServer::start(&friend);
+    let grant = signed_grant(&friend, &requester, now);
+
+    let mut client = ShareClient::connect(&requester, &friend).await;
+    client.send(&hello(&grant)).await;
+    client.send(&want(None)).await;
+    let frame = client.read().await;
+    let DmHistorySharePayload::Page(page) = frame.payload().unwrap() else {
+        panic!("expected a page");
+    };
+    assert!(page.done);
+    client.send(&want(None)).await;
+    assert_eq!(
+        client.read_close().await.code,
+        hub_core::dm_history_share::DmHistoryShareCloseCode::GONE
+    );
+    let row = friend
+        .app
+        .store()
+        .dm_history_share_incoming(friend.account, requester.account)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.request_id, GRANT_ID);
+    assert_eq!(row.requester_device_id, requester.device.device_id());
+    assert_eq!(row.state, IncomingShareState::Served);
+    drop(client);
+
+    let mut again = ShareClient::connect(&requester, &friend).await;
+    again.send(&hello(&grant)).await;
+    assert_eq!(
+        again.read_close().await.code,
+        hub_core::dm_history_share::DmHistoryShareCloseCode::GONE
+    );
+    drop(again);
+
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_clean_close_after_done_marks_the_grant_served() {
+    let requester = account(REQUESTER_WORDS, &[27]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[37]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    archive_message(&friend, requester.account, 1);
+    let server = FriendServer::start(&friend);
+    let now = now_ms();
+    let grant = signed_grant(&friend, &requester, now);
+
+    let mut client = ShareClient::connect(&requester, &friend).await;
+    client.send(&hello(&grant)).await;
+    client.send(&want(None)).await;
+    let frame = client.read().await;
+    let DmHistorySharePayload::Page(page) = frame.payload().unwrap() else {
+        panic!("expected a page");
+    };
+    assert!(page.done);
+    client.finish_send();
+    drop(client);
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let state = friend
+            .app
+            .store()
+            .dm_history_share_incoming(friend.account, requester.account)
+            .unwrap()
+            .map(|row| row.state);
+        if state == Some(IncomingShareState::Served) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the clean close never marked the grant served"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_during_a_transfer_ends_it_at_the_next_want_and_stays_stopped() {
+    let requester = account(REQUESTER_WORDS, &[28]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[38]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    archive_message(&friend, requester.account, 1);
+    archive_message(&friend, requester.account, 2);
+    let server = FriendServer::start(&friend);
+    let now = now_ms();
+    let grant = signed_grant(&friend, &requester, now);
+
+    let mut client = ShareClient::connect(&requester, &friend).await;
+    client.send(&hello(&grant)).await;
+    client.send(&want(None)).await;
+    let frame = client.read().await;
+    let DmHistorySharePayload::Page(page) = frame.payload().unwrap() else {
+        panic!("expected a page");
+    };
+    assert!(!page.done);
+    let cursor = page.next.expect("a first page has a cursor");
+
+    super::stop(&friend.app, friend.account, requester.account, now).unwrap();
+    client.send(&want_with(Some(cursor), 64)).await;
+    assert_eq!(
+        client.read_close().await.code,
+        hub_core::dm_history_share::DmHistoryShareCloseCode::GONE
+    );
+    let row = friend
+        .app
+        .store()
+        .dm_history_share_incoming(friend.account, requester.account)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.state, IncomingShareState::Stopped);
+    drop(client);
+
     server.shutdown().await;
 }
 

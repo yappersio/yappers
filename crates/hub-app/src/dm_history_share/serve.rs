@@ -203,7 +203,7 @@ async fn run(
     let grant = &hello.grant;
     let now = hub_core::time::unix_now_ms().map_err(|_| DmHistoryShareServeError::Gone)?;
     authorize(app, identity, device, peer_endpoint, grant, now)?;
-    let mut row = begin_serving(app, identity.account_id(), grant, now)?;
+    begin_serving(app, identity.account_id(), grant, now)?;
     let mut sent_done = false;
     loop {
         let frame = match read_frame(
@@ -220,11 +220,29 @@ async fn run(
                     return close(send, grant_id, DmHistoryShareCloseCode::UNSUPPORTED).await;
                 }
             },
-            Err(_) if sent_done => return Ok(()),
+            Err(_) if sent_done => {
+                mark_served(
+                    app,
+                    identity.account_id(),
+                    grant.unsigned.requester_account_id,
+                    grant.unsigned.grant_id,
+                )?;
+                return Ok(());
+            }
             Err(error) => return Err(error.into()),
         };
         if frame.grant_id != grant.unsigned.grant_id {
             return Err(DmHistoryShareServeError::Gone);
+        }
+        if sent_done {
+            // A WANT after a done page ends the grant: this device served its whole range.
+            mark_served(
+                app,
+                identity.account_id(),
+                grant.unsigned.requester_account_id,
+                grant.unsigned.grant_id,
+            )?;
+            return close(send, grant.unsigned.grant_id, DmHistoryShareCloseCode::GONE).await;
         }
         let payload = match frame.payload() {
             Ok(payload) => payload,
@@ -234,10 +252,6 @@ async fn run(
             Err(error) => return Err(error.into()),
         };
         let DmHistorySharePayload::Want(want) = payload else {
-            if sent_done {
-                mark_served(app, &mut row)?;
-                return Ok(());
-            }
             return Err(DmHistoryShareServeError::Gone);
         };
         // Re-run the friend gate before every page: unfriending, blocking or a device removal
@@ -379,6 +393,8 @@ fn authorize(
     Ok(())
 }
 
+/// Adopts the row as this grant's once `authorize` passed. An older row of another request is
+/// replaced: this grant is the one this device is serving now.
 fn begin_serving(
     app: &HubApp,
     account_id: AccountId,
@@ -386,10 +402,11 @@ fn begin_serving(
     now_ms: u64,
 ) -> Result<IncomingShare, DmHistoryShareServeError> {
     let unsigned = &grant.unsigned;
-    let mut row = app
+    let existing = app
         .store()
-        .dm_history_share_incoming(account_id, unsigned.requester_account_id)?
-        .unwrap_or(IncomingShare {
+        .dm_history_share_incoming(account_id, unsigned.requester_account_id)?;
+    let mut row = existing.map_or(
+        IncomingShare {
             account_id,
             peer_account_id: unsigned.requester_account_id,
             request_id: unsigned.grant_id,
@@ -400,7 +417,12 @@ fn begin_serving(
             state: IncomingShareState::Serving,
             decided_at_ms: Some(now_ms),
             grant_expires_at_ms: Some(unsigned.expires_at_ms),
-        });
+        },
+        |row| row,
+    );
+    row.request_id = unsigned.grant_id;
+    row.requester_device_id = unsigned.requester_device_id;
+    row.requester_device_generation = unsigned.requester_device_generation;
     row.state = IncomingShareState::Serving;
     row.decided_at_ms = Some(now_ms);
     row.grant_expires_at_ms = Some(unsigned.expires_at_ms);
@@ -408,12 +430,29 @@ fn begin_serving(
     Ok(row)
 }
 
-fn mark_served(app: &HubApp, row: &mut IncomingShare) -> Result<(), DmHistoryShareServeError> {
-    if row.state == IncomingShareState::Served {
+/// Re-reads the row before writing: a sibling decision or a Stop that arrived meanwhile stays.
+fn mark_served(
+    app: &HubApp,
+    account_id: AccountId,
+    peer_account_id: AccountId,
+    grant_id: [u8; 16],
+) -> Result<(), DmHistoryShareServeError> {
+    let Some(mut row) = app
+        .store()
+        .dm_history_share_incoming(account_id, peer_account_id)?
+    else {
+        return Ok(());
+    };
+    if row.request_id != grant_id
+        || matches!(
+            row.state,
+            IncomingShareState::Stopped | IncomingShareState::Served
+        )
+    {
         return Ok(());
     }
     row.state = IncomingShareState::Served;
-    app.store().put_dm_history_share_incoming(row)?;
+    app.store().put_dm_history_share_incoming(&row)?;
     Ok(())
 }
 
