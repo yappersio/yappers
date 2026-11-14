@@ -8,9 +8,10 @@ use hub_app::{
     AccountFriendInviteReport, AccountNetworkRefresh, AccountNetworkRuntimeConfig,
     AccountNetworkSupervisor, AccountNetworkSupervisorError, AccountPacketError,
     AccountPairingApprovalError, AccountPairingApprovalReport, AccountSyncRuntimeSnapshot,
-    CleanupDisposition, DeliveryRetryRuntimeReport, HubApp, RelationshipPublicationRuntime,
-    RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
-    RelationshipPublicationRuntimeSnapshot, ScopedInviteRedemptionError,
+    BegunAccountPairingApproval, CleanupDisposition, DeliveryRetryRuntimeReport, HubApp,
+    RelationshipPublicationRuntime, RelationshipPublicationRuntimeConfig,
+    RelationshipPublicationRuntimeError, RelationshipPublicationRuntimeSnapshot,
+    ScopedInviteRedemptionError,
 };
 use hub_core::{
     friend::FriendDisplayName,
@@ -912,13 +913,14 @@ impl DesktopNetwork {
         Ok(true)
     }
 
-    pub async fn approve_pairing(
+    /// Prepares one pairing approval through C1 and the words. The caller drops the network and
+    /// transition locks before it waits for the person.
+    pub async fn begin_pairing_approval(
         &mut self,
         app: Arc<HubApp>,
         qr: &PairingQrPayload,
-        gate: &dyn hub_app::PairingComparisonGate,
-    ) -> Result<AccountPairingApprovalReport, DesktopPairingNetworkError> {
-        if !self.ensure_running(app).await? {
+    ) -> Result<BegunAccountPairingApproval, DesktopPairingNetworkError> {
+        if !self.ensure_running(app).await? || self.full_supervisor().is_none() {
             return Err(DesktopPairingNetworkError::Unconfigured);
         }
         let guard = CleanupAttemptGuard::new(
@@ -927,15 +929,44 @@ impl DesktopNetwork {
                 network_generation: self.lifecycle_generation,
                 account_state: "ready",
                 owner_before: "full",
-                operation: "approve_pairing",
+                operation: "approve_pairing_begin",
             },
         );
-        let approval = Box::pin(
-            self.full_supervisor_mut()
-                .ok_or(DesktopPairingNetworkError::Unconfigured)?
-                .approve_pairing(qr, gate),
+        let supervisor = self
+            .full_supervisor_mut()
+            .expect("pairing approval supervisor was checked above");
+        let begun = Box::pin(supervisor.begin_pairing_approval(qr)).await;
+        let disposition = begun
+            .as_ref()
+            .err()
+            .map_or(CleanupDisposition::ProvenClean, pairing_cleanup_disposition);
+        guard.complete(disposition);
+        begun.map_err(Into::into)
+    }
+
+    /// Takes the person's answer (`None` is a timeout) and commits the approval behind it.
+    pub async fn finish_pairing_approval(
+        &mut self,
+        begun: BegunAccountPairingApproval,
+        decision: Option<hub_app::PairingComparisonDecision>,
+    ) -> Result<AccountPairingApprovalReport, DesktopPairingNetworkError> {
+        if self.full_supervisor().is_none() {
+            begun.abandon().await;
+            return Err(DesktopPairingNetworkError::Unconfigured);
+        }
+        let guard = CleanupAttemptGuard::new(
+            &self.cleanup,
+            LifecycleAttempt {
+                network_generation: self.lifecycle_generation,
+                account_state: "ready",
+                owner_before: "full",
+                operation: "approve_pairing_finish",
+            },
         );
-        let result = approval.await;
+        let supervisor = self
+            .full_supervisor_mut()
+            .expect("pairing approval supervisor was checked above");
+        let result = Box::pin(supervisor.finish_pairing_approval(begun, decision)).await;
         let disposition = result
             .as_ref()
             .err()

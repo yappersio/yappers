@@ -4,13 +4,14 @@ use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use hub_core::{
     domain::ProfileDisplayName,
-    ids::{AccountId, PairingSessionId},
+    ids::{AccountId, GovernanceOpId, ManifestId, PairingSessionId},
     limits::PAIRING_COMPARISON_TTL_MS,
     pairing::{PairingComparisonConfirm, PairingPreAuthorizationTranscript},
 };
 use hub_crypto::{CryptoError, DeviceKeyBundle, OsEntropy, pairing::PairingComparisonSecret};
 use hub_net::{
-    IrohEndpoint, IrohEndpointAddr, PairingClient, PairingClientError, PairingComparisonPoll,
+    FrameIoError, IrohEndpoint, IrohEndpointAddr, PairingClient, PairingClientError,
+    PairingComparisonPoll,
 };
 
 use crate::{HubApp, ProfileSearchError};
@@ -41,10 +42,66 @@ pub trait PairingComparisonGate: Send + Sync {
     fn decide(&self, prompt: PairingComparisonPrompt) -> PairingComparisonFuture;
 }
 
+/// The account authority one approval prepared against: its manifest and governance frontier.
+/// The approval only commits an authorization that still extends exactly these values.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairingApprovalAuthority {
+    manifest_id: ManifestId,
+    governance_heads: Vec<GovernanceOpId>,
+}
+
+impl PairingApprovalAuthority {
+    /// Reads the account's current authority. A failed read is an error, never a usable value.
+    pub fn current(app: &HubApp, account_id: AccountId) -> Result<Self, PairingComparisonError> {
+        let authority = app
+            .current_manifest_authority(account_id)
+            .map_err(|_| PairingComparisonError::Rejected)?;
+        Ok(Self {
+            manifest_id: authority.manifest().manifest_id,
+            governance_heads: authority.governance().reduction().governance_heads.clone(),
+        })
+    }
+
+    #[must_use]
+    pub const fn manifest_id(&self) -> ManifestId {
+        self.manifest_id
+    }
+
+    #[must_use]
+    pub fn governance_heads(&self) -> &[GovernanceOpId] {
+        &self.governance_heads
+    }
+}
+
+/// The authority a confirmed comparison was checked against. A test fixture that never ran a
+/// comparison has nothing to re-check.
+pub(crate) enum CapturedPairingAuthority {
+    Captured(PairingApprovalAuthority),
+    #[cfg(test)]
+    Unchecked,
+}
+
+impl CapturedPairingAuthority {
+    /// The captured values, or `None` in a fixture that never ran a comparison.
+    pub(crate) fn captured(&self) -> Option<&PairingApprovalAuthority> {
+        match self {
+            Self::Captured(authority) => Some(authority),
+            #[cfg(test)]
+            Self::Unchecked => None,
+        }
+    }
+}
+
+/// A fixture that never ran a comparison has no captured authority to require.
+#[cfg(test)]
+pub(crate) const fn unchecked_authority() -> CapturedPairingAuthority {
+    CapturedPairingAuthority::Unchecked
+}
+
 /// The proof that this approver saw an explicit match and verified the joiner's tag. It is the
 /// only key to `request_authorization` and everything behind it.
 pub struct ConfirmedPairingComparison {
-    _sealed: (),
+    authority: CapturedPairingAuthority,
 }
 
 impl ConfirmedPairingComparison {
@@ -54,6 +111,7 @@ impl ConfirmedPairingComparison {
         secret: &PairingComparisonSecret,
         transcript: &PairingPreAuthorizationTranscript,
         joiner_confirm: &PairingComparisonConfirm,
+        authority: PairingApprovalAuthority,
     ) -> Result<Self, PairingComparisonError> {
         secret
             .verify_confirmation(
@@ -62,13 +120,21 @@ impl ConfirmedPairingComparison {
                 &joiner_confirm.tag,
             )
             .map_err(|_| PairingComparisonError::Rejected)?;
-        Ok(Self { _sealed: () })
+        Ok(Self {
+            authority: CapturedPairingAuthority::Captured(authority),
+        })
+    }
+
+    pub(crate) const fn captured_authority(&self) -> &CapturedPairingAuthority {
+        &self.authority
     }
 }
 
 #[cfg(test)]
 pub(crate) fn confirmed_for_test() -> ConfirmedPairingComparison {
-    ConfirmedPairingComparison { _sealed: () }
+    ConfirmedPairingComparison {
+        authority: CapturedPairingAuthority::Unchecked,
+    }
 }
 
 impl std::fmt::Debug for ConfirmedPairingComparison {
@@ -91,16 +157,46 @@ pub enum PairingComparisonError {
     Crypto(#[from] CryptoError),
 }
 
-/// Runs X1, waits for the approver's person, then polls X2 until the joiner confirms.
-pub(crate) async fn compare_and_confirm(
-    app: &HubApp,
-    endpoint: &IrohEndpoint,
+/// One approver comparison after X1. The words are shown; the person has not answered. It
+/// holds its own endpoint and app handles and no lock of any kind.
+pub struct BegunPairingComparison {
+    app: Arc<HubApp>,
+    endpoint: IrohEndpoint,
     destination: IrohEndpointAddr,
-    transcript: &PairingPreAuthorizationTranscript,
+    transcript: PairingPreAuthorizationTranscript,
+    authority: PairingApprovalAuthority,
+    secret: PairingComparisonSecret,
+    prompt: PairingComparisonPrompt,
+    deadline: tokio::time::Instant,
+}
+
+impl BegunPairingComparison {
+    #[must_use]
+    pub const fn prompt(&self) -> &PairingComparisonPrompt {
+        &self.prompt
+    }
+
+    /// The fixed 120 second deadline of this comparison.
+    #[must_use]
+    pub const fn deadline(&self) -> tokio::time::Instant {
+        self.deadline
+    }
+
+    /// Ends the comparison on the joiner without an approval, for a host that cannot go on.
+    pub async fn end(self) {
+        end_comparison(&self.endpoint, self.destination, &self.transcript).await;
+    }
+}
+
+/// Runs X1 and shows the words: everything the person's answer waits on.
+pub(crate) async fn begin_comparison(
+    app: Arc<HubApp>,
+    endpoint: IrohEndpoint,
+    destination: IrohEndpointAddr,
+    transcript: PairingPreAuthorizationTranscript,
     device: Arc<DeviceKeyBundle>,
     now_ms: u64,
-    gate: &dyn PairingComparisonGate,
-) -> Result<ConfirmedPairingComparison, PairingComparisonError> {
+) -> Result<BegunPairingComparison, PairingComparisonError> {
     let authored = match app
         .profile_search()
         .author_local_profile_card(&device, now_ms)
@@ -110,16 +206,15 @@ pub(crate) async fn compare_and_confirm(
         Err(error) => return Err(error.into()),
     };
     let account_id = transcript.challenge.requested_account_id;
-    let frontier_before = app
-        .current_manifest_authority(account_id)
-        .ok()
-        .map(|authority| authority.manifest().manifest_id);
+    // D2: the code the person scanned must still be unused and the account authority must not
+    // move while they read the words. A failed read refuses the approval.
+    let authority = PairingApprovalAuthority::current(&app, account_id)?;
     let mut entropy = OsEntropy;
     let secret = PairingClient::new()
         .compare(
-            endpoint,
+            &endpoint,
             destination.clone(),
-            transcript,
+            &transcript,
             authored.as_ref(),
             &mut entropy,
         )
@@ -128,58 +223,90 @@ pub(crate) async fn compare_and_confirm(
     let prompt = PairingComparisonPrompt {
         session_id: transcript.offer.session_id,
         words: secret.words(),
-        account_id: transcript.challenge.requested_account_id,
+        account_id,
         display_name: authored
             .as_ref()
             .map(|card| card.unsigned.display_name.clone()),
         expires_in: Duration::from_millis(PAIRING_COMPARISON_TTL_MS),
     };
     let deadline = tokio::time::Instant::now() + Duration::from_millis(PAIRING_COMPARISON_TTL_MS);
-    let decision = tokio::time::timeout_at(deadline, gate.decide(prompt))
-        .await
-        .map_err(|_| PairingComparisonError::TimedOut)?;
-    if decision == PairingComparisonDecision::Mismatch {
-        let _ = PairingClient::new()
-            .end_comparison(endpoint, destination, transcript)
-            .await;
-        return Err(PairingComparisonError::Mismatch);
+    Ok(BegunPairingComparison {
+        app,
+        endpoint,
+        destination,
+        transcript,
+        authority,
+        secret,
+        prompt,
+        deadline,
+    })
+}
+
+/// Takes the person's answer (`None` when they did not answer in time) and polls X2 until the
+/// joiner confirms. Every failure ends the comparison on the joiner with close code 3.
+pub(crate) async fn finish_comparison(
+    begun: BegunPairingComparison,
+    decision: Option<PairingComparisonDecision>,
+) -> Result<ConfirmedPairingComparison, PairingComparisonError> {
+    let BegunPairingComparison {
+        app,
+        endpoint,
+        destination,
+        transcript,
+        authority,
+        secret,
+        deadline,
+        ..
+    } = begun;
+    match decision {
+        Some(PairingComparisonDecision::Match) => {}
+        Some(PairingComparisonDecision::Mismatch) => {
+            end_comparison(&endpoint, destination, &transcript).await;
+            return Err(PairingComparisonError::Mismatch);
+        }
+        None => return Err(PairingComparisonError::TimedOut),
     }
-    // D2: the network lock is not the only writer; the code the person scanned must still be
-    // unused and the account authority must not have moved while they read the words.
-    if !approval_is_unchanged(app, transcript, frontier_before.as_ref()) {
-        let _ = PairingClient::new()
-            .end_comparison(endpoint, destination, transcript)
-            .await;
+    if !approval_is_unchanged(&app, &transcript, &authority, false) {
+        end_comparison(&endpoint, destination, &transcript).await;
         return Err(PairingComparisonError::Rejected);
     }
     loop {
-        let poll = tokio::time::timeout_at(
+        let poll = match tokio::time::timeout_at(
             deadline,
             PairingClient::new().confirm_comparison(
-                endpoint,
+                &endpoint,
                 destination.clone(),
-                transcript,
+                &transcript,
                 &secret,
             ),
         )
         .await
-        .map_err(|_| PairingComparisonError::TimedOut)?
-        .map_err(comparison_exchange_error)?;
+        {
+            Err(_) => {
+                end_comparison(&endpoint, destination, &transcript).await;
+                return Err(PairingComparisonError::TimedOut);
+            }
+            Ok(Err(error)) => return Err(comparison_exchange_error(error)),
+            Ok(Ok(poll)) => poll,
+        };
         match poll {
             PairingComparisonPoll::Confirmed(confirm) => {
-                if !approval_is_unchanged(app, transcript, frontier_before.as_ref()) {
-                    let _ = PairingClient::new()
-                        .end_comparison(endpoint, destination.clone(), transcript)
-                        .await;
+                // The joiner latched Confirmed. A re-check that fails now must tell it the
+                // session is dead, not leave it waiting for an authorization that never comes.
+                if !approval_is_unchanged(&app, &transcript, &authority, true) {
+                    end_comparison(&endpoint, destination, &transcript).await;
                     return Err(PairingComparisonError::Rejected);
                 }
-                return ConfirmedPairingComparison::verify(&secret, transcript, &confirm);
+                return ConfirmedPairingComparison::verify(
+                    &secret,
+                    &transcript,
+                    &confirm,
+                    authority,
+                );
             }
             PairingComparisonPoll::Pending(_) => {
                 if tokio::time::Instant::now() >= deadline {
-                    let _ = PairingClient::new()
-                        .end_comparison(endpoint, destination.clone(), transcript)
-                        .await;
+                    end_comparison(&endpoint, destination, &transcript).await;
                     return Err(PairingComparisonError::TimedOut);
                 }
             }
@@ -187,28 +314,134 @@ pub(crate) async fn compare_and_confirm(
     }
 }
 
+/// Runs X1, waits for the approver's person, then polls X2 until the joiner confirms.
+pub(crate) async fn compare_and_confirm(
+    app: Arc<HubApp>,
+    endpoint: &IrohEndpoint,
+    destination: IrohEndpointAddr,
+    transcript: &PairingPreAuthorizationTranscript,
+    device: Arc<DeviceKeyBundle>,
+    now_ms: u64,
+    gate: &dyn PairingComparisonGate,
+) -> Result<ConfirmedPairingComparison, PairingComparisonError> {
+    let begun = begin_comparison(
+        app,
+        endpoint.clone(),
+        destination,
+        transcript.clone(),
+        device,
+        now_ms,
+    )
+    .await?;
+    let deadline = begun.deadline();
+    let decision = tokio::time::timeout_at(deadline, gate.decide(begun.prompt().clone()))
+        .await
+        .ok();
+    finish_comparison(begun, decision).await
+}
+
+/// Best effort: the joiner ends at once instead of waiting out its session control window.
+async fn end_comparison(
+    endpoint: &IrohEndpoint,
+    destination: IrohEndpointAddr,
+    transcript: &PairingPreAuthorizationTranscript,
+) {
+    let _ = PairingClient::new()
+        .end_comparison(endpoint, destination, transcript)
+        .await;
+}
+
+/// The D2 re-check: the code is still unused and the account still holds the exact manifest
+/// and governance frontier the approval captured. A failed read refuses, never passes.
 fn approval_is_unchanged(
     app: &HubApp,
     transcript: &PairingPreAuthorizationTranscript,
-    frontier_before: Option<&hub_core::ids::ManifestId>,
+    captured: &PairingApprovalAuthority,
+    _after_confirmation: bool,
 ) -> bool {
-    if app
-        .pairing_approval()
-        .offer_was_approved(transcript.challenge.requested_account_id, &transcript.offer)
-        .unwrap_or(true)
+    #[cfg(test)]
+    if take_failed_authority_read_for_test(transcript.offer.session_id)
+        || (_after_confirmation
+            && take_failed_authority_read_after_confirmation_for_test(transcript.offer.session_id))
     {
         return false;
     }
-    let after = app
-        .current_manifest_authority(transcript.challenge.requested_account_id)
-        .ok()
-        .map(|authority| authority.manifest().manifest_id);
-    after.as_ref() == frontier_before
+    let code_unused = match app
+        .pairing_approval()
+        .offer_was_approved(transcript.challenge.requested_account_id, &transcript.offer)
+    {
+        Ok(approved) => !approved,
+        Err(_) => return false,
+    };
+    if !code_unused {
+        return false;
+    }
+    let Ok(current) =
+        PairingApprovalAuthority::current(app, transcript.challenge.requested_account_id)
+    else {
+        return false;
+    };
+    current == *captured
+}
+
+/// Test-only: the next re-check of `session_id` sees an authority read that failed.
+#[cfg(test)]
+pub(crate) fn fail_authority_read_for_test(session_id: PairingSessionId) {
+    failed_authority_reads()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(session_id);
+}
+
+/// Test-only: the next re-check after the joiner latched Confirmed sees a failed read.
+#[cfg(test)]
+pub(crate) fn fail_authority_read_after_confirmation_for_test(session_id: PairingSessionId) {
+    failed_authority_reads_after_confirmation()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(session_id);
+}
+
+#[cfg(test)]
+fn take_failed_authority_read_for_test(session_id: PairingSessionId) -> bool {
+    failed_authority_reads()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&session_id)
+}
+
+#[cfg(test)]
+fn take_failed_authority_read_after_confirmation_for_test(session_id: PairingSessionId) -> bool {
+    failed_authority_reads_after_confirmation()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&session_id)
+}
+
+#[cfg(test)]
+fn failed_authority_reads_after_confirmation()
+-> &'static std::sync::Mutex<std::collections::BTreeSet<PairingSessionId>> {
+    static FAILED: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::BTreeSet<PairingSessionId>>,
+    > = std::sync::OnceLock::new();
+    FAILED.get_or_init(|| std::sync::Mutex::new(std::collections::BTreeSet::new()))
+}
+
+#[cfg(test)]
+fn failed_authority_reads()
+-> &'static std::sync::Mutex<std::collections::BTreeSet<PairingSessionId>> {
+    static FAILED: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::BTreeSet<PairingSessionId>>,
+    > = std::sync::OnceLock::new();
+    FAILED.get_or_init(|| std::sync::Mutex::new(std::collections::BTreeSet::new()))
 }
 
 fn comparison_exchange_error(error: PairingClientError) -> PairingComparisonError {
     match error {
-        PairingClientError::Timeout => PairingComparisonError::TimedOut,
+        PairingClientError::Timeout
+        | PairingClientError::Frame(FrameIoError::ReadTimeout | FrameIoError::WriteTimeout) => {
+            PairingComparisonError::TimedOut
+        }
         PairingClientError::ComparisonEnded | PairingClientError::ComparisonInvalid => {
             PairingComparisonError::Rejected
         }

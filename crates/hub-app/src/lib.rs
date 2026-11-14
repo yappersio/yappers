@@ -249,7 +249,8 @@ pub use account_network_supervisor::{
 };
 pub use account_packet::AccountPacketError;
 pub use account_pairing_approval::{
-    AccountPairingApprovalError, AccountPairingApprovalReport, PairingBlockingStage,
+    AccountPairingApprovalError, AccountPairingApprovalReport, BegunAccountPairingApproval,
+    PairingBlockingStage,
 };
 pub use account_projection::{
     AccountContact, AccountContactState, AccountPeerProfile, AccountProfile, AccountProjection,
@@ -452,8 +453,9 @@ pub use pairing_catch_up::{
     PairingCatchUpError, PairingCatchUpReport, PairingCatchUpUseCases, PairingDocumentSyncReport,
 };
 pub use pairing_comparison::{
-    ConfirmedPairingComparison, PairingComparisonDecision, PairingComparisonError,
-    PairingComparisonFuture, PairingComparisonGate, PairingComparisonPrompt,
+    ConfirmedPairingComparison, PairingApprovalAuthority, PairingComparisonDecision,
+    PairingComparisonError, PairingComparisonFuture, PairingComparisonGate,
+    PairingComparisonPrompt,
 };
 pub use pairing_confirmation::{
     AuthenticatedPairingClaim, PairingConfirmationError, PreparedPairingClaim,

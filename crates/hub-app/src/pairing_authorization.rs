@@ -63,12 +63,24 @@ pub(crate) struct PreparedPairingAuthorizationCeremony {
     snapshot: GovernanceSnapshot,
 }
 
-/// Loads durable governance before root unlock and checks the wire manifest capacity.
+/// Loads durable governance before root unlock, requires the authority the comparison captured,
+/// and checks the wire manifest capacity. Its commit is conditional on that same frontier.
 pub(crate) fn prepare_pairing_authorization(
     proposal: &VerifiedPairingAuthorizationProposal,
     store: &Store,
+    expected: &crate::pairing_comparison::CapturedPairingAuthority,
 ) -> Result<PreparedPairingAuthorizationCeremony, PairingRootAuthorizationError> {
-    let snapshot = load_current_governance(store, proposal.proposal().requested_account_id)?;
+    let mut snapshot = load_current_governance(store, proposal.proposal().requested_account_id)?;
+    if let Some(authority) = expected.captured() {
+        let manifest = snapshot.complete().authority_snapshot()?;
+        if snapshot.frontier.as_slice() != authority.governance_heads()
+            || manifest.manifest().manifest_id != authority.manifest_id()
+        {
+            return Err(PairingRootAuthorizationError::AuthorityChanged);
+        }
+        // Exactly what the person compared, so a change after this read fails the commit CAS.
+        snapshot.frontier = authority.governance_heads().to_vec();
+    }
     require_device_place(snapshot.complete().reduction(), proposal.proposal())?;
     Ok(PreparedPairingAuthorizationCeremony {
         proposal: proposal.clone(),
@@ -671,6 +683,8 @@ pub enum PairingRootAuthorizationError {
     MissingMailbox,
     #[error("current durable governance is incomplete or inconsistent")]
     InvalidCurrentGovernance,
+    #[error("the account authority changed after the words were shown")]
+    AuthorityChanged,
     #[error("proposed device generation conflicts with current governance")]
     DeviceGenerationConflict,
     #[error("proposed device reuses an active key or EndpointId")]

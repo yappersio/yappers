@@ -269,6 +269,9 @@ struct AuthenticatedPairingHandoff {
     bootstrap_install_event_pending: bool,
     comparison: ComparisonState,
     comparison_watch: watch::Sender<Option<crate::PairingComparisonDecision>>,
+    /// Set once an authorization proposal was answered: a comparison-ended close from here on
+    /// belongs to a dead retry, not to the session that is already being authorized.
+    authorization_staged: bool,
 }
 
 pub struct PairingConfirmationService<E, C> {
@@ -448,7 +451,7 @@ impl<E, C> PairingConfirmationService<E, C> {
         let now = self.clock.now();
         let (authenticated, verified_approver_manifest) = {
             let mut state = self.lock_state()?;
-            let Some(handoff) = state.authenticated.get(&request.session_id) else {
+            let Some(handoff) = state.authenticated.get_mut(&request.session_id) else {
                 return Err(PairingConfirmationServiceError::MissingAuthenticatedHandoff);
             };
             if !handoff.comparison.is_confirmed() {
@@ -458,15 +461,15 @@ impl<E, C> PairingConfirmationService<E, C> {
                 state.authenticated.remove(&request.session_id);
                 return Err(PairingConfirmationServiceError::ExpiredAuthenticatedHandoff);
             }
-            let authenticated = &handoff.claim;
-            if authenticated.transcript().challenge.approver_endpoint_id != peer.endpoint_id() {
+            if handoff.claim.transcript().challenge.approver_endpoint_id != peer.endpoint_id() {
                 return Err(PairingConfirmationServiceError::AuthenticatedPeerMismatch);
             }
             request
-                .validate_for_transcript(authenticated.transcript())
+                .validate_for_transcript(handoff.claim.transcript())
                 .map_err(|_| PairingConfirmationServiceError::AuthorizationRequestMismatch)?;
+            handoff.authorization_staged = true;
             (
-                authenticated.clone(),
+                handoff.claim.clone(),
                 handoff.verified_approver_manifest.clone(),
             )
         };
@@ -1129,6 +1132,11 @@ where
     }
 
     fn comparison_ended_by_peer(&self, peer: AuthenticatedTransportPeer) {
+        #[cfg(test)]
+        peer_ends_for_test()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(*peer.endpoint_id().as_bytes());
         let Ok(state) = self.lock_state() else {
             return;
         };
@@ -1137,7 +1145,7 @@ where
             .iter()
             .find(|(_, handoff)| {
                 handoff.claim.transcript().challenge.approver_endpoint_id == peer.endpoint_id()
-                    && !handoff.comparison.is_confirmed()
+                    && !handoff.authorization_staged
             })
             .map(|(session_id, _)| *session_id);
         drop(state);
@@ -1564,6 +1572,7 @@ where
                             }
                         },
                         comparison_watch: watch::channel(None).0,
+                        authorization_staged: false,
                     },
                 );
                 debug_assert!(replaced.is_none());
@@ -1720,6 +1729,26 @@ pub(crate) fn rejected<E: fmt::Debug>(
         tracing::debug!(stage, ?error, "pairing: a step was refused");
         PairingServiceError::Rejected
     }
+}
+
+/// Test-only: endpoints whose comparison-ended close code reached the service.
+#[cfg(test)]
+fn peer_ends_for_test() -> &'static Mutex<Vec<[u8; 32]>> {
+    static ENDS: std::sync::OnceLock<Mutex<Vec<[u8; 32]>>> = std::sync::OnceLock::new();
+    ENDS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Test-only: whether `endpoint_id` closed a pairing connection with the comparison-ended
+/// close code and reached [`PairingConfirmationService::comparison_ended_by_peer`].
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) fn peer_comparison_end_recorded_for_test(
+    endpoint_id: &hub_core::ids::IrohEndpointId,
+) -> bool {
+    peer_ends_for_test()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(endpoint_id.as_bytes())
 }
 
 #[cfg(test)]

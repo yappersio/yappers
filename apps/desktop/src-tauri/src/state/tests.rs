@@ -20,6 +20,37 @@ fn a_pending_device_removal_is_not_forgotten_by_a_restart() {
     );
 }
 
+/// Answers "they match" on both devices as soon as the approver shows the words.
+#[cfg(windows)]
+async fn approve_pairing_on_both(
+    approver: &Arc<DesktopState>,
+    joiner: &Arc<DesktopState>,
+    pairing_code: String,
+) -> Result<ApprovedPairingResponse, DesktopStateError> {
+    let watcher_approver = Arc::clone(approver);
+    let watcher_joiner = Arc::clone(joiner);
+    let watcher = tokio::spawn(async move {
+        loop {
+            let session = watcher_approver
+                .approver_comparison
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .map(|active| active.session_id);
+            if let Some(session) = session {
+                let session = encode_id(session.as_bytes());
+                let _ = watcher_joiner.answer_pairing_words(session.clone(), true);
+                let _ = watcher_approver.answer_pairing_words(session, true);
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    });
+    let result = approver.approve_pairing(pairing_code).await;
+    watcher.abort();
+    result
+}
+
 /// T49: an answer for a session neither side holds changes nothing.
 #[test]
 fn answer_pairing_words_for_an_unknown_session_is_pairing_not_active() {
@@ -2687,11 +2718,13 @@ async fn created_account_can_approve_real_local_pairing() {
 
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
         let owner_directory = tempfile::tempdir().unwrap();
-        let owner = DesktopState::open_with_network(
-            Some(owner_directory.path()),
-            Some(DesktopNetworkConfig::local()),
-        )
-        .unwrap();
+        let owner = Arc::new(
+            DesktopState::open_with_network(
+                Some(owner_directory.path()),
+                Some(DesktopNetworkConfig::local()),
+            )
+            .unwrap(),
+        );
         let created = owner.create_account().await.unwrap();
         let phrase = created
             .backup_words
@@ -2727,9 +2760,16 @@ async fn created_account_can_approve_real_local_pairing() {
             let result = started
                 .attempt
                 .complete(started.cancel, move |progress| {
+                    // T49: the words are shown before any identity is staged, so the account
+                    // binding exists only from the authorization stage on.
+                    let before_staging = matches!(
+                        progress,
+                        hub_app::DevicePairingProgress::ComparingWords(_)
+                            | hub_app::DevicePairingProgress::WordsConfirmed
+                    );
                     progress_joiner.update_joiner_pairing_progress(attempt_id, progress);
                     assert!(
-                        progress_joiner.event_account_id().is_some(),
+                        before_staging || progress_joiner.event_account_id().is_some(),
                         "pairing progress must expose its staged account binding"
                     );
                 })
@@ -2738,7 +2778,9 @@ async fn created_account_can_approve_real_local_pairing() {
         });
         started.task_registration.send(task).unwrap();
 
-        let approved = owner.approve_pairing(pairing_code).await.unwrap();
+        let approved = approve_pairing_on_both(&owner, &joiner, pairing_code)
+            .await
+            .unwrap();
         let joined = tokio::time::timeout(std::time::Duration::from_secs(20), async {
             loop {
                 let snapshot = joiner.snapshot().unwrap();
@@ -3686,7 +3728,9 @@ async fn paired_lifecycle_pairing_phase(
         "registered task owner cannot hold overlapping pairing tasks"
     );
 
-    let approved = setup.approver.approve_pairing(pairing_code).await.unwrap();
+    let approved = approve_pairing_on_both(&setup.approver, &joiner, pairing_code)
+        .await
+        .unwrap();
     let owner_card = setup
         .approver
         .app

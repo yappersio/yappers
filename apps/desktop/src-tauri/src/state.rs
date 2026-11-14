@@ -16,8 +16,9 @@ use hub_app::{
     AccountPairingApprovalError, AccountProjectionError, BACKUP_VERIFICATION_POSITIONS,
     BACKUP_VERIFICATION_WORDS, ContentPinReconciliationError, ContentPinReconciliationReport,
     ContentResourceSignals, FriendPrivateDecisionError, HubApp, LocalAccountActivationError,
-    LocalDeviceUnlockError, ProfileAuthoringError, RelationshipPublicationRuntimeSnapshot,
-    StateInvalidation, collect_content_gc_pass, recover_content_gc_claims,
+    LocalDeviceUnlockError, PairingComparisonGate, ProfileAuthoringError,
+    RelationshipPublicationRuntimeSnapshot, StateInvalidation, collect_content_gc_pass,
+    recover_content_gc_claims,
 };
 use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId},
@@ -869,6 +870,12 @@ pub enum DesktopStateError {
     PairingCodeTooLong,
     PairingUnavailable,
     PairingApproval,
+    /// T49: this device's person chose "They don't match".
+    PairingWordsMismatch,
+    /// T49: the other device ended the comparison, or a proof was invalid.
+    PairingWordsRejected,
+    /// T49: the words were not confirmed within their 120 second life.
+    PairingWordsTimedOut,
     /// The pairing code was consumed by an earlier approval on this device. The joiner
     /// finishes through pairing recovery; the code is never accepted twice.
     PairingCodeUsed,
@@ -3402,7 +3409,7 @@ impl DesktopState {
                 approving_at_ms,
             );
         }
-        let (result, configured, running, failure) = {
+        let (begin_result, configured, running, failure) = {
             let _network_owner = self.network_owner_transition.lock().await;
             #[cfg(test)]
             enter_network_operation_gate(&self.pairing_approval_gates, |gates| {
@@ -3437,19 +3444,9 @@ impl DesktopState {
                 );
                 return Err(self.pairing_context_unavailable("before_transport"));
             }
-            let comparison_gate = DesktopComparisonGate {
-                comparison: Arc::clone(&self.approver_comparison),
-                revision: Arc::clone(&self.revision),
-                app: Arc::clone(&self.app),
-                account_id: context.identity.account_id(),
-            };
             let result = network
-                .approve_pairing(Arc::clone(&self.app), &qr, &comparison_gate)
+                .begin_pairing_approval(Arc::clone(&self.app), &qr)
                 .await;
-            *self
-                .approver_comparison
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             let failure = pairing_network_failure(result.as_ref().err());
             if result.is_ok() && network.running_identity() != Some(context.identity) {
                 return Err(self.pairing_context_unavailable("after_transport_identity"));
@@ -3461,6 +3458,87 @@ impl DesktopState {
                 failure,
             )
         };
+        let begun = match begin_result {
+            Ok(begun) => begun,
+            Err(error) => {
+                self.clear_approver_comparison();
+                return self
+                    .commit_pairing_approval(context, Err(error), configured, running, failure)
+                    .await;
+            }
+        };
+        // D2: the words wait outside `network` and `network_owner_transition`, so another
+        // network command can run while the person reads.
+        let decision = {
+            let comparison_gate = DesktopComparisonGate {
+                comparison: Arc::clone(&self.approver_comparison),
+                revision: Arc::clone(&self.revision),
+                app: Arc::clone(&self.app),
+                account_id: context.identity.account_id(),
+            };
+            let decision = tokio::time::timeout_at(
+                begun.deadline(),
+                comparison_gate.decide(begun.prompt().clone()),
+            )
+            .await
+            .ok();
+            self.clear_approver_comparison();
+            decision
+        };
+        let (result, configured, running, failure) = {
+            let _network_owner = self.network_owner_transition.lock().await;
+            let mut network = self.network.lock().await;
+            // The wait released the locks: the code and authority are re-checked in the
+            // approval, and the transport binding must still be the one the words were for.
+            let current = NetworkOperationContext {
+                network_generation: self.network_generation_value.load(Ordering::Acquire),
+                ..context
+            };
+            if self.network_operation_is_current(current) && self.require_app_unlocked().is_ok() {
+                context = current;
+            }
+            if !self.network_operation_is_current(context)
+                || self.require_app_unlocked().is_err()
+                || network
+                    .running_identity()
+                    .is_some_and(|identity| identity != context.identity)
+            {
+                self.clear_approver_comparison();
+                begun.abandon().await;
+                return Err(self.pairing_context_unavailable("after_wait"));
+            }
+            let result = network.finish_pairing_approval(begun, decision).await;
+            let failure = pairing_network_failure(result.as_ref().err());
+            if result.is_ok() && network.running_identity() != Some(context.identity) {
+                return Err(self.pairing_context_unavailable("after_transport_identity"));
+            }
+            (
+                result,
+                network.is_configured(),
+                network.is_running(),
+                failure,
+            )
+        };
+        self.commit_pairing_approval(context, result, configured, running, failure)
+            .await
+    }
+
+    fn clear_approver_comparison(&self) {
+        *self
+            .approver_comparison
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    /// Publishes a finished approval attempt once, under `operations`, and never a stale one.
+    async fn commit_pairing_approval(
+        &self,
+        context: NetworkOperationContext,
+        result: Result<hub_app::AccountPairingApprovalReport, DesktopPairingNetworkError>,
+        configured: bool,
+        running: bool,
+        failure: Option<AccountNetworkFailureClass>,
+    ) -> Result<ApprovedPairingResponse, DesktopStateError> {
         #[cfg(test)]
         enter_network_operation_gate(&self.pairing_approval_gates, |gates| {
             gates.before_commit.clone()
@@ -3506,6 +3584,17 @@ impl DesktopState {
                 {
                     DesktopStateError::PairingDeviceLimit
                 }
+                DesktopPairingNetworkError::Approval(AccountPairingApprovalError::Comparison(
+                    error,
+                )) => match error {
+                    hub_app::PairingComparisonError::Mismatch => {
+                        DesktopStateError::PairingWordsMismatch
+                    }
+                    hub_app::PairingComparisonError::TimedOut => {
+                        DesktopStateError::PairingWordsTimedOut
+                    }
+                    _ => DesktopStateError::PairingWordsRejected,
+                },
                 _ => DesktopStateError::PairingApproval,
             }
         })?;

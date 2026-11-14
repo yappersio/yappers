@@ -59,7 +59,8 @@ pub struct ReceivedPairingAuthorization {
     transcript: PairingPreAuthorizationTranscript,
     proposal: VerifiedPairingAuthorizationProposal,
     clock: Arc<dyn PairingClock>,
-    _confirmed: crate::ConfirmedPairingComparison,
+    /// The confirmation also carries the authority the approval prepared against.
+    confirmed: crate::ConfirmedPairingComparison,
 }
 
 /// Stable governance snapshot prepared before root authority is unlocked.
@@ -215,7 +216,7 @@ impl<'app> PairingApprovalUseCases<'app> {
             transcript,
             proposal,
             clock: Arc::clone(&self.clock),
-            _confirmed: confirmed,
+            confirmed,
         })
     }
 
@@ -224,7 +225,11 @@ impl<'app> PairingApprovalUseCases<'app> {
         &self,
         received: ReceivedPairingAuthorization,
     ) -> Result<PreparedPairingAuthorization, PairingApprovalError> {
-        let ceremony = prepare_pairing_authorization(&received.proposal, self.app.store())?;
+        let ceremony = prepare_pairing_authorization(
+            &received.proposal,
+            self.app.store(),
+            received.confirmed.captured_authority(),
+        )?;
         let root_authorization_deadline_ms = deadline(
             received.clock.now().monotonic_ms(),
             ROOT_AUTHORIZATION_STAGE_TTL_MS,

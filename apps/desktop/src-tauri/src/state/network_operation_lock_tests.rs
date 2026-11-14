@@ -5,8 +5,8 @@ use std::{sync::Arc, time::Duration};
 use tokio::time::timeout;
 
 use super::{
-    AccountSnapshot, DesktopNetworkConfig, DesktopState, DesktopStateError,
-    NetworkOperationTestGate, NetworkOperationTestGates,
+    AccountSnapshot, ApprovedPairingResponse, DesktopNetworkConfig, DesktopState,
+    DesktopStateError, NetworkOperationTestGate, NetworkOperationTestGates, encode_id,
     friend_control_tests::{
         COMMAND_WAIT, FriendPair, SHORT_WAIT, assert_contact_state, assert_ignored_listed,
         assert_operations_queries_progress,
@@ -190,9 +190,44 @@ struct PairingFixture {
     pairing_code: String,
 }
 
+/// Answers "they match" on both devices as soon as the approver shows the words.
+fn spawn_word_answers(
+    approver: &Arc<DesktopState>,
+    joiner: &Arc<DesktopState>,
+) -> tokio::task::JoinHandle<()> {
+    let approver = Arc::clone(approver);
+    let joiner = Arc::clone(joiner);
+    tokio::spawn(async move {
+        loop {
+            let session = approver
+                .approver_comparison
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .map(|active| active.session_id);
+            if let Some(session) = session {
+                let session = encode_id(session.as_bytes());
+                let _ = joiner.answer_pairing_words(session.clone(), true);
+                let _ = approver.answer_pairing_words(session, true);
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+}
+
 impl PairingFixture {
     async fn open() -> Self {
         Self::open_with(true).await
+    }
+
+    async fn approve_pairing_with_words(
+        &self,
+    ) -> Result<ApprovedPairingResponse, DesktopStateError> {
+        let answers = spawn_word_answers(&self.owner, &self.joiner);
+        let result = self.owner.approve_pairing(self.pairing_code.clone()).await;
+        answers.abort();
+        result
     }
 
     /// `start_owner_network: false` leaves the owner as an app start leaves it before its
@@ -293,6 +328,7 @@ async fn pairing_approval_waits_through_same_device_network_start() {
             before_network: Some(gate.clone()),
             before_commit: None,
         };
+        let answers = spawn_word_answers(&fixture.owner, &fixture.joiner);
         let owner = Arc::clone(&fixture.owner);
         let code = fixture.pairing_code.clone();
         let approval = tokio::spawn(async move { owner.approve_pairing(code).await });
@@ -306,6 +342,7 @@ async fn pairing_approval_waits_through_same_device_network_start() {
             approval.await.unwrap().is_ok(),
             "same-device startup must not reject the QR"
         );
+        answers.abort();
         startup.await.unwrap();
         fixture.wait_for_joiner_ready().await;
         fixture.shutdown().await;
@@ -328,10 +365,7 @@ async fn pairing_approval_before_the_network_start_starts_the_network() {
             .unwrap()
             .map(|code| code.encode());
 
-        let approved = fixture
-            .owner
-            .approve_pairing(fixture.pairing_code.clone())
-            .await;
+        let approved = fixture.approve_pairing_with_words().await;
         assert!(
             approved.is_ok(),
             "an approval before the network start: {:?}",
@@ -418,6 +452,59 @@ async fn a_friend_invite_before_the_network_start_starts_the_network() {
     .expect("a friend invite before the network start must not hang");
 }
 
+/// D2: the approval releases `network` and `network_owner_transition` before the human wait,
+/// so another network command runs to completion while the words are shown.
+#[tokio::test]
+async fn pairing_approval_releases_the_network_lock_while_the_words_are_shown() {
+    let fixture = PairingFixture::open().await;
+    timeout(Duration::from_secs(60), async {
+        let owner = Arc::clone(&fixture.owner);
+        let pairing_code = fixture.pairing_code.clone();
+        let approval = tokio::spawn(async move { owner.approve_pairing(pairing_code).await });
+        let session = timeout(Duration::from_secs(20), async {
+            loop {
+                if let Some(active) = fixture
+                    .owner
+                    .approver_comparison
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                {
+                    break active.session_id;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the approval must show the words");
+        assert!(!approval.is_finished());
+        // A command that needs the exclusive network lock finishes while the person reads.
+        timeout(SHORT_WAIT, fixture.owner.prepare_friend_invite())
+            .await
+            .expect("a network command must not wait for the words")
+            .expect("the friend invite must be prepared");
+        assert!(!approval.is_finished());
+        fixture
+            .joiner
+            .answer_pairing_words(encode_id(session.as_bytes()), true)
+            .unwrap();
+        fixture
+            .owner
+            .answer_pairing_words(encode_id(session.as_bytes()), true)
+            .unwrap();
+        let approved = timeout(COMMAND_WAIT, approval)
+            .await
+            .expect("the approval must finish after the answer")
+            .unwrap()
+            .unwrap();
+        let joined = fixture.wait_for_joiner_ready().await;
+        assert_eq!(approved.paired_device_id, joined.device_id);
+        fixture.shutdown().await;
+    })
+    .await
+    .expect("the network lock release test must not hang");
+}
+
 #[tokio::test]
 async fn pairing_approval_releases_operations_during_network_work() {
     let fixture = PairingFixture::open().await;
@@ -427,6 +514,7 @@ async fn pairing_approval_releases_operations_during_network_work() {
             before_network: Some(gate.clone()),
             before_commit: None,
         };
+        let answers = spawn_word_answers(&fixture.owner, &fixture.joiner);
         let owner = Arc::clone(&fixture.owner);
         let pairing_code = fixture.pairing_code.clone();
         let approve = tokio::spawn(async move { owner.approve_pairing(pairing_code).await });
@@ -441,6 +529,7 @@ async fn pairing_approval_releases_operations_during_network_work() {
             .expect("pairing approval must finish after gate release")
             .unwrap()
             .unwrap();
+        answers.abort();
         let joined = fixture.wait_for_joiner_ready().await;
         assert_eq!(approved.paired_device_id, joined.device_id);
         assert_eq!(approved.paired_device_generation, joined.device_generation);
@@ -463,6 +552,7 @@ async fn stale_pairing_approval_result_does_not_publish_state() {
             before_network: None,
             before_commit: Some(gate.clone()),
         };
+        let answers = spawn_word_answers(&fixture.owner, &fixture.joiner);
         let owner = Arc::clone(&fixture.owner);
         let pairing_code = fixture.pairing_code.clone();
         let approve = tokio::spawn(async move { owner.approve_pairing(pairing_code).await });
@@ -483,6 +573,7 @@ async fn stale_pairing_approval_result_does_not_publish_state() {
                 .unwrap(),
             Err(DesktopStateError::PairingUnavailable)
         ));
+        answers.abort();
         assert_eq!(fixture.owner.revision(), revision);
         assert_eq!(fixture.owner.network_diagnostic_condition(), condition);
         assert_eq!(
@@ -662,11 +753,7 @@ async fn stale_contact_mutation_result_does_not_publish_state() {
 async fn device_revoke_releases_operations_during_network_refresh() {
     let fixture = PairingFixture::open().await;
     timeout(Duration::from_secs(60), async {
-        let approved = fixture
-            .owner
-            .approve_pairing(fixture.pairing_code.clone())
-            .await
-            .unwrap();
+        let approved = fixture.approve_pairing_with_words().await.unwrap();
         let joined = fixture.wait_for_joiner_ready().await;
         assert_eq!(approved.paired_device_id, joined.device_id);
 
@@ -717,11 +804,7 @@ async fn device_revoke_releases_operations_during_network_refresh() {
 async fn a_pending_removal_shows_failed_after_the_app_quits_and_reopens() {
     let fixture = PairingFixture::open().await;
     timeout(Duration::from_secs(120), async {
-        let approved = fixture
-            .owner
-            .approve_pairing(fixture.pairing_code.clone())
-            .await
-            .unwrap();
+        let approved = fixture.approve_pairing_with_words().await.unwrap();
         fixture.wait_for_joiner_ready().await;
         fixture.joiner.shutdown_network().await;
         let device = |value: &serde_json::Value| {
@@ -786,11 +869,7 @@ async fn a_pending_removal_shows_failed_after_the_app_quits_and_reopens() {
 async fn removing_an_unreachable_device_returns_before_the_network_part() {
     let fixture = PairingFixture::open().await;
     timeout(Duration::from_secs(90), async {
-        let approved = fixture
-            .owner
-            .approve_pairing(fixture.pairing_code.clone())
-            .await
-            .unwrap();
+        let approved = fixture.approve_pairing_with_words().await.unwrap();
         fixture.wait_for_joiner_ready().await;
         fixture.joiner.shutdown_network().await;
         let device = |value: &serde_json::Value| {
@@ -849,11 +928,7 @@ async fn a_pending_removal_unlocks_the_root_up_front_and_locks_it_on_every_exit(
     use std::sync::atomic::Ordering;
     let fixture = PairingFixture::open().await;
     timeout(Duration::from_secs(120), async {
-        let approved = fixture
-            .owner
-            .approve_pairing(fixture.pairing_code.clone())
-            .await
-            .unwrap();
+        let approved = fixture.approve_pairing_with_words().await.unwrap();
         fixture.wait_for_joiner_ready().await;
         fixture.joiner.shutdown_network().await;
         let target = vec![(
@@ -914,11 +989,7 @@ async fn a_pending_removal_unlocks_the_root_up_front_and_locks_it_on_every_exit(
 async fn stale_device_revoke_result_does_not_publish_state() {
     let fixture = PairingFixture::open().await;
     timeout(Duration::from_secs(60), async {
-        let approved = fixture
-            .owner
-            .approve_pairing(fixture.pairing_code.clone())
-            .await
-            .unwrap();
+        let approved = fixture.approve_pairing_with_words().await.unwrap();
         let joined = fixture.wait_for_joiner_ready().await;
         assert_eq!(approved.paired_device_id, joined.device_id);
 

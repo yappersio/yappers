@@ -98,7 +98,7 @@ impl PairingApproverServer {
                 )
                 .await?;
             let comparison = crate::pairing_comparison::compare_and_confirm(
-                &app,
+                Arc::clone(&app),
                 node.endpoint(),
                 destination.clone(),
                 &transcript,

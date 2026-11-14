@@ -2,15 +2,20 @@
 
 use std::sync::Arc;
 
-use hub_core::pairing::{PairingQrPayload, PairingSessionSecret};
+use hub_core::pairing::{
+    PairingPreAuthorizationTranscript, PairingQrPayload, PairingSessionSecret,
+};
 use hub_crypto::{CryptoError, OsEntropy};
-use hub_net::{PairingClient, PairingClientError};
+use hub_net::{
+    AttemptRelayTrust, IrohEndpoint, IrohEndpointAddr, PairingClient, PairingClientError,
+};
+use hub_store::LocalIdentity;
 
 use crate::{
     AccountNetworkRefresh, AccountNetworkSupervisor, AccountNetworkSupervisorError,
-    AuthorizedPairingDevice, LocalAccountActivationError, LocalHubCardError, LocalRootUnlockError,
-    PairingApprovalError, PairingApprovalUseCases, PairingBootstrapReport,
-    PairingRootAuthorizationError, PairingRuntimeError,
+    AuthorizedPairingDevice, HubApp, LocalAccountActivationError, LocalHubCardError,
+    LocalRootUnlockError, PairingApprovalError, PairingApprovalUseCases, PairingBootstrapReport,
+    PairingComparisonDecision, PairingRootAuthorizationError, PairingRuntimeError,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +33,39 @@ pub enum PairingBlockingStage {
     ReadyPublication,
 }
 
+/// An approval that reached the comparison words and waits for its person. It owns every
+/// handle the second half needs and holds no lock.
+pub struct BegunAccountPairingApproval {
+    app: Arc<HubApp>,
+    identity: LocalIdentity,
+    endpoint: IrohEndpoint,
+    destination: IrohEndpointAddr,
+    transcript: PairingPreAuthorizationTranscript,
+    session_secret: PairingSessionSecret,
+    qr: PairingQrPayload,
+    comparison: crate::pairing_comparison::BegunPairingComparison,
+    _code_relays: Option<AttemptRelayTrust>,
+}
+
+impl BegunAccountPairingApproval {
+    /// What the approving person reads.
+    #[must_use]
+    pub const fn prompt(&self) -> &crate::PairingComparisonPrompt {
+        self.comparison.prompt()
+    }
+
+    /// The fixed 120 second deadline of the words.
+    #[must_use]
+    pub const fn deadline(&self) -> tokio::time::Instant {
+        self.comparison.deadline()
+    }
+
+    /// Ends the comparison on the joiner when the host cannot continue this approval.
+    pub async fn abandon(self) {
+        self.comparison.end().await;
+    }
+}
+
 impl AccountNetworkSupervisor {
     /// Test-only approval whose gate answers Match.
     #[cfg(test)]
@@ -41,11 +79,12 @@ impl AccountNetworkSupervisor {
         self.approve_pairing(qr, &gate).await
     }
 
-    pub async fn approve_pairing(
+    /// The first half: prepares the transcript, completes C1, and shows the words. It releases
+    /// nothing itself; the caller drops its locks after it returns and waits for the person.
+    pub async fn begin_pairing_approval(
         &mut self,
         qr: &PairingQrPayload,
-        gate: &dyn crate::PairingComparisonGate,
-    ) -> Result<AccountPairingApprovalReport, AccountPairingApprovalError> {
+    ) -> Result<BegunAccountPairingApproval, AccountPairingApprovalError> {
         qr.validate_shape().map_err(PairingRuntimeError::from)?;
         // The account runtime already owns relay fallback. Await its readiness
         // events before freezing the route in a transcript, within the QR's life.
@@ -78,7 +117,7 @@ impl AccountNetworkSupervisor {
         // R7-4: the user entered or scanned this code from another device of theirs, so the
         // relay it names is the user's own choice: trusted in privacy mode for this attempt
         // only, until it returns. The signed manifest's rule takes over once paired.
-        let _code_relays = trust_pairing_code_relays(endpoint.id(), qr);
+        let code_relays = trust_pairing_code_relays(endpoint.id(), qr);
         let now_ms = wall_time_ms()?;
         let preparing_app = Arc::clone(&app);
         let preparing_endpoint = endpoint.clone();
@@ -140,25 +179,63 @@ impl AccountNetworkSupervisor {
             )
             .await
             .map_err(PairingApprovalError::from)?;
-        let comparison = crate::pairing_comparison::compare_and_confirm(
-            &app,
-            &endpoint,
+        let comparison = crate::pairing_comparison::begin_comparison(
+            Arc::clone(&app),
+            endpoint.clone(),
             destination.clone(),
-            &transcript,
+            transcript.clone(),
             Arc::clone(&device),
             wall_time_ms()?,
-            gate,
         )
         .await?;
+        Ok(BegunAccountPairingApproval {
+            app,
+            identity,
+            endpoint,
+            destination,
+            transcript,
+            session_secret,
+            qr: clone_pairing_qr(qr),
+            comparison,
+            _code_relays: code_relays,
+        })
+    }
+
+    /// The second half: takes the person's answer (`None` is a timeout), re-checks the code and
+    /// the captured authority, then authorizes and bootstraps only behind both.
+    pub async fn finish_pairing_approval(
+        &mut self,
+        begun: BegunAccountPairingApproval,
+        decision: Option<PairingComparisonDecision>,
+    ) -> Result<AccountPairingApprovalReport, AccountPairingApprovalError> {
+        let BegunAccountPairingApproval {
+            app,
+            identity,
+            endpoint,
+            destination,
+            transcript,
+            session_secret,
+            qr,
+            comparison,
+            _code_relays,
+        } = begun;
+        let comparison = crate::pairing_comparison::finish_comparison(comparison, decision).await?;
         let approval = app.pairing_approval();
-        let received = approval
+        let received = match approval
             .request_authorization(
                 comparison,
                 &endpoint,
                 destination.clone(),
                 transcript.clone(),
             )
-            .await?;
+            .await
+        {
+            Ok(received) => received,
+            Err(error) => {
+                end_joiner_comparison(&endpoint, destination.clone(), &transcript).await;
+                return Err(error.into());
+            }
+        };
         let preparing_authorization_app = Arc::clone(&app);
         let prepared_authorization = match tokio::task::spawn_blocking(move || {
             preparing_authorization_app
@@ -183,6 +260,8 @@ impl AccountNetworkSupervisor {
                     let _ = PairingClient::new()
                         .refuse_for_device_limit(&endpoint, destination.clone(), &transcript)
                         .await;
+                } else {
+                    end_joiner_comparison(&endpoint, destination.clone(), &transcript).await;
                 }
                 return Err(error.into());
             }
@@ -204,6 +283,7 @@ impl AccountNetworkSupervisor {
         {
             Ok(authorized) => authorized,
             Err(task) => {
+                end_joiner_comparison(&endpoint, destination.clone(), &transcript).await;
                 return Err(self
                     .reconcile_pairing_blocking_task(
                         PairingBlockingStage::AuthorizationActivation,
@@ -215,6 +295,7 @@ impl AccountNetworkSupervisor {
         let (authorized, root) = match authorized {
             Ok(authorized) => authorized,
             Err(PairingAuthorizationStageError::Authorization(error)) => {
+                end_joiner_comparison(&endpoint, destination.clone(), &transcript).await;
                 if let Err(refresh) = self.refresh_pairing_routes().await {
                     return Err(AccountPairingApprovalError::AuthorizationRefreshFailed {
                         authorization: error,
@@ -249,7 +330,7 @@ impl AccountNetworkSupervisor {
             (runtime.endpoint().clone(), runtime.signing_device())
         };
         // The refresh may have bound the runtime again: the attempt goes on there.
-        let _refreshed_code_relays = trust_pairing_code_relays(endpoint.id(), qr);
+        let _refreshed_code_relays = trust_pairing_code_relays(endpoint.id(), &qr);
         let preparing_bootstrap_app = Arc::clone(&app);
         let preparing_authorized = authorized.clone();
         let prepared_bootstrap = match tokio::task::spawn_blocking(move || {
@@ -272,6 +353,7 @@ impl AccountNetworkSupervisor {
             }
         };
         let local_device = (identity.device_id(), identity.device_generation());
+        let mut entropy = OsEntropy;
         let bootstrap = match approval
             .send_bootstrap_retrying(
                 &endpoint,
@@ -308,6 +390,20 @@ impl AccountNetworkSupervisor {
             bootstrap,
             network_refresh,
         })
+    }
+
+    /// A complete approval for callers that hold no lock across the human wait.
+    pub async fn approve_pairing(
+        &mut self,
+        qr: &PairingQrPayload,
+        gate: &dyn crate::PairingComparisonGate,
+    ) -> Result<AccountPairingApprovalReport, AccountPairingApprovalError> {
+        let begun = self.begin_pairing_approval(qr).await?;
+        let deadline = begun.deadline();
+        let decision = tokio::time::timeout_at(deadline, gate.decide(begun.prompt().clone()))
+            .await
+            .ok();
+        self.finish_pairing_approval(begun, decision).await
     }
 
     async fn refresh_pairing_publication(
@@ -429,6 +525,18 @@ fn clone_pairing_qr(qr: &PairingQrPayload) -> PairingQrPayload {
     }
 }
 
+/// Tells the joiner this comparison is over, so it does not wait out its session control
+/// window after it latched Confirmed.
+async fn end_joiner_comparison(
+    endpoint: &IrohEndpoint,
+    destination: IrohEndpointAddr,
+    transcript: &PairingPreAuthorizationTranscript,
+) {
+    let _ = PairingClient::new()
+        .end_comparison(endpoint, destination, transcript)
+        .await;
+}
+
 /// The original pairing error, with a withdrawal failure beside it when the abandoned
 /// approval's pending device could not be removed.
 async fn withdraw_after_pairing_error(
@@ -536,6 +644,8 @@ impl From<PairingApprovalError> for AccountPairingApprovalError {
 
 #[cfg(all(test, windows))]
 mod approver_crash_tests;
+#[cfg(all(test, windows))]
+mod comparison_tests;
 
 #[cfg(test)]
 mod tests {
