@@ -240,6 +240,10 @@ export async function launchDesktopClient({
     await assertBackgroundSupported(expectedExe);
     env[RUNTIME_BACKGROUND_ENV] = "1";
   }
+  // H1/H3: every harness client owns its restarts and never raises a platform
+  // user-presence prompt. A host build without the hooks ignores both names.
+  env.HUB_E2E_RESTART_EXITS ??= "1";
+  env.HUB_E2E_USER_PRESENCE ??= "unavailable";
 
   const ownerState = beginOwnerLaunch(client.owner);
   let reservation;
