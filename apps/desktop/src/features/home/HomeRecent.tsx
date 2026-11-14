@@ -46,7 +46,8 @@ const noQueries: Record<string, ScopedQueryEntry> = {};
 const noConversations: Record<string, ConversationEntry> = {};
 
 /** #222: the finished download an inbox row names, by the id its event key carries (a Space file's
- * origin operation, or a DM file's content id). */
+ * origin operation, or a DM file's content id). A large transfer's row names it with the event
+ * kind appended. */
 export function downloadForInboxItem(
   item: InboxItem,
   entries: readonly DownloadEntry[],
@@ -54,7 +55,9 @@ export function downloadForInboxItem(
   if (item.kind !== "downloadComplete" || item.source.type !== "status") return undefined;
   const prefix = "download:";
   if (!item.source.key.startsWith(prefix)) return undefined;
-  const fileId = item.source.key.slice(prefix.length);
+  const raw = item.source.key.slice(prefix.length);
+  const suffix = ":downloadComplete";
+  const fileId = raw.endsWith(suffix) ? raw.slice(0, -suffix.length) : raw;
   return entries.find((entry) => entry.file.kind === "space"
     ? entry.file.originOperationId === fileId
     : entry.file.contentId === fileId);

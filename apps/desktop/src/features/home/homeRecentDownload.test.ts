@@ -70,6 +70,15 @@ describe("the Home download row's file", () => {
     expect(downloadForInboxItem(item(`download:${DM_FILE.contentId}`), [dm])).toBe(dm);
   });
 
+  it("reads the event kind a large transfer's key appends", () => {
+    const space = entry("a:space", SPACE_FILE);
+    const dm = entry("a:dm", DM_FILE);
+    expect(downloadForInboxItem(
+      item(`download:${SPACE_FILE.originOperationId}:downloadComplete`), [space])).toBe(space);
+    expect(downloadForInboxItem(
+      item(`download:${DM_FILE.contentId}:downloadComplete`), [dm])).toBe(dm);
+  });
+
   it("leaves another event, or an unknown file, without a download", () => {
     const dm = entry("a:dm", DM_FILE);
     expect(downloadForInboxItem(item(`download:${DM_FILE.contentId}`, "mention"), [dm])).toBeUndefined();
