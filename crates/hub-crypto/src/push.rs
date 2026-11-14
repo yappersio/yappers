@@ -192,6 +192,10 @@ mod tests {
     }
 
     fn plain(token_len: usize, voip: bool) -> PushRegistrationPlain {
+        tagged_plain(token_len, voip, None)
+    }
+
+    fn tagged_plain(token_len: usize, voip: bool, route: Option<[u8; 8]>) -> PushRegistrationPlain {
         PushRegistrationPlain {
             version: WireVersion::new(),
             platform: if voip {
@@ -203,7 +207,10 @@ mod tests {
             token: BoundedBytes::new(vec![0x41; token_len]).unwrap(),
             voip_token: voip.then(|| BoundedBytes::new(vec![0x42; 32]).unwrap()),
             created_at_ms: 1_700_000_000_000,
-            ext: PushRegistrationPlainExt::default(),
+            ext: PushRegistrationPlainExt {
+                route,
+                ..Default::default()
+            },
         }
     }
 
@@ -261,6 +268,37 @@ mod tests {
                 &mut Counter(7)
             )
             .is_ok()
+        );
+    }
+
+    /// P12: the route tag is inside the plaintext, so the padded ciphertext
+    /// keeps one length and the opened registration carries the tag back.
+    #[test]
+    fn a_route_tag_keeps_the_sealed_length_and_opens() {
+        let gateway = PushGatewaySecret::generate(&mut Counter(1)).unwrap();
+        let mailbox = IrohEndpointId::from_bytes([7; 32]);
+        let route = [0x12; 8];
+        let without = seal_push_registration(
+            gateway.public_key(),
+            mailbox,
+            &plain(200, false),
+            &mut Counter(8),
+        )
+        .unwrap();
+        let tagged = seal_push_registration(
+            gateway.public_key(),
+            mailbox,
+            &tagged_plain(200, false, Some(route)),
+            &mut Counter(9),
+        )
+        .unwrap();
+        assert_eq!(without.ciphertext.len(), tagged.ciphertext.len());
+        assert_eq!(
+            open_push_registration(&gateway, mailbox, &tagged)
+                .unwrap()
+                .ext
+                .route,
+            Some(route)
         );
     }
 
