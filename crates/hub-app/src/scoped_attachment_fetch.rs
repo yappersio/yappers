@@ -1852,7 +1852,14 @@ impl SwarmSource for HolderSwarm {
             failure,
             HolderFailure::Refused(ScopedAttachmentPermitRequestError::Refused(
                 RoomScopedAttachmentPermitRefusal::BUSY
-            )) | HolderFailure::Transfer(ScopedAttachmentTransferError::PoolFull)
+            ))
+        )
+    }
+
+    fn waits_for_local_slot(failure: &HolderFailure) -> bool {
+        matches!(
+            failure,
+            HolderFailure::Transfer(ScopedAttachmentTransferError::PoolFull)
         )
     }
 
@@ -2132,12 +2139,16 @@ mod tests {
     }
 
     /// A full blob connection pool is this device's own temporary limit, not
-    /// a broken holder: the swarm rests the holder and asks again, as it does
-    /// for a busy permit. A real connection failure still drops it.
+    /// a broken or busy holder: the swarm waits for a local slot and asks
+    /// again without spending the holder's busy budget. A real connection
+    /// failure still drops it.
     #[test]
-    fn a_full_connection_pool_is_retried_instead_of_dropping_the_holder() {
+    fn a_full_connection_pool_waits_instead_of_spending_the_busy_budget() {
         let pool_full = HolderFailure::Transfer(ScopedAttachmentTransferError::PoolFull);
-        assert!(<HolderSwarm as SwarmSource>::busy(&pool_full));
+        assert!(<HolderSwarm as SwarmSource>::waits_for_local_slot(
+            &pool_full
+        ));
+        assert!(!<HolderSwarm as SwarmSource>::busy(&pool_full));
         assert!(!<HolderSwarm as SwarmSource>::rate_limited(&pool_full));
         assert!(!<HolderSwarm as SwarmSource>::busy(
             &HolderFailure::Transfer(ScopedAttachmentTransferError::Connect)
