@@ -329,7 +329,7 @@ mod push_settings;
 mod scoped_voice;
 mod scoped_word_filter;
 mod screen_share;
-mod settings_file;
+pub(crate) mod settings_file;
 use push_settings::DesktopPushSettings;
 pub use push_settings::{PushSettingsResponse, PushWakeResponse};
 mod short_codes;
