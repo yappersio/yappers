@@ -14,7 +14,6 @@ use iroh::{
 };
 
 /// Whether a bound endpoint installs address publication and lookup components.
-#[derive(Clone, Copy)]
 pub(super) enum DiscoveryMode {
     /// Normal account endpoint, using its configured discovery components.
     Published,

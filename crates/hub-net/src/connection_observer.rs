@@ -7,11 +7,11 @@ use std::{
 };
 
 use iroh::{
-    EndpointId, TransportAddr,
-    endpoint::{AfterHandshakeOutcome, Connection, EndpointHooks, VarInt, WeakConnectionHandle},
+    EndpointId,
+    endpoint::{AfterHandshakeOutcome, Connection, EndpointHooks, WeakConnectionHandle},
 };
 
-use crate::{EndpointMode, resources::HubTransportPath};
+use crate::resources::HubTransportPath;
 
 const MAX_ENDPOINT_REGISTRIES: usize = 512;
 const MAX_OBSERVED_CONNECTIONS: usize = 1024;
@@ -54,20 +54,14 @@ pub(crate) struct ConnectionObserver {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct ConnectionObserverHook {
-    observer: Arc<ConnectionObserver>,
-    mode: EndpointMode,
-}
+pub(crate) struct ConnectionObserverHook(pub(crate) Arc<ConnectionObserver>);
 
 impl ConnectionObserverHook {
-    pub(crate) fn new(mode: EndpointMode) -> Self {
-        Self {
-            observer: Arc::new(ConnectionObserver {
-                state: Mutex::new(Observations::default()),
-                capacity: MAX_OBSERVED_CONNECTIONS,
-            }),
-            mode,
-        }
+    pub(crate) fn new() -> Self {
+        Self(Arc::new(ConnectionObserver {
+            state: Mutex::new(Observations::default()),
+            capacity: MAX_OBSERVED_CONNECTIONS,
+        }))
     }
 
     /// Called only after a successful bind. A replacement endpoint with the
@@ -79,28 +73,14 @@ impl ConnectionObserverHook {
             .unwrap_or_else(PoisonError::into_inner);
         registries.retain(|_, observer| observer.strong_count() > 0);
         if registries.len() < MAX_ENDPOINT_REGISTRIES || registries.contains_key(&endpoint_id) {
-            registries.insert(endpoint_id, Arc::downgrade(&self.observer));
+            registries.insert(endpoint_id, Arc::downgrade(&self.0));
         }
     }
 }
 
 impl EndpointHooks for ConnectionObserverHook {
     async fn after_handshake<'a>(&'a self, connection: &'a Connection) -> AfterHandshakeOutcome {
-        self.observer.observe(connection);
-        // Owner decision 2026-11-13: privacy mode accepts a direct path only
-        // to a private-range address. A relay path is always accepted.
-        if self.mode == EndpointMode::RelayOnly {
-            let public_direct = connection.paths().iter().any(|path| {
-                matches!(path.remote_addr(), TransportAddr::Ip(address)
-                    if !crate::address_policy::is_private_network_address(address.ip()))
-            });
-            if public_direct {
-                return AfterHandshakeOutcome::Reject {
-                    error_code: VarInt::from_u32(0),
-                    reason: b"privacy mode: public direct path".to_vec(),
-                };
-            }
-        }
+        self.0.observe(connection);
         // Observation capacity never changes transport admission.
         AfterHandshakeOutcome::Accept
     }
@@ -453,13 +433,10 @@ mod tests {
         server.set_alpns(vec![b"cap/one".to_vec(), b"cap/two".to_vec()]);
         let (first, inbound) = connect(&client, &server, b"cap/one").await;
         let (second, other_inbound) = connect(&client, &server, b"cap/two").await;
-        let hook = ConnectionObserverHook {
-            observer: Arc::new(ConnectionObserver {
-                state: Mutex::new(Observations::default()),
-                capacity: 1,
-            }),
-            mode: EndpointMode::Public,
-        };
+        let hook = ConnectionObserverHook(Arc::new(ConnectionObserver {
+            state: Mutex::new(Observations::default()),
+            capacity: 1,
+        }));
         assert!(matches!(
             hook.after_handshake(&first).await,
             AfterHandshakeOutcome::Accept
@@ -468,14 +445,14 @@ mod tests {
             hook.after_handshake(&second).await,
             AfterHandshakeOutcome::Accept
         ));
-        let snapshot = hook.observer.snapshot();
+        let snapshot = hook.0.snapshot();
         assert!(snapshot.partial);
         assert_eq!(snapshot.peers[0].connection_count, 1);
         first.close(VarInt::from_u32(0), b"closed");
         inbound.closed().await;
-        hook.observer.observe(&second);
-        assert_eq!(hook.observer.snapshot().peers[0].connection_count, 1);
-        assert_eq!(hook.observer.state.lock().unwrap().entries.len(), 1);
+        hook.0.observe(&second);
+        assert_eq!(hook.0.snapshot().peers[0].connection_count, 1);
+        assert_eq!(hook.0.state.lock().unwrap().entries.len(), 1);
         drop((first, inbound, second, other_inbound));
         client.close().await;
         server.close().await;

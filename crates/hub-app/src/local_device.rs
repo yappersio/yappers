@@ -355,15 +355,7 @@ impl HubApp {
         if endpoint_addr.id.as_bytes() != identity.iroh_endpoint_id().as_bytes() {
             return Err(LocalDeviceRouteEnvelopeError::EndpointIdentityMismatch);
         }
-        // Owner decision 2026-11-13: a privacy-mode link offers only
-        // private-range direct addresses; its relays still carry the rest.
-        let privacy = hub_net::relays::is_privacy(endpoint.id());
-        let direct_addresses = bounded_addresses(
-            endpoint_addr
-                .ip_addrs()
-                .copied()
-                .filter(|address| !privacy || hub_net::is_private_network_address(address.ip())),
-        )?;
+        let direct_addresses = bounded_addresses(endpoint_addr.ip_addrs().copied())?;
         let relay_urls = bounded_relays(endpoint_addr.relay_urls().map(|relay| relay.to_string()))?;
         if let Some(current) = current.as_ref()
             && !current.expired()
