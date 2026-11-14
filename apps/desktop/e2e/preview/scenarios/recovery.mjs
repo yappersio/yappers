@@ -135,6 +135,17 @@ export const RECOVERY_SCENARIOS = [
     steps: [{ kind: "scroll", role: "region", nameKey: "settings.oldDataTitle" }],
   },
   {
+    id: "recovery-settings-recover",
+    world: "default",
+    route: "/settings/contribution",
+    salvage: { state: "scanned" },
+    steps: [
+      { kind: "scroll", role: "region", nameKey: "settings.oldDataTitle" },
+      { kind: "click", role: "button", nameKey: "settings.oldDataRecover" },
+      { kind: "wait-for", selector: '[data-scope="salvage"][data-part="categories"]' },
+    ],
+  },
+  {
     id: "recovery-reminder-bell",
     world: "default",
     route: "/settings/contribution",
