@@ -698,7 +698,7 @@ impl<'app> AccountCheckpointUseCases<'app> {
             prepare_rotating_account_checkpoint(applied, &prepared.sources, heads)
         else {
             tracing::warn!(
-                selectors = heads.len(),
+                selectors = prepared.sources.len(),
                 limit = ACCOUNT_CHECKPOINT_COVERED_HEADS,
                 "account core rotation has no checkpoint to write: no head, too many selectors, \
                  or a result that would not cover the applied checkpoint"
