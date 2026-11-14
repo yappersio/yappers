@@ -271,23 +271,18 @@ impl DesktopChatLock {
         now_ms: u64,
     ) -> Result<(), CommandError> {
         let device_auth = presence::available().await;
-        let mut platform_can_prompt = device_auth;
         if !gate.use_password && device_auth {
             match presence::user_presence(&gate.reason).await {
                 Presence::Verified => return Ok(()),
                 Presence::Cancelled => {
                     return Err(CommandError::from_code("chat_lock_cancelled"));
                 }
-                Presence::Unavailable => platform_can_prompt = false,
+                Presence::Unavailable => {}
             }
         }
         let app_password = app.chat_lock_app_password_set().map_err(chat_lock_error)?;
         if !app_password {
-            return Err(CommandError::from_code(if platform_can_prompt {
-                "chat_lock_cancelled"
-            } else {
-                "chat_lock_unavailable"
-            }));
+            return Err(CommandError::from_code("chat_lock_unavailable"));
         }
         let Some(password) = gate.password else {
             return Err(CommandError::from_code("chat_lock_cancelled"));
