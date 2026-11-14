@@ -1430,7 +1430,7 @@ fn decode_prune_cursor(encoded: &[u8]) -> Result<(OperationId, u64), SourceStore
     ))
 }
 
-fn decode_value(encoded: &[u8]) -> Result<SignedOp, SourceStoreError> {
+pub(crate) fn decode_value(encoded: &[u8]) -> Result<SignedOp, SourceStoreError> {
     if encoded.len() < 6 {
         return Err(SourceStoreError::Corrupt(
             "source value header is truncated",

@@ -107,6 +107,9 @@ pub(crate) enum DmAttachmentErrorKind {
     StorageUnavailable,
     /// The file does not match what its DM claims.
     Corrupt,
+    /// The file changed between the upload's plaintext hash pass and its
+    /// encrypt pass, so the upload was refused before it was sent.
+    SourceChanged,
     Cancelled,
     Internal,
 }
@@ -130,6 +133,7 @@ impl DmAttachmentErrorKind {
             Self::NetworkUnavailable => "dm_attachment_network_unavailable",
             Self::StorageUnavailable => "dm_attachment_storage_unavailable",
             Self::Corrupt => "dm_attachment_corrupt",
+            Self::SourceChanged => "attachment_source_changed",
             Self::Cancelled => "attachment_fetch_cancelled",
             Self::Internal => "dm_attachment_internal",
         }
@@ -452,8 +456,9 @@ fn dm_attachment_error_kind(error: &DirectMessageAttachmentError) -> DmAttachmen
         E::ContentMismatch | E::CiphertextSizeMismatch | E::ContentCrypto(_) => {
             DmAttachmentErrorKind::Corrupt
         }
+        E::SourceChanged => DmAttachmentErrorKind::SourceChanged,
         E::ExportDestinationInvalid => DmAttachmentErrorKind::InvalidInput,
-        E::Preparation(_) | E::BlobStore(_) | E::ContentPin(_) | E::Io(_) => {
+        E::ContentStaging(_) | E::BlobStore(_) | E::ContentPin(_) | E::Io(_) => {
             DmAttachmentErrorKind::StorageUnavailable
         }
         E::History(_) | E::LocalAuthority(_) | E::Join(_) => DmAttachmentErrorKind::Internal,
@@ -715,7 +720,6 @@ impl DesktopState {
             local_account,
             peer_account,
             outgoing,
-            &staging_directory,
             now,
         )
         .await;

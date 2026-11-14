@@ -9,6 +9,172 @@ async fn stalled_space_blob_get_hits_idle_deadline() {
     assert!(matches!(error, BlobStoreError::SpaceBlobFetchIdleTimeout));
 }
 
+/// G-08: the only deadline is the 30 s no-progress one. A GET that advances
+/// every 20 s for a minute is slower than the old fixed range deadline and
+/// still finishes.
+#[tokio::test(start_paused = true)]
+async fn a_slow_space_blob_get_that_keeps_progressing_is_not_dropped() {
+    let items = std::collections::VecDeque::from([
+        GetProgressItem::Progress(100),
+        GetProgressItem::Progress(200),
+        GetProgressItem::Progress(300),
+        GetProgressItem::Done(Default::default()),
+    ]);
+    let progress = n0_future::stream::unfold(items, |mut items| async move {
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        items.pop_front().map(|item| (item, items))
+    });
+    await_space_blob_get(progress, SPACE_BLOB_GET_IDLE_TIMEOUT)
+        .await
+        .expect("a GET that keeps making progress is never dropped");
+}
+
+/// A GET that stops making progress closes its own stream; the shared
+/// connection stays open for the next GET.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_get_leaves_the_shared_connection_open() {
+    use iroh::protocol::{AcceptError, ProtocolHandler, Router};
+
+    #[derive(Debug)]
+    struct StallingBlobs;
+
+    impl ProtocolHandler for StallingBlobs {
+        async fn accept(&self, connection: iroh::endpoint::Connection) -> Result<(), AcceptError> {
+            while let Ok((send, mut recv)) = connection.accept_bi().await {
+                tokio::spawn(async move {
+                    let mut scratch = [0_u8; 1024];
+                    let _ = recv.read(&mut scratch).await;
+                    // Hold the stream open without sending: the fetcher idles.
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    drop(send);
+                });
+            }
+            Ok(())
+        }
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let receiver = FilesystemBlobStore::load(directory.path().join("receiver"))
+        .await
+        .unwrap();
+    let provider_endpoint = crate::EndpointConfig::new(
+        iroh::SecretKey::from_bytes(&[0xa1; 32]),
+        crate::EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
+    let router = Router::builder(provider_endpoint.clone())
+        .accept(iroh_blobs::ALPN, StallingBlobs)
+        .spawn();
+    let fetcher = crate::EndpointConfig::new(
+        iroh::SecretKey::from_bytes(&[0xa2; 32]),
+        crate::EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
+    let connection =
+        crate::peer_protocol::connect_alpn(&fetcher, provider_endpoint.addr(), iroh_blobs::ALPN)
+            .await
+            .unwrap();
+    let hash = CiphertextBlobHash::from_bytes([0xa3; 32]);
+    let bytes = 2 * 1024 * 1024;
+    let idle = Duration::from_millis(50);
+
+    for attempt in 0..2 {
+        let SpaceBlobSpanPreparation::Remote(span) = receiver
+            .prepare_space_blob_span(hash, bytes, 1024 * 1024, &[])
+            .await
+            .unwrap()
+        else {
+            panic!("the ciphertext is missing");
+        };
+        let error = receiver
+            .execute_space_blob_range_with_idle_timeout(connection.clone(), span.range, idle)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, BlobStoreError::SpaceBlobFetchIdleTimeout));
+        assert!(
+            connection.close_reason().is_none(),
+            "attempt {attempt} closed the shared connection"
+        );
+    }
+    router.shutdown().await.unwrap();
+    fetcher.close().await;
+    receiver.shutdown().await.unwrap();
+}
+
+/// P7 5.6: an import that finishes but is dropped before its record (a crash
+/// between import and record) has no pin to name it, so collection can take
+/// it; nothing records it as an owned single-owner blob.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_streamed_import_dropped_before_record_names_no_pin() {
+    use std::io::Write as _;
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = FilesystemBlobStore::load(directory.path().join("blobs"))
+        .await
+        .unwrap();
+    let content_id = ContentId::from_bytes([0x31; 32]);
+    let ciphertext = vec![0x32_u8; 256 * 1024];
+    let (mut sink, import) = store.stream_scoped_attachment_import(content_id).unwrap();
+    let written = ciphertext.clone();
+    tokio::task::spawn_blocking(move || sink.write_all(&written).unwrap())
+        .await
+        .unwrap();
+    let imported = import.complete().await.unwrap();
+    assert_eq!(imported.ciphertext_size, ciphertext.len() as u64);
+    let hash = imported.hash;
+    drop(imported);
+
+    assert!(
+        store
+            .physical_pins_for_hash(PhysicalBlobHash::from_bytes(*hash.as_bytes()))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(store.scoped_attachment_pin(content_id).await.unwrap(), None);
+    assert!(
+        store.dirty_blob_page(None).await.unwrap().0.is_empty(),
+        "a dropped import leaves no journal entry"
+    );
+}
+
+/// P7 5.6: a DM's streaming import that is dropped before its record (a crash
+/// between import and pin) names no content pin and leaves no journal entry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dropped_dm_streamed_import_names_no_pin_or_journal() {
+    use std::io::Write as _;
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = FilesystemBlobStore::load(directory.path().join("blobs"))
+        .await
+        .unwrap();
+    let ciphertext = vec![0x42_u8; 256 * 1024];
+    let (mut sink, import) = store.stream_ciphertext_import().unwrap();
+    let written = ciphertext.clone();
+    tokio::task::spawn_blocking(move || sink.write_all(&written).unwrap())
+        .await
+        .unwrap();
+    let imported = import.complete().await.unwrap();
+    let hash = imported.hash;
+    drop(imported);
+
+    assert!(
+        store
+            .physical_pins_for_hash(PhysicalBlobHash::from_bytes(*hash.as_bytes()))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store.dirty_blob_page(None).await.unwrap().0.is_empty(),
+        "a dropped import leaves no journal entry"
+    );
+}
+
 #[tokio::test]
 async fn load_rejects_non_directory_root_without_hanging() {
     let directory = tempfile::tempdir().unwrap();

@@ -931,6 +931,19 @@
   cursor: pointer;
 }
 
+/* A look that draws the first name instead of the full one (Sky) keeps the visible name a profile
+ * target, over the card's whole-face enlarge button (#192). */
+.hub-scope-voice-tile.hub-part-name-first:is(button) {
+  position: relative;
+  z-index: var(--hub-layer-local-overlay);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
 .hub-scope-voice-tile.hub-part-ripples {
   position: absolute;
   inset: 0;

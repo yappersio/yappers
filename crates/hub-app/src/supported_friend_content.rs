@@ -25,10 +25,6 @@ use hub_core::{
     push::PushWakeClass,
     relationship_freeze_evidence::RELATIONSHIP_FREEZE_EVIDENCE_CONTENT_TYPE,
     restore_locator::RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE,
-    stream::{
-        STREAM_ACCEPT_CONTENT_TYPE, STREAM_OFFER_CONTENT_TYPE, STREAM_REJECT_CONTENT_TYPE,
-        STREAM_STOP_CONTENT_TYPE,
-    },
     wire::{PacketKind, PayloadClass},
 };
 
@@ -94,10 +90,6 @@ pub(crate) enum SupportedFriendPacketContent {
     DmHistoryShareRequest,
     /// #182: a friend's device approved one share with a signed grant.
     DmHistoryShareGrant,
-    StreamOffer,
-    StreamAccept,
-    StreamReject,
-    StreamStop,
     AudioOffer,
     AudioAccept,
     AudioReject,
@@ -159,10 +151,6 @@ impl SupportedFriendPacketContent {
             RELATIONSHIP_FREEZE_EVIDENCE_CONTENT_TYPE => Self::RelationshipFreezeEvidence,
             DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE => Self::DmHistoryShareRequest,
             DM_HISTORY_SHARE_GRANT_CONTENT_TYPE => Self::DmHistoryShareGrant,
-            STREAM_OFFER_CONTENT_TYPE => Self::StreamOffer,
-            STREAM_ACCEPT_CONTENT_TYPE => Self::StreamAccept,
-            STREAM_REJECT_CONTENT_TYPE => Self::StreamReject,
-            STREAM_STOP_CONTENT_TYPE => Self::StreamStop,
             AUDIO_OFFER_CONTENT_TYPE => Self::AudioOffer,
             AUDIO_ACCEPT_CONTENT_TYPE => Self::AudioAccept,
             AUDIO_REJECT_CONTENT_TYPE => Self::AudioReject,
@@ -187,10 +175,6 @@ impl SupportedFriendPacketContent {
             | Self::RestoreRendezvousGrant
             | Self::RelationshipFreezeEvidence
             | Self::DmHistoryShareGrant
-            | Self::StreamOffer
-            | Self::StreamAccept
-            | Self::StreamReject
-            | Self::StreamStop
             | Self::AudioAccept
             | Self::AudioReject
             | Self::AudioStop
@@ -216,14 +200,9 @@ impl SupportedFriendPacketContent {
             | Self::DmHistoryShareGrant
             | Self::Opaque
             | Self::Unknown => PayloadClass::INLINE,
-            Self::StreamOffer
-            | Self::StreamAccept
-            | Self::StreamReject
-            | Self::StreamStop
-            | Self::AudioOffer
-            | Self::AudioAccept
-            | Self::AudioReject
-            | Self::AudioStop => PayloadClass::SESSION_CONTROL,
+            Self::AudioOffer | Self::AudioAccept | Self::AudioReject | Self::AudioStop => {
+                PayloadClass::SESSION_CONTROL
+            }
         }
     }
 }
@@ -316,26 +295,6 @@ mod tests {
                 PayloadClass::INLINE,
             ),
             (
-                SupportedFriendPacketContent::StreamOffer,
-                STREAM_OFFER_CONTENT_TYPE,
-                PayloadClass::SESSION_CONTROL,
-            ),
-            (
-                SupportedFriendPacketContent::StreamAccept,
-                STREAM_ACCEPT_CONTENT_TYPE,
-                PayloadClass::SESSION_CONTROL,
-            ),
-            (
-                SupportedFriendPacketContent::StreamReject,
-                STREAM_REJECT_CONTENT_TYPE,
-                PayloadClass::SESSION_CONTROL,
-            ),
-            (
-                SupportedFriendPacketContent::StreamStop,
-                STREAM_STOP_CONTENT_TYPE,
-                PayloadClass::SESSION_CONTROL,
-            ),
-            (
                 SupportedFriendPacketContent::AudioOffer,
                 AUDIO_OFFER_CONTENT_TYPE,
                 PayloadClass::SESSION_CONTROL,
@@ -412,8 +371,6 @@ mod tests {
             PROFILE_CARD_CONTENT_TYPE,
             PROFILE_CARD_REQUEST_CONTENT_TYPE,
             RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE,
-            STREAM_OFFER_CONTENT_TYPE,
-            STREAM_STOP_CONTENT_TYPE,
             AUDIO_ACCEPT_CONTENT_TYPE,
             AUDIO_REJECT_CONTENT_TYPE,
             AUDIO_STOP_CONTENT_TYPE,

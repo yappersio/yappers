@@ -106,6 +106,8 @@ const TRANSFER = {
   transport: "relay",
   rttMs: 40,
   meanRangeMs: 125,
+  retries: 1,
+  stalls: 0,
   complete: true,
 };
 

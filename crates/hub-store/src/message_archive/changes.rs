@@ -145,7 +145,7 @@ pub(crate) enum ChangeOutcome {
 
 /// A DM deleted for everyone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Tombstone {
+pub(crate) struct Tombstone {
     pub peer_account_id: AccountId,
     pub author_account_id: AccountId,
     pub deleted_at_ms: u64,
@@ -969,7 +969,7 @@ pub(super) fn encode_edit(edit: &ArchivedEdit) -> Result<Vec<u8>, MessageArchive
 }
 
 /// An edit overlay of `account_id`'s DM `target`, as stored.
-pub(super) fn decode_edit(
+pub(crate) fn decode_edit(
     account_id: AccountId,
     target: DeliveryId,
     encoded: &[u8],
@@ -1032,7 +1032,7 @@ fn encode_tombstone(tombstone: Tombstone) -> Vec<u8> {
     encoded
 }
 
-pub(super) fn decode_tombstone(encoded: &[u8]) -> Result<Tombstone, MessageArchiveStoreError> {
+pub(crate) fn decode_tombstone(encoded: &[u8]) -> Result<Tombstone, MessageArchiveStoreError> {
     if encoded.len() != TOMBSTONE_BYTES {
         return Err(MessageArchiveStoreError::InvalidRecord);
     }
@@ -1150,7 +1150,7 @@ fn decode_pending(
 }
 
 /// The DM `account_id` and target of an edit or tombstone key.
-pub(super) fn decode_change_key(
+pub(crate) fn decode_change_key(
     key: &[u8],
 ) -> Result<(AccountId, DeliveryId), MessageArchiveStoreError> {
     if key.len() != ACCOUNT_BYTES + DELIVERY_BYTES {

@@ -253,6 +253,9 @@ impl PacketEnvelope {
 
 impl PayloadDescriptor {
     pub fn validate_shape(&self) -> Result<(), PacketShapeError> {
+        if !self.descriptor_kind.is_known() {
+            return Err(PacketShapeError::Unknown(self.descriptor_kind.code()));
+        }
         if self.schema_version == 0 {
             return Err(PacketShapeError::InvalidSchemaVersion);
         }
@@ -370,7 +373,8 @@ canonical_body!(
     PayloadDescriptor,
     "payload-descriptor-v1",
     PACKET_BODY_BYTES,
-    PayloadDescriptor::validate_shape;
+    PayloadDescriptor::validate_shape
+    => |error| packet_shape_error(error, "invalid payload-descriptor-v1");
     ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 

@@ -490,7 +490,7 @@ fn verify_bootstrap_governance(
             .map_err(|_| PairingConfirmationServiceError::InvalidBootstrap)?
             .manifest()
             != manifest
-        || !assembled.envelopes.iter().any(|operation| {
+        || !assembled.envelopes.as_slice().iter().any(|operation| {
             operation.unsigned.governance_op_id == bundle.authorization_operation_id
                 && operation == &bundle.authorization_operation
         })
@@ -499,7 +499,7 @@ fn verify_bootstrap_governance(
     }
     let authority = crate::CurrentManifestAuthority::from_validated(
         manifest.clone(),
-        assembled.envelopes,
+        assembled.envelopes.into_inner(),
         complete,
     )
     .map_err(|_| PairingConfirmationServiceError::InvalidBootstrap)?;

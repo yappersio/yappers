@@ -239,7 +239,6 @@ async fn send_file(
             media_type: hub_core::wire::ContentType::new("application/octet-stream".to_owned())
                 .unwrap(),
         }],
-        device._directory.path(),
         now_ms(),
     )
     .await

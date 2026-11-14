@@ -38,6 +38,9 @@ const TRANSPORT_MAX_BIDI_STREAMS: u32 = 8;
 /// of 100 Mbit/s at a 100 ms round trip, pinned so the connection window
 /// below stays sized against it.
 const TRANSPORT_STREAM_RECEIVE_WINDOW_BYTES: u32 = 1_250_000;
+/// One stream's receive window on a blob fetch dial (P7 4.6): 2.5 MB per
+/// round trip for the data a large ranged GET brings.
+const TRANSPORT_BLOB_FETCH_STREAM_RECEIVE_WINDOW_BYTES: u32 = 2_500_000;
 /// iroh keeps a relay path for 30 s so a relay reconnect after a network change is
 /// survived (`RELAY_PATH_MAX_IDLE_TIMEOUT` in iroh 1.3); a shorter connection timeout
 /// would cancel that. QUIC uses the lower of both peers' values.
@@ -680,10 +683,21 @@ pub enum EndpointHintError {
 /// buffers at most `CONNECTION_RECEIVE_WINDOW_BYTES` unread, all its streams
 /// together, until such a protocol raises it.
 fn hub_transport_config() -> QuicTransportConfig {
+    hub_transport_config_with_stream_window(TRANSPORT_STREAM_RECEIVE_WINDOW_BYTES)
+}
+
+/// The transport config a blob fetch dial uses (P7 4.6): the Hub default
+/// with one stream's receive window raised to 2.5 MB, so one GET is not held
+/// at 1.25 MB per round trip. The connection window stays 16 MiB.
+pub fn blob_fetch_transport_config() -> QuicTransportConfig {
+    hub_transport_config_with_stream_window(TRANSPORT_BLOB_FETCH_STREAM_RECEIVE_WINDOW_BYTES)
+}
+
+fn hub_transport_config_with_stream_window(stream_window: u32) -> QuicTransportConfig {
     QuicTransportConfig::builder()
         .max_concurrent_bidi_streams(VarInt::from_u32(TRANSPORT_MAX_BIDI_STREAMS))
         .max_concurrent_uni_streams(VarInt::from_u32(0))
-        .stream_receive_window(VarInt::from_u32(TRANSPORT_STREAM_RECEIVE_WINDOW_BYTES))
+        .stream_receive_window(VarInt::from_u32(stream_window))
         .receive_window(VarInt::from_u32(
             hub_core::limits::CONNECTION_RECEIVE_WINDOW_BYTES,
         ))

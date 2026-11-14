@@ -36,6 +36,16 @@ export const lockMessages = {
   unnamedAccount: "Your account",
   passwordLabel: "Password",
   unlock: "Unlock",
+  // Content-free facts under the identity while the app is locked (#171).
+  ambient: {
+    active: "Yappers is active",
+    mirroring: (count: number) =>
+      count === 1 ? "Mirroring 1 Space" : `Mirroring ${count} Spaces`,
+    holdingBackups: (count: number) =>
+      count === 1 ? "Holding 1 friend's backup" : `Holding ${count} friends' backups`,
+    standardMode: "Standard connection",
+    privateMode: "Private connection",
+  },
   capsLock: "Caps Lock is on",
   waitOver: "You can try again now.",
   unreadableTitle: "Couldn't check the app lock",

@@ -151,7 +151,10 @@ fn signed_anchor_page_and_root_verified_evidence_succeed() {
     assert_eq!(evidence.request(), &fixture.request);
     assert_eq!(evidence.anchor(), &fixture.anchor);
     assert_eq!(evidence.pages(), fixture.pages);
-    assert_eq!(evidence.assembled().envelopes, vec![fixture.operation]);
+    assert_eq!(
+        evidence.assembled().envelopes,
+        hub_core::bounded::BoundedVec::new(vec![fixture.operation]).unwrap()
+    );
 }
 
 #[test]

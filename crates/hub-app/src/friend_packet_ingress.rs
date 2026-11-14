@@ -329,12 +329,6 @@ impl FriendPacketIngress {
                 .decode_profile_card_carrier(&verified_packet)?;
             self.cache_profile_card(envelope.to_account, &card, now_ms)?;
         }
-        #[cfg(test)]
-        crate::friend_test_hooks::reached(
-            crate::friend_test_hooks::Keyed::BeforeStoreReceive,
-            crate::friend_test_hooks::app(&self.app),
-            &self.app,
-        );
         // A message its sender wrote while the receiving account blocked it is never shown, not
         // even after the unblock (swarm finding, 2026-10-11): receipted and dropped, so neither
         // the sender's outbox nor a mailbox offers it again. The time is the sender's signed one.
@@ -481,18 +475,6 @@ impl FriendPacketIngress {
                         &self.recipient,
                         &mut OsEntropy
                     ),
-                    SupportedFriendPacketContent::StreamOffer => {
-                        receive!(receive_stream_offer_with_prepared_authority, now_ms)
-                    }
-                    SupportedFriendPacketContent::StreamAccept => {
-                        receive!(receive_stream_accept_with_prepared_authority, now_ms)
-                    }
-                    SupportedFriendPacketContent::StreamReject => {
-                        receive!(receive_stream_reject_with_prepared_authority, now_ms)
-                    }
-                    SupportedFriendPacketContent::StreamStop => {
-                        receive!(receive_stream_stop_with_prepared_authority, now_ms)
-                    }
                     SupportedFriendPacketContent::AudioOffer => {
                         receive!(receive_audio_offer_with_prepared_authority, now_ms)
                     }
@@ -750,7 +732,6 @@ impl FriendPacketIngress {
             },
             byte_count,
             provider_detail: None,
-            stream_detail: None,
         };
         let activity = self.app.activity();
         let account_id = self.recipient_manifest.id_body.account_id;

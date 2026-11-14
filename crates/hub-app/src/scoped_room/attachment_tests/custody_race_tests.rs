@@ -53,7 +53,6 @@ async fn a_staged_attachment_waits_out_reconciliation() {
             channel_id,
             "",
             vec![file],
-            owner.staging_dir(),
             1_100,
         )
         .await
@@ -86,7 +85,6 @@ async fn a_commit_clocked_before_its_stage_owns_the_upload() {
             room_id,
             channel_id,
             vec![file],
-            owner.staging_dir(),
             1_100,
         )
         .await

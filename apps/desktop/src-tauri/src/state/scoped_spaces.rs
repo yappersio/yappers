@@ -81,6 +81,9 @@ pub(crate) enum ScopedErrorKind {
     AttachmentNoConnectedPeer,
     AttachmentPeersRefused,
     AttachmentTransfersFailed,
+    /// The file changed between the upload's plaintext hash pass and its
+    /// encrypt pass, so the upload was refused before it was sent.
+    AttachmentSourceChanged,
     /// A risky file from a newcomer on probation is held back for now
     /// (`hub_app::ScopedRoomUseCases::newcomer_holds_files`).
     AttachmentNewcomerHeld,
@@ -164,6 +167,7 @@ impl ScopedErrorKind {
             Self::AttachmentPeersRefused => "scoped_attachment_peers_refused",
             Self::AttachmentNewcomerHeld => "scoped_attachment_newcomer_held",
             Self::AttachmentTransfersFailed => "scoped_attachment_transfers_failed",
+            Self::AttachmentSourceChanged => "attachment_source_changed",
             Self::AttachmentFetchCancelled => "attachment_fetch_cancelled",
             Self::PeerNeedsUpdate => "peer_needs_update",
             Self::ReplyTargetOutsideChannel => "scoped_reply_target_outside_channel",
@@ -1119,6 +1123,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::RoomOrigin(_)
         | E::PendingLeave(_) => ScopedErrorKind::StorageUnavailable,
         E::AttachmentPreviewTooLarge { .. } => ScopedErrorKind::AttachmentPreviewTooLarge,
+        E::AttachmentSourceChanged => ScopedErrorKind::AttachmentSourceChanged,
         E::ReplyTargetOutsideChannel { .. } => ScopedErrorKind::ReplyTargetOutsideChannel,
         E::PrunePinsExceeded { .. } => ScopedErrorKind::PrunePinsExceeded,
         E::WordFilterBlocked { .. } => ScopedErrorKind::WordFilterBlocked,

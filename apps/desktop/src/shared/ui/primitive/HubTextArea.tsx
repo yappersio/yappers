@@ -7,6 +7,8 @@ export interface HubTextAreaProps extends TextareaHTMLAttributes<HTMLTextAreaEle
   /** `max-block-size` in rows (`--rows-max`), past which the area scrolls. */
   rowsMax?: number;
   footer?: ReactNode;
+  /** `plain`: no field surface or frame, for an inline editor that draws its own row band. */
+  chrome?: "plain";
 }
 
 /**
@@ -17,7 +19,7 @@ export interface HubTextAreaProps extends TextareaHTMLAttributes<HTMLTextAreaEle
  * component never intercepts it.
  */
 export const HubTextArea = forwardRef<HTMLTextAreaElement, HubTextAreaProps>(function HubTextArea(
-  { rowsMin = 2, rowsMax = 8, footer, className, disabled, readOnly, style, ...props },
+  { rowsMin = 2, rowsMax = 8, footer, chrome, className, disabled, readOnly, style, ...props },
   ref,
 ) {
   return (
@@ -25,6 +27,7 @@ export const HubTextArea = forwardRef<HTMLTextAreaElement, HubTextAreaProps>(fun
       className={anatomyClass("text-area", "control", ["hub-textarea", className].filter(Boolean).join(" "))}
       data-scope="text-area"
       data-part="control"
+      data-chrome={chrome}
       data-disabled={disabled === true ? "" : undefined}
       data-readonly={readOnly === true ? "" : undefined}
       data-invalid={props["aria-invalid"] === true || props["aria-invalid"] === "true" ? "" : undefined}

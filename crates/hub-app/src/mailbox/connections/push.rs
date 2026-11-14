@@ -22,7 +22,7 @@ impl SlotConnection {
         opportunity: &mut FetchOpportunity,
         id: [u8; 16],
         decision_version: u64,
-        registration: Option<BoundedBytes<640>>,
+        registration: Option<BoundedBytes<{ hub_core::push::SEALED_PUSH_REGISTRATION_BODY_BYTES }>>,
     ) -> Result<PushWakeReply, FetchError> {
         self.recheck(opportunity).await?;
         opportunity

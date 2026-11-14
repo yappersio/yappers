@@ -432,7 +432,7 @@ fn decode_version(bytes: &[u8]) -> Option<AccountBackupVersion> {
     })
 }
 
-fn decode_state(
+pub(crate) fn decode_state(
     bytes: &[u8],
 ) -> Result<OwnAccountBackupVersionState, OwnAccountBackupVersionError> {
     let bad = || OwnAccountBackupVersionError::Corrupt;

@@ -3,6 +3,7 @@
 mod copied;
 pub(crate) use copied::{
     PreparedCopiedMessage, apply_copied_message_in_write, prepare_copied_message,
+    prepare_copied_message_in_write,
 };
 
 use std::borrow::Cow;
@@ -344,6 +345,52 @@ fn prepare_validated_record(
         }
         load_global_usage_in_read(&read)?
     };
+    let (message, encoded) = seal_new_record(
+        device,
+        account_id,
+        identity,
+        body,
+        global,
+        admitted_at_ms,
+        entropy,
+    )?;
+    let pending =
+        super::reactions::prepare_pending_reactions(store, device, &message, apply_clear)?;
+    PreparedMessageArchiveInsert::insert(global, message, encoded, body.attachments.clone())
+        .with_pending_reactions(pending)
+}
+
+/// [`prepare_validated_record`] against `write`, so a batch of inserts sees the sequence and
+/// usage its earlier rows already wrote. Pending reactions still come from the store, as they do
+/// for a live admission.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one admission binds its writer, device, account, identity, body and clock"
+)]
+fn prepare_validated_record_in_write(
+    store: &Store,
+    write: &redb::WriteTransaction,
+    device: &DeviceKeyBundle,
+    account_id: AccountId,
+    identity: ArchiveIdentity,
+    body: &ArchiveBody<'_>,
+    admitted_at_ms: u64,
+    apply_clear: bool,
+    entropy: &mut impl EntropySource,
+) -> Result<PreparedMessageArchiveInsert, MessageArchiveStoreError> {
+    let existing = existing_record(
+        &write.open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)?,
+        &write.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?,
+        account_id,
+        identity.delivery_id,
+    )?;
+    if let Some((existing, encoded)) = existing {
+        require_same_message(device, identity, body, &existing)?;
+        let pending = super::reactions::prepare_pending_reactions(store, device, &existing, false)?;
+        return PreparedMessageArchiveInsert::existing(existing, encoded)
+            .with_pending_reactions(pending);
+    }
+    let global = load_global_usage_in_write(write)?;
     let (message, encoded) = seal_new_record(
         device,
         account_id,

@@ -101,7 +101,11 @@ fn protocol_constants_domains_and_limits_are_exact() {
         "hub.live-audio-session-transcript-id.v1"
     );
     assert!(postcard::from_bytes::<AudioSessionRole>(&[3]).is_err());
-    assert!(postcard::from_bytes::<AudioSessionDenyReason>(&[6]).is_err());
+    assert!(
+        !postcard::from_bytes::<AudioSessionDenyReason>(&[6])
+            .unwrap()
+            .is_known()
+    );
 }
 
 #[test]

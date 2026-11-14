@@ -248,6 +248,14 @@ pub(super) fn load(store: &Store) -> StoreResult<Option<LocalIdentity>> {
         .transpose()
 }
 
+/// Reads an old folder's identity marker without opening its store.
+pub(crate) fn load_at(data_dir: &Path) -> StoreResult<Option<LocalIdentity>> {
+    read_optional(&data_dir.join(MARKER_FILE))?
+        .as_deref()
+        .map(decode)
+        .transpose()
+}
+
 pub(super) fn load_and_audit(store: &Store) -> StoreResult<Option<LocalIdentity>> {
     let identity = load(store)?;
     if let Some(identity) = identity {

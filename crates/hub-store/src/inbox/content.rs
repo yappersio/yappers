@@ -8,7 +8,6 @@ use hub_core::{
     packet::PacketEnvelope,
     profile_card::{PROFILE_CARD_CONTENT_TYPE, PROFILE_CARD_REQUEST_CONTENT_TYPE, ProfileCard},
     restore_locator::{RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE, SignedRestoreRendezvousGrant},
-    stream::*,
     wire::{PacketKind, PayloadClass},
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, SealedRendezvousGrant, VerifiedPacket};
@@ -50,10 +49,6 @@ pub(crate) enum PreparedFriendContent {
     AudioAccept(AudioAccept),
     AudioReject(AudioReject),
     AudioStop(AudioStop),
-    StreamOffer(StreamOffer),
-    StreamAccept(StreamAccept),
-    StreamReject(StreamReject),
-    StreamStop(StreamStop),
     /// Content the store keeps nothing of: opaque bytes, or a friend's profile card request
     /// (#58), which the app answers once the receipt is committed.
     Opaque,
@@ -77,7 +72,7 @@ impl PreparedFriendContent {
         envelope: &PacketEnvelope,
         now_ms: u64,
     ) -> Result<(), InboxStoreError> {
-        use crate::{AudioControl, stream_session::StreamControl};
+        use crate::AudioControl;
         let audio = match self {
             Self::AudioOffer(value) => Some(AudioControl::Offer(value)),
             Self::AudioAccept(value) => Some(AudioControl::Accept(value)),
@@ -90,25 +85,6 @@ impl PreparedFriendContent {
                 return Err(InboxStoreError::AudioControlExpired);
             }
             crate::audio_session::record_control_in_write(
-                write,
-                envelope.to_account,
-                envelope,
-                control,
-                now_ms,
-            )?;
-        }
-        let stream = match self {
-            Self::StreamOffer(value) => Some(StreamControl::Offer(value)),
-            Self::StreamAccept(value) => Some(StreamControl::Accept(value)),
-            Self::StreamReject(value) => Some(StreamControl::Reject(value)),
-            Self::StreamStop(value) => Some(StreamControl::Stop(value)),
-            _ => None,
-        };
-        if let Some(control) = stream {
-            if control.expires_at_ms() <= now_ms {
-                return Err(InboxStoreError::StreamControlExpired);
-            }
-            crate::stream_session::record_control_in_write(
                 write,
                 envelope.to_account,
                 envelope,
@@ -156,18 +132,6 @@ pub(crate) fn prepare(
         AUDIO_STOP_CONTENT_TYPE => {
             PreparedFriendContent::AudioStop(decode_canonical_body(plaintext)?)
         }
-        STREAM_OFFER_CONTENT_TYPE => {
-            PreparedFriendContent::StreamOffer(decode_canonical_body(plaintext)?)
-        }
-        STREAM_ACCEPT_CONTENT_TYPE => {
-            PreparedFriendContent::StreamAccept(decode_canonical_body(plaintext)?)
-        }
-        STREAM_REJECT_CONTENT_TYPE => {
-            PreparedFriendContent::StreamReject(decode_canonical_body(plaintext)?)
-        }
-        STREAM_STOP_CONTENT_TYPE => {
-            PreparedFriendContent::StreamStop(decode_canonical_body(plaintext)?)
-        }
         "application/octet-stream" | PROFILE_CARD_REQUEST_CONTENT_TYPE
             if envelope.payload_class == PayloadClass::INLINE =>
         {
@@ -180,19 +144,11 @@ pub(crate) fn prepare(
         PreparedFriendContent::AudioAccept(v) => Some((true, v.expires_at_ms)),
         PreparedFriendContent::AudioReject(v) => Some((true, v.expires_at_ms)),
         PreparedFriendContent::AudioStop(v) => Some((true, v.expires_at_ms)),
-        PreparedFriendContent::StreamOffer(v) => Some((false, v.expires_at_ms)),
-        PreparedFriendContent::StreamAccept(v) => Some((false, v.expires_at_ms)),
-        PreparedFriendContent::StreamReject(v) => Some((false, v.expires_at_ms)),
-        PreparedFriendContent::StreamStop(v) => Some((false, v.expires_at_ms)),
         _ => None,
     };
-    if let Some((audio, expires)) = expires {
+    if let Some((_audio, expires)) = expires {
         if expires <= now_ms {
-            return Err(if audio {
-                InboxStoreError::AudioControlExpired
-            } else {
-                InboxStoreError::StreamControlExpired
-            });
+            return Err(InboxStoreError::AudioControlExpired);
         }
         if envelope.payload_class != PayloadClass::SESSION_CONTROL {
             return Ok(None);

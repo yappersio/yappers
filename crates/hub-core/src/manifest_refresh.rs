@@ -33,6 +33,9 @@ pub type ManifestRefreshEvidenceEntries =
     BoundedVec<ManifestRefreshEvidenceEntry, MAX_MANIFEST_REFRESH_RECORDS>;
 pub type ManifestRefreshPageEnvelopes =
     BoundedVec<GovernanceEnvelope, MAX_MANIFEST_REFRESH_PAGE_ENVELOPES>;
+/// One assembled refresh closure's envelopes, bounded by its own record cap.
+pub type ManifestRefreshClosureEnvelopes =
+    BoundedVec<GovernanceEnvelope, MAX_MANIFEST_REFRESH_RECORDS>;
 pub type ManifestRefreshPayload = BoundedBytes<CONTROL_PAYLOAD_BYTES>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,7 +137,7 @@ pub struct ManifestRefreshBody {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssembledManifestRefreshClosure {
     pub closure: ManifestRefreshClosureIdBody,
-    pub envelopes: Vec<GovernanceEnvelope>,
+    pub envelopes: ManifestRefreshClosureEnvelopes,
     pub route_card: HubCard,
 }
 
@@ -404,6 +407,8 @@ pub fn assemble_manifest_refresh_pages(
     {
         return Err(ManifestRefreshShapeError::InvalidClosure);
     }
+    let envelopes = ManifestRefreshClosureEnvelopes::new(envelopes)
+        .map_err(|_| ManifestRefreshShapeError::InvalidClosure)?;
     Ok(AssembledManifestRefreshClosure {
         closure,
         envelopes,

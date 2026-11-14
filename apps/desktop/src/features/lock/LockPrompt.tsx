@@ -31,6 +31,7 @@ import { OnboardingCard } from "../onboarding/OnboardingCard";
 import { useAppLockStore } from "./appLockStore";
 import { LockCalls } from "./LockCalls";
 import { LockClock } from "./LockClock";
+import { LockIndicators } from "./LockIndicators";
 import {
   capsLockOn,
   latestRetryAt,
@@ -66,6 +67,8 @@ export interface LockPromptViewProps {
   inputRef?: Ref<HTMLInputElement>;
   /** The clock and date, at the top of the card. */
   clock?: ReactNode;
+  /** Quiet, content-free facts under the identity (#171); a runtime lock only. */
+  ambient?: ReactNode;
   /** The calls a locked app still shows, above the card. */
   above?: ReactNode;
   /** A second way in beside Unlock (the phone's fingerprint), when there is one. */
@@ -87,6 +90,7 @@ export function LockPromptView({
   onCapsLock,
   inputRef,
   clock,
+  ambient,
   above,
   alternative,
   alternativeNote = null,
@@ -151,6 +155,7 @@ export function LockPromptView({
             {account?.name ?? text.unnamedAccount}
           </p>
         </div>
+        {ambient}
         <HubField label={text.passwordLabel} error={error} messageLines={2}>
           <HubSecretField
             ref={inputRef}
@@ -301,6 +306,7 @@ export function LockPrompt({ kind }: { kind: "sealed" | "locked" }) {
       onCapsLock={setCapsLock}
       inputRef={input}
       clock={<LockClock />}
+      ambient={kind === "locked" ? <LockIndicators /> : undefined}
       above={<LockCalls onAnswerRequested={() => input.current?.focus()} />}
       alternative={biometric ? (
         <HubButton type="button" variant="secondary" size="lg" busy={checking} onClick={() => void fingerprint()}>

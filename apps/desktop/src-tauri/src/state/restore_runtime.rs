@@ -64,7 +64,7 @@ mod tests {
         state
             .import_account_with_password(
                 SEED.to_owned(),
-                Some("native offline restore".to_owned()),
+                Some(zeroize::Zeroizing::new("native offline restore".to_owned())),
             )
             .await
             .unwrap();
@@ -411,7 +411,10 @@ mod tests {
                 .unwrap(),
             );
             state
-                .import_account_with_password(SEED.to_owned(), Some("restore password".to_owned()))
+                .import_account_with_password(
+                    SEED.to_owned(),
+                    Some(zeroize::Zeroizing::new("restore password".to_owned())),
+                )
                 .await
                 .unwrap();
             // Exact pending credentials are opened by the existing password path.

@@ -66,7 +66,6 @@ fn message_codes_are_explicit_and_closed() {
         (MessageType::Room, 0x0010),
         (MessageType::RoomSync, 0x0013),
         (MessageType::Content, 0x0015),
-        (MessageType::ByteStream, 0x0016),
         (MessageType::LiveAudio, 0x0017),
         (MessageType::ManifestAuthority, 0x0019),
         (MessageType::AccountRecovery, 0x001a),
@@ -105,7 +104,7 @@ fn message_codes_are_explicit_and_closed() {
     assert_eq!(
         MessageType::RESERVED_CODES,
         &[
-            0x000c, 0x0011, 0x0012, 0x0014, 0x0018, 0x001b, 0x001c, 0x001d, 0x001e
+            0x000c, 0x0011, 0x0012, 0x0014, 0x0016, 0x0018, 0x001b, 0x001c, 0x001d, 0x001e
         ]
     );
     for &code in MessageType::RESERVED_CODES {
@@ -114,6 +113,14 @@ fn message_codes_are_explicit_and_closed() {
     }
     for code in [0x0010, 0x0013, 0x0015, 0x001a, 0x001f] {
         assert!(!MessageType::is_reserved(code));
+    }
+    assert_eq!(
+        MessageType::TRANSCRIPT_ONLY_CODES,
+        &[0x0010, 0x0013, 0x0015, 0x001f]
+    );
+    for code in MessageType::TRANSCRIPT_ONLY_CODES {
+        assert!(MessageType::is_transcript_only(*code));
+        assert!(MessageType::from_code(*code).is_some());
     }
 }
 
@@ -427,6 +434,16 @@ fn signature_domain_registry_is_exact() {
             MessageType::RoomScoped,
         ),
         (
+            SignatureDomain::PushWakeBatch,
+            b"hub.push-wake-batch-signature.v1".as_slice(),
+            MessageType::MailboxFrame,
+        ),
+        (
+            SignatureDomain::ScopedLinkDisplayHint,
+            b"hub.scoped-link-display-hint-signature.v1".as_slice(),
+            MessageType::RoomScoped,
+        ),
+        (
             SignatureDomain::SpaceReport,
             b"hub.space-report-signature.v1".as_slice(),
             MessageType::RoomScoped,
@@ -538,42 +555,6 @@ fn identifier_domain_registry_is_exact() {
         (
             IdentifierDomain::RoomScopedWriterSegment,
             "hub.room-scoped-writer-segment-id.v1",
-        ),
-        (
-            IdentifierDomain::RoomScopedDocumentActor,
-            "hub.room-scoped-document-actor.v1",
-        ),
-        (
-            IdentifierDomain::RoomScopedWriterChangeActor,
-            "hub.room-scoped-writer-change-actor.v1",
-        ),
-        (
-            IdentifierDomain::RoomScopedCheckpointAnchorActor,
-            "hub.room-scoped-checkpoint-anchor-actor.v1",
-        ),
-        (
-            IdentifierDomain::RoomScopedDocument,
-            "hub.room-scoped-document-id.v1",
-        ),
-        (
-            IdentifierDomain::RoomScopedAutomergeSnapshot,
-            "hub.room-scoped-automerge-snapshot.v1",
-        ),
-        (
-            IdentifierDomain::RoomScopedSnapshotCommitment,
-            "hub.room-scoped-snapshot-commitment.v1",
-        ),
-        (
-            IdentifierDomain::RoomScopedSupportPage,
-            "hub.room-scoped-support-page.v1",
-        ),
-        (
-            IdentifierDomain::RoomScopedSupportPageKey,
-            "hub.room-scoped-support-page-key.v1",
-        ),
-        (
-            IdentifierDomain::RoomScopedSupportManifest,
-            "hub.room-scoped-support-manifest.v1",
         ),
         (
             IdentifierDomain::RoomScopedMessage,
@@ -830,8 +811,6 @@ fn reserved_domains_are_never_reused() {
         SignatureDomain::ManifestRefreshPage,
         SignatureDomain::HubCardGovernanceBootstrapAnchor,
         SignatureDomain::HubCardGovernanceBootstrapPage,
-        SignatureDomain::StreamResumeCapability,
-        SignatureDomain::StreamSessionProof,
         SignatureDomain::AudioSessionProof,
         SignatureDomain::ManifestAuthorityBinding,
         SignatureDomain::CurrentCarriageProof,
@@ -845,6 +824,8 @@ fn reserved_domains_are_never_reused() {
         SignatureDomain::VoiceFrame,
         SignatureDomain::RoomJoinLinkPossession,
         SignatureDomain::RoomJoinLinkRequest,
+        SignatureDomain::PushWakeBatch,
+        SignatureDomain::ScopedLinkDisplayHint,
         SignatureDomain::SpaceReport,
         SignatureDomain::SpaceReportStatus,
     );
@@ -860,15 +841,6 @@ fn reserved_domains_are_never_reused() {
     );
     let identifier = every_domain!(IdentifierDomain:
         IdentifierDomain::RoomScopedWriterSegment,
-        IdentifierDomain::RoomScopedDocumentActor,
-        IdentifierDomain::RoomScopedWriterChangeActor,
-        IdentifierDomain::RoomScopedCheckpointAnchorActor,
-        IdentifierDomain::RoomScopedDocument,
-        IdentifierDomain::RoomScopedAutomergeSnapshot,
-        IdentifierDomain::RoomScopedSnapshotCommitment,
-        IdentifierDomain::RoomScopedSupportPage,
-        IdentifierDomain::RoomScopedSupportPageKey,
-        IdentifierDomain::RoomScopedSupportManifest,
         IdentifierDomain::RoomScopedMessage,
         IdentifierDomain::ChannelObject,
         IdentifierDomain::ChannelObjectCommitment,
@@ -888,11 +860,7 @@ fn reserved_domains_are_never_reused() {
         IdentifierDomain::AccountViewCheckpoint,
         IdentifierDomain::Packet,
         IdentifierDomain::Capability,
-        IdentifierDomain::StreamAdmissionCapability,
         IdentifierDomain::AudioAdmissionCapability,
-        IdentifierDomain::StreamResumeCapability,
-        IdentifierDomain::StreamResumeNonce,
-        IdentifierDomain::StreamSessionTranscript,
         IdentifierDomain::AudioSessionTranscript,
         IdentifierDomain::RelationshipEvent,
         IdentifierDomain::RelationshipMailboxRequest,
@@ -954,6 +922,18 @@ fn reserved_domains_are_never_reused() {
         b"hub.space-attachment-key-grant-signature.v1".as_slice(),
         b"hub.space-attachment-key-grant-aad.v1".as_slice(),
         b"hub.space-attachment-key-grant.v1".as_slice(),
+    ] {
+        assert!(RESERVED_DOMAINS.contains(&retired));
+    }
+    for retired in [
+        b"hub.stream-resume-capability.v1".as_slice(),
+        b"hub.byte-stream-session-proof.v1".as_slice(),
+        b"hub.stream-admission-capability-id.v1".as_slice(),
+        b"hub.stream-resume-capability-id.v1".as_slice(),
+        b"hub.stream-resume-nonce-id.v1".as_slice(),
+        b"hub.byte-stream-session-transcript-id.v1".as_slice(),
+        b"hub.push-wake-batch.v1".as_slice(),
+        b"hub.scoped-link-display-hint.v1".as_slice(),
     ] {
         assert!(RESERVED_DOMAINS.contains(&retired));
     }

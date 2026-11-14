@@ -53,8 +53,6 @@ pub mod seed;
 pub mod short_code;
 pub mod signing;
 pub mod space_avatar;
-pub mod stream_resume;
-pub mod stream_session;
 pub mod vault;
 pub mod voice_link;
 pub mod work;
@@ -72,9 +70,10 @@ pub use audio_session::{
     bind_audio_session_exporter, create_audio_session_proof, verify_audio_session_proof,
 };
 pub use channel_key_epoch::{
-    ChannelEpochKey, ChannelHistoryKey, VerifiedChannelAttachment,
-    derive_channel_epoch_key_commitment, derive_channel_history_key_commitment,
-    derive_channel_message_key, encrypt_channel_attachment_with_epoch,
+    ChannelEpochKey, ChannelHistoryKey, StreamedChannelObject, VerifiedChannelAttachment,
+    channel_attachment_plaintext_hash, derive_channel_epoch_key_commitment,
+    derive_channel_history_key_commitment, derive_channel_message_key,
+    encrypt_channel_attachment_stream_with_epoch, encrypt_channel_attachment_with_epoch,
     encrypt_channel_object_with_epoch, open_channel_attachment_with_epoch,
     open_channel_history_link, open_channel_object_with_epoch, open_reaction_set,
     seal_channel_history_link, seal_reaction_set,
@@ -87,7 +86,8 @@ pub use content::{
     ContentCryptoError, ContentKey, EncryptedContent, MAX_SEALED_CONTENT_SOURCE_BYTES,
     SealedContentSource, SealedContentSourceError, VerifiedContent,
     decrypt_content_container_to_staging, decrypt_content_container_to_staging_cancellable,
-    encrypt_content_container, open_content_source, seal_content_source,
+    encrypt_content_container, encrypt_content_container_stream, open_content_source,
+    plaintext_content_hash, seal_content_source,
 };
 pub use device::{DeviceEncryptionKey, DeviceKeyBundle, DeviceSigningKey};
 pub use endpoint_secret::IrohEndpointSecret;
@@ -198,20 +198,12 @@ pub use signing::{
     verify_room_member_profile_card, verify_room_scoped_operation_signature,
     verify_room_scoped_reaction_state, verify_room_scoped_session_proof_signature,
     verify_room_target_join_request_signature, verify_root_governance,
-    verify_stream_session_proof_signature, verify_typing_signal_signature,
-    verify_video_frame_signature, verify_voice_frame_signature,
+    verify_typing_signal_signature, verify_video_frame_signature, verify_voice_frame_signature,
     verify_voice_link_device_proof_signature, verify_voice_state_signature,
 };
 pub use space_avatar::{
     EncryptedSpaceAvatar, SpaceAvatarCryptoError, derive_space_avatar_content_id,
     encrypt_space_avatar, open_space_avatar,
-};
-pub use stream_resume::{
-    CryptographicallyVerifiedStreamResumeCapability, verify_stream_resume_capability,
-};
-pub use stream_session::{
-    STREAM_SESSION_EXPORTER_LABEL, StreamSessionExporterSecret, bind_stream_session_exporter,
-    create_stream_session_proof, stream_session_exporter_context, verify_stream_session_proof,
 };
 pub use vault::{
     DeviceVaultSession, MAX_PASSWORD_VERIFIER_BYTES, OpenedDeviceVaultBinding, PasswordKdfParams,

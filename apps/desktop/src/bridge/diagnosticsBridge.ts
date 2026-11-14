@@ -142,6 +142,10 @@ export interface AttachmentTransferDiagnostic {
   transport: string;
   rttMs: number | null;
   meanRangeMs: number;
+  /** Span attempts that ended without delivering and were planned again. */
+  retries: number;
+  /** Span attempts that stopped making progress. */
+  stalls: number;
   /** Whether it ended with the whole file. */
   complete: boolean;
 }
@@ -367,6 +371,8 @@ function parseAttachmentTransfer(value: unknown, context: string): AttachmentTra
     transport: transfer.code("transport"),
     rttMs: transfer.optionalU32("rttMs"),
     meanRangeMs: transfer.u32("meanRangeMs"),
+    retries: transfer.u32("retries"),
+    stalls: transfer.u32("stalls"),
     complete: transfer.flag("complete"),
   };
 }

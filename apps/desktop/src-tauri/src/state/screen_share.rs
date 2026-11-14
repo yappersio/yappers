@@ -395,6 +395,15 @@ impl DesktopScreenShare {
         *lock(&self.stream_volume)
     }
 
+    /// Imports a salvaged file through this owner's typed reader and save path; whether it did.
+    pub(super) fn import_salvaged(&self, from: &Path) -> bool {
+        let Ok(Some(settings)) = read_settings_file::<ScreenShareSettingsFile>(from) else {
+            return false;
+        };
+        self.save(settings.help_relay, settings.stream_volume.volume())
+            .is_ok()
+    }
+
     /// Persists "Help relay calls and streams" and the stream volume, and makes them
     /// current.
     fn save(&self, help_relay: bool, stream_volume: PeerVolume) -> Result<(), DesktopStateError> {
@@ -826,8 +835,11 @@ impl DesktopState {
     }
 
     /// The app locks (T30): a locked app keeps neither broadcasting nor
-    /// showing a stream. The sound capture stops at once; both ended events
-    /// reach the webview, which says so after the unlock.
+    /// showing a stream. The sound capture stops at once, and the share's slot
+    /// goes whatever captured it (the native picker or the webview's), so a
+    /// frame pushed after the lock is stale: an app lock never keeps showing
+    /// the user's screen to others. Both ended events reach the webview, which
+    /// says so after the unlock.
     ///
     /// Bounded by [`LOCK_STOP_TIMEOUT`]: a lock is never held up.
     pub async fn screen_share_lock_stop(&self) -> LockStopped {
@@ -844,6 +856,12 @@ impl DesktopState {
         drop(sound);
         #[cfg(target_os = "macos")]
         self.screen_share.stop_native_capture();
+        let generation = lock(&self.screen_share.share)
+            .as_ref()
+            .map(|slot| slot.gate.generation());
+        if let Some(generation) = generation {
+            self.screen_share.finish_share(generation);
+        }
         tokio::time::timeout(LOCK_STOP_TIMEOUT, self.app.screen_share().lock_stop())
             .await
             .unwrap_or_default()

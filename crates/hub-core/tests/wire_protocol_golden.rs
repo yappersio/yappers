@@ -48,10 +48,6 @@ fn header_vectors() -> Vec<(String, Vec<u8>)> {
         MessageType::DeviceCatalog,
         MessageType::PeerGovernance,
         MessageType::ManifestRefresh,
-        MessageType::Room,
-        MessageType::RoomSync,
-        MessageType::Content,
-        MessageType::ByteStream,
         MessageType::ArtifactAuthority,
     ];
     let mut vectors = Vec::with_capacity(types.len() + 1);

@@ -34,8 +34,6 @@ use hub_core::{
     room_scoped_operation::{RoomScopedOperationUnsigned, SignedRoomScopedOperation},
     room_scoped_session::{RoomScopedProofUnsigned, SignedRoomScopedProof},
     sender_authority::{CurrentCarriageProof, CurrentCarriageProofUnsigned},
-    stream_resume::{StreamResumeCapability, StreamResumeCapabilityUnsigned},
-    stream_session::{StreamSessionProof, StreamSessionProofUnsigned},
     wire::{Ed25519PublicKey, Ed25519Signature, X25519PublicKey, derive_encryption_key_id},
 };
 use zeroize::Zeroizing;
@@ -573,39 +571,6 @@ impl DeviceKeyBundle {
         sign(&self.signing_key.0, unsigned)
     }
 
-    pub fn sign_stream_resume_capability(
-        &self,
-        unsigned: StreamResumeCapabilityUnsigned,
-        issuer_manifest: &hub_core::manifest::DeviceManifest,
-    ) -> Result<StreamResumeCapability, CryptoError> {
-        unsigned
-            .validate_shape()
-            .map_err(|_| CryptoError::InvalidProtocolBody)?;
-        issuer_manifest
-            .validate_integrity()
-            .map_err(|_| CryptoError::InvalidProtocolBody)?;
-        if unsigned.issuer_account_id != issuer_manifest.id_body.account_id
-            || unsigned.issuer_manifest_id != issuer_manifest.manifest_id
-            || unsigned.issuer_device_id != self.device_id
-            || unsigned.issuer_device_generation != self.generation
-        {
-            return Err(CryptoError::SigningIdentityMismatch);
-        }
-        let issuer = issuer_manifest
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .find(|entry| {
-                entry.device_id == self.device_id && entry.device_generation == self.generation
-            })
-            .ok_or(CryptoError::SigningIdentityMismatch)?;
-        if issuer.signing_public_key != self.signing_key.public_key() {
-            return Err(CryptoError::SigningIdentityMismatch);
-        }
-        sign(&self.signing_key.0, unsigned)
-    }
-
     pub(crate) fn sign_room_scoped_session_proof(
         &self,
         unsigned: RoomScopedProofUnsigned,
@@ -630,13 +595,6 @@ impl DeviceKeyBundle {
         unsigned: hub_core::voice_link::VoiceLinkProofUnsigned,
     ) -> Result<hub_core::voice_link::SignedVoiceLinkProof, CryptoError> {
         crate::signing::sign_voice_link_device_proof(&self.signing_key.0, unsigned)
-    }
-
-    pub(crate) fn sign_stream_session_proof(
-        &self,
-        unsigned: StreamSessionProofUnsigned,
-    ) -> Result<StreamSessionProof, CryptoError> {
-        sign(&self.signing_key.0, unsigned)
     }
 
     pub(crate) fn sign_audio_session_proof(

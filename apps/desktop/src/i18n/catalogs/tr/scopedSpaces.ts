@@ -631,6 +631,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   // #35: bu cihazın gönderdiği istekler, Space listesinde; #36: onaylayanın gördüğü istekler.
   pendingJoinsTitle: "Gönderilen istekler",
   pendingJoinWaiting: "Onay bekleniyor",
+  pendingJoinWaitingForMember: "Üye bekleniyor",
   pendingJoinDeclined: "İsteğin reddedildi",
   pendingJoinUnnamed: "Bir Space",
   pendingJoinCancel: "İsteği iptal et",
@@ -639,6 +640,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   pendingJoinCancelDescription: "Aynı kod ya da bağlantıyla tekrar isteyebilirsin.",
   joinRequestSent: "İstek gönderildi",
   joinRequestSentDetail: "Onay beklerken Space listende görünür.",
+  joinQueued: "Katılma sıraya alındı",
+  joinQueuedDetail: "Bir üye çevrimiçi olunca yeniden sorulacak.",
   joinDeclined: (name: string) => `${name} Space'i isteğini reddetti`,
   openSpace: "Aç",
   joinRequestsReview: "İncele",

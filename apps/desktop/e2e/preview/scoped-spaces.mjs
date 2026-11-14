@@ -692,7 +692,7 @@ export function spaceHandlers(context) {
       // #35: the request waits in the Spaces list until it is answered.
       state.pendingJoins ??= [];
       if (!state.pendingJoins.some((join) => join.spaceId === linked)) {
-        state.pendingJoins.push({ spaceId: linked, spaceName: known?.name ?? "Kyoto Night Market", requestedAtMs: Date.now(), status: "waiting" });
+        state.pendingJoins.push({ spaceId: linked, spaceName: known?.name ?? "Kyoto Night Market", requestedAtMs: Date.now(), status: "waiting", waitingForMember: false });
       }
       context.invalidate(scope.spaceList());
       return { outcome: "requestPending", spaceId: linked };
@@ -720,7 +720,8 @@ export function spaceHandlers(context) {
     // Preview only (walks, the console): seeds a request this device sent, answers one, or adds requests to a Space.
     preview_seed_pending_join(args) {
       state.pendingJoins ??= [];
-      state.pendingJoins.push({ spaceId: args.spaceId, spaceName: args.spaceName ?? null, requestedAtMs: Date.now() - 3_600_000, status: args.status ?? "waiting" });
+      state.pendingJoins.push({ spaceId: args.spaceId, spaceName: args.spaceName ?? null, requestedAtMs: Date.now() - 3_600_000,
+        status: args.status ?? "waiting", waitingForMember: args.waitingForMember === true });
       context.invalidate(scope.spaceList());
       return null;
     },
