@@ -258,18 +258,19 @@ impl DesktopChatLock {
         now_ms: u64,
     ) -> Result<(), CommandError> {
         let device_auth = presence::available().await;
+        let mut platform_can_prompt = device_auth;
         if !gate.use_password && device_auth {
             match presence::user_presence(&gate.reason).await {
                 Presence::Verified => return Ok(()),
                 Presence::Cancelled => {
                     return Err(CommandError::from_code("chat_lock_cancelled"));
                 }
-                Presence::Unavailable => {}
+                Presence::Unavailable => platform_can_prompt = false,
             }
         }
         let app_password = app.chat_lock_app_password_set().map_err(chat_lock_error)?;
         if !app_password {
-            return Err(CommandError::from_code(if device_auth {
+            return Err(CommandError::from_code(if platform_can_prompt {
                 "chat_lock_cancelled"
             } else {
                 "chat_lock_unavailable"
@@ -419,8 +420,7 @@ impl DesktopChatLock {
         let account = self
             .account(app)
             .ok_or_else(|| CommandError::from_code("account_not_initialized"))?;
-        let mut state = self.state();
-        let mut settings = state.settings;
+        let mut settings = self.settings(app);
         match code {
             Some(code) => {
                 let (stored, _normalised) =
@@ -434,6 +434,7 @@ impl DesktopChatLock {
         }
         app.chat_lock_write_settings(account, settings)
             .map_err(chat_lock_error)?;
+        let mut state = self.state();
         state.settings = settings;
         state.last_activity_ms = now_ms;
         drop(state);
