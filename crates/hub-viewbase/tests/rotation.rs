@@ -15,7 +15,7 @@ use hub_core::{
     domain::{
         AccountCheckpoint, AccountCheckpointCoveredHead, AccountOperationBody,
         AccountOperationPayload, OperationCausalParents, ProfileSet, SpaceDirectoryJoined,
-        SpaceDirectoryLeft,
+        SpaceDirectoryLeft, derive_account_checkpoint_current_digest,
     },
     governance::{
         DomainOperationPayload, GovernanceEnvelope, GovernanceRefs, OperationIdBody, SignedOp,
@@ -935,6 +935,153 @@ fn a_frozen_head_operation_still_proves_its_head() {
     // The frozen edit was the only current profile operation; the older original stays covered
     // and superseded, so the fold has no profile rather than a resurrected one.
     assert_eq!(frozen.profile_name(), "");
+}
+
+/// A hand-built checkpoint covering `covered`, pinning `pinned` and carrying exactly those head
+/// operations, for the negative rule tests.
+fn hand_checkpoint(
+    previous: Option<OperationId>,
+    covered: Vec<AccountCheckpointCoveredHead>,
+    pinned: &BTreeSet<OperationId>,
+) -> AccountCheckpoint {
+    AccountCheckpoint {
+        version: WireVersion::new(),
+        previous,
+        covered: BoundedVec::new(covered.clone()).unwrap(),
+        current_count: u64::try_from(pinned.len()).unwrap(),
+        current_digest: derive_account_checkpoint_current_digest(pinned),
+        ext: Default::default(),
+    }
+}
+
+/// Rule M (AP-5): a higher candidate that omits a covered selector, and one that lowers a
+/// covered head, are both refused while the valid checkpoint below them applies.
+#[test]
+fn a_checkpoint_that_lowers_a_covered_head_is_refused() {
+    let world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    devices[0].edit_profile(&world, "alice one");
+    let bob_one = devices[1].edit_profile(&world, "bob one");
+    settle(&world, &mut devices, &[(0, 1)]);
+    let alice_two = devices[0].edit_profile(&world, "alice two");
+    devices[1].edit_profile(&world, "bob two");
+    settle(&world, &mut devices, &[(0, 1)]);
+    let checkpoint = devices[0].rotate(&world);
+    let applied = devices[0].view(&world);
+    let gen_two = applied.rotating().unwrap();
+    let alice_head = *gen_two
+        .checkpoint()
+        .covered_head(world.keys[0].device_id(), world.keys[0].generation())
+        .unwrap();
+    let bob_head = *gen_two
+        .checkpoint()
+        .covered_head(world.keys[1].device_id(), world.keys[1].generation())
+        .unwrap();
+    assert!(bob_head.source_seq >= 2);
+
+    // Generation three omits the sibling selector; generation four lowers its covered head.
+    let omitted = hand_checkpoint(
+        Some(checkpoint.unsigned.operation_id),
+        vec![alice_head],
+        &BTreeSet::from([alice_head.operation_id]),
+    );
+    devices[0].author_into(
+        &world,
+        3,
+        AccountOperationKind::ACCOUNT_CHECKPOINT,
+        &[],
+        encode_canonical_body(&omitted).unwrap(),
+    );
+    devices[0].store(3, alice_two.clone());
+
+    let lowered_bob = AccountCheckpointCoveredHead {
+        source_seq: 1,
+        operation_id: bob_one.unsigned.operation_id,
+        ..bob_head
+    };
+    let lowered = hand_checkpoint(
+        Some(checkpoint.unsigned.operation_id),
+        vec![alice_head, lowered_bob],
+        &BTreeSet::from([alice_head.operation_id, lowered_bob.operation_id]),
+    );
+    devices[0].author_into(
+        &world,
+        4,
+        AccountOperationKind::ACCOUNT_CHECKPOINT,
+        &[],
+        encode_canonical_body(&lowered).unwrap(),
+    );
+    devices[0].store(4, alice_two);
+    devices[0].store(4, bob_one);
+
+    let refused = devices[0].view(&world);
+    assert_eq!(
+        refused
+            .rotating()
+            .map(AppliedAccountCheckpoint::operation_id),
+        Some(checkpoint.unsigned.operation_id),
+        "the valid checkpoint below stays applied"
+    );
+    assert_eq!(
+        refused
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| matches!(diagnostic, RotationDiagnostic::NotMonotone { .. }))
+            .count(),
+        2
+    );
+}
+
+/// Rule M (AP-5): a restart with real but lower heads does not displace an applicable checkpoint.
+#[test]
+fn a_restart_does_not_displace_an_applicable_checkpoint() {
+    let world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    let alice_one = devices[0].edit_profile(&world, "alice one");
+    devices[1].edit_profile(&world, "bob one");
+    settle(&world, &mut devices, &[(0, 1)]);
+    devices[0].edit_profile(&world, "alice two");
+    settle(&world, &mut devices, &[(0, 1)]);
+    let checkpoint = devices[0].rotate(&world);
+    let applied = devices[0].view(&world);
+    let alice_head = *applied
+        .rotating()
+        .unwrap()
+        .checkpoint()
+        .covered_head(world.keys[0].device_id(), world.keys[0].generation())
+        .unwrap();
+    assert!(alice_head.source_seq >= 2);
+    let restart = hand_checkpoint(
+        None,
+        vec![AccountCheckpointCoveredHead {
+            source_seq: 1,
+            operation_id: alice_one.unsigned.operation_id,
+            ..alice_head
+        }],
+        &BTreeSet::from([alice_one.unsigned.operation_id]),
+    );
+    devices[0].author_into(
+        &world,
+        3,
+        AccountOperationKind::ACCOUNT_CHECKPOINT,
+        &[],
+        encode_canonical_body(&restart).unwrap(),
+    );
+    devices[0].store(3, alice_one);
+    let refused = devices[0].view(&world);
+    assert_eq!(
+        refused
+            .rotating()
+            .map(AppliedAccountCheckpoint::operation_id),
+        Some(checkpoint.unsigned.operation_id),
+        "the honest checkpoint stays applied"
+    );
+    assert!(
+        refused
+            .diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, RotationDiagnostic::NotMonotone { .. }))
+    );
 }
 
 /// B2: a profile edit concurrent with a rotation loses on every device, and its device writes
