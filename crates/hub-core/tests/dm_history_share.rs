@@ -15,12 +15,12 @@ use hub_core::{
     dm_history_share::*,
     ids::{AccountId, DeliveryId, PacketId},
     limits::{
-        DM_HISTORY_SHARE_CLOSE_BYTES, DM_HISTORY_SHARE_DECISION_BYTES,
-        DM_HISTORY_SHARE_FRAME_BYTES, DM_HISTORY_SHARE_GRANT_BYTES,
-        DM_HISTORY_SHARE_GRANT_LIFETIME_MS, DM_HISTORY_SHARE_GRANT_PACKET_BYTES,
-        DM_HISTORY_SHARE_GRANT_UNSIGNED_BYTES, DM_HISTORY_SHARE_HELLO_BYTES,
-        DM_HISTORY_SHARE_PAGE_BYTES, DM_HISTORY_SHARE_REQUEST_BYTES, DM_HISTORY_SHARE_WANT_BYTES,
-        max_body_bytes,
+        DM_HISTORY_SHARE_CLOSE_BYTES, DM_HISTORY_SHARE_CURSOR_BYTES,
+        DM_HISTORY_SHARE_DECISION_BYTES, DM_HISTORY_SHARE_FRAME_BYTES,
+        DM_HISTORY_SHARE_GRANT_BYTES, DM_HISTORY_SHARE_GRANT_LIFETIME_MS,
+        DM_HISTORY_SHARE_GRANT_PACKET_BYTES, DM_HISTORY_SHARE_GRANT_UNSIGNED_BYTES,
+        DM_HISTORY_SHARE_HELLO_BYTES, DM_HISTORY_SHARE_PAGE_BYTES, DM_HISTORY_SHARE_REQUEST_BYTES,
+        DM_HISTORY_SHARE_WANT_BYTES, SMALL_EXTENSION_BYTES, max_body_bytes,
     },
     message::MessageType,
     wire::{ActivityDirection, ContentType, Ed25519Signature, WireVersion},
@@ -318,6 +318,34 @@ fn every_body_round_trips_and_fits_its_bound() {
         assert_eq!(decoded, frame, "frame {index}");
         assert!(bytes.len() <= DM_HISTORY_SHARE_FRAME_BYTES);
     }
+}
+
+/// A resume after a device switch sends `seq = u64::MAX`, so both cursor halves are full-width
+/// varints; the largest region the body allows must still fit the WANT bound.
+#[test]
+fn a_want_with_the_largest_cursor_and_region_fits_its_bound() {
+    assert_eq!(DM_HISTORY_SHARE_CURSOR_BYTES, 20);
+    // One unknown even field: field 2, a 251-byte value. Its entries are 254 bytes and the
+    // region prefix two more, exactly SMALL_EXTENSION_BYTES.
+    let mut region = vec![0xfe, 0x01, 2, 0xfb, 0x01];
+    region.extend([0xaa; 251]);
+    assert_eq!(region.len(), SMALL_EXTENSION_BYTES);
+    let ext: OpaqueExtensions = postcard::from_bytes(&region).unwrap();
+    let want = DmHistoryShareWant {
+        after: Some(DmHistoryShareCursor {
+            created_at_ms: u64::MAX,
+            seq: u64::MAX,
+        }),
+        max_entries: 64,
+        ext,
+    };
+
+    let bytes = encode_canonical_body(&want).unwrap();
+    assert!(bytes.len() <= DM_HISTORY_SHARE_WANT_BYTES);
+    assert_eq!(
+        decode_canonical_body::<DmHistoryShareWant>(&bytes).unwrap(),
+        want
+    );
 }
 
 #[test]

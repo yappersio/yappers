@@ -56,15 +56,17 @@ pub const DM_HISTORY_SHARE_FRAME_BYTES: usize = ABSOLUTE_FRAME_BODY_BYTES;
 /// #182: the HELLO payload: V1 (3) + the signed grant + the extension region.
 pub const DM_HISTORY_SHARE_HELLO_BYTES: usize =
     3 + DM_HISTORY_SHARE_GRANT_BYTES + SMALL_EXTENSION_BYTES;
-/// #182: the WANT payload: the optional cursor (1 + 16) + the entry count (3) + the extension
+/// #182: the WANT payload: the optional cursor (1 + 20) + the entry count (3) + the extension
 /// region.
-pub const DM_HISTORY_SHARE_WANT_BYTES: usize = 1 + 16 + 3 + SMALL_EXTENSION_BYTES;
+pub const DM_HISTORY_SHARE_WANT_BYTES: usize =
+    1 + DM_HISTORY_SHARE_CURSOR_BYTES + 3 + SMALL_EXTENSION_BYTES;
 /// #182: the PAGE payload: up to 64 entries and the frame's bounded payload.
 pub const DM_HISTORY_SHARE_PAGE_BYTES: usize = DM_HISTORY_SHARE_PAYLOAD_BYTES;
 /// #182: the CLOSE payload: the close code (3) + the extension region.
 pub const DM_HISTORY_SHARE_CLOSE_BYTES: usize = 3 + SMALL_EXTENSION_BYTES;
-/// #182: one cursor: a creation time and an archive sequence, 8 bytes each.
-pub const DM_HISTORY_SHARE_CURSOR_BYTES: usize = 16;
+/// #182: one cursor: a creation time and an archive sequence, each a `u64` encoded as a varint
+/// of up to 10 bytes.
+pub const DM_HISTORY_SHARE_CURSOR_BYTES: usize = 20;
 /// #182: a SHARE_DECISION entry payload: the request id (16) + the decision (3) + the time (10)
 /// + the extension region.
 pub const DM_HISTORY_SHARE_DECISION_BYTES: usize = 16 + 3 + 10 + SMALL_EXTENSION_BYTES;
