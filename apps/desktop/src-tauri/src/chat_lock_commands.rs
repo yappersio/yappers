@@ -4,7 +4,7 @@
 //! `app-lock-changed` does.
 
 use serde::Deserialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::commands::CommandError;
 use crate::state::{ChatLockGate, ChatLockSession, ChatLockStatus, DesktopState};
@@ -149,4 +149,18 @@ fn emit(app: &AppHandle, status: &ChatLockStatus) {
     // The mobile privacy cover stays on while a locked chat's content is on screen.
     crate::mirror_privacy_cover(status.app_password || status.session_open);
     let _ = app.emit(CHAT_LOCK_CHANGED_EVENT, status);
+}
+
+/// Reads the status and sends it as `chat-lock-changed`; for a close made outside these commands
+/// (the app lock, the window going away) that the UI must hear.
+pub(crate) fn emit_current(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let Some(state) = app.try_state::<DesktopState>() else {
+            return;
+        };
+        if let Ok(status) = state.chat_lock_status().await {
+            emit(&app, &status);
+        }
+    });
 }

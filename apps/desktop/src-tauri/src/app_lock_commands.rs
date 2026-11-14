@@ -60,6 +60,7 @@ pub async fn app_password_remove(
     crate::ios_biometric::forget(&state);
     emit(&app, status);
     emit_deadhand_status(&app);
+    crate::chat_lock_commands::emit_current(&app);
     Ok(status)
 }
 
@@ -107,6 +108,7 @@ pub async fn app_lock(
     state.chat_lock_close();
     state.screen_share_lock_stop().await;
     emit(&app, status);
+    crate::chat_lock_commands::emit_current(&app);
     Ok(status)
 }
 

@@ -316,6 +316,7 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
                 state.foreground_changed(false);
                 // #173 D5: hiding to the tray closes the Locked chats session.
                 state.chat_lock_close();
+                crate::chat_lock_commands::emit_current(app);
             }
             app.state::<RevealLatch>().mark();
             app.state::<TrayHidden>().set(true);
@@ -337,6 +338,7 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
                 && let Some(state) = app.try_state::<DesktopState>()
             {
                 state.chat_lock_close();
+                crate::chat_lock_commands::emit_current(app);
             }
         }
         RunEvent::ExitRequested { api, .. } => {
