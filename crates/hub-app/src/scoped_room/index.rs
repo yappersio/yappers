@@ -2002,6 +2002,9 @@ pub(super) struct IndexBatch<'a> {
     /// S46m), read once per batch: every governance record the batch stores
     /// is in it already.
     pub(super) state: Option<Arc<GovernanceState>>,
+    /// The local account's names and current role names, read once per batch:
+    /// what a derived message's mention flag is matched against.
+    mention_names: Option<Arc<derived::MentionNames>>,
     /// Only the owned deferred worker/rebuild may consume dirty derived rows.
     permission_reconciling: bool,
     /// Chain states read or computed, as last written.
@@ -2158,6 +2161,7 @@ impl<'a> IndexBatch<'a> {
             rows,
             judging: Judging::Admission,
             state: None,
+            mention_names: None,
             permission_reconciling: false,
             chains: BTreeMap::new(),
             forks: BTreeMap::new(),
@@ -2220,6 +2224,27 @@ impl<'a> IndexBatch<'a> {
         let state = governance::state(self.app, self.room_id)?;
         self.state = Some(Arc::clone(&state));
         Ok(state)
+    }
+
+    /// The local account's names and current role names, read once per batch
+    /// and matched against every derived message's text (`derived::plan_revision`).
+    pub(super) fn mention_names(&mut self) -> Result<Arc<derived::MentionNames>, ScopedRoomError> {
+        if let Some(names) = &self.mention_names {
+            return Ok(Arc::clone(names));
+        }
+        let state = self.state()?;
+        let local_account_id = self
+            .app
+            .scoped_room_runtime
+            .local_account_id(self.app.store())?;
+        let names = Arc::new(derived::MentionNames::read(
+            self.app,
+            self.room_id,
+            &state,
+            local_account_id,
+        ));
+        self.mention_names = Some(Arc::clone(&names));
+        Ok(names)
     }
 
     fn stored_content(
@@ -6048,11 +6073,9 @@ impl<'a> IndexBatch<'a> {
             return Ok(None);
         };
         let body = ChannelMessageBody::decode(&plaintext).ok();
-        let app = self.app;
-        let room_id = self.room_id;
-        let planned = derived::plan_revision(app, room_id, self, &item, body.as_ref())?;
+        let planned = derived::plan_revision(self, &item, body.as_ref())?;
         #[cfg(test)]
-        if app.scoped_room_runtime.index_knobs().fold_fails() {
+        if self.app.scoped_room_runtime.index_knobs().fold_fails() {
             return Err(corrupt());
         }
         Ok(Some((item.channel_id, planned)))
