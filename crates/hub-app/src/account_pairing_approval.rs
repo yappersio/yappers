@@ -64,6 +64,59 @@ impl BegunAccountPairingApproval {
     pub async fn abandon(self) {
         self.comparison.end().await;
     }
+
+    /// The lock-free second half: takes the person's answer, ends the joiner with close code 3
+    /// on a mismatch or timeout, re-checks the code and authority, and polls X2 until the joiner
+    /// confirms. The caller holds no lock here.
+    pub async fn finish_comparison(
+        self,
+        decision: Option<PairingComparisonDecision>,
+    ) -> Result<ConfirmedAccountPairingApproval, AccountPairingApprovalError> {
+        let Self {
+            app,
+            identity,
+            endpoint,
+            destination,
+            transcript,
+            session_secret,
+            qr,
+            comparison,
+            _code_relays,
+        } = self;
+        let comparison = crate::pairing_comparison::finish_comparison(comparison, decision).await?;
+        Ok(ConfirmedAccountPairingApproval {
+            app,
+            identity,
+            endpoint,
+            destination,
+            transcript,
+            session_secret,
+            qr,
+            comparison,
+            _code_relays,
+        })
+    }
+}
+
+/// A confirmed comparison whose approval has not started its locked half. The joiner's tag
+/// verified and the code and authority were re-checked; it holds no lock.
+pub struct ConfirmedAccountPairingApproval {
+    app: Arc<HubApp>,
+    identity: LocalIdentity,
+    endpoint: IrohEndpoint,
+    destination: IrohEndpointAddr,
+    transcript: PairingPreAuthorizationTranscript,
+    session_secret: PairingSessionSecret,
+    qr: PairingQrPayload,
+    comparison: crate::ConfirmedPairingComparison,
+    _code_relays: Option<AttemptRelayTrust>,
+}
+
+impl ConfirmedAccountPairingApproval {
+    /// Ends the comparison on the joiner when the host cannot continue this approval.
+    pub async fn abandon(self) {
+        end_joiner_comparison(&self.endpoint, self.destination, &self.transcript).await;
+    }
 }
 
 impl AccountNetworkSupervisor {
@@ -201,14 +254,14 @@ impl AccountNetworkSupervisor {
         })
     }
 
-    /// The second half: takes the person's answer (`None` is a timeout), re-checks the code and
-    /// the captured authority, then authorizes and bootstraps only behind both.
+    /// The locked second half: everything from `request_authorization` to the finished bootstrap.
+    /// The caller holds the network locks, so no other network command interleaves with the
+    /// commit.
     pub async fn finish_pairing_approval(
         &mut self,
-        begun: BegunAccountPairingApproval,
-        decision: Option<PairingComparisonDecision>,
+        confirmed: ConfirmedAccountPairingApproval,
     ) -> Result<AccountPairingApprovalReport, AccountPairingApprovalError> {
-        let BegunAccountPairingApproval {
+        let ConfirmedAccountPairingApproval {
             app,
             identity,
             endpoint,
@@ -218,8 +271,7 @@ impl AccountNetworkSupervisor {
             qr,
             comparison,
             _code_relays,
-        } = begun;
-        let comparison = crate::pairing_comparison::finish_comparison(comparison, decision).await?;
+        } = confirmed;
         let approval = app.pairing_approval();
         let received = match approval
             .request_authorization(
@@ -403,7 +455,8 @@ impl AccountNetworkSupervisor {
         let decision = tokio::time::timeout_at(deadline, gate.decide(begun.prompt().clone()))
             .await
             .ok();
-        self.finish_pairing_approval(begun, decision).await
+        let confirmed = begun.finish_comparison(decision).await?;
+        self.finish_pairing_approval(confirmed).await
     }
 
     async fn refresh_pairing_publication(

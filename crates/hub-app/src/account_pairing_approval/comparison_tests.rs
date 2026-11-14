@@ -375,9 +375,13 @@ async fn a_change_of_authority_during_the_wait_ends_the_session() {
     let second_report = second_report.unwrap();
     let _ = second_run.finish().await.unwrap();
 
-    let outcome = supervisor
-        .finish_pairing_approval(begun, Some(PairingComparisonDecision::Match))
-        .await;
+    let outcome = match begun
+        .finish_comparison(Some(PairingComparisonDecision::Match))
+        .await
+    {
+        Ok(confirmed) => supervisor.finish_pairing_approval(confirmed).await,
+        Err(error) => Err(error),
+    };
     assert!(
         comparison_rejected(outcome.unwrap_err()),
         "words shown for the old frontier must not authorize after it moved"
@@ -446,10 +450,13 @@ async fn a_failing_authority_read_refuses() {
         .unwrap();
     let _ = run.words().await;
     crate::pairing_comparison::fail_authority_read_for_test(session_id);
-    let outcome = approver
-        .supervisor
-        .finish_pairing_approval(begun, Some(PairingComparisonDecision::Match))
-        .await;
+    let outcome = match begun
+        .finish_comparison(Some(PairingComparisonDecision::Match))
+        .await
+    {
+        Ok(confirmed) => approver.supervisor.finish_pairing_approval(confirmed).await,
+        Err(error) => Err(error),
+    };
     assert!(
         comparison_rejected(outcome.unwrap_err()),
         "an unreadable authority must refuse"

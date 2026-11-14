@@ -250,7 +250,7 @@ pub use account_network_supervisor::{
 pub use account_packet::AccountPacketError;
 pub use account_pairing_approval::{
     AccountPairingApprovalError, AccountPairingApprovalReport, BegunAccountPairingApproval,
-    PairingBlockingStage,
+    ConfirmedAccountPairingApproval, PairingBlockingStage,
 };
 pub use account_projection::{
     AccountContact, AccountContactState, AccountPeerProfile, AccountProfile, AccountProjection,

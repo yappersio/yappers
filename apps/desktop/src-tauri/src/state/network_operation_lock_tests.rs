@@ -505,6 +505,73 @@ async fn pairing_approval_releases_the_network_lock_while_the_words_are_shown() 
     .expect("the network lock release test must not hang");
 }
 
+/// D2: the approving person's answer releases the locks too. The approval polls X2 while the
+/// joining person has not answered, and a network command still completes.
+#[tokio::test]
+async fn pairing_approval_holds_no_network_lock_while_the_joiner_has_not_answered() {
+    let fixture = PairingFixture::open().await;
+    timeout(Duration::from_secs(60), async {
+        let owner = Arc::clone(&fixture.owner);
+        let pairing_code = fixture.pairing_code.clone();
+        let approval = tokio::spawn(async move { owner.approve_pairing(pairing_code).await });
+        let session = timeout(Duration::from_secs(20), async {
+            loop {
+                if let Some(active) = fixture
+                    .owner
+                    .approver_comparison
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                {
+                    break active.session_id;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the approval must show the words");
+        let session = encode_id(session.as_bytes());
+        fixture
+            .owner
+            .answer_pairing_words(session.clone(), true)
+            .unwrap();
+        timeout(Duration::from_secs(20), async {
+            loop {
+                if fixture
+                    .owner
+                    .approver_comparison
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_none()
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the approval must take the approving person's answer");
+        // The approving device is now polling X2; its own person has answered.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        timeout(SHORT_WAIT, fixture.owner.prepare_friend_invite())
+            .await
+            .expect("a network command must not wait for the joining person")
+            .expect("the friend invite must be prepared");
+        assert!(!approval.is_finished());
+        fixture.joiner.answer_pairing_words(session, true).unwrap();
+        let approved = timeout(COMMAND_WAIT, approval)
+            .await
+            .expect("the approval must finish after the joining person answers")
+            .unwrap()
+            .unwrap();
+        let joined = fixture.wait_for_joiner_ready().await;
+        assert_eq!(approved.paired_device_id, joined.device_id);
+        fixture.shutdown().await;
+    })
+    .await
+    .expect("the joiner-wait lock release test must not hang");
+}
+
 #[tokio::test]
 async fn pairing_approval_releases_operations_during_network_work() {
     let fixture = PairingFixture::open().await;

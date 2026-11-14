@@ -8,10 +8,10 @@ use hub_app::{
     AccountFriendInviteReport, AccountNetworkRefresh, AccountNetworkRuntimeConfig,
     AccountNetworkSupervisor, AccountNetworkSupervisorError, AccountPacketError,
     AccountPairingApprovalError, AccountPairingApprovalReport, AccountSyncRuntimeSnapshot,
-    BegunAccountPairingApproval, CleanupDisposition, DeliveryRetryRuntimeReport, HubApp,
-    RelationshipPublicationRuntime, RelationshipPublicationRuntimeConfig,
-    RelationshipPublicationRuntimeError, RelationshipPublicationRuntimeSnapshot,
-    ScopedInviteRedemptionError,
+    BegunAccountPairingApproval, CleanupDisposition, ConfirmedAccountPairingApproval,
+    DeliveryRetryRuntimeReport, HubApp, RelationshipPublicationRuntime,
+    RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
+    RelationshipPublicationRuntimeSnapshot, ScopedInviteRedemptionError,
 };
 use hub_core::{
     friend::FriendDisplayName,
@@ -944,14 +944,13 @@ impl DesktopNetwork {
         begun.map_err(Into::into)
     }
 
-    /// Takes the person's answer (`None` is a timeout) and commits the approval behind it.
+    /// Commits a confirmed comparison: everything from `request_authorization` onward.
     pub async fn finish_pairing_approval(
         &mut self,
-        begun: BegunAccountPairingApproval,
-        decision: Option<hub_app::PairingComparisonDecision>,
+        confirmed: ConfirmedAccountPairingApproval,
     ) -> Result<AccountPairingApprovalReport, DesktopPairingNetworkError> {
         if self.full_supervisor().is_none() {
-            begun.abandon().await;
+            confirmed.abandon().await;
             return Err(DesktopPairingNetworkError::Unconfigured);
         }
         let guard = CleanupAttemptGuard::new(
@@ -966,7 +965,7 @@ impl DesktopNetwork {
         let supervisor = self
             .full_supervisor_mut()
             .expect("pairing approval supervisor was checked above");
-        let result = Box::pin(supervisor.finish_pairing_approval(begun, decision)).await;
+        let result = Box::pin(supervisor.finish_pairing_approval(confirmed)).await;
         let disposition = result
             .as_ref()
             .err()

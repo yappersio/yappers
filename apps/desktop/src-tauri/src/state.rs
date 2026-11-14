@@ -3493,6 +3493,22 @@ impl DesktopState {
             self.clear_approver_comparison();
             decision
         };
+        // D2: polling X2 until the joining person answers also runs outside both locks. A
+        // mismatch, timeout or rejected re-check ends the joiner with close code 3 there.
+        let confirmed = match begun.finish_comparison(decision).await {
+            Ok(confirmed) => confirmed,
+            Err(error) => {
+                return self
+                    .commit_pairing_approval(
+                        context,
+                        Err(error.into()),
+                        configured,
+                        running,
+                        failure,
+                    )
+                    .await;
+            }
+        };
         let (result, configured, running, failure) = {
             let _network_owner = self.network_owner_transition.lock().await;
             let mut network = self.network.lock().await;
@@ -3512,10 +3528,10 @@ impl DesktopState {
                     .is_some_and(|identity| identity != context.identity)
             {
                 self.clear_approver_comparison();
-                begun.abandon().await;
+                confirmed.abandon().await;
                 return Err(self.pairing_context_unavailable("after_wait"));
             }
-            let result = network.finish_pairing_approval(begun, decision).await;
+            let result = network.finish_pairing_approval(confirmed).await;
             let failure = pairing_network_failure(result.as_ref().err());
             if result.is_ok() && network.running_identity() != Some(context.identity) {
                 return Err(self.pairing_context_unavailable("after_transport_identity"));
