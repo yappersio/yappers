@@ -64,6 +64,8 @@ mod tests;
 use custody::PHOTO_VERIFICATIONS;
 #[cfg(test)]
 use custody::hex;
+#[cfg(test)]
+pub(crate) use custody::owner_lock;
 use custody::{photo_path, verify};
 pub(crate) use custody::{process_state_locks, read_photo, store_photo};
 pub(crate) use protocol::ProfilePhotoHandler;

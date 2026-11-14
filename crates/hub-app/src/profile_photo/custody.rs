@@ -73,7 +73,7 @@ pub(super) fn owner_directory(app: &HubApp, owner: AccountId) -> PathBuf {
 type OwnerLocks = BTreeMap<PathBuf, std::sync::Weak<std::sync::Mutex<()>>>;
 static LOCKS: std::sync::OnceLock<std::sync::Mutex<OwnerLocks>> = std::sync::OnceLock::new();
 
-pub(super) fn owner_lock(app: &HubApp, owner: AccountId) -> Arc<std::sync::Mutex<()>> {
+pub(crate) fn owner_lock(app: &HubApp, owner: AccountId) -> Arc<std::sync::Mutex<()>> {
     let mut locks = LOCKS
         .get_or_init(Default::default)
         .lock()

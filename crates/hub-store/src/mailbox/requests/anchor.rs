@@ -60,6 +60,19 @@ struct Cached {
     search: Search,
 }
 static CACHE: OnceLock<Mutex<VecDeque<Cached>>> = OnceLock::new();
+
+#[cfg(test)]
+fn cached_account_entries(account: AccountId) -> usize {
+    CACHE.get().map_or(0, |cache| {
+        cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|entry| entry.key.account == account)
+            .count()
+    })
+}
+
 const CACHE_ENTRIES: usize =
     2 * (hub_core::limits::MAX_RELATIONSHIP_PEERS + hub_core::limits::ACTIVE_DEVICES);
 

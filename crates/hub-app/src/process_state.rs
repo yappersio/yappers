@@ -78,6 +78,8 @@ pub async fn forget_process_state() -> Result<(), ProcessStateBusy> {
 mod tests {
     use std::sync::Arc;
 
+    use hub_core::ids::AccountId;
+
     use super::*;
     use crate::{CleanImage, clean_image_cache};
 
@@ -99,5 +101,74 @@ mod tests {
         forget_process_state().await.unwrap();
 
         assert_eq!(cache.held_bytes(), 0);
+    }
+
+    #[tokio::test]
+    async fn forgetting_the_process_state_forgets_contact_skip_warnings() {
+        let account = AccountId::from_bytes([11; 32]);
+        let _ = forget_process_state().await;
+        assert!(crate::account_sync::contact_skip_warning_admitted(
+            account,
+            "process-state-test"
+        ));
+        assert!(!crate::account_sync::contact_skip_warning_admitted(
+            account,
+            "process-state-test"
+        ));
+
+        let _ = forget_process_state().await;
+
+        assert!(crate::account_sync::contact_skip_warning_admitted(
+            account,
+            "process-state-test"
+        ));
+    }
+
+    #[tokio::test]
+    async fn forgetting_the_process_state_forgets_pass_failure_warnings() {
+        let _ = forget_process_state().await;
+        assert!(crate::account_sync_runtime::pass_failure_warning_admitted(
+            "process-state-test"
+        ));
+        assert!(!crate::account_sync_runtime::pass_failure_warning_admitted(
+            "process-state-test"
+        ));
+
+        let _ = forget_process_state().await;
+
+        assert!(crate::account_sync_runtime::pass_failure_warning_admitted(
+            "process-state-test"
+        ));
+    }
+
+    #[tokio::test]
+    async fn forgetting_the_process_state_forgets_removal_bypass_windows() {
+        let local = AccountId::from_bytes([12; 32]);
+        let peer = AccountId::from_bytes([13; 32]);
+        let _ = forget_process_state().await;
+        crate::relationship_freeze_evidence::remember_bypass(local, peer);
+        assert!(crate::relationship_freeze_evidence::bypass_remembered(
+            local, peer
+        ));
+
+        let _ = forget_process_state().await;
+
+        assert!(!crate::relationship_freeze_evidence::bypass_remembered(
+            local, peer
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_held_profile_photo_lock_makes_the_process_state_busy() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = crate::HubApp::open(Some(directory.path())).unwrap();
+        let owner = AccountId::from_bytes([14; 32]);
+        let lock = crate::profile_photo::owner_lock(&app, owner);
+
+        let busy = forget_process_state().await.unwrap_err();
+        assert_eq!(busy.users.profile_locks, 1);
+
+        drop(lock);
+        forget_process_state().await.unwrap();
     }
 }

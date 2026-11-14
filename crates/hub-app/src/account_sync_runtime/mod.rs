@@ -13,6 +13,8 @@ use crate::{
 
 mod scheduler;
 pub(crate) use scheduler::forget_process_state as forget_warn_state;
+#[cfg(test)]
+pub(crate) use scheduler::pass_failure_warning_admitted;
 
 pub const MAX_ACCOUNT_SYNC_ROUTES: usize = 64;
 const COMMAND_CAPACITY: usize = 32;

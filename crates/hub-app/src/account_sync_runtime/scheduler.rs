@@ -77,6 +77,14 @@ pub(crate) fn forget_process_state() {
     PASS_FAILURE_WARNINGS.clear();
 }
 
+#[cfg(test)]
+pub(crate) fn pass_failure_warning_admitted(detail: &'static str) -> bool {
+    PASS_FAILURE_WARNINGS.admit(
+        (AccountSyncFailureClass::DeviceSync, detail),
+        Instant::now(),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_runtime(
     app: Arc<HubApp>,

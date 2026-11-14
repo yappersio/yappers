@@ -1654,6 +1654,11 @@ pub(crate) fn forget_process_state() {
     CONTACT_SKIP_WARNINGS.clear();
 }
 
+#[cfg(test)]
+pub(crate) fn contact_skip_warning_admitted(account: AccountId, detail: &'static str) -> bool {
+    CONTACT_SKIP_WARNINGS.admit((account, detail), Instant::now())
+}
+
 /// Local store failures (I/O, corruption, an unreadable local view) still fail the pass;
 /// every other adoption problem belongs to that one contact.
 fn is_local_adoption_failure(error: &AcceptedContactHubCardAdoptionError) -> bool {
