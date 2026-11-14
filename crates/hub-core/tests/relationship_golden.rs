@@ -21,6 +21,7 @@ use hub_core::{
         RelationshipEventUnsigned, RelationshipLaneEvents, RelationshipLaneProof,
         RelationshipRequestWithdrawn, SignedRelationshipEvent, derive_relationship_event_id,
     },
+    relationship_proof::RelationshipLaneProofCarrier,
     relationship_smt::RelationshipLaneHead,
     wire::{
         Ed25519Signature, GovernanceActionKind, RelationshipEventKind, SparseMerkleRoot,
@@ -108,14 +109,18 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
     append("accepted", &accepted, &mut output);
     append("withdrawn", &withdrawn, &mut output);
     append("removed", &removed, &mut output);
+    let active_proof = RelationshipLaneProof {
+        version: WireVersion::new(),
+        target_event_id: withdrawn.unsigned.event_id,
+        events: RelationshipLaneEvents::new(vec![accepted, withdrawn]).unwrap(),
+    };
     output.push((
         "active-lane-proof",
-        encode_canonical_body(&RelationshipLaneProof {
-            version: WireVersion::new(),
-            target_event_id: withdrawn.unsigned.event_id,
-            events: RelationshipLaneEvents::new(vec![accepted, withdrawn]).unwrap(),
-        })
-        .unwrap(),
+        encode_canonical_body(&active_proof).unwrap(),
+    ));
+    output.push((
+        "active-lane-proof-carrier",
+        encode_canonical_body(&RelationshipLaneProofCarrier::active(active_proof)).unwrap(),
     ));
     output.push((
         "lane-head",
