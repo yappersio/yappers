@@ -249,6 +249,9 @@ fn print_room_scoped_signing_vectors() {
 #[test]
 #[ignore = "manual golden fixture regeneration"]
 fn print_group_genesis_vectors() {
+    use ed25519_dalek::Signer;
+    use hub_core::{frame::WIRE_VERSION, message::MessageType};
+
     let (device, unsigned) = group_fixture();
     let signed = device.sign_room_scoped_operation(unsigned).unwrap();
     let hex = |bytes: &[u8]| {
@@ -264,6 +267,26 @@ fn print_group_genesis_vectors() {
         hex(&signature_preimage(SignatureDomain::RoomScopedOperation, &unsigned_bytes).unwrap())
     );
     println!("signature={}", hex(signed.device_signature.as_bytes()));
+
+    // The retired `hub.room-operation-signature.v1` transcript over the same
+    // body: the signature must not verify under the scoped domain.
+    let wrong_domain = b"hub.room-operation-signature.v1";
+    let mut wrong_transcript = b"HUBSIG\0\0".to_vec();
+    wrong_transcript.extend(u16::try_from(wrong_domain.len()).unwrap().to_be_bytes());
+    wrong_transcript.extend(wrong_domain);
+    wrong_transcript.extend(WIRE_VERSION.to_be_bytes());
+    wrong_transcript.extend(MessageType::Room.code().to_be_bytes());
+    wrong_transcript.extend(u32::try_from(unsigned_bytes.len()).unwrap().to_be_bytes());
+    wrong_transcript.extend(&unsigned_bytes);
+    let wrong_key = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);
+    assert_eq!(
+        wrong_key.verifying_key().to_bytes(),
+        *device.signing_key().public_key().as_bytes()
+    );
+    println!(
+        "wrong_domain_signature={}",
+        hex(&wrong_key.sign(&wrong_transcript).to_bytes())
+    );
 }
 
 #[test]
