@@ -1206,7 +1206,7 @@ impl DesktopState {
         });
         let calls = Arc::clone(&self.dm_calls);
         let call_id = view.call_id;
-        tokio::spawn(async move {
+        crate::crash_capture::spawn_logged(async move {
             calls.follow_speaking(id, call_id, &handle).await;
             calls.media_stopped(id).await;
         });

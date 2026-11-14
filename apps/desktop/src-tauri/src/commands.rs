@@ -1826,7 +1826,7 @@ pub async fn remove_devices(
         Ok((response, follow_up)) => {
             emit_revision(&app, response.revision());
             let background = app.clone();
-            tauri::async_runtime::spawn(async move {
+            crate::crash_capture::spawn_logged(async move {
                 let state = background.state::<DesktopState>();
                 let revision = state.finish_device_removal(follow_up).await;
                 emit_revision(&background, revision);

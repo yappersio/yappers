@@ -26,6 +26,7 @@ mod commands;
 mod composer_attachment_commands;
 mod connection_privacy_commands;
 mod content_signals;
+mod crash_capture;
 mod deadhand_commands;
 mod dm_attachment_commands;
 mod dm_call_commands;
@@ -290,6 +291,7 @@ pub fn run() {
     // The log ring "Save logs" reads (test round 1, T26); with
     // `HUB_TRACE_LATENCY` set the lines also go to stderr (MC3).
     log_capture::install();
+    crash_capture::install();
     install_async_runtime();
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let mut context = tauri::generate_context!();
@@ -890,7 +892,7 @@ pub fn run() {
 }
 
 fn spawn_startup_open(app: tauri::AppHandle) {
-    tauri::async_runtime::spawn(async move {
+    crash_capture::spawn_logged(async move {
         let startup = app.state::<startup_recovery::DesktopStartup>();
         let _busy = startup.busy.lock().await;
         let opened = startup.open().await;
@@ -1035,7 +1037,7 @@ fn start_services(app: &AppHandle) {
 
 /// L5: finishes a removed device's message cleanup a quit or crash left half done.
 fn spawn_device_cleanup_resume(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
+    crash_capture::spawn_logged(async move {
         app.state::<state::DesktopState>()
             .resume_device_cleanups()
             .await;
@@ -1053,7 +1055,7 @@ fn spawn_backup_production(app: AppHandle) {
     let state = app.state::<state::DesktopState>();
     let mut invalidations = state.subscribe_state_invalidations();
     let wake = state.backup_production_wake();
-    tauri::async_runtime::spawn(async move {
+    crash_capture::spawn_logged(async move {
         let mut daily = tokio::time::interval(state::BACKUP_PRODUCTION_INTERVAL);
         daily.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut last: Option<tokio::time::Instant> = None;
@@ -1088,7 +1090,7 @@ fn spawn_backup_production(app: AppHandle) {
 }
 
 fn spawn_network_start(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
+    crash_capture::spawn_logged(async move {
         app.state::<state::DesktopState>()
             .keep_starting_network(|revision| commands::emit_revision(&app, revision))
             .await;
@@ -1099,7 +1101,7 @@ fn spawn_restore_progress(app: AppHandle) {
     let mut progress = app
         .state::<state::DesktopState>()
         .subscribe_restore_progress();
-    tauri::async_runtime::spawn(async move {
+    crash_capture::spawn_logged(async move {
         while progress.changed().await.is_ok() {
             let revision = *progress.borrow_and_update();
             if let Some(revision) = revision {
@@ -1112,7 +1114,7 @@ fn spawn_restore_progress(app: AppHandle) {
 /// Opens content storage, and keeps trying in the background while it does
 /// not open (SW-22: the network runs without it meanwhile).
 fn spawn_content_storage_start(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
+    crash_capture::spawn_logged(async move {
         app.state::<state::DesktopState>()
             .keep_opening_content_storage(|revision| commands::emit_revision(&app, revision))
             .await;
@@ -1120,7 +1122,7 @@ fn spawn_content_storage_start(app: AppHandle) {
 }
 
 fn spawn_content_gc(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
+    crash_capture::spawn_logged(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(15 * 60));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let app = &app;
