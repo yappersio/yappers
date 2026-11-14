@@ -8323,6 +8323,7 @@ fn apply_admitted_governance(
                         name: action.name,
                         topic: None,
                         icon: action.icon,
+                        chat: None,
                         channel_type: action.channel_type,
                         archived: None,
                     },
@@ -8758,6 +8759,9 @@ fn apply_admitted_governance(
                 }
                 if let Some(icon) = action.icon {
                     channel.icon = icon;
+                }
+                if let Some(chat) = action.ext.chat {
+                    channel.chat = chat;
                 }
             }
         }

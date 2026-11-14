@@ -453,6 +453,10 @@ struct ScopedChannelSummaryDto {
     /// The icon id shown before the channel's name (test round 1, T10);
     /// `None` for none.
     icon: Option<String>,
+    /// #214: the effective text channel a voice channel names as its chat,
+    /// sent only when it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_channel_id: Option<String>,
     pinned_count: u32,
 }
 
@@ -704,6 +708,9 @@ fn scoped_channel_summary_dto(summary: ScopedChannelSummary) -> ScopedChannelSum
         category_id: summary.category_id.map(|id| encode_id(id.as_bytes())),
         topic: summary.topic.map(|topic| topic.into_inner()),
         icon: summary.icon.map(|icon| icon.as_str().to_owned()),
+        chat_channel_id: summary
+            .chat_channel_id
+            .map(|channel_id| encode_id(channel_id.as_bytes())),
         pinned_count: summary.pinned_count,
     }
 }
@@ -1096,6 +1103,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         }
         E::Pending { .. } => ScopedErrorKind::Busy,
         E::Rejected(_)
+        | E::InvalidVoiceChatTarget
         | E::NotInVoiceChannel
         | E::AccountBanned { .. }
         | E::RoleAlreadyAssigned { .. }

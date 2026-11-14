@@ -152,6 +152,20 @@ pub async fn scoped_update_channel(
         .map_err(Into::into)
 }
 
+/// #214: sets or clears the text channel a voice channel names as its chat.
+#[tauri::command]
+pub async fn scoped_set_voice_chat(
+    space_id: String,
+    channel_id: String,
+    chat_channel_id: Option<String>,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_set_voice_chat(space_id, channel_id, chat_channel_id)
+        .await
+        .map_err(Into::into)
+}
+
 /// ADR 0055 plan slice S41d.
 #[tauri::command]
 pub async fn scoped_delete_channel(

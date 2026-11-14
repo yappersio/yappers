@@ -45,8 +45,8 @@ use hub_core::{
     room::RoomName,
     room_channel::{RoomChannelName, RoomChannelTopic},
     room_scoped_control::{
-        RoomChannelArchivedAction, RoomChannelUpdatedAction, RoomIconId, RoomScopedControlAction,
-        RoomSpaceArchivedAction, RoomSpaceUpdatedAction,
+        ChannelUpdatedExt, RoomChannelArchivedAction, RoomChannelType, RoomChannelUpdatedAction,
+        RoomIconId, RoomScopedControlAction, RoomSpaceArchivedAction, RoomSpaceUpdatedAction,
     },
     wire::WireVersion,
 };
@@ -108,6 +108,68 @@ impl ScopedRoomUseCases {
                     channel_id,
                 },
             ],
+            now_ms,
+        )
+    }
+
+    /// #214: sets (`Some`) or clears (`None`) the ordinary text channel that
+    /// is `voice_channel_id`'s own chat. Refuses when the first is no live
+    /// voice channel or the second no live text channel of this Space, then
+    /// authors a `CHANNEL_UPDATED` carrying only `ext.chat`. Needs
+    /// `manage_channels` and access to the voice channel. Returns the
+    /// update's own operation id.
+    pub fn set_voice_channel_chat(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        voice_channel_id: RoomChannelId,
+        chat: Option<RoomChannelId>,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let state = governance::state(&self.app, room_id)?;
+        require_live_space(&state)?;
+        require_live_channel(&state, voice_channel_id)?;
+        if state.channel_type(voice_channel_id) != Some(RoomChannelType::VOICE) {
+            return Err(ScopedRoomError::InvalidVoiceChatTarget);
+        }
+        if let Some(chat) = chat {
+            require_live_channel(&state, chat)?;
+            if state.channel_type(chat) != Some(RoomChannelType::TEXT) {
+                return Err(ScopedRoomError::InvalidVoiceChatTarget);
+            }
+        }
+        let action = RoomChannelUpdatedAction {
+            version: WireVersion::new(),
+            name: None,
+            topic: None,
+            icon: None,
+            ext: ChannelUpdatedExt {
+                chat: Some(chat),
+                ..ChannelUpdatedExt::default()
+            },
+        };
+        action.validate_shape()?;
+        let control = RoomScopedControlAction::channel_updated(&action)?;
+        let mut invalidations = vec![
+            StateInvalidationScope::Space { room_id },
+            StateInvalidationScope::SpaceChannel {
+                room_id,
+                channel_id: voice_channel_id,
+            },
+        ];
+        if let Some(chat) = chat {
+            invalidations.push(StateInvalidationScope::SpaceChannel {
+                room_id,
+                channel_id: chat,
+            });
+        }
+        self.author_channel_setting(
+            device,
+            room_id,
+            voice_channel_id,
+            &control,
+            ScopedRejectReason::ChannelUpdatePermissionDenied,
+            invalidations,
             now_ms,
         )
     }

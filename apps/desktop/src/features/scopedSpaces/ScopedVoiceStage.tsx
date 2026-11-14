@@ -181,7 +181,7 @@ export function useVoiceChannelView(
       channel: channels.find((candidate) => candidate.channelId === channelId) ?? null,
       channelNumber: voiceChannelNumber(channels, channelId),
       spaceName,
-      chatChannel: callChatChannel(spaceId, channels),
+      chatChannel: callChatChannel(spaceId, channels, undefined, channelId),
       voice,
       joined,
       joining,

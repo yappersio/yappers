@@ -1110,6 +1110,10 @@ pub enum ScopedRoomError {
     /// -- checked before anything is signed.
     #[error(transparent)]
     ControlShape(#[from] hub_core::room_scoped_control::RoomScopedControlShapeError),
+    /// #214: a voice chat names no live voice channel and live text channel
+    /// of the Space, so there is nothing to pair.
+    #[error("a voice chat must name a live voice channel and a live text channel of its Space")]
+    InvalidVoiceChatTarget,
     /// ADR 0055 plan slice S42c: a reaction's emoji is not one grapheme
     /// cluster free of whitespace and control characters
     /// (`hub_core::channel_reaction::validate_reaction_emoji`).

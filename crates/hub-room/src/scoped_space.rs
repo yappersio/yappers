@@ -30,7 +30,7 @@
 use hub_core::{
     channel_key_epoch::ChannelKeyEpochIdBody,
     fractional_index::OrderKey,
-    ids::{AccountId, ChannelKeyEpochId, DeviceId, RoomCategoryId, RoomOperationId},
+    ids::{AccountId, ChannelKeyEpochId, DeviceId, RoomCategoryId, RoomChannelId, RoomOperationId},
     room::RoomName,
     room_channel::{RoomChannelName, RoomChannelTopic},
     room_permissions::RoomPermissions,
@@ -106,6 +106,10 @@ pub struct ScopedSpaceChannel {
     pub topic: Option<RoomChannelTopic>,
     /// The icon shown before its name; `None` for none.
     pub icon: Option<RoomIconId>,
+    /// #214: the text channel this voice channel names as its own chat,
+    /// declared; `None` for none. Whether it is effective for a reader is
+    /// [`GovernanceState::voice_chat`]'s answer.
+    pub chat: Option<RoomChannelId>,
     pub channel_type: RoomChannelType,
     pub archived: Option<RoomOperationId>,
 }

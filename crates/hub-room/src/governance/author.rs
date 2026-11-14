@@ -172,6 +172,12 @@ fn draft_writes(
                     field: ChannelField::Icon,
                 });
             }
+            if update.ext.chat.is_some() {
+                writes.push(SubjectKey::ChannelField {
+                    channel_id,
+                    field: ChannelField::Chat,
+                });
+            }
             writes
         }
         Action::ChannelArchived(_) => vec![SubjectKey::ChannelArchived(in_channel()?)],

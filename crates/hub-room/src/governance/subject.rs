@@ -424,6 +424,9 @@ pub(crate) fn implied_subject_keys<'a>(
             if update.icon.is_some() {
                 writes.push(field_of(ChannelField::Icon)?);
             }
+            if update.ext.chat.is_some() {
+                writes.push(field_of(ChannelField::Chat)?);
+            }
             writes
         }
         Action::ChannelArchived(_) => vec![SubjectKey::ChannelArchived(channel?)],
