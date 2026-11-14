@@ -20,7 +20,7 @@ use hub_core::{
     ids::ContentId,
 };
 use sha2::Sha256;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::EntropySource;
 
@@ -380,9 +380,9 @@ fn derive_content_subkey(
     content_id: ContentId,
     info: &[u8],
 ) -> Result<Zeroizing<[u8; 32]>, ContentCryptoError> {
-    let (mut prk, hkdf) =
-        Hkdf::<Sha256>::extract(Some(content_id.as_bytes()), content_key.as_bytes());
-    prk.as_mut_slice().zeroize();
+    // SEC-7: `Hkdf::new` drops the extract copy; the SHA-256 cores that hold
+    // the HMAC key are `ZeroizeOnDrop`.
+    let hkdf = Hkdf::<Sha256>::new(Some(content_id.as_bytes()), content_key.as_bytes());
     let mut output = Zeroizing::new([0_u8; 32]);
     hkdf.expand(info, &mut output[..])
         .map_err(|_| ContentCryptoError::KeyDerivationFailed)?;
