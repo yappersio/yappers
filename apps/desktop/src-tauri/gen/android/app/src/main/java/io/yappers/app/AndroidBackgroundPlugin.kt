@@ -76,6 +76,13 @@ class AndroidBackgroundPlugin(private val activity: Activity) : Plugin(activity)
   @Command fun biometricStatus(invoke: Invoke) = activity.runOnUiThread {
     answer(invoke, org.json.JSONObject().put("available", biometric?.available() == true))
   }
+  @Command fun presenceStatus(invoke: Invoke) = activity.runOnUiThread {
+    answer(invoke, org.json.JSONObject().put("available", biometric?.presenceAvailable() == true))
+  }
+  @Command fun presencePrompt(invoke: Invoke) = activity.runOnUiThread {
+    val engine = biometric ?: run { answer(invoke, org.json.JSONObject().put("verified", false).put("error", "unavailable")); return@runOnUiThread }
+    engine.presence(invoke.getArgs()) { answer(invoke, it) }
+  }
   @Command fun biometricDelete(invoke: Invoke) = activity.runOnUiThread {
     biometric?.delete(invoke.getArgs().optString("alias")); shown(invoke, false)
   }
