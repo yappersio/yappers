@@ -26,6 +26,7 @@
 //! Space twins. The picker keeps its own `space_attachment_selection_*`
 //! codes, which the composer reads alike for both kinds of selection.
 
+use hub_core::sync::LockExt;
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use super::dm_fetch_cancellation::{DmFetchCancellationRegistry, DmFetchLease, DmFetchScope};
@@ -62,8 +63,8 @@ use super::scoped_spaces::{
     scoped_invalid_input, scoped_stale_binding,
 };
 use super::{
-    DesktopState, DesktopStateError, StartupAccount, encode_id, lock_unpoisoned, now_ms,
-    parse_account_id, parse_delivery_id,
+    DesktopState, DesktopStateError, StartupAccount, encode_id, now_ms, parse_account_id,
+    parse_delivery_id,
 };
 
 /// How many failed fetches this session remembers; past it the failures
@@ -532,7 +533,9 @@ impl DesktopState {
         let account_id = self
             .event_account_id()
             .ok_or(DesktopStateError::StateUnavailable)?;
-        let selection = lock_unpoisoned(&self.attachment_selections)
+        let selection = self
+            .attachment_selections
+            .lock_unpoisoned()
             .register(account_id, self.session_id, target, paths, now_ms()?)
             .map_err(map_attachment_selection_error)?;
         Ok(selection.into())
@@ -552,7 +555,9 @@ impl DesktopState {
         let account_id = self
             .event_account_id()
             .ok_or(DesktopStateError::StateUnavailable)?;
-        let selection = lock_unpoisoned(&self.attachment_selections)
+        let selection = self
+            .attachment_selections
+            .lock_unpoisoned()
             .remove_file(
                 &selection_token,
                 account_id,
@@ -579,7 +584,8 @@ impl DesktopState {
         let account_id = self
             .event_account_id()
             .ok_or(DesktopStateError::StateUnavailable)?;
-        lock_unpoisoned(&self.attachment_selections)
+        self.attachment_selections
+            .lock_unpoisoned()
             .discard(
                 &selection_token,
                 account_id,
@@ -614,7 +620,9 @@ impl DesktopState {
         let account_id = self
             .event_account_id()
             .ok_or(DesktopStateError::StateUnavailable)?;
-        let lease = lock_unpoisoned(&self.attachment_selections)
+        let lease = self
+            .attachment_selections
+            .lock_unpoisoned()
             .acquire(
                 &attachment_selection.selection_token,
                 account_id,
@@ -638,7 +646,7 @@ impl DesktopState {
             .await;
         // A queued DM consumes the selection and is never reported as failed
         // afterwards, not even for a poisoned registry lock (BE-03).
-        lock_unpoisoned(&self.attachment_selections).finish(
+        self.attachment_selections.lock_unpoisoned().finish(
             &lease.token,
             result.is_err(),
             now_ms().unwrap_or(now),
@@ -1040,7 +1048,7 @@ impl DesktopState {
         &self,
         update: impl FnOnce(&mut DmAttachmentTransfers) -> T,
     ) -> Result<T, DesktopStateError> {
-        let mut transfers = lock_unpoisoned(&self.dm_attachment_transfers);
+        let mut transfers = self.dm_attachment_transfers.lock_unpoisoned();
         Ok(update(&mut transfers))
     }
 
@@ -1512,7 +1520,7 @@ impl DesktopState {
             limit,
         );
         let page = page.map_err(map_dm_history_error)?;
-        let transfers = lock_unpoisoned(&self.dm_attachment_transfers);
+        let transfers = self.dm_attachment_transfers.lock_unpoisoned();
         Ok(dm_shared_content_response(page, &transfers))
     }
 

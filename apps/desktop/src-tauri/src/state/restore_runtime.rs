@@ -5,6 +5,7 @@ use hub_app::{
     AccountRestoreLocalHandoff, AccountRestorePhase, AccountRestoreRuntime, AccountRestoreStatus,
 };
 use hub_core::ids::{DeviceId, IrohEndpointId};
+use hub_core::sync::LockExt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct RestoreOwnerBinding {
@@ -551,7 +552,7 @@ impl DesktopState {
         {
             return false;
         }
-        let mut account = lock_unpoisoned(&self.account);
+        let mut account = self.account.lock_unpoisoned();
         if !matches!(*account, StartupAccount::Ready(current) if current == identity) {
             return false;
         }
@@ -572,7 +573,7 @@ impl DesktopState {
                 .app
                 .account_restore_owner_is_current(binding.owner_generation)
             && self.app_locked() != Some(true)
-            && matches!(*lock_unpoisoned(&self.account), StartupAccount::Restoring(id) if id == binding.account_id)
+            && matches!(*self.account.lock_unpoisoned(), StartupAccount::Restoring(id) if id == binding.account_id)
             && self
                 .restore_owner
                 .lock()
@@ -654,7 +655,7 @@ impl DesktopState {
         {
             return false;
         }
-        let mut account = lock_unpoisoned(&self.account);
+        let mut account = self.account.lock_unpoisoned();
         if !matches!(*account, StartupAccount::Restoring(id) if id == binding.account_id)
             || !self.network_generation_is_current(binding.network_generation)
             || self.shutting_down.load(Ordering::Acquire)
@@ -686,7 +687,7 @@ impl DesktopState {
         {
             return false;
         }
-        let mut account = lock_unpoisoned(&self.account);
+        let mut account = self.account.lock_unpoisoned();
         if !matches!(*account, StartupAccount::Restoring(id) if id == binding.account_id)
             || !self.network_generation_is_current(binding.network_generation)
             || self.shutting_down.load(Ordering::Acquire)
@@ -739,7 +740,7 @@ impl DesktopState {
                 && self.network_generation_is_current(generation)
                 && !self.shutting_down.load(Ordering::Acquire)
                 && self.app_locked() != Some(true)
-                && let mut account = lock_unpoisoned(&self.account)
+                && let mut account = self.account.lock_unpoisoned()
                 && matches!(*account, StartupAccount::Restoring(id) if id == account_id)
             {
                 *account = terminal;

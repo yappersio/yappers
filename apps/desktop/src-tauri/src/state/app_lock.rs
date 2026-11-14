@@ -41,8 +41,9 @@
 //! A lock records the moment the app stopped being unlocked, which the
 //! inactivity timer counts from.
 
+use hub_core::sync::LockExt;
 use std::sync::{
-    Mutex, MutexGuard, PoisonError,
+    Mutex, MutexGuard,
     atomic::{AtomicU64, Ordering},
 };
 
@@ -82,7 +83,7 @@ impl DesktopAppLock {
     }
 
     fn state(&self) -> MutexGuard<'_, LockState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.lock_unpoisoned()
     }
 
     fn locked(&self) -> bool {

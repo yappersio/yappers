@@ -1,9 +1,10 @@
+use hub_core::sync::LockExt;
 use std::{
     collections::BTreeSet,
     fmt,
     path::Path,
     sync::{
-        Arc, Mutex, OnceLock, PoisonError,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
@@ -566,7 +567,7 @@ struct AccountLifecycleReservation<'a> {
 
 impl Drop for AccountLifecycleReservation<'_> {
     fn drop(&mut self) {
-        *lock_unpoisoned(&self.state.account_lifecycle) = AccountLifecycleState::Idle;
+        *self.state.account_lifecycle.lock_unpoisoned() = AccountLifecycleState::Idle;
     }
 }
 
@@ -1191,13 +1192,6 @@ async fn within_deadline<T>(
     tokio::time::timeout(deadline, work).await.ok()
 }
 
-/// Takes a host lock whose data is plain, in-memory state: a panic elsewhere must not turn every
-/// later command into `StateUnavailable`. Only locks whose guarded data cannot be half-written use
-/// this; a lock over a durable multi-step write stays fail-closed.
-pub(super) fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// M5/T1: what a ready account's device-vault unlock means for the start.
 ///
 /// Only an error that proves the vault can never open again fails the start with Start fresh: an
@@ -1741,7 +1735,7 @@ impl DesktopState {
     /// keystore is its own code and allows Retry first (T1). A vault sealed with the app password
     /// waits for it.
     pub(crate) async fn device_vault_check(&self) -> Option<DesktopStartupFailure> {
-        if !matches!(*lock_unpoisoned(&self.account), StartupAccount::Ready(_)) {
+        if !matches!(*self.account.lock_unpoisoned(), StartupAccount::Ready(_)) {
             return None;
         }
         let unlocked = within_deadline(
@@ -1804,7 +1798,7 @@ impl DesktopState {
                     self.relay_settings.choice(),
                     self.relay_status.clone(),
                 ));
-            let account = *lock_unpoisoned(&self.account);
+            let account = *self.account.lock_unpoisoned();
             self.set_network_condition_for_generation(
                 self.network_generation_value.load(Ordering::Acquire),
                 NetworkCondition::healthy(initial_network_status(account, true)),
@@ -2423,7 +2417,7 @@ impl DesktopState {
 
     #[must_use]
     pub fn event_account_id(&self) -> Option<AccountId> {
-        let account_id = match *lock_unpoisoned(&self.account) {
+        let account_id = match *self.account.lock_unpoisoned() {
             StartupAccount::Ready(identity)
             | StartupAccount::Recovering(identity)
             | StartupAccount::RecoveryRequired(Some(identity)) => Some(identity.account_id()),
@@ -2450,7 +2444,7 @@ impl DesktopState {
     /// `AccountExists` - the same error it would see once the winner commits
     /// and `self.account` stops being `Uninitialized`.
     fn require_account_lifecycle_idle(&self) -> Result<(), DesktopStateError> {
-        match *lock_unpoisoned(&self.account_lifecycle) {
+        match *self.account_lifecycle.lock_unpoisoned() {
             AccountLifecycleState::Idle => Ok(()),
             AccountLifecycleState::Reserved(_) => Err(DesktopStateError::AccountExists),
         }
@@ -2498,7 +2492,7 @@ impl DesktopState {
                 require_local_account(account)?;
             }
         }
-        let mut lifecycle = lock_unpoisoned(&self.account_lifecycle);
+        let mut lifecycle = self.account_lifecycle.lock_unpoisoned();
         match *lifecycle {
             AccountLifecycleState::Idle => {
                 *lifecycle = AccountLifecycleState::Reserved(kind);
@@ -2841,10 +2835,7 @@ impl DesktopState {
 
     fn begin_network_generation(&self) -> u64 {
         let generation = {
-            let mut condition = self
-                .network_condition
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut condition = self.network_condition.lock_unpoisoned();
             let current = self.network_generation_value.load(Ordering::Acquire);
             let generation = current
                 .checked_add(1)
@@ -2863,7 +2854,9 @@ impl DesktopState {
                 .store(generation, Ordering::Release);
             generation
         };
-        lock_unpoisoned(&self.dm_attachment_transfers).cancel_all_fetches();
+        self.dm_attachment_transfers
+            .lock_unpoisoned()
+            .cancel_all_fetches();
         let _ = self.network_generation.send(generation);
         generation
     }
@@ -2946,13 +2939,13 @@ impl DesktopState {
             && self.session_id == context.session_id
             && self.network_generation_is_current(context.network_generation)
             && matches!(
-                *lock_unpoisoned(&self.account),
+                *self.account.lock_unpoisoned(),
                 StartupAccount::Ready(identity) if identity == context.identity
             )
     }
 
     fn account_matches(&self, account_id: AccountId) -> bool {
-        match *lock_unpoisoned(&self.account) {
+        match *self.account.lock_unpoisoned() {
             StartupAccount::Ready(identity)
             | StartupAccount::Recovering(identity)
             | StartupAccount::RecoveryRequired(Some(identity)) => {
@@ -2965,7 +2958,7 @@ impl DesktopState {
 
     fn account_is_recovering(&self, account_id: AccountId) -> bool {
         matches!(
-            *lock_unpoisoned(&self.account),
+            *self.account.lock_unpoisoned(),
             StartupAccount::Recovering(identity) if identity.account_id() == account_id
         )
     }
@@ -2984,7 +2977,7 @@ impl DesktopState {
         {
             return false;
         }
-        let mut account = lock_unpoisoned(&self.account);
+        let mut account = self.account.lock_unpoisoned();
         if !matches!(*account, StartupAccount::Recovering(identity) if identity.account_id() == account_id)
         {
             return false;
@@ -3508,7 +3501,7 @@ impl DesktopState {
         // Pending restore has no transport authority. Its dedicated retry owner
         // handles progress; ordinary route invalidations must not start a network.
         if matches!(
-            *lock_unpoisoned(&self.account),
+            *self.account.lock_unpoisoned(),
             StartupAccount::Restoring(_)
         ) {
             return None;
@@ -3524,7 +3517,7 @@ impl DesktopState {
     }
 
     fn network_refresh_identity(&self) -> Option<Option<LocalIdentity>> {
-        Some(match *lock_unpoisoned(&self.account) {
+        Some(match *self.account.lock_unpoisoned() {
             StartupAccount::Ready(identity) | StartupAccount::Recovering(identity) => {
                 Some(identity)
             }

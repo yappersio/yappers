@@ -6,6 +6,7 @@ use hub_app::push_registration::{
     PushDefaultReason, PushNetwork, PushRegistration, PushSettingsStorage, PushSnapshot, PushState,
     PushWakeOutcome,
 };
+use hub_core::sync::LockExt;
 use hub_core::{
     bounded::BoundedBytes,
     push::{
@@ -18,7 +19,7 @@ use serde::Serialize;
 use std::{
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError, atomic::Ordering},
+    sync::{Arc, Mutex, atomic::Ordering},
     time::Duration,
 };
 use tokio::sync::watch;
@@ -60,12 +61,7 @@ impl DesktopPushSettings {
         self.network_changed.send_replace(());
     }
     pub(super) fn stop(&self) {
-        if let Some(task) = self
-            .task
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
+        if let Some(task) = self.task.lock_unpoisoned().take() {
             task.abort();
         }
     }
@@ -306,11 +302,7 @@ impl DesktopState {
         let Ok(registration) = self.push_registration() else {
             return;
         };
-        let mut task = self
-            .push_settings
-            .task
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut task = self.push_settings.task.lock_unpoisoned();
         if task.is_some() {
             return;
         }
