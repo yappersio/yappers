@@ -6070,6 +6070,112 @@ fn a_checkpoint_carrying_the_finality_field_requires_an_update() {
     assert!(evaluator.update_required());
 }
 
+/// A checkpoint stored without effect still has to cover a due number of
+/// records above every checkpoint it had seen: a flood of same-author
+/// checkpoints naming no new records is refused as not due, and the author's
+/// next normal record still has effect.
+#[test]
+fn a_checkpoint_flood_without_new_records_is_not_due() {
+    let mut cast = cast();
+    let manifest = cast[0].manifest;
+    for seed in 201..=204 {
+        cast.push(Author {
+            key: DeviceKeyBundle::generate(1, &mut Entropy(seed)).unwrap(),
+            account: OWNER,
+            manifest,
+        });
+    }
+    let mut story = Story::new(&cast, 72, member_bits());
+    let mut last = story.genesis;
+    for index in 1..=u8::MAX {
+        let mut target = [index; 32];
+        target[0] = 0xa2;
+        last = story.invite(0, AccountId::from_bytes(target), vec![]);
+    }
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[last])
+        .unwrap();
+    story.tick();
+    let first = story.space_record(0, &checkpoint_control(&digest, None), vec![last]);
+    story.tick();
+    let flood: Vec<RoomOperationId> = [
+        checkpoint_control(&digest, Some(first)),
+        checkpoint_control(&digest, None),
+        checkpoint_control(&digest, Some(first)),
+        checkpoint_control(&digest, None),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, control)| story.space_record(5 + index, &control, vec![first]))
+    .collect();
+    let renamed = RoomScopedControlAction::space_updated(
+        &hub_core::room_scoped_control::RoomSpaceUpdatedAction {
+            version: WireVersion::new(),
+            name: Some(RoomName::new("Renamed after the flood".to_string()).unwrap()),
+            description: None,
+            ext: Default::default(),
+        },
+    )
+    .unwrap();
+    story.tick();
+    let after = story.space_record(0, &renamed, vec![]);
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, first), GovernanceVerdict::Effective);
+    for checkpoint in flood {
+        assert_eq!(
+            verdict(&evaluator, checkpoint),
+            GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+                ScopedRejectReason::CheckpointNotDue
+            ))
+        );
+    }
+    assert_eq!(verdict(&evaluator, after), GovernanceVerdict::Effective);
+}
+
+/// A checkpoint due above an ineffective previous still has no effect: the
+/// due check only bounds its cost, it does not make another record's failure
+/// its own.
+#[test]
+fn a_due_checkpoint_naming_an_ineffective_previous_has_no_effect() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 74, member_bits());
+    let mut last = story.genesis;
+    for index in 1..=u8::MAX {
+        let mut target = [index; 32];
+        target[0] = 0xa3;
+        last = story.invite(0, AccountId::from_bytes(target), vec![]);
+    }
+    let mut wrong = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[last])
+        .unwrap();
+    wrong.state_root = [0x5a; 32];
+    story.tick();
+    let ineffective = story.space_record(0, &checkpoint_control(&wrong, None), vec![last]);
+    for index in 1..=u8::MAX {
+        let mut target = [index; 32];
+        target[0] = 0xa4;
+        last = story.invite(0, AccountId::from_bytes(target), vec![]);
+    }
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[last])
+        .unwrap();
+    story.tick();
+    let due = story.space_record(
+        0,
+        &checkpoint_control(&digest, Some(ineffective)),
+        vec![last],
+    );
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(
+        verdict(&evaluator, ineffective),
+        GovernanceVerdict::NoEffect(ScopedRejectReason::CheckpointMismatch)
+    );
+    assert_eq!(
+        verdict(&evaluator, due),
+        GovernanceVerdict::NoEffect(ScopedRejectReason::IneffectiveReference)
+    );
+}
+
 /// A checkpoint whose roots differ has no effect and is not refused, so its
 /// author's next record on the chain still has its own.
 #[test]

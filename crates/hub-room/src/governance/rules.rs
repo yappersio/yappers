@@ -313,6 +313,14 @@ struct Named {
     access: Vec<NodeId>,
 }
 
+/// What a checkpoint's own past says about it: whether it named an older or
+/// repeated previous, and the greatest coverage among the checkpoints it had
+/// seen.
+struct SeenCheckpoints {
+    not_latest: bool,
+    base: (u64, u64),
+}
+
 /// A named role assignment (with the named versions of its role) or Admin
 /// appointment (`role` is `None`).
 struct NamedGrant {
@@ -4433,8 +4441,9 @@ impl<'a> Ctx<'a> {
     /// so it needs no bit --, the previous checkpoint it names is one of its
     /// scope in its causal past and has effect, it is due -- at least
     /// `GOVERNANCE_CHECKPOINT_DUE_RECORDS` records or
-    /// `GOVERNANCE_CHECKPOINT_DUE_BYTES` of them lie above that one -- and
-    /// its counts and roots equal the recomputation at its causal frontier.
+    /// `GOVERNANCE_CHECKPOINT_DUE_BYTES` of them lie above every checkpoint
+    /// it had seen -- and its counts and roots equal the recomputation at its
+    /// causal frontier.
     /// Every device holding its past reaches the same verdict, and one
     /// lacking part of it keeps it waiting, as any record.
     fn governance_checkpoint(
@@ -4468,6 +4477,14 @@ impl<'a> Ctx<'a> {
         if !standing.is_effective() {
             return Ok(standing);
         }
+        // A checkpoint stored without effect still costs every device a
+        // measurement of its past: it must lie a due number of records above
+        // every checkpoint it had seen, so only real activity can buy one.
+        let covered = checkpoint::coverage_of(self.graph, node, checkpoint);
+        let seen = self.checkpoints_seen(node, checkpoint.previous, previous);
+        if !checkpoint::due(&covered, seen.base) {
+            return Ok(reject(Reason::CheckpointNotDue));
+        }
         if checkpoint.rules != hub_core::room_scoped_control::GOVERNANCE_RULES_VERSION {
             return Ok(no_effect(Reason::CheckpointRulesVersion));
         }
@@ -4480,7 +4497,7 @@ impl<'a> Ctx<'a> {
                 _ => return Err(dependency()),
             }
         }
-        if self.checkpoint_not_latest(node, checkpoint.previous, previous) {
+        if seen.not_latest {
             return Ok(no_effect(Reason::CheckpointNotLatest));
         }
         if self.graph.nested {
@@ -4494,10 +4511,7 @@ impl<'a> Ctx<'a> {
         {
             return Err(missing(id));
         }
-        let base = previous
-            .map(|previous| checkpoint::of_record(self.graph, previous))
-            .map_or((0, 0), |base| (base.covered_records, base.covered_bytes));
-        if let Some(reason) = checkpoint::precheck(self.graph, node, checkpoint, base) {
+        if let Some(reason) = checkpoint::precheck(&covered, checkpoint) {
             return Ok(reject(reason));
         }
         let digest = checkpoint::of_record(self.graph, node);
@@ -4508,38 +4522,51 @@ impl<'a> Ctx<'a> {
         })
     }
 
-    /// Whether the checkpoint `node` names a `previous` older than the newest
-    /// effective checkpoint of its scope it had seen -- `None` while it had
-    /// seen one -- or had seen another checkpoint of its author naming the
-    /// same previous (security review 2026-11-12, verified-6 H3). A
-    /// checkpoint is due against the coverage of its `previous`, so one
-    /// naming an old or no previous was always due and made every device
-    /// recompute a whole digest; now each previous has one effective
-    /// successor per author, besides concurrent ones. This reads the
-    /// verdicts of checkpoints in its own past only.
-    fn checkpoint_not_latest(
+    /// What the checkpoints in `node`'s own causal past say about it: whether
+    /// it names a `previous` older than the newest effective checkpoint it
+    /// had seen -- `None` while it had seen one -- or repeats another
+    /// checkpoint of its author naming the same previous (security review
+    /// 2026-11-12, verified-6 H3), and the greatest coverage among the
+    /// checkpoints it had seen. A checkpoint is due above that coverage, so
+    /// one naming an old or no previous can no longer make every device
+    /// digest the same history again. This reads the verdicts of checkpoints
+    /// in its own past only.
+    fn checkpoints_seen(
         &self,
         node: NodeId,
         previous_id: Option<RoomOperationId>,
         previous: Option<NodeId>,
-    ) -> bool {
+    ) -> SeenCheckpoints {
         let subject = SubjectId::of(&subject::checkpoint_subject(self.record(node).channel()));
         let author = self.record(node).author();
-        self.subject(subject).iter().copied().any(|other| {
+        let mut seen = SeenCheckpoints {
+            not_latest: false,
+            base: previous.map_or((0, 0), |previous| {
+                checkpoint::covered_counts(self.graph, previous)
+            }),
+        };
+        for other in self.subject(subject).iter().copied() {
             let Action::GovernanceCheckpoint(earlier) = &self.record(other).action else {
-                return false;
+                continue;
             };
-            if other == node || Some(other) == previous || !self.dominates(node, subject, other) {
-                return false;
+            if other == node || !self.dominates(node, subject, other) {
+                continue;
             }
             let verdict = self.verdict(other);
-            let repeated = self.record(other).author() == author
-                && earlier.previous == previous_id
-                && verdict.is_admitted();
+            if !verdict.is_admitted() {
+                continue;
+            }
+            let counts = checkpoint::covered_counts(self.graph, other);
+            seen.base = (seen.base.0.max(counts.0), seen.base.1.max(counts.1));
+            if Some(other) == previous {
+                continue;
+            }
+            let repeated = self.record(other).author() == author && earlier.previous == previous_id;
             let newer = verdict.is_effective()
                 && previous.is_none_or(|previous| self.dominates(other, subject, previous));
-            repeated || newer
-        })
+            seen.not_latest |= repeated || newer;
+        }
+        seen
     }
 
     /// An approval of a held message (test round 1, T34): `moderate_messages`

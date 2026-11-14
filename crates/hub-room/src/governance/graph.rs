@@ -128,6 +128,10 @@ pub(super) struct Node {
     /// A checkpoint's recomputation at its causal frontier, once a judgment
     /// asked for it (P-SPACE-CHECKPOINTS): fixed, since its past is.
     pub(super) digest: OnceLock<CheckpointDigest>,
+    /// How many records and bytes a checkpoint's own causal past covers,
+    /// measured by its judgment even when it has no effect: what a later
+    /// checkpoint's due check subtracts.
+    pub(super) covered: OnceLock<(u64, u64)>,
 }
 
 impl Node {
@@ -512,6 +516,7 @@ impl Graph {
             verdict: GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new())),
             removed: false,
             digest: seeded_digest.map_or_else(OnceLock::new, OnceLock::from),
+            covered: OnceLock::new(),
         });
         self.by_id.insert(operation_id, node);
         let offered_link = match &self.nodes[node].action {

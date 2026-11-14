@@ -310,12 +310,21 @@ fn coverage(
     (records, covered_bytes, chains, root)
 }
 
-pub(super) fn precheck(
+/// What a checkpoint's own causal past covers.
+pub(super) struct Coverage {
+    records: u64,
+    bytes: u64,
+    chains: u32,
+    root: [u8; 32],
+}
+
+/// Measures `node`'s own causal past, taking a restored boundary's counts
+/// when this device verified it before.
+pub(super) fn coverage_of(
     graph: &Graph,
     node: NodeId,
     action: &RoomGovernanceCheckpointAction,
-    base: (u64, u64),
-) -> Option<crate::ScopedRejectReason> {
+) -> Coverage {
     let (records, bytes, chains, root) = if restored_boundary_matches(graph, node, action) {
         let digest = graph.nodes[node]
             .digest
@@ -331,15 +340,46 @@ pub(super) fn precheck(
         let (covered, stubs) = covered_with_stubs(graph, &[node], false);
         coverage(graph, &covered, &stubs)
     };
-    if records.saturating_sub(base.0) < GOVERNANCE_CHECKPOINT_DUE_RECORDS
-        && bytes.saturating_sub(base.1) < GOVERNANCE_CHECKPOINT_DUE_BYTES
-    {
-        Some(crate::ScopedRejectReason::CheckpointNotDue)
-    } else if chains != action.covered_chains || root != action.covered_root {
+    let _ = graph.nodes[node].covered.set((records, bytes));
+    Coverage {
+        records,
+        bytes,
+        chains,
+        root,
+    }
+}
+
+/// Whether `coverage` lies a due number of records or bytes above `base`.
+pub(super) fn due(coverage: &Coverage, base: (u64, u64)) -> bool {
+    coverage.records.saturating_sub(base.0) >= GOVERNANCE_CHECKPOINT_DUE_RECORDS
+        || coverage.bytes.saturating_sub(base.1) >= GOVERNANCE_CHECKPOINT_DUE_BYTES
+}
+
+/// Whether the covered roots equal the action's.
+pub(super) fn precheck(
+    coverage: &Coverage,
+    action: &RoomGovernanceCheckpointAction,
+) -> Option<crate::ScopedRejectReason> {
+    if coverage.chains != action.covered_chains || coverage.root != action.covered_root {
         Some(crate::ScopedRejectReason::CheckpointMismatch)
     } else {
         None
     }
+}
+
+/// How many records and bytes `node`'s own causal past covers, from its
+/// judgment, its digest, or measured now without replaying its governance.
+pub(super) fn covered_counts(graph: &Graph, node: NodeId) -> (u64, u64) {
+    if let Some(counts) = graph.nodes[node].covered.get() {
+        return *counts;
+    }
+    if let Some(digest) = graph.nodes[node].digest.get() {
+        return (digest.covered_records, digest.covered_bytes);
+    }
+    let (covered, stubs) = covered_with_stubs(graph, &[node], false);
+    let (records, bytes, _, _) = coverage(graph, &covered, &stubs);
+    let _ = graph.nodes[node].covered.set((records, bytes));
+    (records, bytes)
 }
 
 /// How many checkpoint digests a graph keeps by covered root.
