@@ -108,13 +108,20 @@ describe("the old data group", () => {
   it("shows the 30-day reminder as a quiet line once it is due", () => {
     const html = render([oldData()], salvage({ reminderAtMs: 1 }));
     expect(html).toContain('data-scope="old-data" data-part="reminder"');
-    expect(html).toContain("Your old data from");
-    expect(html).toContain("is still kept aside.");
+    expect(html).toContain("Your old data is still kept aside.");
     expect(html).not.toContain('data-tone="warning"');
   });
 
   it("keeps the reminder quiet before its time", () => {
     const html = render([oldData()], salvage({ reminderAtMs: Date.now() + 86_400_000 }));
+    expect(html).not.toContain('data-part="reminder"');
+  });
+
+  it("keeps the reminder off when its folder is no longer listed", () => {
+    const html = render(
+      [oldData({ path: "C:\\data\\some-other", name: "some-other" })],
+      salvage({ reminderAtMs: 1 }),
+    );
     expect(html).not.toContain('data-part="reminder"');
   });
 

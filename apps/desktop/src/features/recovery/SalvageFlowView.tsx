@@ -70,6 +70,15 @@ export function salvageFailure(
   return commandErrorMessage(locale, code);
 }
 
+/** The codes the old-password field answers, so its message is not repeated above it. */
+export function isPasswordFailure(code: string | null): boolean {
+  return (
+    code === "salvage_password_required" ||
+    code === "salvage_root_unreadable" ||
+    code === "salvage_device_unreadable"
+  );
+}
+
 const CATEGORY_COPY_KEYS = {
   keys: "categoryKeys",
   profile: "categoryProfile",
@@ -234,10 +243,12 @@ export function SalvageFlowView({
   const showPassword =
     passwordNeeded &&
     status !== null &&
+    !wrongAccount &&
     (phase === "select" || phase === "failed" || phase === "stopped");
   const showRootMissing =
     status !== null &&
     !status.rootReadable &&
+    !wrongAccount &&
     (phase === "select" || phase === "importing" || phase === "failed" || phase === "stopped");
 
   const footer =
@@ -290,7 +301,7 @@ export function SalvageFlowView({
       onClose={onClose}
       title={title}
       closeLabel={messages.common.close}
-      size="lg"
+      size="xl"
       mobilePresentation="page"
       step={step}
       result={result}
@@ -306,7 +317,10 @@ export function SalvageFlowView({
                 {status.accountId === null ? text.rootMissingLocal : text.rootMissingAccount}
               </HubCallout>
             ) : null}
-            {errorCode !== null && phase !== "failed" && !wrongAccount ? (
+            {errorCode !== null &&
+            phase !== "failed" &&
+            !wrongAccount &&
+            !(showPassword && isPasswordFailure(errorCode)) ? (
               <HubCallout tone="danger" role="alert">{failure}</HubCallout>
             ) : null}
             {showPassword ? (
@@ -314,9 +328,7 @@ export function SalvageFlowView({
                 label={text.passwordLabel}
                 description={text.passwordDescription}
                 error={
-                  errorCode === "salvage_password_required" ||
-                  errorCode === "salvage_root_unreadable" ||
-                  errorCode === "salvage_device_unreadable"
+                  isPasswordFailure(errorCode)
                     ? salvageFailure(errorCode, locale, text.failureGeneric)
                     : null
                 }

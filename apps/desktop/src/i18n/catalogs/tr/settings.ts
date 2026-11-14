@@ -267,8 +267,8 @@ export const settingsMessages: MessageCatalog["settings"] = {
   oldDataDeleteFailed: (code: string): string =>
     commandErrorMessage("tr", code, "settings.oldDataDeleteFailed"),
   oldDataDeleted: "Eski veriler silindi.",
-  oldDataReminder: (date: string): string =>
-    `${date} tarihli eski verilerin hâlâ kenarda. Artık gerekmiyorsa sil.`,
+  oldDataReminder:
+    "Eski verilerin hâlâ kenarda. Artık gerekmiyorsa sil.",
   oldDataLoadFailed: "Eski veri klasörleri okunamadı.",
   reshare: "Yeniden paylaşım",
   pause: "Duraklat",

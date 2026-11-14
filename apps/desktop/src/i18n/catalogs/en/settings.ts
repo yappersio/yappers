@@ -264,8 +264,8 @@ export const settingsMessages = {
   oldDataDeleteFailed: (code: string): string =>
     commandErrorMessage("en", code, "settings.oldDataDeleteFailed"),
   oldDataDeleted: "Old data deleted.",
-  oldDataReminder: (date: string): string =>
-    `Your old data from ${date} is still kept aside. Delete it when you no longer need it.`,
+  oldDataReminder:
+    "Your old data is still kept aside. Delete it when you no longer need it.",
   oldDataLoadFailed: "The old data folders could not be read.",
   reshare: "Resharing",
   pause: "Pause",

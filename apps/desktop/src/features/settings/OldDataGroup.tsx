@@ -97,7 +97,11 @@ export function OldDataView({
   }
   if (rows === null || rows.length === 0) return null;
   const reminderAt = salvage?.reminderAtMs ?? null;
-  const reminderDue = reminderAt !== null && Date.now() >= reminderAt;
+  const sourcePresent =
+    salvage !== null &&
+    salvage.source !== null &&
+    rows.some((row) => row.path === salvage.source);
+  const reminderDue = sourcePresent && reminderAt !== null && Date.now() >= reminderAt;
   return (
     <SettingsGroup title={text.oldDataTitle} description={text.oldDataDescription}>
       {reminderDue && salvage !== null ? (
@@ -107,7 +111,7 @@ export function OldDataView({
           data-type="caption"
           className="hub-has-scope hub-scope-old-data hub-has-part hub-part-reminder"
         >
-          {text.oldDataReminder(formatDate(salvage.updatedAtMs, localeTag))}
+          {text.oldDataReminder}
         </p>
       ) : null}
       {rows.map((row) => {
