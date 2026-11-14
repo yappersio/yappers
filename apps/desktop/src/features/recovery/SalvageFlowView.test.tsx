@@ -3,7 +3,12 @@ import { describe, expect, it } from "vitest";
 
 import type { SalvageCategory, SalvageStatus } from "../../bridge/salvageBridge";
 import { I18nProvider } from "../../i18n/I18nProvider";
-import { SalvageFlowView, categoryState, salvagePhase } from "./SalvageFlowView";
+import {
+  SalvageFlowView,
+  categoryState,
+  isPasswordFailure,
+  salvagePhase,
+} from "./SalvageFlowView";
 
 function category(overrides: Partial<SalvageCategory> = {}): SalvageCategory {
   return {
@@ -163,6 +168,34 @@ describe("the recovery screen", () => {
     const html = render(status({ rootNeedsPassword: true }), { passwordNeeded: true });
     expect(html).toContain("Old app password");
     expect(html).toContain("The password that protected the old data on this device.");
+  });
+
+  it("keeps an unreadable vault as the ordinary failure when no field is showing", () => {
+    const html = render(status(), {
+      errorCode: "salvage_root_unreadable",
+      passwordNeeded: false,
+    });
+    expect(html).not.toContain("Old app password");
+    expect(html).toContain("The old account&#x27;s recovery key could not be opened.");
+  });
+
+  it("keeps an unreadable vault as the field's error while the field shows", () => {
+    const html = render(status({ rootNeedsPassword: true }), {
+      errorCode: "salvage_device_unreadable",
+      passwordNeeded: true,
+    });
+    expect(html).toContain("Old app password");
+    expect(html).toContain("The old device key could not be opened.");
+    expect(html).not.toContain('role="alert"');
+  });
+
+  it("treats only a requested password as a password failure without the field", () => {
+    expect(isPasswordFailure("salvage_password_required", false)).toBe(true);
+    expect(isPasswordFailure("salvage_root_unreadable", false)).toBe(false);
+    expect(isPasswordFailure("salvage_device_unreadable", false)).toBe(false);
+    expect(isPasswordFailure("salvage_root_unreadable", true)).toBe(true);
+    expect(isPasswordFailure("salvage_device_unreadable", true)).toBe(true);
+    expect(isPasswordFailure("salvage_import_failed", true)).toBe(false);
   });
 
   it("says the account key is missing and which categories remain", () => {

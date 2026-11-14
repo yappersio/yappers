@@ -159,15 +159,9 @@ function SalvageFlowController({
   }, [status, accountReady]);
 
   // An old vault that asks for a password, whether the scan already says so or the import finds
-  // out, shows the one password field.
+  // out, shows the one password field. An unreadable root or device key only stays its error line.
   useEffect(() => {
-    if (
-      status?.error === "salvage_password_required" ||
-      status?.error === "salvage_root_unreadable" ||
-      status?.error === "salvage_device_unreadable"
-    ) {
-      setPasswordNeeded(true);
-    }
+    if (status?.error === "salvage_password_required") setPasswordNeeded(true);
   }, [status?.error]);
 
   // Live progress: the journal is the only state, and the import task writes it as it goes.
@@ -228,13 +222,7 @@ function SalvageFlowController({
       if (!alive.current) return;
       const code = commandErrorCode(error);
       setErrorCode(code);
-      if (
-        code === "salvage_password_required" ||
-        code === "salvage_root_unreadable" ||
-        code === "salvage_device_unreadable"
-      ) {
-        setPasswordNeeded(true);
-      }
+      if (code === "salvage_password_required") setPasswordNeeded(true);
     } finally {
       if (alive.current) setBusy(false);
     }

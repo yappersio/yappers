@@ -71,12 +71,19 @@ export function salvageFailure(
   return commandErrorMessage(locale, code);
 }
 
-/** The codes the old-password field answers, so its message is not repeated above it. */
-export function isPasswordFailure(code: string | null): boolean {
+/**
+ * The codes the old-password field answers, so its message is not repeated above it. An unreadable
+ * root or device key is only the field's error while the field is showing; with no field, the
+ * host's ordinary failure line says it.
+ */
+export function isPasswordFailure(
+  code: string | null,
+  passwordVisible: boolean,
+): boolean {
+  if (code === "salvage_password_required") return true;
   return (
-    code === "salvage_password_required" ||
-    code === "salvage_root_unreadable" ||
-    code === "salvage_device_unreadable"
+    passwordVisible &&
+    (code === "salvage_root_unreadable" || code === "salvage_device_unreadable")
   );
 }
 
@@ -335,7 +342,7 @@ export function SalvageFlowView({
             {errorCode !== null &&
             phase !== "failed" &&
             !wrongAccount &&
-            !(showPassword && isPasswordFailure(errorCode)) ? (
+            !isPasswordFailure(errorCode, showPassword) ? (
               <HubCallout tone="danger" role="alert">{failure}</HubCallout>
             ) : null}
             {showPassword ? (
@@ -343,7 +350,7 @@ export function SalvageFlowView({
                 label={text.passwordLabel}
                 description={text.passwordDescription}
                 error={
-                  isPasswordFailure(errorCode)
+                  isPasswordFailure(errorCode, showPassword)
                     ? salvageFailure(errorCode, locale, text.failureGeneric)
                     : null
                 }
