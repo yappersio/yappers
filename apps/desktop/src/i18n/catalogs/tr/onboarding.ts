@@ -162,9 +162,6 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   comparisonWhy: "Kelimeler neden var?",
   comparisonWhyBody:
     "Kelimeler aynıysa iki cihazın birbiriyle konuşuyor; kodunu kopyalayan biri araya giremez. Diğer cihazda kelime yoksa \"Farklı\"yı seç.",
-  comparisonSecondApprover: "Eşleştirme durduruldu",
-  comparisonSecondApproverDetail:
-    "Bu kodu başka bir cihaz da kullanmayı denedi, eşleştirme durduruldu. Baştan başla ve yeni kodu kimseyle paylaşma.",
   pairingCode: "Eşleştirme kodu",
   copyPairingCode: "Kopyala",
   pairingCodeCopied: "Kopyalandı",
@@ -215,7 +212,6 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
       case "words_mismatch":
       case "words_rejected":
       case "words_timed_out":
-      case "second_approver":
         return "Eşleştirme durduruldu";
       case "interrupted":
         return "Eşleştirme yarıda kaldı";

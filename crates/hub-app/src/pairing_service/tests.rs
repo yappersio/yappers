@@ -435,7 +435,7 @@ async fn joiner_ends_the_session_on_a_wrong_tag_after_it_latched_confirmed() {
 
 #[tokio::test]
 #[cfg(windows)]
-async fn joiner_ends_the_session_when_a_second_approver_claims_the_code() {
+async fn joiner_refuses_a_second_approver_and_keeps_the_first_session() {
     let fixture = Fixture::new();
     let (service, _peer) = authenticated_service(&fixture).await;
     let mut events = service.subscribe_comparison_events();

@@ -85,7 +85,6 @@ pub enum PairingComparisonEndReason {
     Interrupted,
     LocalMismatch,
     PeerRejected,
-    SecondApprover,
     TimedOut,
 }
 
@@ -1411,21 +1410,6 @@ where
                 now.monotonic_ms(),
             );
             return Err(PairingConfirmationError::Admission(error).into());
-        }
-        if let Some(handoff) = state.authenticated.get(&session_id)
-            && peer.endpoint_id() != handoff.claim.transcript().challenge.approver_endpoint_id
-            && !handoff.comparison.is_confirmed()
-        {
-            // D3: a second endpoint that knows the exact offer ends this comparison and
-            // the session. It could already stop a pairing by claiming first.
-            state.authenticated.remove(&session_id);
-            let _ = state
-                .registry
-                .cancel(session_id, now.wall_ms(), now.monotonic_ms());
-            let _ = self.comparison_events.send(PairingComparisonEvent::Ended(
-                PairingComparisonEndReason::SecondApprover,
-            ));
-            return Err(PairingConfirmationServiceError::DuplicateAuthenticatedHandoff);
         }
         if state.authenticated.contains_key(&session_id)
             || state.pending_handoffs.contains(&session_id)

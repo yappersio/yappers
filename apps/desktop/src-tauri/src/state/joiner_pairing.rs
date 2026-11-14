@@ -1127,9 +1127,6 @@ impl JoinerPairingAttemptError {
             Self::Fresh(DevicePairingError::ComparisonRejected) => {
                 PairingFailureSnapshot::WordsRejected
             }
-            Self::Fresh(DevicePairingError::ComparisonSecondApprover) => {
-                PairingFailureSnapshot::SecondApprover
-            }
             Self::Fresh(DevicePairingError::ComparisonTimedOut) => {
                 PairingFailureSnapshot::WordsTimedOut
             }

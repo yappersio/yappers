@@ -346,7 +346,6 @@ impl PendingDevicePairing {
                     error @ (DevicePairingError::DeviceLimitReached
                     | DevicePairingError::ComparisonMismatch
                     | DevicePairingError::ComparisonRejected
-                    | DevicePairingError::ComparisonSecondApprover
                     | DevicePairingError::ComparisonTimedOut),
                 ) => match store.request_pairing_discard(session_id) {
                     Ok(()) => Err(error),
@@ -365,7 +364,6 @@ impl PendingDevicePairing {
                 | DevicePairingError::DeviceLimitReached
                 | DevicePairingError::ComparisonMismatch
                 | DevicePairingError::ComparisonRejected
-                | DevicePairingError::ComparisonSecondApprover
                 | DevicePairingError::ComparisonTimedOut)
         );
         self.app
@@ -831,7 +829,6 @@ fn stage_deadline(
 fn comparison_end_error(reason: PairingComparisonEndReason) -> DevicePairingError {
     match reason {
         PairingComparisonEndReason::LocalMismatch => DevicePairingError::ComparisonMismatch,
-        PairingComparisonEndReason::SecondApprover => DevicePairingError::ComparisonSecondApprover,
         PairingComparisonEndReason::TimedOut => DevicePairingError::ComparisonTimedOut,
         PairingComparisonEndReason::Repeated
         | PairingComparisonEndReason::InvalidProof
@@ -1002,8 +999,6 @@ pub enum DevicePairingError {
     ComparisonMismatch,
     #[error("the comparison was rejected or its proof was invalid")]
     ComparisonRejected,
-    #[error("another device tried to use this pairing code")]
-    ComparisonSecondApprover,
     #[error("the comparison words were not confirmed in time")]
     ComparisonTimedOut,
     #[error("pairing router failed to shut down")]

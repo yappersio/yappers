@@ -175,7 +175,6 @@ export type PairingFailure =
   | "words_mismatch"
   | "words_rejected"
   | "words_timed_out"
-  | "second_approver"
   | "interrupted"
   | "sync_refused"
   | "failed";

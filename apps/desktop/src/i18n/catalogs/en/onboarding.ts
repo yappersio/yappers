@@ -168,9 +168,6 @@ export const onboardingMessages = {
   comparisonWhy: "Why words?",
   comparisonWhyBody:
     "Matching words mean your two devices are talking to each other, not to someone who copied your code. No words on the other device? Choose \"They don't match\".",
-  comparisonSecondApprover: "Pairing stopped",
-  comparisonSecondApproverDetail:
-    "Another device tried to use this code, so pairing stopped. Start again and keep the new code private.",
   pairingCode: "Pairing code",
   copyPairingCode: "Copy",
   pairingCodeCopied: "Copied",
@@ -222,7 +219,6 @@ export const onboardingMessages = {
       case "words_mismatch":
       case "words_rejected":
       case "words_timed_out":
-      case "second_approver":
         return "Pairing stopped";
       case "interrupted":
         return "Pairing was interrupted";
