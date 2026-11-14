@@ -9,11 +9,21 @@ export const KDF_MS: number;
 /** Throws a refusal as a command rejects: `{ code }`, with `retryAtMs` when it names a wait. */
 export function refuse(code: string, retryAtMs?: number): never;
 
-/** Where the URL says a device starts (`?lock=set|locked|sealed`, `&failures=N`). */
+/** The content-free facts the lock screen may show (#171). */
+export interface LockIndicators {
+  mirroredSpaces: number;
+  heldBackups: number;
+  privateMode: boolean;
+}
+
+/** Where the URL says a device starts (`?lock=set|locked|sealed`, `&failures=N`, `&mirrors=N`, `&backups=N`, `&private=1`). */
 export interface AppLockParams {
   mode: "none" | "set" | "locked" | "sealed";
   failures: number;
+  indicators: LockIndicators;
 }
+
+export function readLockIndicators(search: string): LockIndicators;
 
 export function readLockParams(search: string): AppLockParams;
 

@@ -541,6 +541,7 @@ pub fn run() {
             app_lock_commands::app_password_remove,
             app_lock_commands::app_unlock,
             app_lock_commands::app_lock,
+            app_lock_commands::lock_indicators,
             deadhand_commands::deadhand_status,
             deadhand_commands::deadhand_set_panic,
             deadhand_commands::deadhand_set_duress,

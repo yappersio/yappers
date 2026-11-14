@@ -29,6 +29,7 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "cancel_link_image",
     "clear_system_notifications",
     "connection_privacy_get",
+    "lock_indicators",
     "contact_presence",
     "content_cache_usage",
     "count_device_messages",
