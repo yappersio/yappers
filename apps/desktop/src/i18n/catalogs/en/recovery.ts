@@ -22,13 +22,13 @@ export const recoveryMessages = {
   startupDiskFullDetail: "Free some space, then try again. Nothing was changed.",
   startupCorruptTitle: "Your local data is damaged",
   startupCorruptDetail:
-    "Try again. If it keeps failing, start fresh and use your recovery words.",
+    "Try again. If it keeps failing, recover your data. Your old data is kept aside.",
   startupPairingTitle: "Pairing couldn\u2019t resume",
   startupPairingDetail:
     "An unfinished device pairing couldn\u2019t be read. Try again, or save the logs.",
   startupOpenTitle: "Couldn\u2019t open your data",
   startupOpenDetail:
-    "Try again. If it keeps failing, start fresh and use your recovery words.",
+    "Try again. If it keeps failing, recover your data. Your old data is kept aside.",
   startupKeystoreTitle: "Unlock your keychain",
   startupKeystoreDetail:
     "Yappers can't read your device key because the system keychain refused or isn't available. Unlock it (or finish the Android keystore setup), then retry.",
@@ -48,6 +48,11 @@ export const recoveryMessages = {
   startupFreshFailedTitle: "Your data wasn't moved",
   startupFreshFailedDetail:
     "The data folder couldn't be moved aside, so nothing changed. Close other apps using it and retry.",
+  recoverData: "Recover data",
+  recoverDataDetail:
+    "We will set the damaged data aside, start clean, and bring back what can be read. Nothing is deleted.",
+  recoverDataFailed: (code: string): string =>
+    commandErrorMessage("en", code, "recovery.recoverDataFailed"),
   freshStart: "Start fresh",
   freshStartTitle: "Move your data aside?",
   freshStartDetail:

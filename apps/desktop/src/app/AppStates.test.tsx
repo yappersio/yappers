@@ -19,10 +19,44 @@ function startupError(code: string): string {
 }
 
 describe("startup schema rejection", () => {
-  it("offers Start fresh as well as Retry for an unreadable database", () => {
+  it("offers Recover data beside Start fresh and Retry for an unreadable database", () => {
     const markup = startupError("store_io_failed");
+    expect(markup).toContain("Recover data");
     expect(markup).toContain("Start fresh");
     expect(markup).toContain("Retry");
+    expect(markup).toContain("We will set the damaged data aside");
+    expect(markup).toContain("Nothing is deleted.");
+  });
+
+  it("offers Recover data on every failure that can move the data aside", () => {
+    for (const code of [
+      "store_schema_reset_required",
+      "store_io_failed",
+      "store_corrupt",
+      "pairing_journal_failed",
+      "store_open_failed",
+      "store_version_unreadable",
+      "keystore_unavailable_persistent",
+    ]) {
+      const markup = startupError(code);
+      expect(markup, code).toContain("Recover data");
+      expect(markup, code).toContain("Start fresh");
+      expect(markup, code).toContain("set the damaged data aside");
+      expect(markup, code).toContain("Nothing is deleted.");
+    }
+  });
+
+  it("never offers Recover data where the data cannot be moved aside", () => {
+    for (const code of [
+      "store_unavailable",
+      "store_busy",
+      "store_disk_full",
+      "keystore_unavailable",
+      "store_needs_newer_app",
+      "deadhand_wipe_unfinished",
+    ]) {
+      expect(startupError(code), code).not.toContain("Recover data");
+    }
   });
   it("offers to start fresh with the data kept aside instead of a false retry", () => {
     const markup = startupError("store_schema_reset_required");

@@ -22,13 +22,13 @@ export const recoveryMessages: MessageCatalog["recovery"] = {
   startupDiskFullDetail: "Biraz yer açıp tekrar dene. Hiçbir şey değişmedi.",
   startupCorruptTitle: "Verilerin bozuk",
   startupCorruptDetail:
-    "Tekrar dene. Sürerse sıfırdan başla ve kurtarma kelimelerini kullan.",
+    "Tekrar dene. Sürerse verilerini kurtar. Eski verilerin kenarda saklanır.",
   startupPairingTitle: "Eşleştirmeye devam edilemedi",
   startupPairingDetail:
     "Yarım kalan eşleştirme okunamadı. Tekrar dene ya da günlükleri kaydet.",
   startupOpenTitle: "Yappers verilerini açamadı",
   startupOpenDetail:
-    "Tekrar dene. Sürerse sıfırdan başla ve kurtarma kelimelerini kullan.",
+    "Tekrar dene. Sürerse verilerini kurtar. Eski verilerin kenarda saklanır.",
   startupKeystoreTitle: "Anahtarlığını aç",
   startupKeystoreDetail:
     "Sistem anahtarlığı reddettiği ya da kullanılamadığı için Yappers cihaz anahtarını okuyamıyor. Anahtarlığı aç (Android'de keystore kurulumunu tamamla), sonra tekrar dene.",
@@ -49,6 +49,11 @@ export const recoveryMessages: MessageCatalog["recovery"] = {
   startupFreshFailedTitle: "Verilerin taşınamadı",
   startupFreshFailedDetail:
     "Veri klasörü kenara taşınamadı; hiçbir şey değişmedi. Klasörü kullanan uygulamaları kapatıp tekrar dene.",
+  recoverData: "Verileri kurtar",
+  recoverDataDetail:
+    "Bozuk verileri kenara alır, temiz başlar ve okunabilenleri geri getiririz. Hiçbir şey silinmez.",
+  recoverDataFailed: (code: string): string =>
+    commandErrorMessage("tr", code, "recovery.recoverDataFailed"),
   freshStart: "Sıfırdan başla",
   freshStartTitle: "Veriler kenara taşınsın mı?",
   freshStartDetail:
