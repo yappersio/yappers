@@ -17,6 +17,8 @@ fn copy() -> NoticeCopy {
         call_body: "Tap to answer".into(),
         locked_title: "Yappers".into(),
         locked_body: "You have new activity.".into(),
+        notice_one: "New message".into(),
+        notice_many: "{count} new messages".into(),
     }
 }
 
@@ -486,10 +488,11 @@ fn told_counts_add_up_per_conversation_and_reset_with_each_background_stay() {
 #[test]
 fn a_chat_locked_notice_is_content_free_and_keeps_only_a_visible_target() {
     let rules = policy();
-    let visible = chat_locked_notice(&rules, Some("{\"kind\":\"direct\"}".to_owned()));
+    let visible = chat_locked_notice(&rules, Some("{\"kind\":\"direct\"}".to_owned()), 1);
     assert_eq!(visible.title, "Yappers");
-    assert_eq!(visible.body, "You have new activity.");
+    assert_eq!(visible.body, "New message");
     assert_eq!(visible.target.as_deref(), Some("{\"kind\":\"direct\"}"));
-    let hidden = chat_locked_notice(&rules, None);
+    let hidden = chat_locked_notice(&rules, None, 3);
+    assert_eq!(hidden.body, "3 new messages");
     assert_eq!(hidden.target, None);
 }

@@ -27,9 +27,7 @@ use tauri::{AppHandle, Manager};
 use crate::state::DesktopState;
 use hub_store::ChatLockTarget;
 
-/// #173: the fixed, content-free notice a locked chat's system notification shows.
-const LOCKED_NOTICE_TITLE: &str = "Yappers";
-const LOCKED_NOTICE_BODY: &str = "New message";
+
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -142,6 +140,7 @@ pub fn show_system_notification(
     body: String,
     target: Option<String>,
     history: Option<NotificationHistory>,
+    copy: Option<crate::background_notify::ChatLockNoticeCopy>,
 ) {
     let mut title = clip(&title);
     let mut body = clip(&body);
@@ -160,12 +159,16 @@ pub fn show_system_notification(
     if let Some(locked) = locked
         && app
             .try_state::<DesktopState>()
-            .is_some_and(|state| state.chat_lock_blocks(locked))
+            .is_some_and(|state| state.chat_lock_is_locked(locked))
     {
         let hidden = app
             .try_state::<DesktopState>()
             .is_some_and(|state| state.chat_lock_entry_hidden());
-        (title, body, target) = locked_notice(title, body, target, hidden);
+        let words = copy
+            .or_else(crate::background_notify::chat_lock_notice_copy)
+            .unwrap_or_default();
+        (title, body, target) =
+            locked_notice(title, body, target, hidden, &words.notice_one);
     }
     // This entire branch (including its env name and plaintext writer) is
     // absent from product builds, rather than relying on an unset env var.
@@ -238,10 +241,11 @@ fn locked_notice(
     _body: String,
     target: Option<String>,
     entry_hidden: bool,
+    notice_one: &str,
 ) -> (String, String, Option<String>) {
     (
-        LOCKED_NOTICE_TITLE.to_owned(),
-        LOCKED_NOTICE_BODY.to_owned(),
+        "Yappers".to_owned(),
+        notice_one.to_owned(),
         if entry_hidden { None } else { target },
     )
 }
@@ -528,12 +532,14 @@ mod tests {
             "MARKER secret words".to_owned(),
             target.clone(),
             false,
+            "Yeni mesaj",
         );
-        assert_eq!(title, LOCKED_NOTICE_TITLE);
-        assert_eq!(body, LOCKED_NOTICE_BODY);
+        assert_eq!(title, "Yappers");
+        assert_eq!(body, "Yeni mesaj");
         assert!(!body.contains("MARKER"));
         assert_eq!(kept, target);
-        let (_, _, hidden) = locked_notice("x".to_owned(), "y".to_owned(), target, true);
+        let (_, _, hidden) =
+            locked_notice("x".to_owned(), "y".to_owned(), target, true, "New message");
         assert_eq!(hidden, None);
     }
 

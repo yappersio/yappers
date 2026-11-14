@@ -48,6 +48,7 @@ import type { MessageCatalog } from "../../i18n/types";
 function backgroundCopy(
   toast: MessageCatalog["notifications"]["toast"],
   calls: MessageCatalog["calls"],
+  chatLock: MessageCatalog["chatLock"],
 ): BackgroundCopy {
   return {
     newMessage: toast.newMessage,
@@ -65,6 +66,8 @@ function backgroundCopy(
     callBody: calls.notificationBody,
     lockedTitle: toast.lockedTitle,
     lockedBody: toast.lockedBody,
+    noticeOne: chatLock.noticeOne,
+    noticeMany: chatLock.noticeMany,
     untitledGroup: toast.untitledGroup,
   };
 }
@@ -72,14 +75,26 @@ function backgroundCopy(
 export function NotificationOwner({ accountId }: { accountId: string }) {
   const { messages } = useI18n();
   const { pathname } = useLocation();
-  const latest = useRef({ copy: messages.notifications.toast, pathname, accountId });
-  latest.current = { copy: messages.notifications.toast, pathname, accountId };
+  const latest = useRef({
+    copy: messages.notifications.toast,
+    chatLock: messages.chatLock,
+    pathname,
+    accountId,
+  });
+  latest.current = {
+    copy: messages.notifications.toast,
+    chatLock: messages.chatLock,
+    pathname,
+    accountId,
+  };
   const locked = useRef(true);
   const openTarget = useNoticeTargetOpener(accountId, locked);
   const mobileCopy = useRef(messages.notifications);
   mobileCopy.current = messages.notifications;
   const callCopy = useRef(messages.calls);
   callCopy.current = messages.calls;
+  const chatLockCopy = useRef(messages.chatLock);
+  chatLockCopy.current = messages.chatLock;
   const openTargetRef = useRef(openTarget);
   openTargetRef.current = openTarget;
 
@@ -99,6 +114,7 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
           return () => document.removeEventListener("visibilitychange", onVisibility);
         },
         copy: () => latest.current.copy,
+        chatLockCopy: () => latest.current.chatLock,
       }),
     [],
   );
@@ -230,7 +246,7 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
         channelName: mobileCopy.current.mobileChannelName,
         silentChannelName: mobileCopy.current.mobileSilentChannelName,
         callChannelName: mobileCopy.current.mobileCallChannelName,
-        background: backgroundCopy(mobileCopy.current.toast, callCopy.current),
+        background: backgroundCopy(mobileCopy.current.toast, callCopy.current, chatLockCopy.current),
       }),
       (target) => openTargetRef.current(target),
     );

@@ -73,6 +73,12 @@ export function lockedChatKeys(): ReadonlySet<ChatKey> {
   return state.session !== null ? new Set(state.session.chats) : state.knownLocked;
 }
 
+/** Whether `key` is locked, whatever the Locked view's state (a notice outlives the view). */
+export function chatLockIsLocked(key: ChatKey): boolean {
+  const state = chatLockStore.getState();
+  return state.session?.chats.includes(key) === true || state.knownLocked.has(key);
+}
+
 /** Whether `key` is locked and the Locked view is closed. */
 export function chatLockHidesKey(key: ChatKey): boolean {
   const state = chatLockStore.getState();

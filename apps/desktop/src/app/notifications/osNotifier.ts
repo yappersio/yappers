@@ -67,6 +67,7 @@ export function createOsNotifier(api: NotificationApi = nativeApi): OsNotifier {
           body: notice.body,
           target: notice.target === undefined ? null : encodeNoticeTarget(notice.target),
           ...(notice.history ? { history: notice.history } : {}),
+          ...(notice.chatLockCopy ? { copy: notice.chatLockCopy } : {}),
         };
         try {
           void Promise.resolve(api.sendNotification(request)).catch(() => undefined);

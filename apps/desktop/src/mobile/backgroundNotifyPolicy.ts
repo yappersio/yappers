@@ -29,6 +29,7 @@ export interface BackgroundCopy {
   newMessage: string; newMention: string; newMessages: string; summaryBody: string; channelTitle: string; channelOnlyTitle: string; channelBody: string;
   mentionBody: string; callTitle: string; callTitleHidden: string; callVideoTitle: string;
   callVideoTitleHidden: string; callBody: string; lockedTitle: string; lockedBody: string;
+  noticeOne: string; noticeMany: string;
   /** An unnamed group's name when none of its members' names is known; resolved here, never sent. */
   untitledGroup: string;
 }

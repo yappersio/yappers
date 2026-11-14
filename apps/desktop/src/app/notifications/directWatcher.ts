@@ -22,6 +22,7 @@ import { isChatMutedTimed } from "./notificationPreferences";
 import { detectNewDirectMessages } from "./directMessages";
 import { decideDirectMessage } from "./notificationDecision";
 import { chatLockedNotice, directNotice } from "./notificationText";
+import { chatLockIsLocked } from "../../features/chatLock/chatLockStore";
 import { readReadyAccount } from "./readAccount";
 import type { Watcher, WatcherContext } from "./watcherContext";
 
@@ -88,8 +89,14 @@ export function createDirectWatcher(context: WatcherContext): Watcher {
             text: fresh.text,
             showContent: context.preferences().showContent,
           }),
-          ...(entry.locked === true
-            ? { ...chatLockedNotice(copy, { kind: "direct", peerAccountId }) }
+          ...(chatLockIsLocked(chatKey)
+            ? {
+                ...chatLockedNotice(
+                  copy,
+                  { kind: "direct", peerAccountId },
+                  deps.environment.chatLockCopy?.(),
+                ),
+              }
             : {}),
           target: { kind: "direct", peerAccountId },
         },

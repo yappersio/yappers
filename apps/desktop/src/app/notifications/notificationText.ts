@@ -29,6 +29,11 @@ export function notificationCopy(locale: string): NotificationCopy {
   return (locale === "tr" ? tr : en).toast;
 }
 
+export interface ChatLockNoticeCopy {
+  noticeOne: string;
+  noticeMany: string;
+}
+
 export interface Notice {
   title: string;
   body: string;
@@ -37,6 +42,8 @@ export interface Notice {
   history?: NotificationHistory;
   /** #173: the chat is locked; the bell keeps no row and the OS notice is content-free. */
   locked?: boolean;
+  /** #173: the localized content-free words the host uses when it rewrites a locked notice. */
+  chatLockCopy?: ChatLockNoticeCopy;
 }
 
 /** The longest body, in characters; a system notification shows about three lines. */
@@ -117,6 +124,20 @@ export function lockedNotice(copy: NotificationCopy): Notice {
 }
 
 /** #173: the content-free notice a locked chat shows; `target` opens the gate prompt. */
-export function chatLockedNotice(copy: NotificationCopy, target?: Notice["target"]): Notice {
-  return { title: copy.lockedTitle, body: copy.lockedBody, target, locked: true };
+export function chatLockedNotice(
+  copy: NotificationCopy,
+  target?: Notice["target"],
+  words?: ChatLockNoticeCopy,
+): Notice {
+  const chatLockCopy = words ?? {
+    noticeOne: copy.newMessage,
+    noticeMany: copy.newMessages("{count}"),
+  };
+  return {
+    title: copy.lockedTitle,
+    body: chatLockCopy.noticeOne,
+    target,
+    locked: true,
+    chatLockCopy,
+  };
 }

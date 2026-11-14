@@ -700,6 +700,12 @@ impl DesktopState {
             .is_open(&self.app, now_ms().unwrap_or_default())
     }
 
+    /// Whether `target` is locked, whatever the session's state: a notice is content-free also
+    /// while the Locked view is open, because a toast outlives the view.
+    pub(crate) fn chat_lock_is_locked(&self, target: ChatLockTarget) -> bool {
+        self.chat_lock.is_locked(&self.app, target)
+    }
+
     /// Whether `target` is locked and the session is closed: the guard's question.
     pub(crate) fn chat_lock_blocks(&self, target: ChatLockTarget) -> bool {
         let Ok(now) = now_ms() else {

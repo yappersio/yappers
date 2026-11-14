@@ -68,6 +68,17 @@ pub(crate) struct NoticeCopy {
     call_body: String,
     locked_title: String,
     locked_body: String,
+    /// #173: the content-free notice of a locked chat, one message or several.
+    notice_one: String,
+    notice_many: String,
+}
+
+/// #173: the localized words a locked chat's content-free notice uses.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ChatLockNoticeCopy {
+    pub notice_one: String,
+    pub notice_many: String,
 }
 
 /// What the device knows of a Space or a group: its name, its channels' names, whether it is a
@@ -508,12 +519,28 @@ fn locked_notice(policy: &Policy) -> Notice {
     }
 }
 
-/// #173: the fixed notice a chat-locked conversation shows while the session is closed. `target`
+/// #173: the words of a locked chat's notice, from the last policy the webview pushed.
+pub(crate) fn chat_lock_notice_copy() -> Option<ChatLockNoticeCopy> {
+    POLICY.lock_unpoisoned().as_ref().map(|policy| ChatLockNoticeCopy {
+        notice_one: policy.copy.notice_one.clone(),
+        notice_many: policy.copy.notice_many.clone(),
+    })
+}
+
+/// #173: the fixed notice a chat-locked conversation shows, whatever the session's state. `target`
 /// is kept only when the Locked chats entry is visible, so a hidden entry leaves nothing to open.
-pub(crate) fn chat_locked_notice(policy: &Policy, target: Option<String>) -> Notice {
+pub(crate) fn chat_locked_notice(
+    policy: &Policy,
+    target: Option<String>,
+    count: u32,
+) -> Notice {
     Notice {
         title: policy.copy.locked_title.clone(),
-        body: policy.copy.locked_body.clone(),
+        body: if count <= 1 {
+            policy.copy.notice_one.clone()
+        } else {
+            render(&policy.copy.notice_many, &[("count", &count.to_string())])
+        },
         target,
     }
 }
@@ -830,11 +857,12 @@ mod watcher {
         tracing::info!(count, "background notice: direct message posted");
         let app_locked = locked(app);
         let chat_locked = crate::state::parse_chat_key(&format!("dm:{peer}"))
-            .is_some_and(|target| state.chat_lock_blocks(target));
+            .is_some_and(|target| state.chat_lock_is_locked(target));
         let notice = if chat_locked {
             chat_locked_notice(
                 &policy,
                 (!app_locked && !state.chat_lock_entry_hidden()).then(|| direct_target(peer)),
+                count,
             )
         } else {
             direct_notice(&policy, peer, text, app_locked)
@@ -857,7 +885,7 @@ mod watcher {
         };
         let state = app.state::<DesktopState>();
         let chat_locked = crate::state::parse_chat_key(&format!("group:{space}"))
-            .is_some_and(|target| state.chat_lock_blocks(target));
+            .is_some_and(|target| state.chat_lock_is_locked(target));
         let Ok(page) = state
             .scoped_channel_messages(space.to_owned(), channel.to_owned(), None, PAGE_MESSAGES)
             .await
@@ -904,7 +932,7 @@ mod watcher {
                 serde_json::json!({ "kind": "channel", "spaceId": space, "channelId": channel })
                     .to_string()
             });
-            chat_locked_notice(&policy, target)
+            chat_locked_notice(&policy, target, count)
         } else {
             let message = ChannelMessage {
                 sender: policy

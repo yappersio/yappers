@@ -18,7 +18,7 @@ import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import type { ScopedChannelSummary, ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import type { InvalidationScope } from "../../bridge/stateEvents";
 import { CatchUpQueue, CoalescingTimer } from "../../features/messages/catchUpQueue";
-import { chatLockHidesKey, chatLockStore } from "../../features/chatLock/chatLockStore";
+import { chatLockHidesKey, chatLockIsLocked } from "../../features/chatLock/chatLockStore";
 import {
   SCOPED_SPACE_LIST_KEY,
   scopedChannelsKey,
@@ -230,9 +230,12 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
             )
           : { toast: false, sound: null },
         {
-          ...((group?.locked === true && chatLockStore.getState().status?.sessionOpen !== true)
-            || chatLockHidesKey(`group:${spaceId}`)
-            ? chatLockedNotice(deps.environment.copy(), { kind: "channel", spaceId, channelId })
+          ...(chatLockIsLocked(`group:${spaceId}`)
+            ? chatLockedNotice(
+                deps.environment.copy(),
+                { kind: "channel", spaceId, channelId },
+                deps.environment.chatLockCopy?.(),
+              )
             : channelNotice(deps.environment.copy(), {
                 spaceName: groupName ?? space?.name ?? null,
                 channelName: groupName ?? channel.name,
