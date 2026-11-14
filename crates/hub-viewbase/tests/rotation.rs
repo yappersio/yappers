@@ -1274,7 +1274,10 @@ fn a_junk_previous_gives_no_lineage() {
         refused
             .diagnostics
             .iter()
-            .filter(|diagnostic| matches!(diagnostic, RotationDiagnostic::BrokenLineage { .. }))
+            .filter(|diagnostic| matches!(
+                diagnostic,
+                RotationDiagnostic::GenerationBeyondAnchorWindow { .. }
+            ))
             .count(),
         2
     );
@@ -1645,7 +1648,7 @@ fn a_compromised_checkpoint_with_a_huge_generation_is_refused() {
     assert!(reduced.rotation_diagnostics().iter().any(|diagnostic| {
         matches!(
             diagnostic,
-            RotationDiagnostic::BrokenLineage { checkpoint }
+            RotationDiagnostic::GenerationBeyondAnchorWindow { checkpoint }
                 if *checkpoint == forged.unsigned.operation_id
         )
     }));

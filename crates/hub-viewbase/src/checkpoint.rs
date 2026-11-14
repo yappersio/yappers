@@ -143,6 +143,11 @@ pub enum RotationDiagnostic {
         checkpoint: OperationId,
         below: OperationId,
     },
+    /// Rule G (AP-5): a checkpoint opens beyond the device's anchor window; it must be paired
+    /// again before newer checkpoints apply.
+    GenerationBeyondAnchorWindow {
+        checkpoint: OperationId,
+    },
     RecomputedCurrentSetMismatch {
         checkpoint: OperationId,
         carried_count: usize,
@@ -833,6 +838,12 @@ fn reduce_account_sources_inner(
         .collect();
     let mut best: Option<ApplicableCandidate> = None;
     for candidate in candidates {
+        if candidate.core_generation > anchor_generation.saturating_add(CORE_GENERATION_WINDOW) {
+            diagnostics.push(RotationDiagnostic::GenerationBeyondAnchorWindow {
+                checkpoint: candidate.operation_id,
+            });
+            continue;
+        }
         if !lineage_holds(&candidate, &lineage, anchor_generation) {
             diagnostics.push(RotationDiagnostic::BrokenLineage {
                 checkpoint: candidate.operation_id,

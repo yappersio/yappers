@@ -995,6 +995,17 @@ fn reduce_local_account_evidence(
         anchor_generation,
     );
     for diagnostic in reduced.rotation_diagnostics() {
+        if matches!(
+            diagnostic,
+            hub_viewbase::checkpoint::RotationDiagnostic::GenerationBeyondAnchorWindow { .. }
+        ) {
+            tracing::warn!(
+                ?diagnostic,
+                code = "account_core_generation_window_exceeded",
+                "account view: this device is beyond its account-core anchor window; pair it again"
+            );
+            continue;
+        }
         tracing::debug!(
             ?diagnostic,
             "account view: rotating checkpoint not applied as is"
