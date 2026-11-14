@@ -20,7 +20,7 @@ import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { productRouter } from "../../app/router/router";
 import { productLocationState } from "../../app/router/routeDescriptors";
-import type { AccountSnapshot, AppSnapshot } from "../../bridge/backend";
+import type { AccountSnapshot } from "../../bridge/backend";
 import { SalvageFlowView } from "./SalvageFlowView";
 import { defaultSelection, importSelection } from "./salvageModel";
 import {
