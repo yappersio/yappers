@@ -1,7 +1,7 @@
-//! #181: each friend's last known display name, as a restored backup carried it. Device-local
-//! display data, never authority: the friend list shows it until the friend's signed profile
-//! card arrives. A restore replaces the owner's whole set, so the rows stay within one backup's
-//! friends (`MAX_RELATIONSHIP_PEERS`).
+//! #181/#200: each friend's last known display name, from a request it carried or from the
+//! restored backup. Device-local display data, never authority: the friend list shows it until
+//! the friend's signed profile card arrives. A restore replaces the owner's whole set, so the
+//! rows stay within one backup's friends (`MAX_RELATIONSHIP_PEERS`).
 use std::collections::BTreeMap;
 
 use hub_core::{ids::AccountId, limits::DISPLAY_NAME_BYTES};
@@ -58,6 +58,26 @@ impl Store {
         Ok(names)
     }
 
+    /// Keeps `name` as `owner`'s last known name of `peer`, e.g. the one its accepted request
+    /// carried (#200). An empty or past-the-bound name, and the owner itself, writes nothing.
+    pub fn remember_contact_last_known_name(
+        &self,
+        owner: AccountId,
+        peer: AccountId,
+        name: &str,
+    ) -> Result<(), StoreError> {
+        if peer == owner || !valid(name) {
+            return Ok(());
+        }
+        let write = crate::durable_write(&self.database())?;
+        {
+            let mut table = write.open_table(schema::CONTACT_LAST_KNOWN_NAMES)?;
+            table.insert(key(owner, peer).as_slice(), name.as_bytes())?;
+        }
+        write.commit()?;
+        Ok(())
+    }
+
     /// Forgets the names of `peers`, friends no longer: one write, none when `peers` is empty.
     pub fn forget_contact_last_known_names(
         &self,
@@ -109,6 +129,30 @@ mod tests {
 
     fn account(byte: u8) -> AccountId {
         AccountId::from_bytes([byte; 32])
+    }
+
+    #[test]
+    fn a_remembered_name_keeps_until_forgotten_and_ignores_unusable_ones() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let (owner, peer) = (account(1), account(2));
+        store
+            .remember_contact_last_known_name(owner, peer, "Alice")
+            .unwrap();
+        store
+            .remember_contact_last_known_name(owner, account(3), "")
+            .unwrap();
+        store
+            .remember_contact_last_known_name(owner, owner, "Me")
+            .unwrap();
+        assert_eq!(
+            store.contact_last_known_names(owner).unwrap(),
+            BTreeMap::from([(peer, "Alice".to_owned())])
+        );
+        store
+            .forget_contact_last_known_names(owner, &[peer])
+            .unwrap();
+        assert!(store.contact_last_known_names(owner).unwrap().is_empty());
     }
 
     #[test]
