@@ -187,6 +187,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "chat_lock_open",
     "chat_lock_open_with_code",
     "chat_lock_reset_code",
+    "chat_lock_touch",
     "chat_lock_set",
     "chat_lock_set_code",
     "chat_lock_set_entry_hidden",

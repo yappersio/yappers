@@ -12,6 +12,9 @@
 // as being there, so the period starts over from zero when the hold ends. A deadline that had
 // already passed unnoticed when the hold began still locks (the clock is judged, as above).
 
+/** The input that restarts the idle period: the app lock and the chat-lock session share it. */
+export const ACTIVITY_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"] as const;
+
 export interface IdleTimerDeps {
   now(): number;
   setTimer(callback: () => void, ms: number): unknown;

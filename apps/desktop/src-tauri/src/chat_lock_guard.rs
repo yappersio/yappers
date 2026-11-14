@@ -259,6 +259,7 @@ pub(crate) const FREE: &[&str] = &[
     "chat_lock_set_code",
     "chat_lock_set_entry_hidden",
     "chat_lock_status",
+    "chat_lock_touch",
     "check_mailbox_change",
     "clear_content_cache",
     "clear_system_notifications",
@@ -553,8 +554,6 @@ pub(crate) fn guarded<R: Runtime>(
                 .reject(CommandError::from_code("chat_locked"));
             return true;
         }
-        // Any command that reaches the host while the Locked view is open counts as input.
-        state.chat_lock_note_activity();
         handler(invoke)
     }
 }

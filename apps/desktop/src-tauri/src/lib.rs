@@ -548,6 +548,7 @@ pub fn run() {
                 app_lock_commands::app_unlock,
                 app_lock_commands::app_lock,
                 chat_lock_commands::chat_lock_status,
+                chat_lock_commands::chat_lock_touch,
                 chat_lock_commands::chat_lock_open,
                 chat_lock_commands::chat_lock_open_with_code,
                 chat_lock_commands::chat_lock_close,

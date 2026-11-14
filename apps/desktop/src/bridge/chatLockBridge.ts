@@ -120,6 +120,11 @@ export function getChatLockStatus(): Promise<ChatLockStatus> {
   return invoke<unknown>("chat_lock_status").then(parseStatus);
 }
 
+/** Records real input while the Locked view is open; the host owns the idle limit. */
+export function touchChatLock(): void {
+  void invoke("chat_lock_touch").catch(() => undefined);
+}
+
 /** Opens the Locked chats view: a fresh platform prompt, or the app password when asked for. */
 export function openChatLock(copy: ChatLockGateCopy, password: string | null = null): Promise<ChatLockSession> {
   return invoke<unknown>("chat_lock_open", {

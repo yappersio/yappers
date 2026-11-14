@@ -679,8 +679,9 @@ impl DesktopState {
         self.chat_lock_status().await
     }
 
-    /// Records input while the Locked view is open (the host's idle close).
-    pub(crate) fn chat_lock_note_activity(&self) {
+    /// Records real input while the Locked view is open (the host's idle close). The webview
+    /// sends it from the app lock's input events, at most once a minute.
+    pub(crate) fn chat_lock_touch(&self) {
         if let Ok(now) = now_ms() {
             self.chat_lock.note_activity(now);
         }
@@ -786,6 +787,21 @@ mod tests {
             .await
             .unwrap();
         assert!(state.chat_lock_blocks(dm()));
+        assert!(!state.chat_lock_status().await.unwrap().session_open);
+    }
+
+    /// #173 B2: background reads keep no session alive; only `chat_lock_touch` does.
+    #[tokio::test]
+    async fn background_commands_do_not_keep_the_session_alive() {
+        let (_directory, state) = ready_state(Some("gate-pass")).await;
+        state.chat_lock_open(gate("gate-pass")).await.unwrap();
+        let start = now_ms().unwrap();
+        assert!(state.chat_lock.is_open(&state.app, start));
+        // A status read is a background command; it must not move the last touch.
+        let _ = state.chat_lock_status().await.unwrap();
+        assert!(!state
+            .chat_lock
+            .is_open(&state.app, start + CHAT_LOCK_IDLE_MS + 1));
         assert!(!state.chat_lock_status().await.unwrap().session_open);
     }
 
