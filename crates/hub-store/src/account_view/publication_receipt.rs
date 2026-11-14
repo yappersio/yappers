@@ -89,7 +89,7 @@ mod tests {
     }
 
     #[test]
-    fn exact_committed_receipts_distinguish_same_revision_and_fail_closed_after_mutation() {
+    fn the_anchor_is_written_with_the_view_and_never_lowered() {
         let dir = tempfile::tempdir().unwrap();
         let store = crate::Store::open(Some(dir.path())).unwrap();
         let root = AccountMnemonic::generate(&mut Entropy(10))

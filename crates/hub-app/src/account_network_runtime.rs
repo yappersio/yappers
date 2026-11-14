@@ -678,12 +678,22 @@ impl AccountNetworkRuntime {
         // and prune; a failure leaves the work for the next start or account sync.
         match now_ms() {
             Ok(now) => {
-                if let Err(error) = crate::run_store_work(|| {
+                match crate::run_store_work(|| {
                     let checkpoints = app.account_checkpoints();
                     checkpoints.declare_device(&device, now)?;
                     checkpoints.maintain(&device, now)
                 }) {
-                    tracing::warn!(?error, "account checkpoint maintenance failed");
+                    Ok(report) => {
+                        if let Some(diagnostic) = report.diagnostic {
+                            tracing::warn!(
+                                diagnostic = diagnostic.code(),
+                                "account core rotation needs this device to be paired again"
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(?error, "account checkpoint maintenance failed");
+                    }
                 }
             }
             Err(error) => tracing::warn!(?error, "account checkpoint maintenance has no clock"),
