@@ -9,7 +9,6 @@ export const connectionPrivacyMessages = {
   "standardIp": "Kişilerin IP adresini görebilir",
   "private": "Gizli",
   "privateIp": "IP adresini başkalarından gizler",
-  "privateLan": "Aynı ev veya ofis ağındaki cihazlar doğrudan bağlanır; geri kalan her şey Yappers sunucularından geçer.",
   "privateRelay": "Bağımsız ya da Yappers aktarma sunucularıyla",
   "privateSpeed": "Arama ve ekran paylaşımında kalite ve FPS düşebilir",
   "privateFiles": "Dosya aktarımları relay'in uzaklığına ve hızına göre yavaşlayabilir.",
