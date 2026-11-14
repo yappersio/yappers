@@ -773,6 +773,7 @@ fn empty_header() -> GovernanceHeader {
         writes: BoundedVec::new(vec![]).unwrap(),
         reads: BoundedVec::new(vec![]).unwrap(),
         authority: BoundedVec::new(vec![]).unwrap(),
+        ext: Default::default(),
     }
 }
 

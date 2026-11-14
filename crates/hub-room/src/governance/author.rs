@@ -15,6 +15,7 @@
 use hub_core::{
     bounded::BoundedVec,
     channel_key_epoch::derive_channel_key_epoch_id,
+    codec::OpaqueExtensions,
     ids::{AccountId, ChainRef, DeviceId, RoomOperationId},
     limits::{GOVERNANCE_NAMED_IDS, SUBJECT_CLOCK_ENTRIES},
     room_category::derive_room_category_id,
@@ -437,6 +438,7 @@ impl GovernanceEvaluator {
             writes: BoundedVec::new(written).map_err(|_| GovernanceDraftError::Underivable)?,
             reads: BoundedVec::new(read).map_err(|_| GovernanceDraftError::Underivable)?,
             authority: BoundedVec::new(authority).map_err(|_| GovernanceDraftError::Underivable)?,
+            ext: OpaqueExtensions::empty(),
         })
     }
 }
@@ -615,6 +617,7 @@ pub fn acceptance_header(
         reads: BoundedVec::new(Vec::new()).map_err(|_| GovernanceDraftError::Underivable)?,
         authority: BoundedVec::new(vec![invite_id])
             .map_err(|_| GovernanceDraftError::Underivable)?,
+        ext: OpaqueExtensions::empty(),
     })
 }
 

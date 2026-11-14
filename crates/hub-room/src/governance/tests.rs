@@ -529,6 +529,7 @@ fn derive(history: &[SignedRoomScopedOperation], state: &ScopedSpaceState) -> De
                 writes: BoundedVec::new(writes).unwrap(),
                 reads: BoundedVec::new(reads).unwrap(),
                 authority: BoundedVec::new(authority).unwrap(),
+                ext: Default::default(),
             },
         });
     }
@@ -5335,6 +5336,7 @@ fn unknown_record(
             writes: BoundedVec::new(Vec::new()).unwrap(),
             reads: BoundedVec::new(Vec::new()).unwrap(),
             authority: BoundedVec::new(vec![story.genesis]).unwrap(),
+            ext: Default::default(),
         },
     };
     (operation_id, input)
@@ -5363,6 +5365,7 @@ fn only_management_can_admit_a_critical_unknown_record() {
                 writes: BoundedVec::new(vec![]).unwrap(),
                 reads: BoundedVec::new(vec![]).unwrap(),
                 authority: BoundedVec::new(vec![member]).unwrap(),
+                ext: Default::default(),
             },
         });
         let evaluator = evaluate(&inputs);
@@ -6061,6 +6064,7 @@ fn a_checkpoint_carrying_the_finality_field_requires_an_update() {
             writes: BoundedVec::new(Vec::new()).unwrap(),
             reads: BoundedVec::new(Vec::new()).unwrap(),
             authority: BoundedVec::new(vec![story.genesis]).unwrap(),
+            ext: Default::default(),
         },
     };
     let mut inputs = story.inputs();
