@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
-import { alignedWidthBoundary, cornerBoundaries, dockWindow, insertWindow, projectWorkspace, resizeCorner, resizeSplit } from "../model/tree";
+import { alignedWidthBoundary, cornerBoundaries, dockWindow, insertWindow, layoutGap, projectWorkspace, resizeCorner, resizeSplit } from "../model/tree";
+import { resizeSnapLines, snapGuidePosition, snapResizeEdge, type ResizeEdge, type ResizeSnapLines } from "../model/snap";
 import { heldContentWidth, paintWorkspaceRect } from "../motion/rectMotion";
 import { sourceKey, type SplitGeometry, type Workspace, type WorkspaceCorner, type WorkspaceProjection, type WorkspaceRect, type WorkspaceWindow } from "../model/types";
 import { clampedFloatingRect, droppedWorkspace, gestureProjection, liftedWindowRect, pointInRect, type WorkspaceDropTarget, type WorkspacePoint } from "./interactionModel";
@@ -23,6 +24,13 @@ type Gesture = {
   proposal: Workspace;
   bounds: WorkspaceRect;
   projection: WorkspaceProjection;
+  /** The guide lines this resize catches, fixed where the drag starts. */
+  snapLines: ResizeSnapLines;
+  /** The line each dragged axis started on, and whether it has left the snap distance since. */
+  startLines: { x: number | null; y: number | null };
+  released: { x: boolean; y: boolean };
+  /** The guide lines the current frame shows, in stage coordinates. */
+  snap: { x: number | null; y: number | null };
   renderedTarget?: string;
   /** Each window body's width while a live resize holds it (`heldContentWidth`). */
   bodyWidths: Map<string, number>;
@@ -33,6 +41,7 @@ interface GestureVisual {
   id: string;
   presentation: Workspace;
   projection: WorkspaceProjection;
+  snap: Gesture["snap"];
   guide: { intent: WorkspaceDropIntent; rect: WorkspaceRect } | null;
 }
 
@@ -46,6 +55,7 @@ interface Options {
 }
 
 const localRect = (rect: DOMRect, parent: DOMRect): WorkspaceRect => ({ x: rect.left - parent.left, y: rect.top - parent.top, width: rect.width, height: rect.height });
+const clampValue = (n: number, low: number, high: number) => Math.max(low, Math.min(high, n));
 
 export function useWorkspaceGestures(options: Options) {
   const current = useRef(options); current.current = options;
@@ -114,16 +124,45 @@ export function useWorkspaceGestures(options: Options) {
     }
     active.started = true;
     const { bounds, gap } = current.current;
+    const actualGap = layoutGap(active.original.gaps, gap);
     const delta = { x: point.x - active.start.x, y: point.y - active.start.y };
     if (active.kind === "corner") {
-      active.proposal = resizeCorner(active.original, active.id, active.corner!, delta, bounds, gap);
+      const corner = active.corner!;
+      const edgeX = active.rect.x + (corner.includes("w") ? 0 : active.rect.width);
+      const edgeY = active.rect.y + (corner.includes("n") ? 0 : active.rect.height);
+      const x = snapResizeEdge(edgeX + delta.x, active.snapLines.x, active.startLines.x!, active.released.x);
+      const y = snapResizeEdge(edgeY + delta.y, active.snapLines.y, active.startLines.y!, active.released.y);
+      active.released.x = x.released;
+      active.released.y = y.released;
+      active.proposal = resizeCorner(active.original, active.id, corner, { x: x.value - edgeX, y: y.value - edgeY }, bounds, gap);
       active.projection = gestureProjection(active.proposal, bounds, gap);
+      // A clamped or ignored edge never reaches its guide; keep the guide off then.
+      const rect = active.projection.rects.get(active.id);
+      const liveX = rect && (corner.includes("w") ? rect.x : rect.x + rect.width);
+      const liveY = rect && (corner.includes("n") ? rect.y : rect.y + rect.height);
+      active.snap = {
+        x: x.guide !== null && liveX !== undefined && Math.abs(liveX - x.value) <= .5
+          ? snapGuidePosition(x.guide, corner.includes("e") ? "trailing" : "leading", bounds.x, bounds.x + bounds.width, actualGap) : null,
+        y: y.guide !== null && liveY !== undefined && Math.abs(liveY - y.value) <= .5
+          ? snapGuidePosition(y.guide, corner.includes("s") ? "trailing" : "leading", bounds.y, bounds.y + bounds.height, actualGap) : null,
+      };
     } else if (active.kind === "split") {
-      const split = active.split!;
-      const cut = Math.max(split.min, Math.min(split.max, split.cut + (split.axis === "x" ? delta.x : delta.y)));
+      const split = active.split!, axis = split.axis;
+      const origin = axis === "x" ? split.rect.x : split.rect.y;
+      const snapped = snapResizeEdge(origin + split.cut + (axis === "x" ? delta.x : delta.y), axis === "x" ? active.snapLines.x : active.snapLines.y,
+        active.startLines[axis]!, active.released[axis]);
+      active.released[axis] = snapped.released;
+      const cut = clampValue(snapped.value - origin, split.min, split.max);
       active.proposal = resizeSplit(active.original, split.id, split.span > 0 ? cut / split.span : .5);
       active.projection = gestureProjection(active.proposal, bounds, gap);
+      const live = active.projection.splits.find(candidate => candidate.id === split.id);
+      const liveEdge = live && (axis === "x" ? live.rect.x + live.cut : live.rect.y + live.cut);
+      const guide = snapped.guide !== null && liveEdge !== undefined && Math.abs(liveEdge - snapped.value) <= .5
+        ? snapGuidePosition(snapped.guide, "trailing", axis === "x" ? bounds.x : bounds.y, axis === "x" ? bounds.x + bounds.width : bounds.y + bounds.height, actualGap)
+        : null;
+      active.snap = axis === "x" ? { x: guide, y: null } : { x: null, y: guide };
     } else {
+      active.snap = { x: null, y: null };
       const wasFloating = Boolean(active.original.floating[active.id]);
       const moved = wasFloating
         ? clampedFloatingRect({ ...active.rect, x: active.rect.x + delta.x, y: active.rect.y + delta.y }, bounds)
@@ -156,12 +195,13 @@ export function useWorkspaceGestures(options: Options) {
       active.projection = gestureProjection(active.target ? active.proposal : active.original, bounds, gap, { id: active.id, rect: moved });
     }
     const zone = active.intent?.zoneRect;
-    const targetKey = `${active.target?.kind ?? ""}:${active.target?.kind === "window" ? active.target.windowId : ""}:${active.target?.edge ?? ""}:${zone ? `${zone.x},${zone.y},${zone.width},${zone.height}` : ""}:${active.projection.visible.join(",")}`;
+    const snapKey = `${active.snap.x ?? ""}:${active.snap.y ?? ""}`;
+    const targetKey = `${active.target?.kind ?? ""}:${active.target?.kind === "window" ? active.target.windowId : ""}:${active.target?.edge ?? ""}:${zone ? `${zone.x},${zone.y},${zone.width},${zone.height}` : ""}:${active.projection.visible.join(",")}:${snapKey}`;
     if (starting || targetKey !== active.renderedTarget) {
       active.renderedTarget = targetKey;
       const landing = active.intent && projectWorkspace(active.proposal, bounds, gap).rects.get(active.id);
       setVisual({ kind: active.kind, id: active.id, presentation: active.kind === "move" && !active.target ? active.original : active.proposal, projection: active.projection,
-        guide: active.intent && landing ? { intent: active.intent, rect: landing } : null });
+        snap: active.snap, guide: active.intent && landing ? { intent: active.intent, rect: landing } : null });
     } else paintDirect(active);
   }, [paintDirect]);
 
@@ -213,8 +253,24 @@ export function useWorkspaceGestures(options: Options) {
     const original = extra.original ?? workspace;
     const rect = displayedRect(id) ?? projectWorkspace(original, bounds, gap).rects.get(id) ?? { x: point.x - 100, y: point.y - 18, width: Math.min(420, bounds.width), height: Math.min(320, bounds.height) };
     const projection = projectWorkspace(original, bounds, gap);
+    const startLines: { x: number | null; y: number | null } = { x: null, y: null };
+    const edges: { x?: ResizeEdge; y?: ResizeEdge } = {};
+    if (kind === "corner") {
+      const corner = extra.corner!;
+      edges.x = corner.includes("e") ? "trailing" : "leading";
+      edges.y = corner.includes("s") ? "trailing" : "leading";
+      startLines.x = rect.x + (corner.includes("e") ? rect.width : 0);
+      startLines.y = rect.y + (corner.includes("s") ? rect.height : 0);
+    } else if (kind === "split") {
+      const split = extra.split!;
+      const line = (split.axis === "x" ? split.rect.x : split.rect.y) + split.cut;
+      if (split.axis === "x") { edges.x = "trailing"; startLines.x = line; }
+      else { edges.y = "trailing"; startLines.y = line; }
+    }
+    const snapLines = kind === "move" ? { x: [], y: [] }
+      : resizeSnapLines(projection, bounds, layoutGap(original.gaps, gap), edges, new Set(kind === "corner" ? [id] : []));
     gesture.current = { kind, id, original, start: point, latest: point, pointerId: event.pointerId, element: event.currentTarget, rect, started: false, target: null, intent: null, proposal: original,
-      bounds, projection, bodyWidths: new Map([...projection.rects].map(([key, value]) => [key, value.width])), ...extra };
+      bounds, projection, snapLines, startLines, released: { x: false, y: false }, snap: { x: null, y: null }, bodyWidths: new Map([...projection.rects].map(([key, value]) => [key, value.width])), ...extra };
     try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* Browser-synthesized events need no capture. */ }
     if (!extra.source) current.current.onFocus(id);
     event.preventDefault();
@@ -230,7 +286,7 @@ export function useWorkspaceGestures(options: Options) {
     const rect = existing ? displayedRect(id) ?? projectWorkspace(base, current.current.bounds, current.current.gap).rects.get(id)! : { x: point.x - 100, y: point.y - 18, width: 420, height: 320 };
     const initialRect = rect ?? { x: point.x - 100, y: point.y - 18, width: 420, height: 320 };
     gesture.current = { kind: "move", id, original, start: point, latest: point, pointerId: event.pointerId, element: event.currentTarget, rect: initialRect, started: false, target: null, intent: null, proposal: original,
-      bounds: current.current.bounds, projection: projectWorkspace(original, current.current.bounds, current.current.gap), bodyWidths: new Map(), source: existing ? undefined : window };
+      bounds: current.current.bounds, projection: projectWorkspace(original, current.current.bounds, current.current.gap), snapLines: { x: [], y: [] }, startLines: { x: null, y: null }, released: { x: false, y: false }, snap: { x: null, y: null }, bodyWidths: new Map(), source: existing ? undefined : window };
     try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* See begin. */ }
     // Do not prevent a source row's ordinary click before a drag actually starts.
   }, [local, displayedRect]);
@@ -255,7 +311,7 @@ export function useWorkspaceGestures(options: Options) {
     }
   }
   return {
-    projection, presentation, cursor, guide: visual?.guide ?? null,
+    projection, presentation, cursor, guide: visual?.guide ?? null, snap: visual?.snap ?? null,
     movingId: visual?.kind === "move" ? visual.id : null,
     resizing: visual !== null && visual.kind !== "move",
     active: visual !== null,
