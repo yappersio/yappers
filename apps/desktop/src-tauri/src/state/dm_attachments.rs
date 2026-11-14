@@ -707,7 +707,6 @@ impl DesktopState {
             local_account,
             peer_account,
             outgoing,
-            &staging_directory,
             now,
         )
         .await;

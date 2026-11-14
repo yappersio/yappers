@@ -66,7 +66,6 @@ mod content_blocking;
 mod content_contact;
 mod content_gc;
 mod content_lifecycle;
-mod content_prepare;
 mod content_reconcile;
 mod content_resource_policy;
 mod content_serve;
@@ -318,7 +317,6 @@ pub use content_gc::{
     ContentGcReport, collect_content_gc_pass, collect_next_content_gc, recover_content_gc_claims,
 };
 pub use content_lifecycle::{ContentAdmissionError, ContentOperationLease};
-pub use content_prepare::ContentPreparationError;
 pub use content_reconcile::{
     ContentPinReconciliationError, ContentPinReconciliationReport, ContentPinReconciliationRuntime,
     reconcile_content_pins,

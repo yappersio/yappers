@@ -367,6 +367,39 @@ impl FilesystemBlobStore {
         })
     }
 
+    /// Completes one streamed content import (P7 5.6): verifies the stored
+    /// bytes, syncs them, then names `content_id`'s persistent pin, the
+    /// streaming counterpart of [`Self::import_pinned_ciphertext`]. The
+    /// caller holds the physical-blob barrier across this call and its own
+    /// durable pin record.
+    pub async fn record_streamed_ciphertext(
+        &self,
+        imported: ImportedCiphertext,
+        content_id: ContentId,
+    ) -> Result<StoredCiphertextBlob, BlobStoreError> {
+        let _operation = self.operations.read().await;
+        self.refuse_condemned(imported.hash).await?;
+        let hash = Hash::from_bytes(imported.hash.into_bytes());
+        match self
+            .inner
+            .blobs()
+            .status(hash)
+            .await
+            .map_err(|error| BlobStoreError::upstream("verify streamed content", error))?
+        {
+            BlobStatus::Complete { .. } => {}
+            BlobStatus::NotFound | BlobStatus::Partial { .. } => {
+                return Err(BlobStoreError::IncompleteDownload);
+            }
+        }
+        self.sync_imported_blob(hash).await?;
+        self.pin_hash(content_id, hash).await?;
+        Ok(StoredCiphertextBlob {
+            hash: imported.hash,
+            ciphertext_size: imported.ciphertext_size,
+        })
+    }
+
     pub async fn import_pinned_ciphertext(
         &self,
         path: impl AsRef<Path>,
@@ -791,6 +824,17 @@ impl FilesystemBlobStore {
         if content_id.as_bytes() == &[0; 32] {
             return Err(BlobStoreError::InvalidScopedAttachmentPin);
         }
+        self.stream_ciphertext_import()
+    }
+
+    /// Starts a streaming raw ciphertext import (P7 5.6): the caller encrypts
+    /// straight into the returned [`CiphertextSink`] on a blocking thread
+    /// while [`CiphertextImport::complete`] consumes it. No staging file and
+    /// no second ciphertext pass exist; the ciphertext hash comes from the
+    /// import itself.
+    pub fn stream_ciphertext_import(
+        &self,
+    ) -> Result<(CiphertextSink, CiphertextImport), BlobStoreError> {
         let (sender, receiver) = tokio::sync::mpsc::channel(8);
         let store = self.clone();
         let task = tokio::spawn(async move {

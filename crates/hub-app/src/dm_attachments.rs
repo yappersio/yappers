@@ -25,7 +25,7 @@
 
 use std::{
     collections::BTreeMap,
-    io::{self, Write},
+    io::{self, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError, atomic::AtomicBool},
     time::Duration,
@@ -41,29 +41,29 @@ use hub_core::{
     wire::ContentType,
 };
 use hub_crypto::{
-    ContentKey, DeviceKeyBundle, LocalMessageDirection, VerifiedContent,
-    decrypt_content_container_to_staging_cancellable,
+    ContentKey, DeviceKeyBundle, LocalMessageDirection, OsEntropy, VerifiedContent,
+    decrypt_content_container_to_staging_cancellable, encrypt_content_container_stream,
+    plaintext_content_hash,
 };
 use hub_net::{
-    BlobStoreError, CiphertextBlobReader, ContentPin, EndpointHintError, FilesystemBlobStore,
-    IrohEndpoint, IrohEndpointAddr, PreparedSpaceBlobFetch, SpaceBlobFetchPreparation,
-    VerifiedSpaceBlobDownload, endpoint_addr_from_device_route,
+    BlobStoreError, CiphertextBlobReader, CiphertextSink, ContentPin, EndpointHintError,
+    FilesystemBlobStore, IrohEndpoint, IrohEndpointAddr, PreparedSpaceBlobFetch,
+    SpaceBlobFetchPreparation, VerifiedSpaceBlobDownload, endpoint_addr_from_device_route,
 };
 use hub_store::{
     ContentPinOwnerId, ContentPinReason, ContentPinReference, ContentPinStoreError,
-    DeviceRouteSelector,
+    ContentSourceFile, ContentStagingError, DeviceRouteSelector,
 };
 use tokio_util::io::SyncIoBridge;
 use zeroize::Zeroizing;
 
 use crate::{
     AttachmentFetchIntent, AttachmentFetchIntentError, AttachmentFetchMetadata,
-    AttachmentFetchPhase, ContentContactError, ContentPreparationError, ConversationAttachment,
-    HubApp, MessageHistoryError, StateInvalidationScope,
+    AttachmentFetchPhase, ContentContactError, ConversationAttachment, HubApp, MessageHistoryError,
+    StateInvalidationScope,
     attachment_fetch_deadline::{PERSIST_DEADLINE, PLAN_DEADLINE, transfer_deadline, within},
     content_blocking::BlockingContentTask,
     content_contact::require_accepted_contact,
-    content_prepare::{StagedEncryptedContent, stage_encrypted_content},
     message_history::{conversation_attachment, open_archived},
     scoped_attachment_fetch::ScopedAttachmentFetchGuards,
 };
@@ -182,7 +182,7 @@ pub enum DirectMessageAttachmentError {
     #[error(transparent)]
     History(#[from] MessageHistoryError),
     #[error(transparent)]
-    Preparation(#[from] ContentPreparationError),
+    ContentStaging(#[from] ContentStagingError),
     #[error(transparent)]
     LocalAuthority(#[from] ContentContactError),
     #[error(transparent)]
@@ -271,7 +271,6 @@ pub async fn stage_direct_message_attachments(
     local_account: AccountId,
     peer_account_id: AccountId,
     files: Vec<DirectMessageOutgoingAttachment>,
-    temporary_directory: &Path,
     now_ms: u64,
 ) -> Result<Vec<DirectMessageAttachment>, DirectMessageAttachmentError> {
     if files.is_empty() || files.len() > DIRECT_MESSAGE_ATTACHMENTS {
@@ -280,7 +279,7 @@ pub async fn stage_direct_message_attachments(
     require_contact(app, local_account, peer_account_id)?;
     let mut staged = Vec::with_capacity(files.len());
     for file in files {
-        match stage_one(app, blobs, device, file, temporary_directory, now_ms).await {
+        match stage_one(app, blobs, device, file, now_ms).await {
             Ok(attachment) => staged.push(attachment),
             Err(error) => {
                 release_direct_message_attachments(app, &staged, now_ms);
@@ -291,34 +290,42 @@ pub async fn stage_direct_message_attachments(
     Ok(staged)
 }
 
+/// Encrypts one file straight into the blob store's import stream (P7 5.6):
+/// no staging file, no fsync and no second ciphertext hash pass. The plaintext
+/// is hashed once ahead of the stream because the container manifest precedes
+/// the chunks and the import cannot seek back.
 async fn stage_one(
     app: &HubApp,
     blobs: &FilesystemBlobStore,
     device: &DeviceKeyBundle,
     file: DirectMessageOutgoingAttachment,
-    temporary_directory: &Path,
     now_ms: u64,
 ) -> Result<DirectMessageAttachment, DirectMessageAttachmentError> {
-    let StagedEncryptedContent {
-        temporary,
+    let (sink, import) = blobs.stream_ciphertext_import()?;
+    let source_path = file.source_path.clone();
+    let task: BlockingContentTask<StreamedDirectMessageContent, DirectMessageAttachmentError> =
+        BlockingContentTask::spawn(move |_cancelled| {
+            encrypt_direct_message_attachment_to_stream(&source_path, sink)
+        });
+    let StreamedDirectMessageContent {
         encrypted,
         plaintext_bytes,
-    } = stage_encrypted_content(&file.source_path, temporary_directory).await?;
+    } = task.wait().await??;
     let content_id = encrypted.content_id();
+    let imported = import.complete().await?;
+    if imported.ciphertext_size != encrypted.ciphertext_bytes {
+        return Err(DirectMessageAttachmentError::CiphertextSizeMismatch);
+    }
     // The import and its durable pin record land together under the blob
     // barrier, so reconciliation never sees the pin alone.
     let _blob_operation = app.acquire_physical_blob_operation().await;
     let stored = blobs
-        .import_pinned_ciphertext(temporary.path(), content_id)
+        .record_streamed_ciphertext(imported, content_id)
         .await?;
     let pin = ContentPin {
         content_id,
         hash: stored.hash,
     };
-    if stored.ciphertext_size != encrypted.ciphertext_bytes {
-        let _ = blobs.remove_content_pin_if_hash(pin).await;
-        return Err(DirectMessageAttachmentError::CiphertextSizeMismatch);
-    }
     let reference = pin_reference(LocalMessageDirection::Outgoing, content_id, now_ms);
     if let Err(error) = app.store().content_pins().add_reference(
         content_id,
@@ -354,6 +361,37 @@ async fn stage_one(
         provider_device_id: device.device_id(),
         provider_device_generation: device.generation(),
         ext: Default::default(),
+    })
+}
+
+/// One file's off-executor streaming encryption result: the container's own
+/// identity and ciphertext size, and its plain file byte count.
+struct StreamedDirectMessageContent {
+    encrypted: hub_crypto::EncryptedContent,
+    plaintext_bytes: u64,
+}
+
+/// Runs on a blocking thread: opens `source_path`, hashes its plaintext once,
+/// then stream-encrypts it under a fresh content key straight into `sink`.
+fn encrypt_direct_message_attachment_to_stream(
+    source_path: &Path,
+    mut sink: CiphertextSink,
+) -> Result<StreamedDirectMessageContent, DirectMessageAttachmentError> {
+    let mut source = ContentSourceFile::open(source_path)?;
+    let plaintext_bytes = source.byte_len();
+    let plaintext_blake3 = plaintext_content_hash(source.reader(), plaintext_bytes)?;
+    source.reader().seek(SeekFrom::Start(0))?;
+    let mut entropy = OsEntropy;
+    let encrypted = encrypt_content_container_stream(
+        source.reader(),
+        plaintext_bytes,
+        &mut sink,
+        plaintext_blake3,
+        &mut entropy,
+    )?;
+    Ok(StreamedDirectMessageContent {
+        encrypted,
+        plaintext_bytes,
     })
 }
 

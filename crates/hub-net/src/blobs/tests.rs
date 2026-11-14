@@ -60,6 +60,43 @@ async fn a_streamed_import_dropped_before_record_names_no_pin() {
             .is_empty()
     );
     assert_eq!(store.scoped_attachment_pin(content_id).await.unwrap(), None);
+    assert!(
+        store.dirty_blob_page(None).await.unwrap().0.is_empty(),
+        "a dropped import leaves no journal entry"
+    );
+}
+
+/// P7 5.6: a DM's streaming import that is dropped before its record (a crash
+/// between import and pin) names no content pin and leaves no journal entry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dropped_dm_streamed_import_names_no_pin_or_journal() {
+    use std::io::Write as _;
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = FilesystemBlobStore::load(directory.path().join("blobs"))
+        .await
+        .unwrap();
+    let ciphertext = vec![0x42_u8; 256 * 1024];
+    let (mut sink, import) = store.stream_ciphertext_import().unwrap();
+    let written = ciphertext.clone();
+    tokio::task::spawn_blocking(move || sink.write_all(&written).unwrap())
+        .await
+        .unwrap();
+    let imported = import.complete().await.unwrap();
+    let hash = imported.hash;
+    drop(imported);
+
+    assert!(
+        store
+            .physical_pins_for_hash(PhysicalBlobHash::from_bytes(*hash.as_bytes()))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store.dirty_blob_page(None).await.unwrap().0.is_empty(),
+        "a dropped import leaves no journal entry"
+    );
 }
 
 #[tokio::test]

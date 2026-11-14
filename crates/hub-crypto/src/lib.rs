@@ -88,7 +88,8 @@ pub use content::{
     ContentCryptoError, ContentKey, EncryptedContent, MAX_SEALED_CONTENT_SOURCE_BYTES,
     SealedContentSource, SealedContentSourceError, VerifiedContent,
     decrypt_content_container_to_staging, decrypt_content_container_to_staging_cancellable,
-    encrypt_content_container, open_content_source, seal_content_source,
+    encrypt_content_container, encrypt_content_container_stream, open_content_source,
+    plaintext_content_hash, seal_content_source,
 };
 pub use device::{DeviceEncryptionKey, DeviceKeyBundle, DeviceSigningKey};
 pub use endpoint_secret::IrohEndpointSecret;
