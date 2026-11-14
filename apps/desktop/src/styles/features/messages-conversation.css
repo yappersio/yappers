@@ -331,6 +331,14 @@
   inline-size: 100%;
 }
 
+/* The field is not a second frame over the row's edit band (#146): no field surface or inset, so
+ * the text starts on the message's own column and the row's tint and start bar alone mark the
+ * edit. The plain-chrome field drops every look's field frame (primitives.css; Relay's ring skips
+ * it in relay-notch.css). */
+.hub-scope-messages-timeline.hub-part-editor > .hub-scope-text-area.hub-part-control {
+  padding: 0;
+}
+
 .hub-scope-messages-timeline.hub-part-editor-actions {
   display: flex;
   flex-wrap: wrap;
