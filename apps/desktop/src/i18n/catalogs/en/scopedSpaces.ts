@@ -668,7 +668,7 @@ export const scopedSpacesMessages = {
   joinRequestSent: "Request sent",
   joinRequestSentDetail: "The Space shows in your list while it waits for approval.",
   joinQueued: "Join queued",
-  joinQueuedDetail: "You'll join as soon as a member comes online. Keep Yappers running.",
+  joinQueuedDetail: "We'll ask again when a member comes online.",
   joinDeclined: (name: string) => `${name} declined your request`,
   openSpace: "Open",
   joinRequestsReview: "Review",

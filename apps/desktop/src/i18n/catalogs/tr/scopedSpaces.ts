@@ -640,7 +640,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   joinRequestSent: "İstek gönderildi",
   joinRequestSentDetail: "Onay beklerken Space listende görünür.",
   joinQueued: "Katılma sıraya alındı",
-  joinQueuedDetail: "Bir üye çevrimiçi olunca katılacaksın. Yappers açık kalsın.",
+  joinQueuedDetail: "Bir üye çevrimiçi olunca yeniden sorulacak.",
   joinDeclined: (name: string) => `${name} Space'i isteğini reddetti`,
   openSpace: "Aç",
   joinRequestsReview: "İncele",
