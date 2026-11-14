@@ -47,7 +47,7 @@ impl ControlsOnly {
             .unwrap()
             .iter()
             .filter_map(|control| match control {
-                StreamControl::Report { report, .. } => Some(*report),
+                StreamControl::Report { report, .. } => Some(report.clone()),
                 _ => None,
             })
             .collect()
@@ -143,6 +143,9 @@ fn report(generation: u64) -> StreamReport {
         late_frames: 0,
         decoder_queue: 0,
         decoded_frames: 0,
+        delay_ms: 0,
+        frozen_ms: 0,
+        ext: Default::default(),
     }
 }
 
@@ -187,6 +190,7 @@ fn stream_info() -> StreamInfo {
             fps: 30,
             bitrate_kbps: 2_500,
             temporal_layers: 0,
+            ext: Default::default(),
         }])
         .unwrap(),
         ext: Default::default(),
@@ -296,7 +300,7 @@ async fn budget_feedback_requires_current_authenticated_assigned_child_and_exact
         received_bytes: 0,
         ..report(7)
     };
-    hub.handle_stream_control(3, report_control(changed_duplicate));
+    hub.handle_stream_control(3, report_control(changed_duplicate.clone()));
     assert_eq!(
         hub.upload_sampler.accepted_feedback(&binding),
         Some(report(7)),
@@ -313,7 +317,7 @@ async fn budget_feedback_requires_current_authenticated_assigned_child_and_exact
     );
     let (paused, _, snapshot) = hub.upload_link(3, true).expect("paused owner remains");
     assert!(snapshot.paused);
-    hub.handle_stream_control(3, report_control(changed_duplicate));
+    hub.handle_stream_control(3, report_control(changed_duplicate.clone()));
     assert_eq!(hub.upload_sampler.accepted_feedback(&paused), None);
     hub.viewer_child(
         root.peer.peer,
@@ -432,11 +436,11 @@ async fn upload_capacity_shrink_detaches_old_root_ownership_and_reparents_the_in
         encoding: Some(0),
         max_temporal: 0,
         decoders: VideoDecoders::H264_ANNEXB,
-        h264_level: 0,
         max_height: 0,
+        ext: Default::default(),
     };
-    hub.sharer_watch(parent.peer.peer, watching);
-    hub.sharer_watch(moved.peer.peer, watching);
+    hub.sharer_watch(parent.peer.peer, watching.clone());
+    hub.sharer_watch(moved.peer.peer, watching.clone());
     assert_eq!(hub.sharer.as_ref().unwrap().tree.root_children().len(), 2);
     hub.sharer_capacity(
         moved.peer.peer,

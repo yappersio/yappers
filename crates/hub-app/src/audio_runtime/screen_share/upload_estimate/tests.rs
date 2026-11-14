@@ -48,6 +48,9 @@ fn report() -> StreamReport {
         late_frames: 0,
         decoder_queue: 0,
         decoded_frames: 0,
+        delay_ms: 0,
+        frozen_ms: 0,
+        ext: Default::default(),
     }
 }
 fn healthy(bytes: u64) -> UploadWindow {
@@ -351,7 +354,7 @@ fn write_completion_does_not_override_a_receiver_reporting_no_delivery_or_skips(
         received_bytes: 0,
         ..report()
     };
-    assert!(sampler.feedback(child.clone(), missing, start));
+    assert!(sampler.feedback(child.clone(), missing.clone(), start));
     let window = sampler.sample(
         vec![(
             child.clone(),
@@ -367,7 +370,7 @@ fn write_completion_does_not_override_a_receiver_reporting_no_delivery_or_skips(
     assert_eq!(estimate.admission_bps(), 4_000_000);
     for second in 2..=3 {
         let now = start + Duration::from_secs(second);
-        assert!(sampler.feedback(child.clone(), missing, now));
+        assert!(sampler.feedback(child.clone(), missing.clone(), now));
         let window = sampler.sample(
             vec![(
                 child.clone(),
@@ -535,7 +538,7 @@ fn receiver_pressure_blocks_a_clean_raise_without_halving_source_admission_or_gr
         let mut estimate = UploadEstimate::new(4_000_000, start);
         for second in 1..=12 {
             let now = start + Duration::from_secs(second);
-            assert!(sampler.feedback(child.clone(), report, now));
+            assert!(sampler.feedback(child.clone(), report.clone(), now));
             let window = sampler.sample(
                 vec![(
                     child.clone(),
@@ -610,7 +613,12 @@ fn an_initial_empty_report_does_not_halve_and_healthy_receipt_clears_its_silence
         ..report()
     };
     let mut estimate = UploadEstimate::new(4_000_000, start);
-    for (second, feedback) in [(1, empty), (2, report()), (3, empty), (4, report())] {
+    for (second, feedback) in [
+        (1, empty.clone()),
+        (2, report()),
+        (3, empty.clone()),
+        (4, report()),
+    ] {
         let now = start + Duration::from_secs(second);
         assert!(sampler.feedback(child.clone(), feedback, now));
         let window = sampler.sample(

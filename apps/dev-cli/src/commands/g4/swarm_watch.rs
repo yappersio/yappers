@@ -759,6 +759,7 @@ mod tests {
                         fps: 30,
                         bitrate_kbps: 2_500,
                         temporal_layers: 0,
+                        ext: Default::default(),
                     },
                 ])
                 .unwrap(),

@@ -320,7 +320,7 @@ impl UploadSampler {
         self.feedback
             .get(&(binding.serial, binding.relay))
             .filter(|feedback| feedback.binding.matches(binding))
-            .map(|feedback| feedback.report)
+            .map(|feedback| feedback.report.clone())
     }
 
     pub(super) fn reset(&mut self) {

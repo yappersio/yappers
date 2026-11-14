@@ -3,7 +3,7 @@
 
 #[path = "support/region_growth.rs"]
 mod region_growth;
-use region_growth::encode_canonical_body;
+use region_growth::{encode_canonical_body, region};
 
 use hub_core::{
     audio_media::{
@@ -12,7 +12,7 @@ use hub_core::{
         encode_encrypted_media_datagram,
     },
     bounded::BoundedVec,
-    codec::{CanonicalWireError, UnknownPart, decode_canonical_body},
+    codec::{CanonicalBody, CanonicalWireError, UnknownPart, decode_canonical_body},
     domains::{SignatureDomain, signature_preimage},
     ids::{AccountId, AudioSessionId, DeviceId, RoomChannelId, RoomId},
     limits::{
@@ -43,6 +43,7 @@ fn encoding(id: u8) -> EncodingInfo {
         fps: 30,
         bitrate_kbps: 2_500,
         temporal_layers: 2,
+        ext: Default::default(),
     }
 }
 
@@ -81,6 +82,9 @@ fn report() -> StreamReport {
         decoder_queue: 1,
         decoded_frames: 29,
         received_bytes: 300_000,
+        delay_ms: 120,
+        frozen_ms: 0,
+        ext: Default::default(),
     }
 }
 
@@ -93,8 +97,11 @@ fn controls() -> Vec<StreamControl> {
                 encoding: None,
                 max_temporal: 1,
                 decoders: VideoDecoders::VP8,
-                h264_level: 42,
                 max_height: 360,
+                ext: StreamSubscribeExtensions {
+                    h264_level: Some(42),
+                    ..StreamSubscribeExtensions::default()
+                },
             },
         },
         StreamControl::Unsubscribe {
@@ -184,6 +191,7 @@ fn controls() -> Vec<StreamControl> {
                 generation: GENERATION,
                 encoding: Some(1),
                 reason: StreamServing::UPLOAD,
+                ext: Default::default(),
             },
         },
     ]
@@ -203,6 +211,8 @@ fn origin(payload: &[u8]) -> VideoFrameOrigin {
         sequence: 17,
         depends_on: 17,
         capture_timestamp_us: 1_790_000_000_000_000,
+        // A deliberately distinct value: the Unix stamp is its own field.
+        capture_unix_us: 1_790_000_000_123_456,
         flags: VideoFrameFlags::KEYFRAME,
         codec: AudioCodecProfile::VP8,
         payload_digest: video_payload_digest(payload),
@@ -225,10 +235,7 @@ fn header() -> VideoFrameHeader {
 
 #[test]
 fn every_stream_control_round_trips_and_keeps_its_bound() {
-    assert_eq!(
-        STREAM_CONTROL_BYTES,
-        59 + hub_core::limits::SMALL_EXTENSION_BYTES
-    );
+    assert_eq!(STREAM_CONTROL_BYTES, 1_077);
     for control in controls() {
         let encoded = encode_canonical_body(&control).unwrap();
         assert!(encoded.len() <= STREAM_CONTROL_BYTES, "{control:?}");
@@ -258,6 +265,7 @@ fn every_stream_control_round_trips_and_keeps_its_bound() {
                 fps: 60,
                 bitrate_kbps: u16::MAX,
                 temporal_layers: 3,
+                ext: Default::default(),
             },
             EncodingInfo {
                 id: 1,
@@ -267,6 +275,7 @@ fn every_stream_control_round_trips_and_keeps_its_bound() {
                 fps: 60,
                 bitrate_kbps: u16::MAX,
                 temporal_layers: 3,
+                ext: Default::default(),
             },
             EncodingInfo {
                 id: 2,
@@ -276,6 +285,7 @@ fn every_stream_control_round_trips_and_keeps_its_bound() {
                 fps: 60,
                 bitrate_kbps: u16::MAX,
                 temporal_layers: 3,
+                ext: Default::default(),
             },
         ])
         .unwrap(),
@@ -291,7 +301,7 @@ fn every_stream_control_round_trips_and_keeps_its_bound() {
         info: maximal_info,
     })
     .unwrap();
-    assert_eq!(encoded.len(), 53);
+    assert_eq!(encoded.len(), 56);
     assert!(encoded.len() <= STREAM_CONTROL_BYTES);
     assert_eq!(
         StreamControl::Info {
@@ -336,7 +346,10 @@ fn stream_control_tags_are_open_and_codes_closed() {
             encoding: Some(2),
             max_temporal: 2,
             decoders: VideoDecoders::VP8,
-            h264_level: 51,
+            ext: StreamSubscribeExtensions {
+                h264_level: Some(51),
+                ..StreamSubscribeExtensions::default()
+            },
             max_height: 720,
         },
     };
@@ -402,7 +415,10 @@ fn unknown_decoder_and_flag_bits_are_kept_and_mean_nothing() {
             encoding: Some(0),
             max_temporal: 1,
             decoders: newer,
-            h264_level: 31,
+            ext: StreamSubscribeExtensions {
+                h264_level: Some(31),
+                ..StreamSubscribeExtensions::default()
+            },
             max_height: 360,
         },
     };
@@ -602,7 +618,10 @@ fn stream_controls_reject_what_is_out_of_bounds() {
                 encoding: None,
                 max_temporal: 3,
                 decoders: VideoDecoders::VP8,
-                h264_level: 0,
+                ext: StreamSubscribeExtensions {
+                    h264_level: Some(0),
+                    ..StreamSubscribeExtensions::default()
+                },
                 max_height: 0,
             },
         },
@@ -612,6 +631,7 @@ fn stream_controls_reject_what_is_out_of_bounds() {
                 generation: GENERATION,
                 encoding: None,
                 reason: 0,
+                ext: Default::default(),
             },
         },
         StreamControl::Capacity {
@@ -668,11 +688,11 @@ fn stream_controls_reject_what_is_out_of_bounds() {
 fn a_signed_frame_round_trips_and_names_its_payload() {
     assert_eq!(
         VIDEO_FRAME_ORIGIN_BYTES,
-        176 + hub_core::limits::SMALL_EXTENSION_BYTES
+        186 + hub_core::limits::SMALL_EXTENSION_BYTES
     );
     assert_eq!(
         VIDEO_FRAME_ENVELOPE_BYTES,
-        258 + hub_core::limits::SMALL_EXTENSION_BYTES
+        268 + hub_core::limits::SMALL_EXTENSION_BYTES
     );
     assert_eq!(
         VIDEO_FRAME_PAYLOAD_MAX_BYTES + VIDEO_FRAME_ENVELOPE_BYTES,
@@ -684,9 +704,9 @@ fn a_signed_frame_round_trips_and_names_its_payload() {
         sequence: u64::MAX,
         depends_on: u64::MAX,
         capture_timestamp_us: u64::MAX,
+        capture_unix_us: u64::MAX,
         ..origin(&payload)
     };
-    assert_eq!(encode_canonical_body(&maximal).unwrap().len(), 174);
     assert!(encode_canonical_body(&maximal).unwrap().len() <= VIDEO_FRAME_ORIGIN_BYTES);
     // The sharer signs the origin under its own domain.
     assert_eq!(
@@ -1093,7 +1113,10 @@ fn a_track_code_this_build_does_not_know_decodes_and_is_ignored() {
                 encoding: Some(0),
                 max_temporal: 0,
                 decoders: VideoDecoders::H264_ANNEXB,
-                h264_level: 31,
+                ext: StreamSubscribeExtensions {
+                    h264_level: Some(31),
+                    ..StreamSubscribeExtensions::default()
+                },
                 max_height: 360,
             },
         },
@@ -1135,5 +1158,266 @@ fn the_camera_info_rides_the_dm_and_voice_link_carriers() {
     assert_eq!(
         decode_canonical_body::<hub_core::voice_link::VoiceLinkFrame>(&encoded).unwrap(),
         frame
+    );
+}
+
+/// MD-08: the stream bodies that gained an extension region keep an unknown
+/// even field and refuse an unknown odd one, and the subscribe's per-codec
+/// limit is the typed, even field 2.
+#[test]
+fn a_stream_info_with_full_regions_reaches_the_exact_control_bound() {
+    // A maximal EncodingInfo: its 13-byte core, then a region of 254 entry
+    // bytes framed by a two-byte length = 256.
+    let mut core = postcard::to_allocvec(&EncodingInfo {
+        id: 0,
+        codec: AudioCodecProfile::from_code(0xffff).unwrap(),
+        width: 4_096,
+        height: 4_096,
+        fps: 60,
+        bitrate_kbps: u16::MAX,
+        temporal_layers: 3,
+        ext: Default::default(),
+    })
+    .unwrap();
+    assert_eq!(core.pop(), Some(0), "the empty region is one zero byte");
+    let mut one = core;
+    one.extend(region(60_000, 249));
+    assert_eq!(one.len(), 269);
+    let maximal: EncodingInfo = postcard::from_bytes(&one).unwrap();
+    assert_eq!(postcard::to_allocvec(&maximal).unwrap().len(), 269);
+    let encodings = BoundedVec::new(vec![
+        EncodingInfo {
+            id: 0,
+            ..maximal.clone()
+        },
+        EncodingInfo {
+            id: 1,
+            ..maximal.clone()
+        },
+        EncodingInfo { id: 2, ..maximal },
+    ])
+    .unwrap();
+    let mut info_bytes = postcard::to_allocvec(&StreamInfo {
+        generation: u64::MAX,
+        sound: true,
+        encodings,
+        ext: Default::default(),
+    })
+    .unwrap();
+    assert_eq!(
+        info_bytes.pop(),
+        Some(0),
+        "the empty region is one zero byte"
+    );
+    info_bytes.extend(region(60_000, 249));
+    assert_eq!(info_bytes.len(), 10 + 1 + 1 + 3 * 269 + 256);
+    let maximal_info: StreamInfo = postcard::from_bytes(&info_bytes).unwrap();
+    assert_eq!(
+        postcard::to_allocvec(&maximal_info.ext).unwrap().len(),
+        hub_core::limits::SMALL_EXTENSION_BYTES
+    );
+    let encoded = hub_core::codec::encode_canonical_body(&StreamControl::Info {
+        track: TrackKind::SCREEN,
+        info: maximal_info,
+    })
+    .unwrap();
+    assert_eq!(encoded.len(), STREAM_CONTROL_BYTES);
+    assert_eq!(STREAM_CONTROL_BYTES, 1_077);
+}
+
+#[test]
+fn the_new_stream_regions_are_even_and_per_codec_limits_are_typed() {
+    let subscribe = StreamControl::Subscribe {
+        track: TrackKind::CAMERA,
+        request: StreamSubscribe {
+            encoding: Some(0),
+            max_temporal: 1,
+            decoders: VideoDecoders::H264_ANNEXB,
+            max_height: 720,
+            ext: StreamSubscribeExtensions {
+                h264_level: Some(42),
+                ..StreamSubscribeExtensions::default()
+            },
+        },
+    };
+    let bytes = hub_core::codec::encode_canonical_body(&subscribe).unwrap();
+    // Region: three bytes, field 2, a one-byte value.
+    assert_eq!(&bytes[bytes.len() - 4..], &[3, 2, 1, 42]);
+    let decoded = decode_canonical_body::<StreamControl>(&bytes).unwrap();
+    assert_eq!(decoded, subscribe);
+    let StreamControl::Subscribe { request, .. } = &decoded else {
+        unreachable!()
+    };
+    assert_eq!(request.ext.h264_level, Some(42));
+    // A later codec takes field 4: even, kept and re-encoded verbatim. The
+    // region's fields sort together, so rebuild it with 2 and 4.
+    let mut ignorable = bytes.clone();
+    ignorable.truncate(ignorable.len() - 4);
+    ignorable.extend_from_slice(&[6, 2, 1, 42, 4, 1, 9]);
+    let read = decode_canonical_body::<StreamControl>(&ignorable).unwrap();
+    let StreamControl::Subscribe { request, .. } = &read else {
+        unreachable!()
+    };
+    assert_eq!(
+        request.ext.unknown.iter().collect::<Vec<_>>(),
+        [(4, [9_u8].as_slice())]
+    );
+    assert_eq!(request.ext.h264_level, Some(42));
+    assert_eq!(
+        hub_core::codec::encode_canonical_body(&read).unwrap(),
+        ignorable
+    );
+    // A critical (odd) field this build does not know is unknown.
+    let mut critical = bytes;
+    critical.truncate(critical.len() - 4);
+    critical.extend_from_slice(&[6, 2, 1, 42, 5, 1, 0]);
+    assert!(matches!(
+        decode_canonical_body::<StreamControl>(&critical),
+        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(5)))
+    ));
+
+    // Report and serving carry their region as the last body of the control.
+    for control in [
+        StreamControl::Report {
+            track: TrackKind::CAMERA,
+            report: report(),
+        },
+        StreamControl::Serving {
+            track: TrackKind::SCREEN,
+            serving: StreamServing {
+                generation: GENERATION,
+                encoding: Some(0),
+                reason: StreamServing::UPLOAD,
+                ext: Default::default(),
+            },
+        },
+    ] {
+        let bytes = hub_core::codec::encode_canonical_body(&control).unwrap();
+        let mut ignorable = bytes.clone();
+        ignorable.extend_from_slice(&[3, 4, 1, 9]);
+        let read = decode_canonical_body::<StreamControl>(&ignorable).unwrap();
+        assert_eq!(
+            hub_core::codec::encode_canonical_body(&read).unwrap(),
+            ignorable
+        );
+        let mut critical = bytes;
+        critical.extend_from_slice(&[3, 5, 1, 0]);
+        assert!(matches!(
+            decode_canonical_body::<StreamControl>(&critical),
+            Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(5)))
+        ));
+    }
+}
+
+/// MD-08: an encoding's region is nested, so its critical field makes the
+/// whole info unknown, and an even one rides through the control untouched.
+#[test]
+fn an_encoding_region_is_nested_even_and_critical_alike() {
+    // Decode just the encoding to plant an unknown field, then carry it.
+    // Postcard writes the empty region as one zero byte; replace it.
+    let mut plain = postcard::to_allocvec(&encoding(0)).unwrap();
+    assert_eq!(plain.pop(), Some(0));
+    let mut ignorable = plain.clone();
+    ignorable.extend_from_slice(&[3, 4, 1, 9]);
+    let read: EncodingInfo = postcard::from_bytes(&ignorable).unwrap();
+    assert_eq!(
+        read.ext.unknown.iter().collect::<Vec<_>>(),
+        [(4, [9_u8].as_slice())]
+    );
+    let control = StreamControl::Info {
+        track: TrackKind::SCREEN,
+        info: StreamInfo {
+            encodings: BoundedVec::new(vec![read]).unwrap(),
+            ..info()
+        },
+    };
+    let encoded = hub_core::codec::encode_canonical_body(&control).unwrap();
+    let decoded = decode_canonical_body::<StreamControl>(&encoded).unwrap();
+    assert_eq!(decoded, control);
+    let StreamControl::Info {
+        info: stream_info, ..
+    } = &decoded
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        stream_info.encodings.as_slice()[0]
+            .ext
+            .unknown
+            .iter()
+            .collect::<Vec<_>>(),
+        [(4, [9_u8].as_slice())]
+    );
+    // A critical field in a nested region makes the containing control
+    // unknown alike.
+    let mut critical = plain;
+    critical.extend_from_slice(&[3, 5, 1, 0]);
+    let nested: EncodingInfo = postcard::from_bytes(&critical).unwrap();
+    let nested = StreamControl::Info {
+        track: TrackKind::SCREEN,
+        info: StreamInfo {
+            encodings: BoundedVec::new(vec![nested]).unwrap(),
+            ..info()
+        },
+    };
+    assert!(matches!(
+        nested.validate_nested_regions(),
+        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(5)))
+    ));
+    assert!(matches!(
+        hub_core::codec::encode_canonical_body(&nested),
+        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(5)))
+    ));
+}
+
+/// MD-08: delay and frozen time are carried in the report and do not change
+/// its shape rules; a maximal report still fits the control bound.
+#[test]
+fn a_report_carries_delay_and_freeze_inside_the_control_bound() {
+    let maximal = StreamReport {
+        received_frames: u16::MAX,
+        late_frames: u16::MAX,
+        decoded_frames: u16::MAX,
+        received_bytes: u32::MAX,
+        delay_ms: u16::MAX,
+        frozen_ms: u16::MAX,
+        ..report()
+    };
+    let control = StreamControl::Report {
+        track: TrackKind::SCREEN,
+        report: maximal,
+    };
+    let encoded = hub_core::codec::encode_canonical_body(&control).unwrap();
+    assert!(encoded.len() <= STREAM_CONTROL_BYTES);
+    let decoded = decode_canonical_body::<StreamControl>(&encoded).unwrap();
+    assert_eq!(decoded, control);
+    let StreamControl::Report { report, .. } = decoded else {
+        unreachable!()
+    };
+    assert_eq!(report.delay_ms, u16::MAX);
+    assert_eq!(report.frozen_ms, u16::MAX);
+    // Shape stays about the interval and the frame counts.
+    for broken in [
+        StreamReport {
+            interval_ms: 0,
+            ..report.clone()
+        },
+        StreamReport {
+            received_frames: 10,
+            decoded_frames: 11,
+            late_frames: 0,
+            ..report.clone()
+        },
+    ] {
+        assert!(broken.validate_shape().is_err());
+    }
+    assert!(
+        StreamReport {
+            delay_ms: u16::MAX,
+            frozen_ms: u16::MAX,
+            ..report
+        }
+        .validate_shape()
+        .is_ok()
     );
 }

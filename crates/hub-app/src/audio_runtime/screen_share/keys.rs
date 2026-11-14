@@ -399,6 +399,7 @@ mod tests {
             sequence,
             depends_on: if sequence == 0 { 0 } else { sequence - 1 },
             capture_timestamp_us: sequence,
+            capture_unix_us: 1,
             flags: if sequence == 0 {
                 VideoFrameFlags::KEYFRAME
             } else {

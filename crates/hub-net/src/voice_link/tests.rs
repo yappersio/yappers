@@ -13,8 +13,9 @@ use hub_core::{
     limits::{MEDIA_KEY_GRANT_LIFETIME_MS, STREAM_MAX_UNI_STREAMS, VOICE_LINK_FRAME_BYTES},
     message::MessageType,
     video_media::{
-        EncodingInfo, EncryptedVideoFrame, StreamControl, StreamInfo, StreamSubscribe, TrackKind,
-        VideoDecoders, VideoFrameError, VideoFrameFlags, VideoFrameHeader,
+        EncodingInfo, EncryptedVideoFrame, StreamControl, StreamInfo, StreamSubscribe,
+        StreamSubscribeExtensions, TrackKind, VideoDecoders, VideoFrameError, VideoFrameFlags,
+        VideoFrameHeader,
     },
     voice_link::{
         ForwardControl, ForwardDetachReason, ForwardRefusal, SignedVoiceLinkProof,
@@ -645,6 +646,7 @@ async fn a_known_frame_holding_an_unknown_part_is_skipped_and_the_link_goes_on()
                 fps: 15,
                 bitrate_kbps: 600,
                 temporal_layers: 0,
+                ext: Default::default(),
             }])
             .unwrap(),
             ext: Default::default(),
@@ -1071,8 +1073,11 @@ async fn stream_controls_and_video_key_grants_cross_the_control_stream() {
             encoding: Some(0),
             max_temporal: 1,
             decoders: VideoDecoders::H264_ANNEXB,
-            h264_level: 42,
             max_height: 720,
+            ext: StreamSubscribeExtensions {
+                h264_level: Some(42),
+                ..StreamSubscribeExtensions::default()
+            },
         },
     };
     alice.send_stream_control(watch.clone()).await.unwrap();

@@ -960,7 +960,7 @@ impl ShareHub {
             }
             StreamControl::Report { track, report } => {
                 let _ = track;
-                self.upload_report(serial, report);
+                self.upload_report(serial, report.clone());
                 // Root's existing quality aggregation remains exactly once.
                 self.sharer_report(from, report);
             }
@@ -1004,7 +1004,7 @@ impl ShareHub {
                 self.for_viewers(from, |hub| hub.viewer_progress(from, track, progress));
             }
             StreamControl::Serving { track, serving } => {
-                self.for_viewers(from, |hub| hub.viewer_serving(from, track, serving));
+                self.for_viewers(from, |hub| hub.viewer_serving(from, track, serving.clone()));
             }
             // The link reader never decodes one; nothing to do.
             StreamControl::Unknown { .. } => {}

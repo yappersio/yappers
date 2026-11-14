@@ -66,6 +66,7 @@ fn a_newer_peers_control_is_skipped_and_a_malformed_one_ends_the_link() {
                     fps: 15,
                     bitrate_kbps: 600,
                     temporal_layers: 0,
+                    ext: Default::default(),
                 },
             ])
             .unwrap(),

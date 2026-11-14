@@ -16,7 +16,7 @@ use hub_core::{
     video_media::{
         ChildAction, ReparentReason, StreamCapacity, StreamChild, StreamControl, StreamInfo,
         StreamParent, StreamPeer, StreamProgress, StreamRefusal, StreamReparent, StreamReport,
-        StreamServing, StreamSubscribe, TrackKind, VideoDecoders,
+        StreamServing, StreamSubscribe, StreamSubscribeExtensions, TrackKind, VideoDecoders,
     },
 };
 use tokio::{sync::mpsc, time::Instant};
@@ -187,9 +187,9 @@ impl Viewer {
                 encoding: self.video.then_some(0),
                 max_temporal: 0,
                 decoders: self.decoders,
-                // M4: the page's probe reports the H.264 level and tile size.
-                h264_level: 0,
+                // M4: the page's probe reports the tile size and H.264 level.
                 max_height: 0,
+                ext: StreamSubscribeExtensions::default(),
             },
         }
     }
@@ -1128,6 +1128,10 @@ impl ShareHub {
             decoder_queue: viewer.decoder_queue,
             decoded_frames: 0,
             received_bytes: viewer.received_bytes,
+            // M3: the viewer's playout floor and freeze counter report here.
+            delay_ms: 0,
+            frozen_ms: 0,
+            ext: Default::default(),
         };
         let track = viewer.track;
         viewer.received_frames = 0;
@@ -1173,7 +1177,13 @@ impl ShareHub {
         };
 
         let report_parent = viewer.parent.flatten().filter(|parent| *parent != sharer);
-        self.send_to(sharer, StreamControl::Report { track, report });
+        self.send_to(
+            sharer,
+            StreamControl::Report {
+                track,
+                report: report.clone(),
+            },
+        );
         if let Some(parent) = report_parent {
             // Same existing shape, current assigned parent only; old parents
             // ignore it and are never credited as clean without feedback.

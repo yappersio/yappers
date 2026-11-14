@@ -45,7 +45,7 @@ use crate::{
     bounded::BoundedVec,
     codec::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, UnknownPart,
-        decode_canonical_body, encode_canonical_body, private,
+        decode_canonical_body, encode_canonical_body, extensions, private,
     },
     ids::{AccountId, AudioSessionId, DeviceId, RoomChannelId, RoomId},
     limits::{
@@ -305,21 +305,35 @@ impl<'de> Deserialize<'de> for TrackKind {
 
 /// A viewer asks its sharer for one track: an encoding (`None` keeps the
 /// viewer's place but sends no video), how many temporal layers it decodes,
-/// the codecs and H.264 level it decodes, and the pixel height of its tile as
-/// a hint for the publisher's main size.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// the codecs it decodes, and the pixel height of its tile as a hint for the
+/// publisher's main size. Per-codec decoder limits live in the extension
+/// region, one even field per codec, so a newer codec is additive.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamSubscribe {
     pub encoding: Option<u8>,
     pub max_temporal: u8,
     pub decoders: VideoDecoders,
-    pub h264_level: u8,
     pub max_height: u16,
+    pub ext: StreamSubscribeExtensions,
+}
+
+extensions! {
+    /// P-FORWARD-COMPAT: per-codec decoder limits a publisher may ignore.
+    pub struct StreamSubscribeExtensions {
+        /// The highest H.264 `level_idc` this viewer decodes; absent or 0
+        /// means it did not report a limit. Even, so an older publisher
+        /// ignores it. Later codecs take 4 (VP9), 6 (AV1), and so on.
+        2 => h264_level: u8,
+    }
 }
 
 impl StreamSubscribe {
     pub fn validate_shape(&self) -> Result<(), VideoShapeError> {
         if self.max_temporal > 2 {
             return Err(VideoShapeError::InvalidTemporal);
+        }
+        if self.ext.encoded_len() > SMALL_EXTENSION_BYTES {
+            return Err(VideoShapeError::ExtensionTooLarge);
         }
         Ok(())
     }
@@ -328,7 +342,7 @@ impl StreamSubscribe {
 /// One encoding a publication offers: `0` is the main encoding, `1` the
 /// camera's low one. Its codec may be one this build does not know: the info
 /// still decodes, and a viewer that decodes none of its codecs cannot watch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EncodingInfo {
     pub id: u8,
     pub codec: AudioCodecProfile,
@@ -337,6 +351,7 @@ pub struct EncodingInfo {
     pub fps: u8,
     pub bitrate_kbps: u16,
     pub temporal_layers: u8,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl EncodingInfo {
@@ -354,6 +369,9 @@ impl EncodingInfo {
         }
         if self.bitrate_kbps == 0 || self.temporal_layers > 3 {
             return Err(VideoShapeError::InvalidEncoding);
+        }
+        if self.ext.encoded_len() > SMALL_EXTENSION_BYTES {
+            return Err(VideoShapeError::ExtensionTooLarge);
         }
         Ok(())
     }
@@ -430,7 +448,7 @@ impl StreamInfo {
 
 /// What a viewer saw of one encoding over one report interval, sent to the
 /// sharer about once a second.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamReport {
     pub generation: u64,
     pub encoding: u8,
@@ -444,6 +462,12 @@ pub struct StreamReport {
     /// Frames this viewer decoded in the interval.
     pub decoded_frames: u16,
     pub received_bytes: u32,
+    /// How far the newest delivered frame sat above the viewer's playout
+    /// floor, in milliseconds.
+    pub delay_ms: u16,
+    /// How long this encoding stayed frozen in the interval, in milliseconds.
+    pub frozen_ms: u16,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl StreamReport {
@@ -456,6 +480,9 @@ impl StreamReport {
             || self.decoded_frames > self.received_frames
         {
             return Err(VideoShapeError::InvalidReport);
+        }
+        if self.ext.encoded_len() > SMALL_EXTENSION_BYTES {
+            return Err(VideoShapeError::ExtensionTooLarge);
         }
         Ok(())
     }
@@ -508,7 +535,7 @@ pub struct StreamProgress {
 }
 
 /// What a viewer gets now, when a publisher lowers it from what was asked.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamServing {
     pub generation: u64,
     /// The encoding now served, `None` while the viewer keeps its place but
@@ -517,6 +544,7 @@ pub struct StreamServing {
     /// `UPLOAD` or `RELAY_BUDGET`; a code this build does not know is still
     /// a lowering it acts on.
     pub reason: u8,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl StreamServing {
@@ -527,6 +555,9 @@ impl StreamServing {
         nonzero_generation(self.generation)?;
         if self.reason == 0 {
             return Err(VideoShapeError::InvalidServing);
+        }
+        if self.ext.encoded_len() > SMALL_EXTENSION_BYTES {
+            return Err(VideoShapeError::ExtensionTooLarge);
         }
         Ok(())
     }
@@ -671,12 +702,16 @@ impl StreamControl {
         }
     }
 
-    /// This control's extension region, the last element of its encoding:
-    /// a stream info's. Every body that carries a control last hands it on.
+    /// This control's extension region, the last element of its encoding: a
+    /// subscribe's, a stream info's, a report's or a serving notice's. Every
+    /// body that carries a control last hands it on.
     #[must_use]
     pub fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         match self {
+            Self::Subscribe { request, .. } => Some(&request.ext),
             Self::Info { info, .. } => Some(&info.ext),
+            Self::Report { report, .. } => Some(&report.ext),
+            Self::Serving { serving, .. } => Some(&serving.ext),
             _ => None,
         }
     }
@@ -964,6 +999,11 @@ pub struct VideoFrameOrigin {
     /// names itself.
     pub depends_on: u64,
     pub capture_timestamp_us: u64,
+    /// The same capture on the Unix clock, in microseconds, when the
+    /// producer knows it; 0 when it does not. Sound and video use separate
+    /// capture clocks, so this one field lets a later receiver put both on
+    /// one time line without another wire change.
+    pub capture_unix_us: u64,
     pub flags: VideoFrameFlags,
     pub codec: AudioCodecProfile,
     pub payload_digest: VideoPayloadDigest,
@@ -1217,9 +1257,37 @@ fn all_zero(bytes: &[u8]) -> bool {
 impl private::Sealed for StreamControl {}
 impl CanonicalBody for StreamControl {
     /// A control of a tag this build does not know is reported here, so
-    /// every body carrying one is unknown alike, whatever follows it.
+    /// every body carrying one is unknown alike, whatever follows it. The
+    /// nested extension regions of a subscribe, an encoding, a report and a
+    /// serving notice are checked here, as their critical fields make the
+    /// whole control unknown.
     fn validate_nested_regions(&self) -> Result<(), CanonicalWireError> {
         match self {
+            Self::Subscribe { request, .. } => crate::codec::validate_nested_region(
+                &request.ext,
+                SMALL_EXTENSION_BYTES,
+                "stream-subscribe-v1",
+            ),
+            Self::Info { info, .. } => {
+                for encoding in info.encodings.as_slice() {
+                    crate::codec::validate_nested_region(
+                        &encoding.ext,
+                        SMALL_EXTENSION_BYTES,
+                        "encoding-info-v1",
+                    )?;
+                }
+                Ok(())
+            }
+            Self::Report { report, .. } => crate::codec::validate_nested_region(
+                &report.ext,
+                SMALL_EXTENSION_BYTES,
+                "stream-report-v1",
+            ),
+            Self::Serving { serving, .. } => crate::codec::validate_nested_region(
+                &serving.ext,
+                SMALL_EXTENSION_BYTES,
+                "stream-serving-v1",
+            ),
             Self::Unknown { tag } => Err(CanonicalWireError::Unknown(UnknownPart::Kind(
                 u16::from(*tag),
             ))),
@@ -1296,6 +1364,8 @@ pub enum VideoShapeError {
     InvalidTemporal,
     #[error("stream serving reason is invalid")]
     InvalidServing,
+    #[error("a nested extension region is over its cap")]
+    ExtensionTooLarge,
     #[error("a frame depends on itself or a later frame")]
     InvalidDependency,
     #[error("stream key grant is malformed")]

@@ -1357,11 +1357,11 @@ pub const VOICE_LINK_PROOF_BYTES: usize = 1 + VOICE_LINK_PROOF_UNSIGNED_BYTES + 
 /// Exact canonical `VoiceLinkReady`: V1 byte + 32-byte transcript digest = 33.
 pub const VOICE_LINK_READY_BYTES: usize = 1 + 32 + crate::limits::FRAME_EXTENSION_BYTES;
 /// Exact maximum canonical `VoiceLinkFrame`: V1 byte + tag byte + the largest
-/// kind's body, a video key carrying one maximal signed media key grant
-/// (`MEDIA_KEY_GRANT_SIGNED_BYTES`, 689) = 691. A stream control's largest
-/// body is a stream info at 313, a receiver report 34, a heartbeat 10 and a
-/// close 9.
-pub const VOICE_LINK_FRAME_BYTES: usize = 1 + 1 + MEDIA_KEY_GRANT_SIGNED_BYTES;
+/// kind's body, a stream control carrying a maximal stream info = 1,079. A
+/// video key carrying one maximal signed media key grant
+/// (`MEDIA_KEY_GRANT_SIGNED_BYTES`, 689) is smaller; a receiver report is 294,
+/// a heartbeat 10 and a close 9.
+pub const VOICE_LINK_FRAME_BYTES: usize = 1 + 1 + STREAM_CONTROL_BYTES;
 /// P-VOICE-FORWARDERS: the extension region cap of a voice link frame. A
 /// forward attachment's core (tag byte and ten-byte generation) beside it
 /// stays inside [`VOICE_LINK_FRAME_BYTES`].
@@ -1390,11 +1390,11 @@ pub const VOICE_LINK_HEARTBEAT_TIMEOUT_MS: u64 = 3 * VOICE_LINK_HEARTBEAT_INTERV
 
 /// T13 (`docs/design/screen-share.md`): exact maximum canonical
 /// `StreamControl`: tag byte + track byte + the largest kind's body, a stream
-/// info = 1 + 1 + 313 = 315. Its core is the generation's ten-byte varint,
-/// the sound byte, a one-byte encoding count and three maximal
-/// `EncodingInfo`s of 15 bytes each = 57; its extension region is the small
-/// region, 256.
-pub const STREAM_CONTROL_BYTES: usize = 1 + 1 + 57 + SMALL_EXTENSION_BYTES;
+/// info = 1 + 1 + 1,075 = 1,077. Its core is the generation's ten-byte varint,
+/// the sound byte, a one-byte encoding count and three maximal `EncodingInfo`s
+/// of 269 bytes each = 819; its own extension region is 256. A maximal
+/// `EncodingInfo` is its 13-byte core plus a 256-byte extension region.
+pub const STREAM_CONTROL_BYTES: usize = 1 + 1 + 10 + 1 + 1 + 3 * 269 + SMALL_EXTENSION_BYTES;
 /// T13: the most ciphertext one video frame carries on its stream, 2 MiB. A
 /// bigger frame is dropped and forces a keyframe.
 pub const VIDEO_FRAME_MAX_BYTES: usize = 2 * 1024 * 1024;
@@ -1405,14 +1405,14 @@ pub const VIDEO_FRAME_MAX_BYTES: usize = 2 * 1024 * 1024;
 /// = 43.
 pub const VIDEO_FRAME_HEADER_BYTES: usize = 4 + 2 + 2 + 1 + 1 + 1 + 8 + 4 + 8 + 8 + 4;
 /// T13: the most bytes of one canonical `VideoFrameOrigin`: V1 byte + 32-byte
-/// room, channel and sharer device ids + four ten-byte integers (generation,
-/// sequence, dependency and capture time) + the track, encoding and temporal
-/// bytes + the flags byte + a three-byte codec + the 32-byte payload digest =
-/// 176, then the small extension region = 432.
+/// room, channel and sharer device ids + five ten-byte integers (generation,
+/// sequence, dependency, capture time and Unix capture time) + the track,
+/// encoding and temporal bytes + the flags byte + a three-byte codec + the
+/// 32-byte payload digest = 186, then the small extension region = 442.
 pub const VIDEO_FRAME_ORIGIN_BYTES: usize =
-    1 + 3 * 32 + 4 * 10 + 3 + 1 + 3 + 32 + SMALL_EXTENSION_BYTES;
+    1 + 3 * 32 + 5 * 10 + 3 + 1 + 3 + 32 + SMALL_EXTENSION_BYTES;
 /// T13: what a sealed video frame adds to its payload: the origin's two-byte
-/// length, the origin, the sharer's 64-byte signature and the AEAD tag = 514.
+/// length, the origin, the sharer's 64-byte signature and the AEAD tag = 524.
 pub const VIDEO_FRAME_ENVELOPE_BYTES: usize =
     2 + VIDEO_FRAME_ORIGIN_BYTES + 64 + PAYLOAD_AEAD_TAG_BYTES;
 /// T13: the most bytes of one encoded video frame's payload.

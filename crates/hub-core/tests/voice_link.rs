@@ -17,7 +17,8 @@ use hub_core::{
     },
     message::MessageType,
     video_media::{
-        StreamControl, StreamRefusal, StreamServing, StreamSubscribe, TrackKind, VideoDecoders,
+        StreamControl, StreamRefusal, StreamServing, StreamSubscribe, StreamSubscribeExtensions,
+        TrackKind, VideoDecoders,
     },
     voice_link::*,
     voice_state::VoiceJoinId,
@@ -323,10 +324,7 @@ fn voice_link_bodies_meet_their_exact_bounds() {
         VOICE_LINK_READY_BYTES,
         33 + hub_core::limits::FRAME_EXTENSION_BYTES
     );
-    assert_eq!(
-        VOICE_LINK_FRAME_BYTES,
-        435 + hub_core::limits::SMALL_EXTENSION_BYTES
-    );
+    assert_eq!(VOICE_LINK_FRAME_BYTES, 1_079);
 
     let issued = 1 << 63;
     let maximal = |hello: VoiceLinkHello| VoiceLinkHello {
@@ -358,13 +356,15 @@ fn voice_link_bodies_meet_their_exact_bounds() {
     aad.grant_sequence = u64::MAX;
     aad.issued_at_ms = issued;
     aad.expires_at_ms = issued + MEDIA_KEY_GRANT_LIFETIME_MS;
+    // A maximal signed grant body: one byte of version and tag beside 433
+    // bytes of grant. The link's maximum is now a stream control.
     assert_eq!(
         encode_canonical_body(&frame(VoiceLinkFrameKind::MediaKeyGrant(
             maximal_grant.clone()
         )))
         .unwrap()
         .len(),
-        VOICE_LINK_FRAME_BYTES - hub_core::limits::SMALL_EXTENSION_BYTES
+        435
     );
     let media_key_len = encode_canonical_body(&frame(VoiceLinkFrameKind::MediaKeyGrant(
         maximal_grant.clone(),
@@ -377,7 +377,7 @@ fn voice_link_bodies_meet_their_exact_bounds() {
         .len();
     assert_eq!(video_key_len, media_key_len);
     assert!(video_key_len <= VOICE_LINK_FRAME_BYTES);
-    assert_eq!(VOICE_LINK_FRAME_BYTES, 691);
+    assert_eq!(VOICE_LINK_FRAME_BYTES, 1_079);
 
     // Trailing bytes, a later wire version and an oversize body do not decode.
     for name in ["grant.frame", "heartbeat.frame", "busy.frame"] {
@@ -807,8 +807,11 @@ fn stream_controls_ride_a_voice_link_under_their_own_tag() {
                 encoding: Some(0),
                 max_temporal: 1,
                 decoders: VideoDecoders::H264_ANNEXB | VideoDecoders::VP8,
-                h264_level: 42,
                 max_height: 720,
+                ext: StreamSubscribeExtensions {
+                    h264_level: Some(42),
+                    ..StreamSubscribeExtensions::default()
+                },
             },
         },
         StreamControl::Unsubscribe {
@@ -829,6 +832,7 @@ fn stream_controls_ride_a_voice_link_under_their_own_tag() {
                 generation: 9,
                 encoding: Some(1),
                 reason: StreamServing::UPLOAD,
+                ext: Default::default(),
             },
         },
     ];

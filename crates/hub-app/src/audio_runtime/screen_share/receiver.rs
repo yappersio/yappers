@@ -364,6 +364,7 @@ mod tests {
                 sequence.saturating_sub(1)
             },
             capture_timestamp_us: sequence,
+            capture_unix_us: 1,
             flags: if keyframe {
                 VideoFrameFlags::KEYFRAME
             } else {

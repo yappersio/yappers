@@ -110,6 +110,7 @@ impl Sharer {
                 fps: stream.fps,
                 bitrate_kbps: u16::try_from(self.rate.bitrate_bps() / 1_000).unwrap_or(u16::MAX),
                 temporal_layers: 0,
+                ext: Default::default(),
             }])
             .expect("one encoding fits"),
             ext: Default::default(),

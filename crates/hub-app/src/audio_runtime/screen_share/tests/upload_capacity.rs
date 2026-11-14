@@ -232,6 +232,9 @@ fn receiver_report(frames: u16, bytes: u32) -> StreamReport {
         late_frames: 0,
         decoder_queue: 0,
         decoded_frames: 0,
+        delay_ms: 0,
+        frozen_ms: 0,
+        ext: Default::default(),
     }
 }
 
