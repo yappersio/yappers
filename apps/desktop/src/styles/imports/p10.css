@@ -4,3 +4,4 @@
  * styles/imports/legacy.css; the rule for leaving it is stated there.
  */
 @import url("../skins/onboarding.css") layer(hub.skins);
+@import url("../features/recovery.css") layer(hub.features);

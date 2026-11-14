@@ -38,6 +38,7 @@ import { photosMessages } from "./photos";
 import { presenceMessages } from "./presence";
 import { profileMessages } from "./profile";
 import { recoveryMessages } from "./recovery";
+import { salvageMessages } from "./salvage";
 import { roleLooksMessages } from "./roleLooks";
 import { scopedSpacesMessages } from "./scopedSpaces";
 import { screenShareMessages } from "./screenShare";
@@ -91,6 +92,7 @@ export const enCatalog = {
   presence: presenceMessages,
   profile: profileMessages,
   recovery: recoveryMessages,
+  salvage: salvageMessages,
   appearance: appearanceMessages,
   ui: uiMessages,
   iconPicker: iconPickerMessages,

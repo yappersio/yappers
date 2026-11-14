@@ -107,6 +107,7 @@ export const inboxTitles = {
   downloadFailed: "İndirme tamamlanamadı",
   updateAvailable: "Güncelleme hazır",
   deliveryDegraded: "Çevrimdışı arkadaşlara teslimat gecikebilir",
+  oldDataReminder: "Eski verilerin hâlâ bu cihazda",
 };
 export const backupBuddyMessages = {
   title: "Güvenilir arkadaş",

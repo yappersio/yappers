@@ -21,6 +21,7 @@ export {
   SCENARIO_MODULE_OWNERS,
 } from "./scenarios.mjs";
 export { createScopedBackend } from "./scoped-backend.mjs";
+export { createSalvageBackend } from "./salvage-backend.mjs";
 
 /** The fixtures' ids by readable key, e.g. `previewIds.channel("tokyo", "general")`. */
 export const previewIds = {
