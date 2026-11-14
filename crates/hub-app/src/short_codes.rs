@@ -391,6 +391,8 @@ pub struct SpaceShortCode {
     pub room_id: RoomId,
     /// The invite it stands for; `None` for a join link.
     pub invite_operation_id: Option<RoomOperationId>,
+    /// The join link it stands for; `None` for an invite.
+    pub join_link_operation_id: Option<RoomOperationId>,
     /// `None`: it lives until revoked.
     pub expires_at_ms: Option<u64>,
 }
@@ -1051,6 +1053,22 @@ impl<'app> ShortCodes<'app> {
             .unwrap_or_default())
     }
 
+    /// The live Space code `code` this device shares, with the invite or join
+    /// link it stands for; `None` once it is forgotten or expired.
+    pub fn space_code(
+        &self,
+        code: &PermanentCode,
+        now_ms: u64,
+    ) -> Result<Option<SpaceShortCode>, ShortCodeUseError> {
+        let book = self.book()?;
+        Ok(book.as_ref().and_then(|book| {
+            book.space
+                .iter()
+                .find(|kept| kept.code == *code && kept.is_live(now_ms))
+                .map(space_short_code)
+        }))
+    }
+
     /// Stops sharing the Space code `code`; returns whether it was kept. Its
     /// retirement waits for [`Self::retire_pending`], which the republisher
     /// also runs each pass.
@@ -1684,6 +1702,12 @@ const fn space_short_code(kept: &KeptSpaceCode) -> SpaceShortCode {
             ShortTicketKind::SpaceInvite => Some(kept.operation_id),
             ShortTicketKind::FriendInvite
             | ShortTicketKind::SpaceJoin
+            | ShortTicketKind::Retired => None,
+        },
+        join_link_operation_id: match kept.kind {
+            ShortTicketKind::SpaceJoin => Some(kept.operation_id),
+            ShortTicketKind::FriendInvite
+            | ShortTicketKind::SpaceInvite
             | ShortTicketKind::Retired => None,
         },
         expires_at_ms: kept.expires_at_ms,

@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   addDroppedAttachments,
@@ -38,11 +38,27 @@ beforeEach(() => {
   vi.mocked(invoke).mockReset();
 });
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+/** A header as the backend decodes it. */
+function parseHeader(encoded: string): Record<string, unknown> {
+  const binary = atob(encoded);
+  return JSON.parse(new TextDecoder().decode(Uint8Array.from(binary, (character) => character.charCodeAt(0))));
+}
+
 /** A piece's header, decoded as the backend decodes it. */
 function headerOf(call: unknown[] | undefined): Record<string, unknown> {
   const options = call?.[2] as { headers: Record<string, string> };
-  const binary = atob(options.headers["x-yappers-paste"]!);
-  return JSON.parse(new TextDecoder().decode(Uint8Array.from(binary, (character) => character.charCodeAt(0))));
+  return parseHeader(options.headers["x-yappers-paste"]!);
+}
+
+/** Standard base64 of some bytes, as the Android request carries them. */
+function base64Of(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
 }
 
 const done = (value: unknown) => ({ kind: "done", selection: value });
@@ -62,6 +78,26 @@ describe("pasted files", () => {
     });
     expect(answer.generation).toBe(0);
     expect(answer.files.map((file) => file.fileName)).toEqual(["image.png", "note.txt"]);
+  });
+
+  it("sends a piece as one base64 string and its header on Android", async () => {
+    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Linux; Android 14)" });
+    vi.mocked(invoke).mockResolvedValue(done(selection));
+    const bytes = new Uint8Array([0, 1, 2, 128, 255]);
+    await stagePastedAttachment(DM, BASE, "image.png", bytes);
+    const call = vi.mocked(invoke).mock.calls[0];
+    expect(call?.[0]).toBe("stage_pasted_attachment");
+    expect(call?.length).toBe(2);
+    const body = call?.[1] as { header: string; piece: string };
+    expect(Object.keys(body).sort()).toEqual(["header", "piece"]);
+    expect(body.piece).toBe(base64Of(bytes));
+    expect(parseHeader(body.header)).toEqual({
+      target: { kind: "dm", peerAccountId: PEER_ID },
+      base: { selectionToken: SELECTION_TOKEN, generation: 2 },
+      fileName: "image.png",
+      size: 5,
+      upload: null,
+    });
   });
 
   it("sends a large paste in pieces, each later one naming the upload the first started", async () => {

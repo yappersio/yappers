@@ -16,7 +16,35 @@ pub fn unix_now_ms() -> Result<u64, ClockError> {
     let elapsed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| ClockError::BeforeEpoch)?;
-    u64::try_from(elapsed.as_millis()).map_err(|_| ClockError::Overflow)
+    let now = u64::try_from(elapsed.as_millis()).map_err(|_| ClockError::Overflow)?;
+    #[cfg(feature = "swarm-hooks")]
+    let now = shift_with_harness_offset(now);
+    Ok(now)
+}
+
+/// Runtime harness only: the offset one client's clock takes from
+/// `HUB_E2E_CLOCK_OFFSET_MS` (milliseconds, negative moves it back). A product or swarm
+/// process has no offset.
+#[cfg(feature = "swarm-hooks")]
+fn shift_with_harness_offset(now_ms: u64) -> u64 {
+    use std::sync::OnceLock;
+
+    static OFFSET: OnceLock<i64> = OnceLock::new();
+    shift(
+        now_ms,
+        *OFFSET.get_or_init(|| {
+            std::env::var("HUB_E2E_CLOCK_OFFSET_MS")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(0)
+        }),
+    )
+}
+
+/// Moves `now_ms` by `offset_ms`, saturating at zero.
+#[cfg(feature = "swarm-hooks")]
+fn shift(now_ms: u64, offset_ms: i64) -> u64 {
+    now_ms.saturating_add_signed(offset_ms)
 }
 
 /// Milliseconds in one UTC day.
@@ -54,5 +82,14 @@ mod tests {
         assert!(strict > 1_600_000_000_000);
         assert!(saturating >= strict);
         assert!(saturating - strict < 60_000);
+    }
+
+    #[cfg(feature = "swarm-hooks")]
+    #[test]
+    fn the_harness_offset_moves_a_reading_and_saturates() {
+        assert_eq!(shift(1_000, 0), 1_000);
+        assert_eq!(shift(1_000, 500), 1_500);
+        assert_eq!(shift(1_000, -500), 500);
+        assert_eq!(shift(1_000, -5_000), 0);
     }
 }

@@ -1905,6 +1905,209 @@ async fn normal_restore_service_reconnects_then_ready_keeps_the_same_endpoint() 
     .expect("the owned completion child must recover without replacing the normal endpoint");
 }
 
+/// A words restore entered through "Start empty" must still find the account view a sibling
+/// device holds: its 1 friend and its 1 Space arrive through the normal account sync once the
+/// restored device is in.
+#[cfg(windows)]
+#[tokio::test]
+async fn start_empty_finds_the_siblings_friend_and_space() {
+    use crate::service_test_support::{ACCOUNT_PASSWORD, CurrentService};
+    use hub_core::friend::FriendDisplayName;
+    use hub_crypto::{OsEntropy, VaultPassword};
+    use hub_net::EndpointMode;
+    use std::sync::Arc;
+    use std::time::Duration;
+    let service = CurrentService::new(None).await;
+    let (_owner_dir, owner, owner_node) = service.account().await;
+    let account = owner_node.identity().account_id();
+    let now = hub_core::time::unix_now_ms_saturating();
+    let device = owner_node.shared_signing_device();
+    let owner_card = owner_node.prepare_local_hub_card(&owner, now).unwrap();
+    let words = owner
+        .store()
+        .vault()
+        .unlock_root_password(
+            hub_store::VaultKey::new(account, hub_crypto::VaultRecordKind::Root),
+            &VaultPassword::new(ACCOUNT_PASSWORD),
+            now,
+        )
+        .unwrap()
+        .backup_words();
+    let space = owner
+        .scoped_rooms()
+        .create_space(&device, "Sibling Space", now)
+        .unwrap()
+        .room_id;
+    owner
+        .scoped_rooms()
+        .reconcile_space_directory_for_test(&device, now);
+    let carol = crate::friend_test_support::account::Account::new(
+        "letter advice cage absurd amount doctor acoustic avoid letter advice cage above",
+        73,
+    );
+    crate::friend_test_support::install_peer_authority(&owner, carol.id, &carol.operations);
+    crate::friend_test_support::install_peer_card(&owner, &carol.card, &carol.operations);
+    let owner_authority = owner.current_manifest_authority(account).unwrap();
+    crate::friend_test_support::install_peer_authority(
+        &carol.app,
+        account,
+        owner_authority.operations(),
+    );
+    crate::friend_test_support::install_peer_card(
+        &carol.app,
+        owner_card.card(),
+        owner_authority.operations(),
+    );
+    let owner_catalog = owner.mailbox_catalog().unwrap();
+    let discovery =
+        crate::mailbox::codes::own_discovery(owner.store(), account, "Owner", |store| {
+            owner_catalog.pin(store).map(|pin| pin.service_key())
+        })
+        .unwrap();
+    let pins = owner_catalog.clone();
+    carol
+        .app
+        .store()
+        .mailbox()
+        .cache_request_discovery(
+            carol.id,
+            &hub_core::codec::CanonicalBytes::from_value(&discovery).unwrap(),
+            |store| pins.pin(store).map(|pin| pin.service_key()),
+        )
+        .unwrap();
+    let requested = carol
+        .app
+        .friend_authoring()
+        .request(
+            carol.device.as_ref(),
+            carol.app.current_manifest_authority(carol.id).unwrap(),
+            &carol.card,
+            owner_card.card(),
+            FriendDisplayName::new("Carol".to_owned()).unwrap(),
+            now,
+            &mut OsEntropy,
+        )
+        .unwrap();
+    crate::friend_test_support::admit_request(
+        &owner,
+        &device,
+        &requested.request,
+        &carol.operations,
+        now + 1,
+    )
+    .unwrap();
+    owner.rebuild_account_view(account).unwrap();
+    owner
+        .friend_authoring()
+        .accept(
+            device.as_ref(),
+            owner_authority,
+            owner_card.card(),
+            carol.id,
+            requested.request_id,
+            now + 2,
+            &mut OsEntropy,
+        )
+        .unwrap();
+    owner.rebuild_account_view(account).unwrap();
+    assert!(
+        owner
+            .current_account_view(account)
+            .unwrap()
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .any(|contact| contact.peer_account == carol.id
+                && contact.state == hub_core::wire::ContactState::ACCEPTED)
+    );
+
+    let restore_dir = tempfile::tempdir().unwrap();
+    let restored = Arc::new(HubApp::open(Some(restore_dir.path())).unwrap());
+    service.configure(&restored);
+    let staged = restored
+        .import_account_platform_user(&words, None)
+        .await
+        .unwrap()
+        .pending()
+        .unwrap()
+        .clone();
+    let runtime =
+        crate::AccountRestoreRuntime::start(Arc::clone(&restored), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+    restored.start_account_restore_empty();
+    tokio::time::timeout(Duration::from_secs(120), async {
+        while restored.store().local_identity().unwrap().is_none() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the mailbox history authorizes the restored device");
+    assert_eq!(
+        restored
+            .store()
+            .local_identity()
+            .unwrap()
+            .unwrap()
+            .account_id(),
+        staged.account_id
+    );
+    let handoff = runtime.shutdown_into_local_handoff().await.unwrap();
+    restored
+        .consume_account_restore_local_handoff(handoff)
+        .unwrap();
+
+    owner
+        .mailbox_resources
+        .close_from(owner_node.endpoint().id());
+    owner_node.shutdown().await;
+    owner
+        .unlock_app_password(VaultPassword::new(ACCOUNT_PASSWORD), now)
+        .await
+        .unwrap();
+    let owner_runtime =
+        crate::AccountNetworkRuntime::start(Arc::clone(&owner), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+    let restored_runtime =
+        crate::AccountNetworkRuntime::start(Arc::clone(&restored), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+    tokio::time::timeout(Duration::from_secs(120), async {
+        loop {
+            let view = restored.current_account_view(account).unwrap();
+            let has_friend = view
+                .snapshot
+                .id_body
+                .contacts
+                .as_slice()
+                .iter()
+                .any(|contact| {
+                    contact.peer_account == carol.id
+                        && contact.state == hub_core::wire::ContactState::ACCEPTED
+                });
+            let has_space = view
+                .snapshot
+                .id_body
+                .space_directory
+                .as_slice()
+                .iter()
+                .any(|entry| entry.room_id == space);
+            if has_friend && has_space {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the restored device did not take its sibling's friend and Space");
+    restored_runtime.shutdown().await.unwrap();
+    owner_runtime.shutdown().await.unwrap();
+    service.shutdown().await;
+}
+
 /// #179 "Start empty": the person enters at once with empty local data while the old device's
 /// state is out of reach (its mailbox down). When it comes back, the restore finishes in the
 /// background and the old device's data comes in by itself: the backup it sealed installs with

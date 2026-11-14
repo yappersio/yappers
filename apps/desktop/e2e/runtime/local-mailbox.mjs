@@ -1,12 +1,45 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { rm } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
 
 // One serve-only swarm process owns both stores. stdin EOF also stops it if Node exits.
+// The directory and its ports outlive one process, so stop/start keeps the hints clients
+// already hold; the runtime root cleanup removes the directory at the end of the run.
 export async function startLocalMailbox({ directory, executable, spawnProcess = spawn,
   timeoutMs = 30_000 }) {
+  const mailbox = {
+    env: null,
+    running: false,
+    current: null,
+    async start() {
+      if (mailbox.running) return mailbox.env;
+      const entry = await spawnMailbox({ directory, executable, spawnProcess, timeoutMs });
+      mailbox.current = entry;
+      mailbox.env = {
+        HUB_MAILBOX_CATALOG: path.join(directory, "catalog.json"),
+        HUB_SWARM_MAILBOX_ENDPOINT_HINTS: entry.hints,
+      };
+      mailbox.running = true;
+      return mailbox.env;
+    },
+    async stop() {
+      if (!mailbox.running) return;
+      const entry = mailbox.current;
+      mailbox.running = false;
+      mailbox.current = null;
+      await stopMailboxProcess(entry);
+    },
+    async restart() {
+      await mailbox.stop();
+      return mailbox.start();
+    },
+  };
+  await mailbox.start();
+  return mailbox;
+}
+
+async function spawnMailbox({ directory, executable, spawnProcess, timeoutMs }) {
   const child = spawnProcess(executable, ["--serve-local-mailbox", directory], {
     stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
   });
@@ -18,41 +51,42 @@ export async function startLocalMailbox({ directory, executable, spawnProcess = 
   child.stderr.resume();
   const lines = createInterface({ input: child.stdout });
   let timer;
-  const ready = new Promise((resolve, reject) => {
-    timer = setTimeout(() => reject(new Error("local mailbox readiness timed out")), timeoutMs);
-    lines.once("line", (line) => {
-      try {
-        const value = JSON.parse(line);
-        assert.equal(value.catalog, path.join(directory, "catalog.json"));
-        assert.equal(typeof value.hints, "string");
-        resolve(value);
-      } catch (error) { reject(error); }
-    });
-    child.once("error", reject);
-    child.once("exit", () => reject(new Error("local mailbox exited before ready")));
-  });
-  const stop = async () => {
-    child.stdin.end();
-    let deadline;
-    try {
-      await Promise.race([
-        exited,
-        new Promise((resolve) => { deadline = setTimeout(() => { child.kill(); resolve(); }, 10_000); }),
-      ]);
-      await exited;
-      await rm(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-    } finally { clearTimeout(deadline); }
-  };
   try {
-    const value = await ready;
-    return { env: { HUB_MAILBOX_CATALOG: value.catalog,
-      HUB_SWARM_MAILBOX_ENDPOINT_HINTS: value.hints }, stop };
+    const value = await new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error("local mailbox readiness timed out")), timeoutMs);
+      lines.once("line", (line) => {
+        try {
+          const ready = JSON.parse(line);
+          assert.equal(ready.catalog, path.join(directory, "catalog.json"));
+          assert.equal(typeof ready.hints, "string");
+          resolve(ready);
+        } catch (error) { reject(error); }
+      });
+      child.once("error", reject);
+      child.once("exit", () => reject(new Error("local mailbox exited before ready")));
+    });
+    return { child, exited, hints: value.hints };
   } catch (error) {
-    await stop();
+    await stopMailboxProcess({ child, exited });
     throw error;
   } finally {
     clearTimeout(timer);
     lines.close();
     child.stdout.resume();
   }
+}
+
+async function stopMailboxProcess({ child, exited }) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  child.stdin.end();
+  let deadline;
+  try {
+    await Promise.race([
+      exited,
+      new Promise((resolve) => {
+        deadline = setTimeout(() => { child.kill(); resolve(); }, 10_000);
+      }),
+    ]);
+    await exited;
+  } finally { clearTimeout(deadline); }
 }
