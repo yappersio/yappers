@@ -176,8 +176,6 @@ pub enum RelationshipPolicyError {
     InvalidSelectedBody,
     #[error("private relationship policy is missing a typed parent")]
     MissingTypedParent,
-    #[error("relationship policy owner must differ from peer")]
-    OwnerEqualsPeer,
 }
 
 impl private::Sealed for PrivateRelationshipPolicyPayload {}
