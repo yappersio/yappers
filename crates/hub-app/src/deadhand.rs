@@ -597,7 +597,9 @@ impl HubApp {
 ///
 /// A missing directory is already wiped. Anything that is not a real
 /// directory -- a file, a symlink or a junction -- is refused and never
-/// followed.
+/// followed. A store still open in this process or another one is refused
+/// before anything changes: the directory's instance lock is held until its
+/// keys are gone, so no open store can lose its credentials.
 pub async fn wipe_closed_data_dir(data_dir: &Path) -> Result<(), DeadhandError> {
     match fs::symlink_metadata(data_dir) {
         Ok(metadata) if is_real_directory(&metadata) => {}
@@ -611,8 +613,11 @@ pub async fn wipe_closed_data_dir(data_dir: &Path) -> Result<(), DeadhandError> 
         Err(source) if source.kind() == ErrorKind::NotFound => return Ok(()),
         Err(source) => return Err(io_error("read a closed data directory", data_dir, source)),
     }
+    let instance_lock = hub_store::lock_instance(data_dir).map_err(DeadhandError::Store)?;
     write_wipe_marker(data_dir)?;
-    finish_wipe(data_dir, &[]).await?;
+    destroy_keys(data_dir).await?;
+    drop(instance_lock);
+    finish_wipe_after_keys(data_dir, &[]).await?;
     match fs::remove_dir(data_dir) {
         Ok(()) => {}
         Err(source) if source.kind() == ErrorKind::NotFound => return Ok(()),
@@ -1114,6 +1119,12 @@ fn clear_wipe_incomplete(data_dir: &Path) -> Result<(), DeadhandError> {
 /// root that cannot be cleaned follows the same path instead of failing.
 async fn finish_wipe(data_dir: &Path, keep: &[&str]) -> Result<(), DeadhandError> {
     destroy_keys(data_dir).await?;
+    finish_wipe_after_keys(data_dir, keep).await
+}
+
+/// [`finish_wipe`] once the live directory's keys are gone: the remaining
+/// moved-aside keys, every file and sibling, and the marker.
+async fn finish_wipe_after_keys(data_dir: &Path, keep: &[&str]) -> Result<(), DeadhandError> {
     let mut incomplete = false;
     #[cfg(any(target_os = "android", target_os = "ios"))]
     if let Some(old) = old_mobile_store_root(data_dir) {
