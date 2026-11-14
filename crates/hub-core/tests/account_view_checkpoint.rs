@@ -17,7 +17,6 @@ use hub_core::{
         RelationshipEventId,
     },
     manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
-    relationship_store::RelationshipQuarantineFrontier,
     view::{ContactView, RelationshipEventProvenance},
     wire::{ContactState, DocumentKind, WireVersion},
 };
@@ -59,7 +58,6 @@ fn checkpoint_fixture() -> AccountViewCheckpoint {
             account_id,
             governance_heads: AccountGovernanceHeads::new(Vec::new()).unwrap(),
             source_heads,
-            quarantine: RelationshipQuarantineFrontier::empty(account_id).unwrap(),
             documents: AccountDocumentFrontiers::new(Vec::new()).unwrap(),
             peer_governance: AccountPeerGovernanceFrontiers::new(Vec::new()).unwrap(),
         },
@@ -97,10 +95,6 @@ fn account_view_checkpoint_rejects_cross_component_mismatch() {
 
     let mut checkpoint = checkpoint_fixture();
     checkpoint.snapshot.view_id = AccountViewCheckpointId::from_bytes([9; 32]);
-    assert!(encode_canonical_body(&checkpoint).is_err());
-
-    let mut checkpoint = checkpoint_fixture();
-    checkpoint.frontier.quarantine.peer_gate_count = 1;
     assert!(encode_canonical_body(&checkpoint).is_err());
 }
 

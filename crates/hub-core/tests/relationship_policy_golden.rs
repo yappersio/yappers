@@ -7,14 +7,10 @@ use std::{collections::BTreeMap, fmt::Write as _};
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::CanonicalBody,
-    ids::{AccountId, DeviceId, FriendRequestId, OperationId, RelationshipEventId},
+    ids::{AccountId, FriendRequestId, OperationId, RelationshipEventId},
     relationship_policy::{
-        ContactBlocked, ContactUnblocked, PrivateRelationshipPolicyPayload,
-        RelationshipLaneAuthorSelector, RelationshipLaneOverflowWitnessBody,
-        RelationshipLaneOverflowed, RelationshipSelectorOverflowWitnessBody,
-        RelationshipSelectorOverflowed, RequestExpired, RequestIgnored,
-        derive_relationship_lane_overflow_witness_hash,
-        derive_relationship_selector_overflow_witness_hash,
+        ContactBlocked, ContactUnblocked, PrivateRelationshipPolicyPayload, RequestExpired,
+        RequestIgnored,
     },
     wire::{PrivateRelationshipPolicyCode, WireVersion},
 };
@@ -115,74 +111,6 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         vec![event(4)],
         &mut output,
     );
-
-    let lane_witness = RelationshipLaneOverflowWitnessBody::from_candidate(
-        account(1),
-        account(2),
-        DeviceId::from_bytes([6; 32]),
-        7,
-        &(1..=70).map(event).collect::<Vec<_>>(),
-    )
-    .unwrap();
-    let lane_hash = derive_relationship_lane_overflow_witness_hash(&lane_witness).unwrap();
-    add(
-        "lane-overflow-body",
-        "lane-overflow-payload",
-        PrivateRelationshipPolicyCode::LANE_OVERFLOW,
-        &RelationshipLaneOverflowed {
-            ext: Default::default(),
-            version: WireVersion::new(),
-            event_account: account(1),
-            peer_account: account(2),
-            device_id: DeviceId::from_bytes([6; 32]),
-            device_generation: 7,
-            witness_hash: lane_hash,
-        },
-        vec![],
-        vec![],
-        &mut output,
-    );
-
-    let selector_witness = RelationshipSelectorOverflowWitnessBody::from_candidate(
-        account(1),
-        account(2),
-        &(1..=40)
-            .map(|marker| RelationshipLaneAuthorSelector {
-                device_id: DeviceId::from_bytes([marker; 32]),
-                device_generation: 1,
-            })
-            .collect::<Vec<_>>(),
-    )
-    .unwrap();
-    let selector_hash =
-        derive_relationship_selector_overflow_witness_hash(&selector_witness).unwrap();
-    add(
-        "selector-overflow-body",
-        "selector-overflow-payload",
-        PrivateRelationshipPolicyCode::SELECTOR_OVERFLOW,
-        &RelationshipSelectorOverflowed {
-            ext: Default::default(),
-            version: WireVersion::new(),
-            event_account: account(1),
-            peer_account: account(2),
-            witness_hash: selector_hash,
-        },
-        vec![],
-        vec![],
-        &mut output,
-    );
-    output.extend([
-        (
-            "lane-witness-body",
-            encode_canonical_body(&lane_witness).unwrap(),
-        ),
-        ("lane-witness-hash", lane_hash.as_bytes().to_vec()),
-        (
-            "selector-witness-body",
-            encode_canonical_body(&selector_witness).unwrap(),
-        ),
-        ("selector-witness-hash", selector_hash.as_bytes().to_vec()),
-    ]);
     output
 }
 

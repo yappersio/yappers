@@ -53,7 +53,7 @@ fn descriptor() -> RelationshipDocumentIdBody {
 
 fn relationship_event(
     marker: u8,
-    lane_seq: u16,
+    lane_seq: u32,
     previous_event_id: Option<RelationshipEventId>,
 ) -> SignedRelationshipEvent {
     let id_body = RelationshipEventIdBody {

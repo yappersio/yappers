@@ -461,6 +461,7 @@ fn store_admitted_and_verified_input_have_distinct_signature_boundaries() {
             &fixture.manifests,
             &fixture.documents,
             &BTreeMap::new(),
+            1,
         )
     };
     assert_eq!(
@@ -581,7 +582,7 @@ fn rotation_preserves_original_left_against_late_joined_and_rejoin_in_both_order
             !current.contains(&operation_id(&joined_a)),
             "ended Joined remains superseded"
         );
-        let checkpoint = prepare_rotating_account_checkpoint(None, &sources, &[]).unwrap();
+        let (checkpoint, _) = prepare_rotating_account_checkpoint(None, &sources, &[]).unwrap();
         assert_eq!(
             checkpoint.current_count,
             u64::try_from(current.len()).unwrap()
@@ -682,6 +683,7 @@ fn rotation_preserves_original_left_against_late_joined_and_rejoin_in_both_order
                     &fixture.manifests,
                     &documents,
                     &BTreeMap::from([(2, provenance.clone())]),
+                    1,
                 );
                 assert!(
                     ok_sources(&reduced).iter().any(|source| source
@@ -739,7 +741,7 @@ fn generation_three_uses_explicit_carried_origins_and_refuses_other_documents() 
     let before = fixture.account_sources(&history);
     let sources = ok_sources(&before);
     let expected = fixture.reduce(&sources, &fixture.documents).unwrap();
-    let checkpoint =
+    let (checkpoint, _) =
         prepare_rotating_account_checkpoint(None, &sources, &expected.profile().heads).unwrap();
     let origin = AccountDocumentDescriptor::account_core(fixture.account_id).unwrap();
     let container =
@@ -764,7 +766,11 @@ fn generation_three_uses_explicit_carried_origins_and_refuses_other_documents() 
         .unwrap(),
         container.body.clone(),
     );
-    let entries = vec![checkpoint_op.clone(), profiles.device_b.clone()];
+    let entries = vec![
+        checkpoint_op.clone(),
+        profiles.device_a_second.clone(),
+        profiles.device_b.clone(),
+    ];
     let save = |ops: &[SignedOp]| {
         let mut doc = AutoCommit::new();
         for op in ops {
@@ -926,6 +932,7 @@ fn generation_three_uses_explicit_carried_origins_and_refuses_other_documents() 
         &fixture.manifests,
         &catalog,
         &BTreeMap::from([(3, provenance)]),
+        1,
     );
     let compacted = reduce_account_with_rotation(
         AccountReducerInput {
@@ -1003,7 +1010,7 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
     let before = fixture.account_sources(&old_ops);
     let before_sources = ok_sources(&before);
     let before_fold = fixture.reduce(&before_sources, &documents).unwrap();
-    let checkpoint =
+    let (checkpoint, _) =
         prepare_rotating_account_checkpoint(None, &before_sources, &before_fold.profile().heads)
             .unwrap();
     assert_eq!(
@@ -1055,11 +1062,12 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
     };
     let carried = vec![
         checkpoint_op.clone(),
+        profiles.device_a_second.clone(),
         profiles.device_b.clone(),
         feature.clone(),
     ];
     let extracted = extract(&carried).unwrap().0;
-    assert_eq!(extracted.operations.len(), 3);
+    assert_eq!(extracted.operations.len(), 4);
     let provenance = RotatingCheckpointDocument::from_extracted(&container, &extracted).unwrap();
     assert_eq!(
         hub_viewbase::account_document::extract_saved_account_document(
@@ -1113,6 +1121,7 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
             &fixture.manifests,
             &documents,
             &BTreeMap::from([(2, provenance)]),
+            1,
         )
     };
     let missing = extract(std::slice::from_ref(&checkpoint_op)).unwrap().0;
@@ -1139,7 +1148,12 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
         },
     ] {
         let bad = sign_checkpoint(&wrong);
-        let entries = vec![bad.clone(), profiles.device_b.clone(), feature.clone()];
+        let entries = vec![
+            bad.clone(),
+            profiles.device_a_second.clone(),
+            profiles.device_b.clone(),
+            feature.clone(),
+        ];
         let extraction = extract(&entries).unwrap().0;
         let mut bad_full = old_ops.clone();
         bad_full.push(bad);
@@ -1305,6 +1319,7 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
             &revoked_manifests,
             &documents,
             &BTreeMap::from([(2, provenance.clone())]),
+            1,
         );
         let checkpoint = sources
             .checkpoint()

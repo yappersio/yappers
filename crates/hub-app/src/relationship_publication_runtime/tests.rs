@@ -34,8 +34,8 @@ use hub_crypto::{
 };
 use hub_store::{InboxReceiveContext, Store};
 use hub_viewbase::{
-    ManifestCatalog, RelationshipLaneInput, RelationshipLaneQuarantine, RelationshipLaneSelector,
-    reduce_relationship_lane, validate_complete_governance,
+    ManifestCatalog, RelationshipLaneInput, RelationshipLaneSelector, reduce_relationship_lane,
+    validate_complete_governance,
 };
 
 use super::*;
@@ -419,7 +419,6 @@ impl RealPair {
             events: std::slice::from_ref(&event),
             freeze_openings: &[],
             manifests: &catalog,
-            quarantine: RelationshipLaneQuarantine::default(),
         })
         .unwrap();
         let payload = FriendDecisionPayload {

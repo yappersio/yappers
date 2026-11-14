@@ -135,7 +135,7 @@ pub unsafe extern "C" fn hub_ios_push_event(payload: *const c_char, id: u64) {
     let Ok(event) = serde_json::from_slice::<Event>(bytes) else {
         return;
     };
-    tauri::async_runtime::spawn(async move {
+    crate::crash_capture::spawn_logged(async move {
         let class = match &event {
             Event::Wake { class: 2 } => PushWakeClass::CALL,
             _ => PushWakeClass::MESSAGE,

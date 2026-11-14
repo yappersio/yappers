@@ -10,7 +10,6 @@ use hub_core::{
         RelationshipCausalParents, RelationshipContactRemoved, RelationshipEventIdBody,
         RelationshipEventUnsigned, SignedRelationshipEvent, derive_relationship_event_id,
     },
-    relationship_policy::RelationshipLaneOverflowWitnessBody,
     relationship_smt::{
         RelationshipLaneFreezeOpening, RelationshipLaneHead, RelationshipLaneMap,
         derive_relationship_lane_map_key,
@@ -22,9 +21,8 @@ use hub_viewbase::{
     CompleteGovernance, ManifestCatalog, RelationshipLaneReduction, validate_complete_governance,
 };
 use hub_viewbase::{
-    RelationshipLaneBufferReason, RelationshipLaneInput, RelationshipLaneQuarantine,
-    RelationshipLaneReduceError, RelationshipLaneRejectionReason, RelationshipLaneSelector,
-    reduce_relationship_lane,
+    RelationshipLaneBufferReason, RelationshipLaneInput, RelationshipLaneReduceError,
+    RelationshipLaneRejectionReason, RelationshipLaneSelector, reduce_relationship_lane,
 };
 #[path = "relationship_lane/request.rs"]
 mod request;
@@ -49,7 +47,6 @@ fn active_lane_replay_gap_validation_and_copy_preference() {
         ],
         &[],
         &fixture.governance,
-        RelationshipLaneQuarantine::default(),
     );
     assert_eq!(accepted_ids(&reduction), vec![id(&first), id(&second)]);
     assert_eq!(
@@ -72,7 +69,6 @@ fn active_lane_replay_gap_validation_and_copy_preference() {
         ],
         &[],
         &fixture.governance,
-        RelationshipLaneQuarantine::default(),
     );
     assert!(rejected.rejected().iter().any(|item| {
         item.event_id == id(&wrong) && item.reason == RelationshipLaneRejectionReason::WrongSelector
@@ -98,12 +94,7 @@ fn active_fork_quarantine_permutations_and_count_limit() {
             .into_iter()
             .map(|index| events[index].clone())
             .collect();
-        let reduction = fixture.reduce(
-            &permuted,
-            &[],
-            &fixture.governance,
-            RelationshipLaneQuarantine::default(),
-        );
+        let reduction = fixture.reduce(&permuted, &[], &fixture.governance);
         assert_eq!(accepted_ids(&reduction), vec![id(&first)]);
         assert!(reduction.rejected().iter().all(|item| {
             item.reason == RelationshipLaneRejectionReason::Fork { divergence_seq: 2 }
@@ -113,75 +104,32 @@ fn active_fork_quarantine_permutations_and_count_limit() {
     let overflow_events: Vec<_> = (0..65)
         .map(|marker| fixture.event(1, None, marker))
         .collect();
-    let overflow = fixture.reduce(
-        &overflow_events,
-        &[],
-        &fixture.governance,
-        RelationshipLaneQuarantine::default(),
-    );
-    let quarantine = RelationshipLaneQuarantine::from_overflow_reduction(&overflow).unwrap();
-    // SAFETY: test models a row authenticated by the durable store.
-    let restored = unsafe {
-        RelationshipLaneQuarantine::restore_trusted_persisted(quarantine.witness().unwrap().clone())
-    }
-    .unwrap();
-    assert_eq!(restored, quarantine);
-    let quarantined = fixture.reduce(&events, &[], &fixture.governance, restored);
-    assert!(quarantined.accepted().is_empty());
-    assert!(quarantined.selector_evidence_present());
-    assert!(
-        quarantined
-            .rejected()
-            .iter()
-            .all(|item| { item.reason == RelationshipLaneRejectionReason::LaneOverflowQuarantine })
-    );
+    let overflow = fixture.reduce(&overflow_events, &[], &fixture.governance);
+    assert!(overflow.overflowed());
+    assert!(overflow.accepted().is_empty());
 
+    // VB-4: more events than a lane may hold deny the lane instead of refusing the input.
     let too_many = vec![first; 66];
-    assert_eq!(
-        fixture.try_reduce(
-            &too_many,
-            &[],
-            &fixture.governance,
-            RelationshipLaneQuarantine::default(),
-        ),
-        Err(RelationshipLaneReduceError::EventLimit {
-            actual: 66,
-            limit: 65
-        })
-    );
+    let denied = fixture
+        .try_reduce(&too_many, &[], &fixture.governance)
+        .unwrap();
+    assert!(denied.overflowed());
+    assert!(denied.accepted().is_empty());
+    assert!(denied.selector_evidence_present());
 }
 
 #[test]
-fn overflow_witness_is_smallest_deterministic_and_invalid_sixty_fifth_is_ignored() {
+fn an_overflowing_lane_is_denied_in_any_order_and_an_invalid_sixty_fifth_does_not_overflow() {
     let fixture = Fixture::new();
     let events: Vec<_> = (0..65)
         .map(|marker| fixture.event(1, None, marker))
         .collect();
-    let ids: Vec<_> = events.iter().map(id).collect();
-    let expected = RelationshipLaneOverflowWitnessBody::from_candidate(
-        fixture.root.account_id(),
-        fixture.peer,
-        fixture.device.device_id(),
-        1,
-        &ids,
-    )
-    .unwrap();
-    let forward = fixture.reduce(
-        &events,
-        &[],
-        &fixture.governance,
-        RelationshipLaneQuarantine::default(),
-    );
+    let forward = fixture.reduce(&events, &[], &fixture.governance);
     let mut reversed = events.clone();
     reversed.reverse();
-    let backward = fixture.reduce(
-        &reversed,
-        &[],
-        &fixture.governance,
-        RelationshipLaneQuarantine::default(),
-    );
-    assert_eq!(forward.overflow_witness(), Some(&expected));
+    let backward = fixture.reduce(&reversed, &[], &fixture.governance);
     assert_eq!(forward, backward);
+    assert!(forward.overflowed());
     assert!(forward.accepted().is_empty());
     assert!(
         forward
@@ -192,13 +140,8 @@ fn overflow_witness_is_smallest_deterministic_and_invalid_sixty_fifth_is_ignored
 
     let mut one_invalid = events;
     one_invalid[64].device_signature = tamper(one_invalid[64].device_signature);
-    let reduced = fixture.reduce(
-        &one_invalid,
-        &[],
-        &fixture.governance,
-        RelationshipLaneQuarantine::default(),
-    );
-    assert!(reduced.overflow_witness().is_none());
+    let reduced = fixture.reduce(&one_invalid, &[], &fixture.governance);
+    assert!(!reduced.overflowed());
     assert!(
         reduced
             .rejected()
@@ -216,12 +159,7 @@ fn raw_preflight_counts_duplicates_and_bounds_each_event() {
     assert!(one_size * 65 > 98_304);
     let duplicate_carrier = vec![bloated; 65];
     assert_eq!(
-        fixture.try_reduce(
-            &duplicate_carrier,
-            &[],
-            &fixture.governance,
-            RelationshipLaneQuarantine::default(),
-        ),
+        fixture.try_reduce(&duplicate_carrier, &[], &fixture.governance,),
         Err(RelationshipLaneReduceError::RawCarrierBytes {
             actual: one_size * 65,
             limit: 98_304,
@@ -235,18 +173,8 @@ fn duplicate_ranking_and_predecessor_state_are_order_independent() {
     let first = fixture.event(1, None, 1);
     let mut bad_copy = first.clone();
     bad_copy.device_signature = tamper(bad_copy.device_signature);
-    let left = fixture.reduce(
-        &[bad_copy.clone(), first.clone()],
-        &[],
-        &fixture.governance,
-        RelationshipLaneQuarantine::default(),
-    );
-    let right = fixture.reduce(
-        &[first.clone(), bad_copy],
-        &[],
-        &fixture.governance,
-        RelationshipLaneQuarantine::default(),
-    );
+    let left = fixture.reduce(&[bad_copy.clone(), first.clone()], &[], &fixture.governance);
+    let right = fixture.reduce(&[first.clone(), bad_copy], &[], &fixture.governance);
     assert_eq!(left, right);
     assert_eq!(accepted_ids(&left), vec![id(&first)]);
 
@@ -256,7 +184,6 @@ fn duplicate_ranking_and_predecessor_state_are_order_independent() {
         &[buffered_child.clone(), buffered_parent.clone()],
         &[],
         &fixture.governance,
-        RelationshipLaneQuarantine::default(),
     );
     assert!(buffered.buffered().iter().any(|item| {
         item.event_id == id(&buffered_child)
@@ -273,7 +200,6 @@ fn duplicate_ranking_and_predecessor_state_are_order_independent() {
         &[rejected_child.clone(), rejected_parent.clone()],
         &[],
         &fixture.governance,
-        RelationshipLaneQuarantine::default(),
     );
     assert!(rejected.rejected().iter().any(|item| {
         item.event_id == id(&rejected_child)
@@ -292,12 +218,7 @@ fn excess_freezes_are_inert_and_a_resolved_conflict_waits() {
     let first = fixture.event(1, None, 1);
     let head = fixture.head(&first);
     let (excess, _) = fixture.many_code_three_governance(&head, 4);
-    let reduction = fixture.reduce(
-        std::slice::from_ref(&first),
-        &[],
-        &excess,
-        RelationshipLaneQuarantine::default(),
-    );
+    let reduction = fixture.reduce(std::slice::from_ref(&first), &[], &excess);
     assert_eq!(
         reduction.rejected()[0].reason,
         RelationshipLaneRejectionReason::TooManyFreezeConstraints
@@ -307,12 +228,7 @@ fn excess_freezes_are_inert_and_a_resolved_conflict_waits() {
     assert!(state.conflicting_authorizations);
     assert!(state.conflict_resolved);
     assert!(state.authorization.is_none());
-    let waiting = fixture.reduce(
-        std::slice::from_ref(&first),
-        &[],
-        &conflict_resolved,
-        RelationshipLaneQuarantine::default(),
-    );
+    let waiting = fixture.reduce(std::slice::from_ref(&first), &[], &conflict_resolved);
     assert!(waiting.accepted().is_empty());
     assert_eq!(
         waiting.buffered()[0].reason,
@@ -329,12 +245,7 @@ fn code_three_selects_fork_and_missing_or_bad_opening_fails_closed() {
     let events = [first.clone(), left.clone(), right.clone()];
     let (governance, opening) = fixture.code_three_governance(&fixture.head(&left), 10);
 
-    let selected = fixture.reduce(
-        &events,
-        std::slice::from_ref(&opening),
-        &governance,
-        RelationshipLaneQuarantine::default(),
-    );
+    let selected = fixture.reduce(&events, std::slice::from_ref(&opening), &governance);
     assert_eq!(accepted_ids(&selected), vec![id(&first), id(&left)]);
     assert_eq!(
         selected.rejected()[0].reason,
@@ -345,19 +256,13 @@ fn code_three_selects_fork_and_missing_or_bad_opening_fails_closed() {
         std::slice::from_ref(&first),
         std::slice::from_ref(&opening),
         &fixture.governance,
-        RelationshipLaneQuarantine::default(),
     );
     assert_eq!(
         unexpected_opening.rejected()[0].reason,
         RelationshipLaneRejectionReason::InvalidFreezeOpening
     );
 
-    let missing = fixture.reduce(
-        &events,
-        &[],
-        &governance,
-        RelationshipLaneQuarantine::default(),
-    );
+    let missing = fixture.reduce(&events, &[], &governance);
     assert!(missing.accepted().is_empty());
     assert!(missing.buffered().iter().all(|item| matches!(
         item.reason,
@@ -366,12 +271,7 @@ fn code_three_selects_fork_and_missing_or_bad_opening_fails_closed() {
 
     let mut bad = opening.clone();
     bad.lane_head.peer_account = AccountId::from_bytes([88; 32]);
-    let invalid = fixture.reduce(
-        &events,
-        &[bad],
-        &governance,
-        RelationshipLaneQuarantine::default(),
-    );
+    let invalid = fixture.reduce(&events, &[bad], &governance);
     assert!(
         invalid
             .rejected()
@@ -381,32 +281,17 @@ fn code_three_selects_fork_and_missing_or_bad_opening_fails_closed() {
 
     let (divergent_governance, openings) =
         fixture.two_code_three_governance(&fixture.head(&left), &fixture.head(&right));
-    let divergent = fixture.reduce(
-        &events,
-        &openings,
-        &divergent_governance,
-        RelationshipLaneQuarantine::default(),
-    );
+    let divergent = fixture.reduce(&events, &openings, &divergent_governance);
     assert_eq!(accepted_ids(&divergent), vec![id(&first)]);
 
     let mut reversed_openings = openings.clone();
     reversed_openings.reverse();
     assert_eq!(
-        fixture.try_reduce(
-            &events,
-            &reversed_openings,
-            &divergent_governance,
-            RelationshipLaneQuarantine::default(),
-        ),
+        fixture.try_reduce(&events, &reversed_openings, &divergent_governance,),
         Err(RelationshipLaneReduceError::NonCanonicalFreezeOpenings)
     );
     assert_eq!(
-        fixture.try_reduce(
-            &events,
-            &[opening.clone(), opening.clone()],
-            &governance,
-            RelationshipLaneQuarantine::default(),
-        ),
+        fixture.try_reduce(&events, &[opening.clone(), opening.clone()], &governance,),
         Err(RelationshipLaneReduceError::NonCanonicalFreezeOpenings)
     );
 
@@ -420,7 +305,6 @@ fn code_three_selects_fork_and_missing_or_bad_opening_fails_closed() {
                 opening.clone()
             ],
             &governance,
-            RelationshipLaneQuarantine::default(),
         ),
         Err(RelationshipLaneReduceError::FreezeOpeningLimit {
             actual: 4,
@@ -434,7 +318,6 @@ fn code_three_selects_fork_and_missing_or_bad_opening_fails_closed() {
         &[first.clone(), rejected_head.clone()],
         std::slice::from_ref(&opening),
         &governance,
-        RelationshipLaneQuarantine::default(),
     );
     assert!(rejected_freeze.rejected().iter().any(|item| {
         item.event_id == id(&first)
@@ -480,41 +363,21 @@ fn a_restatement_cuts_only_lanes_without_the_removals_own_opening() {
 
     let mut both = vec![own.clone(), restated.clone()];
     both.sort_by_key(|opening| opening.revoke_governance_op_id);
-    let kept = fixture.reduce(
-        &events,
-        &both,
-        &governance,
-        RelationshipLaneQuarantine::default(),
-    );
+    let kept = fixture.reduce(&events, &both, &governance);
     assert_eq!(accepted_ids(&kept), vec![id(&first), id(&second)]);
     assert_eq!(kept.verified_freeze_openings().len(), 2);
 
-    let own_only = fixture.reduce(
-        &events,
-        std::slice::from_ref(&own),
-        &governance,
-        RelationshipLaneQuarantine::default(),
-    );
+    let own_only = fixture.reduce(&events, std::slice::from_ref(&own), &governance);
     assert_eq!(accepted_ids(&own_only), vec![id(&first), id(&second)]);
 
-    let restated_only = fixture.reduce(
-        &events,
-        std::slice::from_ref(&restated),
-        &governance,
-        RelationshipLaneQuarantine::default(),
-    );
+    let restated_only = fixture.reduce(&events, std::slice::from_ref(&restated), &governance);
     assert_eq!(accepted_ids(&restated_only), vec![id(&first)]);
     assert_eq!(
         restated_only.rejected()[0].reason,
         RelationshipLaneRejectionReason::FreezeExcluded
     );
 
-    let missing = fixture.reduce(
-        &events,
-        &[],
-        &governance,
-        RelationshipLaneQuarantine::default(),
-    );
+    let missing = fixture.reduce(&events, &[], &governance);
     assert!(missing.accepted().is_empty());
     assert!(missing.buffered().iter().all(|item| {
         item.reason
@@ -588,7 +451,6 @@ fn governance_account_mismatch_is_hard_error() {
             events: &[event],
             freeze_openings: &[],
             manifests: &fixture.catalog,
-            quarantine: RelationshipLaneQuarantine::default(),
         }),
         Err(RelationshipLaneReduceError::GovernanceAccountMismatch)
     );
@@ -646,7 +508,7 @@ impl Fixture {
 
     fn event(
         &self,
-        sequence: u16,
+        sequence: u32,
         previous: Option<RelationshipEventId>,
         marker: u8,
     ) -> SignedRelationshipEvent {
@@ -656,7 +518,7 @@ impl Fixture {
     fn event_for_peer(
         &self,
         peer: AccountId,
-        sequence: u16,
+        sequence: u32,
         previous: Option<RelationshipEventId>,
         marker: u8,
     ) -> SignedRelationshipEvent {
@@ -666,7 +528,7 @@ impl Fixture {
     fn event_with_manifest(
         &self,
         manifest_id: ManifestId,
-        sequence: u16,
+        sequence: u32,
         previous: Option<RelationshipEventId>,
         marker: u8,
     ) -> SignedRelationshipEvent {
@@ -677,7 +539,7 @@ impl Fixture {
         &self,
         manifest_id: ManifestId,
         peer: AccountId,
-        sequence: u16,
+        sequence: u32,
         previous: Option<RelationshipEventId>,
         marker: u8,
     ) -> SignedRelationshipEvent {
@@ -906,10 +768,8 @@ impl Fixture {
         events: &[SignedRelationshipEvent],
         openings: &[RelationshipLaneFreezeOpening],
         governance: &CompleteGovernance,
-        quarantine: RelationshipLaneQuarantine,
     ) -> RelationshipLaneReduction {
-        self.try_reduce(events, openings, governance, quarantine)
-            .unwrap()
+        self.try_reduce(events, openings, governance).unwrap()
     }
 
     fn try_reduce(
@@ -917,7 +777,6 @@ impl Fixture {
         events: &[SignedRelationshipEvent],
         openings: &[RelationshipLaneFreezeOpening],
         governance: &CompleteGovernance,
-        quarantine: RelationshipLaneQuarantine,
     ) -> Result<RelationshipLaneReduction, RelationshipLaneReduceError> {
         reduce_relationship_lane(RelationshipLaneInput {
             selector: self.selector(),
@@ -925,7 +784,6 @@ impl Fixture {
             events,
             freeze_openings: openings,
             manifests: &self.catalog,
-            quarantine,
         })
     }
 }

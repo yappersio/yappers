@@ -99,7 +99,6 @@ pub(super) fn signed(peer: &Peer, recipient: AccountId, id: FriendRequestId) -> 
             governance: Some(&peer.governance),
             manifests: &peer.catalog,
             freeze_openings: Arc::from([]),
-            quarantine: Default::default(),
         });
     assert!(matches!(
         reduced.status(),

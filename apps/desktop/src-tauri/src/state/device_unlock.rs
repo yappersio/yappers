@@ -141,6 +141,8 @@ impl DesktopState {
     ) -> Result<(UnlockedLocalDevice, DeviceUnlockBinding), DesktopStateError> {
         let binding = self.capture_device_unlock_binding(not_ready).await?;
         #[cfg(test)]
+        self.device_unlocks.fetch_add(1, Ordering::Relaxed);
+        #[cfg(test)]
         enter_network_operation_gate(&self.device_unlock_gates, |gates| {
             gates.before_network.clone()
         })

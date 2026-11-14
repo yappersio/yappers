@@ -18,7 +18,7 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
                 tauri::WindowEvent::Suspended => {
                     state.foreground_changed(false);
                     let app = app.clone();
-                    tauri::async_runtime::spawn_blocking(move || {
+                    crate::crash_capture::spawn_blocking_logged(move || {
                         if let Some(state) = app.try_state::<DesktopState>() {
                             state.prepare_for_background();
                         }
@@ -40,7 +40,7 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
         if let Some(state) = app.try_state::<DesktopState>() {
             let generation = state.network_change_generation();
             let app = app.clone();
-            tauri::async_runtime::spawn(async move {
+            crate::crash_capture::spawn_logged(async move {
                 app.state::<DesktopState>()
                     .notify_network_change(generation)
                     .await;
