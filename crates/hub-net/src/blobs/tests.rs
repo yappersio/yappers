@@ -29,6 +29,82 @@ async fn a_slow_space_blob_get_that_keeps_progressing_is_not_dropped() {
         .expect("a GET that keeps making progress is never dropped");
 }
 
+/// A GET that stops making progress closes its own stream; the shared
+/// connection stays open for the next GET.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_get_leaves_the_shared_connection_open() {
+    use iroh::protocol::{AcceptError, ProtocolHandler, Router};
+
+    #[derive(Debug)]
+    struct StallingBlobs;
+
+    impl ProtocolHandler for StallingBlobs {
+        async fn accept(&self, connection: iroh::endpoint::Connection) -> Result<(), AcceptError> {
+            while let Ok((send, mut recv)) = connection.accept_bi().await {
+                tokio::spawn(async move {
+                    let mut scratch = [0_u8; 1024];
+                    let _ = recv.read(&mut scratch).await;
+                    // Hold the stream open without sending: the fetcher idles.
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    drop(send);
+                });
+            }
+            Ok(())
+        }
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let receiver = FilesystemBlobStore::load(directory.path().join("receiver"))
+        .await
+        .unwrap();
+    let provider_endpoint = crate::EndpointConfig::new(
+        iroh::SecretKey::from_bytes(&[0xa1; 32]),
+        crate::EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
+    let router = Router::builder(provider_endpoint.clone())
+        .accept(iroh_blobs::ALPN, StallingBlobs)
+        .spawn();
+    let fetcher = crate::EndpointConfig::new(
+        iroh::SecretKey::from_bytes(&[0xa2; 32]),
+        crate::EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
+    let connection =
+        crate::peer_protocol::connect_alpn(&fetcher, provider_endpoint.addr(), iroh_blobs::ALPN)
+            .await
+            .unwrap();
+    let hash = CiphertextBlobHash::from_bytes([0xa3; 32]);
+    let bytes = 2 * 1024 * 1024;
+    let idle = Duration::from_millis(50);
+
+    for attempt in 0..2 {
+        let SpaceBlobSpanPreparation::Remote(span) = receiver
+            .prepare_space_blob_span(hash, bytes, 1024 * 1024, &[])
+            .await
+            .unwrap()
+        else {
+            panic!("the ciphertext is missing");
+        };
+        let error = receiver
+            .execute_space_blob_range_with_idle_timeout(connection.clone(), span.range, idle)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, BlobStoreError::SpaceBlobFetchIdleTimeout));
+        assert!(
+            connection.close_reason().is_none(),
+            "attempt {attempt} closed the shared connection"
+        );
+    }
+    router.shutdown().await.unwrap();
+    fetcher.close().await;
+    receiver.shutdown().await.unwrap();
+}
+
 /// P7 5.6: an import that finishes but is dropped before its record (a crash
 /// between import and record) has no pin to name it, so collection can take
 /// it; nothing records it as an owned single-owner blob.

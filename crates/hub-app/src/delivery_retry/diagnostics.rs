@@ -139,6 +139,7 @@ pub(super) fn classify_connect_error(error: &HubConnectError) -> (ExactDeliveryF
         HubConnectError::Timeout => (ExactDeliveryFailureStage::Timeout, 11),
         HubConnectError::Connect(_) => (ExactDeliveryFailureStage::Connect, 10),
         HubConnectError::PeerLacksProtocol(_) => (ExactDeliveryFailureStage::PeerLacksProtocol, 12),
+        HubConnectError::PoolFull => (ExactDeliveryFailureStage::Connect, 10),
     }
 }
 

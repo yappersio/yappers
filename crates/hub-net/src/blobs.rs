@@ -528,7 +528,6 @@ impl FilesystemBlobStore {
         let _operation = self.operations.read().await;
         self.begin_download(prepared.expected_hash, prepared.expected_bytes)
             .await?;
-        let stalled_connection = connection.clone();
         let progress = self
             .inner
             .remote()
@@ -540,13 +539,9 @@ impl FilesystemBlobStore {
                 prepared.get.into_request(),
             )
             .stream();
-        let result = await_space_blob_get(progress, SPACE_BLOB_GET_IDLE_TIMEOUT).await;
-        // A failed GET stops its own stream. Only an idle GET closes the
-        // connection: its stream may still be held by the provider.
-        if matches!(result, Err(BlobStoreError::SpaceBlobFetchIdleTimeout)) {
-            stalled_connection.close(1_u8.into(), b"Space Blob GET idle");
-        }
-        result?;
+        // A failed GET stops its own stream only; the shared connection is
+        // not closed because another GET may be using it.
+        await_space_blob_get(progress, SPACE_BLOB_GET_IDLE_TIMEOUT).await?;
         self.verified_space_blob_download_owned(prepared.expected_hash, prepared.expected_bytes)
             .await
     }
@@ -684,7 +679,36 @@ impl FilesystemBlobStore {
         &self,
         connection: Connection,
         range: PreparedSpaceBlobRange,
-        mut on_progress: impl FnMut(u64),
+        on_progress: impl FnMut(u64),
+    ) -> Result<(), BlobStoreError> {
+        self.execute_space_blob_range_inner(
+            connection,
+            range,
+            SPACE_BLOB_GET_IDLE_TIMEOUT,
+            on_progress,
+        )
+        .await
+    }
+
+    /// The same GET under a shorter idle timeout, for the pool test that
+    /// proves an idle GET closes its own stream and not the connection.
+    #[cfg(test)]
+    async fn execute_space_blob_range_with_idle_timeout(
+        &self,
+        connection: Connection,
+        range: PreparedSpaceBlobRange,
+        idle_timeout: Duration,
+    ) -> Result<(), BlobStoreError> {
+        self.execute_space_blob_range_inner(connection, range, idle_timeout, |_| {})
+            .await
+    }
+
+    async fn execute_space_blob_range_inner(
+        &self,
+        connection: Connection,
+        range: PreparedSpaceBlobRange,
+        idle_timeout: Duration,
+        on_progress: impl FnMut(u64),
     ) -> Result<(), BlobStoreError> {
         let _operation = self.operations.read().await;
         self.begin_download(
@@ -692,7 +716,6 @@ impl FilesystemBlobStore {
             range.expected_bytes,
         )
         .await?;
-        let stalled_connection = connection.clone();
         let progress = self
             .inner
             .remote()
@@ -704,17 +727,9 @@ impl FilesystemBlobStore {
                 range.get.into_request(),
             )
             .stream();
-        let result =
-            await_space_blob_get_with_progress(progress, SPACE_BLOB_GET_IDLE_TIMEOUT, |bytes| {
-                on_progress(bytes)
-            })
-            .await;
-        // A failed GET stops its own stream. Only an idle GET closes the
-        // connection: its stream may still be held by the provider.
-        if matches!(result, Err(BlobStoreError::SpaceBlobFetchIdleTimeout)) {
-            stalled_connection.close(1_u8.into(), b"Space Blob GET idle");
-        }
-        result
+        // A failed GET stops its own stream only; the shared connection is
+        // not closed because another GET may be using it.
+        await_space_blob_get_with_progress(progress, idle_timeout, on_progress).await
     }
 
     /// How many verified bytes of `hash` this store holds now: a running

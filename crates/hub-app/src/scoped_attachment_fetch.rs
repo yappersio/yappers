@@ -1727,6 +1727,7 @@ impl HolderSwarm {
                     ScopedAttachmentTransferError::PeerLacksProtocol
                 }
                 hub_net::AlpnConnectError::Connect(_) => ScopedAttachmentTransferError::Connect,
+                hub_net::AlpnConnectError::PoolFull => ScopedAttachmentTransferError::Connect,
             })
     }
 }
@@ -1793,6 +1794,14 @@ impl SwarmSource for HolderSwarm {
     ) -> SwarmFuture<'static, Result<SpanDelivered, HolderFailure>> {
         Box::pin(async move {
             let started = std::time::Instant::now();
+            // The session names its peer endpoint, so dial and take a stream
+            // slot before asking for a permit: the permit's 15 s life must
+            // not run out behind the provider's eight-stream limit.
+            let connection = self
+                .link(holder.endpoint_id())
+                .await
+                .map_err(HolderFailure::Transfer)?;
+            let _stream_slot = connection.stream_slot().await;
             self.pace_permit(holder).await;
             let grant = self
                 .sessions
@@ -1804,15 +1813,11 @@ impl SwarmSource for HolderSwarm {
                 )
                 .await
                 .map_err(HolderFailure::Refused)?;
-            if !grant_matches_expected(&grant, &self.expected) {
+            if !grant_matches_expected(&grant, &self.expected, holder.endpoint_id()) {
                 return Err(HolderFailure::Transfer(
                     ScopedAttachmentTransferError::GrantMismatch,
                 ));
             }
-            let connection = self
-                .link(grant.provider_endpoint_id)
-                .await
-                .map_err(HolderFailure::Transfer)?;
             let get_started = std::time::Instant::now();
             // A failed GET stops its own stream only; the pooled connection stays for the
             // holder's next span.
@@ -1881,16 +1886,18 @@ impl SwarmSource for HolderSwarm {
 }
 
 /// Whether `grant`'s own claims agree with `expected` -- the local authority
-/// -- on every field that matters: content id, ciphertext hash and
-/// ciphertext byte count. See this module's own "The reference is the
-/// authority, not the peer" doc.
+/// -- on every field that matters: content id, ciphertext hash, ciphertext
+/// byte count, and the provider endpoint the session actually reached. See
+/// this module's own "The reference is the authority, not the peer" doc.
 fn grant_matches_expected(
     grant: &ScopedAttachmentPermitGrant,
     expected: &ExpectedScopedCiphertext,
+    provider_endpoint_id: IrohEndpointId,
 ) -> bool {
     grant.grant.content_id == expected.content_id
         && grant.grant.ciphertext_blob_hash == expected.ciphertext_blob_hash
         && grant.grant.ciphertext_bytes == expected.ciphertext_bytes
+        && grant.provider_endpoint_id == provider_endpoint_id
 }
 
 /// The custody a fetched ciphertext is kept under (test round 1, T38): the

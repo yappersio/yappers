@@ -1057,7 +1057,11 @@ async fn fetch_from_device(
         hub_net::AlpnConnectError::Connect(_) => {
             DirectMessageAttachmentFetchError::ProviderUnreachable
         }
+        hub_net::AlpnConnectError::PoolFull => {
+            DirectMessageAttachmentFetchError::ProviderUnreachable
+        }
     })?;
+    let _stream_slot = connection.stream_slot().await;
     within(
         AttachmentFetchPhase::Transfer,
         transfer_deadline(ciphertext_bytes),

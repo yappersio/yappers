@@ -146,6 +146,10 @@ pub enum AlpnConnectError {
     PeerLacksProtocol(#[from] PeerLacksProtocol),
     #[error("iroh connect failed: {0}")]
     Connect(#[from] ConnectError),
+    /// Every pooled blob connection is in use and the pool will not close one
+    /// under its fetch.
+    #[error("the blob connection pool is full of connections in use")]
+    PoolFull,
 }
 
 /// Whether the peer closed the handshake with `no_application_protocol`.
