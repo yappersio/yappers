@@ -15,6 +15,9 @@ pub struct ProcessStateUsers {
     pub manifest_accounts: usize,
     /// Profile-photo owner locks still held.
     pub profile_locks: usize,
+    /// Process DHT nodes still installed; one socket and node id must not
+    /// carry account A's address and identity into account B.
+    pub dht_nodes: usize,
     /// Protocol bind test hooks not yet run (tests only).
     pub protocol_hooks: usize,
 }
@@ -25,6 +28,7 @@ impl ProcessStateUsers {
         self.manifest_peers == 0
             && self.manifest_accounts == 0
             && self.profile_locks == 0
+            && self.dht_nodes == 0
             && self.protocol_hooks == 0
     }
 }
@@ -47,6 +51,7 @@ pub async fn forget_process_state() -> Result<(), ProcessStateBusy> {
     crate::clean_image_cache().clear();
     hub_store::mailbox::requests::forget_anchor_cache();
     hub_crypto::purge_system_dek_cache().await;
+    hub_net::forget_room_gossip_state();
     crate::account_sync::forget_process_state();
     crate::account_sync_runtime::forget_warn_state();
     crate::relationship_freeze_evidence::forget_process_state();
@@ -56,6 +61,7 @@ pub async fn forget_process_state() -> Result<(), ProcessStateBusy> {
         manifest_peers: manifest.peers,
         manifest_accounts: manifest.accounts,
         profile_locks: crate::profile_photo::process_state_locks(),
+        dht_nodes: usize::from(hub_net::dht::installed().is_some()),
         #[cfg(test)]
         protocol_hooks: crate::account_protocol_server::process_state_hooks(),
         #[cfg(not(test))]

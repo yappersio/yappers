@@ -187,6 +187,14 @@ pub fn room_gossip_layout_broken() -> bool {
     layout_flag(|flag| flag.load(Ordering::Relaxed))
 }
 
+/// Clears the process-wide layout latch. A swap calls it before the next
+/// account opens: a mismatch seen while one account ran must not leave the
+/// next one without gossip. A layout that is still wrong latches again on its
+/// first message.
+pub fn forget_process_state() {
+    layout_flag(|flag| flag.store(false, Ordering::Relaxed));
+}
+
 /// Records a layout mismatch, logged on the first only.
 fn layout_mismatch<T>() -> Option<T> {
     if !layout_flag(|flag| flag.swap(true, Ordering::Relaxed)) {
@@ -1048,8 +1056,9 @@ mod tests {
     use iroh_gossip::proto::topic::Message as ProtoMessage;
 
     use super::{
-        ROOM_GOSSIP_DUPLICATE_WINDOW, graft_message, ihave_message, neighbour_message, pinned,
-        plumtree_message, proto_config, prune_message, push_message, room_gossip_layout_broken,
+        ROOM_GOSSIP_DUPLICATE_WINDOW, forget_process_state, graft_message, ihave_message,
+        neighbour_message, pinned, plumtree_message, proto_config, prune_message, push_message,
+        room_gossip_layout_broken,
     };
 
     /// net-room-mailbox #9: every message this module builds round-trips
@@ -1083,6 +1092,20 @@ mod tests {
         assert!(pinned(postcard::from_bytes::<u16>(&[]).map(|_| ())).is_none());
         assert!(room_gossip_layout_broken());
         assert!(plumtree_message(&postcard::to_allocvec(&9_u32).unwrap()).is_none());
+    }
+
+    /// A swap clears the latch for the next account; a layout that is still
+    /// wrong latches again on its first message.
+    #[test]
+    fn a_swap_clears_the_layout_latch_for_the_next_account() {
+        assert!(pinned(postcard::from_bytes::<u16>(&[]).map(|_| ())).is_none());
+        assert!(room_gossip_layout_broken());
+
+        forget_process_state();
+
+        assert!(!room_gossip_layout_broken());
+        assert!(pinned(postcard::from_bytes::<u16>(&[]).map(|_| ())).is_none());
+        assert!(room_gossip_layout_broken());
     }
 
     /// SYNC-ROBUST (PB-D): the proto runs with the PlumTree timers this
