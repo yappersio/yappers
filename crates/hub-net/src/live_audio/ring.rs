@@ -11,6 +11,11 @@
 //!
 //! A [final](CallSignal::is_final) signal ends the ring: its reader closes the
 //! connection, and its writer finishes its side and waits for that close.
+//!
+//! The first byte is the signal code. Codes 1 to 7 are known. Any other code
+//! below `0x80` is ignored and the next signal follows; a code at or above
+//! `0x80` carries a body: a postcard varint length and that many bytes, which
+//! this build skips. A later signal therefore never makes a ring malformed.
 
 use std::time::Duration;
 
@@ -79,15 +84,61 @@ impl CallSignal {
     }
 }
 
-/// Reads the next signal. Cancel-safe: a signal is one byte, so a read
-/// dropped before it completes consumes nothing.
+/// Reads the next signal. A code below `0x80` this build does not know is
+/// ignored; a code at or above `0x80` and its length-delimited body are
+/// skipped. It is not cancel-safe across an ignored frame: a read dropped
+/// after its first byte can leave the rest of that frame unread.
 pub async fn read_call_signal(control: &mut HubBiStream) -> Result<CallSignal, CallSignalError> {
-    let mut byte = [0_u8; 1];
-    match control.recv_mut().read(&mut byte).await {
-        Ok(Some(1)) => CallSignal::from_code(byte[0]).ok_or(CallSignalError::Unknown(byte[0])),
-        Ok(_) => Err(CallSignalError::Finished),
-        Err(error) => Err(CallSignalError::Read(error)),
+    loop {
+        let mut byte = [0_u8; 1];
+        match control.recv_mut().read(&mut byte).await {
+            Ok(Some(1)) => {
+                if let Some(signal) = CallSignal::from_code(byte[0]) {
+                    return Ok(signal);
+                }
+                if byte[0] < 0x80 {
+                    continue;
+                }
+                let body_len = read_varint_u32(control).await?;
+                skip_body(control, body_len).await?;
+            }
+            Ok(_) => return Err(CallSignalError::Finished),
+            Err(error) => return Err(CallSignalError::Read(error)),
+        }
     }
+}
+
+/// Reads a postcard varint `u32`.
+async fn read_varint_u32(control: &mut HubBiStream) -> Result<u32, CallSignalError> {
+    let mut value = 0_u32;
+    for shift in (0..35).step_by(7) {
+        let mut byte = [0_u8; 1];
+        match control.recv_mut().read(&mut byte).await {
+            Ok(Some(1)) => {}
+            Ok(_) => return Err(CallSignalError::Finished),
+            Err(error) => return Err(CallSignalError::Read(error)),
+        }
+        value |= u32::from(byte[0] & 0x7f) << shift;
+        if byte[0] & 0x80 == 0 {
+            return Ok(value);
+        }
+    }
+    Err(CallSignalError::MalformedBody)
+}
+
+/// Skips exactly `len` bytes of a signal body.
+async fn skip_body(control: &mut HubBiStream, len: u32) -> Result<(), CallSignalError> {
+    let mut remaining = usize::try_from(len).unwrap_or(usize::MAX);
+    let mut buffer = [0_u8; 4096];
+    while remaining > 0 {
+        let take = remaining.min(buffer.len());
+        match control.recv_mut().read(&mut buffer[..take]).await {
+            Ok(Some(read)) if read > 0 => remaining -= read,
+            Ok(_) => return Err(CallSignalError::Finished),
+            Err(error) => return Err(CallSignalError::Read(error)),
+        }
+    }
+    Ok(())
 }
 
 /// Writes one signal within [`CALL_SIGNAL_WRITE_TIMEOUT`].
@@ -106,8 +157,8 @@ pub async fn write_call_signal(
 
 #[derive(Debug, thiserror::Error)]
 pub enum CallSignalError {
-    #[error("call signal {0} is unknown")]
-    Unknown(u8),
+    #[error("call signal body length is malformed")]
+    MalformedBody,
     #[error("the peer finished the call signal stream")]
     Finished,
     #[error("call signal read failed: {0}")]
@@ -132,10 +183,31 @@ mod tests {
         CallSignal::AnsweredElsewhere,
     ];
 
+    const GOLDEN: &str = include_str!("../../../../testdata/wire-v1/call-signal-vectors.txt");
+
+    fn golden(name: &str) -> Vec<u8> {
+        let line = GOLDEN
+            .lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
+            .expect("a golden row");
+        line.split_whitespace()
+            .map(|byte| u8::from_str_radix(byte, 16).unwrap())
+            .collect()
+    }
+
     #[test]
     fn every_call_signal_round_trips_its_code() {
-        for signal in SIGNALS {
+        for (signal, name) in [
+            (CallSignal::Ringing, "ringing"),
+            (CallSignal::Busy, "busy"),
+            (CallSignal::Accept, "accept"),
+            (CallSignal::Decline, "decline"),
+            (CallSignal::Connect, "connect"),
+            (CallSignal::Cancel, "cancel"),
+            (CallSignal::AnsweredElsewhere, "answered_elsewhere"),
+        ] {
             assert_eq!(CallSignal::from_code(signal.code()), Some(signal));
+            assert_eq!(signal.code(), golden(name)[0]);
         }
         let mut codes = SIGNALS.map(CallSignal::code);
         codes.sort_unstable();
@@ -143,10 +215,16 @@ mod tests {
     }
 
     #[test]
-    fn unknown_call_signal_codes_are_refused() {
-        for code in [0, 8, 0x80, u8::MAX] {
+    fn unknown_call_signal_codes_are_ignored_not_refused() {
+        for code in [0_u8, 8, 0x7f] {
             assert_eq!(CallSignal::from_code(code), None);
         }
+        assert_eq!(golden("unknown-low"), [0x7f]);
+        // A later signal carries a varint body after a code at or above 0x80;
+        // the reader skips it and keeps the ring.
+        assert_eq!(golden("extension-header"), [0x80]);
+        assert_eq!(golden("extension-body"), [0x80, 3, 0xaa, 0xbb, 0xcc]);
+        assert_eq!(CallSignal::from_code(0x80), None);
     }
 
     #[test]
