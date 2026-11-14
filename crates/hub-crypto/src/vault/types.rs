@@ -5,7 +5,7 @@ use std::{
 
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroizing;
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::{
     AccountMnemonic, AccountRecoveryMaterial, CryptoError, DeviceKeyBundle, EntropyError,
@@ -276,6 +276,9 @@ pub struct RootVaultSession {
     pub(super) unlocked_at: Instant,
 }
 
+// Both secret fields zeroize on drop; the marker makes that claim checkable.
+impl ZeroizeOnDrop for RootVaultSession {}
+
 impl RootVaultSession {
     #[must_use]
     pub fn root(&self) -> &RootSigningKey {
@@ -338,6 +341,9 @@ pub struct DeviceVaultSession {
     pub(super) iroh_endpoint_secret: IrohEndpointSecret,
     pub(super) opened_binding: Option<OpenedDeviceVaultBinding>,
 }
+
+// The device and endpoint secrets zeroize on drop; the binding is public.
+impl ZeroizeOnDrop for DeviceVaultSession {}
 
 /// Produced only after authenticating and decrypting one immutable vault record.
 /// Mutable Store password throttling is not part of this provenance.

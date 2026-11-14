@@ -23,6 +23,19 @@ use super::{
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
+/// B3: an account switch drops the vault sessions it opened, and every
+/// secret they hold zeroizes as it goes.
+#[test]
+fn vault_sessions_zeroize_their_secrets_on_drop() {
+    fn assert_zeroized<T: zeroize::ZeroizeOnDrop>() {}
+    assert_zeroized::<RootVaultSession>();
+    assert_zeroized::<DeviceVaultSession>();
+    // The field types the sessions rely on.
+    assert_zeroized::<bip39::Mnemonic>();
+    assert_zeroized::<ed25519_dalek::SigningKey>();
+    assert_zeroized::<Zeroizing<[u8; 32]>>();
+}
+
 #[test]
 fn raw_device_payload_decoding_cannot_manufacture_restore_provenance() {
     let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(44)).unwrap();

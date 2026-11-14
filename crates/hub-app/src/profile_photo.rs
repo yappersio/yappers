@@ -65,7 +65,7 @@ use custody::PHOTO_VERIFICATIONS;
 #[cfg(test)]
 use custody::hex;
 use custody::{photo_path, verify};
-pub(crate) use custody::{read_photo, store_photo};
+pub(crate) use custody::{process_state_locks, read_photo, store_photo};
 pub(crate) use protocol::ProfilePhotoHandler;
 pub use protocol::fetch_profile_photo;
 // The account-backup exchange authorizes and dials friends exactly as photo transfers do.

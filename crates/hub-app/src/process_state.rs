@@ -1,0 +1,97 @@
+//! The process-wide state an account switch must not carry into the next
+//! account. Everything here is keyed by an account, an endpoint, a mailbox or
+//! a file path, so it belongs to the runtime that just ended.
+//!
+//! Caches are cleared; registries that hold live work are only counted. A
+//! non-zero count means a task or a guard of the old account is still alive:
+//! the switch reports it rather than pretending the process is clean.
+
+/// The process-wide users a swap found still alive.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProcessStateUsers {
+    /// Refresh guards of peers still answering.
+    pub manifest_peers: usize,
+    /// Refresh guards of accounts still refreshing.
+    pub manifest_accounts: usize,
+    /// Profile-photo owner locks still held.
+    pub profile_locks: usize,
+    /// Protocol bind test hooks not yet run (tests only).
+    pub protocol_hooks: usize,
+}
+
+impl ProcessStateUsers {
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.manifest_peers == 0
+            && self.manifest_accounts == 0
+            && self.profile_locks == 0
+            && self.protocol_hooks == 0
+    }
+}
+
+/// A swap found process-wide work of the old account still alive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("process state still holds {users:?}: the old account did not finish every task")]
+pub struct ProcessStateBusy {
+    pub users: ProcessStateUsers,
+}
+
+/// Clears every process-wide cache and drops every cached secret this crate
+/// owns, then reports any account-keyed registry that still has a live user.
+///
+/// The caller runs this at step 6 of a swap, after the old runtime's tasks
+/// have been aborted and joined. The clean-image cache is cleared; the
+/// mailbox request-anchor cache and the macOS/iOS DEK cache are dropped and
+/// zeroized. Warning rate limits and removal-bypass windows are forgotten.
+pub async fn forget_process_state() -> Result<(), ProcessStateBusy> {
+    crate::clean_image_cache().clear();
+    hub_store::mailbox::requests::forget_anchor_cache();
+    hub_crypto::purge_system_dek_cache().await;
+    crate::account_sync::forget_process_state();
+    crate::account_sync_runtime::forget_warn_state();
+    crate::relationship_freeze_evidence::forget_process_state();
+
+    let manifest = crate::manifest_refresh::manifest_refresh_process_state();
+    let users = ProcessStateUsers {
+        manifest_peers: manifest.peers,
+        manifest_accounts: manifest.accounts,
+        profile_locks: crate::profile_photo::process_state_locks(),
+        #[cfg(test)]
+        protocol_hooks: crate::account_protocol_server::process_state_hooks(),
+        #[cfg(not(test))]
+        protocol_hooks: 0,
+    };
+    if users.is_empty() {
+        Ok(())
+    } else {
+        Err(ProcessStateBusy { users })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::{CleanImage, clean_image_cache};
+
+    #[tokio::test]
+    async fn forgetting_the_process_state_clears_the_clean_image_cache() {
+        let cache = clean_image_cache();
+        cache.insert(
+            [7; 32],
+            Ok(Arc::new(CleanImage {
+                bytes: vec![1, 2, 3],
+                mime_type: "image/png",
+                width: 1,
+                height: 1,
+                first_frame_only: false,
+            })),
+        );
+        assert!(cache.held_bytes() > 0);
+
+        forget_process_state().await.unwrap();
+
+        assert_eq!(cache.held_bytes(), 0);
+    }
+}

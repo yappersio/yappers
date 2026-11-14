@@ -1621,6 +1621,13 @@ impl<K: Ord> WarnRateLimit<K> {
         }
     }
 
+    pub(crate) fn clear(&self) {
+        self.admitted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+
     pub(crate) fn admit(&self, key: K, now: Instant) -> bool {
         let mut admitted = self.admitted.lock().unwrap_or_else(PoisonError::into_inner);
         if admitted
@@ -1641,6 +1648,11 @@ impl<K: Ord> WarnRateLimit<K> {
 }
 
 static CONTACT_SKIP_WARNINGS: WarnRateLimit<(AccountId, &'static str)> = WarnRateLimit::new();
+
+/// Forgets the account-keyed warning history an account switch leaves behind.
+pub(crate) fn forget_process_state() {
+    CONTACT_SKIP_WARNINGS.clear();
+}
 
 /// Local store failures (I/O, corruption, an unreadable local view) still fail the pass;
 /// every other adoption problem belongs to that one contact.

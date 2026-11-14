@@ -70,9 +70,10 @@ pub(super) fn owner_directory(app: &HubApp, owner: AccountId) -> PathBuf {
         .join(hex(owner.as_bytes()))
 }
 
+type OwnerLocks = BTreeMap<PathBuf, std::sync::Weak<std::sync::Mutex<()>>>;
+static LOCKS: std::sync::OnceLock<std::sync::Mutex<OwnerLocks>> = std::sync::OnceLock::new();
+
 pub(super) fn owner_lock(app: &HubApp, owner: AccountId) -> Arc<std::sync::Mutex<()>> {
-    type Locks = BTreeMap<PathBuf, std::sync::Weak<std::sync::Mutex<()>>>;
-    static LOCKS: std::sync::OnceLock<std::sync::Mutex<Locks>> = std::sync::OnceLock::new();
     let mut locks = LOCKS
         .get_or_init(Default::default)
         .lock()
@@ -85,6 +86,19 @@ pub(super) fn owner_lock(app: &HubApp, owner: AccountId) -> Arc<std::sync::Mutex
     let lock = Arc::new(std::sync::Mutex::new(()));
     locks.insert(path, Arc::downgrade(&lock));
     lock
+}
+
+/// The profile-photo owner locks still held. A swap finds none: every owner
+/// that used one has dropped it.
+pub(crate) fn process_state_locks() -> usize {
+    let Some(locks) = LOCKS.get() else {
+        return 0;
+    };
+    let mut locks = locks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    locks.len()
 }
 
 pub(super) fn mark_owned(app: &HubApp, owner: AccountId) -> Result<(), ProfilePhotoError> {

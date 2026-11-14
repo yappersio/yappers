@@ -12,6 +12,7 @@ use crate::{
 };
 
 mod scheduler;
+pub(crate) use scheduler::forget_process_state as forget_warn_state;
 
 pub const MAX_ACCOUNT_SYNC_ROUTES: usize = 64;
 const COMMAND_CAPACITY: usize = 32;

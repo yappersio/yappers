@@ -17,6 +17,7 @@ mod network;
 #[cfg(test)]
 pub(crate) use network::acquire_manifest_refresh_blocking_permit;
 pub(crate) use network::drain_manifest_refresh_blocking_jobs;
+pub(crate) use network::process_state as manifest_refresh_process_state;
 
 pub use network::{
     ManifestRefreshIngress, ManifestRefreshNetworkError, ManifestRefreshRoute,
