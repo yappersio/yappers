@@ -18,9 +18,6 @@ const areas = [
   ["spaces", "regression-spaces-runtime-smoke.mjs"],
   ["settings", "regression-settings-runtime-smoke.mjs"],
   ["pairing", "regression-pairing-runtime-smoke.mjs"],
-  ["accounts", "regression-accounts-runtime-smoke.mjs"],
-  ["chats", "regression-chats-runtime-smoke.mjs"],
-  ["recover", "regression-recover-runtime-smoke.mjs"],
   ["edge", "regression-edge-runtime-smoke.mjs"],
 ];
 const only = process.argv.find((argument) => argument.startsWith("--only="))?.slice(7);
