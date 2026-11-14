@@ -284,10 +284,6 @@ export function SalvageFlowView({
       <HubButton type="button" variant="secondary" disabled={busy} onClick={onSkip}>
         {text.skip}
       </HubButton>
-    ) : phase === "completed" || phase === "unavailable" || wrongAccount || phase === "loading" ? (
-      <HubButton type="button" variant="primary" onClick={onClose}>
-        {messages.common.close}
-      </HubButton>
     ) : (
       <HubButton type="button" variant="primary" onClick={onClose}>
         {messages.common.close}
