@@ -1313,6 +1313,7 @@ async fn fetch_from_a_connected_peer(
         connections: app.blob_connection_pool().clone(),
         permit_pacing: PermitPacing::default(),
         stats: Mutex::default(),
+        asked: Mutex::default(),
     });
     let announced = app
         .scoped_rooms()
@@ -1337,17 +1338,13 @@ async fn fetch_from_a_connected_peer(
     {
         ordered[group..=position].rotate_right(1);
     }
-    asked.extend(
-        ordered
-            .iter()
-            .map(|provider| (provider.account_id(), provider.device_id())),
-    );
     let started = std::time::Instant::now();
     let held_before = blobs
         .space_blob_local_bytes(expected.ciphertext_blob_hash)
         .await
         .unwrap_or(0);
     let outcome = crate::attachment_swarm::fetch_from_holders(Arc::clone(&source), ordered).await;
+    asked.extend(source.asked_holders());
     let whole = matches!(outcome, Ok(SwarmOutcome::Whole { .. }));
     let held_after = blobs
         .space_blob_local_bytes(expected.ciphertext_blob_hash)
@@ -1551,6 +1548,9 @@ struct HolderSwarm {
     permit_pacing: PermitPacing,
     /// What its delivered spans took (#213).
     stats: Mutex<SwarmStats>,
+    /// The holders an attempt was actually spawned for, so a later attempt
+    /// only skips holders that were asked.
+    asked: Mutex<BTreeSet<(AccountId, DeviceId)>>,
 }
 
 /// The next permit request each holder session may receive (P7 5.3): one
@@ -1686,6 +1686,16 @@ impl HolderSwarm {
             "scoped attachment transfer"
         );
         app.attachment_downloads.record_transfer(transfer);
+    }
+
+    /// The holders an attempt was actually spawned for.
+    fn asked_holders(&self) -> Vec<(AccountId, DeviceId)> {
+        self.asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .copied()
+            .collect()
     }
 
     /// The pooled connection `provider_endpoint_id`'s next range rides, dialed on
@@ -1846,6 +1856,13 @@ impl SwarmSource for HolderSwarm {
     fn note_stall(&self) {
         let mut stats = self.stats.lock().unwrap_or_else(PoisonError::into_inner);
         stats.stalls = stats.stalls.saturating_add(1);
+    }
+
+    fn note_asked(&self, holder: ScopedAttachmentProvider) {
+        self.asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert((holder.account_id(), holder.device_id()));
     }
 }
 

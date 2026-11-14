@@ -11,8 +11,9 @@
 //! goes to it. A holder starts with one slot under 4 MiB, else two; two spans
 //! delivered at 1 MiB/s or more raise it to four, under 256 KiB/s or a relayed
 //! path lower it to one, and a cut stream lowers it by one (never below one).
-//! At most [`SWARM_PARALLEL_HOLDERS`] holders and [`SWARM_MAX_GETS`] GETs run at
-//! once.
+//! At most [`SWARM_PARALLEL_HOLDERS`] holders are active and [`SWARM_MAX_GETS`]
+//! GETs run at once; when an active holder is dropped, the next holder that has
+//! not been asked takes its place, as the old engine did.
 //!
 //! A delivered span updates the holder's rate, span size and slots. A failed
 //! span frees its remainder for another holder and drops the holder, except a
@@ -40,7 +41,8 @@ pub(crate) const SWARM_SPAN_MAX_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) const SWARM_MANY_GETS_FILE_BYTES: u64 = 4 * 1024 * 1024;
 /// The seconds of measured rate one span aims to carry.
 pub(crate) const SWARM_SPAN_SECONDS: u64 = 4;
-/// The most holders asked at once.
+/// The most holders active at once. A dropped holder makes room for the next
+/// holder that has not been asked.
 pub(crate) const SWARM_PARALLEL_HOLDERS: usize = 4;
 /// The most GETs one fetch runs at once (4 holders x 4 slots).
 pub(crate) const SWARM_MAX_GETS: usize = 16;
@@ -143,6 +145,10 @@ pub(crate) trait SwarmSource: Send + Sync + 'static {
 
     /// One attempt stopped making progress (P7 measurement).
     fn note_stall(&self) {}
+
+    /// `holder` was asked for a span. A holder that never got an attempt is
+    /// not marked asked.
+    fn note_asked(&self, _holder: Self::Holder) {}
 }
 
 /// Why one holder was dropped from a fetch.
@@ -165,6 +171,9 @@ pub(crate) enum SwarmOutcome<Done, Holder, F> {
 
 struct HolderState<H> {
     holder: H,
+    /// Whether this holder holds one of the [`SWARM_PARALLEL_HOLDERS`]
+    /// active places.
+    started: bool,
     slots: usize,
     active: usize,
     rate_bytes_per_second: Option<u64>,
@@ -181,6 +190,7 @@ impl<H> HolderState<H> {
     fn new(holder: H, slots: usize, span_bytes: u64) -> Self {
         Self {
             holder,
+            started: false,
             slots,
             active: 0,
             rate_bytes_per_second: None,
@@ -195,7 +205,8 @@ impl<H> HolderState<H> {
     }
 
     fn has_a_free_slot(&self, now: Instant) -> bool {
-        !self.dropped
+        self.started
+            && !self.dropped
             && self.active < self.slots
             && self.rest_until.is_none_or(|until| until <= now)
     }
@@ -218,6 +229,26 @@ impl<H> HolderState<H> {
         } else if self.delivered_spans >= 2 && rate >= SWARM_FAST_RATE_BYTES_PER_SECOND {
             self.slots = 4;
         }
+    }
+}
+
+/// Gives an active place to the next holder that has not held one yet, after
+/// a held place was dropped. At most [`SWARM_PARALLEL_HOLDERS`] holders are
+/// started at once.
+fn start_next_holder<H>(states: &mut [HolderState<H>]) {
+    if states
+        .iter()
+        .filter(|state| state.started && !state.dropped)
+        .count()
+        >= SWARM_PARALLEL_HOLDERS
+    {
+        return;
+    }
+    if let Some(state) = states
+        .iter_mut()
+        .find(|state| !state.started && !state.dropped)
+    {
+        state.started = true;
     }
 }
 
@@ -274,9 +305,11 @@ pub(crate) async fn fetch_from_holders<S: SwarmSource>(
     };
     let mut states: Vec<HolderState<S::Holder>> = holders
         .into_iter()
-        .take(SWARM_PARALLEL_HOLDERS)
         .map(|holder| HolderState::new(holder, initial_slots, first_span))
         .collect();
+    for _ in 0..SWARM_PARALLEL_HOLDERS {
+        start_next_holder(&mut states);
+    }
     let mut running: JoinSet<AttemptOutcome<S::Holder, S::Failure>> = JoinSet::new();
     let mut attempts: BTreeMap<u64, Attempt<S::Holder>> = BTreeMap::new();
     let mut in_flight: Vec<Range<u64>> = Vec::new();
@@ -332,6 +365,7 @@ pub(crate) async fn fetch_from_holders<S: SwarmSource>(
                     let task_attempt = attempt.clone();
                     attempts.insert(id, attempt);
                     let source = Arc::clone(&source);
+                    source.note_asked(states[index].holder);
                     running.spawn(run_attempt(id, planned, cancel, source, task_attempt));
                 }
             }
@@ -400,6 +434,7 @@ pub(crate) async fn fetch_from_holders<S: SwarmSource>(
                         source.note_retry();
                     }
                 }
+                start_next_holder(&mut states);
             }
             _ = steal_check.tick() => {
                 if nothing_to_hand_out {
@@ -957,7 +992,40 @@ mod tests {
         ));
     }
 
-    /// Three plans in a row that find nothing to hand out end the fetch.
+    /// Four holders without the file are replaced one at a time; the fifth
+    /// holder, which has it, completes the fetch. Before the holder cap fix
+    /// the fifth was never asked and the fetch ended exhausted.
+    #[tokio::test(start_paused = true)]
+    async fn four_non_holders_are_replaced_by_the_next_holder() {
+        let source = TestSource::new(
+            MIB,
+            &[
+                (1, Behaviour::Refuses),
+                (2, Behaviour::Refuses),
+                (3, Behaviour::Refuses),
+                (4, Behaviour::Refuses),
+                (5, Behaviour::Delivers(2 * MIB)),
+            ],
+            Duration::from_millis(10),
+        );
+        let outcome = fetch_from_holders(Arc::clone(&source), vec![1, 2, 3, 4, 5])
+            .await
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            SwarmOutcome::Whole {
+                served_by: Some(5),
+                ..
+            }
+        ));
+        let state = source.state();
+        assert_served_once(&state, MIB);
+        let asked: std::collections::BTreeSet<u8> =
+            state.asked.iter().map(|(holder, _, _)| *holder).collect();
+        assert_eq!(asked, std::collections::BTreeSet::from([1, 2, 3, 4, 5]));
+    }
+
+    /// Three empty plans in a row that find nothing to hand out end the fetch.
     #[tokio::test(start_paused = true)]
     async fn three_empty_plans_end_the_fetch() {
         let outcome = fetch_from_holders(no_progress_source(), vec![1])
