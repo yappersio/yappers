@@ -373,6 +373,13 @@ impl<'store> PairingBootstrapRepository<'store> {
             manifest.id_body.governance_heads.as_slice(),
         )?;
         apply_prepared_trusted_in_write(&write, &prepared_manifest)?;
+        // Rule G (AP-5): the joiner takes the approver's sticky anchor with the bootstrap, before
+        // its first rebuild judges any checkpoint.
+        crate::account_view::raise_core_anchor_in_write(
+            &write,
+            account_id,
+            bundle.ext.anchor_core_generation.unwrap_or(1),
+        )?;
         state::apply_checked_in_write(checked_bootstrap)?;
         write.commit()?;
         Ok(PairingBootstrapInstallOutcome::Installed)

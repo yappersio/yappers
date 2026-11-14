@@ -1462,7 +1462,7 @@ fn check_evidence_oracle(store: &Store, read: &redb::ReadTransaction, account_id
 }
 
 /// Rule G (AP-5): `new = max(stored, generation)`, never lowered or removed.
-fn raise_core_anchor_in_write(
+pub(crate) fn raise_core_anchor_in_write(
     write: &redb::WriteTransaction,
     account_id: AccountId,
     generation: u32,
