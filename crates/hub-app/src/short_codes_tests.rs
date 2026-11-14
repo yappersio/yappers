@@ -799,6 +799,7 @@ async fn a_space_code_stands_for_its_link_until_it_expires_or_is_revoked() {
         .unwrap();
     assert_eq!(shared.room_id, RoomId::from_bytes([0x11; 32]));
     assert_eq!(shared.invite_operation_id, None);
+    assert!(shared.join_link_operation_id.is_some());
     assert_eq!(shared.expires_at_ms, Some(NOW_MS + DAY_MS));
     assert_eq!(
         alice
@@ -807,6 +808,17 @@ async fn a_space_code_stands_for_its_link_until_it_expires_or_is_revoked() {
             .space_codes(shared.room_id, NOW_MS)
             .unwrap(),
         vec![shared]
+    );
+    let found = alice
+        .app
+        .short_codes()
+        .space_code(&shared.code, NOW_MS)
+        .unwrap()
+        .expect("the kept code is found by its own value");
+    assert_eq!(found, shared);
+    assert_eq!(
+        found.join_link_operation_id,
+        Some(ScopedJoinLink::parse(&link).unwrap().link_operation_id())
     );
 
     let display = shared.code.encode();

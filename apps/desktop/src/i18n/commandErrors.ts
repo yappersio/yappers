@@ -143,6 +143,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["scoped_space_limit_reached", "The Space limit is 200. Leave a Space to join another.", "En fazla 200 Space'te olabilirsin. Yenisine katılmak için birinden ayrıl."],
   ["scoped_join_links_full", "A Space can have at most 64 active links. Revoke one to create another.", "Bir Space'te en fazla 64 etkin bağlantı olabilir. Yenisini oluşturmak için birini iptal et."],
   ["scoped_join_requests_full", "The Space can't take more join requests right now. Try again later.", "Space şu an daha fazla katılma isteği alamıyor. Birazdan tekrar dene."],
+  ["join_link_unavailable", "This Space invitation no longer works. Ask for a new code.", "Bu Space daveti artık çalışmıyor. Yeni bir kod iste."],
   ["scoped_action_changed", "The Space changed during this action. Refresh it and try again.", "Bu arada Space değişti. Yenileyip tekrar dene."],
   ["scoped_audio_unavailable", "Audio devices could not be listed. Connect a microphone or speaker and try again.", "Ses cihazları bulunamadı. Mikrofon ya da hoparlör bağlayıp tekrar dene."],
   ["scoped_word_filter_blocked", "This Space's word filter blocks that message. Change the words and send it again.", "Bu Space'in kelime filtresi mesajı engelliyor. Kelimeleri değiştirip tekrar gönder."],

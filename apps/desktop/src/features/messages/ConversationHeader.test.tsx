@@ -43,4 +43,8 @@ describe("ConversationHeader's shared-content button (test round 1, T23)", () =>
     const turkish = "Payla\u{15f}\u{131}lan medya, dosya ve ba\u{11f}lant\u{131}lar";
     expect(byRole(render(false, "tr"), "button", turkish)).not.toBeNull();
   });
+
+  it("offers the peer's profile from the header's person button", () => {
+    expect(byRole(render(false), "button", "Kenji Sato's profile")).not.toBeNull();
+  });
 });
