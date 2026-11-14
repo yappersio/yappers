@@ -926,6 +926,11 @@ impl ShareHub {
             }
             LinkControl::Stream(control) => control,
         };
+        // A control naming a track this build does not know is ignored, so a
+        // later track never starts, ends or moves anything here.
+        if control.track().is_some_and(|track| !track.is_known()) {
+            return;
+        }
         match control {
             StreamControl::Info { track, info } => {
                 if !self.stream_allowed(from) {

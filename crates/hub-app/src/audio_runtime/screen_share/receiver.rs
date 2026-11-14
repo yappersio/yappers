@@ -138,7 +138,7 @@ pub(super) fn deliver(
     let Ok(frame) = ShareFrame::parse(plaintext) else {
         return;
     };
-    if !header.matches(&frame.origin) {
+    if !header.matches(&frame.origin) || !frame.origin.track.is_known() {
         return;
     }
     let frame = Arc::new(frame);
@@ -336,12 +336,15 @@ mod tests {
 
     use hub_core::{
         ids::{DeviceId, RoomChannelId, RoomId},
-        video_media::{SignedVideoFrame, VideoFrameFlags, VideoFrameOrigin, video_payload_digest},
+        video_media::{
+            SignedVideoFrame, TrackKind, VideoFrameFlags, VideoFrameHeader, VideoFrameOrigin,
+            video_payload_digest,
+        },
         wire::{AudioCodecProfile, Ed25519Signature, WireVersion},
     };
-    use tokio::time::Instant;
+    use tokio::{sync::mpsc, time::Instant};
 
-    use super::{GAP_WAIT, ReorderBuffer, Reordered};
+    use super::{GAP_WAIT, ReorderBuffer, Reordered, deliver};
     use crate::audio_runtime::screen_share::frame::ShareFrame;
 
     /// Frame `sequence` of share 7, `len` payload bytes.
@@ -387,6 +390,57 @@ mod tests {
 
     fn ready(step: &Reordered) -> Vec<u64> {
         step.ready.iter().map(|frame| frame.sequence()).collect()
+    }
+
+    /// A frame's opened header and plaintext, for [`deliver`].
+    fn opened(track: TrackKind, sequence: u64) -> (VideoFrameHeader, Vec<u8>) {
+        let payload = vec![0x42; 16];
+        let origin = VideoFrameOrigin {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            room_id: RoomId::from_bytes([1; 32]),
+            channel_id: RoomChannelId::from_bytes([2; 32]),
+            sharer_device_id: DeviceId::from_bytes([3; 32]),
+            generation: 7,
+            track,
+            encoding: 0,
+            temporal: 0,
+            sequence,
+            depends_on: sequence,
+            capture_timestamp_us: sequence,
+            capture_unix_us: 1,
+            flags: VideoFrameFlags::KEYFRAME,
+            codec: AudioCodecProfile::H264_ANNEXB,
+            payload_digest: video_payload_digest(&payload),
+        };
+        let header = VideoFrameHeader {
+            codec: origin.codec,
+            flags: origin.flags,
+            track: track.code(),
+            encoding: origin.encoding,
+            generation: origin.generation,
+            key_epoch: 1,
+            sequence,
+            capture_timestamp_us: origin.capture_timestamp_us,
+            ciphertext_len: 1,
+        };
+        let signed = SignedVideoFrame {
+            origin,
+            signature: Ed25519Signature::from_bytes([9; 64]),
+            payload,
+        };
+        (header, signed.encode().unwrap())
+    }
+
+    #[test]
+    fn a_frame_of_an_unknown_track_is_dropped() {
+        let (inbound, mut received) = mpsc::channel(1);
+        let (header, plaintext) = opened(TrackKind::SCREEN, 1);
+        deliver(1, header, plaintext, &inbound);
+        assert!(received.try_recv().is_ok());
+        let (header, plaintext) = opened(TrackKind::from_code(0x40).unwrap(), 2);
+        deliver(1, header, plaintext, &inbound);
+        assert!(received.try_recv().is_err());
     }
 
     #[test]

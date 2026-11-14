@@ -36,7 +36,8 @@ use hub_core::{
     limits::STREAM_MAX_UNI_STREAMS,
     video_media::{
         EncryptedVideoFrame, ReparentReason, SignedVideoFrame, StreamChild, StreamControl,
-        StreamInfo, StreamParent, StreamPeer, StreamProgress, VideoDecoders,
+        StreamInfo, StreamParent, StreamPeer, StreamProgress, StreamSubscribe,
+        StreamSubscribeExtensions, TrackKind, VideoDecoders,
     },
     voice_state::VoiceJoinId,
     wire::AudioCodecProfile,
@@ -145,6 +146,19 @@ fn settings(codec: AudioCodecProfile) -> ShareSettings {
 
 fn both() -> VideoDecoders {
     VideoDecoders::H264_ANNEXB | VideoDecoders::VP8
+}
+
+fn subscribe_control(track: TrackKind) -> StreamControl {
+    StreamControl::Subscribe {
+        track,
+        request: StreamSubscribe {
+            encoding: Some(0),
+            max_temporal: 0,
+            decoders: both(),
+            max_height: 0,
+            ext: StreamSubscribeExtensions::default(),
+        },
+    }
 }
 
 /// Where a memory end's controls go.
@@ -2837,4 +2851,31 @@ async fn an_old_capture_update_cannot_change_a_replacement_share() {
         .await
         .unwrap();
     assert_eq!(sharer.state().live.unwrap().settings, replacement_settings);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_control_of_an_unknown_track_is_ignored() {
+    let sharer = Node::new(0, relay(WIDE_UPLOAD));
+    let unknown = RawPeer::new(1);
+    let known = RawPeer::new(2);
+    let unknown_link = connect_raw(&sharer, &unknown);
+    let known_link = connect_raw(&sharer, &known);
+    let (_generation, _encoder) = go_live(&sharer, 1_000).await;
+    unknown_link
+        .inbox
+        .deliver(subscribe_control(TrackKind::from_code(0x40).unwrap()));
+    known_link.inbox.deliver(subscribe_control(TRACK));
+    until_state(&sharer, |state| {
+        state
+            .live
+            .as_ref()
+            .is_some_and(|live| live.viewers.iter().any(|viewer| viewer.peer == known.peer))
+    })
+    .await;
+    let state = sharer.state();
+    let viewers = state.live.expect("the share still runs").viewers;
+    assert!(
+        viewers.iter().all(|viewer| viewer.peer != unknown.peer),
+        "the unknown track started no watch"
+    );
 }

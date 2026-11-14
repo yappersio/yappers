@@ -780,7 +780,8 @@ impl ShareHub {
             &super::log::short_peer(from),
             super::log::refusal_reason(reason),
         );
-        let end = match reason {
+        // A refusal code this build does not know is read as UNAVAILABLE.
+        let end = match reason.effective() {
             StreamRefusal::FULL => WatchEnd::Full,
             StreamRefusal::NOT_LIVE => WatchEnd::NotLive,
             StreamRefusal::UNSUPPORTED_CODEC => WatchEnd::UnsupportedCodec,
@@ -922,8 +923,8 @@ impl ShareHub {
                     link.relay_sender = None;
                 }
             }
-            action => {
-                let paused = action == ChildAction::PAUSE;
+            ChildAction::PAUSE | ChildAction::RESUME => {
+                let paused = child.action == ChildAction::PAUSE;
                 if let Some(sender) = self
                     .link_of(peer)
                     .and_then(|link| link.relay_sender.as_ref())
@@ -942,6 +943,8 @@ impl ShareHub {
                     );
                 }
             }
+            // An action this build does not know is ignored.
+            _ => {}
         }
     }
 

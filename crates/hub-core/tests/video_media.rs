@@ -321,7 +321,7 @@ fn every_stream_control_round_trips_and_keeps_its_bound() {
 }
 
 #[test]
-fn stream_control_tags_are_open_and_codes_closed() {
+fn stream_control_tags_and_codes_are_open() {
     // A tag this build does not know is unknown, never malformed. Tag 8 is
     // the retired key grant.
     for tag in [0, 8, 16, 0x7f] {
@@ -372,19 +372,30 @@ fn stream_control_tags_are_open_and_codes_closed() {
             "track {code}"
         );
     }
+    assert!(!future.is_known());
+    assert!(TrackKind::CAMERA.is_known());
+    assert!(TrackKind::SCREEN.is_known());
     // Refusal, child action and reparent codes are one byte after tag and
-    // track.
+    // track. A code this build does not know decodes and is read as unknown.
     for code in [0, 5, 0xff] {
+        let reason = StreamRefusal::from_code(code);
         let mut refused = encode_canonical_body(&StreamControl::Refused {
             track: TrackKind::SCREEN,
-            reason: StreamRefusal::FULL,
+            reason,
         })
         .unwrap();
         refused[2] = code;
-        assert!(decode_canonical_body::<StreamControl>(&refused).is_err());
-        assert!(StreamRefusal::from_code(code).is_err());
-        assert!(ChildAction::from_code(code).is_err());
-        assert!(ReparentReason::from_code(code).is_err());
+        assert_eq!(
+            decode_canonical_body::<StreamControl>(&refused).unwrap(),
+            StreamControl::Refused {
+                track: TrackKind::SCREEN,
+                reason,
+            }
+        );
+        assert!(!reason.is_known());
+        assert_eq!(reason.effective(), StreamRefusal::UNAVAILABLE);
+        assert!(!ChildAction::from_code(code).is_known());
+        assert!(!ReparentReason::from_code(code).is_known());
     }
     assert_eq!(
         [1, 2, 3, 4],
@@ -393,6 +404,33 @@ fn stream_control_tags_are_open_and_codes_closed() {
             StreamRefusal::NOT_LIVE.code(),
             StreamRefusal::UNSUPPORTED_CODEC.code(),
             StreamRefusal::UNAVAILABLE.code(),
+        ]
+    );
+    for reason in [
+        StreamRefusal::FULL,
+        StreamRefusal::NOT_LIVE,
+        StreamRefusal::UNSUPPORTED_CODEC,
+        StreamRefusal::UNAVAILABLE,
+    ] {
+        assert!(reason.is_known());
+        assert_eq!(reason.effective(), reason);
+    }
+    assert_eq!(
+        [1, 2, 3, 4],
+        [
+            ChildAction::ADD.code(),
+            ChildAction::REMOVE.code(),
+            ChildAction::PAUSE.code(),
+            ChildAction::RESUME.code(),
+        ]
+    );
+    assert_eq!(
+        [1, 2, 3, 4],
+        [
+            ReparentReason::PARENT_GONE.code(),
+            ReparentReason::STALLED.code(),
+            ReparentReason::REFUSED.code(),
+            ReparentReason::FORGED.code(),
         ]
     );
     // Decoders: two known bits.

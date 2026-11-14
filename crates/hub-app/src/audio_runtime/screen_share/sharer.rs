@@ -946,6 +946,10 @@ impl ShareHub {
     /// which never feeds it again. A request the sharer's own repair already
     /// answered -- `from` is under another node by now -- changes nothing.
     pub(super) fn sharer_reparent(&mut self, from: StreamPeer, reparent: StreamReparent) {
+        // A reason this build does not know is ignored.
+        if !reparent.reason.is_known() {
+            return;
+        }
         let Some(sharer) = self.sharer.as_mut() else {
             return;
         };

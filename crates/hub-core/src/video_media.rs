@@ -65,7 +65,10 @@ pub const VIDEO_PAYLOAD_DIGEST_CONTEXT: &str = "hub.video-frame-payload-digest.v
 /// BLAKE3 derive-key context of [`derive_call_video_session_id`].
 pub const CALL_VIDEO_SESSION_CONTEXT: &str = "hub.call-video-session-id.v1";
 
-macro_rules! closed_u8_registry {
+/// Declares an open one-byte registry (P-FORWARD-COMPAT D3): every byte
+/// decodes and `is_known` says whether this build knows the code. A later
+/// value is read as unknown by its reader, never as a malformed frame.
+macro_rules! open_u8_registry {
     (
         $(#[$meta:meta])*
         $name:ident {
@@ -84,11 +87,14 @@ macro_rules! closed_u8_registry {
                 self.0
             }
 
-            pub const fn from_code(code: u8) -> Result<Self, VideoShapeError> {
-                match code {
-                    $($code => Ok(Self::$constant),)+
-                    _ => Err(VideoShapeError::UnknownCode),
-                }
+            #[must_use]
+            pub const fn is_known(self) -> bool {
+                false $(|| self.0 == $code)+
+            }
+
+            #[must_use]
+            pub const fn from_code(code: u8) -> Self {
+                Self(code)
             }
         }
 
@@ -100,15 +106,16 @@ macro_rules! closed_u8_registry {
 
         impl<'de> Deserialize<'de> for $name {
             fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                Self::from_code(u8::deserialize(deserializer)?).map_err(de::Error::custom)
+                Ok(Self::from_code(u8::deserialize(deserializer)?))
             }
         }
     };
 }
 
-closed_u8_registry!(
+open_u8_registry!(
     /// Why a sharer refused a watch. A block is reported as `UNAVAILABLE`,
-    /// never as a block.
+    /// never as a block. Open: a code this build does not know reads as
+    /// `UNAVAILABLE`, and the refusal is acted on all the same.
     StreamRefusal {
         /// The relay tree has no place left, even at the lowest bitrate.
         FULL = 1,
@@ -120,8 +127,21 @@ closed_u8_registry!(
     }
 );
 
-closed_u8_registry!(
-    /// What a sharer tells a relaying viewer about one of its children.
+impl StreamRefusal {
+    /// This refusal, or `UNAVAILABLE` for a code a later build named.
+    #[must_use]
+    pub const fn effective(self) -> Self {
+        if self.is_known() {
+            self
+        } else {
+            Self::UNAVAILABLE
+        }
+    }
+}
+
+open_u8_registry!(
+    /// What a sharer tells a relaying viewer about one of its children. Open:
+    /// a code this build does not know is ignored.
     ChildAction {
         /// Feed this child from now on.
         ADD = 1,
@@ -134,8 +154,9 @@ closed_u8_registry!(
     }
 );
 
-closed_u8_registry!(
-    /// Why a viewer asks its sharer for another parent.
+open_u8_registry!(
+    /// Why a viewer asks its sharer for another parent. Open: a code this
+    /// build does not know is ignored.
     ReparentReason {
         /// The parent's link closed or it stopped relaying.
         PARENT_GONE = 1,
@@ -288,6 +309,13 @@ impl TrackKind {
     #[must_use]
     pub const fn is_screen(self) -> bool {
         self.0 == Self::SCREEN.0
+    }
+
+    /// Whether this build knows the track. A code it does not know is
+    /// dropped (frames) or ignored (controls).
+    #[must_use]
+    pub const fn is_known(self) -> bool {
+        self.is_camera() || self.is_screen()
     }
 }
 
