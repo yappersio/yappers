@@ -318,6 +318,8 @@ impl AccountNetworkSupervisor {
                 return Err(error.into());
             }
         };
+        #[cfg(test)]
+        crate::pairing_comparison::record_root_unlock_for_test(transcript.offer.session_id);
         let root = app.unlock_local_root_platform_user().await?;
         let authorizing_app = Arc::clone(&app);
         let authorized = match tokio::task::spawn_blocking(move || {

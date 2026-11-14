@@ -84,6 +84,8 @@ impl PairingApproverServer {
             .await
             .map_err(|_| PairingApproverError::BlockingTask)??;
             let transcript = prepared.transcript().clone();
+            #[cfg(test)]
+            let session_id = transcript.offer.session_id;
             let destination = prepared.destination();
 
             PairingClient::new()
@@ -114,6 +116,8 @@ impl PairingApproverServer {
             let prepared_authorization = app
                 .pairing_approval()
                 .prepare_root_authorization(received)?;
+            #[cfg(test)]
+            crate::pairing_comparison::record_root_unlock_for_test(session_id);
             let root = app.unlock_local_root_platform_user().await?;
             let authorizing_app = Arc::clone(&app);
             let (authorized, root) = tokio::task::spawn_blocking(move || {

@@ -139,6 +139,7 @@ async fn approver_sends_no_authorization_request_before_the_joiner_confirms() {
         _mailbox,
     } = Approver::start(0x23).await;
     let joiner = Joiner::start().await;
+    let session_id = joiner.session_id();
     let qr = joiner.qr();
     let (gate, answer) = ChannelGate::new();
     let mut run = JoinerRun::start(joiner.pending);
@@ -147,6 +148,11 @@ async fn approver_sends_no_authorization_request_before_the_joiner_confirms() {
     let _ = gate.prompt().await;
     answer.send(PairingComparisonDecision::Match).unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        crate::pairing_service::authorization_proposals_recorded_for_test(session_id),
+        0,
+        "no authorization request may reach the joiner before its own person confirms"
+    );
     assert!(
         joiner
             .app
@@ -156,11 +162,19 @@ async fn approver_sends_no_authorization_request_before_the_joiner_confirms() {
             .is_none(),
         "the joiner must stage nothing before its own person confirms"
     );
-    // End the session cleanly: the joiner's person rejects the comparison.
-    run.answer(PairingComparisonDecision::Mismatch);
+    run.answer(PairingComparisonDecision::Match);
     let (result, supervisor) = approval.await.unwrap();
-    assert!(result.is_err());
-    let _ = run.finish().await;
+    assert!(
+        result.is_ok(),
+        "a full matching run must pair: {:?}",
+        result.err()
+    );
+    assert_eq!(
+        crate::pairing_service::authorization_proposals_recorded_for_test(session_id),
+        1,
+        "the authorization request must reach the joiner once both people confirmed"
+    );
+    let _ = run.finish().await.unwrap();
     supervisor.shutdown().await.unwrap();
 }
 
@@ -171,9 +185,12 @@ async fn approver_does_not_unlock_the_root_before_both_confirmed() {
         app,
         supervisor,
         _mailbox,
-    } = Approver::start_root_closed(0x24).await;
+    } = Approver::start(0x24).await;
+    let account_id = app.store().local_identity().unwrap().unwrap().account_id();
     let joiner = Joiner::start().await;
+    let session_id = joiner.session_id();
     let qr = joiner.qr();
+    let device = qr.offer.initiator_device_id;
     let (gate, answer) = ChannelGate::new();
     let mut run = JoinerRun::start(joiner.pending);
     let approval = spawn_approval(supervisor, qr, gate.clone());
@@ -181,14 +198,25 @@ async fn approver_does_not_unlock_the_root_before_both_confirmed() {
     let _ = gate.prompt().await;
     answer.send(PairingComparisonDecision::Match).unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(
-        app.unlock_local_root_platform_user().await.is_err(),
+    assert_eq!(
+        crate::pairing_comparison::root_unlocks_recorded_for_test(session_id),
+        0,
         "the root must stay closed until both people confirmed"
     );
-    run.answer(PairingComparisonDecision::Mismatch);
+    run.answer(PairingComparisonDecision::Match);
     let (result, supervisor) = approval.await.unwrap();
-    assert!(result.is_err());
-    let _ = run.finish().await;
+    assert!(
+        result.is_ok(),
+        "a full matching run must pair: {:?}",
+        result.err()
+    );
+    assert_eq!(
+        crate::pairing_comparison::root_unlocks_recorded_for_test(session_id),
+        1,
+        "the root is unlocked exactly once after both people confirmed"
+    );
+    assert!(account_has_device(&app, account_id, device));
+    let _ = run.finish().await.unwrap();
     supervisor.shutdown().await.unwrap();
 }
 
@@ -209,13 +237,21 @@ async fn relay_in_the_middle_shows_different_words() {
     let mut real_run = JoinerRun::start(real_joiner.pending);
     let victim_approval = spawn_approval(victims.supervisor, fake_qr, victim_gate.clone());
     let attacker_approval = spawn_approval(attackers.supervisor, real_qr, attacker_gate.clone());
-    let _ = fake_run.words().await;
-    let _ = real_run.words().await;
+    let fake_words = fake_run.words().await;
+    let real_words = real_run.words().await;
     let victim_words = victim_gate.prompt().await;
     let attacker_words = attacker_gate.prompt().await;
     assert_ne!(
         victim_words.words, attacker_words.words,
         "a relay cannot make the two legs show the same words"
+    );
+    assert_ne!(
+        victim_words.words, real_words.words,
+        "the victim approver must not show the real new device's words"
+    );
+    assert_eq!(
+        fake_words.words, victim_words.words,
+        "the attacker's fake new device shows the victim approver's words"
     );
     victim_answer
         .send(PairingComparisonDecision::Match)

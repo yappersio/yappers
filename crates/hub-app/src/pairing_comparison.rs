@@ -451,6 +451,33 @@ fn failed_authority_reads()
     FAILED.get_or_init(|| std::sync::Mutex::new(std::collections::BTreeSet::new()))
 }
 
+/// Test-only: records that the approval behind `session_id` unlocked the root.
+#[cfg(test)]
+pub(crate) fn record_root_unlock_for_test(session_id: PairingSessionId) {
+    root_unlocks_for_test()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(session_id);
+}
+
+/// Test-only: how many times the approval behind `session_id` unlocked the root.
+#[cfg(test)]
+pub(crate) fn root_unlocks_recorded_for_test(session_id: PairingSessionId) -> usize {
+    root_unlocks_for_test()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .filter(|recorded| **recorded == session_id)
+        .count()
+}
+
+#[cfg(test)]
+fn root_unlocks_for_test() -> &'static std::sync::Mutex<Vec<PairingSessionId>> {
+    static UNLOCKS: std::sync::OnceLock<std::sync::Mutex<Vec<PairingSessionId>>> =
+        std::sync::OnceLock::new();
+    UNLOCKS.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
 fn comparison_exchange_error(error: PairingClientError) -> PairingComparisonError {
     match error {
         PairingClientError::Timeout

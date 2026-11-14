@@ -447,6 +447,8 @@ impl<E, C> PairingConfirmationService<E, C> {
     where
         C: PairingClock,
     {
+        #[cfg(test)]
+        record_authorization_proposal_for_test(request.session_id);
         let now = self.clock.now();
         let (authenticated, verified_approver_manifest) = {
             let mut state = self.lock_state()?;
@@ -1739,6 +1741,33 @@ pub(crate) fn rejected<E: fmt::Debug>(
 fn peer_ends_for_test() -> &'static Mutex<Vec<[u8; 32]>> {
     static ENDS: std::sync::OnceLock<Mutex<Vec<[u8; 32]>>> = std::sync::OnceLock::new();
     ENDS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Test-only: records that an authorization request for `session_id` reached the joiner.
+#[cfg(test)]
+fn record_authorization_proposal_for_test(session_id: PairingSessionId) {
+    authorization_proposals_for_test()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(session_id);
+}
+
+/// Test-only: how many authorization requests for `session_id` reached the joiner.
+#[cfg(test)]
+pub(crate) fn authorization_proposals_recorded_for_test(session_id: PairingSessionId) -> usize {
+    authorization_proposals_for_test()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .filter(|recorded| **recorded == session_id)
+        .count()
+}
+
+#[cfg(test)]
+fn authorization_proposals_for_test() -> &'static Mutex<Vec<PairingSessionId>> {
+    static PROPOSALS: std::sync::OnceLock<Mutex<Vec<PairingSessionId>>> =
+        std::sync::OnceLock::new();
+    PROPOSALS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
 /// Test-only: whether `endpoint_id` closed a pairing connection with the comparison-ended
