@@ -82,6 +82,15 @@ impl DesktopConnectionPrivacy {
         self.choice() == ConnectionPrivacy::Private
     }
 
+    /// A salvaged choice through this owner's typed reader; the caller applies it as the
+    /// Settings screen does.
+    pub(super) fn read_salvaged(&self, from: &Path) -> Option<ConnectionPrivacy> {
+        read_settings_file::<Saved>(from)
+            .ok()
+            .flatten()
+            .map(|saved| saved.connection_privacy)
+    }
+
     fn save(&self, choice: ConnectionPrivacy) -> Result<(), DesktopStateError> {
         write_settings_file(
             &self.path,

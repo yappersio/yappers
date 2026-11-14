@@ -1,7 +1,7 @@
 //! Canonical authenticated live-audio session handshake bodies.
 
 use crate::codec::{canonical_body, extensions};
-use crate::wire::closed_u16_registry;
+use crate::wire::{closed_u16_registry, open_u16_registry};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -32,7 +32,8 @@ closed_u16_registry!(
     error: AudioSessionShapeError = |_| AudioSessionShapeError::UnknownRole
 );
 
-closed_u16_registry!(
+open_u16_registry!(
+    /// Why a call was denied. Open: a later reason reads as `PROTOCOL`.
     AudioSessionDenyReason {
         UNAUTHORIZED = 1,
         EXPIRED = 2,
@@ -40,8 +41,20 @@ closed_u16_registry!(
         RESOURCE_LIMIT = 4,
         PROTOCOL = 5,
     }
-    error: AudioSessionShapeError = |_| AudioSessionShapeError::UnknownDenyReason
 );
+
+impl AudioSessionDenyReason {
+    /// The reason a reader acts on: a code this build does not know reads as
+    /// [`Self::PROTOCOL`].
+    #[must_use]
+    pub const fn reader_reason(self) -> Self {
+        if self.is_known() {
+            self
+        } else {
+            Self::PROTOCOL
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioSessionParticipantBinding {
@@ -407,7 +420,9 @@ impl AudioSessionDeny {
         if is_zero(self.session_id.as_bytes()) || self.transport_epoch == 0 {
             return Err(AudioSessionShapeError::ZeroIdentifier);
         }
-        AudioSessionDenyReason::from_code(self.reason.code())?;
+        if AudioSessionDenyReason::is_reserved(self.reason.code()) {
+            return Err(AudioSessionShapeError::UnknownDenyReason);
+        }
         Ok(())
     }
 

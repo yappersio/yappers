@@ -114,6 +114,8 @@ pub use room_scoped_admission::{
     RoomScopedAuthorChain, RoomScopedAuthorChainTip,
 };
 mod room_scoped_delivery;
+/// Read-only salvage of a damaged or moved-aside data folder ("Recover data").
+pub mod salvage;
 pub use room_scoped_delivery::{
     MAX_ROOM_SCOPED_DELIVERY_CHAINS_PER_CALL, MAX_ROOM_SCOPED_DELIVERY_WATERMARKS,
     RoomScopedDeliveryChain, RoomScopedDeliveryError,
@@ -205,9 +207,6 @@ mod schema_init;
 mod source_log;
 mod startup_compaction;
 mod store_health;
-mod stream_resume;
-mod stream_resume_ticket;
-mod stream_session;
 #[cfg(feature = "swarm-hooks")]
 pub mod swarm_hooks;
 mod vault;
@@ -418,27 +417,6 @@ pub use store_health::{
     DEFAULT_CONTENT_STORAGE_BUDGET_BYTES, StorageBudgetStatus, StoreHealthReport, StoreTableHealth,
     StoreTableState, VolumeSpace,
 };
-pub use stream_resume::{
-    MAX_STREAM_RESUME_BYTES_TOTAL, MAX_STREAM_RESUME_LEASE_MS, MAX_STREAM_RESUME_PAGE,
-    MAX_STREAM_RESUME_RECORD_BYTES, MAX_STREAM_RESUME_RECORDS, StreamResumeAttemptLease,
-    StreamResumeBinding, StreamResumeCapabilityState, StreamResumeCursor, StreamResumeLeaseId,
-    StreamResumeLeaseToken, StreamResumePage, StreamResumeRecord, StreamResumeRepository,
-    StreamResumeStoreError, StreamResumeWriteOutcome,
-};
-pub use stream_resume_ticket::{
-    MAX_STREAM_RESUME_TICKET_BYTES_TOTAL, MAX_STREAM_RESUME_TICKET_RECORD_BYTES,
-    MAX_STREAM_RESUME_TICKET_RECORDS, StreamResumeTicketRecord, StreamResumeTicketRepository,
-    StreamResumeTicketStoreError, StreamResumeTicketWriteOutcome,
-};
-pub use stream_session::{
-    MAX_STREAM_RESUME_TRANSPORT_LEASE_MS, MAX_STREAM_SESSION_PAGE, MAX_STREAM_SESSION_RECORDS,
-    MAX_STREAM_SESSION_RECORDS_PER_PEER, MAX_STREAM_START_LEASE_MS, StreamControl,
-    StreamResumeTransportAttemptLease, StreamResumeTransportLeaseId,
-    StreamResumeTransportLeaseRequest, StreamResumeTransportLeaseToken, StreamSessionAcceptance,
-    StreamSessionPage, StreamSessionRecord, StreamSessionRejection, StreamSessionRepository,
-    StreamSessionRole, StreamSessionState, StreamSessionStop, StreamSessionStoreError,
-    StreamStartAttemptLease, StreamStartLeaseId, StreamStartLeaseToken,
-};
 pub use vault::{
     VaultAccessError, VaultKey, VaultRepository, VaultSnapshot, read_vault_records,
     remove_vault_directory,
@@ -473,7 +451,6 @@ pub use local_diagnostics::{
     LocalDiagnosticDirection, LocalDiagnosticFriendPacketFailure, LocalDiagnosticObservation,
     LocalDiagnosticOutcome, LocalDiagnosticProtocol, LocalDiagnosticProviderDetail,
     LocalDiagnosticRecord, LocalDiagnosticRepository, LocalDiagnosticStoreError,
-    LocalDiagnosticStreamDetail, LocalDiagnosticStreamTransportPath,
     MAX_LOCAL_DIAGNOSTIC_RECORDS_PER_ACCOUNT, MAX_RECENT_LOCAL_DIAGNOSTICS,
 };
 pub use local_packet_activity::{

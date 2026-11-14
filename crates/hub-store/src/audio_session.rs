@@ -760,7 +760,7 @@ fn validate_rejection(record: &AudioSessionRecord) -> Result<(), AudioSessionSto
         .ok_or(AudioSessionStoreError::InvalidRecord)?;
     if value.actor != record.context.answerer
         || is_zero(value.packet_id.as_bytes())
-        || AudioRejectReason::from_code(value.reason.code()).is_err()
+        || AudioRejectReason::is_reserved(value.reason.code())
         || value.created_at_ms < record.created_at_ms
         || value.created_at_ms > record.offer_expires_at_ms
         || value.expires_at_ms <= value.created_at_ms
@@ -776,7 +776,7 @@ fn validate_stop(record: &AudioSessionRecord) -> Result<(), AudioSessionStoreErr
     let value = record.stop.ok_or(AudioSessionStoreError::InvalidRecord)?;
     if (value.actor != record.context.offerer && value.actor != record.context.answerer)
         || is_zero(value.packet_id.as_bytes())
-        || AudioStopReason::from_code(value.reason.code()).is_err()
+        || AudioStopReason::is_reserved(value.reason.code())
         || value.created_at_ms < record.created_at_ms
         || value.created_at_ms > active_until(record)
         || value.expires_at_ms <= value.created_at_ms

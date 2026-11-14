@@ -203,9 +203,6 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "space_private_report_rates",
     "space_private_report_statuses",
     "space_private_reports",
-    "stream_resume_state",
-    "stream_resume_tickets",
-    "stream_sessions",
 ];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PersistedRowsFingerprint {

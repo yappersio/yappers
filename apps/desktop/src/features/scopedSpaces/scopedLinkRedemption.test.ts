@@ -65,6 +65,17 @@ describe("redeemScopedLinkText", () => {
     expect(result).toEqual({ outcome: "requestPending", spaceId: SPACE_ID });
   });
 
+  it("surfaces a queued join while nobody answered the link (#165)", async () => {
+    vi.mocked(scopedRedeemJoinLink).mockResolvedValue({
+      outcome: "queued",
+      spaceId: SPACE_ID,
+    });
+
+    const result = await redeemScopedLinkText("yapjoin1:Xyz_789", null, null);
+
+    expect(result).toEqual({ outcome: "queued", spaceId: SPACE_ID });
+  });
+
   it("trims surrounding whitespace before classifying the prefix", async () => {
     vi.mocked(scopedRedeemInviteLink).mockResolvedValue({ spaceId: SPACE_ID });
 

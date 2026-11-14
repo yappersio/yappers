@@ -37,6 +37,8 @@ import {
   useScopedSpaceQuery,
 } from "../../features/scopedSpaces/scopedSpaceQueryStore";
 import { SpaceMenuLayer } from "../../features/scopedSpaces/spaceContextMenu";
+import { openPendingJoinStatus, PendingJoinStatusHost } from "../../features/scopedSpaces/ScopedPendingJoinsList";
+import { useScopedPendingJoins } from "../../features/scopedSpaces/scopedJoins";
 import { useScopedVoiceStore } from "../../features/scopedSpaces/scopedVoiceStore";
 import { useI18n } from "../../i18n/I18nProvider";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
@@ -91,6 +93,8 @@ export function useSwitcherItems({
   const syncingName = messages.shell.switcher.syncingSpace;
   const listEntry = useScopedSpaceQuery(accountId, SCOPED_SPACE_LIST_KEY);
   const syncing = listEntry?.kind === "spaceList" ? listEntry.syncing : NO_SYNCING;
+  const pendingJoins = useScopedPendingJoins();
+  const pendingJoinName = messages.scopedSpaces.pendingJoinUnnamed;
   const errorCode = listEntry?.kind === "spaceList" ? listEntry.errorCode : null;
   const dock = useUiLayoutStore((state) => state.document?.dock ?? null);
   const art = useStore(spaceArtStore, (state) => state.entries);
@@ -116,6 +120,8 @@ export function useSwitcherItems({
       spaces,
       syncing,
       syncingName,
+      pendingJoins,
+      pendingJoinName,
       facts,
       voiceSpaceId,
       // `art` is read so a new device-local place choice rebuilds the items.
@@ -124,7 +130,7 @@ export function useSwitcherItems({
     });
     previous.current = shareStructure(previous.current, { items, status: listStatus, errorCode });
     return previous.current;
-  }, [art, look,dock, entries, listStatus, errorCode, spaces, syncing, syncingName, voiceSpaceId]);
+  }, [art, look,dock, entries, listStatus, errorCode, spaces, syncing, syncingName, pendingJoins, pendingJoinName, voiceSpaceId]);
 }
 
 const NO_SYNCING: readonly ScopedSyncingSpace[] = [];
@@ -262,7 +268,9 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
       switch (item.kind) {
         case "space":
           // A syncing Space has nothing to show until it arrives: it says how it is getting on.
-          if (item.syncing === null) travel({ spaceId: item.spaceId, origin, keyboard: viaKeyboard });
+          // #165: a queued join opens its pending status instead (no Space route exists yet).
+          if (item.pendingJoin) openPendingJoinStatus(item.spaceId);
+          else if (item.syncing === null) travel({ spaceId: item.spaceId, origin, keyboard: viaKeyboard });
           else openSyncingSpaceStatus(accountId, item.spaceId, element ?? origin ?? null);
           return;
         case "group":
@@ -466,6 +474,8 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
     const label = labelOf(index);
     const openMenu = (at: { x: number; y: number } | HTMLElement) => {
       if (item.kind !== "space" && menuEntries(item).length === 0) return;
+      // #165: a queued join has no Space menu yet; its row opens the status.
+      if (item.kind === "space" && item.pendingJoin) return;
       setMenu(
         at instanceof HTMLElement
           ? { item, anchor: at, position: menuPoint(at, orientation) }
@@ -560,7 +570,7 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
     onRetry: () => void fetchScopedSpaceList(scopedSpaceQueryStore),
     onActivate: (item, origin, viaKeyboard) => activate(item, origin, viaKeyboard, null),
     onPrepare: (item, origin) => {
-      if (item.kind === "space" && item.syncing === null) prepareSpace(item.spaceId, origin);
+      if (item.kind === "space" && item.syncing === null && !item.pendingJoin) prepareSpace(item.spaceId, origin);
     },
     onContextMenu: (item, at) => {
       if (item.kind !== "space" && menuEntries(item).length === 0) return;
@@ -606,7 +616,7 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
         />
       ))}
       <SyncingSpaceDialog accountId={accountId} />
-      {artTarget !== null && artTarget.accountId === accountId && (
+      <PendingJoinStatusHost />      {artTarget !== null && artTarget.accountId === accountId && (
         <FolderArtDialog key={`${accountId}:${artTarget.folderId}`} accountId={accountId} folderId={artTarget.folderId}
           onClose={() => setArtTarget(null)} />
       )}

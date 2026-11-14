@@ -313,6 +313,32 @@ async fn an_accepted_request_shows_the_name_it_carried_until_the_card_arrives() 
     );
 }
 
+/// #200: accepting a request keeps the name it carried as the friend's last known one and asks
+/// for the friend's signed card at once, not only on the next connect.
+#[tokio::test]
+async fn accepting_a_request_keeps_its_name_and_asks_for_the_card_at_once() {
+    let Friends { alice, bob } = friends().await;
+    assert_eq!(
+        bob.app
+            .store()
+            .contact_last_known_names(bob.account_id)
+            .unwrap()
+            .get(&alice.account_id)
+            .map(String::as_str),
+        Some("Alice"),
+        "the request's name is kept on the accepting device"
+    );
+    let asked = bob.app.profile_card_asks.asked.lock().unwrap();
+    assert!(
+        asked.contains(&(
+            bob.account_id,
+            alice.account_id,
+            crate::profile_card_asks::AskReason::Accept
+        )),
+        "accepting asks for the friend's card at once"
+    );
+}
+
 fn unlock_root(account: &LocalAccount, password_text: &str) -> hub_crypto::RootVaultSession {
     account
         .app

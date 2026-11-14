@@ -468,7 +468,7 @@ impl PendingPairingRecovery {
                     self.app.store(),
                     self.account_id,
                     &self.device,
-                    &governance,
+                    governance.as_slice(),
                 ) {
                     unavailable = Some(PairingRecoverySourceError::Adoption(Box::new(error)));
                     continue;
@@ -480,7 +480,7 @@ impl PendingPairingRecovery {
                     .pairing_bootstraps()
                     .install_opened_recovery_for_pending_identity_platform_user(
                         session.opened(),
-                        &governance,
+                        governance.as_slice(),
                     )
                     .await?
             };

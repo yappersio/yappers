@@ -1,6 +1,6 @@
 use hub_core::wire::{
     AudioAdmissionSecret, CapabilitySecret, FriendSubmissionSecret, PairingConfirmationCiphertext,
-    RecoveryCapability, StreamAdmissionSecret,
+    RecoveryCapability,
 };
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -33,7 +33,6 @@ fn secret_equality_covers_every_byte_and_zeroization_preserves_wire_encoding() {
     check!(FriendSubmissionSecret);
     check!(CapabilitySecret);
     check!(RecoveryCapability);
-    check!(StreamAdmissionSecret);
     check!(AudioAdmissionSecret);
     check!(PairingConfirmationCiphertext);
 }

@@ -157,10 +157,13 @@ fn valid_proofless_root_closure_yields_exact_manifest_and_card_authority() {
     assert_eq!(authority.reduction().manifest, Ok(fixture.manifest));
     let mut expected_envelopes = fixture.operations;
     expected_envelopes.sort_by_key(|operation| operation.unsigned.governance_op_id);
-    assert_eq!(authority.governance_envelopes(), expected_envelopes);
+    assert_eq!(
+        authority.governance_envelopes(),
+        expected_envelopes.as_slice()
+    );
     assert_eq!(
         authority.root_verified_evidence().assembled().envelopes,
-        expected_envelopes
+        hub_core::bounded::BoundedVec::new(expected_envelopes).unwrap()
     );
 }
 

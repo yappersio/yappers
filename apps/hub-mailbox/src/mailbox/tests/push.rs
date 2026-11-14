@@ -4,7 +4,10 @@
 use super::fixture::*;
 use crate::push::gateway::{BatchError, WakeSink};
 use hub_core::{
-    push::{PushGatewayKeyId, PushWake, PushWakeClass, PushWakeResult, SealedPushRegistration},
+    push::{
+        PushGatewayKeyId, PushWake, PushWakeClass, PushWakeResult,
+        SEALED_PUSH_REGISTRATION_CIPHERTEXT_BYTES, SealedPushRegistration,
+    },
     wire::WireVersion,
 };
 use std::sync::{
@@ -32,7 +35,7 @@ async fn committed_wake() -> Fixture {
         version: WireVersion::new(),
         gateway_key_id: PushGatewayKeyId([4; 8]),
         hpke_enc: [5; 32],
-        ciphertext: BoundedBytes::new(vec![6; 272]).unwrap(),
+        ciphertext: BoundedBytes::new(vec![6; SEALED_PUSH_REGISTRATION_CIPHERTEXT_BYTES]).unwrap(),
         ext: Default::default(),
     };
     let reply: PushWakeReply = call(

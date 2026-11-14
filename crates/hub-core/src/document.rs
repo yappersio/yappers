@@ -72,6 +72,9 @@ macro_rules! descriptor_impl {
             }
 
             pub fn validate_shape(&self) -> Result<(), DocumentDescriptorError> {
+                if !self.descriptor_kind.is_known() {
+                    return Ok(());
+                }
                 if self.descriptor_kind == SyncDocumentDescriptorKind::ACCOUNT {
                     let body = self
                         .account

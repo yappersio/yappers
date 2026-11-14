@@ -53,7 +53,7 @@ impl ValidatedHubCardGovernanceBootstrap {
 
     #[must_use]
     pub fn governance_envelopes(&self) -> &[GovernanceEnvelope] {
-        &self.root_verified_evidence.assembled().envelopes
+        self.root_verified_evidence.assembled().envelopes.as_slice()
     }
 
     #[must_use]
@@ -124,7 +124,7 @@ pub fn validate_hub_card_governance_bootstrap(
     let anchor = evidence.anchor();
     let card = evidence.card();
     let envelopes = &evidence.assembled().envelopes;
-    let reduction = reduce_governance(anchor.unsigned.account_id, envelopes)?;
+    let reduction = reduce_governance(anchor.unsigned.account_id, envelopes.as_slice())?;
 
     if !reduction.rejected.is_empty() {
         return Err(HubCardGovernanceBootstrapAuthorityError::RejectedGovernance);

@@ -16,6 +16,9 @@ pub struct FrameHeader {
 
 impl FrameHeader {
     pub fn new(message_type: MessageType, body_len: usize) -> Result<Self, FrameError> {
+        if MessageType::is_transcript_only(message_type.code()) {
+            return Err(FrameError::TranscriptOnlyMessageType(message_type.code()));
+        }
         let max = max_body_bytes(message_type);
         if body_len > max {
             return Err(FrameError::BodyTooLarge {
@@ -55,6 +58,9 @@ impl FrameHeader {
         let message_code = u16::from_be_bytes([bytes[6], bytes[7]]);
         if MessageType::is_reserved(message_code) {
             return Err(FrameError::ReservedMessageType(message_code));
+        }
+        if MessageType::is_transcript_only(message_code) {
+            return Err(FrameError::TranscriptOnlyMessageType(message_code));
         }
         let message_type = MessageType::from_code(message_code)
             .ok_or(FrameError::UnknownMessageType(message_code))?;
@@ -159,6 +165,10 @@ pub enum FrameError {
     /// read as a newer build's unknown type.
     #[error("message type is retired and reserved: {0}")]
     ReservedMessageType(u16),
+    /// A message type that exists only as a signature/AAD transcript label: its code is signed,
+    /// but no frame of it is written or read.
+    #[error("message type is transcript-only and carries no frame: {0}")]
+    TranscriptOnlyMessageType(u16),
     #[error("frame flags are unsupported: {0:#010x}")]
     UnsupportedFlags(u32),
     #[error("frame body is too large for {message_type:?}: {actual} > {max}")]

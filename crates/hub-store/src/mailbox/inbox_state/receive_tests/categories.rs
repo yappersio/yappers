@@ -2,9 +2,8 @@
 use super::*;
 use hub_core::{
     audio::*,
-    ids::{AudioSessionId, StreamSessionId},
-    stream::*,
-    wire::{PayloadClass, StreamContentBinding, StreamDirection, WireVersion},
+    ids::AudioSessionId,
+    wire::{PayloadClass, WireVersion},
 };
 
 pub(super) fn control(f: &Fixture, id: u8, content: &str, body: &[u8]) -> PacketCase {
@@ -62,7 +61,7 @@ pub(super) fn audio_offer(f: &Fixture) -> AudioOffer {
 }
 
 #[test]
-fn direct_audio_and_stream_offers_commit_existing_session_rows_with_ack_custody() {
+fn direct_audio_offers_commit_existing_session_rows_with_ack_custody() {
     let f = Fixture::new();
     let audio = audio_offer(&f);
     let case = control(
@@ -92,60 +91,6 @@ fn direct_audio_and_stream_offers_commit_existing_session_rows_with_ack_custody(
         f.store
             .audio_sessions()
             .get(f.local.account(), audio.context.session_id)
-            .unwrap()
-            .is_some()
-    );
-    assert_eq!(
-        f.store
-            .mailbox()
-            .held_disposition(f.local.account(), Fixture::stores()[0], case.header.copy_id)
-            .unwrap(),
-        Some(AckDisposition::STORED)
-    );
-    let stream = StreamOffer {
-        version: WireVersion::new(),
-        session_id: StreamSessionId::from_bytes([61; 16]),
-        offerer_account_id: f.peer.account(),
-        offerer_device_id: f.peer.device.device_id(),
-        offerer_device_generation: 1,
-        offerer_manifest_id: f.peer.manifest().manifest_id,
-        answerer_account_id: f.local.account(),
-        feature_id: StreamFeatureId::new("mailbox-direct-test".to_owned()).unwrap(),
-        content_binding: StreamContentBinding::from_bytes([62; 32]),
-        direction: StreamDirection::BIDIRECTIONAL,
-        max_bytes_per_lane: 4096,
-        max_duration_ms: 20_000,
-        created_at_ms: 1000,
-        expires_at_ms: 20_000,
-        ext: Default::default(),
-    };
-    let case = control(
-        &f,
-        61,
-        STREAM_OFFER_CONTENT_TYPE,
-        &encode_canonical_body(&stream).unwrap(),
-    );
-    let prepared = f
-        .store
-        .mailbox()
-        .prepare_receive(
-            case.input(&f, ReceiveContent::OtherKnown),
-            &f.local.device,
-            &mut Entropy(161),
-        )
-        .unwrap();
-    assert!(
-        f.store
-            .stream_sessions()
-            .get(f.local.account(), stream.session_id)
-            .unwrap()
-            .is_none()
-    );
-    f.store.mailbox().commit_receive(prepared).unwrap();
-    assert!(
-        f.store
-            .stream_sessions()
-            .get(f.local.account(), stream.session_id)
             .unwrap()
             .is_some()
     );

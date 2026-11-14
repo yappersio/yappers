@@ -187,7 +187,6 @@ impl MirrorFixture {
                         "text/plain",
                         &[index as u8 + 1; 48],
                     )],
-                    owner.staging_dir(),
                     base + 100 + index as u64,
                 )
                 .await

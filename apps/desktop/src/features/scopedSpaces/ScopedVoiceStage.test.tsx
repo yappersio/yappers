@@ -268,6 +268,8 @@ describe("ScopedVoiceTile", () => {
     expect(byRole(html, "button", "Mert Kaya's profile")).not.toBeNull();
     expect(hasPart(html, "voice-tile", "avatar-open")).toBe(true);
     expect(html).toMatch(/aria-hidden="true"[^>]*data-part="avatar-open"/);
+    // Sky draws the first name instead of the full one; the visible name opens the profile too.
+    expect(html).toMatch(/<button[^>]*data-part="name-first"[^>]*>Mert<\/button>/);
   });
 
   it("keeps the card itself out of the button role when it holds profile buttons", () => {
@@ -300,6 +302,7 @@ describe("ScopedVoiceTile", () => {
     const html = renderTile(false);
     expect(byRole(html, "button", "Mert Kaya's profile")).toBeNull();
     expect(hasPart(html, "voice-tile", "avatar-open")).toBe(false);
+    expect(html).not.toMatch(/<button[^>]*data-part="name-first"/);
   });
 
   it("says Speaking from the speaking flag and keeps its ripple and level nodes mounted", () => {

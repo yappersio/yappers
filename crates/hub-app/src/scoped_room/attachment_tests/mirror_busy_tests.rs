@@ -104,7 +104,6 @@ async fn send_files(
                     "text/plain",
                     &(index as u32).to_be_bytes(),
                 )],
-                owner.staging_dir(),
                 first_ms + index as u64,
             )
             .await
