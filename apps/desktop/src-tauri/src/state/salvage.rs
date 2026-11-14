@@ -30,6 +30,17 @@ const MAX_OLD_DATA_ENTRIES: usize = 256;
 static SALVAGE_CANCEL: AtomicBool = AtomicBool::new(false);
 static SALVAGE_RUNNING: AtomicBool = AtomicBool::new(false);
 
+/// Claims the one salvage job slot; false while an import or a deletion holds it.
+fn claim_job_slot() -> bool {
+    SALVAGE_RUNNING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+}
+
+fn release_job_slot() {
+    SALVAGE_RUNNING.store(false, Ordering::Release);
+}
+
 /// What the job is doing, as the recovery screen shows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -357,6 +368,38 @@ fn status_from_source(source: Option<PathBuf>) -> SalvageStatusDto {
     }
 }
 
+/// A journal still marked importing with no live job becomes failed, keeping every completed
+/// category so a retry resumes the rest.
+fn fail_interrupted_journal(directory: &Path) {
+    let Some(mut journal) = load_journal(directory) else {
+        return;
+    };
+    if journal.state != SalvageState::Importing {
+        return;
+    }
+    journal.state = SalvageState::Failed;
+    journal
+        .error
+        .get_or_insert_with(|| "salvage_import_failed".to_owned());
+    journal.updated_at_ms = now_ms();
+    let _ = save_journal(directory, &journal);
+}
+
+/// Releases the one-job flag however the import task ends. A panic leaves the journal importing,
+/// so the guard also ends it as failed instead of leaving the app busy forever.
+struct SalvageTask {
+    app: AppHandle,
+}
+
+impl Drop for SalvageTask {
+    fn drop(&mut self) {
+        if let Some(state) = self.app.try_state::<DesktopState>() {
+            fail_interrupted_journal(&data_dir(&state));
+        }
+        release_job_slot();
+    }
+}
+
 impl DesktopState {
     /// The current journal, or the source the move left behind.
     pub(crate) fn salvage_status(&self) -> SalvageStatusDto {
@@ -426,19 +469,19 @@ impl DesktopState {
         categories: Vec<String>,
         password: Option<String>,
     ) -> Result<SalvageStatusDto, SalvageCommandError> {
-        if SALVAGE_RUNNING.swap(true, Ordering::AcqRel) {
+        if !claim_job_slot() {
             return Err(SalvageCommandError::new("salvage_busy"));
         }
         SALVAGE_CANCEL.store(false, Ordering::Release);
         let directory = data_dir(state);
         let mut journal = load_journal(&directory).ok_or_else(|| {
-            SALVAGE_RUNNING.store(false, Ordering::Release);
+            release_job_slot();
             SalvageCommandError::new("salvage_unavailable")
         })?;
         let mut selected = Vec::new();
         for name in categories {
             let Some(category) = SalvageCategory::parse(&name) else {
-                SALVAGE_RUNNING.store(false, Ordering::Release);
+                release_job_slot();
                 return Err(SalvageCommandError::new("salvage_category_invalid"));
             };
             if !selected.contains(&category.as_str().to_owned()) {
@@ -446,7 +489,7 @@ impl DesktopState {
             }
         }
         if selected.is_empty() {
-            SALVAGE_RUNNING.store(false, Ordering::Release);
+            release_job_slot();
             return Err(SalvageCommandError::new("salvage_category_invalid"));
         }
         journal.selected = selected;
@@ -454,12 +497,15 @@ impl DesktopState {
         journal.error = None;
         journal.updated_at_ms = now_ms();
         save_journal(&directory, &journal).map_err(|_| {
-            SALVAGE_RUNNING.store(false, Ordering::Release);
+            release_job_slot();
             SalvageCommandError::new("salvage_import_failed")
         })?;
         let status = status_from_journal(&journal);
         let task_app = app.clone();
         tauri::async_runtime::spawn(async move {
+            let _task = SalvageTask {
+                app: task_app.clone(),
+            };
             let result = run_import(task_app.clone(), password).await;
             if let Err(error) = result {
                 let state = task_app.state::<DesktopState>();
@@ -475,7 +521,6 @@ impl DesktopState {
                     let _ = save_journal(&directory, &journal);
                 }
             }
-            SALVAGE_RUNNING.store(false, Ordering::Release);
         });
         Ok(status)
     }
@@ -521,39 +566,48 @@ impl DesktopState {
         entries
     }
 
-    /// Deletes one moved-aside folder after destroying its keys. Never follows a link.
-    pub(crate) fn delete_old_data(&self, path: &str) -> Result<(), SalvageCommandError> {
+    /// Deletes one moved-aside folder after destroying its keys. Never follows a link. A running
+    /// job refuses the deletion with `salvage_busy`; the two never share the folder.
+    pub(crate) async fn delete_old_data(&self, path: &str) -> Result<(), SalvageCommandError> {
+        if !claim_job_slot() {
+            return Err(SalvageCommandError::new("salvage_busy"));
+        }
         let directory = data_dir(self);
         let candidate = PathBuf::from(path);
-        if !is_moved_aside_sibling(&directory, &candidate) {
-            return Err(SalvageCommandError::new("salvage_path_refused"));
-        }
-        let metadata = fs::symlink_metadata(&candidate)
-            .map_err(|_| SalvageCommandError::new("salvage_delete_failed"))?;
-        if !metadata.is_dir() || metadata.file_type().is_symlink() {
-            return Err(SalvageCommandError::new("salvage_path_refused"));
-        }
-        SALVAGE_CANCEL.store(true, Ordering::Release);
-        while SALVAGE_RUNNING.load(Ordering::Acquire) {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        destroy_keys_literal(&candidate)
-            .map_err(|_| SalvageCommandError::new("salvage_delete_failed"))?;
-        delete_tree_no_links(&candidate)
-            .map_err(|_| SalvageCommandError::new("salvage_delete_failed"))?;
-        let journal = load_journal(&directory);
-        if journal
-            .as_ref()
-            .is_some_and(|journal| Path::new(&journal.source) == candidate)
-        {
-            let _ = fs::remove_file(journal_path(&directory));
-            let _ = fs::remove_dir_all(directory.join(WORK_DIR).join(work_name(&candidate)));
-        }
-        if read_source_request(&directory).is_some_and(|source| source == candidate) {
-            let _ = fs::remove_file(directory.join(SOURCE_FILE));
-        }
-        Ok(())
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            delete_old_data_now(&directory, &candidate)
+        })
+        .await;
+        release_job_slot();
+        result.map_err(|_| SalvageCommandError::new("salvage_delete_failed"))?
     }
+}
+
+fn delete_old_data_now(directory: &Path, candidate: &Path) -> Result<(), SalvageCommandError> {
+    if !is_moved_aside_sibling(directory, candidate) {
+        return Err(SalvageCommandError::new("salvage_path_refused"));
+    }
+    let metadata = fs::symlink_metadata(candidate)
+        .map_err(|_| SalvageCommandError::new("salvage_delete_failed"))?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(SalvageCommandError::new("salvage_path_refused"));
+    }
+    destroy_keys_literal(candidate)
+        .map_err(|_| SalvageCommandError::new("salvage_delete_failed"))?;
+    delete_tree_no_links(candidate)
+        .map_err(|_| SalvageCommandError::new("salvage_delete_failed"))?;
+    let journal = load_journal(directory);
+    if journal
+        .as_ref()
+        .is_some_and(|journal| Path::new(&journal.source) == candidate)
+    {
+        let _ = fs::remove_file(journal_path(directory));
+        let _ = fs::remove_dir_all(directory.join(WORK_DIR).join(work_name(candidate)));
+    }
+    if read_source_request(directory).is_some_and(|source| source == candidate) {
+        let _ = fs::remove_file(directory.join(SOURCE_FILE));
+    }
+    Ok(())
 }
 
 async fn run_import(app: AppHandle, password: Option<String>) -> Result<(), &'static str> {
@@ -1178,6 +1232,48 @@ mod tests {
         let loaded = load_journal(directory.path()).expect("journal");
         assert_eq!(loaded.completed["friends"].read, 3);
         assert_eq!(loaded.state, SalvageState::Importing);
+    }
+
+    #[test]
+    fn a_held_job_slot_refuses_a_second_claim() {
+        release_job_slot();
+        assert!(claim_job_slot());
+        assert!(!claim_job_slot());
+        release_job_slot();
+    }
+
+    #[test]
+    fn an_importing_journal_without_a_live_job_fails_and_keeps_its_completed_categories() {
+        let directory = tempfile::tempdir().unwrap();
+        let journal = SalvageJournal {
+            source: "old".to_owned(),
+            state: SalvageState::Importing,
+            selected: vec!["friends".to_owned(), "dm_history".to_owned()],
+            completed: BTreeMap::from([(
+                "friends".to_owned(),
+                SalvageCategoryDone {
+                    read: 3,
+                    ..Default::default()
+                },
+            )]),
+            report: Some(SalvageReport::default()),
+            account_id: None,
+            old_device_id: None,
+            old_device_generation: None,
+            root_readable: false,
+            root_needs_password: false,
+            device_readable: false,
+            error: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        };
+        save_journal(directory.path(), &journal).unwrap();
+        fail_interrupted_journal(directory.path());
+        let loaded = load_journal(directory.path()).expect("journal");
+        assert_eq!(loaded.state, SalvageState::Failed);
+        assert_eq!(loaded.error.as_deref(), Some("salvage_import_failed"));
+        assert_eq!(loaded.completed["friends"].read, 3);
+        assert_eq!(loaded.selected, ["friends", "dm_history"]);
     }
 
     #[test]
