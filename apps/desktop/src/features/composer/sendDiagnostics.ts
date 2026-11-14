@@ -15,9 +15,20 @@ import type { AddOutcome, PastedSource } from "./composerFiles";
 
 const COMMAND = "/send-diags";
 
-/** Whether a draft is the command alone (blanks around it aside). */
-export function isSendDiagnostics(draft: string): boolean {
-  return draft.trim() === COMMAND;
+/** Where the command may run: a private conversation, never a Space channel. */
+export type DiagnosticsConversation = "dm" | "notes" | "space";
+
+/**
+ * Whether a draft is the command alone (blanks around it aside), in a place
+ * the archive may go. A Space channel is refused: every member and every
+ * later history reader would keep the ZIP, so the command runs only in a DM
+ * (support included) or the user's own notes.
+ */
+export function isSendDiagnostics(
+  draft: string,
+  conversation: DiagnosticsConversation = "dm",
+): boolean {
+  return conversation !== "space" && draft.trim() === COMMAND;
 }
 
 /** The archive's file name: the minute it was made, so two never share one. */
