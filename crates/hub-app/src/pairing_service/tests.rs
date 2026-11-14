@@ -210,7 +210,35 @@ async fn authenticated_service(
     PairingConfirmationService<PatternEntropy, FixedClock>,
     LiveAuthenticatedPeer,
 ) {
-    let service = fixture.service();
+    authenticated_service_with(fixture, fixture.service()).await
+}
+
+/// The same C1 handoff on a service that holds a real bootstrap store, so the gate tests below
+/// reach the comparison check instead of `BootstrapDisabled`.
+async fn authenticated_service_with_store(
+    fixture: &Fixture,
+    store: Arc<Store>,
+) -> (
+    PairingConfirmationService<PatternEntropy, FixedClock>,
+    LiveAuthenticatedPeer,
+) {
+    let service = PairingConfirmationService::with_bootstrap_store(
+        Arc::clone(&fixture.initiator),
+        IrohEndpointSecret::from_bytes(fixture.initiator_transport.to_bytes()),
+        PatternEntropy(80),
+        FixedClock::new(PairingNow::new(0, 0)),
+        store,
+    );
+    authenticated_service_with(fixture, service).await
+}
+
+async fn authenticated_service_with(
+    fixture: &Fixture,
+    service: PairingConfirmationService<PatternEntropy, FixedClock>,
+) -> (
+    PairingConfirmationService<PatternEntropy, FixedClock>,
+    LiveAuthenticatedPeer,
+) {
     service.manual_comparison_for_test();
     service.create_local(fixture.qr_payload()).unwrap();
     let peer = live_authenticated_peer(fixture.approver_transport.clone()).await;
@@ -313,19 +341,76 @@ async fn joiner_withholds_its_tag_until_the_approver_tag_verifies() {
 #[tokio::test]
 #[cfg(windows)]
 async fn joiner_refuses_a_bootstrap_for_a_session_without_a_confirmed_comparison() {
-    use hub_net::PairingBootstrapService;
+    use hub_core::pairing_bootstrap::{
+        PairingBootstrapCiphertext, PairingBootstrapEnvelope, PairingBootstrapHash,
+    };
+    use hub_core::{ids::GovernanceOpId, wire::HpkeEncapsulation};
 
     let fixture = Fixture::new();
-    let (service, peer) = authenticated_service(&fixture).await;
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(Some(directory.path())).unwrap());
+    let (service, peer) = authenticated_service_with_store(&fixture, store).await;
+    let envelope = PairingBootstrapEnvelope {
+        version: WireVersion::new(),
+        session_id: fixture.transcript.offer.session_id,
+        transcript_digest: derive_pairing_transcript_digest(&fixture.transcript).unwrap(),
+        authorization_operation_id: GovernanceOpId::from_bytes([1; 32]),
+        bootstrap_hash: PairingBootstrapHash::from_bytes([2; 32]),
+        encapsulation: HpkeEncapsulation::from_bytes([3; 32]),
+        ciphertext: PairingBootstrapCiphertext::new(vec![4; 48]).unwrap(),
+        ext: Default::default(),
+    };
+
+    // Awaiting: C1 finished and X1 has not started.
     assert!(matches!(
-        PairingBootstrapService::bootstrap_transcript(
-            &service,
-            peer.peer(),
-            fixture.transcript.offer.session_id,
-        )
-        .await,
-        Err(PairingServiceError::Rejected)
+        service.bootstrap_transcript_for_peer(peer.peer(), fixture.session_id()),
+        Err(PairingConfirmationServiceError::ComparisonNotConfirmed)
     ));
+    assert!(matches!(
+        service.prepare_bootstrap_for_peer(
+            peer.peer(),
+            fixture.transcript.clone(),
+            PairingExporterSecret::try_from_bytes([72; 32]).unwrap(),
+            envelope.clone(),
+        ),
+        Err(PairingConfirmationServiceError::ComparisonNotConfirmed)
+    ));
+
+    // Ready: X1 finished, neither person has answered.
+    begin_comparison(&service, &fixture.transcript, peer.peer()).await;
+    finish_comparison(&service, &fixture.transcript);
+    assert!(matches!(
+        service.bootstrap_transcript_for_peer(peer.peer(), fixture.session_id()),
+        Err(PairingConfirmationServiceError::ComparisonNotConfirmed)
+    ));
+    assert!(matches!(
+        service.prepare_bootstrap_for_peer(
+            peer.peer(),
+            fixture.transcript.clone(),
+            PairingExporterSecret::try_from_bytes([72; 32]).unwrap(),
+            envelope,
+        ),
+        Err(PairingConfirmationServiceError::ComparisonNotConfirmed)
+    ));
+
+    // After the full matching comparison the same call answers the transcript. The bootstrap
+    // itself needs a real envelope and store; this test only owns the G-J2 gate.
+    service
+        .answer_comparison(
+            fixture.transcript.offer.session_id,
+            crate::PairingComparisonDecision::Match,
+        )
+        .unwrap();
+    service
+        .confirm_comparison(peer.peer(), approver_confirm(&service, &fixture.transcript))
+        .await
+        .unwrap();
+    assert_eq!(
+        service
+            .bootstrap_transcript_for_peer(peer.peer(), fixture.session_id())
+            .unwrap(),
+        fixture.transcript
+    );
 }
 
 #[tokio::test]

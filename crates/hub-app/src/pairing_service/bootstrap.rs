@@ -198,7 +198,7 @@ where
     E: EntropySource,
     C: PairingClock,
 {
-    fn bootstrap_transcript_for_peer(
+    pub(super) fn bootstrap_transcript_for_peer(
         &self,
         peer: AuthenticatedTransportPeer,
         session_id: hub_core::ids::PairingSessionId,
@@ -222,7 +222,7 @@ where
         Ok(handoff.claim.transcript().clone())
     }
 
-    fn prepare_bootstrap_for_peer(
+    pub(super) fn prepare_bootstrap_for_peer(
         &self,
         peer: AuthenticatedTransportPeer,
         transcript: PairingPreAuthorizationTranscript,
