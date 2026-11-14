@@ -106,7 +106,6 @@ async fn a_deleted_messages_file_leaves_the_author_and_a_mirror() {
                 "application/octet-stream",
                 &bytes,
             )],
-            owner.staging_dir.path(),
             base_ms + 30 + u64::from(marker),
         ))
         .await

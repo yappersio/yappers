@@ -56,10 +56,11 @@ use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 
 /// Scratch directory, under the data directory, for scoped ciphertext between
 /// encryption and blob-store import (ADR 0055 plan slice S7b1b): the
-/// `staging_directory` that `ScopedRoomUseCases::set_space_avatar` and
-/// `stage_attachments` take. It sits beside `content-blobs` so the import
-/// stays on one volume, and apart from the legacy path's own staging so the
-/// two protocols never race over the same files.
+/// `staging_directory` that `ScopedRoomUseCases::set_space_avatar` takes, and
+/// the folder a send's cleaned photo copies are written to. It sits beside
+/// `content-blobs` so the import stays on one volume, and apart from the
+/// legacy path's own staging so the two protocols never race over the same
+/// files.
 pub(super) const SCOPED_CONTENT_STAGING_DIRECTORY: &str = "scoped-content-staging";
 // -- Response DTOs --
 //
@@ -706,7 +707,7 @@ impl DesktopState {
     }
 
     /// [`SCOPED_CONTENT_STAGING_DIRECTORY`], created on first use. Shared by
-    /// every scoped command that encrypts content before importing it.
+    /// the scoped avatar write and the outgoing-photo clean copies.
     pub(super) fn scoped_content_staging_directory(
         &self,
     ) -> Result<std::path::PathBuf, DesktopStateError> {

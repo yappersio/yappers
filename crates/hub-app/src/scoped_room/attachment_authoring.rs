@@ -134,6 +134,16 @@ pub const SCOPED_ATTACHMENT_MAX_FILE_BYTES: u64 =
 /// ciphertexts at once.
 const STAGING_CONCURRENCY: usize = 3;
 
+/// How many attachments may encrypt at once. A stage fixture hook sees one
+/// stage boundary at a time, so its injected failure is deterministic.
+fn staging_concurrency() -> usize {
+    #[cfg(test)]
+    if STAGE_HOOK.with(|slot| slot.borrow().is_some()) {
+        return 1;
+    }
+    STAGING_CONCURRENCY
+}
+
 /// Stands in for every origin id while the message body is checked before
 /// the first origin is signed (audit BE-04): an origin id is a fixed 32
 /// bytes, so the body encodes to exactly its final length, and a nonzero id
@@ -261,20 +271,11 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         text: &str,
         attachments: Vec<ScopedOutgoingAttachment>,
-        staging_directory: &Path,
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
         scoped_attachment_caption(text)?;
         let mut staged = self
-            .stage_attachments(
-                device,
-                blobs,
-                room_id,
-                channel_id,
-                attachments,
-                staging_directory,
-                now_ms,
-            )
+            .stage_attachments(device, blobs, room_id, channel_id, attachments, now_ms)
             .await?;
         let result = self.commit_staged_attachments(device, &mut staged, text, &[], None, now_ms);
         let completed = self.finish_staged_attachments(blobs, staged).await;
@@ -323,7 +324,6 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         channel_id: RoomChannelId,
         attachments: Vec<ScopedOutgoingAttachment>,
-        _staging_directory: &Path,
         now_ms: u64,
     ) -> Result<ScopedStagedAttachments, ScopedRoomError> {
         crate::content_reconcile::observe_pin_changes(&self.app, blobs);
@@ -440,7 +440,7 @@ impl ScopedRoomUseCases {
         let mut pending: VecDeque<PendingAttachment> = VecDeque::new();
         let mut attachments = attachments.into_iter();
         loop {
-            while pending.len() < STAGING_CONCURRENCY {
+            while pending.len() < staging_concurrency() {
                 let Some(attachment) = attachments.next() else {
                     break;
                 };
@@ -533,8 +533,18 @@ impl ScopedRoomUseCases {
                 media_type: attachment.media_type,
                 verified,
             });
+            // A test hook can fail a stage after an earlier attachment's
+            // import, so the earlier temporary hold's release is exercised
+            // without depending on how concurrent encryption is scheduled.
             #[cfg(test)]
-            run_stage_hook(staged.len());
+            if run_stage_hook(staged.len()) {
+                return Err(ScopedRoomError::ContentStaging(
+                    hub_store::ContentStagingError::Io {
+                        operation: "test stage fault",
+                        source: std::io::Error::other("test stage fault"),
+                    },
+                ));
+            }
         }
 
         Ok(ScopedStagedAttachments {
@@ -1089,8 +1099,10 @@ pub(super) fn fail_pin_installs() -> PinInstallFaultGuard {
 
 #[cfg(test)]
 thread_local! {
+    /// Runs after each staged attachment with the staged count; `true` fails
+    /// the stage there.
     #[expect(clippy::type_complexity, reason = "The thread-local fixture hook mutates one exact stage boundary.")]
-    static STAGE_HOOK: std::cell::RefCell<Option<Box<dyn FnMut(usize)>>> =
+    static STAGE_HOOK: std::cell::RefCell<Option<Box<dyn FnMut(usize) -> bool>>> =
         std::cell::RefCell::new(None);
 }
 #[cfg(test)]
@@ -1102,17 +1114,13 @@ impl Drop for StageHookGuard {
     }
 }
 #[cfg(test)]
-pub(super) fn set_stage_hook(hook: Box<dyn FnMut(usize)>) -> StageHookGuard {
+pub(super) fn set_stage_hook(hook: Box<dyn FnMut(usize) -> bool>) -> StageHookGuard {
     STAGE_HOOK.with(|slot| *slot.borrow_mut() = Some(hook));
     StageHookGuard
 }
 #[cfg(test)]
-fn run_stage_hook(count: usize) {
-    STAGE_HOOK.with(|slot| {
-        if let Some(hook) = slot.borrow_mut().as_mut() {
-            hook(count);
-        }
-    });
+fn run_stage_hook(count: usize) -> bool {
+    STAGE_HOOK.with(|slot| slot.borrow_mut().as_mut().is_some_and(|hook| hook(count)))
 }
 /// Makes the second origin's commit fail on its custody size while its
 /// message reference stays well formed (its plaintext count moves with it),
