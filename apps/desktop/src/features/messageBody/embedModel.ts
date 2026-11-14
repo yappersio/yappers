@@ -5,6 +5,8 @@
 //  - A YouTube address (watch, youtu.be or shorts) shows a card that plays the video in the
 //    privacy-enhanced player once pressed.
 //  - Additional providers use fixed-origin sandboxed frames after a press.
+//  - A trusted page in the catalogue (x.com, GitHub, ...) gets a title-and-poster card from the
+//    host's bounded Open Graph fetch, only while previews are on.
 //  - A direct .mp4, .webm, .mp3 or .ogg address fetches bounded bytes after a press.
 // An address in angle brackets asks for no embed, one inside a spoiler or code is never here, and
 // a message gets at most `MAX_EMBEDS`, each address once.
