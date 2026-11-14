@@ -270,7 +270,6 @@ impl PendingDevicePairing {
     /// Test-only: the served comparison service, for a fixture that keeps the words open
     /// without running the attempt's own timers.
     #[cfg(test)]
-    #[allow(dead_code)]
     pub(crate) fn comparison_service_for_test(
         &self,
     ) -> PairingConfirmationService<OsEntropy, SystemPairingClock> {

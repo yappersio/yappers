@@ -264,7 +264,10 @@ pub(crate) async fn finish_comparison(
             end_comparison(&endpoint, destination, &transcript).await;
             return Err(PairingComparisonError::Mismatch);
         }
-        None => return Err(PairingComparisonError::TimedOut),
+        None => {
+            end_comparison(&endpoint, destination, &transcript).await;
+            return Err(PairingComparisonError::TimedOut);
+        }
     }
     if !approval_is_unchanged(&app, &transcript, &authority, false) {
         end_comparison(&endpoint, destination, &transcript).await;
@@ -286,7 +289,19 @@ pub(crate) async fn finish_comparison(
                 end_comparison(&endpoint, destination, &transcript).await;
                 return Err(PairingComparisonError::TimedOut);
             }
-            Ok(Err(error)) => return Err(comparison_exchange_error(error)),
+            Ok(Err(error)) => {
+                let error = comparison_exchange_error(error);
+                // One X2 attempt timed out; the session's own deadline still owns the wait.
+                if matches!(error, PairingComparisonError::TimedOut)
+                    && tokio::time::Instant::now() < deadline
+                {
+                    continue;
+                }
+                if matches!(error, PairingComparisonError::TimedOut) {
+                    end_comparison(&endpoint, destination, &transcript).await;
+                }
+                return Err(error);
+            }
             Ok(Ok(poll)) => poll,
         };
         match poll {

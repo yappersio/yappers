@@ -462,3 +462,6 @@ async fn a_failing_authority_read_refuses() {
     assert!(!account_has_device(&approver.app, account_id, device));
     approver.supervisor.shutdown().await.unwrap();
 }
+
+#[cfg(test)]
+mod timeout_tests;
