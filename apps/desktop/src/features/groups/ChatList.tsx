@@ -229,9 +229,10 @@ export function ChatList({ accountId, contacts, active = null }: {
   }
 
   async function saveCode() {
-    const normalised = code.trim();
+    const normalised = code.normalize("NFC").trim();
+    const repeated = codeRepeat.normalize("NFC").trim();
     if (Array.from(normalised).length < 4) { setCodeError(lockCopy.codeTooShort); return; }
-    if (normalised !== codeRepeat.trim()) { setCodeError(lockCopy.codeMismatch); return; }
+    if (normalised !== repeated) { setCodeError(lockCopy.codeMismatch); return; }
     setGateBusy(true);
     try {
       const opened = await setChatLockCode(normalised);
