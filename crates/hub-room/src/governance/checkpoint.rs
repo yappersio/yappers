@@ -29,7 +29,7 @@ use hub_core::{
         CheckpointEntry, CheckpointList, CheckpointStubCommitment, checkpoint_pages,
         checkpoint_root,
     },
-    ids::{RoomChannelId, RoomOperationId},
+    ids::{AccountId, RoomChannelId, RoomOperationId},
     limits::{GOVERNANCE_CHECKPOINT_DUE_BYTES, GOVERNANCE_CHECKPOINT_DUE_RECORDS},
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
@@ -611,27 +611,67 @@ impl GovernanceEvaluator {
     }
 
     /// The previous checkpoint a checkpoint of the Space's scope (`channel`
-    /// `None`) or of `channel`'s authority scope written now names, when one
-    /// is due (P-SPACE-CHECKPOINTS section 3, slice SC5): `Some(None)` for
-    /// the scope's first, `None` while fewer than
+    /// `None`) or of `channel`'s authority scope written by `author` now
+    /// names, when one is due (P-SPACE-CHECKPOINTS section 3, slice SC5):
+    /// `Some(None)` for the scope's first, `None` while fewer than
     /// `GOVERNANCE_CHECKPOINT_DUE_RECORDS` records and
-    /// `GOVERNANCE_CHECKPOINT_DUE_BYTES` lie above the newest effective one.
+    /// `GOVERNANCE_CHECKPOINT_DUE_BYTES` lie above the newest effective one,
+    /// or above the author's own last checkpoint when it had no effect.
     /// O(1) but for the scope's checkpoints, never a scan of its records.
     #[must_use]
     pub fn checkpoint_due(
         &self,
         channel: Option<RoomChannelId>,
+        author: AccountId,
     ) -> Option<Option<RoomOperationId>> {
         // Seeded originals remain part of the record and byte counts: a stub
         // keeps its original's measured body length.
         let (records, bytes) = self.graph.totals.get(&channel).copied().unwrap_or_default();
         let newest = self.newest_checkpoint(channel);
-        let (base_records, base_bytes) = newest
+        let (mut base_records, mut base_bytes) = newest
             .map(|(_, digest)| (digest.covered_records, digest.covered_bytes))
             .unwrap_or_default();
+        // An author whose own last checkpoint had no effect waits for new
+        // activity above it instead of re-authoring the same one.
+        if let Some((_, (own_records, own_bytes), false)) =
+            self.newest_own_checkpoint(channel, author)
+        {
+            base_records = base_records.max(own_records);
+            base_bytes = base_bytes.max(own_bytes);
+        }
         let due = records.saturating_sub(base_records) >= GOVERNANCE_CHECKPOINT_DUE_RECORDS
             || bytes.saturating_sub(base_bytes) >= GOVERNANCE_CHECKPOINT_DUE_BYTES;
         due.then(|| newest.map(|(operation_id, _)| operation_id))
+    }
+
+    /// The newest checkpoint of `channel` authored by `author`, its own
+    /// covered counts, and whether it had effect: the latest by coverage,
+    /// then id.
+    fn newest_own_checkpoint(
+        &self,
+        channel: Option<RoomChannelId>,
+        author: AccountId,
+    ) -> Option<(RoomOperationId, (u64, u64), bool)> {
+        let subject = SubjectId::of(&checkpoint_subject(channel));
+        self.graph
+            .bucket(Watch::Subject(subject))
+            .iter()
+            .copied()
+            .filter(|node| {
+                let record = &self.graph.nodes[*node];
+                record.author() == author
+                    && matches!(record.action, Action::GovernanceCheckpoint(_))
+                    && record.verdict.is_admitted()
+            })
+            .map(|node| {
+                let record = &self.graph.nodes[node];
+                (
+                    record.id(),
+                    covered_counts(&self.graph, node),
+                    record.verdict.is_effective(),
+                )
+            })
+            .max_by_key(|(operation_id, counts, _)| (counts.0, counts.1, *operation_id))
     }
 
     /// The newest effective checkpoint of the Space's scope (`channel`

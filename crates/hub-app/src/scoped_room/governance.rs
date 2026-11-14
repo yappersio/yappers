@@ -1182,12 +1182,13 @@ pub(super) fn checkpoint_due(
     app: &HubApp,
     room_id: RoomId,
     channel: Option<RoomChannelId>,
+    author: AccountId,
 ) -> Result<Option<Option<RoomOperationId>>, ScopedRoomError> {
     with(app, room_id, |governance| {
         if !governance.evaluator.checkpoint_authoring_ready(channel) {
             return Ok(None);
         }
-        Ok(governance.evaluator.checkpoint_due(channel))
+        Ok(governance.evaluator.checkpoint_due(channel, author))
     })
 }
 

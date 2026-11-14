@@ -2187,11 +2187,11 @@ fn original_stub_body_sizes_preserve_scope_due_totals_and_reseed_once() {
         superseded.push(story.rename_channel(0, channel, Vec::new()));
     }
     let before = evaluate(&story.inputs());
-    assert_eq!(before.checkpoint_due(Some(channel)), None);
+    assert_eq!(before.checkpoint_due(Some(channel), OWNER), None);
     story.rename_channel(0, channel, Vec::new());
     let inputs = story.inputs();
     let full = evaluate(&inputs);
-    assert_eq!(full.checkpoint_due(Some(channel)), Some(None));
+    assert_eq!(full.checkpoint_due(Some(channel), OWNER), Some(None));
     let removed: BTreeSet<_> = superseded.into_iter().take(200).collect();
     let stubs: BTreeMap<_, _> = removed
         .iter()
@@ -2266,10 +2266,13 @@ fn original_stub_body_sizes_preserve_scope_due_totals_and_reseed_once() {
             "signed original after stub is settled before graph counting"
         );
         assert_eq!(
-            pruned.checkpoint_due(Some(channel)),
-            full.checkpoint_due(Some(channel))
+            pruned.checkpoint_due(Some(channel), OWNER),
+            full.checkpoint_due(Some(channel), OWNER)
         );
-        assert_eq!(pruned.checkpoint_due(None), full.checkpoint_due(None));
+        assert_eq!(
+            pruned.checkpoint_due(None, OWNER),
+            full.checkpoint_due(None, OWNER)
+        );
         assert_pruned_current_rows_and_kept_evidence(&full, &pruned, &[Some(channel)]);
         assert_eq!(pruned.verdict(creation), full.verdict(creation));
         for input in kept {
@@ -2350,7 +2353,7 @@ fn stub_measurement_is_required_and_bounded() {
     }
     let inputs = story.inputs();
     let full = evaluate(&inputs);
-    assert_eq!(full.checkpoint_due(Some(channel)), Some(None));
+    assert_eq!(full.checkpoint_due(Some(channel), OWNER), Some(None));
     let measured = full.stub(renamed).unwrap();
     let bytes = measured.to_bytes();
     assert_eq!(
@@ -2389,8 +2392,8 @@ fn stub_measurement_is_required_and_bounded() {
         full.cadence_totals_snapshot()
     );
     assert_eq!(
-        pruned.checkpoint_due(Some(channel)),
-        full.checkpoint_due(Some(channel))
+        pruned.checkpoint_due(Some(channel), OWNER),
+        full.checkpoint_due(Some(channel), OWNER)
     );
 }
 
@@ -6068,6 +6071,40 @@ fn a_checkpoint_carrying_the_finality_field_requires_an_update() {
         GovernanceVerdict::NoEffect(ScopedRejectReason::UnknownToThisBuild)
     );
     assert!(evaluator.update_required());
+}
+
+/// An author whose own checkpoint had no effect does not draft another until
+/// new due records arrive above it: re-authoring the same coverage every
+/// cycle would cost every device a fresh measurement for nothing.
+#[test]
+fn an_author_waits_after_its_own_ineffective_checkpoint() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 76, member_bits());
+    let mut last = story.genesis;
+    for index in 1..=u8::MAX {
+        let mut target = [index; 32];
+        target[0] = 0xa5;
+        last = story.invite(0, AccountId::from_bytes(target), vec![]);
+    }
+    let mut wrong = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[last])
+        .unwrap();
+    wrong.state_root = [0x5a; 32];
+    story.tick();
+    let checkpoint = story.space_record(0, &checkpoint_control(&wrong, None), vec![last]);
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(
+        verdict(&evaluator, checkpoint),
+        GovernanceVerdict::NoEffect(ScopedRejectReason::CheckpointMismatch)
+    );
+    assert_eq!(evaluator.checkpoint_due(None, OWNER), None);
+    for index in 1..=u8::MAX {
+        let mut target = [index; 32];
+        target[0] = 0xa6;
+        story.invite(0, AccountId::from_bytes(target), vec![]);
+    }
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(evaluator.checkpoint_due(None, OWNER), Some(None));
 }
 
 /// A checkpoint stored without effect still has to cover a due number of
