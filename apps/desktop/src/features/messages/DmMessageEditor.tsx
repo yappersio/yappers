@@ -85,6 +85,7 @@ export function DmMessageEditor({
         value={draft}
         rowsMin={1}
         rowsMax={10}
+        chrome="plain"
         autoFocus
         disabled={busy}
         onChange={(event) => setDraft(event.target.value)}
