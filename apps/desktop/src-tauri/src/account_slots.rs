@@ -76,6 +76,29 @@ pub enum AccountLayout {
     Legacy,
 }
 
+/// A slot id: 8 random bytes as 16 lowercase hex characters. Only text
+/// [`is_slot_id`] accepts can build one, so `..`, separators and every other
+/// string never reach a path or a registry lookup.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SlotId(String);
+
+impl SlotId {
+    /// The id in `value`, or [`AccountSlotsError::UnknownSlot`] for anything
+    /// that is not 16 lowercase hex characters.
+    pub fn parse(value: &str) -> Result<Self, AccountSlotsError> {
+        if is_slot_id(value) {
+            Ok(Self(value.to_owned()))
+        } else {
+            Err(AccountSlotsError::UnknownSlot)
+        }
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// One account's registry entry, in display order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -262,26 +285,26 @@ impl AccountSlots {
     }
 
     #[must_use]
-    pub fn entry(&self, slot: &str) -> Option<&AccountEntry> {
+    pub fn entry(&self, slot: &SlotId) -> Option<&AccountEntry> {
         self.registry
             .accounts
             .iter()
-            .find(|entry| entry.slot == slot)
+            .find(|entry| entry.slot == slot.as_str())
     }
 
     #[must_use]
-    pub fn slot_dir(&self, slot: &str) -> PathBuf {
-        self.accounts_dir().join(slot)
+    pub fn slot_dir(&self, slot: &SlotId) -> PathBuf {
+        self.accounts_dir().join(slot.as_str())
     }
 
     #[must_use]
-    pub fn avatar_path(&self, slot: &str) -> PathBuf {
+    pub fn avatar_path(&self, slot: &SlotId) -> PathBuf {
         self.slot_dir(slot).join(SWITCHER_AVATAR_FILE)
     }
 
     /// Whether the slot has a cached switcher avatar within its size bound.
     #[must_use]
-    pub fn has_avatar(&self, slot: &str) -> bool {
+    pub fn has_avatar(&self, slot: &SlotId) -> bool {
         fs::metadata(self.avatar_path(slot))
             .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= MAX_SWITCHER_AVATAR_BYTES)
     }
@@ -297,12 +320,12 @@ impl AccountSlots {
 
     /// Commits the active choice durably: the previous account records when it
     /// was last used, and the new one stops waiting for a wake.
-    pub fn set_active(&mut self, slot: &str, now_ms: u64) -> Result<(), AccountSlotsError> {
+    pub fn set_active(&mut self, slot: &SlotId, now_ms: u64) -> Result<(), AccountSlotsError> {
         let previous = self.registry.active.clone();
         if self.entry(slot).is_none() {
             return Err(AccountSlotsError::UnknownSlot);
         }
-        if previous != slot
+        if previous != slot.as_str()
             && let Some(entry) = self
                 .registry
                 .accounts
@@ -311,12 +334,12 @@ impl AccountSlots {
         {
             entry.last_active_at_ms = now_ms;
         }
-        self.registry.active = slot.to_owned();
+        self.registry.active = slot.as_str().to_owned();
         if let Some(entry) = self
             .registry
             .accounts
             .iter_mut()
-            .find(|entry| entry.slot == slot)
+            .find(|entry| entry.slot == slot.as_str())
         {
             entry.push_waiting = false;
         }
@@ -325,14 +348,14 @@ impl AccountSlots {
 
     /// Renames a slot for this device. The label is trimmed and must be at
     /// most [`MAX_LABEL_CHARS`] characters with no control characters.
-    pub fn rename(&mut self, slot: &str, label: &str) -> Result<(), AccountSlotsError> {
+    pub fn rename(&mut self, slot: &SlotId, label: &str) -> Result<(), AccountSlotsError> {
         let label = label.trim();
         validate_label(label)?;
         let entry = self
             .registry
             .accounts
             .iter_mut()
-            .find(|entry| entry.slot == slot)
+            .find(|entry| entry.slot == slot.as_str())
             .ok_or(AccountSlotsError::UnknownSlot)?;
         entry.label = label.to_owned();
         self.write()
@@ -342,7 +365,7 @@ impl AccountSlots {
     /// name and its last failure code (`None` after a good open).
     pub fn record_open(
         &mut self,
-        slot: &str,
+        slot: &SlotId,
         account_id: Option<&str>,
         display_name: Option<&str>,
         failure: Option<&str>,
@@ -354,7 +377,7 @@ impl AccountSlots {
             .registry
             .accounts
             .iter_mut()
-            .find(|entry| entry.slot == slot)
+            .find(|entry| entry.slot == slot.as_str())
             .ok_or(AccountSlotsError::UnknownSlot)?;
         entry.account_id = account_id.map(str::to_owned);
         entry.display_name = display_name.map(str::to_owned);
@@ -363,24 +386,32 @@ impl AccountSlots {
     }
 
     /// Sets or clears the routed-wake marker of one slot.
-    pub fn set_push_waiting(&mut self, slot: &str, waiting: bool) -> Result<(), AccountSlotsError> {
+    pub fn set_push_waiting(
+        &mut self,
+        slot: &SlotId,
+        waiting: bool,
+    ) -> Result<(), AccountSlotsError> {
         let entry = self
             .registry
             .accounts
             .iter_mut()
-            .find(|entry| entry.slot == slot)
+            .find(|entry| entry.slot == slot.as_str())
             .ok_or(AccountSlotsError::UnknownSlot)?;
         entry.push_waiting = waiting;
         self.write()
     }
 
     /// Records this slot's push choice.
-    pub fn set_push_enabled(&mut self, slot: &str, enabled: bool) -> Result<(), AccountSlotsError> {
+    pub fn set_push_enabled(
+        &mut self,
+        slot: &SlotId,
+        enabled: bool,
+    ) -> Result<(), AccountSlotsError> {
         let entry = self
             .registry
             .accounts
             .iter_mut()
-            .find(|entry| entry.slot == slot)
+            .find(|entry| entry.slot == slot.as_str())
             .ok_or(AccountSlotsError::UnknownSlot)?;
         entry.push_enabled = enabled;
         self.write()
@@ -388,15 +419,15 @@ impl AccountSlots {
 
     /// Forgets a non-active slot in the registry. Its directory is wiped by
     /// the caller, after the registry no longer opens it.
-    pub fn remove_inactive(&mut self, slot: &str) -> Result<AccountEntry, AccountSlotsError> {
-        if slot == self.registry.active {
+    pub fn remove_inactive(&mut self, slot: &SlotId) -> Result<AccountEntry, AccountSlotsError> {
+        if slot.as_str() == self.registry.active {
             return Err(AccountSlotsError::ActiveSlot);
         }
         let index = self
             .registry
             .accounts
             .iter()
-            .position(|entry| entry.slot == slot)
+            .position(|entry| entry.slot == slot.as_str())
             .ok_or(AccountSlotsError::UnknownSlot)?;
         let entry = self.registry.accounts.remove(index);
         self.write()?;
@@ -793,6 +824,10 @@ mod tests {
         }
     }
 
+    fn slot(value: &str) -> SlotId {
+        SlotId::parse(value).unwrap()
+    }
+
     /// P8: slot and route generation takes only the entropy it is given.
     #[test]
     fn slot_and_route_generation_uses_only_the_entropy_given() {
@@ -812,6 +847,35 @@ mod tests {
             generate_slot_id_with(&mut PatternEntropy(0)).unwrap(),
             generate_slot_id_with(&mut PatternEntropy(1)).unwrap()
         );
+    }
+
+    /// Item 2: only 16 lowercase hex characters build a slot, so page text
+    /// such as `..` or a separator can never reach a path or registry lookup.
+    #[test]
+    fn only_slot_id_text_builds_a_slot() {
+        for bad in [
+            "..",
+            "../x",
+            "a/b",
+            "a\\b",
+            "/tmp/x",
+            "C:\\x",
+            "000102030405060",
+            "00010203040506070",
+            "000102030405060A",
+            "",
+        ] {
+            assert!(
+                matches!(SlotId::parse(bad), Err(AccountSlotsError::UnknownSlot)),
+                "{bad:?} must not build a slot"
+            );
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let slots = AccountSlots::open(root.path()).unwrap();
+        let valid = slot(&slots.active().slot);
+        assert_eq!(valid.as_str(), slots.active().slot);
+        assert!(slots.slot_dir(&valid).starts_with(slots.accounts_dir()));
     }
 
     /// P8: the registry schema denies unknown fields and bounded values.
@@ -922,7 +986,7 @@ mod tests {
         let slots = AccountSlots::open(root.path()).unwrap();
         assert_eq!(slots.accounts().len(), 1);
         assert_eq!(slots.active().slot, slots.accounts()[0].slot);
-        assert!(slots.slot_dir(&slots.active().slot).is_dir());
+        assert!(slots.slot_dir(&slot(&slots.active().slot)).is_dir());
         let stored: AccountRegistry =
             serde_json::from_slice(&fs::read(root.path().join(ACCOUNTS_FILE)).unwrap()).unwrap();
         assert_eq!(stored, *slots.registry());
@@ -995,15 +1059,15 @@ mod tests {
         let mut slots = AccountSlots::open(root.path()).unwrap();
         let first = slots.active().slot.clone();
         let second = slots.create_slot().unwrap().slot;
-        slots.set_push_waiting(&second, true).unwrap();
-        slots.set_active(&second, 1_800_000_000_000).unwrap();
+        slots.set_push_waiting(&slot(&second), true).unwrap();
+        slots.set_active(&slot(&second), 1_800_000_000_000).unwrap();
 
         assert_eq!(slots.active().slot, second);
         assert_eq!(
-            slots.entry(&first).unwrap().last_active_at_ms,
+            slots.entry(&slot(&first)).unwrap().last_active_at_ms,
             1_800_000_000_000
         );
-        assert!(!slots.entry(&second).unwrap().push_waiting);
+        assert!(!slots.entry(&slot(&second)).unwrap().push_waiting);
         assert_eq!(
             AccountSlots::open(root.path()).unwrap().registry(),
             slots.registry()
@@ -1014,30 +1078,25 @@ mod tests {
     fn labels_are_trimmed_bounded_and_local() {
         let root = tempfile::tempdir().unwrap();
         let mut slots = AccountSlots::open(root.path()).unwrap();
-        let slot = slots.active().slot.clone();
-        slots.rename(&slot, "  Home  ").unwrap();
-        assert_eq!(slots.entry(&slot).unwrap().label, "Home");
+        let id = slot(&slots.active().slot);
+        slots.rename(&id, "  Home  ").unwrap();
+        assert_eq!(slots.entry(&id).unwrap().label, "Home");
         assert!(matches!(
-            slots.rename(&slot, &"x".repeat(MAX_LABEL_CHARS + 1)),
+            slots.rename(&id, &"x".repeat(MAX_LABEL_CHARS + 1)),
             Err(AccountSlotsError::LabelInvalid)
         ));
         assert!(matches!(
-            slots.rename(&slot, "two\nlines"),
+            slots.rename(&id, "two\nlines"),
             Err(AccountSlotsError::LabelInvalid)
         ));
         slots
-            .record_open(
-                &slot,
-                Some(&"11".repeat(32)),
-                Some("Ada"),
-                Some("store_busy"),
-            )
+            .record_open(&id, Some(&"11".repeat(32)), Some("Ada"), Some("store_busy"))
             .unwrap();
-        assert_eq!(slots.entry(&slot).unwrap().shown_label(), "Home");
-        slots.rename(&slot, "").unwrap();
-        assert_eq!(slots.entry(&slot).unwrap().shown_label(), "Ada");
+        assert_eq!(slots.entry(&id).unwrap().shown_label(), "Home");
+        slots.rename(&id, "").unwrap();
+        assert_eq!(slots.entry(&id).unwrap().shown_label(), "Ada");
         assert!(matches!(
-            slots.record_open(&slot, Some("xyz"), None, None),
+            slots.record_open(&id, Some("xyz"), None, None),
             Err(AccountSlotsError::Registry(RegistryError::AccountId))
         ));
     }
@@ -1048,9 +1107,9 @@ mod tests {
         let mut slots = AccountSlots::open(root.path()).unwrap();
         let first = slots.active().slot.clone();
         let second = slots.create_slot().unwrap().slot;
-        slots.rename(&first, "Work").unwrap();
-        slots.set_push_enabled(&first, true).unwrap();
-        slots.set_push_enabled(&second, false).unwrap();
+        slots.rename(&slot(&first), "Work").unwrap();
+        slots.set_push_enabled(&slot(&first), true).unwrap();
+        slots.set_push_enabled(&slot(&second), false).unwrap();
         slots.write_push_routes().unwrap();
 
         let routes: Vec<PushRouteEntry> =
@@ -1059,7 +1118,7 @@ mod tests {
         assert_eq!(
             routes[0],
             PushRouteEntry {
-                route: slots.entry(&first).unwrap().push_route.clone(),
+                route: slots.entry(&slot(&first)).unwrap().push_route.clone(),
                 slot: first,
                 label: "Work".to_owned(),
                 notify: true,
@@ -1075,14 +1134,14 @@ mod tests {
         let active = slots.active().slot.clone();
         let inactive = slots.create_slot().unwrap().slot;
         assert!(matches!(
-            slots.remove_inactive(&active),
+            slots.remove_inactive(&slot(&active)),
             Err(AccountSlotsError::ActiveSlot)
         ));
-        slots.remove_inactive(&inactive).unwrap();
-        assert!(slots.entry(&inactive).is_none());
+        slots.remove_inactive(&slot(&inactive)).unwrap();
+        assert!(slots.entry(&slot(&inactive)).is_none());
         // The caller wipes the removed slot's directory after the registry
         // stops naming it; a left-over directory would be adopted again.
-        fs::remove_dir_all(slots.slot_dir(&inactive)).unwrap();
+        fs::remove_dir_all(slots.slot_dir(&slot(&inactive))).unwrap();
         assert_eq!(AccountSlots::open(root.path()).unwrap().accounts().len(), 1);
     }
 
@@ -1090,13 +1149,13 @@ mod tests {
     fn the_switcher_avatar_path_is_inside_the_slot_and_bounded() {
         let root = tempfile::tempdir().unwrap();
         let slots = AccountSlots::open(root.path()).unwrap();
-        let slot = slots.active().slot.clone();
-        let path = slots.avatar_path(&slot);
-        assert_eq!(path, slots.slot_dir(&slot).join(SWITCHER_AVATAR_FILE));
-        assert!(!slots.has_avatar(&slot));
+        let id = slot(&slots.active().slot);
+        let path = slots.avatar_path(&id);
+        assert_eq!(path, slots.slot_dir(&id).join(SWITCHER_AVATAR_FILE));
+        assert!(!slots.has_avatar(&id));
         fs::write(&path, vec![0; MAX_SWITCHER_AVATAR_BYTES as usize]).unwrap();
-        assert!(slots.has_avatar(&slot));
+        assert!(slots.has_avatar(&id));
         fs::write(&path, vec![0; MAX_SWITCHER_AVATAR_BYTES as usize + 1]).unwrap();
-        assert!(!slots.has_avatar(&slot));
+        assert!(!slots.has_avatar(&id));
     }
 }
