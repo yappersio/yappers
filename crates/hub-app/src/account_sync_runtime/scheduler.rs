@@ -1023,7 +1023,8 @@ fn classify_device_sync_failure(
         }
         DeviceSyncNetworkError::Rebuild(_) => AccountDeviceSyncFailure::Rebuild,
         DeviceSyncNetworkError::UnexpectedDocument
-        | DeviceSyncNetworkError::UnknownDocumentKind => {
+        | DeviceSyncNetworkError::UnknownDocumentKind
+        | DeviceSyncNetworkError::UnsupportedAutomergeFormat => {
             AccountDeviceSyncFailure::UnexpectedDocument
         }
         DeviceSyncNetworkError::InvalidTarget => AccountDeviceSyncFailure::InvalidTarget,

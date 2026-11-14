@@ -3,7 +3,7 @@
 mod current;
 pub use current::{DeviceSyncBody, DeviceSyncCarrierKind, DeviceSyncRecord, DeviceSyncRecordKind};
 
-use crate::codec::canonical_body;
+use crate::codec::{canonical_body, extensions};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -19,6 +19,18 @@ use crate::{
     },
     wire::{DeviceSyncErrorCode, WireVersion},
 };
+
+/// The Automerge sync/change format this build speaks. A bump changes the
+/// golden vectors, so it is a wire change.
+pub const AUTOMERGE_FORMAT_LEVEL: u16 = 1;
+
+extensions! {
+    /// `SyncOpen`'s capability region. The format level is even and so
+    /// ignorable by a build that does not read it.
+    pub struct SyncOpenExt {
+        2 => automerge_format_level: u16,
+    }
+}
 
 pub type SyncHeads = BoundedVec<[u8; 32], DOCUMENT_SYNC_HEADS>;
 pub type DeviceSyncRecordPayload = BoundedBytes<DEVICE_SYNC_RECORD_PAYLOAD_BYTES>;
@@ -73,7 +85,7 @@ pub struct SyncOpen {
     pub device_generation: u32,
     pub advertised_heads: SyncHeads,
     pub budget: SyncBudget,
-    pub ext: crate::codec::OpaqueExtensions,
+    pub ext: SyncOpenExt,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,12 +221,12 @@ pub enum DeviceSyncError {
 mod tests {
     use super::*;
     use crate::{
-        codec::{CanonicalWireError, OpaqueExtensions, UnknownPart, encode_canonical_body},
+        codec::{CanonicalWireError, UnknownPart, encode_canonical_body},
         governance::DocumentIdBody,
         wire::DocumentKind,
     };
 
-    fn open(ext: OpaqueExtensions) -> SyncOpen {
+    fn open(ext: SyncOpenExt) -> SyncOpen {
         let account_id = AccountId::from_bytes([1; 32]);
         let body = DocumentIdBody {
             version: WireVersion::new(),
@@ -240,7 +252,7 @@ mod tests {
 
     #[test]
     fn an_open_with_an_unknown_critical_field_is_unknown() {
-        let mut ext = OpaqueExtensions::empty();
+        let mut ext = SyncOpenExt::default();
         ext.unknown.push(4, vec![7; 5]);
         let record = DeviceSyncRecord::from_sync_open(&open(ext)).unwrap();
         let mut payload = record.payload.as_slice().to_vec();
@@ -264,7 +276,7 @@ mod tests {
 
     #[test]
     fn an_open_with_an_unknown_ignorable_field_decodes_and_reencodes() {
-        let mut ext = OpaqueExtensions::empty();
+        let mut ext = SyncOpenExt::default();
         ext.unknown.push(4, vec![7; 5]);
         let expected = open(ext);
         let record = DeviceSyncRecord::from_sync_open(&expected).unwrap();

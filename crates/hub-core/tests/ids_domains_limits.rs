@@ -434,6 +434,16 @@ fn signature_domain_registry_is_exact() {
             MessageType::RoomScoped,
         ),
         (
+            SignatureDomain::PushWakeBatch,
+            b"hub.push-wake-batch-signature.v1".as_slice(),
+            MessageType::MailboxFrame,
+        ),
+        (
+            SignatureDomain::ScopedLinkDisplayHint,
+            b"hub.scoped-link-display-hint-signature.v1".as_slice(),
+            MessageType::RoomScoped,
+        ),
+        (
             SignatureDomain::SpaceReport,
             b"hub.space-report-signature.v1".as_slice(),
             MessageType::RoomScoped,
@@ -813,6 +823,8 @@ fn reserved_domains_are_never_reused() {
         SignatureDomain::VoiceFrame,
         SignatureDomain::RoomJoinLinkPossession,
         SignatureDomain::RoomJoinLinkRequest,
+        SignatureDomain::PushWakeBatch,
+        SignatureDomain::ScopedLinkDisplayHint,
         SignatureDomain::SpaceReport,
         SignatureDomain::SpaceReportStatus,
     );

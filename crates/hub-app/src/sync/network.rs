@@ -967,7 +967,10 @@ fn session_error_for(
         DeviceSyncNetworkError::RelationshipSession(error) => relationship_session_error(error),
         DeviceSyncNetworkError::Authority(error) => authority_session_error(error),
         DeviceSyncNetworkError::UnexpectedDocument => (Code::INVALID_OPEN, Detail::InvalidOpen),
-        DeviceSyncNetworkError::UnknownDocumentKind => (Code::PROTOCOL, Detail::InvalidOpen),
+        DeviceSyncNetworkError::UnknownDocumentKind
+        | DeviceSyncNetworkError::UnsupportedAutomergeFormat => {
+            (Code::PROTOCOL, Detail::InvalidOpen)
+        }
         // An unknown critical extension field in the remote open is a newer sync format, not a
         // malformed frame: the user is told to update.
         DeviceSyncNetworkError::Wire(error) if is_unknown_critical_field(error) => {
@@ -1164,7 +1167,8 @@ fn sync_diagnostic_outcome(error: &DeviceSyncNetworkError) -> LocalDiagnosticOut
         | DeviceSyncNetworkError::Wire(_)
         | DeviceSyncNetworkError::UnexpectedDocument
         | DeviceSyncNetworkError::UnexpectedRecordKind(_) => LocalDiagnosticOutcome::Malformed,
-        DeviceSyncNetworkError::UnknownDocumentKind => LocalDiagnosticOutcome::Rejected,
+        DeviceSyncNetworkError::UnknownDocumentKind
+        | DeviceSyncNetworkError::UnsupportedAutomergeFormat => LocalDiagnosticOutcome::Rejected,
         DeviceSyncNetworkError::Authority(SyncAuthorityStateError::Authorization(
             AuthorizedPeerError::InvalidOpen(_)
             | AuthorizedPeerError::PeerSelectorMismatch
@@ -1240,6 +1244,13 @@ fn relationship_session_outcome(error: &RelationshipSyncSessionError) -> LocalDi
 }
 
 fn descriptor_from_open(open: &SyncOpen) -> Result<SelectedDocument, DeviceSyncNetworkError> {
+    if open
+        .ext
+        .automerge_format_level
+        .is_some_and(|level| level != hub_core::device_sync::AUTOMERGE_FORMAT_LEVEL)
+    {
+        return Err(DeviceSyncNetworkError::UnsupportedAutomergeFormat);
+    }
     if !open.document.descriptor_kind.is_known() {
         return Err(DeviceSyncNetworkError::UnknownDocumentKind);
     }
@@ -1647,6 +1658,8 @@ pub enum DeviceSyncNetworkError {
     UnexpectedDocument,
     #[error("device-sync peer selected a document kind unknown to this build")]
     UnknownDocumentKind,
+    #[error("device-sync peer speaks an Automerge format this build does not")]
+    UnsupportedAutomergeFormat,
     #[error("device-sync target generation must be nonzero")]
     InvalidTarget,
     #[error("Iroh authenticated endpoint changed after target authorization")]
@@ -2324,7 +2337,7 @@ mod tests {
             device_generation: 1,
             advertised_heads: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
             budget: SyncBudget::profile_maximum(),
-            ext: OpaqueExtensions::empty(),
+            ext: hub_core::device_sync::SyncOpenExt::default(),
         };
         // The typed encoder refuses an odd unknown field, so a newer build's bytes are simulated
         // by appending one region entry: field 3, five bytes.

@@ -187,6 +187,10 @@ pub enum SignatureDomain {
     RoomJoinLinkPossession,
     /// TH-36: a join-link requester's device signature over its request.
     RoomJoinLinkRequest,
+    /// R5: a mailbox's signature over one push wake batch body.
+    PushWakeBatch,
+    /// T8: a link device's endpoint-key signature over a Space-name hint.
+    ScopedLinkDisplayHint,
     SpaceReport,
     SpaceReportStatus,
 }
@@ -262,6 +266,8 @@ impl SignatureDomain {
             Self::VoiceFrame => b"hub.voice-frame-signature.v1",
             Self::RoomJoinLinkPossession => b"hub.room-join-link-possession-signature.v1",
             Self::RoomJoinLinkRequest => b"hub.room-join-link-request-signature.v1",
+            Self::PushWakeBatch => b"hub.push-wake-batch-signature.v1",
+            Self::ScopedLinkDisplayHint => b"hub.scoped-link-display-hint-signature.v1",
             Self::SpaceReport => b"hub.space-report-signature.v1",
             Self::SpaceReportStatus => b"hub.space-report-status-signature.v1",
         }
@@ -309,8 +315,10 @@ impl SignatureDomain {
             | Self::CheckpointAttestation
             | Self::RoomJoinLinkPossession
             | Self::RoomJoinLinkRequest
+            | Self::ScopedLinkDisplayHint
             | Self::SpaceReport
             | Self::SpaceReportStatus => MessageType::RoomScoped,
+            Self::PushWakeBatch => MessageType::MailboxFrame,
             Self::DeviceCatalogRequest | Self::DeviceCatalogPage => MessageType::DeviceCatalog,
             Self::PeerGovernanceRequest | Self::PeerGovernancePage => MessageType::PeerGovernance,
             Self::AccountGovernanceRequest | Self::AccountGovernancePage => MessageType::Pairing,

@@ -132,7 +132,10 @@ impl AccountAuthorityOwner {
         let advertised_heads = BoundedVec::new(advertised_heads)
             .map_err(|_| AuthorizedPeerError::InvalidAdvertisedHeads)?;
         let open = SyncOpen {
-            ext: Default::default(),
+            ext: hub_core::device_sync::SyncOpenExt {
+                automerge_format_level: Some(hub_core::device_sync::AUTOMERGE_FORMAT_LEVEL),
+                ..Default::default()
+            },
             version: WireVersion::new(),
             account_id,
             document_id,
