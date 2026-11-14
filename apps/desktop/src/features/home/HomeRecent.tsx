@@ -45,14 +45,19 @@ const noContacts: readonly ContactSnapshot[] = [];
 const noQueries: Record<string, ScopedQueryEntry> = {};
 const noConversations: Record<string, ConversationEntry> = {};
 
-/** #222: the finished download an inbox row names, by the id its event key carries. */
-function downloadFor(item: InboxItem, entries: readonly DownloadEntry[]): DownloadEntry | undefined {
+/** #222: the finished download an inbox row names, by the id its event key carries (a Space file's
+ * origin operation, or a DM file's content id). */
+export function downloadForInboxItem(
+  item: InboxItem,
+  entries: readonly DownloadEntry[],
+): DownloadEntry | undefined {
   if (item.kind !== "downloadComplete" || item.source.type !== "status") return undefined;
   const prefix = "download:";
   if (!item.source.key.startsWith(prefix)) return undefined;
-  const originOperationId = item.source.key.slice(prefix.length);
-  return entries.find((entry) =>
-    entry.file.kind === "space" && entry.file.originOperationId === originOperationId);
+  const fileId = item.source.key.slice(prefix.length);
+  return entries.find((entry) => entry.file.kind === "space"
+    ? entry.file.originOperationId === fileId
+    : entry.file.contentId === fileId);
 }
 
 /**
@@ -112,7 +117,7 @@ export function HomeRecent({ accountId }: { accountId: string }) {
           <RecentRow key={item.id} item={item} now={now} locale={locale} localeTag={localeTag}
             actor={resolveInboxActor(item, contactsById, members).name || unknownActor}
             context={contexts.get(item.id) ?? ""} newLabel={messages.home.recentNew}
-            download={downloadFor(item, downloads)}
+            download={downloadForInboxItem(item, downloads)}
             onOpen={() => jump(item)}
           />
         ))}
