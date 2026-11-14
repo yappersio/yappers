@@ -310,12 +310,18 @@ impl MessageArchiveRepository<'_> {
         let start = timeline_key(account_id, peer_account_id, since_ms, 0);
         let mut keys = Vec::new();
         if let Some(before) = before {
-            let end = timeline_key(
-                account_id,
-                peer_account_id,
-                before.created_at_ms,
-                before.archive_seq,
-            );
+            // A cursor may sit past the grant's approval time (a switched-device resume sends
+            // `seq = u64::MAX`): the range still ends at `until_ms`.
+            let end = if before.created_at_ms > until_ms {
+                timeline_key(account_id, peer_account_id, until_ms, u64::MAX)
+            } else {
+                timeline_key(
+                    account_id,
+                    peer_account_id,
+                    before.created_at_ms,
+                    before.archive_seq,
+                )
+            };
             for row in timeline.range(start.as_slice()..end.as_slice())?.rev() {
                 let (key, delivery) = row?;
                 keys.push((key.value().to_vec(), delivery.value().to_vec()));

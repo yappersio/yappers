@@ -324,7 +324,7 @@ fn befriend(requester: &TestDevice, accepter: &TestDevice) {
 }
 
 /// One message in the friend's archive, as their own device holds the conversation.
-fn archive_message(friend: &TestDevice, requester: AccountId, marker: u8) {
+fn archive_message_at(friend: &TestDevice, requester: AccountId, marker: u8, created_at_ms: u64) {
     friend
         .app
         .store()
@@ -339,7 +339,7 @@ fn archive_message(friend: &TestDevice, requester: AccountId, marker: u8) {
                 direction: LocalMessageDirection::Outgoing,
                 delivery_id: DeliveryId::from_bytes([marker; 16]),
                 packet_id: PacketId::from_bytes([marker; 32]),
-                created_at_ms: now_ms().saturating_sub(60_000) + u64::from(marker),
+                created_at_ms,
                 content_type: DIRECT_MESSAGE_CONTENT_TYPE,
                 body: &DirectMessage::encode_text("share serving test", None).unwrap(),
             },
@@ -349,10 +349,19 @@ fn archive_message(friend: &TestDevice, requester: AccountId, marker: u8) {
         .unwrap();
 }
 
-fn signed_grant(
+fn archive_message(friend: &TestDevice, requester: AccountId, marker: u8) {
+    archive_message_at(
+        friend,
+        requester,
+        marker,
+        now_ms().saturating_sub(60_000) + u64::from(marker),
+    );
+}
+
+fn signed_grant_until(
     friend: &TestDevice,
     requester: &TestDevice,
-    now_ms: u64,
+    until_ms: u64,
 ) -> SignedDmHistoryShareGrant {
     friend
         .device
@@ -366,12 +375,20 @@ fn signed_grant(
             requester_device_id: requester.device.device_id(),
             requester_device_generation: requester.device.generation(),
             since_ms: 0,
-            until_ms: now_ms,
-            issued_at_ms: now_ms,
-            expires_at_ms: now_ms.saturating_add(DM_HISTORY_SHARE_GRANT_LIFETIME_MS),
+            until_ms,
+            issued_at_ms: until_ms,
+            expires_at_ms: until_ms.saturating_add(DM_HISTORY_SHARE_GRANT_LIFETIME_MS),
             ext: Default::default(),
         })
         .unwrap()
+}
+
+fn signed_grant(
+    friend: &TestDevice,
+    requester: &TestDevice,
+    now_ms: u64,
+) -> SignedDmHistoryShareGrant {
+    signed_grant_until(friend, requester, now_ms)
 }
 
 struct FriendServer {
@@ -473,16 +490,23 @@ fn hello(grant: &SignedDmHistoryShareGrant) -> DmHistoryShareFrame {
     .unwrap()
 }
 
-fn want(after: Option<hub_core::dm_history_share::DmHistoryShareCursor>) -> DmHistoryShareFrame {
+fn want_with(
+    after: Option<hub_core::dm_history_share::DmHistoryShareCursor>,
+    max_entries: u16,
+) -> DmHistoryShareFrame {
     DmHistoryShareFrame::want(
         GRANT_ID,
         &DmHistoryShareWant {
             after,
-            max_entries: 1,
+            max_entries,
             ext: Default::default(),
         },
     )
     .unwrap()
+}
+
+fn want(after: Option<hub_core::dm_history_share::DmHistoryShareCursor>) -> DmHistoryShareFrame {
+    want_with(after, 1)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -522,6 +546,46 @@ async fn an_unknown_even_frame_is_skipped_before_hello_and_between_wants() {
     };
     assert!(second.entries.is_empty());
     assert!(second.done);
+
+    drop(client);
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cursor_past_the_grant_never_reads_messages_newer_than_until() {
+    let requester = account(REQUESTER_WORDS, &[23]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[33]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let now = now_ms();
+    let until = now.saturating_sub(10_000);
+    archive_message_at(&friend, requester.account, 1, until - 10_000);
+    archive_message_at(&friend, requester.account, 2, until + 1_000);
+    archive_message_at(&friend, requester.account, 3, until + 2_000);
+    let server = FriendServer::start(&friend);
+    let grant = signed_grant_until(&friend, &requester, until);
+    let mut client = ShareClient::connect(&requester, &friend).await;
+
+    client.send(&hello(&grant)).await;
+    client
+        .send(&want_with(
+            Some(hub_core::dm_history_share::DmHistoryShareCursor {
+                created_at_ms: u64::MAX,
+                seq: u64::MAX,
+            }),
+            64,
+        ))
+        .await;
+    let frame = client.read().await;
+    let DmHistorySharePayload::Page(page) = frame.payload().unwrap() else {
+        panic!("expected a page");
+    };
+    assert_eq!(page.entries.len(), 1, "only the message at or before until");
+    let message = match page.entries.as_slice()[0].decode().unwrap() {
+        hub_core::dm_history::DecodedDmHistoryEntry::Message(message) => message,
+        other => panic!("expected a message entry, got {other:?}"),
+    };
+    assert!(message.created_at_ms <= until);
+    assert!(page.done);
 
     drop(client);
     server.shutdown().await;
