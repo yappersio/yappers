@@ -184,12 +184,20 @@ impl DesktopChatLock {
         state.session_open
     }
 
-    /// Records input while the session is open, so the idle limit counts from it.
+    /// Records input while the session is open, so the idle limit counts from it. An already
+    /// expired session closes here instead of being revived.
     pub(crate) fn note_activity(&self, now_ms: u64) {
         let mut state = self.state();
-        if state.session_open {
-            state.last_activity_ms = now_ms;
+        if !state.session_open {
+            return;
         }
+        if now_ms.saturating_sub(state.last_activity_ms) > CHAT_LOCK_IDLE_MS {
+            state.session_open = false;
+            drop(state);
+            self.bump();
+            return;
+        }
+        state.last_activity_ms = now_ms;
     }
 
     /// Test-only: open or close the session without the gate.
@@ -209,7 +217,12 @@ impl DesktopChatLock {
         device_auth: bool,
     ) -> (ChatLockStatus, BTreeSet<ChatLockTarget>) {
         self.sync(app);
-        let state = self.state();
+        let mut state = self.state();
+        let now = hub_core::time::unix_now_ms_saturating();
+        if state.session_open && now.saturating_sub(state.last_activity_ms) > CHAT_LOCK_IDLE_MS {
+            state.session_open = false;
+            self.bump();
+        }
         let app_password = app.chat_lock_app_password_set().unwrap_or(false);
         let entry_visible = !state.targets.is_empty() && !state.settings.entry_hidden;
         let status = ChatLockStatus {
@@ -834,7 +847,7 @@ mod tests {
             .chat_lock
             .open_with_code(&state.app, "kilit-1234", 32_001)
             .expect("a right code opens after the 30 s pause");
-        assert!(state.chat_lock_status().await.unwrap().session_open);
+        assert!(state.chat_lock.is_open(&state.app, 32_002));
     }
 
     /// #173 test 8: hiding needs a code, and a reset keeps the chats while bringing the entry back.
