@@ -9,10 +9,10 @@
 //!   any GET ([`ScopedAttachmentTransferError::GrantMismatch`]), and the caller's reviewed
 //!   metadata must match the admitted origin.
 //! - **Holders.** [`fetch_from_a_connected_peer`] asks the live session peers that announced
-//!   the file, then the author's devices ([`holder_order`]), up to four at once in 256 KiB
-//!   ranges ([`swarm`]), each range under its own permit. A failing holder is replaced, and a
-//!   busy one (its permit book full) is asked again later; the typed error says whether no
-//!   peer was connected, every peer refused, or every transfer failed.
+//!   the file, then the author's devices ([`holder_order`]), keeping four active at once with
+//!   spans from [`crate::attachment_swarm`], each span under its own permit. A failing holder
+//!   is replaced, and a busy one (its permit book full) is asked again later; the typed error
+//!   says whether no peer was connected, every peer refused, or every transfer failed.
 //! - **Neighbours first.** In a Space of 32 or more members, an automatic fetch that no
 //!   connected peer served waits a random half to all of up to 2 s before it dials the
 //!   author, polling every 100 ms for a session peer's `ObjectHave`; when one arrives it asks
@@ -34,7 +34,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, OnceLock, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -1311,7 +1311,7 @@ async fn fetch_from_a_connected_peer(
         origin_operation_id,
         expected: *expected,
         connections: app.blob_connection_pool().clone(),
-        permit_pacing: PermitPacing::default(),
+        permit_pacing: PermitPacing::shared(),
         stats: Mutex::default(),
         asked: Mutex::default(),
     });
@@ -1544,8 +1544,9 @@ struct HolderSwarm {
     /// The account's blob connections, one per holder endpoint, which every fetch reuses
     /// (P7 5.4).
     connections: hub_net::BlobConnectionPool,
-    /// When each holder session may answer its next permit request (P7 5.3).
-    permit_pacing: PermitPacing,
+    /// When each holder session may answer its next permit request (P7 5.3),
+    /// the one pacer every fetch shares.
+    permit_pacing: &'static PermitPacing,
     /// What its delivered spans took (#213).
     stats: Mutex<SwarmStats>,
     /// The holders an attempt was actually spawned for, so a later attempt
@@ -1554,11 +1555,19 @@ struct HolderSwarm {
 }
 
 /// The next permit request each holder session may receive (P7 5.3): one
-/// every 83 ms, at most [`PERMIT_REQUESTS_PER_SECOND`] in any second.
+/// every 83 ms, at most [`PERMIT_REQUESTS_PER_SECOND`] in any second. One
+/// pacer is shared by every fetch in the process, keyed by holder, so thirty
+/// concurrent fetches cannot together send thirty times the limit.
 #[derive(Default)]
 struct PermitPacing(Mutex<BTreeMap<(AccountId, DeviceId), tokio::time::Instant>>);
 
 impl PermitPacing {
+    /// The one pacer every fetch shares.
+    fn shared() -> &'static Self {
+        static SHARED: OnceLock<PermitPacing> = OnceLock::new();
+        SHARED.get_or_init(PermitPacing::default)
+    }
+
     /// When a permit request to `key` may go, booking the next slot.
     fn schedule(&self, key: (AccountId, DeviceId)) -> tokio::time::Instant {
         let interval =
@@ -2085,6 +2094,25 @@ mod tests {
         assert!(
             times[12] - times[0] >= Duration::from_secs(1),
             "the thirteenth request waits for the next second"
+        );
+    }
+
+    /// P7 5.3: the pacer is shared by every fetch, so a second fetch cannot
+    /// send another twelve requests in the same second to one holder.
+    #[tokio::test(start_paused = true)]
+    async fn permit_pacing_is_shared_across_fetches() {
+        let first = PermitPacing::shared();
+        let second = PermitPacing::shared();
+        let key = (account(0x5a), DeviceId::from_bytes([0x5b; 32]));
+        for _ in 0..PERMIT_REQUESTS_PER_SECOND {
+            first.wait(key).await;
+        }
+        let started = tokio::time::Instant::now();
+        second.wait(key).await;
+        assert!(
+            started.elapsed() >= Duration::from_millis(80),
+            "a second fetch's thirteenth request to the same holder waited {:?}",
+            started.elapsed()
         );
     }
 
