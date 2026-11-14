@@ -7,6 +7,9 @@ import type { Locale } from "./locale";
 const rows: readonly (readonly [string, string, string])[] = [
   ["mailbox_settings_in_use", "Open Mailbox > Advanced on your main device. Check the mailbox and type the confirmation before changing it.", "Ana cihaz?nda Posta kutusu > Geli?mi? b?l?m?n? a?. De?i?tirmeden ?nce posta kutusunu denetle ve onay ifadesini yaz."],
   ["state_unavailable", "Local state is unavailable. Restart Yappers and try again.", "Yerel veriler okunamıyor. Yappers'ı yeniden başlatıp tekrar dene."],
+  ["history_share_not_friend", "Chat history can only be requested from an accepted friend.", "Sohbet geçmişi yalnızca kabul edilmiş bir arkadaştan istenebilir."],
+  ["history_share_pending", "A history request to this friend is already waiting.", "Bu arkadaşa gönderilen bir geçmiş isteği zaten bekliyor."],
+  ["history_share_gone", "This history request is no longer available.", "Bu geçmiş isteği artık kullanılamıyor."],
   ["connection_privacy_unavailable", "The connection choice could not be read or saved. Try again.", "Bağlantı tercihi okunamadı veya kaydedilemedi. Tekrar dene."],
   ["connection_privacy_restart", "Your choice was saved, but the network could not restart. Restart Yappers to reconnect.", "Tercihin kaydedildi ama ağ yeniden başlatılamadı. Bağlanmak için Yappers’ı yeniden başlat."],
   ["push_settings_unavailable", "Wake-up push settings could not be saved or read. Try again.", "Uyandırma bildirimi ayarları okunamadı veya kaydedilemedi. Tekrar dene."],

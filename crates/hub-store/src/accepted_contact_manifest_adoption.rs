@@ -34,6 +34,8 @@ struct PreparedAcceptedContactAdoption {
     route: Option<PreparedRouteAdmission>,
     exact_route: Option<PreparedAcceptedContactExactRoute>,
     current_contact: account_view::PreparedCurrentAcceptedContact,
+    /// When this device observed the manifest, for the first-seen device rows (#182).
+    observed_now_ms: u64,
     digest: [u8; 32],
     _seal: PreparedAcceptedContactSeal,
 }
@@ -351,6 +353,7 @@ fn prepare_accepted_contact_adoption_inner(
         route,
         exact_route,
         current_contact,
+        observed_now_ms,
         digest: [0; 32],
         _seal: PreparedAcceptedContactSeal,
     };
@@ -460,6 +463,13 @@ fn apply_prepared_accepted_contact_adoption_inner(
     if governance_changed {
         crate::account_evidence::touch_in_write(&write, prepared.local_account)?;
     }
+    crate::dm_history_share::record_first_seen_in_write(
+        &write,
+        prepared.local_account,
+        prepared.peer_account,
+        prepared.governance.proposed_manifest(),
+        prepared.observed_now_ms,
+    )?;
     if inject_fault {
         return Err(AcceptedContactManifestAdoptionError::InjectedWriteFault);
     }
@@ -554,6 +564,7 @@ fn accepted_contact_digest(
     hasher.update(prepared.local_account.as_bytes());
     hasher.update(prepared.peer_account.as_bytes());
     hasher.update(prepared.manifest_id.as_bytes());
+    hasher.update(&prepared.observed_now_ms.to_be_bytes());
     hasher.update(prepared.governance.digest());
     hasher.update(prepared.refresh_cleanup.digest());
     hasher.update(&prepared.hub_cards.digest());

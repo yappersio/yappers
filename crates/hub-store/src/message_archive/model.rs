@@ -338,6 +338,12 @@ pub enum MessageArchiveHistoryEntry {
         peer_account_id: AccountId,
         through_created_at_ms: u64,
     },
+    /// #182: a friend device's local share decision.
+    ShareDecision {
+        history_seq: u64,
+        peer_account_id: AccountId,
+        decision: hub_core::dm_history_share::DmHistoryShareDecision,
+    },
 }
 
 impl MessageArchiveHistoryEntry {
@@ -348,7 +354,8 @@ impl MessageArchiveHistoryEntry {
             | Self::Message { history_seq, .. }
             | Self::Edit { history_seq, .. }
             | Self::Delete { history_seq, .. }
-            | Self::Read { history_seq, .. } => *history_seq,
+            | Self::Read { history_seq, .. }
+            | Self::ShareDecision { history_seq, .. } => *history_seq,
         }
     }
 }

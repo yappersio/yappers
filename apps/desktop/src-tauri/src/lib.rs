@@ -29,6 +29,7 @@ mod content_signals;
 mod deadhand_commands;
 mod dm_attachment_commands;
 mod dm_call_commands;
+mod dm_history_share_commands;
 mod friend_request_settings_commands;
 mod group_commands;
 mod heap_trim;
@@ -762,6 +763,13 @@ pub fn run() {
             scoped_voice_commands::scoped_voice_peer_volumes,
             scoped_voice_commands::scoped_voice_set_peer_volume,
             dm_call_commands::dm_call_start,
+            dm_history_share_commands::dm_history_share_state,
+            dm_history_share_commands::dm_history_share_ask,
+            dm_history_share_commands::dm_history_share_cancel,
+            dm_history_share_commands::dm_history_share_pending,
+            dm_history_share_commands::dm_history_share_approve,
+            dm_history_share_commands::dm_history_share_decline,
+            dm_history_share_commands::dm_history_share_stop,
             dm_call_commands::dm_call_accept,
             dm_call_commands::dm_call_decline,
             dm_call_commands::dm_call_hang_up,

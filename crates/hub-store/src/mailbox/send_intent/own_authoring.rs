@@ -176,7 +176,8 @@ fn prepare_draft(
         | MessageArchiveHistoryEntry::Edit { history_seq, .. }
         | MessageArchiveHistoryEntry::Delete { history_seq, .. }
         | MessageArchiveHistoryEntry::Reaction { history_seq, .. }
-        | MessageArchiveHistoryEntry::Read { history_seq, .. } => *history_seq,
+        | MessageArchiveHistoryEntry::Read { history_seq, .. }
+        | MessageArchiveHistoryEntry::ShareDecision { history_seq, .. } => *history_seq,
     };
     if sequence != intent.history_seq {
         return Err(MailboxError::ImmutableConflict);
@@ -206,7 +207,8 @@ fn prepare_draft(
         MessageArchiveHistoryEntry::Edit { edit, .. } => edit.target(),
         MessageArchiveHistoryEntry::Delete { target, .. } => *target,
         MessageArchiveHistoryEntry::Reaction { reaction, .. } => reaction.target(),
-        MessageArchiveHistoryEntry::Read { .. } => intent.delivery_id,
+        MessageArchiveHistoryEntry::Read { .. }
+        | MessageArchiveHistoryEntry::ShareDecision { .. } => intent.delivery_id,
     };
     CompactSend::own_history(
         &composed.packet,

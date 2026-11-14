@@ -87,6 +87,35 @@ impl<'app> FriendPacketAuthoring<'app> {
         )
     }
 
+    /// #182: an inline friend packet that expires at `expires_at_ms` (a DM-history request or
+    /// grant).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn enqueue_expiring<E: EntropySource>(
+        &self,
+        device: &DeviceKeyBundle,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
+        peer_account: AccountId,
+        content_type: ContentType,
+        payload: &[u8],
+        created_at_ms: u64,
+        expires_at_ms: u64,
+        entropy: &mut E,
+    ) -> Result<OutboxDelivery, FriendPacketAuthoringError> {
+        self.enqueue_completing_send_attempt(
+            device,
+            local_manifest_authority,
+            peer_account,
+            content_type,
+            PayloadClass::INLINE,
+            payload,
+            created_at_ms,
+            None,
+            Some(expires_at_ms),
+            entropy,
+            true,
+        )
+    }
+
     /// [`Self::enqueue_with_payload_class`] for a DM that completes the send
     /// request `completes` names, when given (FE-02): its enqueue drops the
     /// request's unsent row and keeps the delivery as its receipt in the same
@@ -113,6 +142,7 @@ impl<'app> FriendPacketAuthoring<'app> {
             payload,
             created_at_ms,
             completes,
+            None,
             entropy,
             true,
         )
@@ -129,6 +159,7 @@ impl<'app> FriendPacketAuthoring<'app> {
         payload: &[u8],
         created_at_ms: u64,
         completes: Option<hub_store::PendingSendRequest>,
+        expires_at_ms: Option<u64>,
         entropy: &mut E,
         retry_view_invalidation: bool,
     ) -> Result<OutboxDelivery, FriendPacketAuthoringError> {
@@ -233,7 +264,7 @@ impl<'app> FriendPacketAuthoring<'app> {
                     delivery_revision: allocation.delivery_revision,
                     packet_seq: allocation.packet_seq,
                     created_at_ms,
-                    expires_at_ms: None,
+                    expires_at_ms,
                     kind: PacketKind::GENERIC,
                     content_type: content_type.clone(),
                     schema_version: 1,
@@ -349,6 +380,7 @@ impl<'app> FriendPacketAuthoring<'app> {
                     payload,
                     created_at_ms,
                     completes,
+                    expires_at_ms,
                     entropy,
                     false,
                 );

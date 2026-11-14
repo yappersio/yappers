@@ -84,6 +84,8 @@ mod dm_attachment_maintenance_runtime;
 mod dm_attachments;
 mod dm_call;
 mod dm_history;
+/// #182: the friend-side and requester-side DM-history share policy.
+pub mod dm_history_share;
 mod dm_typing;
 pub mod downloads;
 #[cfg(test)]
@@ -781,6 +783,8 @@ pub struct HubApp {
     dm_calls: dm_call::DmCallRuntime,
     /// US-03: per-contact pacing of live DM ingress.
     live_dm_rate: live_dm_rate::LiveDmRate,
+    /// #182: a per-contact flood guard in front of friend history requests.
+    dm_history_share_rate: dm_history_share::DmHistoryShareRate,
     dm_history_sessions: dm_history::SessionAdmission,
     /// P-SIBLING-MAILBOX-CARRIER: per sibling, how far it holds this device's DM history log, as
     /// live sessions prove; the carrier slots a mailbox copy only to the siblings that lack a row.
@@ -991,6 +995,7 @@ impl HubApp {
             scoped_voice_links: scoped_room::ScopedVoiceLinks::default(),
             dm_calls: dm_call::DmCallRuntime::default(),
             live_dm_rate: live_dm_rate::LiveDmRate::default(),
+            dm_history_share_rate: dm_history_share::DmHistoryShareRate::default(),
             dm_history_sessions: dm_history::SessionAdmission::default(),
             dm_sibling_confirmations: dm_history::SiblingConfirmations::default(),
             account_sync_wakes: tokio::sync::watch::Sender::new(0),

@@ -16,6 +16,10 @@ pub enum StateInvalidationScope {
         account_id: AccountId,
     },
     DmHistory,
+    /// #182: this device's request to, or a friend's request from, one conversation changed.
+    DmHistoryShare {
+        peer_account_id: AccountId,
+    },
     DmHistoryPeerReady {
         device_id: DeviceId,
         device_generation: u32,

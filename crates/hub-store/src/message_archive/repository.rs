@@ -286,6 +286,31 @@ impl MessageArchiveRepository<'_> {
         })
     }
 
+    /// #182: how many live messages of `(account_id, peer_account_id)` have a creation time in
+    /// `[since_ms, until_ms]`, the estimate a signed grant packet carries.
+    pub fn count_messages_between(
+        &self,
+        account_id: AccountId,
+        peer_account_id: AccountId,
+        since_ms: u64,
+        until_ms: u64,
+    ) -> Result<u32, MessageArchiveStoreError> {
+        super::keys::validate_conversation(account_id, peer_account_id)?;
+        if since_ms > until_ms {
+            return Ok(0);
+        }
+        let read = self.store.database().begin_read()?;
+        let timeline = read.open_table(schema::MESSAGE_ARCHIVE_TIMELINE)?;
+        let start = timeline_key(account_id, peer_account_id, since_ms, 0);
+        let end = timeline_key(account_id, peer_account_id, until_ms, u64::MAX);
+        let mut count = 0_u32;
+        for row in timeline.range(start.as_slice()..=end.as_slice())? {
+            row?;
+            count = count.saturating_add(1);
+        }
+        Ok(count)
+    }
+
     /// The DM `account_id` archived under `delivery_id` (test round 1, T20),
     /// in whichever conversation it lies: one point read of the delivery
     /// index and one of its record. `None` when none is archived -- never

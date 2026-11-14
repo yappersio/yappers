@@ -17,6 +17,9 @@ use hub_core::{
         DIRECT_MESSAGE_DELETE_CONTENT_TYPE, DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
         DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
     },
+    dm_history_share::{
+        DM_HISTORY_SHARE_GRANT_CONTENT_TYPE, DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE,
+    },
     friend::RETIRED_FRIEND_CONTENT_TYPES,
     profile_card::{PROFILE_CARD_CONTENT_TYPE, PROFILE_CARD_REQUEST_CONTENT_TYPE},
     push::PushWakeClass,
@@ -87,6 +90,10 @@ pub(crate) enum SupportedFriendPacketContent {
     /// admitted on its proof alone, before the sender is an accepted contact again
     /// (`crate::relationship_freeze_evidence`).
     RelationshipFreezeEvidence,
+    /// #182: a friend asks this account for a range of their conversation.
+    DmHistoryShareRequest,
+    /// #182: a friend's device approved one share with a signed grant.
+    DmHistoryShareGrant,
     StreamOffer,
     StreamAccept,
     StreamReject,
@@ -150,6 +157,8 @@ impl SupportedFriendPacketContent {
             PROFILE_CARD_REQUEST_CONTENT_TYPE => Self::ProfileCardRequest,
             RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE => Self::RestoreRendezvousGrant,
             RELATIONSHIP_FREEZE_EVIDENCE_CONTENT_TYPE => Self::RelationshipFreezeEvidence,
+            DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE => Self::DmHistoryShareRequest,
+            DM_HISTORY_SHARE_GRANT_CONTENT_TYPE => Self::DmHistoryShareGrant,
             STREAM_OFFER_CONTENT_TYPE => Self::StreamOffer,
             STREAM_ACCEPT_CONTENT_TYPE => Self::StreamAccept,
             STREAM_REJECT_CONTENT_TYPE => Self::StreamReject,
@@ -166,7 +175,9 @@ impl SupportedFriendPacketContent {
     /// What a mailbox wake for this content is for ([`mailbox_wake_class`]).
     const fn wake_class(self) -> PushWakeClass {
         match self {
-            Self::DirectMessage | Self::DirectMessageAttachments => PushWakeClass::MESSAGE,
+            Self::DirectMessage | Self::DirectMessageAttachments | Self::DmHistoryShareRequest => {
+                PushWakeClass::MESSAGE
+            }
             Self::AudioOffer => PushWakeClass::CALL,
             Self::DirectMessageEdit
             | Self::DirectMessageDelete
@@ -175,6 +186,7 @@ impl SupportedFriendPacketContent {
             | Self::ProfileCardRequest
             | Self::RestoreRendezvousGrant
             | Self::RelationshipFreezeEvidence
+            | Self::DmHistoryShareGrant
             | Self::StreamOffer
             | Self::StreamAccept
             | Self::StreamReject
@@ -200,6 +212,8 @@ impl SupportedFriendPacketContent {
             | Self::ProfileCardRequest
             | Self::RestoreRendezvousGrant
             | Self::RelationshipFreezeEvidence
+            | Self::DmHistoryShareRequest
+            | Self::DmHistoryShareGrant
             | Self::Opaque
             | Self::Unknown => PayloadClass::INLINE,
             Self::StreamOffer

@@ -12,7 +12,7 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// Schema 133 makes DM clears device-local and persists bounded reclamation jobs.
 /// Schema 136 orders the outbox pending index by queue sequence (FIFO per route).
 /// Schema 137 stamps the reader level and frames the unversioned store rows.
-pub const CURRENT_SCHEMA_VERSION: u64 = 138;
+pub const CURRENT_SCHEMA_VERSION: u64 = 139;
 
 /// The forward marker: the oldest schema version whose builds read a store this build writes.
 /// A build stamps it on a fresh store, and every build refuses a store stamped above its own
@@ -240,6 +240,9 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::PARKED_UNKNOWN)?;
     write.open_table(schema::ROOM_SCOPED_GOV_STUBS)?;
     write.open_table(schema::ACCOUNT_BLOCKS)?;
+    write.open_table(schema::DM_HISTORY_SHARE_INCOMING)?;
+    write.open_table(schema::DM_HISTORY_SHARE_OUTGOING)?;
+    write.open_table(schema::PEER_DEVICE_FIRST_SEEN)?;
     write.open_table(schema::ROOM_SCOPED_LANE_FLOORS)?;
     write.open_table(schema::ROOM_SCOPED_OUTGOING_JOINS)?;
     write.open_table(schema::ROOM_SCOPED_OWED_JOIN_SEALS)?;

@@ -237,6 +237,15 @@ impl FriendPacketIngress {
             envelope.schema_version,
             envelope.payload_class,
         )?;
+        // #182: a contact's history requests are paced before any share row is written. The
+        // packet is still receipted below, so the sender cannot tell a dropped request from a
+        // stored one.
+        let share_request_admitted = content != SupportedFriendPacketContent::DmHistoryShareRequest
+            || self.app.dm_history_share_rate.admit(
+                envelope.to_account,
+                envelope.from_account,
+                tokio::time::Instant::now(),
+            );
         let prepared_authority = match authenticated_sender {
             Some(endpoint) => self
                 .app
@@ -459,6 +468,12 @@ impl FriendPacketIngress {
                     SupportedFriendPacketContent::RelationshipFreezeEvidence => {
                         receive!(receive_dropped_with_prepared_authority)
                     }
+                    // #182: the prompt and the grant are applied after the receipt commits;
+                    // the packet itself is kept by the normal receipt transaction.
+                    SupportedFriendPacketContent::DmHistoryShareRequest
+                    | SupportedFriendPacketContent::DmHistoryShareGrant => {
+                        receive!(receive_dropped_with_prepared_authority)
+                    }
                     // P-ACCOUNT-BACKUP restore locators: the friend's grant is kept in the
                     // receipt's own commit.
                     SupportedFriendPacketContent::RestoreRendezvousGrant => receive!(
@@ -519,6 +534,47 @@ impl FriendPacketIngress {
         if prepared_accepted.authority().peer_delta().is_some() {
             self.app
                 .notify_network_route_peer_changed(envelope.to_account, envelope.from_account);
+        }
+        // #182: the receipt is durable; apply the friend-side prompt or the requester's grant.
+        if outcome.kind == InboxReceiveKind::NewDelivery && !dropped {
+            match content {
+                SupportedFriendPacketContent::DmHistoryShareRequest if share_request_admitted => {
+                    if let Err(error) = crate::dm_history_share::receive_request(
+                        &self.app,
+                        envelope.to_account,
+                        envelope.from_account,
+                        envelope.from_device,
+                        envelope.from_device_generation,
+                        verified_packet.plaintext(),
+                        now_ms,
+                    ) {
+                        tracing::info!(%error, "DM history share: a request was refused");
+                    }
+                }
+                SupportedFriendPacketContent::DmHistoryShareGrant => {
+                    let evaluation = prepared_accepted.authority().evaluation();
+                    let sender_manifest = evaluation
+                        .current()
+                        .unwrap_or_else(|| evaluation.historical())
+                        .manifest();
+                    match crate::dm_history_share::receive_grant(
+                        &self.app,
+                        envelope.to_account,
+                        self.recipient.device_id(),
+                        self.recipient.generation(),
+                        envelope.from_account,
+                        sender_manifest,
+                        verified_packet.plaintext(),
+                        now_ms,
+                    ) {
+                        Ok(_) => {}
+                        Err(error) => {
+                            tracing::info!(%error, "DM history share: a grant was refused");
+                        }
+                    }
+                }
+                _ => {}
+            }
         }
         // The receipt's commit merged the friend's governance carrying the removal.
         if content == SupportedFriendPacketContent::RelationshipFreezeEvidence
