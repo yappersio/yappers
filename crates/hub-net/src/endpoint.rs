@@ -6,6 +6,7 @@ use unpublished::{DiscoveryMode, trusted_relay_map};
 use std::{
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
     num::NonZeroU16,
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
@@ -51,6 +52,26 @@ pub(crate) const TRANSPORT_DATAGRAM_SEND_BUFFER_BYTES: usize = 16 * 1024;
 /// ([`crate::short_code_registry::RELAY_WRITE_REFILL`]). A changed record,
 /// a new home relay, still goes out at the relay's next turn.
 pub const ADDRESS_RECORD_REPUBLISH_EVERY: Duration = Duration::from_secs(15 * 60);
+
+/// Whether the process shares its status (PRIV-5). With sharing off, an
+/// unchanged address record is republished as the exact packet it already
+/// was, so its signed timestamp does not move every
+/// [`ADDRESS_RECORD_REPUBLISH_EVERY`] and last-online does not leak. A
+/// changed record still needs a fresh timestamp: pkarr relays replace only a
+/// strictly newer packet.
+static COARSE_ADDRESS_TIMESTAMPS: AtomicBool = AtomicBool::new(false);
+
+/// Sets whether unchanged address records keep their signed timestamp
+/// (PRIV-5); the desktop applies its "share status" setting here.
+pub fn set_coarse_address_timestamps(coarse: bool) {
+    COARSE_ADDRESS_TIMESTAMPS.store(coarse, Ordering::Relaxed);
+}
+
+/// Whether unchanged address records keep their signed timestamp (PRIV-5).
+#[must_use]
+pub fn coarse_address_timestamps() -> bool {
+    COARSE_ADDRESS_TIMESTAMPS.load(Ordering::Relaxed)
+}
 
 /// Discovery and relay policy applied when binding a Hub endpoint. The
 /// public modes use the operator's own services alone: its relays

@@ -34,6 +34,15 @@
 //! always expires, at most [`SHORT_CODE_MAX_LIFETIME_MS`] after it is
 //! resolved (with the allowed clock skew).
 //!
+//! Every key a short code stands for also passes through one memory-hard
+//! step ([`SHORT_CODE_RECORD_MEMORY_KIB`], [`SHORT_CODE_RECORD_PASSES`]):
+//! parsing or binding the code computes its 32-byte record root with
+//! Argon2id over the code text, and the record signing seeds and the seal
+//! key are BLAKE3 derivations of that root. The root is computed once per
+//! typed code (the resolver caches it in the [`ShortCode`] value), so a
+//! lookup or a publish pays the memory-hard cost once while every offline
+//! guess at a captured record pays it again.
+//!
 //! Replacing a code's ticket thus takes a key of the same 50-bit
 //! fingerprint: about 2^50 Argon2id evaluations of 8 MiB each for the one
 //! code, within its lifetime. The expiry-day salt and the lifetime bound
@@ -98,12 +107,14 @@
 //!
 //! ## Derivation
 //!
-//! Every key comes from BLAKE3 `derive_key`. A short code's record `i`'s
-//! Ed25519 signing seed is under `"hub.short-code.v2.sign"` over the code's
-//! ASCII text followed by the byte `i`, its XChaCha20-Poly1305 key under
-//! `"hub.short-code.v2.seal"` over the text. A lookup code's are under
-//! `"yappers.code.v1.sign"` over the fingerprint followed by `i`, and
-//! `"yappers.code.v1.seal"` over the fingerprint.
+//! Every key comes from BLAKE3 `derive_key`. A short code's 32-byte record
+//! root is Argon2id over the code's ASCII text (see "The short code"); its
+//! record `i`'s Ed25519 signing seed is under `"hub.short-code.v3.sign"`
+//! over the root followed by the byte `i`, and its XChaCha20-Poly1305 key
+//! under `"hub.short-code.v3.seal"` over the root. A lookup code's keys are
+//! under `"yappers.code.v1.sign"` over the fingerprint followed by `i`, and
+//! `"yappers.code.v1.seal"` over the fingerprint: its 128 bits already make
+//! an offline guess impractical.
 //!
 //! ## The sealed ticket
 //!
@@ -128,12 +139,13 @@
 //! Online discovery guesses can be rate-limited by the pkarr relay. This is
 //! separate from confidentiality after a record is captured: the ten-character
 //! code has only 50 bits of entropy. A holder of its record public key or sealed
-//! ciphertext can test code guesses offline using the fast BLAKE3 derivations
-//! and a public-key comparison or AEAD tag check, without another lookup.
+//! ciphertext can test code guesses offline, but every guess first pays the
+//! same Argon2id step the code's owner paid (see "The short code"), then moves
+//! on to a public-key comparison or AEAD tag check, without another lookup.
 //! The full space is 2^50 candidates (about 2^49 on average for one random target);
-//! no practical search time is claimed. Argon2 publisher binding does not add
-//! its cost to each rejected decryption guess. Expiry and relay rate limits do
-//! not prevent offline recovery of previously captured records.
+//! no practical search time is claimed. Expiry and relay rate limits do not
+//! prevent offline recovery of previously captured records, but the
+//! memory-hard step keeps each guess far above the cost of a hash.
 //!
 //! A code is a bearer secret for reading: anyone who learns it can read the
 //! ticket. Prefer the 128-bit lookup code shared by QR/link for sensitive
@@ -201,8 +213,8 @@ pub type ShortCodeSecret = [u8; SHORT_CODE_SECRET_BYTES];
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-const SHORT_SIGN_CONTEXT: &str = "hub.short-code.v2.sign";
-const SHORT_SEAL_CONTEXT: &str = "hub.short-code.v2.seal";
+const SHORT_SIGN_CONTEXT: &str = "hub.short-code.v3.sign";
+const SHORT_SEAL_CONTEXT: &str = "hub.short-code.v3.seal";
 const PERMANENT_FINGERPRINT_CONTEXT: &str = "yappers.code.v1.fingerprint";
 const PERMANENT_SIGN_CONTEXT: &str = "yappers.code.v1.sign";
 const PERMANENT_SEAL_CONTEXT: &str = "yappers.code.v1.seal";
@@ -212,6 +224,15 @@ const SIGNATURE_PREFIX: &[u8] = b"hub.short-code.v2.ticket";
 const BINDING_SALT_PREFIX: &[u8; 8] = b"hubsc2.d";
 const BINDING_MEMORY_KIB: u32 = 8 * 1024;
 const BINDING_PASSES: u32 = 2;
+/// The memory-hard step behind a short code's record keys: the same order as
+/// a phone can pay once in about a quarter of a second, and every offline
+/// guess pays it too.
+pub const SHORT_CODE_RECORD_MEMORY_KIB: u32 = 32 * 1024;
+/// See [`SHORT_CODE_RECORD_MEMORY_KIB`].
+pub const SHORT_CODE_RECORD_PASSES: u32 = 3;
+/// The fixed salt of a short code's record root: the code text is the
+/// password, so the salt separates this use from every other Argon2id.
+const RECORD_ROOT_SALT: &[u8] = b"hub.short-code.v3.records";
 const BODY_VERSION: u8 = 3;
 const NONCE_BYTES: usize = 24;
 const TAG_BYTES: usize = 16;
@@ -341,10 +362,12 @@ pub fn generate_code_secret(
 }
 
 /// A normalized short code (see the module doc). Its `Debug` hides it: a
-/// code is a bearer secret.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+/// code is a bearer secret. The record root is computed once, here, so a
+/// resolver or publisher pays the memory-hard step once per code.
+#[derive(Clone)]
 pub struct ShortCode {
     chars: [u8; SHORT_CODE_CHARS],
+    record_root: Zeroizing<[u8; 32]>,
 }
 
 impl ShortCode {
@@ -363,7 +386,8 @@ impl ShortCode {
         for (index, slot) in chars.iter_mut().enumerate() {
             *slot = ALPHABET[((value >> (59 - 5 * index)) & 0x1f) as usize];
         }
-        Ok(Self { chars })
+        let record_root = record_root(&chars)?;
+        Ok(Self { chars, record_root })
     }
 
     /// Parses a code as a person typed it (see the module doc); refused
@@ -391,7 +415,8 @@ impl ShortCode {
         if len != SHORT_CODE_CHARS {
             return Err(ShortCodeError::Malformed);
         }
-        Ok(Self { chars })
+        let record_root = record_root(&chars)?;
+        Ok(Self { chars, record_root })
     }
 
     /// The normalized characters, without dashes.
@@ -412,14 +437,31 @@ impl ShortCode {
     /// record lives.
     #[must_use]
     pub fn record_seed(&self, index: u8) -> Zeroizing<[u8; 32]> {
-        let mut input = Zeroizing::new(Vec::with_capacity(SHORT_CODE_CHARS + 1));
-        input.extend_from_slice(&self.chars);
+        let mut input = Zeroizing::new(Vec::with_capacity(32 + 1));
+        input.extend_from_slice(&self.record_root[..]);
         input.push(index);
         Zeroizing::new(blake3::derive_key(SHORT_SIGN_CONTEXT, &input))
     }
 
     fn seal_key(&self) -> Zeroizing<[u8; 32]> {
-        Zeroizing::new(blake3::derive_key(SHORT_SEAL_CONTEXT, &self.chars))
+        Zeroizing::new(blake3::derive_key(
+            SHORT_SEAL_CONTEXT,
+            &self.record_root[..],
+        ))
+    }
+}
+
+impl PartialEq for ShortCode {
+    fn eq(&self, other: &Self) -> bool {
+        self.chars == other.chars
+    }
+}
+
+impl Eq for ShortCode {}
+
+impl std::hash::Hash for ShortCode {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.chars.hash(state);
     }
 }
 
@@ -855,6 +897,35 @@ fn open(
 /// characters.
 fn label_is_valid(label: &str) -> bool {
     label.len() <= SHORT_CODE_LABEL_BYTES && !label.chars().any(char::is_control)
+}
+
+/// The short code's record root (see the module doc): Argon2id over the
+/// normalized code text with a fixed domain salt.
+fn record_root(chars: &[u8; SHORT_CODE_CHARS]) -> Result<Zeroizing<[u8; 32]>, ShortCodeError> {
+    let params = Params::new(
+        SHORT_CODE_RECORD_MEMORY_KIB,
+        SHORT_CODE_RECORD_PASSES,
+        1,
+        Some(32),
+    )
+    .map_err(|_| ShortCodeError::BindingUnavailable)?;
+    let block_count = params.block_count();
+    let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut blocks = Vec::new();
+    blocks
+        .try_reserve_exact(block_count)
+        .map_err(|_| ShortCodeError::BindingUnavailable)?;
+    blocks.resize(block_count, Block::default());
+    let mut output = Zeroizing::new([0_u8; 32]);
+    argon
+        .hash_password_into_with_memory(
+            chars,
+            RECORD_ROOT_SALT,
+            &mut output[..],
+            blocks.as_mut_slice(),
+        )
+        .map_err(|_| ShortCodeError::BindingUnavailable)?;
+    Ok(output)
 }
 
 /// The binding of a short code (see the module doc): Argon2id over the

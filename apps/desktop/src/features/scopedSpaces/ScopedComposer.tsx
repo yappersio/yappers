@@ -24,7 +24,6 @@ import {
 import type { ComposerCounter } from "../../shared/ui/composite/sendMorphModel";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { askAboutUnstrippedPhotos } from "../composer/unstrippedPhotos";
-import { attachDiagnostics, isSendDiagnostics } from "../composer/sendDiagnostics";
 import { isPerfDiagnostics, startPerfDiagnostics, usePerfReportDelivery } from "../composer/perfDiagnostics";
 import { HubKbd } from "../../shared/ui/primitive/HubKbd";
 import { AttachmentTray } from "../../shared/ui/viewer/AttachmentTray";
@@ -354,7 +353,7 @@ export function ScopedComposer({
   // A reply asked for while an edit is open ends the edit first, as Escape would, after asking if the
   // edit holds changes. One question at a time: a second reply meanwhile is answered by the same one.
   const asking = useRef(false);
-  // The hidden "/send-diags" or "/perf-diags" is asking or working; another submit of it waits.
+  // The hidden "/perf-diags" is asking or working; another submit of it waits.
   const diagnosing = useRef(false);
   useEffect(() => {
     const open = latest.current.editing;
@@ -569,21 +568,6 @@ export function ScopedComposer({
     const trimmed = submitted.trim();
     if (busy || readOnly) {
       if (TRACE_LATENCY) traceLatency("composer.submit", { length: trimmed.length, outcome: "ignored-busy" });
-      return;
-    }
-    if (editing === null && isSendDiagnostics(submitted)) {
-      if (diagnosing.current) return;
-      diagnosing.current = true;
-      const revision = lifetime.capture();
-      try {
-        const outcome = await attachDiagnostics(confirm, composerText.sendDiagnostics,
-          messages.diagnostics.saveLogsFailed, locale, addFiles);
-        if (outcome !== "cancelled" && outcome.kind === "added" && lifetime.current(revision)) {
-          setValue((current) => (current === submitted ? "" : current));
-        }
-      } finally {
-        diagnosing.current = false;
-      }
       return;
     }
     if (editing === null && isPerfDiagnostics(submitted)) {

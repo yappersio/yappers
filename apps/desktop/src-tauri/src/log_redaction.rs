@@ -2,21 +2,24 @@
 //!
 //! The log lines and the diagnostics are made of fields that carry no secret, and the types that
 //! do hold one print `[REDACTED]`. This pass is the second line: it cuts whatever is *shaped* like
-//! a secret out of the finished text, so a line added tomorrow cannot leak one. Five passes, each
+//! a secret out of the finished text, so a line added tomorrow cannot leak one. Six passes, each
 //! over the text the one before left:
 //!
 //! 1. links: the whole body of every link -- a deep link (an invite or a join link is a secret in
 //!    itself) and any web link, whose host and path tell what was visited or used -- except a
 //!    link to our own servers (`yappers.io` and its subdomains: the bundled relays), which only
 //!    loses its user info;
-//! 2. word lists: twelve or more lowercase words of three to eight letters in a row -- the shape
+//! 2. IP addresses: IPv4 dotted quads with or without a port, and bracketed or bare IPv6
+//!    addresses with or without a port (PRIV-4). A third-party warning line often prints the
+//!    socket it failed to reach; none of that address survives into a log or the diagnostics;
+//! 3. word lists: twelve or more lowercase words of three to eight letters in a row -- the shape
 //!    of recovery words. This runs before the named secrets, whose value ends at a blank and
 //!    would leave the eleven words after the first one to be found here;
-//! 3. named secrets: the value after a name that says it is one (`password`, `seed`, `token`,
+//! 4. named secrets: the value after a name that says it is one (`password`, `seed`, `token`,
 //!    `authorization`, anything ending in `key`, ...) and an `=` or a `:`, quoted or not;
-//! 4. byte arrays: a list of 16 or more numbers 0 to 255, which is how `Debug` prints a key or an
+//! 5. byte arrays: a list of 16 or more numbers 0 to 255, which is how `Debug` prints a key or an
 //!    id -- cut to its first four bytes, the short form an id has everywhere else in Hub;
-//! 5. long tokens: a run of 32 or more letters, digits, `_` and `-`. A hex run keeps its first
+//! 6. long tokens: a run of 32 or more letters, digits, `_` and `-`. A hex run keeps its first
 //!    eight digits (the ids of a log line stay comparable between two devices), any other run
 //!    with both letters and digits goes whole.
 //!
@@ -25,6 +28,7 @@
 //! redacted text changes nothing.
 
 const REDACTED: &str = "[redacted]";
+const REDACTED_IP: &str = "[redacted ip]";
 const REDACTED_WORDS: &str = "[redacted words]";
 /// The characters of a hex run that stay.
 const HEX_KEPT: usize = 8;
@@ -79,6 +83,7 @@ const CONTENT_NAMES: [&str; 10] = [
 /// `text` with everything shaped like a secret cut out (see the module doc).
 pub(crate) fn redact_secrets(text: &str) -> String {
     let text = redact_links(text);
+    let text = redact_ip_addresses(&text);
     let text = redact_word_runs(&text);
     let text = redact_named_secrets(&text);
     let text = redact_byte_arrays(&text);
@@ -225,6 +230,160 @@ fn redact_links(text: &str) -> String {
             }
         }
         from = end.max(body);
+    }
+    rewrite.finish()
+}
+
+// -- IP addresses --
+
+fn is_ip_start_boundary(byte: u8) -> bool {
+    !byte.is_ascii_alphanumeric() && !matches!(byte, b'.' | b'_' | b'-')
+}
+
+/// The end of an IPv4 address at `start`, with an optional valid port.
+fn ipv4_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut at = start;
+    for octet in 0..4 {
+        let digits = run_len(bytes, at, |byte| byte.is_ascii_digit());
+        if digits == 0 || digits > 3 {
+            return None;
+        }
+        let value = std::str::from_utf8(bytes.get(at..at + digits)?)
+            .ok()?
+            .parse::<u16>()
+            .ok()?;
+        if value > 255 {
+            return None;
+        }
+        at += digits;
+        if octet < 3 {
+            if bytes.get(at) != Some(&b'.') {
+                return None;
+            }
+            at += 1;
+        }
+    }
+    let mut end = at;
+    if bytes.get(at) == Some(&b':') {
+        let port_start = at + 1;
+        let digits = run_len(bytes, port_start, |byte| byte.is_ascii_digit());
+        if (1..=5).contains(&digits)
+            && std::str::from_utf8(bytes.get(port_start..port_start + digits)?)
+                .ok()?
+                .parse::<u16>()
+                .is_ok()
+        {
+            end = port_start + digits;
+        }
+    }
+    if bytes.get(end).is_some_and(|after| {
+        after.is_ascii_alphanumeric() || matches!(after, b'.' | b'_' | b'-' | b':')
+    }) {
+        return None;
+    }
+    Some(end)
+}
+
+/// Whether `body` is a colon-separated IPv6 address (`::` compression allowed).
+fn is_ipv6_literal(body: &str) -> bool {
+    if body.is_empty()
+        || !body
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() || byte == b':')
+    {
+        return false;
+    }
+    if body.starts_with(':') != body.starts_with("::")
+        || body.ends_with(':') != body.ends_with("::")
+    {
+        return false;
+    }
+    if body.contains(":::") || body.matches("::").count() > 1 {
+        return false;
+    }
+    let groups = body.split(':').filter(|group| !group.is_empty()).count();
+    if body.split(':').any(|group| group.len() > 4) {
+        return false;
+    }
+    if body.contains("::") {
+        groups <= 7
+    } else {
+        groups == 8
+    }
+}
+
+/// The end of a bracketed or bare IPv6 address at `start`, with an optional
+/// port after the closing bracket.
+fn ipv6_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let bracketed = bytes.get(start) == Some(&b'[');
+    let body_start = if bracketed { start + 1 } else { start };
+    let mut at = body_start;
+    while bytes
+        .get(at)
+        .is_some_and(|byte| byte.is_ascii_hexdigit() || *byte == b':')
+    {
+        at += 1;
+    }
+    let body = std::str::from_utf8(bytes.get(body_start..at)?).ok()?;
+    if !is_ipv6_literal(body) {
+        return None;
+    }
+    let mut end = at;
+    if bracketed {
+        if bytes.get(end) != Some(&b']') {
+            return None;
+        }
+        end += 1;
+        if bytes.get(end) == Some(&b':') {
+            let port_start = end + 1;
+            let digits = run_len(bytes, port_start, |byte| byte.is_ascii_digit());
+            if (1..=5).contains(&digits)
+                && std::str::from_utf8(bytes.get(port_start..port_start + digits)?)
+                    .ok()?
+                    .parse::<u16>()
+                    .is_ok()
+            {
+                end = port_start + digits;
+            }
+        }
+    } else if bytes.get(end).is_some_and(|after| {
+        after.is_ascii_alphanumeric() || matches!(after, b'.' | b'_' | b'-' | b':')
+    }) {
+        return None;
+    }
+    Some(end)
+}
+
+fn redact_ip_addresses(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut rewrite = Rewrite::new(text);
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'['
+            && let Some(end) = ipv6_end(bytes, at)
+        {
+            rewrite.replace(at, end, REDACTED_IP);
+            at = end;
+            continue;
+        }
+        let start_ok = at == 0 || is_ip_start_boundary(bytes[at - 1]);
+        if start_ok
+            && bytes[at].is_ascii_digit()
+            && let Some(end) = ipv4_end(bytes, at)
+        {
+            rewrite.replace(at, end, REDACTED_IP);
+            at = end;
+            continue;
+        }
+        if start_ok
+            && (bytes[at].is_ascii_hexdigit() || bytes[at] == b':')
+            && let Some(end) = ipv6_end(bytes, at)
+        {
+            rewrite.replace(at, end, REDACTED_IP);
+            at = end;
+            continue;
+        }
+        at += 1;
     }
     rewrite.finish()
 }

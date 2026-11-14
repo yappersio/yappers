@@ -9,7 +9,7 @@ use hub_core::{
     wire::{Ed25519PublicKey, Ed25519Signature, X25519PublicKey},
 };
 use sha2::Sha256;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::{
     CryptoError,
@@ -177,8 +177,9 @@ pub(super) fn derive(
     fields: &[&[u8]],
 ) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
     let info = tx(label, fields)?;
-    let (mut prk, hkdf) = Hkdf::<Sha256>::extract(Some(salt), seed);
-    prk.as_mut_slice().zeroize();
+    // SEC-7: `Hkdf::new` drops the extract copy; the SHA-256 cores that hold
+    // the HMAC key are `ZeroizeOnDrop`.
+    let hkdf = Hkdf::<Sha256>::new(Some(salt), seed);
     let mut output = Zeroizing::new([0_u8; 32]);
     hkdf.expand(&info, output.as_mut())
         .map_err(|_| CryptoError::RootDerivationFailed)?;

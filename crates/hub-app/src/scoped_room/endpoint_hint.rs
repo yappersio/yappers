@@ -9,14 +9,21 @@
 //! `EndpointMode::LocalOnly`, or any network without that discovery,
 //! resolves nothing, so a link naming only an id can never be redeemed
 //! there -- exactly what a native smoke found on two local-only desktops.
-//! This hint therefore carries the addresses themselves, in the same
-//! bounded, strictly sorted and unique [`DirectAddresses`]/[`RelayUrls`] a
-//! friend invite's HubCard and the legacy room share link's
-//! `RoomJoinEndpointHint` already carry (built the way
-//! `account_room_share_link::endpoint_hints` builds that one), and always at
-//! least one of them: a hint with nothing to dial is refused when it is
-//! built ([`ScopedEndpointHintError::NoAddress`]), so no link is ever
-//! created without one.
+//! This hint therefore carries the relay URLs a link's issuer can be reached
+//! through, in the same bounded, strictly sorted and unique
+//! [`DirectAddresses`]/[`RelayUrls`] a friend invite's HubCard already
+//! carries, and always at least one of them: a hint with nothing to dial is
+//! refused when it is built ([`ScopedEndpointHintError::NoAddress`]), so no
+//! link is ever created without one.
+//!
+//! A hint handed to strangers carries **no IP address** (PRIV-2): when the
+//! endpoint has a relay URL, [`ScopedEndpointHint::from_endpoint_addr`]
+//! keeps the relay and drops every direct address, public and LAN alike, so
+//! a link posted in public never shows its creator's home or office
+//! address. A direct address survives only on a local-only endpoint, where
+//! there is no relay to carry the first packets. After the relayed
+//! handshake, iroh exchanges direct path candidates with a friend or member
+//! as usual.
 //!
 //! [`ScopedEndpointHint::encode`]/[`ScopedEndpointHint::decode`] are the one
 //! binary form both link codecs embed: the postcard encoding of the id and
@@ -61,28 +68,33 @@ impl ScopedEndpointHint {
 
     /// Builds the hint for a live endpoint's own address -- the local
     /// endpoint's, when a device shares a link
-    /// (`crate::AccountNetworkRuntime::scoped_endpoint_hint`): its direct
-    /// addresses and relay URLs as text, each list sorted and deduplicated,
-    /// exactly as `account_room_share_link::endpoint_hints` builds the
-    /// legacy link's hint. Refused with [`ScopedEndpointHintError::NoAddress`]
-    /// when the address has neither (a peer could only dial the bare id),
-    /// and with [`ScopedEndpointHintError::Limit`] when it has more, or
-    /// longer, entries than [`DirectAddresses`]/[`RelayUrls`] hold -- never
-    /// silently truncated, the same way the signed device route every friend
-    /// invite carries refuses one (`local_device`'s own `bounded_addresses`).
+    /// (`crate::AccountNetworkRuntime::scoped_endpoint_hint`): its relay URLs
+    /// as text, sorted and deduplicated, and **no direct address** whenever
+    /// it has a relay (see this module's doc, PRIV-2). A local-only endpoint,
+    /// which has no relay, keeps its direct addresses so its link still
+    /// dials. Refused with [`ScopedEndpointHintError::NoAddress`] when the
+    /// address has neither (a peer could only dial the bare id), and with
+    /// [`ScopedEndpointHintError::Limit`] when it has more, or longer,
+    /// entries than [`DirectAddresses`]/[`RelayUrls`] hold -- never silently
+    /// truncated, the same way the signed device route every friend invite
+    /// carries refuses one (`local_device`'s own `bounded_addresses`).
     pub fn from_endpoint_addr(address: &IrohEndpointAddr) -> Result<Self, ScopedEndpointHintError> {
-        let mut direct = address
-            .ip_addrs()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>();
-        direct.sort_unstable();
-        direct.dedup();
         let mut relays = address
             .relay_urls()
             .map(ToString::to_string)
             .collect::<Vec<_>>();
         relays.sort_unstable();
         relays.dedup();
+        let mut direct = if relays.is_empty() {
+            address
+                .ip_addrs()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        direct.sort_unstable();
+        direct.dedup();
         let direct_addresses = DirectAddresses::new(
             direct
                 .into_iter()
@@ -258,12 +270,14 @@ mod tests {
         postcard::to_allocvec(&(iroh_endpoint_id, direct, relays)).expect("encode raw hint parts")
     }
 
+    /// PRIV-2: a link or ticket handed to strangers carries the relay alone,
+    /// never a public or LAN IP address.
     #[test]
-    fn hint_from_an_endpoint_address_is_sorted_and_dials_every_address() {
+    fn hint_from_an_endpoint_with_a_relay_drops_every_ip_address() {
         let id = endpoint_id(0x71);
         let address = IrohEndpointAddr::new(id)
             .with_ip_addr("127.0.0.1:9002".parse().unwrap())
-            .with_ip_addr("127.0.0.1:9001".parse().unwrap())
+            .with_ip_addr("203.0.113.7:4433".parse().unwrap())
             .with_relay_url("https://relay.example".parse().unwrap());
 
         let hint = ScopedEndpointHint::from_endpoint_addr(&address).unwrap();
@@ -271,11 +285,29 @@ mod tests {
             hint.iroh_endpoint_id(),
             IrohEndpointId::from_bytes(*id.as_bytes())
         );
+        assert!(hint.direct_addresses().is_empty());
+        assert_eq!(texts(hint.relay_urls()), ["https://relay.example/"]);
+        assert_eq!(
+            hint.endpoint_addr().unwrap(),
+            IrohEndpointAddr::new(id).with_relay_url("https://relay.example".parse().unwrap())
+        );
+    }
+
+    /// A local-only endpoint has no relay to carry the first packets, so its
+    /// direct addresses are all a link can offer.
+    #[test]
+    fn hint_from_a_local_only_endpoint_keeps_its_direct_addresses_sorted() {
+        let id = endpoint_id(0x77);
+        let address = IrohEndpointAddr::new(id)
+            .with_ip_addr("127.0.0.1:9002".parse().unwrap())
+            .with_ip_addr("127.0.0.1:9001".parse().unwrap());
+
+        let hint = ScopedEndpointHint::from_endpoint_addr(&address).unwrap();
         assert_eq!(
             texts(hint.direct_addresses()),
             ["127.0.0.1:9001", "127.0.0.1:9002"]
         );
-        assert_eq!(texts(hint.relay_urls()), ["https://relay.example/"]);
+        assert!(hint.relay_urls().is_empty());
         assert_eq!(hint.endpoint_addr().unwrap(), address);
     }
 
@@ -308,8 +340,6 @@ mod tests {
     #[test]
     fn encoded_hint_round_trips_and_leaves_what_follows_it() {
         let address = IrohEndpointAddr::new(endpoint_id(0x74))
-            .with_ip_addr("192.168.1.20:4433".parse().unwrap())
-            .with_ip_addr("[2001:db8::1]:4433".parse().unwrap())
             .with_relay_url("https://relay.example".parse().unwrap());
         let hint = ScopedEndpointHint::from_endpoint_addr(&address).unwrap();
 

@@ -77,16 +77,16 @@ fn answering_hint() -> ScopedEndpointHint {
     hint_at(&["1.1.1.1:4433"], &[])
 }
 
-/// A hint naming the answering endpoint at `direct` and `relays`.
+/// A hint naming the answering endpoint at `direct` and `relays`, built
+/// behind the checked decoder: a preview must still handle a hint that
+/// carries direct addresses (an older link, another build), even though this
+/// build no longer writes one beside a relay.
 fn hint_at(direct: &[&str], relays: &[&str]) -> ScopedEndpointHint {
-    let address = direct.iter().fold(
-        hub_net::endpoint_addr_from_id(endpoint_id_of(0x61)).expect("a valid endpoint id"),
-        |address, direct| address.with_ip_addr(direct.parse().expect("a socket address")),
-    );
-    let address = relays.iter().fold(address, |address, relay| {
-        address.with_relay_url(relay.parse().expect("a relay URL"))
-    });
-    ScopedEndpointHint::from_endpoint_addr(&address).expect("a hint")
+    let bytes = postcard::to_allocvec(&(endpoint_id_of(0x61), direct, relays))
+        .expect("encode the raw hint");
+    ScopedEndpointHint::decode(&bytes)
+        .expect("the raw hint decodes")
+        .0
 }
 
 /// A Space named "Book club" `owner` creates at `now_ms`.

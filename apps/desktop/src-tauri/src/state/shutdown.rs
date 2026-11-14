@@ -2,6 +2,7 @@
 //! (code review C22, moved from `state.rs` unchanged).
 
 use super::*;
+use hub_core::sync::LockExt;
 
 impl DesktopState {
     pub async fn shutdown_network(&self) -> DesktopShutdownOutcome {
@@ -156,10 +157,7 @@ impl DesktopState {
         content_storage_degraded: bool,
     ) -> Option<u64> {
         let selected = {
-            let mut recorded = self
-                .shutdown_failure
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut recorded = self.shutdown_failure.lock_unpoisoned();
             if recorded.is_none_or(|current| {
                 shutdown_failure_priority(failure) > shutdown_failure_priority(current)
             }) {
@@ -174,10 +172,7 @@ impl DesktopState {
     }
 
     pub(super) fn recorded_shutdown_failure(&self) -> Option<DesktopNetworkFailure> {
-        *self
-            .shutdown_failure
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        *self.shutdown_failure.lock_unpoisoned()
     }
 
     pub(super) fn cache_terminal_shutdown_outcome(&self, outcome: DesktopShutdownOutcome) {

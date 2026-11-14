@@ -118,6 +118,7 @@ pub mod sibling_wake;
 pub mod space_blob_get;
 pub mod space_infrastructure;
 pub mod sparse_merkle;
+pub mod sync;
 pub mod time;
 pub mod typing_signal;
 mod validation;

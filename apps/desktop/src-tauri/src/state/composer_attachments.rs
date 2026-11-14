@@ -1011,6 +1011,35 @@ mod tests {
         assert!(refused(add(vec![secret])));
     }
 
+    #[tokio::test]
+    async fn a_poisoned_dropped_paths_set_refuses_a_stale_grant() {
+        let (_directory, state) = ready_state().await;
+        let outside = tempfile::tempdir().unwrap();
+        let path = outside.path().join("report.pdf");
+        std::fs::write(&path, b"report").unwrap();
+
+        // A panic between a grant's insert and its use poisons the set with the
+        // path still in it. The grant is stale, so it must never be honoured.
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut granted = state
+                .dropped_paths
+                .lock()
+                .expect("the grant set starts unpoisoned");
+            granted.grant(std::slice::from_ref(&path));
+            panic!("panic with the path granted");
+        }));
+        assert!(poisoned.is_err());
+        assert!(state.dropped_paths.lock().is_err());
+
+        // Granting again after the poison is refused, and using the stale grant
+        // fails closed instead of adding the path.
+        state.grant_dropped_paths(std::slice::from_ref(&path));
+        let error = state
+            .add_dropped_dm_attachments(peer(), None, vec![path])
+            .unwrap_err();
+        assert!(matches!(error, DesktopStateError::StateUnavailable));
+    }
+
     #[test]
     fn dropped_path_grants_are_bounded_and_forget_the_oldest_first() {
         let mut granted = DroppedPaths::default();

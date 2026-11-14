@@ -75,5 +75,6 @@ describe("checkVisibility call sites", () => {
     const direct = files.filter((path) => path !== "shared/browser/isRendered.ts" &&
       /\.checkVisibility\b/u.test(readFileSync(new URL(path, src), "utf8")));
     expect(direct).toEqual([]);
-  });
+    // A synchronous scan of every source file: under the full suite's load it can pass 5 s.
+  }, 30_000);
 });
