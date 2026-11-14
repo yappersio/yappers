@@ -147,7 +147,8 @@ pub(crate) trait SwarmSource: Send + Sync + 'static {
     ) -> SwarmFuture<'static, Result<SpanDelivered, Self::Failure>>;
 
     /// Whether `failure` is a busy answer: the holder has the file but cannot
-    /// serve it now, so it is asked again later instead of dropped.
+    /// serve it now, or every local connection slot is in use, so it is asked
+    /// again later instead of dropped.
     fn busy(failure: &Self::Failure) -> bool;
 
     /// Whether `failure` was the provider cutting the stream, which lowers the

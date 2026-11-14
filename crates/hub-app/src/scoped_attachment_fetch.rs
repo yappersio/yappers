@@ -281,6 +281,10 @@ pub enum ScopedAttachmentTransferError {
     /// transport failure occurred.
     #[error("connecting to the provider's endpoint over iroh-blobs failed")]
     Connect,
+    /// Every pooled blob connection this account may hold is in use by
+    /// another fetch. The holder is fine; the request waits and is retried.
+    #[error("the blob connection pool is full")]
+    PoolFull,
     /// The provider refused [`iroh_blobs::ALPN`] in the handshake (D7,
     /// `PeerLacksProtocol`): its build needs to update.
     #[error("the provider's endpoint does not speak iroh-blobs; it needs to update")]
@@ -1731,7 +1735,7 @@ impl HolderSwarm {
                     ScopedAttachmentTransferError::PeerLacksProtocol
                 }
                 hub_net::AlpnConnectError::Connect(_) => ScopedAttachmentTransferError::Connect,
-                hub_net::AlpnConnectError::PoolFull => ScopedAttachmentTransferError::Connect,
+                hub_net::AlpnConnectError::PoolFull => ScopedAttachmentTransferError::PoolFull,
             })
     }
 }
@@ -1848,7 +1852,7 @@ impl SwarmSource for HolderSwarm {
             failure,
             HolderFailure::Refused(ScopedAttachmentPermitRequestError::Refused(
                 RoomScopedAttachmentPermitRefusal::BUSY
-            ))
+            )) | HolderFailure::Transfer(ScopedAttachmentTransferError::PoolFull)
         )
     }
 
@@ -2125,6 +2129,19 @@ mod tests {
             1,
             "only the holder just asked still has a future slot"
         );
+    }
+
+    /// A full blob connection pool is this device's own temporary limit, not
+    /// a broken holder: the swarm rests the holder and asks again, as it does
+    /// for a busy permit. A real connection failure still drops it.
+    #[test]
+    fn a_full_connection_pool_is_retried_instead_of_dropping_the_holder() {
+        let pool_full = HolderFailure::Transfer(ScopedAttachmentTransferError::PoolFull);
+        assert!(<HolderSwarm as SwarmSource>::busy(&pool_full));
+        assert!(!<HolderSwarm as SwarmSource>::rate_limited(&pool_full));
+        assert!(!<HolderSwarm as SwarmSource>::busy(
+            &HolderFailure::Transfer(ScopedAttachmentTransferError::Connect)
+        ));
     }
 
     /// P7 5.3: the pacer is shared by every fetch, so a second fetch cannot
