@@ -7,7 +7,7 @@ use hub_core::{
 
 /// The relationship heads of `local_account`'s account view, bucketed by the peer they face: one
 /// read of the account view serves every blocked or ignored peer of a pass. Both sides' heads are
-/// kept, because a removal the peer authored also ends the friendship.
+/// kept, because the per-peer memory of an evidence load keys on all of them.
 pub(crate) fn relationship_heads_by_peer(
     checkpoint: &hub_core::account_view::AccountViewCheckpoint,
     local_account: AccountId,
@@ -57,28 +57,45 @@ pub(crate) fn standing_friendships_in_view(
     Ok(standing_from_accepted(accepted, local_account, false))
 }
 
-/// Every blocked or ignored peer of one pass whose own lanes still hold an acceptance no removal
-/// has ended, with the standing friendship to remove. One account-view evidence load serves every
-/// peer (REL-3); peers whose removal is already accepted never reach it.
 /// The standing friendships one pass owes a removal, by peer.
 pub(crate) type OwedStandingFriendships = Vec<(AccountId, StandingFriendships)>;
 
 /// One peer's standing friendships as (its acceptance, its request).
 pub(crate) type StandingFriendships = Vec<(RelationshipEventId, FriendRequestId)>;
 
+/// The sorted event ids of every relationship head of one pair, both authors included. A new
+/// lane or a new head event changes the list, so the per-peer memory misses and the pass looks
+/// at the evidence again.
+fn head_event_ids(heads: &[TrustedRelationshipLaneHead]) -> Vec<RelationshipEventId> {
+    let mut ids = heads.iter().map(|head| head.event_id).collect::<Vec<_>>();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+/// Every blocked or ignored peer of one pass that still holds an unremoved acceptance on the
+/// local account's own lanes, with the standing friendship to remove. One account-view evidence
+/// load serves every peer (REL-3); a peer whose current heads the previous load found no
+/// friendship under never reaches it.
 pub(crate) fn standing_friendships_for_peers(
     app: &HubApp,
     checkpoint: &hub_core::account_view::AccountViewCheckpoint,
     local_account: AccountId,
     peers: &[AccountId],
     heads_by_peer: &BTreeMap<AccountId, Vec<TrustedRelationshipLaneHead>>,
+    friendship_endings: &mut BTreeMap<AccountId, Vec<RelationshipEventId>>,
 ) -> Result<OwedStandingFriendships, AcceptFriendRequestError> {
     let mut owing = Vec::new();
     for peer in peers {
         let heads = heads_by_peer.get(peer).map_or(&[][..], Vec::as_slice);
-        if has_unremoved_acceptance(app, local_account, heads)? {
-            owing.push(*peer);
+        if !has_unremoved_acceptance(app, local_account, heads)? {
+            continue;
         }
+        let head_ids = head_event_ids(heads);
+        if friendship_endings.get(peer) == Some(&head_ids) {
+            continue;
+        }
+        owing.push((*peer, head_ids));
     }
     if owing.is_empty() {
         return Ok(Vec::new());
@@ -92,23 +109,26 @@ pub(crate) fn standing_friendships_for_peers(
         AcceptFriendRequestError::Rebuild(crate::RebuildAccountViewError::from(error))
     })?;
     let mut standing = Vec::with_capacity(owing.len());
-    for peer in owing {
+    for (peer, head_ids) in owing {
         let accepted = evidence
             .accepted_pair_events(app.store(), local_account, peer)
             .map_err(|error| {
                 AcceptFriendRequestError::Rebuild(crate::RebuildAccountViewError::from(error))
             })?;
         let friendships = standing_from_accepted(accepted, local_account, true);
-        if !friendships.is_empty() {
+        if friendships.is_empty() {
+            friendship_endings.insert(peer, head_ids);
+        } else {
+            friendship_endings.remove(&peer);
             standing.push((peer, friendships));
         }
     }
     Ok(standing)
 }
 
-/// Whether the local account's own lanes among `heads` hold an acceptance no removal in any lane
-/// ended. Once every acceptance is removed -- also by the peer's own removal -- a blocked
-/// ex-friend costs no evidence load again.
+/// Whether the local account's own lanes among `heads` hold an acceptance no removal on those
+/// same lanes ended. A peer's lane is never read here: only the relationship reduction decides
+/// whether the peer's removal stands, and its answer is remembered per pass instead.
 fn has_unremoved_acceptance(
     app: &HubApp,
     local_account: AccountId,
@@ -117,6 +137,9 @@ fn has_unremoved_acceptance(
     let mut accepted = BTreeSet::new();
     let mut removed = BTreeSet::new();
     for head in heads {
+        if head.event_account != local_account {
+            continue;
+        }
         let selector = RelationshipLaneSelector {
             event_account: head.event_account,
             peer_account: head.peer_account,
@@ -132,7 +155,7 @@ fn has_unremoved_acceptance(
         };
         for event in &lane.events {
             match event.unsigned.id_body.event_kind {
-                RelationshipEventKind::CONTACT_ACCEPTED if head.event_account == local_account => {
+                RelationshipEventKind::CONTACT_ACCEPTED => {
                     accepted.insert(event.unsigned.event_id);
                 }
                 RelationshipEventKind::CONTACT_REMOVED => {

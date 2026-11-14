@@ -660,7 +660,10 @@ pub struct HubApp {
     friend_request_admission_locks: friend_ingress::FriendRequestAdmissionLocks,
     /// AP-1: one ending of standing friendships at a time, so the explicit block or unfriend and
     /// the owed removal after an applied view never both author a removal of one friendship.
-    friendship_endings: Mutex<()>,
+    /// For a blocked peer whose evidence load found no standing friendship, the sorted head ids
+    /// it saw: the next pass skips its evidence load until a lane gains an event. Memory only.
+    friendship_endings:
+        Mutex<BTreeMap<hub_core::ids::AccountId, Vec<hub_core::ids::RelationshipEventId>>>,
     /// Backlog item 7h: who may send this account a friend request, and the work asked of
     /// strangers.
     friend_request_policy: friend_request_policy::FriendRequestPolicyState,
@@ -932,7 +935,7 @@ impl HubApp {
             delivery_locks: Mutex::new(BTreeMap::new()),
             friend_request_locks: Mutex::new(BTreeMap::new()),
             friend_request_admission_locks: friend_ingress::FriendRequestAdmissionLocks::default(),
-            friendship_endings: Mutex::new(()),
+            friendship_endings: Mutex::new(BTreeMap::new()),
             friend_request_policy: friend_request_policy::FriendRequestPolicyState::default(),
             relationship_delivery: RelationshipDeliveryCoordinator::default(),
             relationship_publication_owners:

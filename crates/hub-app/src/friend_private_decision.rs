@@ -710,7 +710,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             .local_identity()?
             .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?
             .account_id();
-        let _ending = self
+        let mut endings = self
             .app
             .friendship_endings
             .lock()
@@ -730,9 +730,15 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                     })
             })
             .collect();
-        let standing =
-            standing_friendships_for_peers(self.app, checkpoint, account_id, &owing, heads_by_peer)
-                .map_err(end_friendship_error)?;
+        let standing = standing_friendships_for_peers(
+            self.app,
+            checkpoint,
+            account_id,
+            &owing,
+            heads_by_peer,
+            &mut endings,
+        )
+        .map_err(end_friendship_error)?;
         let mut written = 0;
         for (peer, standing) in standing {
             match self.end_standing_friendships_standing(device, peer, created_at_ms, standing) {

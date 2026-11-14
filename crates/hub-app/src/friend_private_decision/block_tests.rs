@@ -12,7 +12,7 @@ use hub_core::{
     friend::{FriendDisplayName, FriendPacketBody},
     governance::GovernanceRefs,
     hub_card::HubCardUnsigned,
-    ids::{AccountId, IrohEndpointId},
+    ids::{AccountId, FriendRequestId, IrohEndpointId},
     manifest::ManifestProofBytes,
     wire::{ContentType, RelationshipEventKind, WireVersion},
 };
@@ -2728,8 +2728,8 @@ async fn a_failing_peer_does_not_stop_later_owed_removals() {
     );
 }
 
-/// REL-3: a removal the peer itself authored clears the local acceptance, so the blocked peer
-/// costs no evidence load on every later pass.
+/// REL-3: a removal the peer itself authored leaves the local acceptance, so the first pass
+/// loads the evidence once and finds nothing; the remembered heads make the second pass free.
 #[tokio::test]
 async fn a_peer_authored_removal_costs_no_evidence_load_on_the_next_pass() {
     let alice = local_account(ALICE_WORDS, "rel3-peer-removal-alice", 11).await;
@@ -2776,8 +2776,250 @@ async fn a_peer_authored_removal_costs_no_evidence_load_on_the_next_pass() {
     );
     assert_eq!(
         crate::account_view_publication::evidence_loads_for_test(),
+        1,
+        "the first pass asks the reduction whether a friendship still stands"
+    );
+
+    crate::account_view_publication::reset_evidence_loads_for_test();
+    assert_eq!(
+        alice
+            .app
+            .friend_private_decisions()
+            .author_owed_friendships_in_view(
+                &alice.device,
+                view.checkpoint(),
+                &heads,
+                &[bob.account_id],
+                3_300,
+            )
+            .unwrap(),
         0,
-        "a peer-authored removal costs no evidence load"
+        "the remembered heads owe nothing"
+    );
+    assert_eq!(
+        crate::account_view_publication::evidence_loads_for_test(),
+        0,
+        "unchanged heads cost no second evidence load"
+    );
+}
+
+/// A new event on the peer's lane changes the remembered head ids, so the pass loads the
+/// evidence again instead of trusting the earlier "nothing stands" answer.
+#[tokio::test]
+async fn a_new_peer_event_makes_the_pass_look_again() {
+    let alice = local_account(ALICE_WORDS, "rel3-new-event-alice", 11).await;
+    let bob = local_account(BOB_WORDS, "rel3-new-event-bob", 41).await;
+    // Bob asks and Alice accepts, so the acceptance stands on Alice's own lane.
+    befriend(&bob, &alice, 1_200, 90);
+    let (accepted_event_id, request_id) = crate::relationship_authoring::standing_friendships(
+        &bob.app,
+        bob.account_id,
+        alice.account_id,
+    )
+    .unwrap()
+    .pop()
+    .expect("the friendship stands");
+    let mut ended = bob
+        .app
+        .friend_private_decisions()
+        .remove_friend(&bob.device, alice.account_id, 3_000)
+        .unwrap();
+    assert_eq!(ended.len(), 1);
+    deliver_removal(&alice, ended.remove(0));
+    alice.app.rebuild_account_view(alice.account_id).unwrap();
+    alice
+        .app
+        .friend_private_decisions()
+        .block(&alice.device, bob.account_id, 3_100)
+        .unwrap();
+
+    let (view, _) = alice
+        .app
+        .friend_view(alice.account_id, crate::SettleWait::Wait)
+        .unwrap();
+    let heads = crate::relationship_authoring::relationship_heads_by_peer(
+        view.checkpoint(),
+        alice.account_id,
+    );
+    crate::account_view_publication::reset_evidence_loads_for_test();
+    assert_eq!(
+        alice
+            .app
+            .friend_private_decisions()
+            .author_owed_friendships_in_view(
+                &alice.device,
+                view.checkpoint(),
+                &heads,
+                &[bob.account_id],
+                3_200,
+            )
+            .unwrap(),
+        0,
+        "the peer's removal already ended the friendship"
+    );
+    assert_eq!(
+        crate::account_view_publication::evidence_loads_for_test(),
+        1,
+        "the first pass records the heads it found no friendship under"
+    );
+
+    crate::account_view_publication::reset_evidence_loads_for_test();
+    assert_eq!(
+        alice
+            .app
+            .friend_private_decisions()
+            .author_owed_friendships_in_view(
+                &alice.device,
+                view.checkpoint(),
+                &heads,
+                &[bob.account_id],
+                3_300,
+            )
+            .unwrap(),
+        0,
+        "the remembered heads owe nothing"
+    );
+    assert_eq!(
+        crate::account_view_publication::evidence_loads_for_test(),
+        0,
+        "unchanged heads cost no evidence load"
+    );
+
+    // Bob's second removal is a fresh head on his lane.
+    let mut extra = bob
+        .app
+        .friend_authoring()
+        .end_friendship_standing(
+            &bob.device,
+            bob.authority.clone(),
+            &bob.card,
+            alice.account_id,
+            4_000,
+            vec![(accepted_event_id, request_id)],
+            &mut PatternEntropy(120),
+        )
+        .unwrap();
+    assert_eq!(extra.len(), 1);
+    deliver_removal(&alice, extra.remove(0));
+
+    let (view, _) = alice
+        .app
+        .friend_view(alice.account_id, crate::SettleWait::Wait)
+        .unwrap();
+    let heads = crate::relationship_authoring::relationship_heads_by_peer(
+        view.checkpoint(),
+        alice.account_id,
+    );
+    crate::account_view_publication::reset_evidence_loads_for_test();
+    assert_eq!(
+        alice
+            .app
+            .friend_private_decisions()
+            .author_owed_friendships_in_view(
+                &alice.device,
+                view.checkpoint(),
+                &heads,
+                &[bob.account_id],
+                4_100,
+            )
+            .unwrap(),
+        0,
+        "the peer's second removal ends no further friendship"
+    );
+    assert_eq!(
+        crate::account_view_publication::evidence_loads_for_test(),
+        1,
+        "a new head on the peer's lane misses the remembered ids"
+    );
+}
+
+/// A removal the peer authored with the wrong request id is refused by the pair reduction, so
+/// the friendship still stands and the blocked peer's owed removal must still be written.
+#[tokio::test]
+async fn a_peer_removal_the_reduction_refuses_does_not_hide_an_owed_removal() {
+    let alice = local_account(ALICE_WORDS, "rel3-refused-removal-alice", 11).await;
+    let bob = local_account(BOB_WORDS, "rel3-refused-removal-bob", 41).await;
+    // Bob asks and Alice accepts, so the acceptance stands on Alice's own lane.
+    befriend(&bob, &alice, 1_200, 90);
+    let (accepted_event_id, request_id) = crate::relationship_authoring::standing_friendships(
+        &bob.app,
+        bob.account_id,
+        alice.account_id,
+    )
+    .unwrap()
+    .pop()
+    .expect("the friendship stands");
+    let wrong_request_id = FriendRequestId::from_bytes([7; 16]);
+    assert_ne!(wrong_request_id, request_id);
+    let mut ended = bob
+        .app
+        .friend_authoring()
+        .end_friendship_standing(
+            &bob.device,
+            bob.authority.clone(),
+            &bob.card,
+            alice.account_id,
+            3_000,
+            vec![(accepted_event_id, wrong_request_id)],
+            &mut PatternEntropy(130),
+        )
+        .unwrap();
+    assert_eq!(ended.len(), 1);
+    deliver_removal(&alice, ended.remove(0));
+
+    alice
+        .app
+        .friend_private_decisions()
+        .block(&alice.device, bob.account_id, 3_100)
+        .unwrap();
+    assert_eq!(
+        contact_state(&alice, bob.account_id),
+        Some(AccountContactState::Blocked)
+    );
+    assert!(
+        !crate::relationship_authoring::standing_friendships(
+            &alice.app,
+            alice.account_id,
+            bob.account_id
+        )
+        .unwrap()
+        .is_empty(),
+        "the reduction refuses the wrong-request removal, so the friendship stands"
+    );
+
+    let (view, _) = alice
+        .app
+        .friend_view(alice.account_id, crate::SettleWait::Wait)
+        .unwrap();
+    let heads = crate::relationship_authoring::relationship_heads_by_peer(
+        view.checkpoint(),
+        alice.account_id,
+    );
+    crate::account_view_publication::reset_evidence_loads_for_test();
+    assert_eq!(
+        alice
+            .app
+            .friend_private_decisions()
+            .author_owed_friendships_in_view(
+                &alice.device,
+                view.checkpoint(),
+                &heads,
+                &[bob.account_id],
+                3_200,
+            )
+            .unwrap(),
+        1,
+        "the refused removal never hides the removal AP-1 owes"
+    );
+    assert!(
+        crate::relationship_authoring::standing_friendships(
+            &alice.app,
+            alice.account_id,
+            bob.account_id
+        )
+        .unwrap()
+        .is_empty(),
+        "Alice's own removal ends the friendship"
     );
 }
 
