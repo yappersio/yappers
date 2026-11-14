@@ -32,18 +32,10 @@ pub(crate) fn standing_friendships(
     peer_account: AccountId,
 ) -> Result<Vec<(RelationshipEventId, FriendRequestId)>, AcceptFriendRequestError> {
     let (view, _) = app.friend_view(local_account, crate::SettleWait::Wait)?;
-    let heads = relationship_heads_by_peer(view.checkpoint(), local_account);
-    standing_friendships_in_view(
-        app,
-        view.checkpoint(),
-        local_account,
-        peer_account,
-        heads.get(&peer_account).map_or(&[], Vec::as_slice),
-    )
+    standing_friendships_in_view(app, view.checkpoint(), local_account, peer_account)
 }
 
-/// [`standing_friendships`] over a view already read for a whole pass: `heads` are
-/// `local_account`'s own relationship heads facing `peer_account`. A removal is owed only for
+/// [`standing_friendships`] over a view already read for a whole pass. A removal is owed only for
 /// an acceptance on the local account's own lanes that the relationship reduction accepted
 /// against a real request; a peer's own acceptance never makes this device author one.
 pub(crate) fn standing_friendships_in_view(
@@ -51,7 +43,6 @@ pub(crate) fn standing_friendships_in_view(
     checkpoint: &hub_core::account_view::AccountViewCheckpoint,
     local_account: AccountId,
     peer_account: AccountId,
-    _heads: &[TrustedRelationshipLaneHead],
 ) -> Result<Vec<(RelationshipEventId, FriendRequestId)>, AcceptFriendRequestError> {
     // An explicit unfriend ends any friendship standing in public, whichever side accepted it.
     let accepted = crate::account_view_publication::accepted_pair_events(

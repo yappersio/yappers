@@ -21,9 +21,7 @@ use crate::{
     AcceptFriendRequestError, EndedFriendship, HubApp, LocalHubCardError, RebuildAccountViewError,
     RelationshipCloseIntent, RelationshipDeliveryKey, SettleWait,
     account_view_publication::lost_view_publication,
-    relationship_authoring::{
-        relationship_heads_by_peer, standing_friendships_for_peers, standing_friendships_in_view,
-    },
+    relationship_authoring::{standing_friendships_for_peers, standing_friendships_in_view},
     sync::{
         AccountDocumentDescriptor, DocumentActor, DocumentError, DocumentLimits, PublicationError,
     },
@@ -617,28 +615,24 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             .app
             .friend_view(account_id, SettleWait::Wait)
             .map_err(|error| end_friendship_error(error.into()))?;
-        let heads = relationship_heads_by_peer(view.checkpoint(), account_id);
         self.end_standing_friendships_in_view(
             device,
             peer_account,
             created_at_ms,
             view.checkpoint(),
-            heads.get(&peer_account).map_or(&[], Vec::as_slice),
         )
     }
 
     /// Ends every friendship the local account still holds with
     /// `peer_account`, for [`Self::block_ending_friendship`] and
     /// [`Self::remove_friend`]; nothing when none stands, which needs no
-    /// local HubCard. `checkpoint` and `heads` are the view read once for the
-    /// pass and `local_account`'s own relationship heads facing the peer.
+    /// local HubCard. `checkpoint` is the view read once for the pass.
     fn end_standing_friendships_in_view(
         &self,
         device: &DeviceKeyBundle,
         peer_account: AccountId,
         created_at_ms: u64,
         checkpoint: &AccountViewCheckpoint,
-        heads: &[TrustedRelationshipLaneHead],
     ) -> Result<Vec<EndedFriendship>, FriendPrivateDecisionError> {
         // One ending at a time: the next reads the friendships after the previous one's removal
         // is in the published view, so no friendship is ever removed twice (AP-1).
@@ -653,9 +647,8 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             .local_identity()?
             .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?
             .account_id();
-        let standing =
-            standing_friendships_in_view(self.app, checkpoint, account_id, peer_account, heads)
-                .map_err(end_friendship_error)?;
+        let standing = standing_friendships_in_view(self.app, checkpoint, account_id, peer_account)
+            .map_err(end_friendship_error)?;
         self.end_standing_friendships_standing(device, peer_account, created_at_ms, standing)
     }
 
@@ -779,7 +772,10 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             .app
             .friend_view(account_id, SettleWait::Wait)
             .map_err(|error| end_friendship_error(error.into()))?;
-        let heads = relationship_heads_by_peer(view.checkpoint(), account_id);
+        let heads = crate::relationship_authoring::relationship_heads_by_peer(
+            view.checkpoint(),
+            account_id,
+        );
         self.author_owed_friendships_in_view(
             device,
             view.checkpoint(),
