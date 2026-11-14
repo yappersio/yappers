@@ -431,7 +431,7 @@ export function ChatList({ accountId, contacts, active = null }: {
         void navigate(buildSettingsRoute("privacy"), { state: productLocationState(accountId) });
       }}>{lockCopy.noMethodAction}</HubButton>} />
     <HubStatusDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} title={lockCopy.settingsTitle}
-      closeLabel={lockCopy.settingsClose} step={
+      closeLabel={lockCopy.settingsClose} step="" result={
         <div className="chat-lock-settings">
           <div className="chat-lock-setting-row">
             <span className="chat-lock-setting-copy">{lockCopy.settingCode}
