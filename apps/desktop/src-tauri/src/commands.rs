@@ -1445,23 +1445,36 @@ pub async fn get_dm_summary_pages(
     peer_account_ids: Vec<String>,
     state: State<'_, DesktopState>,
 ) -> Result<Vec<DmSummaryPageResponse>, CommandError> {
-    Ok(state
-        .dm_summary_pages(peer_account_ids)
-        .await
-        .into_iter()
-        .map(|(peer_account_id, page)| match page {
-            Ok(page) => DmSummaryPageResponse {
-                peer_account_id,
-                page: Some(page),
-                error_code: None,
-            },
-            Err(error) => DmSummaryPageResponse {
-                peer_account_id,
-                page: None,
-                error_code: Some(CommandError::from(error).code),
-            },
-        })
-        .collect())
+    match state.dm_summary_pages(peer_account_ids.clone()).await {
+        Ok(rows) => Ok(rows
+            .into_iter()
+            .map(|(peer_account_id, page)| match page {
+                Ok(page) => DmSummaryPageResponse {
+                    peer_account_id,
+                    page: Some(page),
+                    error_code: None,
+                },
+                Err(error) => DmSummaryPageResponse {
+                    peer_account_id,
+                    page: None,
+                    error_code: Some(CommandError::from(error).code),
+                },
+            })
+            .collect()),
+        // The list's one unlock failed: every row reads the same code, as each peer's own
+        // failed unlock did before the list unlocked once.
+        Err(error) => {
+            let code = CommandError::from(error).code;
+            Ok(peer_account_ids
+                .into_iter()
+                .map(|peer_account_id| DmSummaryPageResponse {
+                    peer_account_id,
+                    page: None,
+                    error_code: Some(code),
+                })
+                .collect())
+        }
+    }
 }
 
 /// P-FORWARD-COMPAT slice 3: the DMs of a conversation this build parked,
