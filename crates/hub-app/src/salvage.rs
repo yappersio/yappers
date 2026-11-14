@@ -110,7 +110,13 @@ fn export_from_copy(
     copy_root: &Path,
     root: &RootVaultSession,
 ) -> Result<Vec<u8>, SalvageAccountError> {
-    let old = HubApp::open(Some(copy_root)).map_err(SalvageAccountError::Store)?;
+    // The old store is not this build's data: a panic in its open is damage to report, never a
+    // reason to take the app down.
+    let old = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        HubApp::open(Some(copy_root))
+    }))
+    .map_err(|_| SalvageAccountError::Unreadable)?
+    .map_err(SalvageAccountError::Store)?;
     let pending = old
         .export_account_state(Some(root), empty_preferences(), &mut OsEntropy)
         .map_err(|error| match error {

@@ -427,6 +427,11 @@ impl DesktopState {
     /// The current journal, or the source the move left behind.
     pub(crate) fn salvage_status(&self) -> SalvageStatusDto {
         let directory = data_dir(self);
+        // A crash left the journal importing with no job alive: report it failed, so the screen
+        // offers the categories that did not finish.
+        if !SALVAGE_RUNNING.load(Ordering::Acquire) {
+            fail_interrupted_journal(&directory);
+        }
         match load_journal(&directory) {
             Some(journal) => status_from_journal(&journal),
             None => status_from_source(resolve_source(&directory)),
@@ -650,9 +655,8 @@ async fn run_import(app: AppHandle, password: Option<String>) -> Result<(), &'st
     let mut journal = load_journal(&directory).ok_or("salvage_unavailable")?;
     let source = PathBuf::from(&journal.source);
     let work = directory.join(WORK_DIR).join(work_name(&source));
-    let database = SalvageReader::new(&source, &work)
-        .database_copy()
-        .map_err(|_| "salvage_database_unreadable")?;
+    // A whole-file loss leaves keys and settings importable; the database categories say so.
+    let database = SalvageReader::new(&source, &work).database_copy().ok();
     let keys = SalvageKeys::read(&source).map_err(|_| "salvage_keys_unreadable")?;
     if let Some(local) = state
         .app
@@ -733,7 +737,7 @@ async fn run_import(app: AppHandle, password: Option<String>) -> Result<(), &'st
                 SalvageCategory::DmHistory => {
                     import_dm(
                         &state,
-                        &database,
+                        database.as_deref(),
                         &source,
                         &keys,
                         password_text.as_deref(),
@@ -889,12 +893,18 @@ async fn import_account(
 
 async fn import_dm(
     state: &DesktopState,
-    database: &Path,
+    database: Option<&Path>,
     source: &Path,
     keys: &SalvageKeys,
     password: Option<&str>,
     work: &Path,
 ) -> Result<SalvageCategoryDone, &'static str> {
+    let Some(database) = database else {
+        return Ok(SalvageCategoryDone {
+            note: Some("The old database could not be read".to_owned()),
+            ..Default::default()
+        });
+    };
     let old_device =
         if keys.device_protector() == Some(hub_crypto::VaultProtectorKind::PasswordArgon2id) {
             let password = password.ok_or("salvage_password_required")?;
