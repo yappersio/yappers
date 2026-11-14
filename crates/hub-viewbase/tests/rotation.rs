@@ -881,10 +881,12 @@ fn proof_only_head_operations_are_not_folded() {
         .proof_only
         .as_ref()
         .expect("the superseded sibling head is proof only");
-    assert_eq!(proof_only.as_slice().len(), 1);
-    let proof_index = usize::from(proof_only.as_slice()[0]);
+    let proof_indexes = proof_only
+        .indexes(checkpoint.covered.as_slice().len())
+        .collect::<Vec<_>>();
+    assert_eq!(proof_indexes.len(), 1);
     assert_eq!(
-        checkpoint.covered.as_slice()[proof_index].operation_id,
+        checkpoint.covered.as_slice()[proof_indexes[0]].operation_id,
         bob.unsigned.operation_id
     );
     assert_eq!(

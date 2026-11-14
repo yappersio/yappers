@@ -21,8 +21,8 @@ use hub_core::{
     bounded::BoundedVec,
     codec::{decode_canonical_body, encode_canonical_body},
     domain::{
-        AccountCheckpoint, AccountCheckpointCoveredHead, AccountOperationPayload,
-        derive_account_checkpoint_current_digest,
+        AccountCheckpoint, AccountCheckpointCoveredHead, AccountCheckpointProofOnlyHeads,
+        AccountOperationPayload, derive_account_checkpoint_current_digest,
     },
     governance::SignedOp,
     ids::{AccountId, DeviceId, OperationId},
@@ -499,18 +499,13 @@ pub fn prepare_rotating_account_checkpoint(
         profile_heads,
         applied.map(AppliedAccountCheckpoint::operation_id),
     );
-    let proof_only = checkpoint
-        .covered
-        .as_slice()
-        .iter()
-        .enumerate()
-        .filter(|(_, head)| !current.contains(&head.operation_id))
-        .map(|(index, _)| u16::try_from(index).ok())
-        .collect::<Option<Vec<_>>>()?;
-    checkpoint.ext.proof_only = (!proof_only.is_empty())
-        .then(|| BoundedVec::new(proof_only))
-        .transpose()
-        .ok()?;
+    let mut proof_only = AccountCheckpointProofOnlyHeads::default();
+    for (index, head) in checkpoint.covered.as_slice().iter().enumerate() {
+        if !current.contains(&head.operation_id) && !proof_only.mark(index) {
+            return None;
+        }
+    }
+    checkpoint.ext.proof_only = (!proof_only.is_empty()).then_some(proof_only);
     checkpoint.current_count = u64::try_from(current.len()).ok()?;
     checkpoint.current_digest = derive_account_checkpoint_current_digest(&current);
     if applied.is_some_and(|applied| !covers_at_least(&checkpoint, applied.checkpoint())) {
@@ -1150,28 +1145,20 @@ fn candidate_holds(
     {
         return None;
     }
-    // Rule H (AP-5): the proof-only indexes are sorted, unique and inside the covered heads.
-    let proof_only = candidate
-        .checkpoint
-        .ext
-        .proof_only
-        .as_ref()
-        .map_or_else(Vec::new, |indexes| indexes.as_slice().to_vec());
-    if !proof_only.windows(2).all(|pair| pair[0] < pair[1])
-        || proof_only
-            .iter()
-            .any(|index| usize::from(*index) >= candidate.checkpoint.covered.as_slice().len())
-    {
+    // Rule H (AP-5): every proof-only bit must name a covered head.
+    let covered_len = candidate.checkpoint.covered.as_slice().len();
+    let proof_only = candidate.checkpoint.ext.proof_only.unwrap_or_default();
+    if proof_only.validate_against(covered_len).is_err() {
         return None;
     }
     let proof_ids: BTreeSet<_> = proof_only
-        .iter()
+        .indexes(covered_len)
         .filter_map(|index| {
             candidate
                 .checkpoint
                 .covered
                 .as_slice()
-                .get(usize::from(*index))
+                .get(index)
                 .map(|head| head.operation_id)
         })
         .collect();

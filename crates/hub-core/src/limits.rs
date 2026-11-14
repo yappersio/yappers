@@ -1540,10 +1540,10 @@ pub const ACCOUNT_CHECKPOINT_COVERED_HEADS: usize = 256;
 /// open. Honest devices stay within it; a device beyond it stops applying newer checkpoints until
 /// it is paired again.
 pub const CORE_GENERATION_WINDOW: u32 = 1_024;
-/// Rule H (AP-5): the most covered-head indexes one checkpoint marks proof-only. The list is
-/// carried in the checkpoint's 256-byte extension region; 120 two-byte varint indexes plus their
-/// length are 242 bytes, which leaves the field framing within the region.
-pub const ACCOUNT_CHECKPOINT_PROOF_ONLY_HEADS: usize = 120;
+/// Rule H (AP-5): the bytes of the bitmap marking covered-head indexes proof-only. One bit per
+/// covered head, so it can mark every head a checkpoint may cover.
+pub const ACCOUNT_CHECKPOINT_PROOF_ONLY_BITMAP_BYTES: usize =
+    ACCOUNT_CHECKPOINT_COVERED_HEADS.div_ceil(8);
 /// Exact maximum canonical `ACCOUNT_CHECKPOINT` core: V1 byte + optional previous checkpoint
 /// (1 + 32) + two-byte length prefix + 256 covered heads of (32-byte device + u32 varint +
 /// u64 varint + 32-byte operation = 79) + u64 varint count + 32-byte digest = 20,302.

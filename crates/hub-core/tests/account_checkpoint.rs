@@ -11,8 +11,8 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{CanonicalWireError, UnknownPart, decode_canonical_body},
     domain::{
-        AccountCheckpoint, AccountCheckpointCoveredHead, AccountOperationPayload,
-        derive_account_checkpoint_current_digest,
+        AccountCheckpoint, AccountCheckpointCoveredHead, AccountCheckpointProofOnlyHeads,
+        AccountOperationPayload, derive_account_checkpoint_current_digest,
     },
     ids::{DeviceId, OperationId},
     limits::{ACCOUNT_CHECKPOINT_BYTES, ACCOUNT_CHECKPOINT_COVERED_HEADS},
@@ -210,8 +210,62 @@ fn proof_only_checkpoint() -> AccountCheckpoint {
         2,
         TWO_DIGEST,
     );
-    value.ext.proof_only = Some(BoundedVec::new(vec![2]).unwrap());
+    let mut proof_only = AccountCheckpointProofOnlyHeads::default();
+    assert!(proof_only.mark(2));
+    value.ext.proof_only = Some(proof_only);
     value
+}
+
+#[test]
+fn proof_only_bitmap_round_trips_and_refuses_bits_past_the_covered_heads() {
+    let mut value = checkpoint(
+        None,
+        vec![head(3, 1, 1, 4), head(3, 2, 1, 5), head(7, 1, 1, 6)],
+        0,
+        EMPTY_DIGEST,
+    );
+    let mut proof_only = AccountCheckpointProofOnlyHeads::default();
+    for index in [0, 2] {
+        assert!(proof_only.mark(index));
+    }
+    assert!(proof_only.contains(0));
+    assert!(!proof_only.contains(1));
+    assert!(proof_only.contains(2));
+    assert_eq!(proof_only.indexes(3).collect::<Vec<_>>(), vec![0, 2]);
+    assert!(!proof_only.mark(ACCOUNT_CHECKPOINT_COVERED_HEADS));
+    value.ext.proof_only = Some(proof_only);
+
+    let encoded = encode_canonical_body(&value).unwrap();
+    let decoded = decode_canonical_body::<AccountCheckpoint>(&encoded).unwrap();
+    assert_eq!(decoded, value);
+    assert_eq!(
+        decoded
+            .ext
+            .proof_only
+            .unwrap()
+            .indexes(3)
+            .collect::<Vec<_>>(),
+        vec![0, 2]
+    );
+
+    let mut every_head = AccountCheckpointProofOnlyHeads::default();
+    assert!(every_head.mark(ACCOUNT_CHECKPOINT_COVERED_HEADS - 1));
+    assert!(every_head.contains(ACCOUNT_CHECKPOINT_COVERED_HEADS - 1));
+    assert_eq!(
+        every_head
+            .indexes(ACCOUNT_CHECKPOINT_COVERED_HEADS)
+            .collect::<Vec<_>>(),
+        vec![ACCOUNT_CHECKPOINT_COVERED_HEADS - 1]
+    );
+
+    let mut out_of_range = value;
+    let mut bad = AccountCheckpointProofOnlyHeads::default();
+    assert!(bad.mark(3));
+    out_of_range.ext.proof_only = Some(bad);
+    assert!(matches!(
+        encode_canonical_body(&out_of_range),
+        Err(CanonicalWireError::InvalidShape { .. })
+    ));
 }
 
 #[test]
