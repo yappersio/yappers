@@ -85,6 +85,27 @@ describe("Copy (test round 1, J)", () => {
     expect(recovery.waiting()).toBe(false);
   });
 
+  it("copies through the host's exclusion hint and leaves the web clipboard alone", async () => {
+    const { state, clipboard } = fakeClipboard();
+    const hostCopy = vi.fn(async () => true);
+    const recovery = createRecoveryClipboard({ clipboard: () => clipboard, hostCopy });
+    await expect(recovery.copy(PHRASE)).resolves.toBe("copied");
+    expect(hostCopy).toHaveBeenCalledWith(PHRASE);
+    expect(state.writes).toBe(0);
+    // The host clears its own copy after a minute; no webview timer is armed.
+    expect(recovery.waiting()).toBe(false);
+  });
+
+  it("uses the webview when the host has no hinted clipboard path", async () => {
+    const { state, clipboard } = fakeClipboard();
+    const hostCopy = vi.fn(async () => false);
+    const recovery = createRecoveryClipboard({ clipboard: () => clipboard, hostCopy });
+    await expect(recovery.copy(PHRASE)).resolves.toBe("copied");
+    expect(state.writes).toBe(1);
+    expect(state.text).toBe(PHRASE);
+    expect(recovery.waiting()).toBe(true);
+  });
+
   it("leaves the clipboard alone when it holds something else by then", async () => {
     const { state, recovery, holds } = setup();
     await recovery.copy(PHRASE);

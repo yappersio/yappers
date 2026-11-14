@@ -2,12 +2,15 @@
 // off again after a minute -- but only if the clipboard still holds it, so something the person
 // copied since is never wiped.
 //
-// A webview reads and writes the clipboard only while its window is in front, so a clear that finds
-// the window away tries once more when it comes back (for `FOCUS_GRACE_MS`), and then lets go: the
-// phrase is kept here, in memory, only while a clear waits for it, never stored, and it stays here
-// after the screen that copied it is gone (leaving the backup step must not leave the words on the
-// clipboard). A copy made with the keyboard from the selected words is watched the same way
-// (`watch`). Clipboard history tools outside the app may keep a copy; the screen says so.
+// Copy goes through the host where it has a clipboard path with an exclusion hint (SEC-6): Windows
+// marks the text so clipboard history and cloud sync leave it out, macOS adds the concealed type,
+// and the host clears it after a minute whether or not the window is in front. Elsewhere the
+// webview's clipboard is used: it reads and writes only while its window is in front, so a clear
+// that finds the window away tries once more when it comes back (for `FOCUS_GRACE_MS`), and then
+// lets go. A copy made with the keyboard from the selected words is watched the same way
+// (`watch`); clipboard tools that ignore the hint may still keep that one.
+
+import { copyRecoveryWordsWithHost } from "./recoveryClipboardHost";
 
 /** How long a copied phrase may stay on the clipboard. */
 export const CLIPBOARD_CLEAR_MS = 60_000;
@@ -23,6 +26,8 @@ export interface ClipboardLike {
 export interface RecoveryClipboardOptions {
   /** The clipboard, if the page may use one (`navigator.clipboard`, which insecure pages lack). */
   clipboard?: () => ClipboardLike | undefined;
+  /** Copies through the host with the OS exclusion hint; `false` when the host has no such path. */
+  hostCopy?: (phrase: string) => Promise<boolean>;
   /** Calls `callback` when the window is next in front; returns a way to stop waiting. */
   whenFocused?: (callback: () => void) => () => void;
   clearAfterMs?: number;
@@ -57,6 +62,7 @@ function windowFocus(callback: () => void): () => void {
 
 export function createRecoveryClipboard(options: RecoveryClipboardOptions = {}): RecoveryClipboard {
   const clipboardOf = options.clipboard ?? defaultClipboard;
+  const hostCopy = options.hostCopy;
   const whenFocused = options.whenFocused ?? windowFocus;
   const clearAfterMs = options.clearAfterMs ?? CLIPBOARD_CLEAR_MS;
   const focusGraceMs = options.focusGraceMs ?? FOCUS_GRACE_MS;
@@ -134,6 +140,18 @@ export function createRecoveryClipboard(options: RecoveryClipboardOptions = {}):
 
   return {
     async copy(phrase) {
+      if (hostCopy !== undefined) {
+        try {
+          if (await hostCopy(phrase)) {
+            // The host clears its own copy; an older webview clear must not race it.
+            stopWaiting();
+            counter += 1;
+            return "copied";
+          }
+        } catch {
+          // Fall back to the webview's clipboard below.
+        }
+      }
       const clipboard = clipboardOf();
       if (clipboard === undefined) return "failed";
       const before = armed;
@@ -160,4 +178,6 @@ export function createRecoveryClipboard(options: RecoveryClipboardOptions = {}):
 }
 
 /** The app's one recovery clipboard: its clear outlives the screen that copied. */
-export const recoveryClipboard: RecoveryClipboard = createRecoveryClipboard();
+export const recoveryClipboard: RecoveryClipboard = createRecoveryClipboard({
+  hostCopy: copyRecoveryWordsWithHost,
+});
