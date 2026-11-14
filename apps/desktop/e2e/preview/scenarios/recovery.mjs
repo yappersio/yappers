@@ -70,6 +70,23 @@ export const RECOVERY_SCENARIOS = [
     },
   },
   {
+    id: "recovery-skipped",
+    world: "onboarding",
+    salvage: { autoOffer: true, state: "skipped" },
+  },
+  {
+    id: "recovery-cancelled",
+    world: "onboarding",
+    salvage: {
+      autoOffer: true,
+      state: "cancelled",
+      categories: {
+        keys: { done: true },
+        profile: { done: true },
+      },
+    },
+  },
+  {
     id: "recovery-password",
     world: "onboarding",
     salvage: { autoOffer: true, state: "scanned", rootNeedsPassword: true },
