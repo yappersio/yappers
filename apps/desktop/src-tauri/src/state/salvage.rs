@@ -85,7 +85,7 @@ impl SalvageState {
     }
 }
 
-/// One category's stable result, independent of the human `note`.
+/// One category's stable result, independent of the note code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SalvageOutcome {
@@ -112,17 +112,28 @@ impl SalvageOutcome {
     }
 }
 
+/// Why a category finished without importing: a stable code the UI words itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SalvageNoteCode {
+    AccountAlreadyRestored,
+    DatabaseUnreadable,
+    FileIndexUnreadable,
+    FileStoreMissing,
+    ReissuedAfterDeviceChange,
+}
+
 /// One category's imported result.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SalvageCategoryDone {
-    /// What the category did; `note` is the human text when this is `noted`.
+    /// What the category did; `note_code` says why when this is `noted`.
     pub outcome: SalvageOutcome,
     pub read: u64,
     pub damaged: u64,
     pub skipped: u64,
     pub bytes: u64,
-    /// A reason the category finished without importing; absent on a plain import.
-    pub note: Option<String>,
+    /// Why a `noted` category imported nothing; absent on a plain import.
+    pub note_code: Option<SalvageNoteCode>,
 }
 
 impl SalvageCategoryDone {
@@ -134,15 +145,15 @@ impl SalvageCategoryDone {
             damaged: 0,
             skipped: 0,
             bytes: 0,
-            note: None,
+            note_code: None,
         }
     }
 
-    /// A category that finished without importing and says why.
-    fn noted(note: impl Into<String>) -> Self {
+    /// A category that finished without importing and says why, as a code the UI words.
+    fn noted(note_code: SalvageNoteCode) -> Self {
         Self {
             outcome: SalvageOutcome::Noted,
-            note: Some(note.into()),
+            note_code: Some(note_code),
             ..Self::imported()
         }
     }
@@ -215,7 +226,8 @@ pub struct SalvageCategoryDto {
     /// What this category actually did: `imported`, `noted`, `skipped`, `failed`, `not_found`,
     /// `another_version`, or `unreadable`.
     pub outcome: String,
-    pub note: Option<String>,
+    /// Why a `noted` category imported nothing; the UI words this code itself.
+    pub note_code: Option<SalvageNoteCode>,
 }
 
 /// One moved-aside folder in Settings > Storage.
@@ -414,7 +426,7 @@ fn category_dto(category: SalvageCategory, journal: &SalvageJournal) -> SalvageC
         unreadable: report.is_some_and(|report| report.unreadable),
         not_found: report.is_some_and(|report| report.not_found),
         outcome: outcome.as_str().to_owned(),
-        note: done.and_then(|done| done.note.clone()),
+        note_code: done.and_then(|done| done.note_code),
     }
 }
 
@@ -471,7 +483,7 @@ fn status_from_source(source: Option<PathBuf>) -> SalvageStatusDto {
                 unreadable: false,
                 not_found: false,
                 outcome: SalvageOutcome::Skipped.as_str().to_owned(),
-                note: None,
+                note_code: None,
             })
             .collect(),
         error: None,
@@ -850,7 +862,7 @@ async fn run_import(
                 }
                 SalvageCategory::Settings => import_settings(&state, &source, &directory).await,
                 SalvageCategory::Mailbox => Ok(SalvageCategoryDone::noted(
-                    "Tickets are re-issued after the device change",
+                    SalvageNoteCode::ReissuedAfterDeviceChange,
                 )),
                 SalvageCategory::SentFiles => import_files(&state, &source, &work).await,
             }
@@ -909,7 +921,7 @@ async fn import_keys(
         .is_some()
     {
         return Ok((
-            SalvageCategoryDone::noted("The account is already restored"),
+            SalvageCategoryDone::noted(SalvageNoteCode::AccountAlreadyRestored),
             false,
         ));
     }
@@ -1018,7 +1030,7 @@ async fn import_dm(
 ) -> Result<SalvageCategoryDone, &'static str> {
     let Some(database) = database else {
         return Ok(SalvageCategoryDone::noted(
-            "The old database could not be read",
+            SalvageNoteCode::DatabaseUnreadable,
         ));
     };
     let old_device =
@@ -1223,12 +1235,15 @@ async fn import_settings(
     }
 
     state.apply_presence_settings();
+    let outcome = if read > 0 {
+        SalvageCategoryDone::imported()
+    } else {
+        SalvageCategoryDone::skipped()
+    };
     Ok(SalvageCategoryDone {
         read,
         skipped,
-        ..SalvageCategoryDone::noted(
-            "push-settings.json was left out: its owner has no typed file reader",
-        )
+        ..outcome
     })
 }
 
@@ -1364,13 +1379,13 @@ async fn import_files(
         Ok(Ok(store)) => store,
         Ok(Err(_)) | Err(_) => {
             return Ok(SalvageCategoryDone::noted(
-                "The old database could not be read",
+                SalvageNoteCode::DatabaseUnreadable,
             ));
         }
     };
     let Ok(custody) = old_store.physical_blobs().custody() else {
         return Ok(SalvageCategoryDone::noted(
-            "The old file index could not be read",
+            SalvageNoteCode::FileIndexUnreadable,
         ));
     };
     let sent = outgoing_content_ids(&old_store.content_pins().list().unwrap_or_default());
@@ -1383,7 +1398,7 @@ async fn import_files(
     if !old_root.is_dir() {
         return Ok(SalvageCategoryDone {
             skipped: blobs.len() as u64,
-            ..SalvageCategoryDone::noted("The old file store is missing")
+            ..SalvageCategoryDone::noted(SalvageNoteCode::FileStoreMissing)
         });
     }
     tokio::fs::create_dir_all(work)
@@ -1752,7 +1767,7 @@ mod tests {
         );
         journal.completed.insert(
             SalvageCategory::Mailbox.as_str().to_owned(),
-            SalvageCategoryDone::noted("Tickets are re-issued after the device change"),
+            SalvageCategoryDone::noted(SalvageNoteCode::ReissuedAfterDeviceChange),
         );
         journal
             .failed
@@ -1792,9 +1807,11 @@ mod tests {
             category_dto(SalvageCategory::Profile, &journal).outcome,
             "imported"
         );
+        let mailbox = category_dto(SalvageCategory::Mailbox, &journal);
+        assert_eq!(mailbox.outcome, "noted");
         assert_eq!(
-            category_dto(SalvageCategory::Mailbox, &journal).outcome,
-            "noted"
+            mailbox.note_code,
+            Some(SalvageNoteCode::ReissuedAfterDeviceChange)
         );
         assert_eq!(
             category_dto(SalvageCategory::Friends, &journal).outcome,
@@ -1824,13 +1841,28 @@ mod tests {
     }
 
     #[test]
-    fn a_noted_category_keeps_its_note_as_text() {
-        let row = SalvageCategoryDone::noted("The old database could not be read");
-        assert_eq!(row.outcome, SalvageOutcome::Noted);
-        assert_eq!(
-            row.note.as_deref(),
-            Some("The old database could not be read")
-        );
+    fn every_noted_path_carries_its_code() {
+        for (code, serialized) in [
+            (
+                SalvageNoteCode::AccountAlreadyRestored,
+                "account_already_restored",
+            ),
+            (SalvageNoteCode::DatabaseUnreadable, "database_unreadable"),
+            (
+                SalvageNoteCode::FileIndexUnreadable,
+                "file_index_unreadable",
+            ),
+            (SalvageNoteCode::FileStoreMissing, "file_store_missing"),
+            (
+                SalvageNoteCode::ReissuedAfterDeviceChange,
+                "reissued_after_device_change",
+            ),
+        ] {
+            let row = SalvageCategoryDone::noted(code);
+            assert_eq!(row.outcome, SalvageOutcome::Noted);
+            assert_eq!(row.note_code, Some(code));
+            assert_eq!(serde_json::to_value(code).unwrap(), serialized);
+        }
     }
 
     #[test]
@@ -1918,7 +1950,10 @@ mod tests {
 
         assert!(!created);
         assert_eq!(done.outcome, SalvageOutcome::Noted);
-        assert!(done.note.is_some());
+        assert_eq!(
+            done.note_code,
+            Some(SalvageNoteCode::AccountAlreadyRestored)
+        );
     }
 
     #[tokio::test]
@@ -1940,10 +1975,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(done.outcome, SalvageOutcome::Noted);
-        assert_eq!(
-            done.note.as_deref(),
-            Some("The old database could not be read")
-        );
+        assert_eq!(done.note_code, Some(SalvageNoteCode::DatabaseUnreadable));
     }
 
     #[tokio::test]
@@ -2089,6 +2121,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(done.read, 1);
+        assert_eq!(done.outcome, SalvageOutcome::Imported);
         assert_eq!(
             state.network.lock().await.endpoint_mode(),
             hub_net::EndpointMode::RelayOnly
@@ -2099,6 +2132,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(done.skipped, 1);
+        assert_eq!(done.outcome, SalvageOutcome::Skipped);
         assert_eq!(
             state.network.lock().await.endpoint_mode(),
             hub_net::EndpointMode::RelayOnly
@@ -2150,14 +2184,29 @@ mod tests {
             .unwrap();
 
         assert_eq!(done.read, 1);
-        assert_eq!(done.outcome, SalvageOutcome::Noted);
-        assert!(done.note.is_some());
+        assert_eq!(done.outcome, SalvageOutcome::Imported);
+        assert_eq!(done.note_code, None);
         assert!(
             data_dir(&state)
                 .join("mailbox-trusted-catalog.json")
                 .is_file(),
             "the setter writes the trusted catalogue beside the choice"
         );
+    }
+
+    #[tokio::test]
+    async fn settings_with_nothing_to_import_finish_skipped() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let source = tempfile::tempdir().unwrap();
+
+        let done = import_settings(&state, source.path(), &data_dir(&state))
+            .await
+            .unwrap();
+
+        assert_eq!(done.read, 0);
+        assert_eq!(done.outcome, SalvageOutcome::Skipped);
+        assert_eq!(done.note_code, None);
     }
 
     fn pin(
