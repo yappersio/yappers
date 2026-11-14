@@ -16,6 +16,7 @@ import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { HubStatusDialog } from "../../shared/ui/overlay/HubStatusDialog";
 import {
   canImportCategory,
+  categoryBlockedReason,
   doneCategories,
   importSelection,
   salvageTotals,
@@ -101,9 +102,17 @@ function categoryName(
   return copyKey === undefined ? key : text[copyKey];
 }
 
-/** One row's state line: its state first, then the counts the scan found. */
+const BLOCKED_REASON_COPY = {
+  accountKey: "stateNeedsAccountKey",
+  oldDeviceKey: "stateNeedsOldDeviceKey",
+  accountRestored: "stateAfterAccountRestored",
+} as const;
+
+/** One row's state line: what will happen to it, then the counts the scan found. */
 export function categoryState(
   category: SalvageCategory,
+  status: SalvageStatus,
+  accountReady: boolean,
   text: ReturnType<typeof useI18n>["messages"]["salvage"],
   localeTag: string,
   units: ReturnType<typeof useI18n>["messages"]["common"]["units"],
@@ -114,7 +123,14 @@ export function categoryState(
   if (!category.done && category.notFound && category.read === 0) return text.stateNotFound;
   const parts: string[] = [];
   if (category.key === "keys") parts.push(text.requiredLabel);
-  parts.push(category.done ? text.stateRecovered : text.stateAvailable);
+  const blocked = categoryBlockedReason(category, status, accountReady);
+  parts.push(
+    category.done
+      ? text.stateRecovered
+      : blocked === null
+        ? text.stateAvailable
+        : text[BLOCKED_REASON_COPY[blocked]],
+  );
   if (category.read > 0) parts.push(text.stateRead(formatNumber(category.read, localeTag, 0)));
   if (category.damaged > 0) {
     parts.push(text.stateDamaged(formatNumber(category.damaged, localeTag, 0)));
@@ -136,6 +152,8 @@ export interface SalvageFlowViewProps {
   selected: ReadonlySet<string>;
   password: string;
   passwordNeeded: boolean;
+  /** The current app already has an account, so local-only categories can land. */
+  accountReady: boolean;
   onClose(): void;
   onScan(): void;
   onToggle(key: string, checked: boolean): void;
@@ -155,6 +173,7 @@ export function SalvageFlowView({
   selected,
   password,
   passwordNeeded,
+  accountReady,
   onClose,
   onScan,
   onToggle,
@@ -239,7 +258,7 @@ export function SalvageFlowView({
     status !== null &&
     (phase === "select" || phase === "failed" || phase === "stopped") &&
     !wrongAccount &&
-    importSelection(status, selected).length > 0;
+    importSelection(status, selected, accountReady).length > 0;
   const showPassword =
     passwordNeeded &&
     status !== null &&
@@ -310,7 +329,7 @@ export function SalvageFlowView({
             {showRootMissing && status !== null ? (
               <HubCallout tone="warning" title={text.rootMissingTitle} role="status">
                 {text.rootMissingDetail}{" "}
-                {status.accountId === null ? text.rootMissingLocal : text.rootMissingAccount}
+                {accountReady ? text.rootMissingAccount : text.rootMissingLocal}
               </HubCallout>
             ) : null}
             {errorCode !== null &&
@@ -350,6 +369,7 @@ export function SalvageFlowView({
                     <CategoryCheckbox
                       category={category}
                       status={status}
+                      accountReady={accountReady}
                       selected={selected}
                       choose={choose}
                       onToggle={onToggle}
@@ -368,12 +388,14 @@ export function SalvageFlowView({
 function CategoryCheckbox({
   category,
   status,
+  accountReady,
   selected,
   choose,
   onToggle,
 }: {
   category: SalvageCategory;
   status: SalvageStatus;
+  accountReady: boolean;
   selected: ReadonlySet<string>;
   choose: boolean;
   onToggle(key: string, checked: boolean): void;
@@ -381,7 +403,7 @@ function CategoryCheckbox({
   const { messages, localeTag } = useI18n();
   const text = messages.salvage;
   const required = category.key === "keys";
-  const importable = canImportCategory(category, status);
+  const importable = canImportCategory(category, status, accountReady);
   const checked =
     category.done || (required ? importable : importable && selected.has(category.key));
   return (
@@ -389,7 +411,14 @@ function CategoryCheckbox({
       checked={checked}
       disabled={!choose || category.done || !importable || required}
       label={categoryName(category.key, text)}
-      description={categoryState(category, text, localeTag, messages.common.units)}
+      description={categoryState(
+        category,
+        status,
+        accountReady,
+        text,
+        localeTag,
+        messages.common.units,
+      )}
       onCheckedChange={(next) => onToggle(category.key, next)}
     />
   );

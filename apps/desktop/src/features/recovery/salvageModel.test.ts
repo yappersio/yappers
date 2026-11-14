@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { SalvageCategory, SalvageStatus } from "../../bridge/salvageBridge";
 import {
   canImportCategory,
+  categoryBlockedReason,
   defaultSelection,
   doneCategories,
   importSelection,
@@ -69,7 +70,7 @@ describe("the recovery categories", () => {
   });
 
   it("selects everything the keys can import and leaves the re-issued mailbox out", () => {
-    expect(defaultSelection(status())).toEqual([
+    expect(defaultSelection(status(), true)).toEqual([
       "keys",
       "profile",
       "friends",
@@ -80,8 +81,11 @@ describe("the recovery categories", () => {
   });
 
   it("always sends the required keys when they can still be imported", () => {
-    expect(importSelection(status(), new Set(["settings"]))).toEqual(["keys", "settings"]);
-    expect(importSelection(status(), new Set(["friends", "settings"]))).toEqual([
+    expect(importSelection(status(), new Set(["settings"]), true)).toEqual([
+      "keys",
+      "settings",
+    ]);
+    expect(importSelection(status(), new Set(["friends", "settings"]), true)).toEqual([
       "keys",
       "friends",
       "settings",
@@ -91,21 +95,51 @@ describe("the recovery categories", () => {
   it("refuses the account categories without the account root", () => {
     const noRoot = status({ rootReadable: false });
     const rows = new Map(visibleCategories(noRoot).map((row) => [row.key, row]));
-    expect(canImportCategory(rows.get("keys")!, noRoot)).toBe(false);
-    expect(canImportCategory(rows.get("friends")!, noRoot)).toBe(false);
-    expect(canImportCategory(rows.get("settings")!, noRoot)).toBe(true);
-    expect(canImportCategory(rows.get("dm_history")!, noRoot)).toBe(true);
+    expect(canImportCategory(rows.get("keys")!, noRoot, true)).toBe(false);
+    expect(canImportCategory(rows.get("friends")!, noRoot, true)).toBe(false);
+    expect(canImportCategory(rows.get("settings")!, noRoot, true)).toBe(true);
+    expect(canImportCategory(rows.get("dm_history")!, noRoot, true)).toBe(true);
+  });
+
+  it("offers local-only categories before the account exists only when keys bring it back", () => {
+    const uninitialized = status();
+    const rows = new Map(visibleCategories(uninitialized).map((row) => [row.key, row]));
+    expect(canImportCategory(rows.get("dm_history")!, uninitialized, false)).toBe(true);
+    expect(canImportCategory(rows.get("sent_files")!, uninitialized, false)).toBe(true);
+    expect(defaultSelection(uninitialized, false)).toContain("dm_history");
+
+    const noRoot = status({ rootReadable: false });
+    const noRootRows = new Map(visibleCategories(noRoot).map((row) => [row.key, row]));
+    expect(canImportCategory(noRootRows.get("dm_history")!, noRoot, false)).toBe(false);
+    expect(canImportCategory(noRootRows.get("sent_files")!, noRoot, false)).toBe(false);
+    expect(defaultSelection(noRoot, false)).toEqual(["settings"]);
   });
 
   it("keeps local-only categories out when the old account or device key is unreadable", () => {
     const noAccount = status({ accountId: null });
     const rows = new Map(visibleCategories(noAccount).map((row) => [row.key, row]));
-    expect(canImportCategory(rows.get("dm_history")!, noAccount)).toBe(false);
-    expect(canImportCategory(rows.get("sent_files")!, noAccount)).toBe(false);
-    expect(canImportCategory(rows.get("settings")!, noAccount)).toBe(true);
+    expect(canImportCategory(rows.get("dm_history")!, noAccount, true)).toBe(false);
+    expect(canImportCategory(rows.get("sent_files")!, noAccount, true)).toBe(false);
+    expect(canImportCategory(rows.get("settings")!, noAccount, true)).toBe(true);
     const noDevice = status({ deviceReadable: false });
     const dm = visibleCategories(noDevice).find((row) => row.key === "dm_history")!;
-    expect(canImportCategory(dm, noDevice)).toBe(false);
+    expect(canImportCategory(dm, noDevice, true)).toBe(false);
+  });
+
+  it("names why a found row cannot be imported", () => {
+    const noRoot = status({ rootReadable: false });
+    const noRootRows = new Map(visibleCategories(noRoot).map((row) => [row.key, row]));
+    expect(categoryBlockedReason(noRootRows.get("keys")!, noRoot, false)).toBe("accountKey");
+    expect(categoryBlockedReason(noRootRows.get("friends")!, noRoot, true)).toBe(
+      "accountKey",
+    );
+    expect(categoryBlockedReason(noRootRows.get("dm_history")!, noRoot, false)).toBe(
+      "accountRestored",
+    );
+    const noDevice = status({ deviceReadable: false });
+    const dm = visibleCategories(noDevice).find((row) => row.key === "dm_history")!;
+    expect(categoryBlockedReason(dm, noDevice, true)).toBe("oldDeviceKey");
+    expect(categoryBlockedReason(noRootRows.get("settings")!, noRoot, false)).toBeNull();
   });
 
   it("never selects a finished, version-gated or unreadable category again", () => {
@@ -118,7 +152,7 @@ describe("the recovery categories", () => {
       ].map((row) => [row.key, row]),
     );
     for (const row of rows.values()) {
-      expect(canImportCategory(row, status())).toBe(false);
+      expect(canImportCategory(row, status(), true)).toBe(false);
     }
   });
 });

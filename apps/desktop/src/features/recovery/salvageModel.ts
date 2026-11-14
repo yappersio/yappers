@@ -41,28 +41,75 @@ export function visibleCategories(status: SalvageStatus): SalvageCategory[] {
   });
 }
 
+/** Whether this run can import the old keys and thereby create the account. */
+function keysImportable(status: SalvageStatus): boolean {
+  const keys = status.categories.find((category) => category.key === "keys");
+  return keys !== undefined && keys.available && !keys.done && status.rootReadable;
+}
+
 /**
  * Whether the current keys can import this category. Keys need a readable root; the account body
- * does too; DM history and sent files need the old account id (DM history also its device key);
- * settings are local files and need neither.
+ * does too; DM history and sent files need the old account id and a current account (keys in this
+ * same run create one); DM history also needs its device key; settings are local files.
  */
-export function canImportCategory(category: SalvageCategory, status: SalvageStatus): boolean {
+export function canImportCategory(
+  category: SalvageCategory,
+  status: SalvageStatus,
+  accountReady: boolean,
+): boolean {
   if (!category.available || category.done) return false;
   if (category.key === "mailbox" || category.key === "identity") return false;
   if (category.key === "settings") return true;
   if (category.key === "keys") return status.rootReadable;
   if (category.key === "dm_history") {
-    return status.accountId !== null && status.deviceReadable;
+    return (
+      status.accountId !== null &&
+      status.deviceReadable &&
+      (accountReady || keysImportable(status))
+    );
   }
-  if (category.key === "sent_files") return status.accountId !== null;
+  if (category.key === "sent_files") {
+    return status.accountId !== null && (accountReady || keysImportable(status));
+  }
   if (ROOT_CATEGORIES.has(category.key)) return status.rootReadable;
   return false;
 }
 
+/** Why a found row cannot be imported, when the reason is worth saying instead of "Available". */
+export type SalvageBlockedReason = "accountKey" | "oldDeviceKey" | "accountRestored";
+
+/** The one reason a found row is not importable, or `null` when it is. */
+export function categoryBlockedReason(
+  category: SalvageCategory,
+  status: SalvageStatus,
+  accountReady: boolean,
+): SalvageBlockedReason | null {
+  if (
+    !category.available ||
+    category.done ||
+    canImportCategory(category, status, accountReady)
+  ) {
+    return null;
+  }
+  if (category.key === "dm_history") {
+    if (status.accountId === null) return "accountKey";
+    if (!status.deviceReadable) return "oldDeviceKey";
+    if (!accountReady && !keysImportable(status)) return "accountRestored";
+  }
+  if (category.key === "sent_files") {
+    if (status.accountId === null) return "accountKey";
+    if (!accountReady && !keysImportable(status)) return "accountRestored";
+  }
+  if (category.key === "keys" || ROOT_CATEGORIES.has(category.key)) {
+    if (!status.rootReadable) return "accountKey";
+  }
+  return null;
+}
+
 /** The categories checked when the scan lands: everything importable, with keys required. */
-export function defaultSelection(status: SalvageStatus): string[] {
+export function defaultSelection(status: SalvageStatus, accountReady: boolean): string[] {
   return visibleCategories(status)
-    .filter((category) => canImportCategory(category, status))
+    .filter((category) => canImportCategory(category, status, accountReady))
     .map((category) => category.key);
 }
 
@@ -70,17 +117,21 @@ export function defaultSelection(status: SalvageStatus): string[] {
  * The names sent to `salvage_import`: the chosen importable categories plus required keys. Keys
  * always go when they can, so an account can be rebuilt even if the person only wanted settings.
  */
-export function importSelection(status: SalvageStatus, selected: ReadonlySet<string>): string[] {
+export function importSelection(
+  status: SalvageStatus,
+  selected: ReadonlySet<string>,
+  accountReady: boolean,
+): string[] {
   const names = visibleCategories(status)
     .filter(
       (category) =>
-        selected.has(category.key) && canImportCategory(category, status),
+        selected.has(category.key) && canImportCategory(category, status, accountReady),
     )
     .map((category) => category.key);
   const keys = visibleCategories(status).find((category) => category.key === "keys");
   if (
     keys !== undefined &&
-    canImportCategory(keys, status) &&
+    canImportCategory(keys, status, accountReady) &&
     !names.includes("keys")
   ) {
     names.unshift("keys");

@@ -62,6 +62,7 @@ function render(
     errorCode?: string | null;
     selected?: ReadonlySet<string>;
     passwordNeeded?: boolean;
+    accountReady?: boolean;
     locale?: "en" | "tr";
   } = {},
 ): string {
@@ -89,6 +90,7 @@ function render(
         }
         password=""
         passwordNeeded={options.passwordNeeded ?? false}
+        accountReady={options.accountReady ?? true}
         onClose={() => {}}
         onScan={() => {}}
         onToggle={() => {}}
@@ -167,8 +169,17 @@ describe("the recovery screen", () => {
     const html = render(status({ rootReadable: false }));
     expect(html).toContain("The account key isn&#x27;t on this device");
     expect(html).toContain("Messages, files and settings can still be recovered.");
-    const noAccount = render(status({ rootReadable: false, accountId: null }));
+    expect(html).toContain("Required · Needs the account key · 1 read");
+    expect(html).toContain("Needs the account key · 213 read");
+    const noAccount = render(status({ rootReadable: false }), { accountReady: false });
     expect(noAccount).toContain("Only settings can be recovered until then.");
+    expect(noAccount).toContain("After the account is restored · 48,120 read");
+    expect(noAccount).toContain("After the account is restored · 310 read");
+  });
+
+  it("names the device key when DM history cannot read it", () => {
+    const html = render(status({ deviceReadable: false }));
+    expect(html).toContain("Needs the old device key · 48,120 read");
   });
 
   it("follows an import with its done count and Skip", () => {
@@ -259,7 +270,10 @@ describe("a category's state line", () => {
       stateDamaged: (count: string) => `${count} damaged`,
       stateSkipped: (count: string) => `${count} skipped`,
       stateMailbox: "Mailbox",
-    } as Parameters<typeof categoryState>[1];
+      stateNeedsAccountKey: "Needs the account key",
+      stateNeedsOldDeviceKey: "Needs the old device key",
+      stateAfterAccountRestored: "After the account is restored",
+    } as Parameters<typeof categoryState>[3];
     const units = {
       byte: "B",
       kibibyte: "KiB",
@@ -271,13 +285,15 @@ describe("a category's state line", () => {
     expect(
       categoryState(
         category({ key: "keys", read: 1, damaged: 2, skipped: 3, bytes: 2048 }),
+        status(),
+        true,
         text,
         "en",
         units,
       ),
     ).toBe("Required · Available · 1 read · 2 damaged · 3 skipped · 2 KiB");
     expect(
-      categoryState(category({ key: "keys", done: true, read: 1 }), text, "en", units),
+      categoryState(category({ key: "keys", done: true, read: 1 }), status(), true, text, "en", units),
     ).toBe("Required · Recovered · 1 read");
   });
 });

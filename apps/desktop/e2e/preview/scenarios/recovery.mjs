@@ -97,6 +97,17 @@ export const RECOVERY_SCENARIOS = [
     salvage: { autoOffer: true, state: "scanned", rootReadable: false },
   },
   {
+    id: "recovery-keys-missing-account",
+    world: "default",
+    route: "/settings/contribution",
+    salvage: { state: "scanned", rootReadable: false },
+    steps: [
+      { kind: "scroll", role: "region", nameKey: "settings.oldDataTitle" },
+      { kind: "click", role: "button", nameKey: "settings.oldDataRecover" },
+      { kind: "wait-for", selector: '[data-scope="salvage"][data-part="categories"]' },
+    ],
+  },
+  {
     id: "recovery-settings",
     world: "default",
     route: "/settings/contribution",

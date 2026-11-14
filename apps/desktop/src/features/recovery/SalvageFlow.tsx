@@ -47,6 +47,7 @@ export function SalvageOwner() {
   const accountState = useCanonicalStore((state) =>
     state.loadState.kind === "ready" ? state.loadState.snapshot.account.state : null,
   );
+  const accountReady = accountState !== null && accountState !== "uninitialized";
   useEffect(() => {
     if (accountState === null) return;
     if (accountState !== "uninitialized") {
@@ -73,15 +74,23 @@ export function SalvageOwner() {
       alive = false;
     };
   }, [accountState]);
-  return <SalvageFlowHost />;
+  return <SalvageFlowHost accountReady={accountReady} />;
 }
 
-function SalvageFlowHost() {
+function SalvageFlowHost({ accountReady }: { accountReady: boolean }) {
   const open = useStore(flow, (state) => state.open);
-  return open ? <SalvageFlowController onClose={closeSalvageFlow} /> : null;
+  return open ? (
+    <SalvageFlowController accountReady={accountReady} onClose={closeSalvageFlow} />
+  ) : null;
 }
 
-function SalvageFlowController({ onClose }: { onClose(): void }) {
+function SalvageFlowController({
+  accountReady,
+  onClose,
+}: {
+  accountReady: boolean;
+  onClose(): void;
+}) {
   const { messages } = useI18n();
   const text = messages.salvage;
   const confirm = useConfirm();
@@ -129,8 +138,8 @@ function SalvageFlowController({ onClose }: { onClose(): void }) {
     const key = `${status.state}:${status.updatedAtMs}`;
     if (initialized.current === key) return;
     initialized.current = key;
-    setSelected(new Set(defaultSelection(status)));
-  }, [status]);
+    setSelected(new Set(defaultSelection(status, accountReady)));
+  }, [status, accountReady]);
 
   // An old vault that asks for a password, whether the scan already says so or the import finds
   // out, shows the one password field.
@@ -186,7 +195,7 @@ function SalvageFlowController({ onClose }: { onClose(): void }) {
 
   async function startImport() {
     if (status === null || busy || scanning) return;
-    const categories = importSelection(status, selected);
+    const categories = importSelection(status, selected, accountReady);
     if (categories.length === 0) {
       setErrorCode("salvage_category_invalid");
       return;
@@ -248,6 +257,7 @@ function SalvageFlowController({ onClose }: { onClose(): void }) {
       selected={selected}
       password={password}
       passwordNeeded={passwordNeeded}
+      accountReady={accountReady}
       onClose={onClose}
       onScan={() => void scan()}
       onToggle={(key, checked) =>
