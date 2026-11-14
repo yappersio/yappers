@@ -452,7 +452,7 @@ fn dm_attachment_error_kind(error: &DirectMessageAttachmentError) -> DmAttachmen
             DmAttachmentErrorKind::Corrupt
         }
         E::ExportDestinationInvalid => DmAttachmentErrorKind::InvalidInput,
-        E::Preparation(_) | E::BlobStore(_) | E::ContentPin(_) | E::Io(_) => {
+        E::ContentStaging(_) | E::BlobStore(_) | E::ContentPin(_) | E::Io(_) => {
             DmAttachmentErrorKind::StorageUnavailable
         }
         E::History(_) | E::LocalAuthority(_) | E::Join(_) => DmAttachmentErrorKind::Internal,
