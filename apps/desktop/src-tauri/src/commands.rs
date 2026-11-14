@@ -1281,6 +1281,20 @@ pub async fn approve_pairing(
 }
 
 #[tauri::command]
+pub fn answer_pairing_words(
+    session_id: String,
+    matches: bool,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<AppSnapshot, CommandError> {
+    emit_snapshot_result(
+        &app,
+        &state,
+        state.answer_pairing_words(session_id, matches),
+    )
+}
+
+#[tauri::command]
 pub async fn prepare_friend_invite(
     app: AppHandle,
     state: State<'_, DesktopState>,

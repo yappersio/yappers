@@ -62,6 +62,20 @@ impl JoinerPairingState {
                     expires_at_ms: active.expires_at_ms,
                     replaced_previous_session: active.replaced_previous_session,
                 },
+                ActivePairingStage::Comparing => {
+                    let comparing = active
+                        .comparing
+                        .as_ref()
+                        .expect("comparing pairing retains its words");
+                    JoinerPairingSnapshot::Comparing {
+                        session_id,
+                        words: comparing.words.clone(),
+                        approver_account_id: comparing.approver_account_id.clone(),
+                        approver_display_name: comparing.approver_display_name.clone(),
+                        expires_at_ms: comparing.expires_at_ms,
+                        confirmed: comparing.confirmed,
+                    }
+                }
                 ActivePairingStage::CatchingUp => JoinerPairingSnapshot::CatchingUp { session_id },
                 ActivePairingStage::Installing => JoinerPairingSnapshot::Installing { session_id },
                 ActivePairingStage::Cancelling => JoinerPairingSnapshot::Cancelling { session_id },
@@ -116,6 +130,14 @@ pub(crate) enum JoinerPairingSnapshot {
         /// UI notice only; this is never part of signed pairing authority.
         replaced_previous_session: bool,
     },
+    Comparing {
+        session_id: String,
+        words: [String; 4],
+        approver_account_id: String,
+        approver_display_name: Option<String>,
+        expires_at_ms: u64,
+        confirmed: bool,
+    },
     CatchingUp {
         session_id: String,
     },
@@ -150,6 +172,11 @@ impl fmt::Debug for JoinerPairingSnapshot {
                 .debug_struct("Waiting")
                 .field("pairing_code", &"[REDACTED]")
                 .field("expires_at_ms", expires_at_ms)
+                .finish(),
+            Self::Comparing { confirmed, .. } => formatter
+                .debug_struct("Comparing")
+                .field("words", &"[REDACTED]")
+                .field("confirmed", confirmed)
                 .finish(),
             Self::CatchingUp { .. } => formatter.write_str("CatchingUp"),
             Self::Installing { .. } => formatter.write_str("Installing"),
@@ -188,6 +215,10 @@ pub(crate) enum PairingFailureSnapshot {
     /// P-DEVICE-CAP: the account already has its most devices; the approver
     /// refused, and the attempt was discarded once, in `hub_app`.
     DeviceLimit,
+    WordsMismatch,
+    WordsRejected,
+    WordsTimedOut,
+    SecondApprover,
     Interrupted,
     /// 0.0.1 test #80: a device refused part of the catch-up; resuming retries it.
     SyncRefused,

@@ -916,6 +916,7 @@ impl DesktopNetwork {
         &mut self,
         app: Arc<HubApp>,
         qr: &PairingQrPayload,
+        gate: &dyn hub_app::PairingComparisonGate,
     ) -> Result<AccountPairingApprovalReport, DesktopPairingNetworkError> {
         if !self.ensure_running(app).await? {
             return Err(DesktopPairingNetworkError::Unconfigured);
@@ -932,7 +933,7 @@ impl DesktopNetwork {
         let approval = Box::pin(
             self.full_supervisor_mut()
                 .ok_or(DesktopPairingNetworkError::Unconfigured)?
-                .approve_pairing(qr),
+                .approve_pairing(qr, gate),
         );
         let result = approval.await;
         let disposition = result
@@ -1341,6 +1342,7 @@ fn pairing_cleanup_disposition(error: &AccountPairingApprovalError) -> CleanupDi
         | AccountPairingApprovalError::LocalHubCard(_)
         | AccountPairingApprovalError::PairingClient(_)
         | AccountPairingApprovalError::Approval(_)
+        | AccountPairingApprovalError::Comparison(_)
         | AccountPairingApprovalError::Crypto(_) => CleanupDisposition::ProvenClean,
         AccountPairingApprovalError::BlockingTask {
             stage,

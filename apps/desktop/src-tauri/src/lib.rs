@@ -479,6 +479,7 @@ pub fn run() {
             commands::resume_device_pairing,
             commands::cancel_device_pairing,
             commands::approve_pairing,
+            commands::answer_pairing_words,
             commands::prepare_friend_invite,
             commands::request_friend,
             commands::accept_contact,

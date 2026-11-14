@@ -20,6 +20,21 @@ fn a_pending_device_removal_is_not_forgotten_by_a_restart() {
     );
 }
 
+/// T49: an answer for a session neither side holds changes nothing.
+#[test]
+fn answer_pairing_words_for_an_unknown_session_is_pairing_not_active() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    assert!(matches!(
+        state.answer_pairing_words("11".repeat(16), true),
+        Err(DesktopStateError::PairingNotActive)
+    ));
+    assert!(matches!(
+        state.answer_pairing_words("not-a-session".to_owned(), true),
+        Err(DesktopStateError::PairingNotActive)
+    ));
+}
+
 #[cfg(windows)]
 use super::friendship::{FriendInvitePublicationTestGate, FriendInvitePublicationTestGates};
 
