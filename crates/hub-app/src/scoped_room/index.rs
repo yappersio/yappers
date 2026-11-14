@@ -55,8 +55,8 @@
 //! queued as fallout, as is the content bound to an epoch whose standing
 //! moved. The admission's transaction applies the first
 //! [`FIRST_CHUNK_ROWS`] rows of fallout; [`drain`] applies the rest in
-//! transactions of at most [`DRAIN_CHUNK_ROWS`] rows each, from the durable
-//! queue, which a crash leaves in place for the next admission to finish.
+//! transactions of at most [`DRAIN_CHUNK_ROWS`] rows each, from the queue,
+//! which a crash leaves in place for the next admission to finish.
 //! A hold is a profile change alone: no content row is rewritten for it.
 //!
 //! # Store bound and snapshots
@@ -7163,7 +7163,10 @@ fn snapshot_marker_key(
 /// Applies the room's queued fallout (design section 5.8) in transactions of at
 /// most [`DRAIN_CHUNK_ROWS`] rows each until the queue is empty. Run under
 /// the room lock after every admission and authored commit, and before
-/// them, which finishes a queue a crash left behind.
+/// them, which finishes a queue a crash left behind. Every row it writes is
+/// derived again from the queue it removes, so it does not wait for the
+/// disk: a durable commit here would also put a relayed admission before it
+/// on disk, which its sender never asked for.
 pub(super) fn drain(app: &HubApp, room_id: RoomId) -> Result<(), ScopedRoomError> {
     let mut own_read_candidates = BTreeSet::new();
     #[cfg(test)]
@@ -7191,7 +7194,7 @@ pub(super) fn drain(app: &HubApp, room_id: RoomId) -> Result<(), ScopedRoomError
             .index_knobs()
             .note_drain(delta.len());
         if !delta.is_empty() {
-            app.store().commit_room_scoped_index(&delta)?;
+            app.store().commit_room_scoped_index_deferred(&delta)?;
         }
         if emptied {
             reconcile_own_read_through(

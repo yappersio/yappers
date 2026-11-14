@@ -483,6 +483,10 @@ export function WorkspaceRoute(props: Props) {
           onRaise={raiseCallPanel} onHide={hideCanvasCallPanel} />}
         {gestures.guide && <WorkspaceDropGuide rect={gestures.guide.rect} zone={gestures.guide.intent.zoneRect} label={dropLabel}
           kind={gestures.guide.intent.target.kind} edge={gestures.guide.intent.target.edge} />}
+        {gestures.snap && (gestures.snap.x !== null || gestures.snap.y !== null) && <div className="workspace-snap-guides" aria-hidden="true">
+          {gestures.snap.x !== null && <span className="workspace-snap-guide is-x" style={{ left: gestures.snap.x }} />}
+          {gestures.snap.y !== null && <span className="workspace-snap-guide is-y" style={{ top: gestures.snap.y }} />}
+        </div>}
         {!gestures.active && gestures.projection.splits.map(split => <button key={split.id} type="button" className={`workspace-separator is-${split.axis}`} role="separator" aria-label={split.axis === "x" ? text.resizeColumn : text.resizeRow} aria-orientation={split.axis === "x" ? "vertical" : "horizontal"} aria-valuenow={Math.round(split.ratio * 100)} aria-valuemin={Math.round(split.min / split.span * 100)} aria-valuemax={Math.round(split.max / split.span * 100)} style={split.axis === "x" ? { left: split.rect.x + split.cut + (layoutGap(workspace.gaps, gap) / 2) - 5, top: split.rect.y, width: 10, height: split.rect.height } : { left: split.rect.x, top: split.rect.y + split.cut + (layoutGap(workspace.gaps, gap) / 2) - 5, height: 10, width: split.rect.width }} onPointerDown={event => gestures.split(split, event)} onKeyDown={event => { if (event.key.startsWith("Arrow")) { event.preventDefault(); event.stopPropagation(); editSplit(split, event.key === "ArrowLeft" || event.key === "ArrowUp" ? -.05 : .05); } }} onContextMenu={event => { event.preventDefault(); setMenu({ split: split.id, anchor: event.currentTarget, position: { x: event.clientX, y: event.clientY } }); }} />)}
         {!gestures.active && gestures.projection.visible.flatMap(id => {
           const rect = gestures.projection.rects.get(id)!;

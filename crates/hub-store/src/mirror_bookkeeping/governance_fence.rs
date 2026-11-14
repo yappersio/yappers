@@ -177,7 +177,6 @@ pub(crate) fn note_governance_index_write_in_write(
                 | T::GovFrontiers
                 | T::GovChains
                 | T::GovCheckpoints
-                | T::GovMemberCounts
                 | T::GovAttestations
                 | T::GovStubs
         )

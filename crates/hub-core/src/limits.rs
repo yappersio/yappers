@@ -561,10 +561,11 @@ pub const ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES: usize =
 /// revision's 32-byte operation = 33.
 pub const ROOM_MESSAGE_APPROVED_ACTION_BYTES: usize = 1 + 32;
 /// Maximum canonical `GOVERNANCE_CHECKPOINT` body (P-SPACE-CHECKPOINTS
-/// section 2): V1 byte + an optional previous checkpoint (1 + 32) + three
-/// commitments, each a count (a varint of at most 5 bytes) and a 32-byte
-/// root = 1 + 33 + 3 * 37 = 145, whatever the Space's size.
-pub const ROOM_GOVERNANCE_CHECKPOINT_ACTION_BYTES: usize = 1 + 1 + 32 + 3 * (5 + 32);
+/// section 2): V1 byte + the rules version (a varint of at most 3 bytes) +
+/// an optional previous checkpoint (1 + 32) + three commitments, each a
+/// count (a varint of at most 5 bytes) and a 32-byte root = 1 + 3 + 33 +
+/// 3 * 37 = 148, whatever the Space's size.
+pub const ROOM_GOVERNANCE_CHECKPOINT_ACTION_BYTES: usize = 1 + 3 + 1 + 32 + 3 * (5 + 32);
 /// A governance checkpoint is due once this many records of its scope lie
 /// above the previous one (P-SPACE-CHECKPOINTS D6), counted from the
 /// covered frontiers, never a clock.
@@ -1485,10 +1486,13 @@ pub const ACCOUNT_OPERATION_CAUSAL_REFS: usize = 32;
 /// incarnations one account's Space directory lists; its reduction refuses
 /// more rather than truncating.
 pub const SPACE_DIRECTORY_ROOMS: usize = 1_024;
-/// Product cap on live Space members. Its governance verdict is enforced separately from
-/// wire bounds; checkpoint metadata may record counts above it for concurrent joins.
+/// The most live members of a Space. Checked only by the device that adds a
+/// member (the invite, link or request issuer); never a governance verdict,
+/// so concurrent issuers may overshoot by a few.
 pub const MAX_SPACE_MEMBERS: usize = 5_000;
-/// Causal group admission cap; concurrent boundary admissions may overshoot.
+/// The most live members of a group. Checked only by the device that adds a
+/// member (the invite, link or request issuer); never a governance verdict,
+/// so concurrent issuers may overshoot by a few.
 pub const MAX_GROUP_MEMBERS: usize = 50;
 /// Bound on the member device endpoint hints one `SPACE_DIRECTORY_JOINED`
 /// record carries (hints only, never authority).

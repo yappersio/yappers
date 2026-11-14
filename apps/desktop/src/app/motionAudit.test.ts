@@ -31,5 +31,6 @@ describe("the motion audit", () => {
     for (const row of result.occurrences) {
       expect(row.reason?.trim().length ?? 0, `${row.key} needs a written reason`).toBeGreaterThan(20);
     }
-  });
+    // A synchronous scan of every stylesheet and component: under the full suite's load it can pass 5 s.
+  }, 30_000);
 });

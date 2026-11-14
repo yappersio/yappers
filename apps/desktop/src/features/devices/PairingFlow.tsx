@@ -68,7 +68,7 @@ export function PairDeviceStatus({
       closeLabel={messages.common.close}
       step={approved || words !== null ? "" : messages.devices.pairingConnecting}
       result={approved ? messages.devices.pairingApprovedDetail : null}
-      content={words !== null && accountId !== undefined ? (
+      stageContent={words !== null && accountId !== undefined ? (
         <ComparisonWords
           words={words.words}
           accountLabel={messages.devices.comparisonApproverAccount}

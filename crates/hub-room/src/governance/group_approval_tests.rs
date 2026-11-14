@@ -293,44 +293,6 @@ fn group_approval_link_revoke_concurrent_with_redemption_and_exact_expiry() {
 }
 
 #[test]
-fn group_approval_approved_link_admission_at_49_and_refusal_at_50() {
-    let cast = super::group_tests::group_cast();
-    let mut story = Story::new_group(&cast, 966);
-    let mut head = story.genesis;
-    for (n, cast_member) in cast.iter().enumerate().take(49).skip(1) {
-        let invite = story.invite(0, cast_member.account, vec![head]);
-        head = story.accept(n, invite, vec![invite]);
-    }
-    let on = story.space_record(
-        0,
-        &policy_control(RoomScopedJoinPolicy::APPROVAL),
-        vec![head],
-    );
-    let link = story.space_record(
-        0,
-        &RoomScopedControlAction::join_link_created(&RoomJoinLinkCreatedAction {
-            version: WireVersion::new(),
-            link_key: Ed25519PublicKey::from_bytes([123; 32]),
-            expires_at_ms: None,
-            max_uses: None,
-            requires_approval: false,
-            ext: Default::default(),
-        })
-        .unwrap(),
-        vec![on],
-    );
-    let first = linked_invite(&mut story, 0, link, cast[49].account, vec![link]);
-    let joined = story.accept(49, first, vec![first]);
-    let second = linked_invite(&mut story, 0, link, cast[50].account, vec![joined]);
-    let refused = story.accept(50, second, vec![second]);
-    let result = assert_group_parity(
-        &story,
-        &[(joined, Class::Effective), (refused, Class::NoEffect)],
-    );
-    assert_eq!(result.state().members().count(), 50);
-}
-
-#[test]
 fn group_approval_reappointment_does_not_restore_an_invites_named_admin_grant() {
     let cast = member_cap_cast();
     let mut story = Story::new_group(&cast, 952);

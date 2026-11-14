@@ -1,4 +1,5 @@
 use hub_core::{
+    audio_media::ENCRYPTED_MEDIA_FRAME_FORMAT,
     codec::{CanonicalWireError, UnknownPart, decode_wire_frame},
     frame::{
         FRAME_FLAGS, FRAME_HEADER_LEN, FRAME_MAGIC, FrameError, FrameHeader, WIRE_VERSION,
@@ -7,7 +8,10 @@ use hub_core::{
     limits::RECEIPT_CARRIER_BODY_BYTES,
     message::MessageType,
     receipt::Receipt,
-    wire::WireVersion,
+    room_scoped_control::GOVERNANCE_RULES_VERSION,
+    video_media::{VIDEO_FRAME_MAGIC, VIDEO_FRAME_VERSION},
+    voice_bundle::VOICE_BUNDLE_VERSION,
+    wire::{KeyWrapSuite, WireVersion},
 };
 
 #[test]
@@ -48,6 +52,25 @@ fn the_generation_one_constants_are_pinned() {
     assert_eq!(WIRE_VERSION, 1);
     assert_eq!(FRAME_FLAGS, 0);
     assert_eq!(FRAME_MAGIC, *b"HUB\0");
+    // Outside the frame, on audio, video, voice and Space governance wire.
+    assert_eq!(VOICE_BUNDLE_VERSION, 1);
+    assert_eq!(VIDEO_FRAME_VERSION, 1);
+    assert_eq!(VIDEO_FRAME_MAGIC, *b"HVF1");
+    assert_eq!(ENCRYPTED_MEDIA_FRAME_FORMAT, 1);
+    assert_eq!(KeyWrapSuite::KEM_ID, 0x0020);
+    assert_eq!(KeyWrapSuite::KDF_ID, 0x0001);
+    assert_eq!(KeyWrapSuite::AEAD_ID, 0x0003);
+    // The DM ring's seven `CallSignal` codes (1..=7) are pinned by
+    // `hub_net::live_audio::ring::tests::the_call_signal_codes_are_pinned`;
+    // hub-core cannot depend on hub-net.
+    //
+    // `FORMAT_LEVEL` is 1 at the freeze; the freeze2 lane owns `limits.rs` and
+    // resets it there.
+    //
+    // A checkpoint action's `rules` (`GOVERNANCE_RULES_VERSION`) is the one
+    // version field that may differ: a checkpoint of another rules version is
+    // stored without effect here.
+    assert_eq!(GOVERNANCE_RULES_VERSION, 1);
 }
 
 #[test]

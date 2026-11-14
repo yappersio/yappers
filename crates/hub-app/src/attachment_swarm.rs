@@ -21,8 +21,12 @@
 //! stream, which only lower its slots. An idle fast holder steals a span from a
 //! slow one when the span's measured rate has stayed under a floor for
 //! [`SWARM_STEAL_MIN_SLOW`] and its estimated remainder is over 3 s and over
-//! three times what the fast holder needs; the stolen GET is cancelled and
-//! its remainder planned again, so no byte is fetched twice.
+//! three times what the fast holder needs; an idle holder with no measured
+//! rate yet may steal a span whose measured rate is under the floor, since a
+//! single-span file gives it no span of its own to measure. That thief must be
+//! a different holder, and a holder whose own span was stolen does not steal
+//! in this fetch, so one slow span is moved at most once. The stolen GET is
+//! cancelled and its remainder planned again, so no byte is fetched twice.
 //!
 //! The only progress deadline is the store's own 30 s no-progress timeout on
 //! one GET. Three plans in a row that find nothing to hand out end the fetch as
@@ -57,7 +61,8 @@ pub(crate) const SWARM_SPAN_SECONDS: u64 = 4;
 pub(crate) const SWARM_PARALLEL_HOLDERS: usize = 4;
 /// The most GETs one fetch runs at once (4 holders x 4 slots).
 pub(crate) const SWARM_MAX_GETS: usize = 16;
-/// How long a busy holder rests before it is asked again.
+/// How long a busy holder, or one waiting on this device's own connection
+/// pool, rests before it is asked again.
 pub(crate) const SWARM_BUSY_PAUSE: Duration = Duration::from_secs(2);
 /// The busy answers one holder may give in one fetch; the last one drops it.
 pub(crate) const SWARM_BUSY_ANSWERS: u8 = 3;
@@ -148,6 +153,13 @@ pub(crate) trait SwarmSource: Send + Sync + 'static {
     /// serve it now, so it is asked again later instead of dropped.
     fn busy(failure: &Self::Failure) -> bool;
 
+    /// Whether `failure` is this device's own connection pool being full. The
+    /// holder is fine, so it waits for a local slot without spending either
+    /// its busy or its cut-stream answers.
+    fn waits_for_local_slot(_failure: &Self::Failure) -> bool {
+        false
+    }
+
     /// Whether `failure` was the provider cutting the stream, which lowers the
     /// holder's slots instead of dropping it.
     fn rate_limited(failure: &Self::Failure) -> bool;
@@ -202,6 +214,9 @@ struct HolderState<H> {
     relayed: bool,
     dropped: bool,
     rest_until: Option<Instant>,
+    /// Whether a span was stolen from this holder in this fetch. Such a
+    /// holder does not steal another span while it has no measured rate.
+    span_stolen: bool,
 }
 
 impl<H> HolderState<H> {
@@ -219,6 +234,7 @@ impl<H> HolderState<H> {
             relayed: false,
             dropped: false,
             rest_until: None,
+            span_stolen: false,
         }
     }
 
@@ -498,7 +514,9 @@ pub(crate) async fn fetch_from_holders<S: SwarmSource>(
                         if S::stalled(&failure) {
                             source.note_stall();
                         }
-                        if S::busy(&failure)
+                        if S::waits_for_local_slot(&failure) {
+                            state.rest_until = Some(Instant::now() + SWARM_BUSY_PAUSE);
+                        } else if S::busy(&failure)
                             && state.busy_answers.saturating_add(1) < SWARM_BUSY_ANSWERS
                         {
                             state.busy_answers = state.busy_answers.saturating_add(1);
@@ -553,21 +571,26 @@ async fn run_attempt<S: SwarmSource>(
     }
 }
 
+/// Whether some holder other than `victim` can take a span without a measured
+/// rate yet: it has a free slot, no rate, and has not had a span stolen from
+/// it in this fetch.
+fn unmeasured_thief<H>(states: &[HolderState<H>], now: Instant, victim: usize) -> bool {
+    states.iter().enumerate().any(|(index, state)| {
+        index != victim
+            && state.has_a_free_slot(now)
+            && state.rate_bytes_per_second.is_none()
+            && !state.span_stolen
+    })
+}
+
 /// Cancels the slowest running span when an idle fast holder would finish it
 /// far sooner. See the module doc.
 fn steal<H>(states: &mut [HolderState<H>], attempts: &mut BTreeMap<u64, Attempt<H>>, now: Instant) {
-    let Some(fast_rate) = states
+    let fast_rate = states
         .iter()
-        .filter(|state| {
-            !state.dropped
-                && state.active < state.slots
-                && state.rest_until.is_none_or(|until| until <= now)
-        })
+        .filter(|state| state.has_a_free_slot(now))
         .filter_map(|state| state.rate_bytes_per_second)
-        .max()
-    else {
-        return;
-    };
+        .max();
     let mut rates: Vec<u64> = states
         .iter()
         .filter_map(|state| state.rate_bytes_per_second)
@@ -588,8 +611,9 @@ fn steal<H>(states: &mut [HolderState<H>], attempts: &mut BTreeMap<u64, Attempt<
         if slow_for < SWARM_STEAL_MIN_SLOW {
             continue;
         }
-        let under_floor = rate < SWARM_STEAL_FLOOR_BYTES_PER_SECOND
-            || median_rate.is_some_and(|median| rate.saturating_mul(4) < median);
+        let below_floor = rate < SWARM_STEAL_FLOOR_BYTES_PER_SECOND;
+        let under_floor =
+            below_floor || median_rate.is_some_and(|median| rate.saturating_mul(4) < median);
         if !under_floor {
             continue;
         }
@@ -598,11 +622,23 @@ fn steal<H>(states: &mut [HolderState<H>], attempts: &mut BTreeMap<u64, Attempt<
             continue;
         }
         let remaining = duration_for(remaining_bytes, rate);
-        let fast_need = duration_for(remaining_bytes, fast_rate);
-        if remaining > SWARM_STEAL_MIN_REMAINING
-            && remaining > fast_need.saturating_mul(SWARM_STEAL_RATIO)
-            && best.is_none_or(|(_, longest, _)| remaining > longest)
-        {
+        let worth_stealing = match fast_rate {
+            Some(fast_rate) => {
+                remaining > SWARM_STEAL_MIN_REMAINING
+                    && remaining
+                        > duration_for(remaining_bytes, fast_rate).saturating_mul(SWARM_STEAL_RATIO)
+            }
+            // Nothing has a measured rate yet: only a span under the floor
+            // is clearly worth moving, and another unmeasured holder must be
+            // able to take it. A holder that has already lost a span does not
+            // take one back, so two slow holders cannot trade it forever.
+            None => {
+                below_floor
+                    && remaining > SWARM_STEAL_MIN_REMAINING
+                    && unmeasured_thief(states, now, attempt.holder_index)
+            }
+        };
+        if worth_stealing && best.is_none_or(|(_, longest, _)| remaining > longest) {
             best = Some((*id, remaining, attempt.holder_index));
         }
     }
@@ -612,6 +648,7 @@ fn steal<H>(states: &mut [HolderState<H>], attempts: &mut BTreeMap<u64, Attempt<
             attempt.cancel.cancel();
         }
         states[holder_index].rest_until = Some(now + SWARM_STOLEN_PAUSE);
+        states[holder_index].span_stolen = true;
     }
 }
 
@@ -637,6 +674,9 @@ mod tests {
         Refuses,
         /// Answers busy this many times, then delivers.
         BusyFor(u8),
+        /// Answers pool full until this long after its first attempt, then
+        /// delivers at 8 MiB/s.
+        PoolFullFor(Duration),
     }
 
     /// How one test fetch delivers its span.
@@ -652,6 +692,7 @@ mod tests {
         asked: Vec<(u8, Range<u64>, Instant)>,
         cancelled: Vec<(u8, Range<u64>)>,
         busy_answers: BTreeMap<u8, u8>,
+        pool_full_since: BTreeMap<u8, Instant>,
         active: BTreeMap<u8, usize>,
         peak_per_holder: BTreeMap<u8, usize>,
         peak: usize,
@@ -845,6 +886,23 @@ mod tests {
                         }
                         Delivery::Rate(8 * MIB)
                     }
+                    Behaviour::PoolFullFor(after) => {
+                        let elapsed = {
+                            let mut state = self.state();
+                            let since = *state
+                                .pool_full_since
+                                .entry(holder)
+                                .or_insert_with(Instant::now);
+                            Instant::now().saturating_duration_since(since)
+                        };
+                        if elapsed < after {
+                            let mut state = self.state();
+                            let active = state.active.get_mut(&holder).unwrap();
+                            *active -= 1;
+                            return Err("pool full");
+                        }
+                        Delivery::Rate(8 * MIB)
+                    }
                     Behaviour::Stalls => {
                         tokio::time::sleep(Duration::from_secs(30)).await;
                         let mut state = self.state();
@@ -909,6 +967,10 @@ mod tests {
 
         fn busy(failure: &&'static str) -> bool {
             *failure == "busy"
+        }
+
+        fn waits_for_local_slot(failure: &&'static str) -> bool {
+            *failure == "pool full"
         }
 
         fn rate_limited(_failure: &&'static str) -> bool {
@@ -1158,6 +1220,179 @@ mod tests {
         );
     }
 
+    /// A file under 1 MiB is one span, so an idle holder never gets a span of
+    /// its own to measure. When the only holder trickles under the floor,
+    /// the idle holder with no measured rate steals the span after the stall
+    /// window, and the file finishes with no byte fetched twice.
+    #[tokio::test(start_paused = true)]
+    async fn a_single_span_file_is_stolen_by_an_unmeasured_holder() {
+        let file_bytes = 512 * 1024;
+        let source = TestSource::new(
+            file_bytes,
+            &[
+                (
+                    1,
+                    Behaviour::Trickles {
+                        chunk: 16 * 1024,
+                        every: Duration::from_secs(29),
+                    },
+                ),
+                (2, Behaviour::Delivers(8 * MIB)),
+            ],
+            Duration::from_millis(50),
+        );
+        let outcome = fetch_from_holders(Arc::clone(&source), vec![1, 2])
+            .await
+            .unwrap();
+        assert!(matches!(outcome, SwarmOutcome::Whole { .. }));
+        let state = source.state();
+        assert_served_once(&state, file_bytes);
+        assert!(
+            state
+                .cancelled
+                .iter()
+                .any(|(holder, span)| *holder == 1 && *span == (0..file_bytes)),
+            "the trickling holder's only span was stolen: {:?}",
+            state.cancelled
+        );
+        assert!(
+            state.asked.iter().any(|(holder, _, _)| *holder == 2),
+            "the holder with no measured rate took the span over"
+        );
+    }
+
+    /// A file of 4 MiB or more gives its only holder two slots. A resumed
+    /// fetch can have one span in flight with the second slot free and no
+    /// delivery yet: the holder must not be treated as its own unmeasured
+    /// thief, or it would cancel and re-plan its own span every rest.
+    #[tokio::test(start_paused = true)]
+    async fn an_unmeasured_holder_does_not_steal_its_own_span() {
+        let mut states = vec![HolderState::new(1_u8, 2, MIB)];
+        states[0].started = true;
+        states[0].active = 1;
+        let progress = Arc::new(SpanProgress::new());
+        progress.delivered(16 * 1024);
+        let cancel = CancellationToken::new();
+        let attempt = Attempt {
+            holder_index: 0,
+            holder: 1,
+            bytes: MIB,
+            ranges: std::iter::once(0..MIB).collect(),
+            progress,
+            cancel: cancel.clone(),
+            cancelled: false,
+        };
+        let mut attempts = BTreeMap::from([(0, attempt)]);
+        tokio::time::advance(Duration::from_secs(6)).await;
+
+        steal(&mut states, &mut attempts, Instant::now());
+
+        assert!(!cancel.is_cancelled(), "the holder stole its own span");
+        assert!(!attempts[&0].cancelled);
+        assert!(states[0].rest_until.is_none());
+        assert!(!states[0].span_stolen);
+    }
+
+    /// After a holder loses its span it does not take the same span back, so
+    /// two unmeasured holders cannot trade one span forever.
+    #[tokio::test(start_paused = true)]
+    async fn a_holder_whose_span_was_stolen_does_not_steal_it_back() {
+        let mut states = vec![
+            HolderState::new(1_u8, 1, MIB),
+            HolderState::new(2_u8, 1, MIB),
+        ];
+        for state in &mut states {
+            state.started = true;
+        }
+        states[0].active = 1;
+        let first_progress = Arc::new(SpanProgress::new());
+        first_progress.delivered(16 * 1024);
+        let first_cancel = CancellationToken::new();
+        let first = Attempt {
+            holder_index: 0,
+            holder: 1,
+            bytes: MIB,
+            ranges: std::iter::once(0..MIB).collect(),
+            progress: first_progress,
+            cancel: first_cancel.clone(),
+            cancelled: false,
+        };
+        let mut attempts = BTreeMap::from([(0, first)]);
+        tokio::time::advance(Duration::from_secs(6)).await;
+        steal(&mut states, &mut attempts, Instant::now());
+        assert!(first_cancel.is_cancelled(), "the first unmeasured steal");
+        assert!(states[0].span_stolen);
+        assert!(states[0].rest_until.is_some());
+
+        states[1].active = 1;
+        let second_progress = Arc::new(SpanProgress::new());
+        second_progress.delivered(16 * 1024);
+        let second_cancel = CancellationToken::new();
+        let second = Attempt {
+            holder_index: 1,
+            holder: 2,
+            bytes: MIB,
+            ranges: std::iter::once(0..MIB).collect(),
+            progress: second_progress,
+            cancel: second_cancel.clone(),
+            cancelled: false,
+        };
+        attempts.insert(1, second);
+        tokio::time::advance(Duration::from_secs(6)).await;
+
+        steal(&mut states, &mut attempts, Instant::now());
+
+        assert!(
+            !second_cancel.is_cancelled(),
+            "the holder whose span was stolen took it back"
+        );
+        assert!(!attempts[&1].cancelled);
+        assert!(!states[1].span_stolen);
+    }
+
+    /// A single-span file whose two holders both trickle under the floor: the
+    /// idle holder takes the span once, then neither steals again. Exactly one
+    /// GET is cancelled, the second holder is asked once, and every byte is
+    /// served once.
+    #[tokio::test(start_paused = true)]
+    async fn two_trickling_holders_do_not_trade_one_span() {
+        let file_bytes = 512 * 1024;
+        let trickle = Behaviour::Trickles {
+            chunk: 16 * 1024,
+            every: Duration::from_secs(29),
+        };
+        let source = TestSource::new(
+            file_bytes,
+            &[(1, trickle), (2, trickle)],
+            Duration::from_millis(50),
+        );
+        let outcome = fetch_from_holders(Arc::clone(&source), vec![1, 2])
+            .await
+            .unwrap();
+        assert!(matches!(outcome, SwarmOutcome::Whole { .. }));
+        let state = source.state();
+        assert_served_once(&state, file_bytes);
+        assert_eq!(
+            state.cancelled.len(),
+            1,
+            "the span was stolen more than once: {:?}",
+            state.cancelled
+        );
+        assert!(
+            state.asked.iter().any(|(holder, _, _)| *holder == 2),
+            "the idle unmeasured holder never took the span"
+        );
+        assert_eq!(
+            state
+                .asked
+                .iter()
+                .filter(|(holder, _, _)| *holder == 2)
+                .count(),
+            1,
+            "the second holder was asked more than once"
+        );
+    }
+
     /// A busy holder is asked again after [`SWARM_BUSY_PAUSE`] and serves on
     /// its third answer.
     #[tokio::test(start_paused = true)]
@@ -1182,6 +1417,37 @@ mod tests {
         assert_eq!(state.asked.len(), 3);
         assert!(state.asked[1].2 - started >= SWARM_BUSY_PAUSE);
         assert!(state.asked[2].2 - state.asked[1].2 >= SWARM_BUSY_PAUSE);
+    }
+
+    /// A full local connection pool is not a busy holder: it waits for a
+    /// slot for ten seconds, is asked more than the three busy answers, and
+    /// still completes instead of being dropped.
+    #[tokio::test(start_paused = true)]
+    async fn a_pool_full_holder_waits_ten_seconds_and_completes() {
+        let source = TestSource::new(
+            MIB,
+            &[(1, Behaviour::PoolFullFor(Duration::from_secs(10)))],
+            Duration::from_millis(10),
+        );
+        let started = Instant::now();
+        let outcome = fetch_from_holders(Arc::clone(&source), vec![1])
+            .await
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            SwarmOutcome::Whole {
+                served_by: Some(1),
+                ..
+            }
+        ));
+        let state = source.state();
+        assert!(
+            state.asked.len() > usize::from(SWARM_BUSY_ANSWERS),
+            "the holder was dropped after {} answers",
+            state.asked.len()
+        );
+        assert!(started.elapsed() >= Duration::from_secs(10));
+        assert_served_once(&state, MIB);
     }
 
     /// Refusals drop each holder in turn and the fetch says so.
