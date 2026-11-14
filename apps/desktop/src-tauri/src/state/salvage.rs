@@ -421,6 +421,8 @@ impl DesktopState {
         // Section 7: the only delete in the old folder is cleartext staging left by an earlier
         // run. It never touches data, keys or settings.
         super::composer_attachments::sweep_staged_files(&source);
+        // A scan starts a new job: no earlier run's copies may survive it.
+        cleanup_work(&directory.join(WORK_DIR));
         let work = directory.join(WORK_DIR).join(work_name(&source));
         let scan = SalvageReader::new(&source, &work)
             .scan()
@@ -459,6 +461,10 @@ impl DesktopState {
         journal.updated_at_ms = now_ms();
         save_journal(&directory, &journal)
             .map_err(|_| SalvageCommandError::new("salvage_skip_failed"))?;
+        // A running import cancels and cleans up after itself; a skip with no job cleans now.
+        if !SALVAGE_RUNNING.load(Ordering::Acquire) {
+            cleanup_work(&directory.join(WORK_DIR));
+        }
         Ok(status_from_journal(&journal))
     }
 
@@ -491,6 +497,11 @@ impl DesktopState {
         if selected.is_empty() {
             release_job_slot();
             return Err(SalvageCommandError::new("salvage_category_invalid"));
+        }
+        // A fresh start after a finished or failed job never reuses its copies; a resume keeps
+        // them for the database category.
+        if journal.state != SalvageState::Importing {
+            cleanup_work(&directory.join(WORK_DIR));
         }
         journal.selected = selected;
         journal.state = SalvageState::Importing;
@@ -644,6 +655,7 @@ async fn run_import(app: AppHandle, password: Option<String>) -> Result<(), &'st
             journal.state = SalvageState::Cancelled;
             journal.updated_at_ms = now_ms();
             let _ = save_journal(&directory, &journal);
+            cleanup_work(&directory.join(WORK_DIR));
             return Ok(());
         }
         if journal.completed.contains_key(&name) {
@@ -717,6 +729,7 @@ async fn run_import(app: AppHandle, password: Option<String>) -> Result<(), &'st
     };
     journal.updated_at_ms = now_ms();
     let _ = save_journal(&directory, &journal);
+    cleanup_work(&directory.join(WORK_DIR));
     Ok(())
 }
 
@@ -1125,6 +1138,39 @@ fn directory_bytes(path: &Path) -> u64 {
         .fold(0, u64::saturating_add)
 }
 
+/// Removes `salvage-work/`, first destroying every vault copy under it at any depth. A missing
+/// work folder is fine.
+fn cleanup_work(work: &Path) {
+    let Ok(metadata) = fs::symlink_metadata(work) else {
+        return;
+    };
+    if metadata.file_type().is_symlink() {
+        let _ = fs::remove_file(work);
+        return;
+    }
+    let _ = destroy_vault_copies(work);
+    let _ = delete_tree_no_links(work);
+}
+
+/// Destroys each `vault` folder below `path`, deepest first, without following links.
+fn destroy_vault_copies(path: &Path) -> std::io::Result<()> {
+    for entry in fs::read_dir(path)?.flatten() {
+        let child = entry.path();
+        let Ok(metadata) = fs::symlink_metadata(&child) else {
+            continue;
+        };
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            continue;
+        }
+        if entry.file_name() == "vault" {
+            destroy_keys_literal(path)?;
+        } else {
+            destroy_vault_copies(&child)?;
+        }
+    }
+    Ok(())
+}
+
 /// Destroys the vault files by literal path, then the now-empty vault folder. Never follows a
 /// link, so a junction beside the old folder cannot make the wipe reach another tree.
 fn destroy_keys_literal(data_dir: &Path) -> std::io::Result<()> {
@@ -1274,6 +1320,23 @@ mod tests {
         assert_eq!(loaded.error.as_deref(), Some("salvage_import_failed"));
         assert_eq!(loaded.completed["friends"].read, 3);
         assert_eq!(loaded.selected, ["friends", "dm_history"]);
+    }
+
+    #[test]
+    fn work_cleanup_destroys_nested_vault_copies_with_the_rest() {
+        let directory = tempfile::tempdir().unwrap();
+        let work = directory.path().join(WORK_DIR);
+        let account = work.join("old-account");
+        fs::create_dir_all(account.join("vault")).unwrap();
+        fs::write(account.join("vault").join("root.vault"), b"key").unwrap();
+        fs::write(account.join("hub.redb"), b"db").unwrap();
+        fs::create_dir_all(work.join("old-blobs")).unwrap();
+        fs::write(work.join("old-blobs").join("blob"), b"data").unwrap();
+
+        cleanup_work(&work);
+
+        assert!(!work.exists());
+        cleanup_work(&work);
     }
 
     #[test]
