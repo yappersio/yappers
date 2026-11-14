@@ -5,7 +5,7 @@ use super::RelationshipStoreError;
 
 pub(super) const EVENT_KEY_BYTES: usize = 64;
 pub(super) const LANE_SELECTOR_KEY_BYTES: usize = 132;
-pub(super) const LANE_INDEX_KEY_BYTES: usize = 166;
+pub(super) const LANE_INDEX_KEY_BYTES: usize = 168;
 const DOCUMENT_PREFIX_BYTES: usize = 96;
 
 pub(super) fn event_key(
@@ -131,14 +131,14 @@ pub(super) fn decode_lane_selector_key(
 pub(super) fn lane_index_key(
     local_account: AccountId,
     selector: RelationshipLaneSelector,
-    lane_seq: u16,
+    lane_seq: u32,
     event_id: RelationshipEventId,
 ) -> [u8; LANE_INDEX_KEY_BYTES] {
     let selector_key = lane_selector_key(local_account, selector);
     let mut key = [0_u8; LANE_INDEX_KEY_BYTES];
     key[..LANE_SELECTOR_KEY_BYTES].copy_from_slice(&selector_key);
-    key[132..134].copy_from_slice(&lane_seq.to_be_bytes());
-    key[134..].copy_from_slice(event_id.as_bytes());
+    key[132..136].copy_from_slice(&lane_seq.to_be_bytes());
+    key[136..].copy_from_slice(event_id.as_bytes());
     key
 }
 
@@ -148,7 +148,7 @@ pub(super) fn decode_lane_index_key(
     (
         AccountId,
         RelationshipLaneSelector,
-        u16,
+        u32,
         RelationshipEventId,
     ),
     RelationshipStoreError,
@@ -159,7 +159,7 @@ pub(super) fn decode_lane_index_key(
         ));
     }
     let (local_account, selector) = decode_lane_selector_key(&key[..LANE_SELECTOR_KEY_BYTES])?;
-    let lane_seq = u16::from_be_bytes(key[132..134].try_into().expect("lane sequence"));
+    let lane_seq = u32::from_be_bytes(key[132..136].try_into().expect("lane sequence"));
     if lane_seq == 0 {
         return Err(RelationshipStoreError::Corrupt(
             "relationship lane index sequence is zero",
@@ -169,7 +169,7 @@ pub(super) fn decode_lane_index_key(
         local_account,
         selector,
         lane_seq,
-        RelationshipEventId::from_bytes(key[134..].try_into().expect("event id")),
+        RelationshipEventId::from_bytes(key[136..].try_into().expect("event id")),
     ))
 }
 

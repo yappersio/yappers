@@ -503,7 +503,7 @@ mod tests {
 
     fn event(
         device: &DeviceKeyBundle,
-        lane_seq: u16,
+        lane_seq: u32,
         previous: Option<RelationshipEventId>,
     ) -> RelationshipDocumentRecord {
         let peer = AccountId::from_bytes([2; 32]);

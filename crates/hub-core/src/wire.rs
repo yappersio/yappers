@@ -943,7 +943,7 @@ closed_u16_registry!(
         RELATIONSHIP = 2,
     }
 );
-closed_u16_registry!(
+open_u16_registry!(
     /// relationship-lane proof carrier registry.
     RelationshipLaneProofKind {
         ACTIVE = 1,

@@ -21,6 +21,7 @@ use hub_core::{
         RelationshipEventUnsigned, RelationshipLaneEvents, RelationshipLaneProof,
         RelationshipRequestWithdrawn, SignedRelationshipEvent, derive_relationship_event_id,
     },
+    relationship_smt::RelationshipLaneHead,
     wire::{
         Ed25519Signature, GovernanceActionKind, RelationshipEventKind, SparseMerkleRoot,
         WireVersion,
@@ -116,6 +117,19 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         })
         .unwrap(),
     ));
+    output.push((
+        "lane-head",
+        encode_canonical_body(&RelationshipLaneHead {
+            version: WireVersion::new(),
+            account_id: AccountId::from_bytes([1; 32]),
+            device_id: DeviceId::from_bytes([3; 32]),
+            device_generation: 4,
+            peer_account: AccountId::from_bytes([2; 32]),
+            lane_seq: 64,
+            event_id: RelationshipEventId::from_bytes([9; 32]),
+        })
+        .unwrap(),
+    ));
     append_governance_vectors(&mut output);
     output
 }
@@ -205,7 +219,7 @@ fn append_governance_vectors(output: &mut Vec<(&'static str, Vec<u8>)>) {
 }
 
 fn event<T: CanonicalBody>(
-    lane_seq: u16,
+    lane_seq: u32,
     previous_event_id: Option<RelationshipEventId>,
     causal_parents: Vec<RelationshipEventId>,
     event_kind: RelationshipEventKind,

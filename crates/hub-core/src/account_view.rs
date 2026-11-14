@@ -36,6 +36,10 @@ pub type AccountDocumentFrontiers =
 pub type AccountPeerGovernanceFrontiers =
     BoundedVec<PeerGovernanceFrontier, { crate::limits::MAX_RETAINED_RELATIONSHIP_PEERS }>;
 
+/// One device-local account-view row (WF-28): stored and reduced on this device, never sent as a
+/// wire body. The applied account checkpoint leaves the device only as the `AccountStateExport`
+/// checkpoint operation it names, and its generation as the pairing bootstrap's W2 value; neither
+/// is carried in this body.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountViewIdBody {
     pub version: WireVersion,
@@ -48,6 +52,7 @@ pub struct AccountViewIdBody {
     pub space_directory: SpaceDirectoryViews,
 }
 
+/// One device-local view snapshot (WF-28): a store row, not a wire body.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountViewSnapshot {
     pub version: WireVersion,
@@ -63,6 +68,7 @@ pub struct AccountDocumentFrontier {
     pub heads: SyncHeads,
 }
 
+/// One device-local evidence frontier (WF-28): a store row, not a wire body.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountEvidenceFrontier {
     pub version: WireVersion,
@@ -73,6 +79,7 @@ pub struct AccountEvidenceFrontier {
     pub peer_governance: AccountPeerGovernanceFrontiers,
 }
 
+/// One device-local view checkpoint (WF-28): a store row, not a wire body.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountViewCheckpoint {
     pub version: WireVersion,

@@ -1005,6 +1005,6 @@ fn sort_output(output: &mut RelationshipLaneReduction) {
     output.rejected.sort_by_key(|event| event.event_id);
 }
 
-fn event_sort_key(event: &SignedRelationshipEvent) -> (u16, RelationshipEventId) {
+fn event_sort_key(event: &SignedRelationshipEvent) -> (u32, RelationshipEventId) {
     (event.unsigned.id_body.lane_seq, event.unsigned.event_id)
 }

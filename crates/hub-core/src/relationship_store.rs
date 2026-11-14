@@ -109,7 +109,7 @@ pub struct StoredRelationshipLaneReduction {
     pub device_generation: u32,
     pub event_set_hash: RelationshipLaneEventSetHash,
     pub outcome: RelationshipLaneReductionOutcome,
-    pub common_seq: u16,
+    pub common_seq: u32,
     pub common_head: Option<RelationshipEventId>,
     pub raw_heads: RelationshipLaneRawHeads,
 }
@@ -282,7 +282,7 @@ impl StoredRelationshipLaneReduction {
         device_generation: u32,
         event_set_hash: RelationshipLaneEventSetHash,
         outcome: RelationshipLaneReductionOutcome,
-        common_seq: u16,
+        common_seq: u32,
         common_head: Option<RelationshipEventId>,
         raw_heads: RelationshipLaneRawHeads,
     ) -> Result<Self, RelationshipStoreShapeError> {
@@ -313,7 +313,7 @@ impl StoredRelationshipLaneReduction {
             return Err(RelationshipStoreShapeError::LocalAccountOutsideSelector);
         }
         match (self.common_seq, self.common_head) {
-            (0, None) | (1..=RELATIONSHIP_LANE_EVENTS_U16, Some(_)) => {}
+            (0, None) | (1..=RELATIONSHIP_LANE_EVENTS_U32, Some(_)) => {}
             (0, Some(_)) => return Err(RelationshipStoreShapeError::UnexpectedCommonHead),
             _ => return Err(RelationshipStoreShapeError::MissingOrInvalidCommonHead),
         }
@@ -452,7 +452,7 @@ fn strictly_sorted<T: Ord>(values: &[T]) -> bool {
     values.windows(2).all(|pair| pair[0] < pair[1])
 }
 
-const RELATIONSHIP_LANE_EVENTS_U16: u16 = RELATIONSHIP_LANE_EVENTS as u16;
+const RELATIONSHIP_LANE_EVENTS_U32: u32 = RELATIONSHIP_LANE_EVENTS as u32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RelationshipStoreShapeError {

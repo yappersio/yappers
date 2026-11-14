@@ -78,6 +78,7 @@ mod tests {
         AccountReducerInput, DocumentCatalog, ManifestCatalog, build_account_view,
         prepare_account_view_checkpoint, reduce_account, validate_complete_governance,
     };
+    use redb::ReadableDatabase as _;
 
     struct Entropy(u8);
     impl EntropySource for Entropy {
@@ -161,6 +162,18 @@ mod tests {
             5,
             "the anchor is written with the view"
         );
+        // WF-28: the persisted applied checkpoint is this four-byte anchor generation, never an
+        // account-view body, so no store-only body needs a wire region for it.
+        {
+            let read = store.database().begin_read().unwrap();
+            let value = read
+                .open_table(crate::schema::ACCOUNT_CORE_ANCHORS)
+                .unwrap()
+                .get(account.as_bytes().as_slice())
+                .unwrap()
+                .unwrap();
+            assert_eq!(value.value(), &5_u32.to_be_bytes());
+        }
         assert!(first.matches(&view));
         assert!(store.account_views().receipt_is_current(&first).unwrap());
         let no_rotation = view.clone().with_anchor_generation(None);

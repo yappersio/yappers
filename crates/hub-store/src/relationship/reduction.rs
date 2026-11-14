@@ -23,7 +23,7 @@ pub(super) enum StructuralOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct StructuralReduction {
     pub(super) outcome: StructuralOutcome,
-    pub(super) common_seq: u16,
+    pub(super) common_seq: u32,
     pub(super) common_head: Option<RelationshipEventId>,
     pub(super) raw_heads: Vec<RelationshipEventId>,
 }

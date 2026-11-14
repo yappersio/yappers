@@ -277,7 +277,7 @@ impl Fixture {
 
     pub(super) fn event(
         &self,
-        sequence: u16,
+        sequence: u32,
         previous: Option<RelationshipEventId>,
         marker: u8,
     ) -> SignedRelationshipEvent {
@@ -287,7 +287,7 @@ impl Fixture {
     pub(super) fn event_with_manifest(
         &self,
         manifest_id: ManifestId,
-        sequence: u16,
+        sequence: u32,
         previous: Option<RelationshipEventId>,
         marker: u8,
     ) -> SignedRelationshipEvent {

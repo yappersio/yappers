@@ -1902,7 +1902,7 @@ fn relationship_event(
     account_id: AccountId,
     peer_account: AccountId,
     manifest_id: ManifestId,
-    lane_seq: u16,
+    lane_seq: u32,
     previous_event_id: Option<hub_core::ids::RelationshipEventId>,
 ) -> SignedRelationshipEvent {
     let selected = RelationshipContactRemoved {

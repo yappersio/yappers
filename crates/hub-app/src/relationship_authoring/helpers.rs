@@ -172,7 +172,7 @@ fn standing_from_accepted(
 
 pub(super) fn next_lane_seq(
     previous: Option<&SignedRelationshipEvent>,
-) -> Result<u16, AcceptFriendRequestError> {
+) -> Result<u32, AcceptFriendRequestError> {
     previous.map_or(Ok(1), |event| {
         event
             .unsigned

@@ -208,7 +208,7 @@ impl Actor {
     fn event(
         &self,
         peer: AccountId,
-        seq: u16,
+        seq: u32,
         previous: Option<RelationshipEventId>,
         kind: RelationshipEventKind,
         body: Vec<u8>,
