@@ -35,7 +35,8 @@ export type EmbedPlan =
   | { kind: "youtube"; href: string; videoId: string; start: number | null }
   | { kind: "video"; href: string; fileName: string; host: string }
   | { kind: "audio"; href: string; fileName: string; host: string }
-  | { kind: "provider"; href: string; provider: LinkProvider; resource: string };
+  | { kind: "provider"; href: string; provider: LinkProvider; resource: string }
+  | { kind: "link"; href: string; site: string };
 
 export type LinkProvider = "vimeo" | "twitch" | "soundcloud" | "spotify" | "streamable" | "dailymotion";
 export type FramePlan = Extract<EmbedPlan, { kind: "youtube" | "provider" }>;
@@ -47,6 +48,36 @@ interface ProviderDefinition {
   frameOrigins: readonly string[];
   hosts: readonly string[];
   path: RegExp;
+}
+
+/**
+ * The catalogue of trusted pages that gets a title-and-poster card from Open
+ * Graph (0.0.1 test #147), with the short site name the card shows. The host
+ * fetches only these; every other site stays a plain link.
+ */
+const LINK_PREVIEW_SITES: Readonly<Record<string, string>> = {
+  "x.com": "X",
+  "www.x.com": "X",
+  "twitter.com": "X",
+  "www.twitter.com": "X",
+  "mobile.twitter.com": "X",
+  "github.com": "GitHub",
+  "www.github.com": "GitHub",
+  "reddit.com": "Reddit",
+  "www.reddit.com": "Reddit",
+  "old.reddit.com": "Reddit",
+  "stackoverflow.com": "Stack Overflow",
+  "www.stackoverflow.com": "Stack Overflow",
+  "news.ycombinator.com": "Hacker News",
+  "bsky.app": "Bluesky",
+  "wikipedia.org": "Wikipedia",
+};
+
+/** The card's site name for `url`, or null outside the catalogue. */
+function previewSite(url: URL): string | null {
+  const host = url.hostname;
+  if (LINK_PREVIEW_SITES[host] !== undefined) return LINK_PREVIEW_SITES[host];
+  return host === "wikipedia.org" || host.endsWith(".wikipedia.org") ? "Wikipedia" : null;
 }
 
 /** Only these provider pages may be mounted; no provider script enters the app's document. */
@@ -235,6 +266,10 @@ export function embedFor(href: string): EmbedPlan | null {
   if (AUDIO_EXTENSIONS.has(extension)) {
     return { kind: "audio", href: url.href, fileName: embedFileName(url), host: url.hostname };
   }
+  // A trusted page gets a title-and-poster card; the host fetches it only in
+  // standard mode with previews on.
+  const site = url.protocol === "https:" ? previewSite(url) : null;
+  if (site !== null) return { kind: "link", href: url.href, site };
   return null;
 }
 
