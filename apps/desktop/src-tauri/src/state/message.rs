@@ -224,7 +224,7 @@ impl DesktopState {
     ) -> Result<ConversationPageResponse, DesktopStateError> {
         let peer_account_id = parse_account_id(&peer_account_id)?;
         let device = self
-            .bind_device_for_write(DesktopStateError::FriendNetworkUnavailable, || {
+            .bind_device_for_read(DesktopStateError::FriendNetworkUnavailable, || {
                 DesktopStateError::MessageHistory
             })
             .await?;
@@ -289,7 +289,7 @@ impl DesktopState {
         let peer_account_id = parse_account_id(&peer_account_id)?;
         let delivery_id = parse_delivery_id(&delivery_id)?;
         let device = self
-            .bind_device_for_write(DesktopStateError::FriendNetworkUnavailable, || {
+            .bind_device_for_read(DesktopStateError::FriendNetworkUnavailable, || {
                 DesktopStateError::MessageHistory
             })
             .await?;
@@ -340,7 +340,7 @@ impl DesktopState {
             .map(super::pending_sends::parse_send_request_id)
             .transpose()?;
         let draft = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             let StartupAccount::Ready(identity) = self.ready_account()? else {
                 unreachable!("ready_account returned a non-ready account")
             };
@@ -373,7 +373,7 @@ impl DesktopState {
             .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
             .await?;
         let draft = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             if !self.device_binding_is_current(&binding, &device) {
                 device.lock();
                 return Err(DesktopStateError::MessageHistory);
@@ -406,7 +406,7 @@ impl DesktopState {
         let peer_account = parse_account_id(&peer_account_id)?;
         let target = parse_delivery_id(&delivery_id)?;
         let draft = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             let StartupAccount::Ready(identity) = self.ready_account()? else {
                 unreachable!("ready_account returned a non-ready account")
             };
@@ -429,7 +429,7 @@ impl DesktopState {
         let peer_account = parse_account_id(&peer_account_id)?;
         let target = parse_delivery_id(&delivery_id)?;
         let (local_account, pending) = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             let StartupAccount::Ready(identity) = self.ready_account()? else {
                 unreachable!("ready_account returned a non-ready account")
             };
@@ -469,7 +469,7 @@ impl DesktopState {
             }
         }
         let draft = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             let StartupAccount::Ready(identity) = self.ready_account()? else {
                 unreachable!("ready_account returned a non-ready account")
             };
@@ -493,7 +493,7 @@ impl DesktopState {
     ) -> Result<MarkConversationReadResponse, DesktopStateError> {
         let peer_account_id = parse_account_id(&peer_account_id)?;
         let archive_seq = parse_archive_sequence(&archive_seq)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let StartupAccount::Ready(identity) = self.ready_account()? else {
             unreachable!("ready_account returned a non-ready account")
         };
@@ -516,7 +516,7 @@ impl DesktopState {
         peer_account_id: String,
     ) -> Result<Vec<ConversationPlaceholderSnapshot>, DesktopStateError> {
         let peer_account_id = parse_account_id(&peer_account_id)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let StartupAccount::Ready(identity) = self.ready_account()? else {
             unreachable!("ready_account returned a non-ready account")
         };
@@ -537,7 +537,7 @@ impl DesktopState {
         peer_account_id: String,
     ) -> Result<ClearConversationHistoryResponse, DesktopStateError> {
         let peer_account_id = parse_account_id(&peer_account_id)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let StartupAccount::Ready(identity) = self.ready_account()? else {
             unreachable!("ready_account returned a non-ready account")
         };
@@ -554,7 +554,7 @@ impl DesktopState {
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await
         {
-            let guard = self.operations.lock().await;
+            let guard = self.operations.write().await;
             let current = self.device_binding_is_current(&binding, &device)
                 && device.identity().account_id() == identity.account_id();
             drop(guard);

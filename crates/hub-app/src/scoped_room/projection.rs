@@ -382,6 +382,19 @@ pub struct ScopedRoleSummary {
     pub member_count: usize,
 }
 
+/// One open offer of a Space's ownership (ADR 0063), as the roles read
+/// states it: the offer's own operation id, the heir it names, and whether
+/// the local account is that heir (`mine`) or the owner who offered it
+/// (`by_me`). The governance offer carries no signing time, so none is
+/// stated here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopedOwnershipOfferSummary {
+    pub offer_id: RoomOperationId,
+    pub heir_account_id: AccountId,
+    pub mine: bool,
+    pub by_me: bool,
+}
+
 /// One of a Space's channel categories, summarised for a category list (ADR
 /// 0055 plan slice S20): its id, name, and its place among its Space
 /// siblings. Never archived -- see [`ScopedRoomUseCases::categories`]'s own
@@ -1881,6 +1894,35 @@ impl ScopedRoomUseCases {
                 badge: role.badge,
                 hoist: role.hoist,
                 member_count: state.role_member_count(role.role_id),
+            })
+            .collect())
+    }
+
+    /// `room_id`'s open ownership offers (ADR 0063), each naming its heir and
+    /// whether the local account is that heir (`mine`) or the owner who made
+    /// the offer (`by_me`). Requires the local account to currently be a
+    /// Space member, the same refusal [`Self::space_roles`] gives.
+    pub fn space_ownership_offers(
+        &self,
+        room_id: RoomId,
+    ) -> Result<Vec<ScopedOwnershipOfferSummary>, ScopedProjectionError> {
+        let local_account_id = self.local_account_id()?;
+        let state = governance::state(&self.app, room_id)?;
+        if !state.is_member(local_account_id) {
+            return Err(ScopedRoomError::NotSpaceMember {
+                room_id,
+                account_id: local_account_id,
+            }
+            .into());
+        }
+        Ok(state
+            .ownership_offers()
+            .iter()
+            .map(|offer| ScopedOwnershipOfferSummary {
+                offer_id: offer.operation_id,
+                heir_account_id: offer.heir_account_id,
+                mine: offer.heir_account_id == local_account_id,
+                by_me: offer.offering_account_id == local_account_id,
             })
             .collect())
     }

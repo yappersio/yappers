@@ -156,6 +156,14 @@ describe("ScopedVoicePanel", () => {
     expect(byRole(html, "button", "Try again")).not.toBeNull();
   });
 
+  it("shows one call-level Reconnecting state while every link is down", () => {
+    const html = render({
+      state: voice({ call: { forwarded: false, relayingFor: 0, notice: "links_down" } }),
+    });
+    expect(countRole(html, "alert")).toBe(1);
+    expect(textContent(byRole(html, "alert") ?? parseMarkup(""))).toContain("Reconnecting\u2026");
+  });
+
   it("localizes the media error notice and the controls", () => {
     const html = render({
       state: voice({ mediaActive: false, mediaError: "permission_denied" }),

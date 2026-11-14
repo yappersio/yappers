@@ -26,6 +26,7 @@
 //! Space twins. The picker keeps its own `space_attachment_selection_*`
 //! codes, which the composer reads alike for both kinds of selection.
 
+use hub_core::sync::LockExt;
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use super::dm_fetch_cancellation::{DmFetchCancellationRegistry, DmFetchLease, DmFetchScope};
@@ -62,8 +63,8 @@ use super::scoped_spaces::{
     scoped_invalid_input, scoped_stale_binding,
 };
 use super::{
-    DesktopState, DesktopStateError, StartupAccount, encode_id, lock_unpoisoned, now_ms,
-    parse_account_id, parse_delivery_id,
+    DesktopState, DesktopStateError, StartupAccount, encode_id, now_ms, parse_account_id,
+    parse_delivery_id,
 };
 
 /// How many failed fetches this session remembers; past it the failures
@@ -532,7 +533,9 @@ impl DesktopState {
         let account_id = self
             .event_account_id()
             .ok_or(DesktopStateError::StateUnavailable)?;
-        let selection = lock_unpoisoned(&self.attachment_selections)
+        let selection = self
+            .attachment_selections
+            .lock_unpoisoned()
             .register(account_id, self.session_id, target, paths, now_ms()?)
             .map_err(map_attachment_selection_error)?;
         Ok(selection.into())
@@ -552,7 +555,9 @@ impl DesktopState {
         let account_id = self
             .event_account_id()
             .ok_or(DesktopStateError::StateUnavailable)?;
-        let selection = lock_unpoisoned(&self.attachment_selections)
+        let selection = self
+            .attachment_selections
+            .lock_unpoisoned()
             .remove_file(
                 &selection_token,
                 account_id,
@@ -579,7 +584,8 @@ impl DesktopState {
         let account_id = self
             .event_account_id()
             .ok_or(DesktopStateError::StateUnavailable)?;
-        lock_unpoisoned(&self.attachment_selections)
+        self.attachment_selections
+            .lock_unpoisoned()
             .discard(
                 &selection_token,
                 account_id,
@@ -614,7 +620,9 @@ impl DesktopState {
         let account_id = self
             .event_account_id()
             .ok_or(DesktopStateError::StateUnavailable)?;
-        let lease = lock_unpoisoned(&self.attachment_selections)
+        let lease = self
+            .attachment_selections
+            .lock_unpoisoned()
             .acquire(
                 &attachment_selection.selection_token,
                 account_id,
@@ -638,7 +646,7 @@ impl DesktopState {
             .await;
         // A queued DM consumes the selection and is never reported as failed
         // afterwards, not even for a poisoned registry lock (BE-03).
-        lock_unpoisoned(&self.attachment_selections).finish(
+        self.attachment_selections.lock_unpoisoned().finish(
             &lease.token,
             result.is_err(),
             now_ms().unwrap_or(now),
@@ -714,7 +722,7 @@ impl DesktopState {
         device.lock();
         let staged = staged.map_err(|error| dm_error(dm_attachment_error_kind(&error)))?;
         let draft = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             match self.ready_account() {
                 Ok(StartupAccount::Ready(identity)) if identity.account_id() == local_account => {
                     self.app
@@ -831,7 +839,7 @@ impl DesktopState {
         let context = self
             .capture_network_operation_context(dm_error(DmAttachmentErrorKind::NetworkUnavailable))
             .await?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.network_operation_is_current(context) {
             return Err(DesktopStateError::StateUnavailable);
         }
@@ -867,7 +875,7 @@ impl DesktopState {
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
         let result = async {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             if !self.device_binding_is_current(&binding, &device) {
                 return Err(DesktopStateError::StateUnavailable);
             }
@@ -907,7 +915,7 @@ impl DesktopState {
             };
             // The network guard is gone before this commit checkpoint. A late
             // old-account result clears only its own operation, never a newer one.
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             let current = self.network_operation_is_current(context)
                 && self.device_binding_is_current(&binding, &device);
             self.update_dm_attachment_transfers(|transfers| {
@@ -1040,7 +1048,7 @@ impl DesktopState {
         &self,
         update: impl FnOnce(&mut DmAttachmentTransfers) -> T,
     ) -> Result<T, DesktopStateError> {
-        let mut transfers = lock_unpoisoned(&self.dm_attachment_transfers);
+        let mut transfers = self.dm_attachment_transfers.lock_unpoisoned();
         Ok(update(&mut transfers))
     }
 
@@ -1101,7 +1109,7 @@ impl DesktopState {
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.device_binding_is_current(&binding, &device)
             || expected_context
                 .as_ref()
@@ -1171,7 +1179,7 @@ impl DesktopState {
             })
         }
         .await;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let current = self.device_binding_is_current(&binding, &device)
             && expected_context
                 .as_ref()
@@ -1206,7 +1214,7 @@ impl DesktopState {
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let result = (|| {
             if !self.device_binding_is_current(&binding, &device)
                 || !self.device_unlock_binding_is_current(expected_binding)
@@ -1335,7 +1343,7 @@ impl DesktopState {
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.device_binding_is_current(&binding, &device) {
             device.lock();
             return Err(DesktopStateError::StateUnavailable);
@@ -1376,7 +1384,7 @@ impl DesktopState {
                 .map_err(|error| dm_error(dm_attachment_error_kind(&error)))?;
                 (captured.prefix.as_slice(), captured.archive_risky)
             };
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             let current = direct_message_attachment(
                 &self.app,
                 device.signing_device(),
@@ -1437,7 +1445,7 @@ impl DesktopState {
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.device_binding_is_current(&binding, &device) {
             device.lock();
             return Err(DesktopStateError::StateUnavailable);
@@ -1473,7 +1481,7 @@ impl DesktopState {
             max_bytes,
         )
         .await;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let current = self.device_binding_is_current(&binding, &device);
         device.lock();
         let bytes = result.map_err(|error| dm_error(dm_attachment_error_kind(&error)))?;
@@ -1512,7 +1520,7 @@ impl DesktopState {
             limit,
         );
         let page = page.map_err(map_dm_history_error)?;
-        let transfers = lock_unpoisoned(&self.dm_attachment_transfers);
+        let transfers = self.dm_attachment_transfers.lock_unpoisoned();
         Ok(dm_shared_content_response(page, &transfers))
     }
 

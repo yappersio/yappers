@@ -1,6 +1,6 @@
 /* Scoped recipes consumed by styles/features/blocked-ownership.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
 
-.hub-scope-space-transfer.hub-part-chip {
+.hub-scope-space-offer.hub-part-chip {
 
     --hub-shadow-features-blocked-ownership-1: inset 0 0 0 var(--hub-line-width, 1px) var(--hub-line-default);
 }

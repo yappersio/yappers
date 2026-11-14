@@ -100,6 +100,7 @@ const readyRoles: ScopedQueryEntry = {
   spaceId: SPACE_ID,
   status: "ready",
   roles: [],
+  offers: [],
   requestGeneration: 1,
   errorCode: null,
 };
@@ -220,6 +221,82 @@ describe("applyScopedInvalidation: per-scope refetch, cached entries only", () =
     applyScopedInvalidation(store, [{ kind: "spaceMemberProfiles", spaceId: SPACE_ID, accountIds: null }]);
     expect(fetchScopedSpaceMembers).toHaveBeenCalledWith(store, SPACE_ID);
     expect(fetchScopedSpaceRoles).not.toHaveBeenCalled();
+  });
+
+  it("spaceMembers patches the named rows and nothing else", () => {
+    const store = createScopedSpaceQueryStore();
+    for (const [key, entry] of [
+      [scopedMembersKey(SPACE_ID), readyMembers],
+      [scopedRolesKey(SPACE_ID), readyRoles],
+      [scopedChannelsKey(SPACE_ID), readyChannels],
+      [scopedModerationKey(SPACE_ID), readyModeration],
+    ] as const) {
+      store.getState().replace(key, entry);
+    }
+    const accountIds = ["c".repeat(64), "d".repeat(64)];
+    applyScopedInvalidation(store, [{ kind: "spaceMembers", spaceId: SPACE_ID, accountIds }]);
+    expect(refreshScopedSpaceMemberRows).toHaveBeenCalledWith(store, SPACE_ID, accountIds);
+    expect(fetchScopedSpaceMembers).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceRoles).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceChannels).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceModeration).not.toHaveBeenCalled();
+
+    applyScopedInvalidation(store, [{ kind: "spaceMembers", spaceId: SPACE_ID, accountIds: null }]);
+    expect(fetchScopedSpaceMembers).toHaveBeenCalledExactlyOnceWith(store, SPACE_ID);
+    expect(fetchScopedSpaceRoles).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceChannels).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceModeration).not.toHaveBeenCalled();
+  });
+
+  it("spaceRoles refetches the roles alone", () => {
+    const store = createScopedSpaceQueryStore();
+    for (const [key, entry] of [
+      [scopedRolesKey(SPACE_ID), readyRoles],
+      [scopedMembersKey(SPACE_ID), readyMembers],
+      [scopedChannelsKey(SPACE_ID), readyChannels],
+      [scopedModerationKey(SPACE_ID), readyModeration],
+    ] as const) {
+      store.getState().replace(key, entry);
+    }
+    applyScopedInvalidation(store, [{ kind: "spaceRoles", spaceId: SPACE_ID }]);
+    expect(fetchScopedSpaceRoles).toHaveBeenCalledExactlyOnceWith(store, SPACE_ID);
+    expect(fetchScopedSpaceMembers).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceChannels).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceModeration).not.toHaveBeenCalled();
+  });
+
+  it("spaceChannels refetches the channel list alone", () => {
+    const store = createScopedSpaceQueryStore();
+    for (const [key, entry] of [
+      [scopedChannelsKey(SPACE_ID), readyChannels],
+      [scopedMembersKey(SPACE_ID), readyMembers],
+      [scopedRolesKey(SPACE_ID), readyRoles],
+      [scopedModerationKey(SPACE_ID), readyModeration],
+    ] as const) {
+      store.getState().replace(key, entry);
+    }
+    applyScopedInvalidation(store, [{ kind: "spaceChannels", spaceId: SPACE_ID }]);
+    expect(fetchScopedSpaceChannels).toHaveBeenCalledExactlyOnceWith(store, SPACE_ID);
+    expect(fetchScopedSpaceMembers).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceRoles).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceModeration).not.toHaveBeenCalled();
+  });
+
+  it("spaceModeration refetches the moderation standing alone", () => {
+    const store = createScopedSpaceQueryStore();
+    for (const [key, entry] of [
+      [scopedModerationKey(SPACE_ID), readyModeration],
+      [scopedMembersKey(SPACE_ID), readyMembers],
+      [scopedRolesKey(SPACE_ID), readyRoles],
+      [scopedChannelsKey(SPACE_ID), readyChannels],
+    ] as const) {
+      store.getState().replace(key, entry);
+    }
+    applyScopedInvalidation(store, [{ kind: "spaceModeration", spaceId: SPACE_ID }]);
+    expect(fetchScopedSpaceModeration).toHaveBeenCalledExactlyOnceWith(store, SPACE_ID);
+    expect(fetchScopedSpaceMembers).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceRoles).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceChannels).not.toHaveBeenCalled();
   });
 
   it("space also refetches the Space's pending join requests, only when cached", () => {

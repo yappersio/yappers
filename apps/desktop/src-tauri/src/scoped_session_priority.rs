@@ -281,7 +281,7 @@ impl DesktopState {
         let context = self
             .capture_network_operation_context(scoped_stale_binding())
             .await?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.apply_scoped_session_priorities_at(context, &input.binding, update)
     }
 }
@@ -395,7 +395,7 @@ mod tests {
             .await
             .unwrap();
         let binding = LocalDeviceBinding::from_context(context);
-        let _operation = state.operations.lock().await;
+        let _operation = state.operations.write().await;
         let mut wrong = binding.clone();
         wrong.session_id = "0".to_string();
         assert!(

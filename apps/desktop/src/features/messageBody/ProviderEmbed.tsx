@@ -8,7 +8,7 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { frameProvider, providerEmbedUrl, type FramePlan } from "./embedModel";
 import { createLinkMetadataController, type LinkPosterState } from "./linkMetadataController";
 import { LinkPlayerPoster } from "./LinkPlayerPoster";
-import { usePreviewsEnabled } from "./linkPolicyStore";
+import { usePreviewsEnabled } from "./linkPreviewsSettingsStore";
 import { useLinkVideoBrowser } from "./linkVideoWindow";
 import { useSeen } from "./useSeen";
 

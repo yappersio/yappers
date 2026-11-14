@@ -19,16 +19,17 @@
 //!
 //! - **Removal** (#180) is where a removal this machine started stands while it runs in the
 //!   background: waiting for friends' re-syncs before it signs, publishing after it signed, or
-//!   failed. It lives in memory only; a restart forgets it, and the device then shows as the
-//!   account's records say.
+//!   failed. It is written durably with the book before the removal answers `pending`, so a quit
+//!   during the wait leaves it visible: the next start shows an unfinished removal as failed,
+//!   never as a normal active device.
 //!
 //! The book is a convenience, never fatal: a file that does not read or parse is logged and
 //! taken as empty, and a write that fails is logged and kept for this run.
 
+use hub_core::sync::LockExt;
 use std::{
-    collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock, PoisonError},
+    sync::{Mutex, OnceLock},
 };
 
 use serde::{Deserialize, Serialize};
@@ -40,6 +41,9 @@ const DEVICE_BOOK_FILE: &str = "device-book.json";
 
 /// The most devices the book keeps; the oldest goes first. An account has a handful.
 const MAX_BOOKED_DEVICES: usize = 64;
+
+/// The most removals the book keeps; the oldest goes first. An account has a handful.
+const MAX_BOOKED_REMOVALS: usize = 64;
 
 /// The longest host name shown, in characters.
 const MAX_HOST_NAME_CHARS: usize = 64;
@@ -73,6 +77,18 @@ impl BookedDevice {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StoredDeviceBook {
     devices: Vec<BookedDevice>,
+    /// Removals this machine started, with where each stands.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    removals: Vec<StoredRemoval>,
+}
+
+/// One removal this machine started, as `device-book.json` holds it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StoredRemoval {
+    device_id: String,
+    device_generation: u32,
+    state: DeviceRemoval,
 }
 
 impl StoredDeviceBook {
@@ -84,6 +100,15 @@ impl StoredDeviceBook {
 
     fn holds(&self, device_id: &str, device_generation: u32) -> bool {
         self.find(device_id, device_generation).is_some()
+    }
+
+    fn removal(&self, device_id: &str, device_generation: u32) -> Option<DeviceRemoval> {
+        self.removals
+            .iter()
+            .find(|removal| {
+                removal.device_id == device_id && removal.device_generation == device_generation
+            })
+            .map(|removal| removal.state)
     }
 
     /// Adds a device the book does not hold yet, dropping the oldest at the bound; `true` when it
@@ -121,7 +146,8 @@ pub(crate) struct DeviceDetails {
 }
 
 /// #180: a device removal running in the background.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) enum DeviceRemoval {
     /// Friendships resting on the device re-sync first; the removal is not signed yet.
     Removing,
@@ -146,13 +172,13 @@ impl DeviceRemoval {
 pub(crate) struct DeviceBook {
     path: PathBuf,
     stored: Mutex<StoredDeviceBook>,
-    removals: Mutex<BTreeMap<(String, u32), DeviceRemoval>>,
 }
 
 impl DeviceBook {
     /// The book read back from `data_dir`. `local`, the ids of this device when the account
     /// exists already, is booked without a time when the book lacks this device (a lost or
-    /// unreadable book): when it was added is not known.
+    /// unreadable book): when it was added is not known. A removal a quit interrupted shows as
+    /// failed, so the device never reads as a normal active one.
     pub(super) fn open(data_dir: &Path, local: Option<(String, u32)>) -> Self {
         let path = data_dir.join(DEVICE_BOOK_FILE);
         let mut stored = match read_settings_file::<StoredDeviceBook>(&path) {
@@ -165,7 +191,17 @@ impl DeviceBook {
         let missing = local.is_some_and(|(device_id, device_generation)| {
             stored.insert(BookedDevice::new(&device_id, device_generation))
         });
-        if missing {
+        // An unfinished removal (waiting for friends, or not published yet) cannot be resumed
+        // without the root the person unlocked for it: the next start shows it as failed so the
+        // device list offers a retry instead of hiding the removal.
+        let mut interrupted = false;
+        for removal in &mut stored.removals {
+            if removal.state != DeviceRemoval::Failed {
+                removal.state = DeviceRemoval::Failed;
+                interrupted = true;
+            }
+        }
+        if missing || interrupted {
             save(&path, &stored);
         }
         // Read the machine now, so a snapshot never waits on it.
@@ -173,34 +209,48 @@ impl DeviceBook {
         Self {
             path,
             stored: Mutex::new(stored),
-            removals: Mutex::new(BTreeMap::new()),
         }
     }
 
-    /// #180: marks where the removal of each of `devices` stands; `None` clears it.
+    /// #180: marks where the removal of each of `devices` stands; `None` clears it. Written to
+    /// the book before this returns, so a quit cannot forget a removal that is still running.
     pub(crate) fn set_removal(&self, devices: &[(String, u32)], removal: Option<DeviceRemoval>) {
-        let mut removals = self.removals.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut stored = self.stored.lock_unpoisoned();
+        let mut changed = false;
         for device in devices {
-            match removal {
-                Some(removal) => removals.insert(device.clone(), removal),
-                None => removals.remove(device),
-            };
+            let before = stored.removals.len();
+            stored
+                .removals
+                .retain(|kept| kept.device_id != device.0 || kept.device_generation != device.1);
+            changed |= stored.removals.len() != before;
+            if let Some(state) = removal {
+                if stored.removals.len() >= MAX_BOOKED_REMOVALS {
+                    stored.removals.remove(0);
+                }
+                stored.removals.push(StoredRemoval {
+                    device_id: device.0.clone(),
+                    device_generation: device.1,
+                    state,
+                });
+                changed = true;
+            }
+        }
+        if changed {
+            save(&self.path, &stored);
         }
     }
 
     /// #180: where the removal of a device stands, while one runs or after it failed.
     pub(crate) fn removal(&self, device_id: &str, device_generation: u32) -> Option<DeviceRemoval> {
-        self.removals
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&(device_id.to_owned(), device_generation))
-            .copied()
+        self.stored
+            .lock_unpoisoned()
+            .removal(device_id, device_generation)
     }
 
     /// Records that this machine saw the device join the account at `at_ms`. The first record of a
     /// device stays: a device already booked, with a time or without, is left as it is.
     pub(crate) fn note_added(&self, device_id: &str, device_generation: u32, at_ms: u64) {
-        let mut stored = self.stored.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut stored = self.stored.lock_unpoisoned();
         let added = stored.insert(BookedDevice {
             added_at_ms: Some(at_ms),
             ..BookedDevice::new(device_id, device_generation)
@@ -212,7 +262,7 @@ impl DeviceBook {
 
     /// "I still use it": the device's unused flag stays off until `until_ms`.
     pub(crate) fn keep(&self, device_id: &str, device_generation: u32, until_ms: u64) {
-        let mut stored = self.stored.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut stored = self.stored.lock_unpoisoned();
         stored.insert(BookedDevice::new(device_id, device_generation));
         if let Some(booked) = stored.devices.iter_mut().find(|booked| {
             booked.device_id == device_id && booked.device_generation == device_generation
@@ -225,8 +275,7 @@ impl DeviceBook {
     /// Whether "I still use it" silences the device at `now_ms`.
     pub(crate) fn kept(&self, device_id: &str, device_generation: u32, now_ms: u64) -> bool {
         self.stored
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .lock_unpoisoned()
             .find(device_id, device_generation)
             .and_then(|booked| booked.kept_until_ms)
             .is_some_and(|until| until > now_ms)
@@ -240,19 +289,18 @@ impl DeviceBook {
         is_local: bool,
         now_ms: u64,
     ) -> DeviceDetails {
-        let added_at_ms = self
-            .stored
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        let stored = self.stored.lock_unpoisoned();
+        let added_at_ms = stored
             .find(device_id, device_generation)
             .and_then(|booked| booked.added_at_ms);
         if !is_local {
             return DeviceDetails {
                 added_at_ms,
-                removal: self.removal(device_id, device_generation),
+                removal: stored.removal(device_id, device_generation),
                 ..DeviceDetails::default()
             };
         }
+        drop(stored);
         let machine = local_machine();
         DeviceDetails {
             name: machine.name.clone(),
@@ -457,6 +505,68 @@ mod tests {
         assert_eq!(added_at(&book, "device-5", 1), Some(6));
         let newest = format!("device-{}", MAX_BOOKED_DEVICES + 4);
         assert!(added_at(&book, &newest, 1).is_some());
+    }
+
+    #[test]
+    fn a_pending_removal_is_kept_across_a_restart_as_failed() {
+        let directory = tempfile::tempdir().unwrap();
+        let book = DeviceBook::open(directory.path(), None);
+        book.set_removal(&[(OTHER_ID.to_owned(), 2)], Some(DeviceRemoval::Removing));
+        assert_eq!(
+            book.removal(OTHER_ID, 2),
+            Some(DeviceRemoval::Removing),
+            "the intent is durable before the removal answers pending"
+        );
+        drop(book);
+
+        let reopened = DeviceBook::open(directory.path(), None);
+        assert_eq!(reopened.removal(OTHER_ID, 2), Some(DeviceRemoval::Failed));
+    }
+
+    #[test]
+    fn a_failed_removal_is_kept_until_it_is_cleared() {
+        let directory = tempfile::tempdir().unwrap();
+        let book = DeviceBook::open(directory.path(), None);
+        book.set_removal(&[(OTHER_ID.to_owned(), 2)], Some(DeviceRemoval::Failed));
+        drop(book);
+
+        let reopened = DeviceBook::open(directory.path(), None);
+        assert_eq!(reopened.removal(OTHER_ID, 2), Some(DeviceRemoval::Failed));
+
+        reopened.set_removal(&[(OTHER_ID.to_owned(), 2)], None);
+        drop(reopened);
+        let cleared = DeviceBook::open(directory.path(), None);
+        assert_eq!(cleared.removal(OTHER_ID, 2), None);
+    }
+
+    #[test]
+    fn a_signed_but_unpublished_removal_also_reports_failed_after_a_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let book = DeviceBook::open(directory.path(), None);
+        book.set_removal(&[(OTHER_ID.to_owned(), 2)], Some(DeviceRemoval::Publishing));
+        drop(book);
+
+        let reopened = DeviceBook::open(directory.path(), None);
+        assert_eq!(reopened.removal(OTHER_ID, 2), Some(DeviceRemoval::Failed));
+    }
+
+    #[test]
+    fn the_removal_book_is_bounded_and_forgets_the_oldest_first() {
+        let directory = tempfile::tempdir().unwrap();
+        let book = DeviceBook::open(directory.path(), None);
+        for index in 0..(MAX_BOOKED_REMOVALS as u32 + 5) {
+            book.set_removal(
+                &[(format!("device-{index}"), 1)],
+                Some(DeviceRemoval::Failed),
+            );
+        }
+        assert_eq!(
+            book.stored.lock().unwrap().removals.len(),
+            MAX_BOOKED_REMOVALS
+        );
+        assert_eq!(book.removal("device-0", 1), None);
+        assert_eq!(book.removal("device-4", 1), None);
+        assert_eq!(book.removal("device-5", 1), Some(DeviceRemoval::Failed));
     }
 
     #[test]

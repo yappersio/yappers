@@ -43,7 +43,7 @@ import { ScopedInviteDialog } from "./ScopedInviteDialog";
 import { memberStatus, useMinuteNow, type MemberRowContext } from "./ScopedMemberRow";
 import { ScopedMemberSections } from "./ScopedMemberSections";
 import { useScopedModeration } from "./ScopedModerationDialog";
-import { useScopedOwnershipTransfer } from "./ScopedOwnershipTransfer";
+import { useScopedOwnershipOffer } from "./ScopedOwnershipOffer";
 import { ScopedRoleBadge } from "./ScopedRoleName";
 import { useRoleColor } from "./useRoleColor";
 import { useMemberRelation, type MemberRelation } from "./memberRelation";
@@ -73,7 +73,7 @@ import { usePeersPending } from "./usePeersPending";
 import { voiceDeviceCode } from "./voiceStageModel";
 import { ScopedJoinRequestsNotice } from "./ScopedJoinRequestsSheet";import { useMemberSearch } from "./useMemberSearch";
 
-import { useScopedMemberPaging } from "./scopedMemberPaging";
+import { rememberScopedMemberOnScreen, useScopedMemberPaging } from "./scopedMemberPaging";
 
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
 const NO_MEMBERS: readonly ScopedSpaceMember[] = [];
@@ -113,7 +113,7 @@ function pad2(count: number): string {
  * Unblock, `memberRelation.ts`), then remove, ban, the owner's Admin changes
  * and ownership transfer, or
  * Leave Space on the reader's own row, each behind its confirmation
- * (`useScopedModeration`, `useScopedOwnershipTransfer`), also as the row's
+ * (`useScopedModeration`, `useScopedOwnershipOffer`), also as the row's
  * context menu;
  * nothing before the reader's standing is known. An account that may unban
  * sees the banned list after the members; an account that may invite (the
@@ -168,7 +168,7 @@ export function ScopedMemberPanel({
   const spaces = list?.kind === "spaceList" ? list.spaces : null;
   const spaceName = spaces?.find((space) => space.spaceId === spaceId)?.name ?? "";
   const moderate = useScopedModeration(spaceId);
-  const transfer = useScopedOwnershipTransfer(spaceId, spaceName);
+  const transfer = useScopedOwnershipOffer(spaceId, spaceName);
   // P-PRESENCE-SCALE section 3: the rows on screen ask for their members' newer cards, once each
   // while the panel shows this Space, and the list's end loads the next page of members.
   const askedCards = useRef(new Set<string>());
@@ -191,6 +191,7 @@ export function ScopedMemberPanel({
     .map(member => [member.accountId, member])).values()] : loadedMembers, [loadedMembers, searching, search.members]);
   const onShown = useCallback(
     (accountIds: string[], nearEnd: boolean) => {
+      rememberScopedMemberOnScreen(spaceId, accountIds[0] ?? null);
       const wanted = accountIds.filter((id) => id !== accountId && !askedCards.current.has(id));
       for (let at = 0; at < wanted.length; at += SCOPED_MEMBER_CARDS_PER_REQUEST) {
         const chunk = wanted.slice(at, at + SCOPED_MEMBER_CARDS_PER_REQUEST);

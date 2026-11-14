@@ -1,5 +1,4 @@
 import { notificationLevelsStore } from "./notificationLevels";
-import { channelLookState } from "./channelLookActivity";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AppInvalidatedEvent } from "../../bridge/stateEvents";
 const io = vi.hoisted(() => ({
@@ -402,7 +401,7 @@ it("non-message source events still reach OS when the inbox is unreadable", asyn
   uninstall();
 });
 
-it("mentions-level looks avoid catch-up IPC even with no fresh rows", async () => {
+it("mentions-level looks read no page without the backend's mention flag", async () => {
   notificationLevelsStore.setState({ levels: { [SPACE]: "mentions" } });
   const harness = createHarness();
   harness.deps.emit = vi.fn();
@@ -422,22 +421,36 @@ it("mentions-level looks avoid catch-up IPC even with no fresh rows", async () =
   await vi.advanceTimersByTimeAsync(300);
   try {
     for (let i = 1; i <= 20; i++) {
-      const before = channelLookState(ME, `${SPACE}/${GENERAL}`).version;
       harness.world.pages.set(`${SPACE}/${GENERAL}`, [
-        scopedMessage({
-          text: "ordinary",
-          createdAtMs: Date.now(),
-          ...(i % 2 === 0 ? { authorAccountId: ME } : {}),
-        }),
+        scopedMessage({ text: "ordinary", createdAtMs: Date.now() }),
       ]);
       await harness.emit([{ kind: "spaceChannel", spaceId: SPACE, channelId: GENERAL }]);
-      expect(channelLookState(ME, `${SPACE}/${GENERAL}`).version).toBeGreaterThan(before);
       setList(i);
       await vi.advanceTimersByTimeAsync(300);
     }
-    expect(io.marker).not.toHaveBeenCalled();
-    expect(io.pages).not.toHaveBeenCalled();
+    expect(harness.fetchChannelMessages).not.toHaveBeenCalled();
     expect(harness.deps.emit).not.toHaveBeenCalled();
+  } finally {
+    harness.engine.stop();
+  }
+});
+
+it("mentions-level looks read the page when the backend flags a mention", async () => {
+  notificationLevelsStore.setState({ levels: { [SPACE]: "mentions" } });
+  const harness = createHarness();
+  await harness.start();
+  try {
+    harness.world.pages.set(`${SPACE}/${GENERAL}`, [
+      scopedMessage({ roleMention: true, text: "for you", createdAtMs: Date.now() }),
+    ]);
+    await harness.emit([
+      { kind: "spaceChannel", spaceId: SPACE, channelId: GENERAL, mentionsReader: true },
+    ]);
+    expect(harness.fetchChannelMessages).toHaveBeenCalledExactlyOnceWith(SPACE, GENERAL);
+    expect(harness.notifier.show).toHaveBeenCalled();
+    expect(harness.notifier.show.mock.calls[0]?.[0]).toMatchObject({
+      body: "Alice mentioned you: for you",
+    });
   } finally {
     harness.engine.stop();
   }

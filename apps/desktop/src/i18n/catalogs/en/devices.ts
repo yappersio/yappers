@@ -7,6 +7,11 @@ export const deviceMessages = {
   thisDeviceRevokedShort: "Device revoked",
   thisDeviceRevoked: "This device was revoked",
   thisDeviceRevokedDetail: "This device can't connect anymore. Use your recovery words or another device to get back in.",
+  setUpAgain: "Set up this device again",
+  setUpAgainTitle: "Set up this device again?",
+  setUpAgainDetail:
+    "This device starts over at pairing or restoring from your words. The old data is kept aside on this computer, not deleted.",
+  setUpAgainConfirm: "Set up again",
   title: "Devices",
   backToSettings: "Back to Settings",
   adminState: "Admin access",
@@ -102,7 +107,7 @@ export const deviceMessages = {
     "You are using this device, so it can't be revoked from here.",
   revokedNote: "This device was signed out of your account.",
   revokeNeedsAdminNote:
-    "To revoke devices, first enable administration on this device.",
+    "To remove devices, enable administration on this device with your recovery words.",
   revokeUnavailableNote: "This device can't be revoked right now.",
   removedTitle: "Device not found",
   removedDescription:
@@ -131,7 +136,6 @@ export const deviceMessages = {
       : count === 1
         ? "1 message will be deleted"
         : `${count} messages will be deleted`,
-  cleanupCountFailed: "Couldn't count right now",
   cleanupDone: (count: number) => (count === 1 ? "1 message deleted" : `${count} messages deleted`),
   revoked: "Device revoked",
   neverConnectedNote: "This device never finished pairing.",

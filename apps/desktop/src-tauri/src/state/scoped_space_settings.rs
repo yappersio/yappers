@@ -611,7 +611,13 @@ fn scoped_join_link_redemption_error_kind(
         {
             ScopedErrorKind::JoinRequestsFull
         }
-        E::IssuerBlocked | E::JoinRefused(_) | E::JoinWork(_) => ScopedErrorKind::Rejected,
+        // The link device's own admission refused: revoked, expired, used up, its creator lost
+        // the right, or the policy no longer takes requests. This is also what a joiner holding
+        // a resolution cached before a revoke gets, after the Space's records caught up.
+        E::JoinRefused(hub_app::ScopedJoinError::LinkRefused(_)) => {
+            ScopedErrorKind::JoinLinkUnavailable
+        }
+        E::IssuerBlocked | E::JoinWork(_) | E::JoinRefused(_) => ScopedErrorKind::Rejected,
         E::ClockUnavailable => ScopedErrorKind::Internal,
     }
 }
@@ -668,7 +674,7 @@ impl DesktopState {
         space_id: String,
     ) -> Result<ScopedSpaceRelaysResponse, DesktopStateError> {
         let room = parse_scoped_room_id(&space_id)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         let relays = self
             .app
@@ -1049,7 +1055,7 @@ impl DesktopState {
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.device_binding_is_current(&binding, &device) {
             device.lock();
             return Err(scoped_stale_binding());
@@ -1116,7 +1122,7 @@ impl DesktopState {
             .as_ref()
             .cloned()
             .ok_or_else(|| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         let image = self
             .app
@@ -1147,7 +1153,7 @@ impl DesktopState {
     ) -> Result<ScopedFetchSpaceAvatarResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             self.ready_account()?;
         }
         // SW-17: before any lock (see `open_network_content`).
@@ -1202,7 +1208,7 @@ impl DesktopState {
         space_id: String,
     ) -> Result<ScopedJoinPolicyResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         let policy = self
             .app
@@ -1246,7 +1252,7 @@ impl DesktopState {
         space_id: String,
     ) -> Result<ScopedHistoryPolicyResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         let policy = self
             .app
@@ -1302,7 +1308,7 @@ impl DesktopState {
             _ => return Err(scoped_invalid_input()),
         };
         let now = now_ms()?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         self.app
             .scoped_rooms()
@@ -1360,7 +1366,7 @@ impl DesktopState {
         ) -> Result<ScopedJoinLink, ScopedJoinLinkCreateError>,
     ) -> Result<ScopedJoinLinkResponse, DesktopStateError> {
         {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             self.ready_account()?;
         }
         // SW-17: before any lock (see `open_network_content`).
@@ -1395,7 +1401,7 @@ impl DesktopState {
     ) -> Result<ScopedJoinLinksResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let now = now_ms()?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         let links = self
             .app
@@ -1418,7 +1424,7 @@ impl DesktopState {
     ) -> Result<ScopedJoinGuardResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let now = now_ms()?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         let status = self
             .app
@@ -1480,7 +1486,7 @@ impl DesktopState {
         let link = ScopedJoinLink::parse(&link_text).map_err(map_scoped_join_link_error)?;
         check_join_text(display_name.as_deref(), note.as_deref())?;
         {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             self.ready_account()?;
         }
         // SW-17: before any lock (see `open_network_content`).
@@ -1519,7 +1525,7 @@ impl DesktopState {
         &self,
     ) -> Result<ScopedJoinRequestCountsResponse, DesktopStateError> {
         let now = now_ms()?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         let counts = self
             .app
@@ -1543,7 +1549,7 @@ impl DesktopState {
         &self,
     ) -> Result<ScopedPendingJoinsResponse, DesktopStateError> {
         let now = now_ms()?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         let joins = self
             .app
@@ -1570,7 +1576,7 @@ impl DesktopState {
         space_id: String,
     ) -> Result<bool, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         self.app
             .scoped_rooms()
@@ -1585,7 +1591,7 @@ impl DesktopState {
     ) -> Result<ScopedPendingJoinRequestsResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let now = now_ms()?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         let rooms = self.app.scoped_rooms();
         let requests = rooms
@@ -1643,7 +1649,7 @@ impl DesktopState {
     ) -> Result<ScopedDenyJoinRequestResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let requester_account_id = parse_scoped_account_id(&requester_account_id)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         let removed = self
             .app
@@ -1695,7 +1701,11 @@ mod tests {
         .into();
         assert_eq!(
             scoped_join_link_redemption_error_kind(&refused),
-            ScopedErrorKind::Rejected
+            ScopedErrorKind::JoinLinkUnavailable
+        );
+        assert_eq!(
+            scoped_join_link_redemption_error_kind(&refused).code(),
+            "join_link_unavailable"
         );
         assert!(transient.is_transient());
         assert!(!refused.is_transient());

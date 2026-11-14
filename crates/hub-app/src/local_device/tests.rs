@@ -18,6 +18,41 @@ const SELECTION_LIFETIME_MS: u64 = 5 * 60_000;
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
+/// PRIV-2: a signed device route that a stranger can receive (a hub card in
+/// a friend request, a ticket in a code) names its relay alone, never a
+/// public or LAN IP address.
+#[test]
+fn a_public_device_route_hands_out_its_relay_alone() {
+    let id = IrohSecretKey::from_bytes(&[0x9c; 32]).public();
+    let address = hub_net::IrohEndpointAddr::new(id)
+        .with_ip_addr("203.0.113.7:4433".parse().unwrap())
+        .with_ip_addr("192.168.1.20:4433".parse().unwrap())
+        .with_relay_url("https://relay.example".parse().unwrap());
+    let (direct, relays) = route_addresses(&address).unwrap();
+    assert!(direct.is_empty());
+    assert_eq!(relays.len(), 1);
+    assert_eq!(
+        route_hint_mode(&direct, &relays),
+        hub_core::manifest::DeviceRouteHintMode::RELAY_ONLY
+    );
+}
+
+/// A local-only endpoint has no relay, so its route keeps the direct address
+/// a peer can reach it at.
+#[test]
+fn a_local_only_device_route_keeps_its_direct_address() {
+    let id = IrohSecretKey::from_bytes(&[0x9d; 32]).public();
+    let address =
+        hub_net::IrohEndpointAddr::new(id).with_ip_addr("127.0.0.1:4433".parse().unwrap());
+    let (direct, relays) = route_addresses(&address).unwrap();
+    assert!(!direct.is_empty());
+    assert!(relays.is_empty());
+    assert_eq!(
+        route_hint_mode(&direct, &relays),
+        hub_core::manifest::DeviceRouteHintMode::DIRECT_ONLY
+    );
+}
+
 #[test]
 fn local_restart_port_uses_unique_canonical_loopback_route() {
     let empty_addresses = bounded_addresses(std::iter::empty()).unwrap();

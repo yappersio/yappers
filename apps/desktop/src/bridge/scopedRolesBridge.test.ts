@@ -146,7 +146,7 @@ describe("scopedSpaceRoles", () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
-  it("returns the parsed roles in the backend's order", async () => {
+  it("returns the parsed roles and open offers in the backend's order", async () => {
     const helpers = {
       roleId: "6".repeat(64),
       name: "Helpers",
@@ -154,31 +154,86 @@ describe("scopedSpaceRoles", () => {
       ...PLAIN,
       memberCount: 0,
     };
-    vi.mocked(invoke).mockResolvedValue({ roles: [MODERATORS, helpers] });
+    const offer = {
+      offerId: OPERATION_ID,
+      heirAccountId: ACCOUNT_ID,
+      mine: true,
+      byMe: false,
+    };
+    vi.mocked(invoke).mockResolvedValue({ roles: [MODERATORS, helpers], offers: [offer] });
     const response = await scopedSpaceRoles(SPACE_ID);
     expect(invoke).toHaveBeenCalledWith("scoped_space_roles", { spaceId: SPACE_ID });
-    expect(response).toEqual({ roles: [MODERATORS, helpers] });
+    expect(response).toEqual({ roles: [MODERATORS, helpers], offers: [offer] });
   });
 
   it.each([
-    ["extra top-level key", { roles: [], extra: true }],
-    ["extra role key", { roles: [{ ...MODERATORS, position: 1 }] }],
+    ["extra top-level key", { roles: [], offers: [], extra: true }],
+    ["missing offers", { roles: [] }],
+    ["extra role key", { roles: [{ ...MODERATORS, position: 1 }], offers: [] }],
     [
       "missing look key",
-      { roles: [{ roleId: ROLE_ID, name: "M", permissions: [], memberCount: 0 }] },
+      { roles: [{ roleId: ROLE_ID, name: "M", permissions: [], memberCount: 0 }], offers: [] },
     ],
-    ["colour as a name", { roles: [{ ...MODERATORS, color: "red" }] }],
-    ["colour past white", { roles: [{ ...MODERATORS, color: SCOPED_ROLE_COLOR_MAX + 1 }] }],
-    ["badge not kebab-case", { roles: [{ ...MODERATORS, badge: "Crossed_Swords" }] }],
-    ["badge over its bound", { roles: [{ ...MODERATORS, badge: "b".repeat(49) }] }],
-    ["hoist not a boolean", { roles: [{ ...MODERATORS, hoist: 1 }] }],
-    ["bad roleId", { roles: [{ ...MODERATORS, roleId: "short" }] }],
-    ["empty name", { roles: [{ ...MODERATORS, name: "" }] }],
-    ["permissions as a raw mask", { roles: [{ ...MODERATORS, permissions: 448 }] }],
-    ["unknown permission", { roles: [{ ...MODERATORS, permissions: ["administrator"] }] }],
-    ["unsorted permissions", { roles: [{ ...MODERATORS, permissions: ["kick", "ban"] }] }],
-    ["duplicate permission", { roles: [{ ...MODERATORS, permissions: ["ban", "ban"] }] }],
-    ["negative memberCount", { roles: [{ ...MODERATORS, memberCount: -1 }] }],
+    ["colour as a name", { roles: [{ ...MODERATORS, color: "red" }], offers: [] }],
+    [
+      "colour past white",
+      { roles: [{ ...MODERATORS, color: SCOPED_ROLE_COLOR_MAX + 1 }], offers: [] },
+    ],
+    ["badge not kebab-case", { roles: [{ ...MODERATORS, badge: "Crossed_Swords" }], offers: [] }],
+    ["badge over its bound", { roles: [{ ...MODERATORS, badge: "b".repeat(49) }], offers: [] }],
+    ["hoist not a boolean", { roles: [{ ...MODERATORS, hoist: 1 }], offers: [] }],
+    ["bad roleId", { roles: [{ ...MODERATORS, roleId: "short" }], offers: [] }],
+    ["empty name", { roles: [{ ...MODERATORS, name: "" }], offers: [] }],
+    ["permissions as a raw mask", { roles: [{ ...MODERATORS, permissions: 448 }], offers: [] }],
+    [
+      "unknown permission",
+      { roles: [{ ...MODERATORS, permissions: ["administrator"] }], offers: [] },
+    ],
+    [
+      "unsorted permissions",
+      { roles: [{ ...MODERATORS, permissions: ["kick", "ban"] }], offers: [] },
+    ],
+    [
+      "duplicate permission",
+      { roles: [{ ...MODERATORS, permissions: ["ban", "ban"] }], offers: [] },
+    ],
+    ["negative memberCount", { roles: [{ ...MODERATORS, memberCount: -1 }], offers: [] }],
+    [
+      "bad offer id",
+      {
+        roles: [],
+        offers: [{ offerId: "short", heirAccountId: ACCOUNT_ID, mine: true, byMe: false }],
+      },
+    ],
+    [
+      "bad heir id",
+      {
+        roles: [],
+        offers: [{ offerId: OPERATION_ID, heirAccountId: "short", mine: true, byMe: false }],
+      },
+    ],
+    [
+      "mine not a boolean",
+      {
+        roles: [],
+        offers: [{ offerId: OPERATION_ID, heirAccountId: ACCOUNT_ID, mine: 1, byMe: false }],
+      },
+    ],
+    [
+      "extra offer key",
+      {
+        roles: [],
+        offers: [
+          {
+            offerId: OPERATION_ID,
+            heirAccountId: ACCOUNT_ID,
+            mine: true,
+            byMe: false,
+            offeredAtMs: 1,
+          },
+        ],
+      },
+    ],
   ])("rejects: %s", async (_label, response) => {
     vi.mocked(invoke).mockResolvedValue(response);
     await expect(scopedSpaceRoles(SPACE_ID)).rejects.toThrow();

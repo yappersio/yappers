@@ -47,10 +47,11 @@
 //! [`DesktopState::subscribe_dm_call_ended`]. `dm_call_commands.rs` turns
 //! them into the desktop's DM call events.
 
+use hub_core::sync::LockExt;
 use std::{
     path::PathBuf,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -329,7 +330,7 @@ impl CallLog {
         let notice = ended_dto(record);
         let entry = notice.entry.clone();
         {
-            let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut entries = self.entries.lock_unpoisoned();
             if entries.iter().any(|old| old.call_id == entry.call_id) {
                 return;
             }
@@ -349,8 +350,7 @@ impl CallLog {
     /// The calls with `peer_account_id`, oldest first.
     fn with_peer(&self, peer_account_id: &str) -> Vec<DmCallLogEntry> {
         self.entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .lock_unpoisoned()
             .iter()
             .filter(|entry| entry.peer_account_id == peer_account_id)
             .cloned()
@@ -673,7 +673,7 @@ impl DesktopState {
         }) else {
             return;
         };
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if self
             .app
             .dm_calls()
@@ -728,7 +728,7 @@ impl DesktopState {
         self.dm_call_context_current(context, owner)?;
         let (handle, io) = live_audio_media_channel();
         let view = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             self.dm_call_context_current(context, owner)?;
             self.app
                 .dm_calls()
@@ -770,7 +770,7 @@ impl DesktopState {
         allowed()?;
         let (handle, io) = live_audio_media_channel();
         let view = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             self.dm_call_context_current(context, owner)?;
             allowed()?;
             self.app
@@ -827,7 +827,7 @@ impl DesktopState {
         let call_id = parse_call_id(&call_id)?;
         let (owner, context) = self.dm_call_context(&owner).await?;
         {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             self.dm_call_context_current(context, owner)?;
             self.app
                 .dm_calls()
@@ -935,7 +935,7 @@ impl DesktopState {
         let call_id = parse_call_id(&call_id)?;
         let (owner, context) = self.dm_call_context(&owner).await?;
         {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             self.dm_call_context_current(context, owner)?;
             self.app
                 .dm_calls()
@@ -957,7 +957,7 @@ impl DesktopState {
         let call_id = parse_call_id(&call_id)?;
         let (owner, context) = self.dm_call_context(&owner).await?;
         let media = self.dm_calls.media.lock().await;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.dm_call_context_current(context, owner)?;
         let current = self.app.dm_calls().current();
         let call_media = media
@@ -1085,7 +1085,7 @@ impl DesktopState {
         context: NetworkOperationContext,
     ) -> Result<DmCallStateResponse, DesktopStateError> {
         let stale = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             self.dm_call_context_current(context, view.owner).is_err()
                 || self.app.dm_calls().current().is_some_and(|current| {
                     current.call_id != view.call_id || current.owner != view.owner
@@ -1878,7 +1878,7 @@ mod tests {
             camera_on_accept: false,
             devices: None,
         });
-        let operation = state.operations.lock().await;
+        let operation = state.operations.write().await;
         {
             let mut pending = Box::pin(state.dm_call_complete_owned(&mut media, view, context));
             assert!(
@@ -1962,7 +1962,7 @@ mod tests {
         device.lock();
         let mut events = state.subscribe_dm_call_ended();
         let mut media = None;
-        let operation = state.operations.lock().await;
+        let operation = state.operations.write().await;
         let response = {
             // The production post-device-open path cannot publish its response yet.
             let mut pending = Box::pin(state.dm_call_complete_start(&mut media, started, context));

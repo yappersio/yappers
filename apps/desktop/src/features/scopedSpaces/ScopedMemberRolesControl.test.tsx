@@ -42,6 +42,7 @@ const ROLES: ScopedSpaceRolesEntry = {
   status: "ready",
   requestGeneration: 1,
   errorCode: null,
+  offers: [],
   roles: [
     {
       roleId: MODERATORS_ROLE_ID,

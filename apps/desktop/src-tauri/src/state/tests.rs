@@ -1,6 +1,25 @@
 use super::*;
 use std::path::PathBuf;
 
+/// #180: a removal that answered `pending` before the quit is still there after the restart,
+/// and it reports failed, never a normal active device.
+#[test]
+fn a_pending_device_removal_is_not_forgotten_by_a_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let target = ("11".repeat(32), 2_u32);
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    state
+        .device_book
+        .set_removal(std::slice::from_ref(&target), Some(DeviceRemoval::Removing));
+    drop(state);
+
+    let reopened = DesktopState::open(Some(directory.path())).unwrap();
+    assert_eq!(
+        reopened.device_book.removal(&target.0, target.1),
+        Some(DeviceRemoval::Failed)
+    );
+}
+
 #[cfg(windows)]
 use super::friendship::{FriendInvitePublicationTestGate, FriendInvitePublicationTestGates};
 
@@ -355,7 +374,7 @@ fn every_open_error_maps_to_a_startup_failure() {
         ),
         (
             DesktopOpenError::Store(StoreError::DataDirLocked(PathBuf::from("data"))),
-            DesktopStartupFailure::StoreIo,
+            DesktopStartupFailure::StoreBusy,
         ),
         (
             DesktopOpenError::Store(StoreError::Storage(redb::StorageError::Io(io()))),
@@ -366,6 +385,18 @@ fn every_open_error_maps_to_a_startup_failure() {
                 redb::StorageError::Io(io()),
             ))),
             DesktopStartupFailure::StoreIo,
+        ),
+        (
+            DesktopOpenError::Store(database_open(redb::DatabaseError::Storage(
+                redb::StorageError::Io(std::io::Error::from(std::io::ErrorKind::ResourceBusy)),
+            ))),
+            DesktopStartupFailure::StoreBusy,
+        ),
+        (
+            DesktopOpenError::Store(database_open(redb::DatabaseError::Storage(
+                redb::StorageError::Io(std::io::Error::from(std::io::ErrorKind::StorageFull)),
+            ))),
+            DesktopStartupFailure::StoreDiskFull,
         ),
         (
             DesktopOpenError::Store(StoreError::Corrupt("fixture")),
@@ -434,6 +465,33 @@ fn every_open_error_maps_to_a_startup_failure() {
             "{error}"
         );
     }
+}
+
+/// STA-02/STA-13: a store file held by another program and a full disk are their own startup
+/// codes, and neither offers Start fresh: the data is good and Retry is the way forward.
+#[cfg(windows)]
+#[test]
+fn a_held_store_file_and_a_full_disk_are_retry_only_codes() {
+    let failure = |code: i32| {
+        DesktopStartupFailure::from_open_error(&DesktopOpenError::Store(StoreError::DatabaseOpen {
+            path: PathBuf::from("hub.redb"),
+            source: redb::DatabaseError::Storage(redb::StorageError::Io(
+                std::io::Error::from_raw_os_error(code),
+            )),
+        }))
+    };
+    for code in [32, 33] {
+        let busy = failure(code);
+        assert_eq!(busy, DesktopStartupFailure::StoreBusy, "raw code {code}");
+        assert_eq!(busy.code(), "store_busy");
+        assert!(!busy.allows_fresh_start());
+        assert!(!busy.allows_managed_restart());
+    }
+    let full = failure(112);
+    assert_eq!(full, DesktopStartupFailure::StoreDiskFull);
+    assert_eq!(full.code(), "store_disk_full");
+    assert!(!full.allows_fresh_start());
+    assert!(!full.allows_managed_restart());
 }
 
 /// M5/T1: an account whose device vault the OS keystore no longer opens is a failed start that
@@ -560,6 +618,12 @@ fn startup_failure_codes_are_stable_and_only_refused_stores_or_pairing_journals_
             true,
         ),
         (DesktopStartupFailure::StoreIo, "store_io_failed", true),
+        (DesktopStartupFailure::StoreBusy, "store_busy", false),
+        (
+            DesktopStartupFailure::StoreDiskFull,
+            "store_disk_full",
+            false,
+        ),
         (DesktopStartupFailure::StoreCorrupt, "store_corrupt", true),
         (
             DesktopStartupFailure::PairingJournal,
@@ -1065,13 +1129,13 @@ async fn a_restart_retry_is_cancelled_by_a_new_generation_or_shutdown() {
                 }),
             );
             in_backoff.await.unwrap();
-            assert!(state.operations.try_lock().is_ok());
+            assert!(state.operations.try_write().is_ok());
             assert!(state.network.try_lock().is_ok());
             if shutdown {
                 assert!(state.shutdown_network().await.is_clean());
             } else {
                 // Supersede it even after its timer fires, while it waits for operations.
-                let operations = state.operations.lock().await;
+                let operations = state.operations.write().await;
                 tokio::time::sleep(Duration::from_millis(1100)).await;
                 let next = state.begin_network_generation();
                 drop(operations);
@@ -1983,7 +2047,7 @@ fn shutdown_interruption_does_not_mask_specific_failure() {
 async fn queued_joiner_pairing_cannot_start_after_shutdown_begins() {
     let directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open(Some(directory.path())).unwrap();
-    let operation = state.operations.lock().await;
+    let operation = state.operations.write().await;
     let start = state.prepare_joiner_pairing();
     let shutdown = state.shutdown_network();
     tokio::pin!(start);
@@ -2190,7 +2254,7 @@ async fn queued_pairing_cannot_restart_network_after_shutdown_begins() {
     .unwrap();
     let pairing_code = pending.pairing_code().to_owned();
 
-    let operation = state.operations.lock().await;
+    let operation = state.operations.write().await;
     let approve = state.approve_pairing(pairing_code);
     tokio::pin!(approve);
     tokio::select! {
@@ -2258,7 +2322,7 @@ async fn scoped_invalidation_is_emitted_without_waiting_for_operations() {
     state.create_account().await.unwrap();
     let account_id = state.event_account_id().unwrap();
 
-    let operation = state.operations.lock().await;
+    let operation = state.operations.write().await;
     let before = state.revision();
     let scoped = tokio::time::timeout(
         std::time::Duration::from_secs(5),
@@ -2346,7 +2410,7 @@ async fn account_network_starts_after_onboarding_and_stops_explicitly() {
         () = tokio::task::yield_now() => {}
     }
     assert!(
-        state.operations.try_lock().is_ok(),
+        state.operations.try_write().is_ok(),
         "route refresh held operation ownership while waiting"
     );
 

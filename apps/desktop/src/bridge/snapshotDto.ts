@@ -47,8 +47,10 @@ function validateRestoreSnapshot(snapshot: AppSnapshot): AppSnapshot {
   // Native leaves both restore fields out (`skip_serializing_if`) while no restore runs.
   if (snapshot.account.state === "ready" && snapshot.account.mailboxRecovery != null) {
     const mailbox = record(snapshot.account.mailboxRecovery, "Mailbox recovery");
-    exactKeys(mailbox, ["retrying"], "Mailbox recovery");
+    exactKeys(mailbox, ["retrying", "reason"], "Mailbox recovery");
     assertBoolean(mailbox.retrying, "Mailbox recovery retry ownership");
+    if (mailbox.reason !== null)
+      assertClosedValue(mailbox.reason, ACCOUNT_RESTORE_REASONS, "Mailbox recovery reason");
   }
   if (snapshot.account.state !== "recovery_required" || snapshot.account.restoreStatus == null)
     return snapshot;

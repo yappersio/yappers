@@ -8,7 +8,7 @@ import {
   canAppointScopedAdmin,
   canManageScopedMemberRoles,
   canModerateScopedMember,
-  canTransferScopedOwnership,
+  canOfferScopedOwnership,
   holdsScopedPermissions,
   SCOPED_PERMISSION_DISPLAY_ORDER,
   SCOPED_PERMISSION_GROUPS,
@@ -146,16 +146,16 @@ describe("member row controls", () => {
     expect(canAppointScopedAdmin(ROLE_MANAGER, member())).toBe(false);
   });
 
-  it("offers Transfer ownership to the owner only, on every other member's row", () => {
-    expect(canTransferScopedOwnership(OWNER, member())).toBe(true);
-    expect(canTransferScopedOwnership(OWNER, member({ isAdmin: true }))).toBe(true);
-    expect(canTransferScopedOwnership(OWNER, member({ isOwner: true, isLocal: true }))).toBe(false);
-    expect(canTransferScopedOwnership(ROLE_MANAGER, member())).toBe(false);
-    expect(canTransferScopedOwnership({ isOwner: false, permissions: SCOPED_PERMISSIONS }, member())).toBe(
+  it("offers Offer ownership to the owner only, on every other member's row", () => {
+    expect(canOfferScopedOwnership(OWNER, member())).toBe(true);
+    expect(canOfferScopedOwnership(OWNER, member({ isAdmin: true }))).toBe(true);
+    expect(canOfferScopedOwnership(OWNER, member({ isOwner: true, isLocal: true }))).toBe(false);
+    expect(canOfferScopedOwnership(ROLE_MANAGER, member())).toBe(false);
+    expect(canOfferScopedOwnership({ isOwner: false, permissions: SCOPED_PERMISSIONS }, member())).toBe(
       false,
     );
     expect(scopedMemberMenuActions(ROLE_MANAGER, FULL_MODERATION, member())).not.toContain(
-      "transferOwnership",
+      "offerOwnership",
     );
   });
 
@@ -172,14 +172,14 @@ describe("member row controls", () => {
       "ban",
       "cutUse",
       "appointAdmin",
-      "transferOwnership",
+      "offerOwnership",
     ]);
     expect(scopedMemberMenuActions(OWNER, FULL_MODERATION, member({ isAdmin: true }))).toEqual([
       "kick",
       "ban",
       "cutUse",
       "removeAdmin",
-      "transferOwnership",
+      "offerOwnership",
     ]);
     expect(
       scopedMemberMenuActions(ROLE_MANAGER, FULL_MODERATION, member({ isAdmin: true })),

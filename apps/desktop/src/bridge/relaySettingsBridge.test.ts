@@ -128,7 +128,7 @@ describe("testRelay", () => {
     vi.mocked(invoke).mockResolvedValue({ ok: true, connectMs: 84, error: null });
     await expect(testRelay(RELAY)).resolves.toEqual({ ok: true, connectMs: 84, error: null });
     expect(invoke).toHaveBeenCalledWith("test_relay", { url: RELAY });
-    for (const error of ["invalid_url", "unreachable", "unavailable"]) {
+    for (const error of ["invalid_url", "unreachable", "unavailable", "private_address"]) {
       vi.mocked(invoke).mockResolvedValue({ ok: false, connectMs: null, error });
       await expect(testRelay(RELAY)).resolves.toEqual({ ok: false, connectMs: null, error });
     }

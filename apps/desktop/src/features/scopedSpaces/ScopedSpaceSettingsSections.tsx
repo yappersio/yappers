@@ -288,7 +288,7 @@ export function ScopedSpaceSettingsSections({
       return <><div className="space-settings-mobile-page">{content[mobilePage]}</div>{dialogs}</>;
     }
     const row = (key: string, icon: ReactNode, label: string, onSelect: () => void, value?: string) => (
-      <button key={key} type="button" onClick={onSelect}>
+      <button key={key} type="button" data-section={key} onClick={onSelect}>
         {icon}<span>{label}</span>
         {value !== undefined && <span className="space-settings-mobile-value" dir="auto" data-user-text="">{value}</span>}
         <ChevronRight size={20} aria-hidden="true" />
@@ -318,7 +318,7 @@ export function ScopedSpaceSettingsSections({
   const items: HubAccordionItem[] = spaceSettingsSections(isOwner, permissions).map((id) => ({
     id,
     trigger: (
-      <span data-scope="space-settings" data-part="section-trigger"
+      <span data-scope="space-settings" data-part="section-trigger" data-section={id}
         className="hub-has-scope hub-scope-space-settings hub-has-part hub-part-section-trigger"
       >
         {SECTION_ICONS[id]}

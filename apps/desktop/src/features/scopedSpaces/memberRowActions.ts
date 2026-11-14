@@ -226,10 +226,10 @@ export function memberMenuItems(
           onSelect: () => onModerate({ kind: "removeAdmin", accountId }, view.name),
         });
         break;
-      case "transferOwnership":
+      case "offerOwnership":
         items.push({
           id: action,
-          label: text.transferOwnershipEllipsis,
+          label: text.offerOwnershipEllipsis,
           tone: "danger",
           icon: createElement(Crown, { "aria-hidden": true, size: 15 }),
           onSelect: () => onTransfer(accountId, view.name, () => memberRowOf(accountId)),

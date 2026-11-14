@@ -2,13 +2,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { uiSound } from "../../app/sounds/uiSounds";
 import type { AppSnapshot, DeviceRevokeResponse, DeviceSnapshot } from "../../bridge/backend";
-import { getAppSnapshot, revokeDevice } from "../../bridge/backend";
+import { deleteDeviceMessages, getAppSnapshot, revokeDevice } from "../../bridge/backend";
 import { enCatalog } from "../../i18n/catalogs/en";
 import { trCatalog } from "../../i18n/catalogs/tr";
 import { createConfirmQueue } from "../../shared/ui/overlay/confirmQueue";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { feedbackStore } from "../../state/utility/feedbackStore";
-import { deviceRevokeRequest, revokeDeviceAction, type DeviceRevokeContext } from "./deviceRevoke";
+import {
+  deviceRevokeRequest,
+  revokeDeviceAction,
+  type DeviceCleanupChoice,
+  type DeviceRevokeContext,
+} from "./deviceRevoke";
 
 vi.mock("../../app/sounds/uiSounds", () => ({ uiSound: vi.fn() }));
 
@@ -16,6 +21,7 @@ vi.mock("../../bridge/backend", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../bridge/backend")>()),
   revokeDevice: vi.fn(),
   getAppSnapshot: vi.fn(),
+  deleteDeviceMessages: vi.fn(),
 }));
 
 const ACCOUNT = "account-a";
@@ -92,6 +98,7 @@ const signal = new AbortController().signal;
 beforeEach(() => {
   vi.mocked(revokeDevice).mockReset();
   vi.mocked(getAppSnapshot).mockReset();
+  vi.mocked(deleteDeviceMessages).mockReset();
   feedbackStore.getState().reset();
 });
 
@@ -205,6 +212,18 @@ describe("revokeDeviceAction", () => {
       ok: false,
       message: trCatalog.devices.error("device_generation_not_active"),
     });
+  });
+
+  it("keeps the revocation and names why its message cleanup did not run", async () => {
+    vi.mocked(revokeDevice).mockResolvedValue(answer({ snapshot: appSnapshot("revoked") }));
+    vi.mocked(deleteDeviceMessages).mockRejectedValue({ code: "device_cleanup_not_removed" });
+    const cleanup: DeviceCleanupChoice = { windowMs: 86_400_000, deleted: null, error: null };
+    await expect(revokeDeviceAction(context({ cleanup }))).resolves.toMatchObject({ ok: true });
+    expect(cleanup).toEqual({ windowMs: 86_400_000, deleted: null, error: "device_cleanup_not_removed" });
+    expect(enCatalog.devices.error("device_cleanup_not_removed")).toBe(
+      "This device isn't marked as removed yet. Retry once the removal finishes.",
+    );
+    expect(trCatalog.devices.error("device_cleanup_not_removed")).toContain("kaldırılmış görünmüyor");
   });
 });
 

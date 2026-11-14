@@ -1,6 +1,7 @@
 //! Starting the account network and retrying transient startup/restart failures.
 
 use super::*;
+use hub_core::sync::LockExt;
 
 impl DesktopState {
     /// The startup worker remains available for transient replacement-start failures.
@@ -51,6 +52,14 @@ impl DesktopState {
         }
         self.app.set_mailbox_foreground(foreground && !stopping);
     }
+
+    /// H-3: flush what a suspension may lose and drop what it need not keep. Blocking, and it
+    /// takes no host lock; the lifecycle event calls it on the blocking pool.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub(crate) fn prepare_for_background(&self) {
+        self.app.prepare_for_background();
+    }
+
     pub async fn start_network(&self) -> Option<u64> {
         self.start_network_if_current(None).await
     }
@@ -60,7 +69,7 @@ impl DesktopState {
             return None;
         }
         let generation = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             if self.shutting_down.load(Ordering::Acquire) {
                 return None;
             }
@@ -132,7 +141,7 @@ impl DesktopState {
             if self.shutting_down.load(Ordering::Acquire) {
                 return revision;
             }
-            let account = *lock_unpoisoned(&self.account);
+            let account = *self.account.lock_unpoisoned();
             match account {
                 StartupAccount::Ready(identity) => {
                     revision = self

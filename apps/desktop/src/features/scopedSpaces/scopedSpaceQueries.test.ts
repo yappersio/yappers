@@ -6,7 +6,11 @@ import {
 } from "../../bridge/scopedChannelAccessBridge";
 import { scopedPendingJoinRequests } from "../../bridge/scopedJoinBridge";
 import { scopedSpaceModeration } from "../../bridge/scopedModerationBridge";
-import { scopedSpaceRoles, type ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
+import {
+  scopedSpaceRoles,
+  type ScopedRoleSummary,
+  type ScopedSpaceRolesResponse,
+} from "../../bridge/scopedRolesBridge";
 import {
   scopedListSpaces,
   scopedSpaceChannels,
@@ -37,6 +41,10 @@ import {
   SCOPED_SPACE_LIST_KEY,
 } from "./scopedSpaceQueryRuntime";
 import { createScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+import {
+  rememberScopedMemberOnScreen,
+  resetScopedMemberPaging,
+} from "./scopedMemberPaging";
 import { SCOPED_REFRESH_DELAY_MS, scopedRefreshVisible } from "./scopedRefreshPolicy";
 
 afterEach(() => vi.useRealTimers());
@@ -80,6 +88,7 @@ function deferred<T>(): Deferred<T> {
 }
 
 beforeEach(() => {
+  resetScopedMemberPaging();
   vi.mocked(scopedListSpaces).mockReset();
   vi.mocked(scopedSpaceChannels).mockReset();
   vi.mocked(scopedSpaceMembersPage).mockReset();
@@ -312,6 +321,61 @@ describe("refreshScopedSpaceMemberRows (G7-01)", () => {
     });
   });
 
+  it("keeps the page on screen on a refetch, and drops only the pages after it", async () => {
+    const store = createScopedSpaceQueryStore();
+    const firstPage = Array.from({ length: 500 }, (_, index) => ({
+      ...row("1"),
+      accountId: index.toString(16).padStart(64, "0"),
+    }));
+    const onScreen = { ...row("2"), accountId: "f".repeat(64) };
+    store.getState().replace(scopedMembersKey(SPACE_ID), {
+      kind: "members",
+      spaceId: SPACE_ID,
+      status: "ready",
+      members: [...firstPage, onScreen],
+      requestGeneration: 1,
+      errorCode: null,
+    });
+    rememberScopedMemberOnScreen(SPACE_ID, onScreen.accountId);
+    vi.mocked(scopedSpaceMembersPage)
+      .mockResolvedValueOnce({ members: firstPage, next: "c".repeat(64), total: 501 })
+      .mockResolvedValueOnce({ members: [onScreen], next: null, total: 501 });
+
+    await fetchScopedSpaceMembers(store, SPACE_ID);
+
+    expect(vi.mocked(scopedSpaceMembersPage).mock.calls).toEqual([
+      [SPACE_ID, null, 500],
+      [SPACE_ID, "c".repeat(64), 500],
+    ]);
+    expect(store.getState().entries[scopedMembersKey(SPACE_ID)]).toMatchObject({
+      status: "ready",
+      members: [...firstPage, onScreen],
+    });
+  });
+
+  it("reads only the first page when the row on screen is in it", async () => {
+    const store = createScopedSpaceQueryStore();
+    const firstPage = [row("1"), row("2")];
+    store.getState().replace(scopedMembersKey(SPACE_ID), {
+      kind: "members",
+      spaceId: SPACE_ID,
+      status: "ready",
+      members: firstPage,
+      requestGeneration: 1,
+      errorCode: null,
+    });
+    rememberScopedMemberOnScreen(SPACE_ID, firstPage[1]!.accountId);
+    vi.mocked(scopedSpaceMembersPage).mockResolvedValueOnce({
+      members: firstPage,
+      next: "c".repeat(64),
+      total: 3,
+    });
+
+    await fetchScopedSpaceMembers(store, SPACE_ID);
+
+    expect(scopedSpaceMembersPage).toHaveBeenCalledExactlyOnceWith(SPACE_ID, null, 500);
+  });
+
   it("reads again a card that changed while the next page loaded, once the page is in", async () => {
     const store = createScopedSpaceQueryStore();
     await loaded(store, [row("1")]);
@@ -429,7 +493,7 @@ describe("fetchScopedSpaceRoles", () => {
 
   it("writes the Space's roles keyed by spaceId and keeps them through a failed refresh", async () => {
     const store = createScopedSpaceQueryStore();
-    vi.mocked(scopedSpaceRoles).mockResolvedValue({ roles: [moderators] });
+    vi.mocked(scopedSpaceRoles).mockResolvedValue({ roles: [moderators], offers: [] });
     await fetchScopedSpaceRoles(store, SPACE_ID);
     expect(scopedSpaceRoles).toHaveBeenCalledWith(SPACE_ID);
     expect(store.getState().entries[scopedRolesKey(SPACE_ID)]).toMatchObject({
@@ -465,6 +529,7 @@ describe("fetchScopedSpaceRoles", () => {
       spaceId: SPACE_ID,
       status: "ready",
       roles: [moderators],
+      offers: [],
       requestGeneration: 1,
       errorCode: null,
     });
@@ -484,16 +549,16 @@ describe("fetchScopedSpaceRoles", () => {
 
   it("never lets a late response overwrite the roles a newer fetch wrote", async () => {
     const store = createScopedSpaceQueryStore();
-    const stale = deferred<{ roles: ScopedRoleSummary[] }>();
-    const fresh = deferred<{ roles: ScopedRoleSummary[] }>();
+    const stale = deferred<ScopedSpaceRolesResponse>();
+    const fresh = deferred<ScopedSpaceRolesResponse>();
     vi.mocked(scopedSpaceRoles).mockReturnValueOnce(stale.promise);
     vi.mocked(scopedSpaceRoles).mockReturnValueOnce(fresh.promise);
 
     const staleCall = fetchScopedSpaceRoles(store, SPACE_ID);
     const freshCall = fetchScopedSpaceRoles(store, SPACE_ID);
-    fresh.resolve({ roles: [] });
+    fresh.resolve({ roles: [], offers: [] });
     await freshCall;
-    stale.resolve({ roles: [moderators] });
+    stale.resolve({ roles: [moderators], offers: [] });
     await staleCall;
 
     expect(store.getState().entries[scopedRolesKey(SPACE_ID)]).toMatchObject({

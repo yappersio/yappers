@@ -1,3 +1,4 @@
+use hub_core::sync::LockExt;
 use std::sync::{Arc, atomic::Ordering};
 
 use hub_app::{
@@ -18,8 +19,8 @@ use crate::network::DesktopFriendNetworkError;
 #[cfg(test)]
 use super::enter_network_operation_gate;
 use super::{
-    AppSnapshot, DesktopState, DesktopStateError, StartupAccount, encode_id, lock_unpoisoned,
-    now_ms, parse_request_id,
+    AppSnapshot, DesktopState, DesktopStateError, StartupAccount, encode_id, now_ms,
+    parse_request_id,
 };
 
 pub(super) const MAX_FRIEND_INVITE_INPUT_BYTES: usize = 4 * 1024;
@@ -252,7 +253,7 @@ impl DesktopState {
         {
             gate.enter().await;
         }
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.network_operation_is_current(context) {
             return Err(DesktopStateError::FriendNetworkUnavailable);
         }
@@ -265,7 +266,7 @@ impl DesktopState {
             );
         }
         let Some(report) = result.map_err(|error| {
-            let cleared = lock_unpoisoned(&self.friend_invite).take().is_some();
+            let cleared = self.friend_invite.lock_unpoisoned().take().is_some();
             if allow_network_start || cleared {
                 self.revision.fetch_add(1, Ordering::AcqRel);
             }
@@ -405,7 +406,7 @@ impl DesktopState {
             gates.before_commit.clone()
         })
         .await;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.network_operation_is_current(context) {
             return Err(DesktopStateError::FriendNetworkUnavailable);
         }
@@ -480,7 +481,7 @@ impl DesktopState {
             gates.before_commit.clone()
         })
         .await;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.network_operation_is_current(context) {
             return Err(DesktopStateError::FriendNetworkUnavailable);
         }

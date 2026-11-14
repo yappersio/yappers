@@ -2,6 +2,7 @@
 //! builds it (code review C20, moved from `state.rs` unchanged).
 
 use super::*;
+use hub_core::sync::LockExt;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -138,6 +139,20 @@ pub(super) fn recovery_required_snapshot(
     })
 }
 
+/// The restore-status DTO's name for an incomplete restore's reason; the ready account snapshot
+/// reports the same name while the mailbox catches up.
+pub(crate) fn account_restore_reason_code(reason: hub_app::AccountRestoreReason) -> &'static str {
+    match reason {
+        hub_app::AccountRestoreReason::MailboxUnavailable => "mailbox_unavailable",
+        hub_app::AccountRestoreReason::HistoryNotFound => "history_not_found",
+        hub_app::AccountRestoreReason::Unsupported => "unsupported",
+        hub_app::AccountRestoreReason::InvalidHistory => "invalid_history",
+        hub_app::AccountRestoreReason::DiscoveryUnavailable => "discovery_unavailable",
+        hub_app::AccountRestoreReason::ActivationFailed => "activation_failed",
+        hub_app::AccountRestoreReason::DeviceLimit => "device_limit",
+    }
+}
+
 impl DesktopState {
     pub(super) fn restore_snapshot(
         &self,
@@ -175,15 +190,7 @@ impl DesktopState {
                     | hub_app::AccountRestorePhase::Ready => "activating",
                     hub_app::AccountRestorePhase::Incomplete => "incomplete",
                 },
-                reason: status.reason.map(|reason| match reason {
-                    hub_app::AccountRestoreReason::MailboxUnavailable => "mailbox_unavailable",
-                    hub_app::AccountRestoreReason::HistoryNotFound => "history_not_found",
-                    hub_app::AccountRestoreReason::Unsupported => "unsupported",
-                    hub_app::AccountRestoreReason::InvalidHistory => "invalid_history",
-                    hub_app::AccountRestoreReason::DiscoveryUnavailable => "discovery_unavailable",
-                    hub_app::AccountRestoreReason::ActivationFailed => "activation_failed",
-                    hub_app::AccountRestoreReason::DeviceLimit => "device_limit",
-                }),
+                reason: status.reason.map(account_restore_reason_code),
                 // A persisted deadline cannot establish a live native retry owner.
                 retrying: status.retrying && self.restore_status_is_owned(&status),
                 start_empty: self.app.account_restore_start_empty_requested(),
@@ -223,7 +230,7 @@ impl DesktopState {
                     &self.app,
                     account,
                     now_ms()?,
-                    lock_unpoisoned(&self.friend_invite).clone(),
+                    self.friend_invite.lock_unpoisoned().clone(),
                     self.joiner_pairing_snapshot()?,
                     &self.device_book,
                 )?

@@ -12,10 +12,11 @@ use super::{
     },
     clean_images,
     dm_attachments::DmAttachmentErrorKind,
-    lock_unpoisoned, now_ms,
+    now_ms,
     scoped_spaces::ScopedErrorKind,
 };
 use hub_app::{CLEAN_IMAGE_INLINE_EDGE, attachment_inline_image_is_bounded};
+use hub_core::sync::LockExt;
 
 /// The clean copy of an inline GIF or WebP: a GIF as a fresh animation
 /// within the frame budget (or its first frame, past it), a static WebP after
@@ -88,12 +89,14 @@ impl DesktopState {
             .event_account_id()
             .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
         {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             if !self.device_unlock_binding_is_current(&binding) {
                 return Err(DesktopStateError::SpaceAttachmentSelectionInvalid);
             }
         }
-        let selected = lock_unpoisoned(&self.attachment_selections)
+        let selected = self
+            .attachment_selections
+            .lock_unpoisoned()
             .thumbnail_file(
                 &selection_token,
                 account,
@@ -118,13 +121,15 @@ impl DesktopState {
                 Ok(result) => result,
                 Err(_) => return Ok(None),
             };
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.device_unlock_binding_is_current(&binding)
             || self.event_account_id() != Some(account)
         {
             return Err(DesktopStateError::SpaceAttachmentSelectionInvalid);
         }
-        let current = lock_unpoisoned(&self.attachment_selections)
+        let current = self
+            .attachment_selections
+            .lock_unpoisoned()
             .thumbnail_file(
                 &selection_token,
                 account,
@@ -164,7 +169,7 @@ impl DesktopState {
             .await
             .map_err(|_| DesktopStateError::StateUnavailable)?;
         {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             if !self.device_unlock_binding_is_current(&binding)
                 || self.event_account_id() != Some(account)
             {
@@ -176,7 +181,7 @@ impl DesktopState {
             drop(permit);
             // The attachment is immutable; its authority is not: check it again.
             self.stored_thumbnail_plaintext(target, true).await?;
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             if !self.device_unlock_binding_is_current(&binding)
                 || self.event_account_id() != Some(account)
             {
@@ -241,7 +246,7 @@ impl DesktopState {
             Some((_, image)) => clean_images::remember(key, image.clone(), 0, 0),
             None => clean_images::remember_failure(key),
         }
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.device_unlock_binding_is_current(&binding)
             || self.event_account_id() != Some(account)
         {

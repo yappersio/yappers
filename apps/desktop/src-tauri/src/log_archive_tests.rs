@@ -64,6 +64,42 @@ fn archive_content_scan_removes_messages_keys_and_tokens_from_every_log() {
     }
 }
 
+/// PRIV-4: the 8-hex contact ids in one export become stable pseudonyms
+/// across its files, and no such id survives.
+#[test]
+fn exported_contact_ids_become_per_export_pseudonyms() {
+    let logs = [
+        (
+            "app.log".to_owned(),
+            "INFO hub_app: peer 3f2a91bc and peer 3f2a91bc, other 00112233\n".to_owned(),
+        ),
+        (
+            "app.1.log".to_owned(),
+            "WARN hub_app: peer 3f2a91bc reconnected\n".to_owned(),
+        ),
+    ];
+    let report = "Diagnostics\n  device 3f2a91bc\n  contact 00112233\n";
+    let mut bytes = Cursor::new(Vec::new());
+    write_archive(&mut bytes, &input(), &logs, Some(report)).unwrap();
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes.into_inner())).unwrap();
+    let mut texts = Vec::new();
+    for name in ["diagnostics.txt", "app.log", "app.1.log"] {
+        let mut text = String::new();
+        zip.by_name(name)
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert!(!text.contains("3f2a91bc"), "{name} leaked an id");
+        assert!(!text.contains("00112233"), "{name} leaked an id");
+        texts.push(text);
+    }
+    assert_eq!(texts[0].matches("[id:1]").count(), 1);
+    assert_eq!(texts[0].matches("[id:2]").count(), 1);
+    assert_eq!(texts[1].matches("[id:1]").count(), 2);
+    assert_eq!(texts[1].matches("[id:2]").count(), 1);
+    assert_eq!(texts[2].matches("[id:1]").count(), 1);
+}
+
 #[test]
 fn export_metadata_rejects_free_text_and_unknown_fields() {
     for json in [

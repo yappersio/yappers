@@ -155,7 +155,7 @@ export const inviteFlowMessages: MessageCatalog["inviteFlow"] = {
     qr: (code: string) => `${code} için QR`,
     revoke: "Kodu iptal et",
     revokeTitle: "Davet kodu iptal edilsin mi?",
-    revokeDetail: "Birkaç dakika içinde çalışmaz olur. Yenisini oluşturabilirsin.",
+    revokeDetail: "Artık kimseyi kabul etmez. Yenisini oluşturabilirsin.",
     revokeConfirm: "Kodu iptal et",
     revoked: "Kod iptal edildi.",
     newCode: "Yeni kod",

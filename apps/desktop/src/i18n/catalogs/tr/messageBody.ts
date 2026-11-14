@@ -1,3 +1,4 @@
+import { commandErrorMessage } from "../../commandErrors";
 import type { MessageCatalog } from "../../types";
 
 /** Bir mesajın metninin görünümü (test turu 1, dalga 4): biçimlendirme, bağlantılar, anmalar, Space davet kartları, bağlantı önizlemeleri ve yanıtın alıntıladığı satır; bir de bağlantıları ve önizlemeleri yöneten Ayarlar > Gizlilik grubu. */
@@ -112,6 +113,10 @@ export const messageBodyMessages: MessageCatalog["messageBody"] = {
     previews: "Önizlemeleri yükle",
     previewsDescription:
       "Görselleri, başlıkları ve davet bilgilerini gösterir. Siteler IP adresini görebilir.",
+    previewsPrivate:
+      "Gizli modda bağlantı önizlemeleri kapalı. Yüklemek için Standart'a geç.",
+    previewsUnavailable: "Bağlantı önizleme ayarları okunamadı.",
+    previewsSaveFailed: (code: string): string => commandErrorMessage("tr", code),
     trustedTitle: "Güvenilen siteler",
     trustedDescription: "Bu sitelere giden bağlantılar sormadan açılır.",
     trustedEmpty: "Güvenilen site yok. Bir bağlantı açarken “Güven”i seçebilirsin.",

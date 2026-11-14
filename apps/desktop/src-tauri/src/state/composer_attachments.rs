@@ -139,7 +139,7 @@ pub enum PasteProgress {
 pub const PASTED_HEADER: &str = "x-yappers-paste";
 
 /// The most bytes one piece of a paste carries (the page sends 512 KiB).
-const PASTED_PIECE_MAX_BYTES: usize = 1024 * 1024;
+pub(crate) const PASTED_PIECE_MAX_BYTES: usize = 1024 * 1024;
 
 /// How many pastes may be arriving at once; a newer one ends the oldest.
 const PENDING_PASTES_KEPT: usize = 4;
@@ -1009,6 +1009,35 @@ mod tests {
         state.grant_dropped_paths(std::slice::from_ref(&dropped));
         assert!(add(vec![dropped]).is_ok());
         assert!(refused(add(vec![secret])));
+    }
+
+    #[tokio::test]
+    async fn a_poisoned_dropped_paths_set_refuses_a_stale_grant() {
+        let (_directory, state) = ready_state().await;
+        let outside = tempfile::tempdir().unwrap();
+        let path = outside.path().join("report.pdf");
+        std::fs::write(&path, b"report").unwrap();
+
+        // A panic between a grant's insert and its use poisons the set with the
+        // path still in it. The grant is stale, so it must never be honoured.
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut granted = state
+                .dropped_paths
+                .lock()
+                .expect("the grant set starts unpoisoned");
+            granted.grant(std::slice::from_ref(&path));
+            panic!("panic with the path granted");
+        }));
+        assert!(poisoned.is_err());
+        assert!(state.dropped_paths.lock().is_err());
+
+        // Granting again after the poison is refused, and using the stale grant
+        // fails closed instead of adding the path.
+        state.grant_dropped_paths(std::slice::from_ref(&path));
+        let error = state
+            .add_dropped_dm_attachments(peer(), None, vec![path])
+            .unwrap_err();
+        assert!(matches!(error, DesktopStateError::StateUnavailable));
     }
 
     #[test]

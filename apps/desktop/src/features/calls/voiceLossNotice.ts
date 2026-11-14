@@ -129,6 +129,15 @@ export function watchVoiceLoss(deps: VoiceLossDependencies): () => void {
     joined = null;
     // A join or a leave of this device ends the channel by the person's own doing.
     if (session.pending === "leave" || session.pending === "join") return;
+    // V1: the backend ended the call after its links stayed down; say exactly that once.
+    if (session.voice?.call.notice === "connection_lost") {
+      deps.notify({
+        tone: "warning",
+        title: deps.messages().calls.noticeVoiceConnectionLost,
+        dedupeKey: `voice-connection-lost:${lost.spaceId}:${lost.channelId}`,
+      });
+      return;
+    }
     void tell(lost);
   }
 

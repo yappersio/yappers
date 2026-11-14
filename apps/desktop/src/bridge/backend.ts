@@ -20,6 +20,7 @@ export {
   removeFriend,
 } from "./contactsBridge";
 
+import { encodeBase64 } from "./base64";
 import { BridgeValidationError } from "./commandErrors";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -92,6 +93,13 @@ export interface AccountRestoreStatus {
   };
 }
 
+/** A ready account whose mailbox part still catches up after a restore handoff. */
+export interface MailboxRecovery {
+  retrying: boolean;
+  /** Why it is incomplete, as the restore status names it. */
+  reason: (typeof ACCOUNT_RESTORE_REASONS)[number] | null;
+}
+
 export type AccountSnapshot =
   | { state: "uninitialized"; pairing: JoinerPairingSnapshot | null }
   | {
@@ -106,7 +114,7 @@ export type AccountSnapshot =
       isAdmin: boolean;
       backupPending: boolean;
       /** Incomplete hosted recovery; local account actions remain available. */
-      mailboxRecovery?: { retrying: boolean } | null;
+      mailboxRecovery?: MailboxRecovery | null;
     }
   | {
       state: "recovery_required";
@@ -894,14 +902,6 @@ function profileAvatarInput(
     case "set":
       return { kind: "set", avatarBase64: encodeBase64(avatar.bytes) };
   }
-}
-
-function encodeBase64(bytes: Uint8Array): string {
-  let binary = "";
-  for (let offset = 0; offset < bytes.byteLength; offset += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-  }
-  return btoa(binary);
 }
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;

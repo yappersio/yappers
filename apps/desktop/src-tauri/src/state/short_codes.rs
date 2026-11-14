@@ -23,9 +23,10 @@
 //! registry's round trips (R-DESK-2): it takes the short-code client under
 //! that lock and publishes or resolves after releasing it.
 
+use hub_core::sync::LockExt;
 use std::{
     future::Future,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -187,10 +188,7 @@ async fn previewed_or_resolved<T: Clone>(
     now: Instant,
     resolve: impl Future<Output = Result<(AccountId, T), DesktopStateError>>,
 ) -> Result<T, DesktopStateError> {
-    let previewed = previews
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .reuse(code, expected, now);
+    let previewed = previews.lock_unpoisoned().reuse(code, expected, now);
     if let Some(resolved) = previewed {
         return Ok(resolved);
     }
@@ -276,7 +274,7 @@ impl DesktopState {
     pub async fn current_friend_short_code(
         &self,
     ) -> Result<CurrentFriendShortCodeResponse, DesktopStateError> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let super::StartupAccount::Ready(identity) = self.ready_account()? else {
             return Err(DesktopStateError::FriendNetworkUnavailable);
         };
@@ -293,7 +291,7 @@ impl DesktopState {
 
     /// Refuses unless an account is ready.
     async fn require_ready_account(&self) -> Result<(), DesktopStateError> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account().map(|_| ())
     }
 
@@ -480,19 +478,52 @@ impl DesktopState {
 
     /// Stops sharing the Space code `code` and retires it: once the
     /// retirement is written (started at once while the network runs, else at
-    /// the republisher's next pass) the code reads as not found.
+    /// the republisher's next pass) the code reads as not found. The invite or
+    /// join link it stands for is revoked in the Space in the same call, so a
+    /// joiner still holding the code's old resolution is refused by the
+    /// Space's own admission check instead of joining.
     pub async fn revoke_space_short_code(
         &self,
         code: String,
     ) -> Result<RevokeSpaceShortCodeResponse, DesktopStateError> {
         let code = PermanentCode::parse(&code).map_err(|_| DesktopStateError::CodeMalformed)?;
-        let revoked = self
+        let now = now_ms()?;
+        let Some(shared) = self
             .app
             .short_codes()
-            .revoke_space_code(&code)
-            .map_err(map_short_code_use_error)?;
-        self.retire_forgotten_codes().await;
-        Ok(RevokeSpaceShortCodeResponse { revoked })
+            .space_code(&code, now)
+            .map_err(map_short_code_use_error)?
+        else {
+            return Ok(RevokeSpaceShortCodeResponse { revoked: false });
+        };
+        let space_id = encode_id(shared.room_id.as_bytes());
+        let outcome = if let Some(invite_operation_id) = shared.invite_operation_id {
+            self.scoped_cancel_invite(space_id, encode_id(invite_operation_id.as_bytes()))
+                .await
+                .map(|_| ())
+        } else if let Some(link_operation_id) = shared.join_link_operation_id {
+            self.scoped_revoke_join_link(space_id, encode_id(link_operation_id.as_bytes()))
+                .await
+                .map(|_| ())
+        } else {
+            // No underlying record to revoke: only the code itself goes.
+            self.app
+                .short_codes()
+                .revoke_space_code(&code)
+                .map_err(map_short_code_use_error)?;
+            self.retire_forgotten_codes().await;
+            Ok(())
+        };
+        if let Err(error) = outcome {
+            // The target may be gone already (revoked on another device): the code still stops
+            // being shared here, and the target's own error is the one the person sees.
+            if let Err(forget_error) = self.app.short_codes().revoke_space_code(&code) {
+                tracing::warn!(?forget_error, "the unrevoked Space code was not forgotten");
+            }
+            self.retire_forgotten_codes().await;
+            return Err(error);
+        }
+        Ok(RevokeSpaceShortCodeResponse { revoked: true })
     }
 
     /// Starts writing the retirement of the Space codes just forgotten,
@@ -536,10 +567,12 @@ impl DesktopState {
                 request_work_bits,
             } => {
                 let account = friend_invite_account(&invite)?;
-                self.friend_code_previews
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remember(&code, account, (invite, request_work_bits), Instant::now());
+                self.friend_code_previews.lock_unpoisoned().remember(
+                    &code,
+                    account,
+                    (invite, request_work_bits),
+                    Instant::now(),
+                );
                 ResolvedShortCodeResponse::Friend {
                     account_id: encode_id(account.as_bytes()),
                     display_name,
@@ -790,6 +823,7 @@ mod member_and_preview_tests {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+    use crate::state::ScopedErrorKind;
 
     #[tokio::test]
     async fn current_friend_code_peek_refuses_without_a_ready_account() {
@@ -851,6 +885,151 @@ mod tests {
             Err(DesktopStateError::ShortCodeFailed)
         ));
         assert_eq!(std::fs::read(path).unwrap(), old);
+    }
+
+    /// A revoked Space code also revokes the join link it stands for: the Space's own admission
+    /// then refuses a joiner that kept the code's old resolution, and a fresh resolution reads
+    /// as not found once the retirement is written.
+    #[tokio::test]
+    async fn revoking_a_space_code_revokes_its_link_and_stops_a_cached_resolution() {
+        use hub_net::short_code_registry::MemoryShortCodeRegistry;
+        use tokio::time::timeout;
+
+        use crate::network::DesktopNetworkConfig;
+
+        async fn step<T>(name: &str, future: impl std::future::Future<Output = T>) -> T {
+            timeout(std::time::Duration::from_secs(90), future)
+                .await
+                .unwrap_or_else(|_| panic!("{name} did not end within 90 s"))
+        }
+
+        let owner_directory = tempfile::tempdir().unwrap();
+        let owner = DesktopState::open_with_network(
+            Some(owner_directory.path()),
+            Some(DesktopNetworkConfig::local()),
+        )
+        .unwrap();
+        owner.create_account().await.unwrap();
+        step("owner network", owner.start_network()).await.unwrap();
+        let registry: Arc<dyn hub_net::short_code_registry::ShortCodeRegistry> =
+            Arc::new(MemoryShortCodeRegistry::default());
+        owner.app.short_codes().use_registry(Arc::clone(&registry));
+
+        let created = step(
+            "create Space",
+            owner.scoped_create_space("Revocable Space".to_owned()),
+        )
+        .await
+        .unwrap();
+        let space_id = serde_json::to_value(created).unwrap()["spaceId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        step(
+            "open join policy",
+            owner.scoped_set_join_policy(space_id.clone(), "open".to_owned()),
+        )
+        .await
+        .unwrap();
+        let join = step(
+            "create join link",
+            owner.scoped_create_join_link(space_id.clone(), None, None, false),
+        )
+        .await
+        .unwrap();
+        let join = serde_json::to_value(join).unwrap();
+        let link_text = join["linkText"].as_str().unwrap().to_owned();
+        let link_operation_id = join["linkOperationId"].as_str().unwrap().to_owned();
+        let code = step(
+            "create code",
+            owner.space_join_link_code(space_id.clone(), link_operation_id.clone()),
+        )
+        .await
+        .unwrap();
+
+        let joiner_directory = tempfile::tempdir().unwrap();
+        let joiner = DesktopState::open_with_network(
+            Some(joiner_directory.path()),
+            Some(DesktopNetworkConfig::local()),
+        )
+        .unwrap();
+        joiner.create_account().await.unwrap();
+        step("joiner network", joiner.start_network())
+            .await
+            .unwrap();
+        joiner.app.short_codes().use_registry(Arc::clone(&registry));
+        // The joiner sees the code before the revoke: this is the resolution it keeps.
+        assert!(matches!(
+            step(
+                "resolve before revoke",
+                joiner.resolve_short_code(code.code.clone()),
+            )
+            .await
+            .unwrap(),
+            ResolvedShortCodeResponse::SpaceJoin { .. }
+        ));
+
+        assert!(
+            step(
+                "revoke code",
+                owner.revoke_space_short_code(code.code.clone()),
+            )
+            .await
+            .unwrap()
+            .revoked
+        );
+        let links = step("list links", owner.scoped_join_links(space_id.clone()))
+            .await
+            .unwrap();
+        let links = serde_json::to_value(links).unwrap();
+        assert!(
+            links["links"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|link| link["linkOperationId"] != link_operation_id),
+            "the revoked code's link is still listed: {links}"
+        );
+
+        // The cached resolution names the now-revoked link; the Space's admission refuses it.
+        assert!(matches!(
+            step(
+                "cached join",
+                joiner.scoped_redeem_join_link(link_text, Some("Bob".to_owned()), None),
+            )
+            .await,
+            Err(DesktopStateError::Scoped(
+                ScopedErrorKind::JoinLinkUnavailable
+            ))
+        ));
+
+        // Once the retirement is written, a fresh joiner does not find the code at all.
+        step(
+            "retire",
+            owner
+                .short_code_client()
+                .await
+                .unwrap()
+                .retire_pending(now_ms().unwrap()),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            step(
+                "fresh join",
+                joiner.join_space_by_code(
+                    code.code.clone(),
+                    Some("Bob".to_owned()),
+                    None,
+                    space_id.clone(),
+                ),
+            )
+            .await,
+            Err(DesktopStateError::CodeNotFound)
+        ));
+
+        step("owner shutdown", owner.shutdown_network()).await;
+        step("joiner shutdown", joiner.shutdown_network()).await;
     }
 }
 

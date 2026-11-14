@@ -35,6 +35,7 @@ export const INBOX_KINDS = {
   joinDeclined: { category: "spaces", default: true, os: "on" },
   spaceInvite: { category: "spaces", default: true, os: "on", action: "invite" },
   roleChanged: { category: "spaces", default: true, os: "on" },
+  ownershipOffered: { category: "spaces", default: true, os: "on" },
   spaceRemoved: { category: "spaces", default: true, os: "on" },
   mention: { category: "messages", default: true, os: "on" },
   reply: { category: "messages", default: true, os: "on" },

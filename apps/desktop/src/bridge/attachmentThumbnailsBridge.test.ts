@@ -15,7 +15,7 @@ const png = (width = 128, height = 64, length = 33) => {
   view.setUint32(8, 13);
   bytes.set([0x49, 0x48, 0x44, 0x52], 12);
   view.setUint32(16, width);
-  view.setUint32(20, height);
+  if (length >= 24) view.setUint32(20, height);
   return bytes.buffer;
 };
 beforeEach(() => vi.mocked(invoke).mockReset());

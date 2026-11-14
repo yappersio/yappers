@@ -127,6 +127,7 @@ pub mod sparse_merkle;
 pub mod stream;
 pub mod stream_resume;
 pub mod stream_session;
+pub mod sync;
 pub mod time;
 pub mod typing_signal;
 mod validation;

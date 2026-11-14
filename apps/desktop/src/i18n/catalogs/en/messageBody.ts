@@ -1,3 +1,4 @@
+import { commandErrorMessage } from "../../commandErrors";
 /**
  * How a message's text shows (test round 1, wave 4): the markup, links, mentions, Space invitation
  * cards, link embeds and the line a reply quotes, and the Settings > Privacy group that governs
@@ -116,6 +117,10 @@ export const messageBodyMessages = {
     previews: "Load link previews",
     previewsDescription:
       "Shows images, titles and invite details. Sites can see your IP.",
+    previewsPrivate:
+      "Link previews are off in Private mode. Switch to Standard to load them.",
+    previewsUnavailable: "Link preview settings couldn't be read.",
+    previewsSaveFailed: (code: string): string => commandErrorMessage("en", code),
     trustedTitle: "Trusted sites",
     trustedDescription: "Links to these sites open without asking.",
     trustedEmpty: "No trusted sites yet. Choose “Trust” when a link asks to open.",

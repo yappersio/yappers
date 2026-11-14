@@ -2,8 +2,9 @@
 // right-side members panel draws, with a search field and the panel's virtualized list. The
 // list was missing by design: the section only held the owner line and a bare transfer picker.
 // Every row action reuses the members panel's existing commands: roles (behind `useConfirm`),
-// kick and ban (`useScopedModeration`), and the owner's typed-name transfer. The old bare
-// transfer input is gone; transfer is an owner-only row action.
+// kick and ban (`useScopedModeration`), and the owner's typed-name ownership offer. The old bare
+// transfer input is gone; offering is an owner-only row action, and the open offer waits here
+// with its Withdraw action.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
@@ -20,6 +21,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { MobileMembers } from "../../mobile/MobileMembers";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
+import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
@@ -29,6 +31,7 @@ import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
+import { useRootPassword } from "../lock/useRootPassword";
 import { openPersonProfile } from "../profile/PersonProfileModal";
 
 import { memberMenuItems } from "./memberRowActions";
@@ -45,11 +48,12 @@ import { memberStatus, useMinuteNow, type MemberRowContext } from "./ScopedMembe
 import { ScopedMemberSections } from "./ScopedMemberSections";
 import { SectionHead } from "./ScopedMemberPanel";
 import { useScopedModeration } from "./ScopedModerationDialog";
-import { useScopedOwnershipTransfer } from "./ScopedOwnershipTransfer";
+import { useScopedOwnershipOffer } from "./ScopedOwnershipOffer";
+import { withdrawScopedOwnershipOfferAction } from "./scopedRoleActions";
 import type { ScopedActionResult } from "./scopedSpaceActions";
 import { useScopedNaming } from "./useScopedNaming";
 import { useMemberSearch } from "./useMemberSearch";
-import { useScopedMemberPaging } from "./scopedMemberPaging";
+import { rememberScopedMemberOnScreen, useScopedMemberPaging } from "./scopedMemberPaging";
 import {
   fetchScopedSpaceMembers,
   fetchScopedSpaceModeration,
@@ -112,6 +116,9 @@ export function ScopedSpaceMembersSection({
   const paging = useScopedMemberPaging(spaceId);
   const loadedMembers = membersEntry?.kind === "members" ? membersEntry.members : NO_MEMBERS;
   const roles = rolesEntry?.kind === "roles" ? rolesEntry.roles : NO_ROLES;
+  const openOffer = rolesEntry?.kind === "roles"
+    ? (rolesEntry.offers.find((offer) => offer.byMe) ?? null)
+    : null;
 
   useEffect(() => {
     void fetchScopedSpaceMembers(scopedSpaceQueryStore, spaceId);
@@ -175,7 +182,9 @@ export function ScopedSpaceMembersSection({
     [permissions, reported],
   );
   const moderate = useScopedModeration(spaceId);
-  const transfer = useScopedOwnershipTransfer(spaceId, spaceName);
+  const transfer = useScopedOwnershipOffer(spaceId, spaceName);
+  const password = useRootPassword(accountId);
+  const [withdrawing, setWithdrawing] = useState(false);
   const personPresenceOf = usePersonPresenceLookup(accountId);
   const nowMs = useMinuteNow();
   const standing = useMemo(
@@ -251,6 +260,7 @@ export function ScopedSpaceMembersSection({
     askedCards.current = new Set();
   }, [spaceId]);
   const onShown = useCallback((accountIds: string[], nearEnd: boolean) => {
+    rememberScopedMemberOnScreen(spaceId, accountIds[0] ?? null);
     const wanted = accountIds.filter((id) => id !== accountId && !askedCards.current.has(id));
     for (let at = 0; at < wanted.length; at += SCOPED_MEMBER_CARDS_PER_REQUEST) {
       const chunk = wanted.slice(at, at + SCOPED_MEMBER_CARDS_PER_REQUEST);
@@ -272,6 +282,24 @@ export function ScopedSpaceMembersSection({
 
   const statusOf = (view: MemberView) =>
     memberStatus(view, context, personPresenceOf, localeTag, admin, nowMs).status;
+  const offerName = openOffer === null ? "" : scopedAuthor(openOffer.heirAccountId, naming).name;
+
+  async function withdrawOffer() {
+    if (openOffer === null || withdrawing) return;
+    const secret = await password.request();
+    if (secret === null) return;
+    setWithdrawing(true);
+    const result = await withdrawScopedOwnershipOfferAction(
+      scopedSpaceQueryStore,
+      spaceId,
+      openOffer.offerId,
+      secret,
+    );
+    setWithdrawing(false);
+    toast.show(result.ok
+      ? { tone: "positive", title: text.offerWithdrawn }
+      : { tone: "danger", title: text.errorMessage(result.errorCode) });
+  }
 
   return (
     <div data-scope="space-settings" data-part="section-body"
@@ -307,11 +335,32 @@ export function ScopedSpaceMembersSection({
           )}
         </span>
       </div>
+      {openOffer !== null && (
+        <div data-scope="space-ownership" data-part="offer"
+          className="hub-has-scope hub-scope-space-ownership hub-has-part hub-part-offer"
+        >
+          <span data-scope="space-ownership" data-part="offer-text"
+            className="hub-has-scope hub-scope-space-ownership hub-has-part hub-part-offer-text"
+          >
+            {text.offeredToWaiting(offerName)}
+          </span>
+          <HubButton
+            type="button"
+            variant="secondary"
+            size="sm"
+            busy={withdrawing}
+            disabled={withdrawing}
+            onClick={() => void withdrawOffer()}
+          >
+            {text.offerWithdraw}
+          </HubButton>
+        </div>
+      )}
       {isOwner && alone && (
         <p data-scope="space-ownership" data-part="hint"
           className="hub-has-scope hub-scope-space-ownership hub-has-part hub-part-hint"
         >
-          {admin.transferNobody}
+          {admin.offerNobody}
         </p>
       )}
 
@@ -416,6 +465,7 @@ export function ScopedSpaceMembersSection({
         </div>
       )}
       {transfer.dialog}
+      {password.prompt}
     </div>
   );
 }

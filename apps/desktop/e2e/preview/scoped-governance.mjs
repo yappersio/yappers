@@ -198,7 +198,14 @@ export function governanceHandlers(context) {
   return {
     scoped_space_roles(args) {
       const space = context.memberSpace(args.spaceId);
+      const local = context.localAccountId();
       return {
+        offers: space.ownershipOffers.map((offer) => ({
+          offerId: offer.offerId,
+          heirAccountId: offer.heirAccountId,
+          mine: offer.heirAccountId === local,
+          byMe: offer.offeringAccountId === local,
+        })),
         roles: space.roles.map((candidate) => ({
           roleId: candidate.roleId,
           name: candidate.name,
@@ -298,6 +305,54 @@ export function governanceHandlers(context) {
       member.isAdmin = false;
       context.invalidate(scope.space(space.spaceId));
       return { operationIds: [context.nextId("admin-removal")] };
+    },
+    // ADR 0063: the owner offers the Space to a current member; one offer stays open at a time.
+    scoped_offer_ownership(args) {
+      const space = context.memberSpace(args.spaceId);
+      const local = context.localAccountId();
+      if (space.ownerAccountId !== local) refuse("scoped_ownership_offer_not_owner");
+      if (args.accountId === local) refuse("scoped_ownership_offer_self");
+      const member = subject(space, args.accountId);
+      space.ownershipOffers = space.ownershipOffers.filter(
+        (offer) => offer.offeringAccountId !== local,
+      );
+      const offerId = context.nextId("ownership-offer");
+      space.ownershipOffers.push({
+        offerId,
+        offeringAccountId: local,
+        heirAccountId: member.accountId,
+      });
+      // An heir that is no Admin is appointed one first (ADR 0063).
+      member.isAdmin = true;
+      context.invalidate(scope.spaceList(), scope.space(space.spaceId));
+      return { operationId: offerId };
+    },
+    // ADR 0063: the heir accepts the open offer and becomes the owner.
+    scoped_accept_ownership(args) {
+      const space = context.memberSpace(args.spaceId);
+      const local = context.localAccountId();
+      const offer = space.ownershipOffers.find(
+        (candidate) => candidate.offerId === args.offerId && candidate.heirAccountId === local,
+      );
+      if (offer === undefined) refuse("scoped_ownership_offer_closed");
+      space.ownershipOffers = space.ownershipOffers.filter((candidate) => candidate !== offer);
+      space.ownerAccountId = local;
+      context.invalidate(scope.spaceList(), scope.space(space.spaceId));
+      return { operationId: context.nextId("ownership-accepted") };
+    },
+    // ADR 0063: either side closes an open offer (withdraw, decline or step back).
+    scoped_close_ownership_offer(args) {
+      const space = context.memberSpace(args.spaceId);
+      const local = context.localAccountId();
+      const offer = space.ownershipOffers.find(
+        (candidate) =>
+          candidate.offerId === args.offerId &&
+          (candidate.offeringAccountId === local || candidate.heirAccountId === local),
+      );
+      if (offer === undefined) refuse("scoped_ownership_offer_closed");
+      space.ownershipOffers = space.ownershipOffers.filter((candidate) => candidate !== offer);
+      context.invalidate(scope.spaceList(), scope.space(space.spaceId));
+      return { operationId: context.nextId("ownership-offer-closed") };
     },
     // P-SPACE-AUTHZ section 4: a member nobody's role change took anything of has nothing to cut.
     scoped_cut_member_use(args) {

@@ -158,7 +158,10 @@ describe("DeviceInspector", () => {
 
     const noAdmin = render([LOCAL, REMOTE], "remote", { isAdmin: false });
     expect(byRole(noAdmin, "button", "Revoke device")).toBeNull();
-    expect(noAdmin).toContain("To revoke devices, first enable administration on this device.");
+    expect(noAdmin).toContain(
+      "To remove devices, enable administration on this device with your recovery words.",
+    );
+    expect(byRole(noAdmin, "button", "Enable admin")).not.toBeNull();
   });
 
   it("shows where a removal stands and offers Retry when it failed", () => {

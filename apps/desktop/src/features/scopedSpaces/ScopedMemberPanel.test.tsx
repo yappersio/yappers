@@ -373,6 +373,7 @@ describe("ScopedMemberPanel roles and Admins", () => {
     requestGeneration: 1,
     errorCode: null,
     spaceId: SPACE_ID,
+    offers: [],
     roles: [
       {
         roleId: MODERATORS_ROLE_ID,

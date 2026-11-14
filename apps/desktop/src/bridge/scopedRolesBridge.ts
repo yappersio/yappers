@@ -92,9 +92,22 @@ export interface ScopedRoleSummary extends ScopedRoleLook {
   memberCount: number;
 }
 
+/** One open offer of the Space's ownership (ADR 0063). */
+export interface ScopedOwnershipOffer {
+  /** The offer record's own operation id, which accepting or closing names. */
+  offerId: string;
+  heirAccountId: string;
+  /** Whether the local account is the heir the offer names. */
+  mine: boolean;
+  /** Whether the local account is the owner who made the offer. */
+  byMe: boolean;
+}
+
 export interface ScopedSpaceRolesResponse {
   /** Every role standing in the Space, in the Space's role order: the order the roles were defined in, the first highest. */
   roles: ScopedRoleSummary[];
+  /** Every open ownership offer (ADR 0063); the governance record carries no signing time. */
+  offers: ScopedOwnershipOffer[];
 }
 
 export interface ScopedDefineRoleResponse {
@@ -223,11 +236,33 @@ function parseScopedRoleSummary(value: unknown): ScopedRoleSummary {
   };
 }
 
+function parseScopedOwnershipOffer(value: unknown): ScopedOwnershipOffer {
+  const offer = record(value, "Scoped ownership offer");
+  exactKeys(
+    offer,
+    ["offerId", "heirAccountId", "mine", "byMe"],
+    "Scoped ownership offer",
+  );
+  assertScopedId(offer.offerId, "offerId");
+  assertScopedId(offer.heirAccountId, "heirAccountId");
+  assertBoolean(offer.mine, "Scoped ownership offer mine");
+  assertBoolean(offer.byMe, "Scoped ownership offer byMe");
+  return {
+    offerId: offer.offerId,
+    heirAccountId: offer.heirAccountId,
+    mine: offer.mine,
+    byMe: offer.byMe,
+  };
+}
+
 function parseScopedSpaceRolesResponse(value: unknown): ScopedSpaceRolesResponse {
   const response = record(value, "Scoped space roles response");
-  exactKeys(response, ["roles"], "Scoped space roles response");
+  exactKeys(response, ["roles", "offers"], "Scoped space roles response");
   const roles = array(response.roles, "Scoped space roles roles").map(parseScopedRoleSummary);
-  return { roles };
+  const offers = array(response.offers, "Scoped space roles offers").map(
+    parseScopedOwnershipOffer,
+  );
+  return { roles, offers };
 }
 
 function parseScopedDefineRoleResponse(value: unknown): ScopedDefineRoleResponse {
@@ -398,18 +433,6 @@ export async function scopedOfferOwnership(
     accountId,
     rootPassword: rootPassword ?? null,
   }).then(parseScopedOperationResponse);
-}
-
-/**
- * Interim for the UI lane: the one-step transfer is gone (ADR 0063); this
- * makes the offer. Replace its call sites with `scopedOfferOwnership`, then
- * delete it.
- */
-export async function scopedTransferOwnership(
-  spaceId: string,
-  accountId: string,
-): Promise<ScopedOperationResponse> {
-  return scopedOfferOwnership(spaceId, accountId);
 }
 
 /** The heir accepts the open offer `offerId` (ADR 0063), root-signed. */

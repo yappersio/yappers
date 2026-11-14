@@ -20,7 +20,7 @@ import { collectLinks, isOnlyAtom } from "../../shared/ui/composite/messageMarku
 import { planEmbeds } from "./embedModel";
 import { LinkEmbed } from "./LinkEmbed";
 import { useLinkOpener } from "./linkOpen";
-import { usePreviewsEnabled } from "./linkPolicyStore";
+import { usePreviewsEnabled } from "./linkPreviewsSettingsStore";
 import { useChannelMentionEnvironment, useMentionEnvironment } from "./mentionEnvironment";
 import { SpaceInviteCard } from "./SpaceInviteCard";
 import { SpaceLinkChip } from "./SpaceLinkChip";

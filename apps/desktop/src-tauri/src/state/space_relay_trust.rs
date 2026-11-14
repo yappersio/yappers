@@ -19,11 +19,12 @@ use super::{
     DesktopState, DesktopStateError, ScopedErrorKind, ScopedSpaceRelaysResponse, encode_id,
 };
 use hub_core::ids::RoomId;
+use hub_core::sync::LockExt;
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
+    sync::Mutex,
 };
 
 const FILE: &str = "space-relay-trust.json";
@@ -87,17 +88,14 @@ impl DesktopSpaceRelayTrust {
     }
 
     pub(super) fn current(&self) -> BTreeMap<RoomId, Vec<String>> {
-        self.rooms
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.rooms.lock_unpoisoned().clone()
     }
 
     /// Trusts `room`'s `relays` (canonical), or no longer with `None`. Turning trust off
     /// holds for this run even when the file could not be written; turning it on holds
     /// only once saved.
     fn save(&self, room: RoomId, relays: Option<Vec<String>>) -> Result<(), DesktopStateError> {
-        let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut rooms = self.rooms.lock_unpoisoned();
         let mut next = rooms.clone();
         let trusting = relays.is_some();
         match relays {
@@ -178,7 +176,7 @@ impl DesktopState {
         if *room.as_bytes() == [0; 32] {
             return Err(scoped_invalid_input());
         }
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         let rooms = self.app.scoped_rooms();
         if trusted {

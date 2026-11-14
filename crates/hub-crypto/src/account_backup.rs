@@ -12,9 +12,17 @@ use hub_core::{
     ids::{AccountId, IrohEndpointId},
     wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
 };
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{CryptoError, EntropySource, RootVaultSession};
+
+/// The plaintext is framed with its exact length and zero-padded to this
+/// bucket (SEC-8), so a small account's backup is as long as any other
+/// account's in the same bucket and the encrypted file does not count its
+/// friends, Spaces or blocks.
+pub const ACCOUNT_BACKUP_PAD_BUCKET_BYTES: usize = 64 * 1024;
+/// The framed plaintext's leading big-endian `u32`: the real payload length.
+pub(crate) const PAD_HEADER_BYTES: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum AccountBackupCryptoError {
@@ -68,6 +76,53 @@ fn account_backup_aad(metadata: &AccountBackupMetadata) -> Result<Vec<u8>, Crypt
     let mut aad = ACCOUNT_BACKUP_AAD_DOMAIN.to_vec();
     aad.extend_from_slice(&bytes);
     Ok(aad)
+}
+
+/// `plaintext` behind its exact length and zero-filled to the next bucket;
+/// `bucket = false` frames it exactly, for a payload whose padded size would
+/// pass the file bound.
+fn framed_plaintext(
+    plaintext: &[u8],
+    bucket: bool,
+) -> Result<Zeroizing<Vec<u8>>, AccountBackupCryptoError> {
+    let length = u32::try_from(plaintext.len()).map_err(|_| AccountBackupFormatError::TooLarge)?;
+    let unpadded = PAD_HEADER_BYTES
+        .checked_add(plaintext.len())
+        .ok_or(AccountBackupFormatError::TooLarge)?;
+    let padded = if bucket {
+        let bucket_size = unpadded.div_ceil(ACCOUNT_BACKUP_PAD_BUCKET_BYTES);
+        bucket_size
+            .checked_mul(ACCOUNT_BACKUP_PAD_BUCKET_BYTES)
+            .ok_or(AccountBackupFormatError::TooLarge)?
+    } else {
+        unpadded
+    };
+    let mut framed = Zeroizing::new(vec![0_u8; padded.max(unpadded)]);
+    framed[..PAD_HEADER_BYTES].copy_from_slice(&length.to_be_bytes());
+    framed[PAD_HEADER_BYTES..unpadded].copy_from_slice(plaintext);
+    Ok(framed)
+}
+
+/// The real payload from a framed plaintext (SEC-8). A payload that does not
+/// carry its exact length in its first four bytes is not one this build made.
+fn unframe_plaintext(mut framed: Zeroizing<Vec<u8>>) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    if framed.len() < PAD_HEADER_BYTES {
+        return Err(CryptoError::InvalidProtocolBody);
+    }
+    let length = u32::from_be_bytes(
+        framed[..PAD_HEADER_BYTES]
+            .try_into()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?,
+    ) as usize;
+    let end = PAD_HEADER_BYTES
+        .checked_add(length)
+        .ok_or(CryptoError::InvalidProtocolBody)?;
+    if end > framed.len() {
+        return Err(CryptoError::InvalidProtocolBody);
+    }
+    let payload = framed[PAD_HEADER_BYTES..end].to_vec();
+    framed.zeroize();
+    Ok(Zeroizing::new(payload))
 }
 
 /// Signature/hash verification is independent of mnemonic possession; holders
@@ -150,26 +205,43 @@ impl RootVaultSession {
         ext: hub_core::account_backup::AccountBackupExt,
         entropy: &mut impl EntropySource,
     ) -> Result<Vec<u8>, AccountBackupCryptoError> {
-        let ciphertext_len = plaintext
-            .len()
-            .checked_add(ACCOUNT_BACKUP_TAG_BYTES)
-            .and_then(|n| u32::try_from(n).ok())
-            .ok_or(AccountBackupFormatError::TooLarge)?;
-        let mut unsigned = AccountBackupUnsigned {
-            ext,
-            metadata: AccountBackupMetadata {
-                version: WireVersion::new(),
-                owner: self.root().account_id(),
-                backup_version,
-                payload_schema,
-                aead: ACCOUNT_BACKUP_XCHACHA20_POLY1305,
-                nonce: [0; 24],
-                ciphertext_len,
-            },
-            ciphertext_hash: [0; 32],
+        let owner = self.root().account_id();
+        let build = |framed_len: usize,
+                     ext: hub_core::account_backup::AccountBackupExt|
+         -> Result<AccountBackupUnsigned, AccountBackupCryptoError> {
+            let ciphertext_len = framed_len
+                .checked_add(ACCOUNT_BACKUP_TAG_BYTES)
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or(AccountBackupFormatError::TooLarge)?;
+            Ok(AccountBackupUnsigned {
+                ext,
+                metadata: AccountBackupMetadata {
+                    version: WireVersion::new(),
+                    owner,
+                    backup_version,
+                    payload_schema,
+                    aead: ACCOUNT_BACKUP_XCHACHA20_POLY1305,
+                    nonce: [0; 24],
+                    ciphertext_len,
+                },
+                ciphertext_hash: [0; 32],
+            })
         };
+        let mut framed = framed_plaintext(plaintext, true)?;
+        let mut unsigned = build(framed.len(), ext.clone())?;
         // Fixed arrays have identical encoded sizes for all nonce/hash/signature
         // bytes. This measures the exact eventual file before large allocation.
+        // A payload near the file ceiling is framed exactly instead of padded,
+        // so the bound still lets a full account export.
+        if account_backup_encoded_len(&AccountBackupEnvelope {
+            unsigned: unsigned.clone(),
+            root_signature: Ed25519Signature::from_bytes([0; 64]),
+        })
+        .is_err()
+        {
+            framed = framed_plaintext(plaintext, false)?;
+            unsigned = build(framed.len(), ext)?;
+        }
         account_backup_encoded_len(&AccountBackupEnvelope {
             unsigned: unsigned.clone(),
             root_signature: Ed25519Signature::from_bytes([0; 64]),
@@ -180,7 +252,7 @@ impl RootVaultSession {
         let key = self.account_backup_key()?;
         let aad = account_backup_aad(&unsigned.metadata)?;
         let ciphertext =
-            crate::provider::seal_payload(&key, &unsigned.metadata.nonce, plaintext, &aad)?;
+            crate::provider::seal_payload(&key, &unsigned.metadata.nonce, &framed, &aad)?;
         unsigned.ciphertext_hash = *blake3::hash(&ciphertext).as_bytes();
         let envelope = self.root().sign_account_backup(unsigned)?;
         Ok(encode_account_backup(&envelope, &ciphertext)?)
@@ -196,11 +268,12 @@ impl RootVaultSession {
         let metadata = &verified.envelope.unsigned.metadata;
         let key = self.account_backup_key()?;
         let aad = account_backup_aad(metadata)?;
-        Ok(Zeroizing::new(crate::provider::open_payload(
+        let framed = Zeroizing::new(crate::provider::open_payload(
             &key,
             &metadata.nonce,
             verified.ciphertext,
             &aad,
-        )?))
+        )?);
+        Ok(unframe_plaintext(framed)?)
     }
 }

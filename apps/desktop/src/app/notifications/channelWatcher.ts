@@ -82,7 +82,12 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
     return [profileName, localName ?? null];
   }
 
-  async function evaluate(spaceId: string, channelId: string, observed: () => void): Promise<void> {
+  async function evaluate(
+    spaceId: string,
+    channelId: string,
+    observed: () => void,
+    mentionsReader: boolean,
+  ): Promise<void> {
     const key = `${spaceId}/${channelId}`;
     if (
       isSpaceMuted(context.preferences(), spaceId) ||
@@ -101,6 +106,11 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
     if (earlyLevel === "nothing") {
       logSuppressed("channelMessage", "level_nothing");
       seen.delete(key);
+      return;
+    }
+    // F3 completion: at mentions level the backend's flag says whether a page is worth reading.
+    if (earlyLevel === "mentions" && !mentionsReader) {
+      logSuppressed("mention", "level_mentions");
       return;
     }
     let facts = readFacts(spaceId, channelId);
@@ -246,13 +256,19 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
   const catchUp = new CatchUpQueue(
     (key) => {
       const slash = key.indexOf("/");
-      return look(key.slice(0, slash), key.slice(slash + 1), true);
+      // A full event names no channel: read each watched channel even at mentions level.
+      return look(key.slice(0, slash), key.slice(slash + 1), true, true);
     },
     () => 0,
   );
 
   /** One look at a channel, shared with the look an event of its own asks for. */
-  function look(spaceId: string, channelId: string, paced = false): Promise<void> {
+  function look(
+    spaceId: string,
+    channelId: string,
+    paced = false,
+    mentionsReader = false,
+  ): Promise<void> {
     const key = `channel:${spaceId}/${channelId}`;
     const now = Date.now();
     const last = lastLook.get(key);
@@ -275,7 +291,7 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
         try {
           await evaluate(spaceId, channelId, () => {
             observed = true;
-          });
+          }, mentionsReader);
         } finally {
           finish(observed);
         }
@@ -288,7 +304,9 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
   return {
     scopes(scopes: readonly InvalidationScope[]) {
       for (const scope of scopes) {
-        if (scope.kind === "spaceChannel") void look(scope.spaceId, scope.channelId);
+        if (scope.kind === "spaceChannel") {
+          void look(scope.spaceId, scope.channelId, false, scope.mentionsReader === true);
+        }
       }
     },
     full() {

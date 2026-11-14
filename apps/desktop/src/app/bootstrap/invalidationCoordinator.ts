@@ -262,6 +262,10 @@ function routeScope(
     case "spaceList":
     case "spacesDashboard":
     case "space":
+    case "spaceMembers":
+    case "spaceRoles":
+    case "spaceChannels":
+    case "spaceModeration":
     case "spaceChannel":
     case "spacePresence":
     case "spaceDashboard":
@@ -291,6 +295,9 @@ function scopeKey(scope: InvalidationScope): string {
     case "delivery":
       return `${scope.kind}:${scope.peerAccountId}:${scope.deliveryId}`;
     case "space":
+    case "spaceRoles":
+    case "spaceChannels":
+    case "spaceModeration":
     case "spaceReports":
     case "spacePresence":
     case "spaceDashboard":
@@ -298,6 +305,7 @@ function scopeKey(scope: InvalidationScope): string {
     case "spaceChannel":
       return `${scope.kind}:${scope.spaceId}:${scope.channelId}`;
     case "spaceMemberProfiles":
+    case "spaceMembers":
       return `${scope.kind}:${scope.spaceId}:${scope.accountIds?.join(",") ?? "*"}`;
   }
 }

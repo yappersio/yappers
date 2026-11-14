@@ -41,7 +41,7 @@
 //! binding checked under `self.operations` -- and reads the clock only after
 //! that, under the lock its commit runs under.
 
-use hub_app::{ScopedRoleLook, ScopedRoleSummary, ScopedRoomError};
+use hub_app::{ScopedOwnershipOfferSummary, ScopedRoleLook, ScopedRoleSummary, ScopedRoomError};
 use hub_core::{
     ids::RoomOperationId,
     room_permissions::RoomPermissions,
@@ -146,11 +146,12 @@ fn parse_scoped_role_look(
 /// Mirrors `space_roles`' [`ScopedRoleSummary`] list: every role standing
 /// here, in the Space's role order -- the order the roles were defined in,
 /// the first highest -- each with its look and how many current members
-/// hold it.
+/// hold it, beside every open ownership offer (ADR 0063).
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScopedSpaceRolesResponse {
     roles: Vec<ScopedRoleSummaryDto>,
+    offers: Vec<ScopedOwnershipOfferDto>,
 }
 
 /// `role_id` is the definition's own operation id, which every later
@@ -169,6 +170,27 @@ pub struct ScopedDefineRoleResponse {
 #[serde(rename_all = "camelCase")]
 pub struct ScopedOperationsResponse {
     operation_ids: Vec<String>,
+}
+
+/// One open ownership offer (ADR 0063): its operation id, the heir, and
+/// whether the local account is that heir (`mine`) or the offering owner
+/// (`byMe`). The governance record carries no signing time to state.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedOwnershipOfferDto {
+    offer_id: String,
+    heir_account_id: String,
+    mine: bool,
+    by_me: bool,
+}
+
+fn scoped_ownership_offer_dto(offer: ScopedOwnershipOfferSummary) -> ScopedOwnershipOfferDto {
+    ScopedOwnershipOfferDto {
+        offer_id: encode_id(offer.offer_id.as_bytes()),
+        heir_account_id: encode_id(offer.heir_account_id.as_bytes()),
+        mine: offer.mine,
+        by_me: offer.by_me,
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -217,16 +239,19 @@ impl DesktopState {
     ) -> Result<ScopedSpaceRolesResponse, DesktopStateError> {
         let mut trace = CommandTrace::start("space_roles");
         let room_id = parse_scoped_room_id(&space_id)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         trace.locked();
         self.ready_account()?;
-        let roles = self
-            .app
-            .scoped_rooms()
+        let rooms = self.app.scoped_rooms();
+        let roles = rooms
             .space_roles(room_id)
+            .map_err(map_scoped_projection_error)?;
+        let offers = rooms
+            .space_ownership_offers(room_id)
             .map_err(map_scoped_projection_error)?;
         Ok(ScopedSpaceRolesResponse {
             roles: roles.into_iter().map(scoped_role_summary_dto).collect(),
+            offers: offers.into_iter().map(scoped_ownership_offer_dto).collect(),
         })
     }
 

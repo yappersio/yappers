@@ -454,9 +454,9 @@ pub use projection::{
     ScopedAttachmentWait, ScopedCategorySummary, ScopedChannelSummary, ScopedMemberPresence,
     ScopedMessageAfterCursor, ScopedMessageAroundPage, ScopedMessageAttachmentReference,
     ScopedMessageContent, ScopedMessageCursor, ScopedMessageDelivery, ScopedMessagePage,
-    ScopedMessagePageRequest, ScopedMessageReply, ScopedMessageView, ScopedPeerLink,
-    ScopedProjectionError, ScopedReactionSummary, ScopedReplyState, ScopedRoleSummary,
-    ScopedSpaceAvatarSummary, ScopedSpaceMember, ScopedSpaceMemberPage,
+    ScopedMessagePageRequest, ScopedMessageReply, ScopedMessageView, ScopedOwnershipOfferSummary,
+    ScopedPeerLink, ScopedProjectionError, ScopedReactionSummary, ScopedReplyState,
+    ScopedRoleSummary, ScopedSpaceAvatarSummary, ScopedSpaceMember, ScopedSpaceMemberPage,
     ScopedSpaceMemberSearchPage, ScopedSpaceSummary, ScopedSyncingSpace, ScopedSyncingState,
     ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceParticipant,
 };

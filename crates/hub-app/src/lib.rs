@@ -546,19 +546,19 @@ pub use scoped_room::{
     ScopedMessagePageRequest, ScopedMessageReply, ScopedMessageSearchCursor,
     ScopedMessageSearchError, ScopedMessageSearchPage, ScopedMessageSent, ScopedMessageView,
     ScopedModerationLogCursor, ScopedModerationLogPage, ScopedModerationLogRow,
-    ScopedNewcomerRestriction, ScopedOutgoingAttachment, ScopedPeerLink, ScopedPendingJoin,
-    ScopedPinnedPage, ScopedProjectionError, ScopedPrunePreview, ScopedPurgePreview,
-    ScopedPurgeWindow, ScopedReactionSummary, ScopedReadMarkerError, ScopedReplyState,
-    ScopedRequestSent, ScopedRoleLook, ScopedRoleSummary, ScopedRoomError, ScopedRoomUseCases,
-    ScopedSendPace, ScopedSendPacing, ScopedSendWait, ScopedSessionError, ScopedSessionVisibility,
-    ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary, ScopedSpaceBan, ScopedSpaceCreated,
-    ScopedSpaceDashboard, ScopedSpaceMember, ScopedSpaceMemberPage, ScopedSpaceMemberSearchPage,
-    ScopedSpaceModeration, ScopedSpaceSummary, ScopedStagedAttachments, ScopedSyncError,
-    ScopedSyncHandle, ScopedSyncingSpace, ScopedSyncingState, ScopedTextReference,
-    ScopedTextReferenceTarget, ScopedTypingChange, ScopedVoiceLinkRetry, ScopedVoiceLinkState,
-    ScopedVoiceLinkStatus, ScopedVoiceMediaError, ScopedVoiceParticipant,
-    establish_and_join_scoped_session, scoped_attachment_caption, scoped_session_accept,
-    scoped_session_initiate, spawn_scoped_sync,
+    ScopedNewcomerRestriction, ScopedOutgoingAttachment, ScopedOwnershipOfferSummary,
+    ScopedPeerLink, ScopedPendingJoin, ScopedPinnedPage, ScopedProjectionError, ScopedPrunePreview,
+    ScopedPurgePreview, ScopedPurgeWindow, ScopedReactionSummary, ScopedReadMarkerError,
+    ScopedReplyState, ScopedRequestSent, ScopedRoleLook, ScopedRoleSummary, ScopedRoomError,
+    ScopedRoomUseCases, ScopedSendPace, ScopedSendPacing, ScopedSendWait, ScopedSessionError,
+    ScopedSessionVisibility, ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary, ScopedSpaceBan,
+    ScopedSpaceCreated, ScopedSpaceDashboard, ScopedSpaceMember, ScopedSpaceMemberPage,
+    ScopedSpaceMemberSearchPage, ScopedSpaceModeration, ScopedSpaceSummary,
+    ScopedStagedAttachments, ScopedSyncError, ScopedSyncHandle, ScopedSyncingSpace,
+    ScopedSyncingState, ScopedTextReference, ScopedTextReferenceTarget, ScopedTypingChange,
+    ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceMediaError,
+    ScopedVoiceParticipant, establish_and_join_scoped_session, scoped_attachment_caption,
+    scoped_session_accept, scoped_session_initiate, spawn_scoped_sync,
 };
 pub use scoped_room::{
     MAX_SCOPED_HELD_MESSAGES, SCOPED_WORD_FILTER_DEFAULT_HOLD_DAYS, ScopedHeldMessage,
@@ -1927,6 +1927,19 @@ impl HubApp {
     #[must_use]
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    /// What a suspended app must not lose and need not keep: writes the diagnostics held,
+    /// puts every commit on disk, and drops the closure cache. Blocking; call it off the
+    /// async workers.
+    pub fn prepare_for_background(&self) {
+        if let Err(error) = self.store.flush_local_diagnostics() {
+            tracing::warn!(%error, "background: held diagnostics could not be written");
+        }
+        if let Err(error) = self.store.flush_all_to_disk() {
+            tracing::warn!(%error, "background: committed writes could not be put on disk");
+        }
+        self.store.release_room_scoped_closure_cache();
     }
 
     /// #37: this device's clock against our servers' (`message_clock`).
