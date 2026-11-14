@@ -22,6 +22,7 @@ const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".
 const executable = process.env.HUB_DESKTOP_EXE ?? runtimeExecutable(repository);
 const log = createCheckLog("spaces");
 await log.flush();
+const only = process.argv.find((argument) => argument.startsWith("--only="))?.slice(7) ?? null;
 const timeout = 90_000;
 const apps = new Map();
 let owner = null;
@@ -147,7 +148,79 @@ async function createSpaceCode(app, spaceId) {
     }
   }, "the Space short code was not created", 20_000);
 }
+async function ensure(client) {
+  const existing = apps.get(client.clientId);
+  if (existing && !existing.page.isClosed()) return existing;
+  return start(client);
+}
+async function ensureReady(client) {
+  const app = await ensure(client);
+  await ready(app);
+  return app;
+}
+async function offlineSpace(owner, name) {
+  const created = await invoke(owner, "scoped_create_space", { name });
+  const channels = await wait(async () => {
+    const value = await invoke(owner, "scoped_space_channels", { spaceId: created.spaceId });
+    return value.channels.length > 0 ? value : null;
+  }, "the Space has no default channel");
+  return { spaceId: created.spaceId, channelId: channels.channels[0].channelId };
+}
+async function inviteMember(owner, guest, spaceId) {
+  const accountId = (await snapshot(guest)).account.accountId;
+  const invite = await invoke(owner, "scoped_create_invite_link", {
+    spaceId,
+    targetAccountId: accountId,
+  });
+  await invoke(guest, "scoped_redeem_invite_link", { linkText: invite.linkText });
+  await wait(async () => {
+    const value = await invoke(guest, "scoped_list_spaces");
+    return value.spaces.some((space) => space.spaceId === spaceId);
+  }, "the guest did not join the Space");
+  return accountId;
+}
+async function openSpacesPage(app) {
+  const root = await app.page.evaluate(() => new URL("/", location.href).href);
+  await app.page.goto(root);
+  const link = app.page.locator('a[href="/spaces"]:visible').first();
+  if (await link.count()) await link.click();
+  else await app.page.goto(`${root}spaces`);
+  await app.page.waitForTimeout(500);
+}
+async function pendingJoins(app) {
+  return (await invoke(app, "scoped_pending_joins")).joins;
+}
+/** Redeems a join link through the product's own Join a Space dialog, as a person would. */
+async function redeemViaUi(app, linkText) {
+  await openSpacesPage(app);
+  await app.page.getByRole("button", { name: /Join a Space/iu }).first().click();
+  const dialog = app.page.getByRole("dialog");
+  await dialog.waitFor();
+  const field = dialog.locator("textarea").first();
+  await field.fill(linkText);
+  const join = dialog.getByRole("button", { name: /^Join$/iu }).first();
+  await wait(async () => (await join.isEnabled()) ? join : null,
+    "the Join button never enabled", 30_000);
+  await join.click();
+  await app.page.waitForTimeout(500);
+}
+async function createJoinLink(app, spaceId, requiresApproval = false) {
+  return wait(async () => {
+    try {
+      return await invoke(app, "scoped_create_join_link", {
+        spaceId,
+        expiresInMs: null,
+        maxUses: null,
+        requiresApproval,
+      });
+    } catch (error) {
+      if (error.code === "scoped_rejected") return null;
+      throw error;
+    }
+  }, "the join link was not created", 60_000);
+}
 async function check(issue, step, operation) {
+  if (only !== null && !issue.includes(only) && !step.includes(only)) return false;
   try {
     const detail = await operation();
     await log.pass(issue, step, detail ?? "");
@@ -339,7 +412,7 @@ try {
         ),
       "Bob did not list the Space he joined",
     );
-    C = await start(clients[2]);
+    C = await ensure(clients[2]);
     c = await createAccount(C, "Carol");
     const invite = await invoke(A, "scoped_create_invite_link", {
       spaceId: space,
@@ -486,6 +559,410 @@ try {
     }
     await invoke(A, "revoke_space_short_code", { code: code.code });
     return "message rendered without the invalid-invite card";
+  });
+
+  // -- #150: an offline Space member as a friend ---------------------------
+
+  await check("#150", "#150 an offline member is added through the code on its card", async () => {
+    A = await ensureReady(clients[0]);
+    B = await ensureReady(clients[1]);
+    C = await ensureReady(clients[2]);
+    const offline = await offlineSpace(A, "Offline member code");
+    await inviteMember(A, B, offline.spaceId);
+    const bId = await inviteMember(A, C, offline.spaceId);
+    await invoke(B, "scoped_request_member_cards", {
+      spaceId: offline.spaceId,
+      accountIds: [bId],
+    });
+    await B.page.waitForTimeout(2_000);
+    await stopDesktopClient(C);
+    let refused = null;
+    try {
+      await invoke(B, "request_friend_from_space", {
+        spaceId: offline.spaceId,
+        accountId: bId,
+        displayName: "Carol",
+      });
+    } catch (error) {
+      refused = error;
+    }
+    if (refused && refused.code === "member_unreachable") {
+      const error = new Error("the member code is not on the card yet");
+      error.expectedPending = "wire3";
+      throw error;
+    }
+    assert.equal(refused, null, `the request failed: ${refused?.code ?? refused}`);
+    C = await ensureReady(clients[2]);
+    await wait(async () => {
+      const value = await snapshot(C);
+      return value.account.contacts.some((item) => item.state === "pending" && item.requestId);
+    }, "the offline member did not see the request after coming online", 120_000);
+    const request = (await snapshot(C)).account.contacts.find(
+      (item) => item.state === "pending" && item.requestId,
+    );
+    await invoke(C, "accept_contact", { requestId: request.requestId });
+    await wait(async () => {
+      const [b, c] = await Promise.all([snapshot(B), snapshot(C)]);
+      return b.account.contacts.some((item) => item.state === "accepted") &&
+        c.account.contacts.some((item) => item.state === "accepted");
+    }, "the offline member friendship did not settle");
+    const marker = `offline-friend-${Date.now()}`;
+    await invoke(B, "send_direct_message", {
+      peerAccountId: bId,
+      text: marker,
+      replyTo: null,
+      requestId: null,
+    });
+    await wait(async () => {
+      const page = await invoke(C, "get_conversation_page", {
+        peerAccountId: (await snapshot(B)).account.accountId,
+        beforeSeq: null,
+      });
+      return page.messages.some((message) => message.text === marker);
+    }, "the new friendship cannot pass a DM", 60_000);
+    return "offline member added through the card code; DM passed";
+  });
+
+  await check("#150", "#150 a member with Space friend requests off cannot be added while offline", async () => {
+    A = await ensureReady(clients[0]);
+    B = await ensureReady(clients[1]);
+    C = await ensureReady(clients[2]);
+    const space = await offlineSpace(A, "Friend requests off");
+    await inviteMember(A, B, space.spaceId);
+    const cId = await inviteMember(A, C, space.spaceId);
+    await invoke(C, "set_friend_request_sources", {
+      sources: { withCode: true, fromSpaces: false },
+    });
+    await invoke(B, "scoped_request_member_cards", {
+      spaceId: space.spaceId,
+      accountIds: [cId],
+    });
+    await B.page.waitForTimeout(2_000);
+    await stopDesktopClient(C);
+    const sent = await (async () => {
+      try {
+        return { ok: true, value: await invoke(B, "request_friend_from_space", {
+          spaceId: space.spaceId,
+          accountId: cId,
+          displayName: "Carol",
+        }) };
+      } catch (error) {
+        return { ok: false, code: error.code, message: String(error.message) };
+      }
+    })();
+    C = await ensureReady(clients[2]);
+    await C.page.waitForTimeout(3_000);
+    const requests = (await snapshot(C)).account.contacts.filter(
+      (item) => item.state === "pending" && item.requestId,
+    );
+    if (sent.ok) {
+      assert.equal(requests.length, 0,
+        "the member accepted a Space request while the switch was off");
+      return "the request was queued but dropped on receipt, as the switch says";
+    }
+    assert.equal(sent.code, "member_unreachable",
+      `unexpected refusal ${sent.code ?? sent.message}`);
+    assert.match(await C.page.locator("body").innerText(), /offline|unreachable|not available/iu,
+      "the copy does not explain the refusal");
+    return "refused with member_unreachable; no request arrived";
+  });
+
+  await check("#150", "#150 leaving the Space retires the code", async () => {
+    A = await ensureReady(clients[0]);
+    B = await ensureReady(clients[1]);
+    C = await ensureReady(clients[2]);
+    const space = await offlineSpace(A, "Leaving retires");
+    await inviteMember(A, B, space.spaceId);
+    const cId = await inviteMember(A, C, space.spaceId);
+    await invoke(B, "scoped_request_member_cards", {
+      spaceId: space.spaceId,
+      accountIds: [cId],
+    });
+    await B.page.waitForTimeout(2_000);
+    await invoke(C, "scoped_leave_space", { spaceId: space.spaceId });
+    await stopDesktopClient(C);
+    const refused = await (async () => {
+      try {
+        return { ok: true, value: await invoke(B, "request_friend_from_space", {
+          spaceId: space.spaceId,
+          accountId: cId,
+          displayName: "Carol",
+        }) };
+      } catch (error) {
+        return { ok: false, code: error.code, message: String(error.message) };
+      }
+    })();
+    assert.equal(refused.ok, false, "a member that left the Space was added");
+    assert.match(String(refused.code ?? refused.message), /member_unreachable|not_found|retired/iu,
+      `unexpected left-member refusal ${refused.code ?? refused.message}`);
+    return `left member refused with ${refused.code}`;
+  });
+
+  await check("#150", "#150 resetting the friend code retires the old member code", async () => {
+    A = await ensureReady(clients[0]);
+    B = await ensureReady(clients[1]);
+    const space = await offlineSpace(A, "Rotating friend code");
+    const bId = await inviteMember(A, B, space.spaceId);
+    await invoke(A, "scoped_request_member_cards", {
+      spaceId: space.spaceId,
+      accountIds: [bId],
+    });
+    await A.page.waitForTimeout(2_000);
+    await stopDesktopClient(A);
+    await invoke(B, "rotate_permanent_friend_code");
+    A = await ensureReady(clients[0]);
+    await A.page.waitForTimeout(3_000);
+    await stopDesktopClient(B);
+    const sent = await (async () => {
+      try {
+        return { ok: true, value: await invoke(A, "request_friend_from_space", {
+          spaceId: space.spaceId,
+          accountId: bId,
+          displayName: "Bob",
+        }) };
+      } catch (error) {
+        return { ok: false, code: error.code, message: String(error.message) };
+      }
+    })();
+    // The request must never go to the retired code: it either used the new
+    // card code or failed cleanly at the live ask.
+    if (sent.ok) {
+      B = await ensureReady(clients[1]);
+      await wait(async () => (await snapshot(B)).account.contacts.some(
+        (item) => item.state === "pending" && item.requestId),
+      "the new member code did not deliver the request", 120_000);
+      const request = (await snapshot(B)).account.contacts.find(
+        (item) => item.state === "pending" && item.requestId);
+      await invoke(B, "accept_contact", { requestId: request.requestId });
+      return "the rotated member code delivered the request";
+    }
+    assert.match(String(sent.code ?? sent.message), /member_unreachable|not_found|retired/iu,
+      `unexpected rotated-code refusal ${sent.code ?? sent.message}`);
+    return `refused cleanly with ${sent.code}`;
+  });
+
+  // -- #165: a queued join -------------------------------------------------
+
+  await check("#165", "#165 a join asked while the owner is offline waits in the list", async () => {
+    A = await ensureReady(clients[0]);
+    B = await ensureReady(clients[1]);
+    const queued = await offlineSpace(A, "Queued join");
+    await invoke(A, "scoped_set_join_policy", { spaceId: queued.spaceId, policy: "open" });
+    await invoke(A, "scoped_send_message", {
+      spaceId: queued.spaceId,
+      channelId: queued.channelId,
+      text: "queued history marker",
+    });
+    const link = await createJoinLink(A, queued.spaceId);
+    await stopDesktopClient(A);
+    await invoke(B, "scoped_choose_join_history", {
+      spaceId: queued.spaceId,
+      history: "last_30_days",
+    });
+    await redeemViaUi(B, link.linkText);
+    const joins = await wait(async () => {
+      const value = await pendingJoins(B);
+      return value.some((join) => join.spaceId === queued.spaceId) ? value : null;
+    }, "the queued join is not in the list");
+    const row = joins.find((join) => join.spaceId === queued.spaceId);
+    assert.equal(row.waitingForMember, true, "the row does not wait for a member");
+    await openSpacesPage(B);
+    let domError = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const domRow = B.page.locator(
+        `[data-scope="pending-joins"][data-part="row"][data-status="waiting"]`,
+      ).first();
+      try {
+        await domRow.waitFor({ timeout: 10_000 });
+        assert.match(await domRow.innerText(), /Waiting for (a member|approval)/iu);
+        domError = null;
+        break;
+      } catch (error) {
+        domError = error;
+        const body = (await B.page.locator("body").innerText()).replace(/\s+/gu, " ").slice(0, 1200);
+        const rows = await pendingJoins(B).catch((failure) => String(failure));
+        const counts = await Promise.race([
+          invoke(B, "scoped_join_request_counts").then(
+            () => "ok",
+            (failure) => `error ${failure.code ?? failure.message}`,
+          ),
+          new Promise((resolve) => setTimeout(() => resolve("timed out"), 2_000)),
+        ]);
+        if (attempt === 1) {
+          domError = new Error(
+            `${error.message}; command rows: ${JSON.stringify(rows)}; counts: ${counts}; ` +
+            `Spaces DOM: ${body}`,
+          );
+        }
+        else {
+          await B.page.reload();
+          await B.page.waitForTimeout(1_500);
+        }
+      }
+    }
+    // Bring the owner back whether the UI row passed or not: later checks need it.
+    A = await ensureReady(clients[0]);
+    if (domError) throw domError;
+    await wait(async () => (await pendingJoins(B))
+      .every((join) => join.spaceId !== queued.spaceId),
+    "the queued row never left after the owner came online", 180_000);
+    const spaces = await wait(async () => {
+      const value = await invoke(B, "scoped_list_spaces");
+      return value.spaces.some((space) => space.spaceId === queued.spaceId) ? value : null;
+    }, "the joined Space did not open", 120_000);
+    const channels = await invoke(B, "scoped_space_channels", { spaceId: queued.spaceId });
+    assert.ok(channels.channels.some((channel) => channel.channelId === queued.channelId),
+      "the joined Space has no channels");
+    const messages = await invoke(B, "scoped_channel_messages", {
+      spaceId: queued.spaceId,
+      channelId: queued.channelId,
+      before: null,
+      after: null,
+      limit: 100,
+    });
+    assert.ok(messages.messages.some((message) => message.text === "queued history marker"),
+      "the history the join policy grants is missing");
+    const bAccountId = (await snapshot(B)).account.accountId;
+    const members = await invoke(A, "scoped_space_members_page", {
+      spaceId: queued.spaceId,
+      after: null,
+      limit: 100,
+    });
+    assert.equal(members.members.filter(
+      (member) => member.accountId === bAccountId).length, 1,
+    "the owner lists the new member more than once");
+    return `waiting row; joined with channels and history; owner lists the member once`;
+  });
+
+  await check("#165", "#165 the pending join survives a restart", async () => {
+    A = await ensureReady(clients[0]);
+    B = await ensureReady(clients[1]);
+    const queued = await offlineSpace(A, "Queued restart");
+    const link = await createJoinLink(A, queued.spaceId);
+    await stopDesktopClient(A);
+    await redeemViaUi(B, link.linkText);
+    await wait(async () => (await pendingJoins(B))
+      .some((join) => join.spaceId === queued.spaceId),
+    "the join was not queued before the restart");
+    await stopDesktopClient(B);
+    B = await ensureReady(clients[1]);
+    const again = await wait(async () => {
+      const value = await pendingJoins(B);
+      return value.find((join) => join.spaceId === queued.spaceId) ?? null;
+    }, "the queued join did not survive the restart");
+    assert.equal(again.status, "waiting");
+    await openSpacesPage(B);
+    await B.page.locator(`[data-scope="pending-joins"][data-part="row"]`).first().waitFor();
+    A = await ensureReady(clients[0]);
+    await wait(async () => (await pendingJoins(B))
+      .every((join) => join.spaceId !== queued.spaceId),
+    "the restarted row never completed", 180_000);
+    return "row survived the restart and completed";
+  });
+
+  await check("#165", "#165 the join completes when only a second member comes online", async () => {
+    A = await ensureReady(clients[0]);
+    B = await ensureReady(clients[1]);
+    C = await ensureReady(clients[2]);
+    const queued = await offlineSpace(A, "Queued via member");
+    await inviteMember(A, C, queued.spaceId);
+    await invoke(A, "scoped_send_message", {
+      spaceId: queued.spaceId,
+      channelId: queued.channelId,
+      text: "member-served history",
+    });
+    const link = await createJoinLink(A, queued.spaceId);
+    await stopDesktopClient(C);
+    await stopDesktopClient(A);
+    await invoke(B, "scoped_redeem_join_link", {
+      linkText: link.linkText,
+      displayName: null,
+      note: null,
+    });
+    await wait(async () => (await pendingJoins(B))
+      .some((join) => join.spaceId === queued.spaceId),
+    "the join was not queued");
+    C = await ensureReady(clients[2]);
+    await wait(async () => (await pendingJoins(B))
+      .every((join) => join.spaceId !== queued.spaceId),
+    "the second member did not complete the join", 180_000);
+    const messages = await invoke(B, "scoped_channel_messages", {
+      spaceId: queued.spaceId,
+      channelId: queued.channelId,
+      before: null,
+      after: null,
+      limit: 100,
+    });
+    assert.ok(messages.messages.some((message) => message.text === "member-served history"),
+      "the second member served no history");
+    A = await ensureReady(clients[0]);
+    return "joined while the owner stayed offline; a member served the history";
+  });
+
+  await check("#165", "#165 cancelling a pending join removes it everywhere", async () => {
+    A = await ensureReady(clients[0]);
+    B = await ensureReady(clients[1]);
+    const queued = await offlineSpace(A, "Queued cancel");
+    const link = await createJoinLink(A, queued.spaceId);
+    await stopDesktopClient(A);
+    await invoke(B, "scoped_redeem_join_link", {
+      linkText: link.linkText,
+      displayName: null,
+      note: null,
+    });
+    await wait(async () => (await pendingJoins(B))
+      .some((join) => join.spaceId === queued.spaceId),
+    "the join was not queued");
+    const removed = await invoke(B, "scoped_cancel_pending_join", {
+      spaceId: queued.spaceId,
+    });
+    assert.equal(removed, true, "cancel did not remove the row");
+    assert.equal((await pendingJoins(B)).some((join) => join.spaceId === queued.spaceId), false,
+      "the command still lists the cancelled join");
+    await openSpacesPage(B);
+    assert.equal(await B.page.locator('[data-scope="pending-joins"][data-part="row"]').count(), 0,
+      "the DOM still shows the cancelled join");
+    A = await ensureReady(clients[0]);
+    await B.page.waitForTimeout(3_000);
+    const spaces = await invoke(B, "scoped_list_spaces");
+    assert.equal(spaces.spaces.some((space) => space.spaceId === queued.spaceId), false,
+      "the owner's return added the cancelled member");
+    return "row gone from command and DOM; owner's return added nothing";
+  });
+
+  await check("#165", "#165 an approval-policy Space shows the request to the owner once", async () => {
+    A = await ensureReady(clients[0]);
+    B = await ensureReady(clients[1]);
+    const queued = await offlineSpace(A, "Queued approval");
+    await invoke(A, "scoped_set_join_policy", {
+      spaceId: queued.spaceId,
+      policy: "approval",
+    });
+    const link = await createJoinLink(A, queued.spaceId, true);
+    await stopDesktopClient(A);
+    const redeemed = await invoke(B, "scoped_redeem_join_link", {
+      linkText: link.linkText,
+      displayName: null,
+      note: null,
+    });
+    assert.equal(redeemed.outcome, "queued", `the approval join answered ${redeemed.outcome}`);
+    A = await ensureReady(clients[0]);
+    const request = await wait(async () => {
+      const value = await invoke(A, "scoped_pending_join_requests", { spaceId: queued.spaceId });
+      return value.requests.length === 1 ? value.requests[0] : null;
+    }, "the owner did not see exactly one join request", 180_000);
+    assert.equal(request.requesterAccountId, (await snapshot(B)).account.accountId);
+    await invoke(A, "scoped_deny_join_request", {
+      spaceId: queued.spaceId,
+      requesterAccountId: request.requesterAccountId,
+    });
+    const declined = await wait(async () => {
+      const value = await pendingJoins(B);
+      const row = value.find((join) => join.spaceId === queued.spaceId);
+      return row?.status === "declined" ? row : null;
+    }, "the refused join waits forever instead of ending", 120_000);
+    assert.equal(declined.status, "declined");
+    return "one request row; deny ends the guest's wait";
   });
 } catch (error) {
   exitCode = 1;
