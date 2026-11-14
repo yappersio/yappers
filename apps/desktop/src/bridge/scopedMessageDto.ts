@@ -73,7 +73,8 @@ export type ScopedMessageContent =
   | { kind: "keyPending" }
   | { kind: "contentPending" }
   | { kind: "deleted" }
-  | { kind: "malformed" };
+  | { kind: "malformed" }
+  | { kind: "locked" };
 
 /**
  * `ScopedMessageDeliveryDto` (ADR 0055 plan slices M07e1 and M07e2, owner
@@ -184,6 +185,8 @@ export interface ScopedMessage {
   newcomer?: boolean;
   /** Set on backend projections; optimistic own-send rows may omit it. */
   roleMention?: boolean;
+  /** #173: the host says this message mentions the local account; kept on a locked page. */
+  mentionsMe?: boolean;
 }
 
 export function parseScopedMessageAttachment(value: unknown): ScopedMessageAttachment {
@@ -247,6 +250,7 @@ const SCOPED_MESSAGE_CONTENT_KINDS = [
   "contentPending",
   "deleted",
   "malformed",
+  "locked",
 ] as const;
 
 function parseScopedMessageContent(value: unknown): ScopedMessageContent {
@@ -377,6 +381,7 @@ function parseScopedMessageReview(value: unknown): ScopedMessageReview {
 export function parseScopedMessage(value: unknown): ScopedMessage {
   const message = record(value, "Scoped message");
   const received = Object.prototype.hasOwnProperty.call(message, "receivedAtMs");
+  const mentions = Object.prototype.hasOwnProperty.call(message, "mentionsMe");
   exactKeys(
     message,
     [
@@ -396,6 +401,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
       "review",
       "newcomer",
       "roleMention",
+      ...(mentions ? ["mentionsMe"] : []),
     ],
     "Scoped message",
   );
@@ -417,6 +423,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
   assertBoolean(message.blockedAuthor, "blockedAuthor");
   assertBoolean(message.newcomer, "newcomer");
   assertBoolean(message.roleMention, "roleMention");
+  if (mentions) assertBoolean(message.mentionsMe, "mentionsMe");
   const replyTo = message.replyTo === null ? null : parseScopedMessageReply(message.replyTo);
   const review = message.review === null ? null : parseScopedMessageReview(message.review);
   return {
@@ -437,6 +444,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
     review,
     newcomer: message.newcomer,
     roleMention: message.roleMention,
+    ...(mentions ? { mentionsMe: message.mentionsMe === true } : {}),
   };
 }
 

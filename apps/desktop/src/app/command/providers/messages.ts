@@ -1,4 +1,5 @@
 import type { CommandProvider } from "../types";
+import { chatLockHidesKey } from "../../../features/chatLock/chatLockStore";
 import { stableById } from "./shared";
 
 export const messagesProvider: CommandProvider = {
@@ -7,6 +8,7 @@ export const messagesProvider: CommandProvider = {
     return stableById(
       context.contacts
         .filter((contact) => contact.state === "accepted")
+        .filter((contact) => !chatLockHidesKey(`dm:${contact.accountId}`))
         .map((contact) => ({
           id: `message:${contact.accountId}`,
           group: "messages",

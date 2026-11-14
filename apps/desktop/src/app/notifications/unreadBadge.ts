@@ -20,6 +20,10 @@ export interface UnreadBadgeInput {
   channelLists: ReadonlyMap<string, readonly ScopedChannelSummary[]>;
   /** Unread incoming direct messages (`unreadDirectMessages`). */
   directUnread: number;
+  /** #173: unread in locked chats whose entry is visible; counted on the Locked toggle. */
+  lockedUnread?: number;
+  /** #173: the Locked chats entry is hidden, so locked chats count in no badge. */
+  lockedHidden?: boolean;
   preferences: NotificationPreferences;
 }
 
@@ -35,5 +39,7 @@ export function unreadBadgeCount(input: UnreadBadgeInput): number {
     );
     total += spaceUnread(audible) ?? 0;
   }
+  // #173: with the Locked chats entry hidden, a locked chat's unread is counted nowhere.
+  if (input.lockedHidden === true) total = Math.max(0, total - (input.lockedUnread ?? 0));
   return total;
 }

@@ -6,6 +6,7 @@ import { getDmSummaryPages } from "../../bridge/dmSummaryBridge";
 import { listenForInvalidations } from "../../bridge/stateEvents";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { conversationKey, conversationStore } from "./conversationStore";
+import { chatLockStore } from "../chatLock/chatLockStore";
 import { acceptDmSummary, type DmSummary } from "./dmSummaryModel";
 import { CatchUpQueue } from "./catchUpQueue";
 import { SummaryCatchUp, SummaryFreshness, recentSummaryPeers } from "./dmSummaryRefresh";
@@ -93,11 +94,12 @@ function load(accountId: string, peerAccountId: string): Promise<void> {
   const captured = epoch, startedAt = freshness.begin();
   let again = false;
   dmSummaryStore.setState({ entries: { ...dmSummaryStore.getState().entries, [peerAccountId]: held ? { ...held, status: "loading" } : {
-    peerAccountId, preview: null, updatedAt: null, unread: 0, unreadPartial: true, hasHistory: false,
+    peerAccountId, locked: false, preview: null, updatedAt: null, unread: 0, unreadPartial: true, hasHistory: false,
     status: "loading", errorCode: null, revision: -1,
   } } });
   const request = summaryPage(peerAccountId).then(page => {
     if (captured !== epoch) return;
+    chatLockStore.getState().noteLocked(`dm:${peerAccountId}`, page.locked === true);
     accept(accountId, peerAccountId, page);
     if (!dmSummaryStore.getState().entries[peerAccountId]) return;
     freshness.finish(peerAccountId, startedAt);

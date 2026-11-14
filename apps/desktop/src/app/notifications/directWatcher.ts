@@ -21,7 +21,7 @@ import { logSuppressed } from "./notificationGateLog";
 import { isChatMutedTimed } from "./notificationPreferences";
 import { detectNewDirectMessages } from "./directMessages";
 import { decideDirectMessage } from "./notificationDecision";
-import { directNotice } from "./notificationText";
+import { chatLockedNotice, directNotice } from "./notificationText";
 import { readReadyAccount } from "./readAccount";
 import type { Watcher, WatcherContext } from "./watcherContext";
 
@@ -88,6 +88,9 @@ export function createDirectWatcher(context: WatcherContext): Watcher {
             text: fresh.text,
             showContent: context.preferences().showContent,
           }),
+          ...(entry.locked === true
+            ? { ...chatLockedNotice(copy, { kind: "direct", peerAccountId }) }
+            : {}),
           target: { kind: "direct", peerAccountId },
         },
         {

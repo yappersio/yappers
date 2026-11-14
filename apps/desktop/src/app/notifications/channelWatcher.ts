@@ -18,6 +18,7 @@ import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import type { ScopedChannelSummary, ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import type { InvalidationScope } from "../../bridge/stateEvents";
 import { CatchUpQueue, CoalescingTimer } from "../../features/messages/catchUpQueue";
+import { chatLockStore } from "../../features/chatLock/chatLockStore";
 import {
   SCOPED_SPACE_LIST_KEY,
   scopedChannelsKey,
@@ -39,7 +40,7 @@ import {
   notificationLevelsStore,
   spaceNotificationLevel,
 } from "./notificationLevels";
-import { channelNotice } from "./notificationText";
+import { chatLockedNotice, channelNotice } from "./notificationText";
 import { readReadyAccount } from "./readAccount";
 import type { Watcher, WatcherContext } from "./watcherContext";
 
@@ -214,15 +215,17 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
             )
           : { toast: false, sound: null },
         {
-          ...channelNotice(deps.environment.copy(), {
-            spaceName: groupName ?? space?.name ?? null,
-            channelName: groupName ?? channel.name,
-            // Without a known name, show the text without an id prefix.
-            sender: author.kind === "id" ? null : author.name,
-            text: scopedExcerpt(message),
-            mention: messageMention,
-            showContent: context.preferences().showContent,
-          }),
+          ...(group?.locked === true && chatLockStore.getState().status?.sessionOpen !== true
+            ? chatLockedNotice(deps.environment.copy(), { kind: "channel", spaceId, channelId })
+            : channelNotice(deps.environment.copy(), {
+                spaceName: groupName ?? space?.name ?? null,
+                channelName: groupName ?? channel.name,
+                // Without a known name, show the text without an id prefix.
+                sender: author.kind === "id" ? null : author.name,
+                text: scopedExcerpt(message),
+                mention: messageMention,
+                showContent: context.preferences().showContent,
+              })),
           target: { kind: "channel", spaceId, channelId },
         },
         {

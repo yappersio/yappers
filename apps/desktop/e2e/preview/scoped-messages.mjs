@@ -310,6 +310,7 @@ export function messageHandlers(context) {
       return {
         messages: channel.messages.slice(start, end).reverse(),
         nextCursor: start > 0 || channel.olderUnloaded ? hexCursor(start) : null,
+        locked: false,
       };
     },
     // The page holding one message (test round 1, T20): at most half of `limit` newer messages,
@@ -329,6 +330,7 @@ export function messageHandlers(context) {
         messages: channel.messages.slice(start, end).reverse(),
         nextCursor: start > 0 || channel.olderUnloaded ? hexCursor(start) : null,
         hasNewer: end < channel.messages.length,
+        locked: false,
       };
     },
     scoped_send_message(args) {

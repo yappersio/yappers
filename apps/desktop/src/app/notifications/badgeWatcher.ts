@@ -7,6 +7,7 @@ import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import { SCOPED_SPACE_LIST_KEY } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
 import { dmSummaryStore } from "../../features/messages/useDmSummaries";
 import { unreadDmSummaries } from "../../features/messages/dmSummaryModel";
+import { chatLockStore } from "../../features/chatLock/chatLockStore";
 import { unreadBadgeCount } from "./unreadBadge";
 import type { Watcher, WatcherContext } from "./watcherContext";
 
@@ -21,10 +22,14 @@ export function createBadgeWatcher(context: WatcherContext): Watcher {
       if (entry.kind === "channels") channelLists.set(entry.spaceId, entry.channels);
     }
     const summaries = dmSummaryStore.getState();
+    const locked = Object.values(summaries.entries).filter((entry) => entry.locked);
+    const lock = chatLockStore.getState();
     return unreadBadgeCount({
       spaces: list?.kind === "spaceList" ? list.spaces : [],
       channelLists,
       directUnread: summaries.accountId === context.accountId ? unreadDmSummaries(summaries.entries) : 0,
+      lockedUnread: locked.reduce((total, entry) => total + entry.unread, 0),
+      lockedHidden: lock.status !== null && lock.status.entryUnread === null && lock.knownLocked.size > 0,
       preferences: context.preferences(),
     });
   }

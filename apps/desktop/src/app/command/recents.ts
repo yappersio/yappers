@@ -73,6 +73,24 @@ export function clearCommandRecents(storage: Storage, accountId: string): void {
   storage.removeItem(commandRecentsKey(accountId));
 }
 
+/** #173: forgets every recent whose destination `forget` names, and returns what remains. */
+export function forgetCommandRecents(
+  storage: Storage,
+  accountId: string,
+  forget: (destinationId: string) => boolean,
+): CommandRecent[] {
+  const items = readCommandRecents(storage, accountId);
+  const kept = items.filter((item) => !forget(item.destinationId));
+  if (kept.length === items.length) return items;
+  const value: PersistedRecents = { version: RECENTS_VERSION, accountId, items: kept };
+  try {
+    storage.setItem(commandRecentsKey(accountId), JSON.stringify(value));
+  } catch {
+    return items;
+  }
+  return kept;
+}
+
 export function commandRecentsKey(accountId: string): string {
   return `${STORAGE_PREFIX}${encodeURIComponent(accountId)}`;
 }

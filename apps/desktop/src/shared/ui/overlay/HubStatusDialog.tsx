@@ -54,7 +54,7 @@ export function HubStatusStage({ step, result = null, state }: HubStatusStagePro
         >
           <NetworkLoader label="" />
         </span>
-        <p
+        <div
           data-scope="status"
           data-part="step"
           data-type="body"
@@ -63,7 +63,7 @@ export function HubStatusStage({ step, result = null, state }: HubStatusStagePro
           className="hub-has-scope hub-scope-status hub-has-part hub-part-step"
         >
           {step}
-        </p>
+        </div>
       </div>
       <div
         data-scope="status"

@@ -263,3 +263,12 @@
   .group-settings-identity { display: flex; align-items: center; gap: var(--hub-space-4); }
   .group-settings-rules { display: grid; gap: var(--hub-space-3); padding-block-end: var(--hub-space-4); }
 }
+
+@layer hub.features {
+  /* #173: the Locked view's two settings rows: words left, control right, in every look. */
+  .chat-lock-settings { display: grid; gap: var(--hub-space-3); padding-block: var(--hub-space-2); }
+  .chat-lock-setting-row { display: flex; align-items: center; justify-content: space-between; gap: var(--hub-space-3); min-block-size: var(--hub-control-sm); }
+  .chat-lock-setting-copy { display: flex; flex: 1; align-items: center; gap: var(--hub-space-2); min-inline-size: 0; color: var(--hub-text-primary);
+    font: var(--hub-type-body); font-stretch: var(--hub-type-body-stretch); letter-spacing: var(--hub-type-body-tracking); }
+  .chat-lock-setting-control { display: flex; align-items: center; gap: var(--hub-space-2); flex: none; }
+}
