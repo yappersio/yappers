@@ -1401,15 +1401,25 @@ impl AccountNetworkRuntime {
                 identity.account_id(),
             );
             let now = now_ms()?;
-            for peer in owing {
-                route_reconcile::end_owed_friendships_in_view(
-                    &self.app,
+            match self
+                .app
+                .friend_private_decisions()
+                .author_owed_friendships_in_view(
                     &self.server.signing_device(),
                     view.checkpoint(),
-                    heads.get(&peer).map_or(&[], Vec::as_slice),
-                    peer,
+                    &heads,
+                    &owing,
                     now,
-                );
+                ) {
+                Ok(0) => {}
+                Ok(written) => tracing::info!(
+                    written,
+                    "account network: ended friendships a block or an ignore owed"
+                ),
+                Err(error) => tracing::warn!(
+                    %error,
+                    "account network: owed friendship removals wait for the next pass"
+                ),
             }
         }
         self.delivery_peers = routes.delivery_peers;

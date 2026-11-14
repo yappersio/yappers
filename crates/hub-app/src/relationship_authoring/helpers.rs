@@ -1,6 +1,9 @@
 //! Current lane, contact and local-device checks for explicit friend actions.
 use super::*;
-use hub_core::view::TrustedRelationshipLaneHead;
+use hub_core::{
+    codec::decode_canonical_body, relationship::RelationshipContactRemoved,
+    view::TrustedRelationshipLaneHead,
+};
 
 /// The relationship heads of `local_account`'s own lanes, bucketed by the peer they face: one
 /// read of the account view serves every blocked or ignored peer of a pass.
@@ -47,33 +50,9 @@ pub(crate) fn standing_friendships_in_view(
     checkpoint: &hub_core::account_view::AccountViewCheckpoint,
     local_account: AccountId,
     peer_account: AccountId,
-    heads: &[TrustedRelationshipLaneHead],
+    _heads: &[TrustedRelationshipLaneHead],
 ) -> Result<Vec<(RelationshipEventId, FriendRequestId)>, AcceptFriendRequestError> {
-    let mut has_acceptance = false;
-    for head in heads {
-        let selector = RelationshipLaneSelector {
-            event_account: head.event_account,
-            peer_account: head.peer_account,
-            device_id: head.device_id,
-            device_generation: head.device_generation,
-        };
-        if app
-            .store()
-            .relationships()
-            .load_lane(local_account, selector)?
-            .is_some_and(|lane| {
-                lane.events.iter().any(|event| {
-                    event.unsigned.id_body.event_kind == RelationshipEventKind::CONTACT_ACCEPTED
-                })
-            })
-        {
-            has_acceptance = true;
-            break;
-        }
-    }
-    if !has_acceptance {
-        return Ok(Vec::new());
-    }
+    // An explicit unfriend ends any friendship standing in public, whichever side accepted it.
     let accepted = crate::account_view_publication::accepted_pair_events(
         app.store(),
         local_account,
@@ -83,20 +62,119 @@ pub(crate) fn standing_friendships_in_view(
     .map_err(|error| {
         AcceptFriendRequestError::Rebuild(crate::RebuildAccountViewError::from(error))
     })?;
+    Ok(standing_from_accepted(accepted, local_account, false))
+}
+
+/// Every blocked or ignored peer of one pass whose own lanes still hold an acceptance no removal
+/// has ended, with the standing friendship to remove. One account-view evidence load serves every
+/// peer (REL-3); peers whose removal is already accepted never reach it.
+/// The standing friendships one pass owes a removal, by peer.
+pub(crate) type OwedStandingFriendships = Vec<(AccountId, StandingFriendships)>;
+
+/// One peer's standing friendships as (its acceptance, its request).
+pub(crate) type StandingFriendships = Vec<(RelationshipEventId, FriendRequestId)>;
+
+pub(crate) fn standing_friendships_for_peers(
+    app: &HubApp,
+    checkpoint: &hub_core::account_view::AccountViewCheckpoint,
+    local_account: AccountId,
+    peers: &[AccountId],
+    heads_by_peer: &BTreeMap<AccountId, Vec<TrustedRelationshipLaneHead>>,
+) -> Result<OwedStandingFriendships, AcceptFriendRequestError> {
+    let mut owing = Vec::new();
+    for peer in peers {
+        let heads = heads_by_peer.get(peer).map_or(&[][..], Vec::as_slice);
+        if has_unremoved_acceptance(app, local_account, heads)? {
+            owing.push(*peer);
+        }
+    }
+    if owing.is_empty() {
+        return Ok(Vec::new());
+    }
+    let evidence = crate::account_view_publication::PairRequestEvidence::load(
+        app.store(),
+        local_account,
+        checkpoint,
+    )
+    .map_err(|error| {
+        AcceptFriendRequestError::Rebuild(crate::RebuildAccountViewError::from(error))
+    })?;
+    let mut standing = Vec::with_capacity(owing.len());
+    for peer in owing {
+        let accepted = evidence
+            .accepted_pair_events(app.store(), local_account, peer)
+            .map_err(|error| {
+                AcceptFriendRequestError::Rebuild(crate::RebuildAccountViewError::from(error))
+            })?;
+        let friendships = standing_from_accepted(accepted, local_account, true);
+        if !friendships.is_empty() {
+            standing.push((peer, friendships));
+        }
+    }
+    Ok(standing)
+}
+
+/// Whether the local lanes among `heads` hold an acceptance no removal in them ended. Once every
+/// acceptance is removed, a blocked ex-friend costs no evidence load again.
+fn has_unremoved_acceptance(
+    app: &HubApp,
+    local_account: AccountId,
+    heads: &[TrustedRelationshipLaneHead],
+) -> Result<bool, AcceptFriendRequestError> {
+    let mut accepted = BTreeSet::new();
+    let mut removed = BTreeSet::new();
+    for head in heads {
+        let selector = RelationshipLaneSelector {
+            event_account: head.event_account,
+            peer_account: head.peer_account,
+            device_id: head.device_id,
+            device_generation: head.device_generation,
+        };
+        let Some(lane) = app
+            .store()
+            .relationships()
+            .load_lane(local_account, selector)?
+        else {
+            continue;
+        };
+        for event in &lane.events {
+            match event.unsigned.id_body.event_kind {
+                RelationshipEventKind::CONTACT_ACCEPTED => {
+                    accepted.insert(event.unsigned.event_id);
+                }
+                RelationshipEventKind::CONTACT_REMOVED => {
+                    if let Ok(body) = decode_canonical_body::<RelationshipContactRemoved>(
+                        event.unsigned.id_body.event_body.as_slice(),
+                    ) {
+                        removed.insert(body.accepted_event_id);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(accepted.iter().any(|event| !removed.contains(event)))
+}
+
+fn standing_from_accepted(
+    accepted: Vec<hub_viewbase::AcceptedPairRelationshipEvent>,
+    local_account: AccountId,
+    only_local: bool,
+) -> Vec<(RelationshipEventId, FriendRequestId)> {
     let removed = accepted
         .iter()
         .filter(|event| event.kind == hub_viewbase::PublicRelationshipEventKind::Removed)
         .filter_map(|event| event.referenced_event_id)
         .collect::<BTreeSet<_>>();
-    Ok(accepted
+    accepted
         .into_iter()
         .filter(|event| {
             event.kind == hub_viewbase::PublicRelationshipEventKind::Accepted
-                && event.event_account == local_account
+                && (!only_local || event.event_account == local_account)
                 && !removed.contains(&event.event_id)
         })
         .map(|event| (event.event_id, event.request_id))
-        .collect())
+        .collect()
 }
 
 pub(super) fn next_lane_seq(

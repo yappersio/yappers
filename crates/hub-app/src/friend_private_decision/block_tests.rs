@@ -2533,21 +2533,99 @@ async fn a_peer_acceptance_on_its_own_lane_owes_no_removal() {
         .block(&alice.device, bob.account_id, 3_000)
         .unwrap();
     assert!(
-        crate::relationship_authoring::standing_friendships(
+        !crate::relationship_authoring::standing_friendships(
             &alice.app,
             alice.account_id,
             bob.account_id
         )
         .unwrap()
         .is_empty(),
-        "Bob's acceptance is not Alice's own lane acceptance"
+        "the public friendship still stands for an explicit unfriend"
     );
     assert_eq!(
         decisions
             .end_owed_friendships(&alice.device, bob.account_id, 3_100)
             .unwrap(),
         0,
-        "a peer-triggered acceptance authors nothing here"
+        "a peer-triggered acceptance authors no owed removal here"
+    );
+}
+
+/// REL-3: one pass with three blocked ex-friends loads the account evidence once and authors
+/// all three owed removals; a second pass finds every removal accepted and loads nothing.
+#[tokio::test]
+async fn a_pass_with_three_blocked_ex_friends_authors_three_removals_and_loads_evidence_once() {
+    let alice = local_account(ALICE_WORDS, "rel3-alice", 11).await;
+    let bob = local_account(BOB_WORDS, "rel3-bob", 41).await;
+    let carol = local_account(CAROL_WORDS, "rel3-carol", 61).await;
+    let dave_words = AccountMnemonic::generate(&mut PatternEntropy(70))
+        .unwrap()
+        .expose_words()
+        .to_string();
+    let dave = local_account(&dave_words, "rel3-dave", 81).await;
+    // Each peer asks and Alice accepts, so the acceptance stands on Alice's own lanes.
+    for (peer, entropy) in [(&bob, 90), (&carol, 100), (&dave, 110)] {
+        befriend(peer, &alice, 1_200, entropy);
+    }
+    let decisions = alice.app.friend_private_decisions();
+    let peers = [bob.account_id, carol.account_id, dave.account_id];
+    for peer in peers {
+        decisions.block(&alice.device, peer, 3_000).unwrap();
+    }
+    let (view, _) = alice
+        .app
+        .friend_view(alice.account_id, crate::SettleWait::Wait)
+        .unwrap();
+    let heads = crate::relationship_authoring::relationship_heads_by_peer(
+        view.checkpoint(),
+        alice.account_id,
+    );
+    crate::account_view_publication::reset_evidence_loads_for_test();
+    assert_eq!(
+        decisions
+            .author_owed_friendships_in_view(
+                &alice.device,
+                view.checkpoint(),
+                &heads,
+                &peers,
+                3_100,
+            )
+            .unwrap(),
+        3,
+        "every blocked ex-friend gets its removal in the one pass"
+    );
+    assert_eq!(
+        crate::account_view_publication::evidence_loads_for_test(),
+        1,
+        "the pass loads the account evidence once for all three peers"
+    );
+
+    let (view, _) = alice
+        .app
+        .friend_view(alice.account_id, crate::SettleWait::Wait)
+        .unwrap();
+    let heads = crate::relationship_authoring::relationship_heads_by_peer(
+        view.checkpoint(),
+        alice.account_id,
+    );
+    crate::account_view_publication::reset_evidence_loads_for_test();
+    assert_eq!(
+        decisions
+            .author_owed_friendships_in_view(
+                &alice.device,
+                view.checkpoint(),
+                &heads,
+                &peers,
+                3_200,
+            )
+            .unwrap(),
+        0,
+        "accepted removals owe nothing"
+    );
+    assert_eq!(
+        crate::account_view_publication::evidence_loads_for_test(),
+        0,
+        "a peer whose removal is already accepted costs no evidence load"
     );
 }
 

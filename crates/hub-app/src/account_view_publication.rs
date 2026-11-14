@@ -1014,7 +1014,9 @@ struct PeerContext {
 }
 mod request_nodes;
 mod request_parents;
-pub(crate) use request_parents::{accepted_pair_events, requested_parents};
+pub(crate) use request_parents::{PairRequestEvidence, accepted_pair_events, requested_parents};
+#[cfg(test)]
+pub(crate) use request_parents::{evidence_loads_for_test, reset_evidence_loads_for_test};
 
 fn build_peer_contexts(
     peers: &[AccountViewPeerGovernanceEvidence],

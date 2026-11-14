@@ -391,6 +391,44 @@ async fn reconcile_inner(
         ..AccountNetworkReconcileReport::default()
     };
     let mut maintenance_peers = Vec::new();
+    // AP-1 (REL-3): one evidence load and one batch of removals for every blocked or ignored
+    // peer of the pass, before any removal makes the pass's checkpoint's evidence stale.
+    let contacts = projection.checkpoint().snapshot.id_body.contacts.as_slice();
+    let owed_peers: Vec<_> = peers
+        .iter()
+        .filter_map(|(peer, _)| {
+            contacts
+                .binary_search_by_key(peer, |contact| contact.peer_account)
+                .ok()
+                .and_then(|index| contacts.get(index))
+                .filter(|contact| {
+                    contact.state == ContactState::BLOCKED || contact.state == ContactState::IGNORED
+                })
+                .map(|_| *peer)
+        })
+        .collect();
+    if !owed_peers.is_empty() {
+        match runtime
+            .app
+            .friend_private_decisions()
+            .author_owed_friendships_in_view(
+                &runtime.server.signing_device(),
+                projection.checkpoint(),
+                &heads_by_peer,
+                &owed_peers,
+                now,
+            ) {
+            Ok(0) => {}
+            Ok(written) => tracing::info!(
+                written,
+                "account network: ended friendships a block or an ignore owed"
+            ),
+            Err(error) => tracing::warn!(
+                %error,
+                "account network: owed friendship removals wait for the next pass"
+            ),
+        }
+    }
     for (peer, _) in &peers {
         runtime
             .route_reconcile
@@ -417,20 +455,6 @@ async fn reconcile_inner(
         }
         if contact.is_some() || runtime.delivery_peers.contains(&peer) {
             runtime.route_reconcile.known.insert(peer);
-        }
-        // AP-1: a changed blocked or ignored peer gets the removal its block owes, before the
-        // removal scan below looks for it. One view read serves the whole pass.
-        if contact.is_some_and(|contact| {
-            contact.state == ContactState::BLOCKED || contact.state == ContactState::IGNORED
-        }) {
-            end_owed_friendships_in_view(
-                &runtime.app,
-                &runtime.server.signing_device(),
-                projection.checkpoint(),
-                heads_by_peer.get(&peer).map_or(&[], Vec::as_slice),
-                peer,
-                now,
-            );
         }
         let ordinary = contact
             .is_some_and(|c| c.state == ContactState::PENDING || c.state == ContactState::ACCEPTED);
@@ -706,36 +730,6 @@ async fn reconcile_inner(
 /// Whether `peer`'s ended relationship can retire by what `projection` shows:
 /// no contact or an ignored one, and between one and [`MAX_RETIREMENT_HEADS`]
 /// relationship heads -- what `retire_ended` checks on a rebuilt view.
-/// AP-1: ends the friendships `peers` still hold in public while blocked or ignored here
-/// ([`crate::FriendPrivateDecisionAuthoring::end_owed_friendships_in_view`]); a failure waits
-/// for the peer's next pass. `checkpoint` and `heads_by_peer` are the view read once for the
-/// pass and `local_account`'s own heads bucketed by peer.
-pub(super) fn end_owed_friendships_in_view(
-    app: &HubApp,
-    device: &DeviceKeyBundle,
-    checkpoint: &hub_core::account_view::AccountViewCheckpoint,
-    heads: &[hub_core::view::TrustedRelationshipLaneHead],
-    peer: AccountId,
-    now: u64,
-) {
-    match app
-        .friend_private_decisions()
-        .end_owed_friendships_in_view(device, checkpoint, heads, peer, now)
-    {
-        Ok(0) => {}
-        Ok(written) => tracing::info!(
-            peer = ?peer,
-            written,
-            "account network: ended a friendship a block or an ignore owed"
-        ),
-        Err(error) => tracing::warn!(
-            peer = ?peer,
-            %error,
-            "account network: an owed friendship removal waits for the next pass"
-        ),
-    }
-}
-
 fn retirement_possible(
     projection: &hub_viewbase::ValidatedAccountViewCheckpoint,
     local: AccountId,

@@ -60,7 +60,8 @@ mod helpers;
 mod types;
 use helpers::*;
 pub(crate) use helpers::{
-    relationship_heads_by_peer, standing_friendships, standing_friendships_in_view,
+    relationship_heads_by_peer, standing_friendships, standing_friendships_for_peers,
+    standing_friendships_in_view,
 };
 pub use types::*;
 
