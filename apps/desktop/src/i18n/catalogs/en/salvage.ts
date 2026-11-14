@@ -1,5 +1,6 @@
 // The recovery flow and Settings > Storage's old data (design: data-recovery-mode.md). The
-// backend's category labels and notes are English data, never shown; these keys word them.
+// backend's category labels are English data, never shown; these keys word them. A category's
+// note is human text from the host and is shown as written.
 export const salvageMessages = {
   offerTitle: "Recover your old data",
   offerStep: "Your old data is kept aside. Nothing was deleted.",
@@ -19,6 +20,8 @@ export const salvageMessages = {
   requiredLabel: "Required",
   stateAvailable: "Available",
   stateRecovered: "Recovered",
+  stateNotImported: "Not recovered",
+  stateFailed: "Couldn't be recovered",
   stateAnotherVersion: "Written by another version, can't be read",
   stateUnreadable: "Couldn't be read",
   stateNotFound: "Not found in the old data",

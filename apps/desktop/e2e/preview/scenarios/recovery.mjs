@@ -52,6 +52,28 @@ export const RECOVERY_SCENARIOS = [
     ],
   },
   {
+    id: "recovery-noted",
+    world: "onboarding",
+    salvage: {
+      autoOffer: true,
+      state: "scanned",
+      importStepMs: 50,
+      categories: {
+        settings: {
+          note: "push-settings.json was left out: its owner has no typed file reader",
+          read: 4,
+          skipped: 1,
+        },
+      },
+    },
+    steps: [
+      { kind: "wait-for", selector: '[data-scope="salvage"][data-part="categories"]' },
+      { kind: "click", role: "button", nameKey: "salvage.importSelected" },
+      { kind: "wait", ms: 1_600 },
+      { kind: "scroll", role: "checkbox", nameKey: "salvage.categorySettings" },
+    ],
+  },
+  {
     id: "recovery-failed",
     world: "onboarding",
     salvage: {

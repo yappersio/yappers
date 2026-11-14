@@ -28,6 +28,18 @@ export const SALVAGE_STATES = [
 ] as const;
 export type SalvageState = (typeof SALVAGE_STATES)[number];
 
+/** Every stable result a salvage category can report, whatever its human note says. */
+export const SALVAGE_OUTCOMES = [
+  "imported",
+  "noted",
+  "skipped",
+  "failed",
+  "not_found",
+  "another_version",
+  "unreadable",
+] as const;
+export type SalvageOutcome = (typeof SALVAGE_OUTCOMES)[number];
+
 /** One category's result, as `SalvageCategoryDto` serializes it. */
 export interface SalvageCategory {
   key: string;
@@ -42,6 +54,8 @@ export interface SalvageCategory {
   anotherVersion: boolean;
   unreadable: boolean;
   notFound: boolean;
+  /** What the category actually did; `note` is the human text when this is `noted`. */
+  outcome: SalvageOutcome;
   note: string | null;
 }
 
@@ -102,6 +116,7 @@ export function parseSalvageCategory(value: unknown): SalvageCategory {
       "another_version",
       "unreadable",
       "not_found",
+      "outcome",
       "note",
     ],
     "Salvage category",
@@ -121,6 +136,11 @@ export function parseSalvageCategory(value: unknown): SalvageCategory {
   assertBoolean(category.another_version, "Salvage category another_version");
   assertBoolean(category.unreadable, "Salvage category unreadable");
   assertBoolean(category.not_found, "Salvage category not_found");
+  assertClosedValue(
+    category.outcome,
+    SALVAGE_OUTCOMES,
+    "Salvage category outcome",
+  );
   const note = optionalString(category.note, "Salvage category note");
   return {
     key: category.key,
@@ -134,6 +154,7 @@ export function parseSalvageCategory(value: unknown): SalvageCategory {
     anotherVersion: category.another_version,
     unreadable: category.unreadable,
     notFound: category.not_found,
+    outcome: category.outcome,
     note,
   };
 }

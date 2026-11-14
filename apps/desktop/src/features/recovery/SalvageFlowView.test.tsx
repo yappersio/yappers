@@ -23,6 +23,7 @@ function category(overrides: Partial<SalvageCategory> = {}): SalvageCategory {
     anotherVersion: false,
     unreadable: false,
     notFound: false,
+    outcome: "skipped",
     note: null,
     ...overrides,
   };
@@ -150,9 +151,27 @@ describe("the recovery screen", () => {
       status({
         categories: [
           category({ key: "keys", read: 1 }),
-          category({ key: "spaces", available: false, anotherVersion: true, read: 0 }),
-          category({ key: "blocks", available: false, unreadable: true, read: 0 }),
-          category({ key: "friends", available: false, notFound: true, read: 0 }),
+          category({
+            key: "spaces",
+            available: false,
+            anotherVersion: true,
+            outcome: "another_version",
+            read: 0,
+          }),
+          category({
+            key: "blocks",
+            available: false,
+            unreadable: true,
+            outcome: "unreadable",
+            read: 0,
+          }),
+          category({
+            key: "friends",
+            available: false,
+            notFound: true,
+            outcome: "not_found",
+            read: 0,
+          }),
           category({ key: "settings", read: 4 }),
         ],
       }),
@@ -219,8 +238,8 @@ describe("the recovery screen", () => {
       status({
         state: "importing",
         categories: [
-          category({ key: "keys", read: 1, done: true }),
-          category({ key: "profile", done: true }),
+          category({ key: "keys", read: 1, done: true, outcome: "imported" }),
+          category({ key: "profile", done: true, outcome: "imported" }),
           category({ key: "friends", read: 213, damaged: 2 }),
           category({ key: "settings", read: 4 }),
         ],
@@ -239,9 +258,15 @@ describe("the recovery screen", () => {
       status({
         state: "completed",
         categories: [
-          category({ key: "keys", read: 1, done: true }),
-          category({ key: "friends", read: 213, damaged: 2, done: true }),
-          category({ key: "settings", read: 4, skipped: 1, done: true }),
+          category({ key: "keys", read: 1, done: true, outcome: "imported" }),
+          category({
+            key: "friends",
+            read: 213,
+            damaged: 2,
+            done: true,
+            outcome: "imported",
+          }),
+          category({ key: "settings", read: 4, skipped: 1, done: true, outcome: "imported" }),
         ],
       }),
       { selected: new Set() },
@@ -251,6 +276,30 @@ describe("the recovery screen", () => {
     expect(html).toContain("Your old data is kept in a separate folder until you delete it.");
     expect(html).toContain("Open Settings &gt; Storage");
     expect(html).not.toContain("You can delete it in Settings");
+  });
+
+  it("shows a noted category's own note instead of calling it recovered", () => {
+    const html = render(
+      status({
+        state: "completed",
+        categories: [
+          category({
+            key: "settings",
+            done: true,
+            outcome: "noted",
+            note: "push-settings.json was left out: its owner has no typed file reader",
+            read: 4,
+          }),
+          category({ key: "friends", read: 213, outcome: "skipped" }),
+        ],
+      }),
+      { selected: new Set() },
+    );
+    expect(html).toContain(
+      "push-settings.json was left out: its owner has no typed file reader",
+    );
+    expect(html).not.toContain("Recovered");
+    expect(html).toContain("Not recovered");
   });
 
   it("keeps the finished screen without a Settings button before an account exists", () => {
@@ -301,6 +350,8 @@ describe("a category's state line", () => {
       requiredLabel: "Required",
       stateAvailable: "Available",
       stateRecovered: "Recovered",
+      stateNotImported: "Not recovered",
+      stateFailed: "Couldn't be recovered",
       stateAnotherVersion: "Another version",
       stateUnreadable: "Unreadable",
       stateNotFound: "Not found",
@@ -330,7 +381,50 @@ describe("a category's state line", () => {
       ),
     ).toBe("Required · Available · 1 read · 2 damaged · 3 skipped · 2 KiB");
     expect(
-      categoryState(category({ key: "keys", done: true, read: 1 }), status(), true, text, "en", units),
+      categoryState(
+        category({ key: "keys", done: true, outcome: "imported", read: 1 }),
+        status(),
+        true,
+        text,
+        "en",
+        units,
+      ),
     ).toBe("Required · Recovered · 1 read");
+    expect(
+      categoryState(
+        category({
+          key: "settings",
+          done: true,
+          outcome: "noted",
+          note: "push-settings.json was left out",
+          read: 4,
+        }),
+        status(),
+        true,
+        text,
+        "en",
+        units,
+      ),
+    ).toBe("push-settings.json was left out · 4 read");
+    expect(
+      categoryState(
+        category({ outcome: "failed" }),
+        status({ state: "failed" }),
+        true,
+        text,
+        "en",
+        units,
+      ),
+    ).toBe("Couldn't be recovered · 2 read");
+    expect(
+      categoryState(
+        category({ outcome: "skipped" }),
+        status({ state: "completed" }),
+        true,
+        text,
+        "en",
+        units,
+      ),
+    ).toBe("Not recovered · 2 read");
   });
 });

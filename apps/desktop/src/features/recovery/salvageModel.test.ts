@@ -24,6 +24,7 @@ function category(overrides: Partial<SalvageCategory> = {}): SalvageCategory {
     anotherVersion: false,
     unreadable: false,
     notFound: false,
+    outcome: "skipped",
     note: null,
     ...overrides,
   };

@@ -45,6 +45,7 @@ describe("the preview recovery job", () => {
       read: 213,
       damaged: 2,
       available: true,
+      outcome: "skipped",
     });
   });
 
@@ -56,11 +57,39 @@ describe("the preview recovery job", () => {
     expect(started.state).toBe("importing");
     await vi.advanceTimersByTimeAsync(100);
     const one = parseSalvageStatus(await job.invoke("salvage_status"));
-    expect(one.categories.find((row) => row.key === "keys")?.done).toBe(true);
+    expect(one.categories.find((row) => row.key === "keys")).toMatchObject({
+      done: true,
+      outcome: "imported",
+    });
     await vi.advanceTimersByTimeAsync(200);
     const done = parseSalvageStatus(await job.invoke("salvage_status"));
     expect(done.state).toBe("completed");
-    expect(done.categories.find((row) => row.key === "friends")?.done).toBe(true);
+    expect(done.categories.find((row) => row.key === "friends")).toMatchObject({
+      done: true,
+      outcome: "imported",
+    });
+  });
+
+  it("finishes a category with a note as noted, not imported", async () => {
+    const job = backend({
+      state: "scanned",
+      importStepMs: 100,
+      categories: {
+        settings: {
+          note: "push-settings.json was left out: its owner has no typed file reader",
+          skipped: 1,
+        },
+      },
+    });
+    await job.invoke("salvage_import", { categories: ["settings"] });
+    await vi.advanceTimersByTimeAsync(200);
+    const done = parseSalvageStatus(await job.invoke("salvage_status"));
+    expect(done.state).toBe("completed");
+    expect(done.categories.find((row) => row.key === "settings")).toMatchObject({
+      done: true,
+      outcome: "noted",
+      note: "push-settings.json was left out: its owner has no typed file reader",
+    });
   });
 
   it("asks for the old password and refuses a wrong one", async () => {

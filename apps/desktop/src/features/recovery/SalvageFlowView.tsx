@@ -114,7 +114,14 @@ const BLOCKED_REASON_COPY = {
   accountRestored: "stateAfterAccountRestored",
 } as const;
 
-/** One row's state line: what will happen to it, then the counts the scan found. */
+const OUTCOME_COPY = {
+  failed: "stateFailed",
+  not_found: "stateNotFound",
+  another_version: "stateAnotherVersion",
+  unreadable: "stateUnreadable",
+} as const;
+
+/** One row's state line: what it actually did, then the counts the scan found. */
 export function categoryState(
   category: SalvageCategory,
   status: SalvageStatus,
@@ -123,19 +130,26 @@ export function categoryState(
   localeTag: string,
   units: ReturnType<typeof useI18n>["messages"]["common"]["units"],
 ): string {
-  if (category.anotherVersion) return text.stateAnotherVersion;
-  if (category.unreadable) return text.stateUnreadable;
-  if (!category.done && category.notFound && category.read === 0) return text.stateNotFound;
+  const outcome = category.outcome;
   const parts: string[] = [];
   if (category.key === "keys") parts.push(text.requiredLabel);
   const blocked = categoryBlockedReason(category, status, accountReady);
-  parts.push(
-    category.done
-      ? text.stateRecovered
-      : blocked === null
-        ? text.stateAvailable
-        : text[BLOCKED_REASON_COPY[blocked]],
-  );
+  if (outcome === "imported") {
+    parts.push(text.stateRecovered);
+  } else if (outcome === "noted") {
+    parts.push(category.note ?? text.stateNotImported);
+  } else if (outcome === "skipped") {
+    // A finished job leaves an unselected category behind; before that the row is still on offer.
+    parts.push(
+      status.state === "completed"
+        ? text.stateNotImported
+        : blocked === null
+          ? text.stateAvailable
+          : text[BLOCKED_REASON_COPY[blocked]],
+    );
+  } else {
+    parts.push(text[OUTCOME_COPY[outcome]]);
+  }
   if (category.read > 0) parts.push(text.stateRead(formatNumber(category.read, localeTag, 0)));
   if (category.damaged > 0) {
     parts.push(text.stateDamaged(formatNumber(category.damaged, localeTag, 0)));
@@ -381,7 +395,7 @@ export function SalvageFlowView({
                     key={category.key}
                     data-scope="salvage"
                     data-part="category"
-                    data-state={category.done ? "done" : category.available ? "available" : "unavailable"}
+                    data-outcome={category.outcome}
                     className="hub-has-scope hub-scope-salvage hub-has-part hub-part-category"
                   >
                     <CategoryCheckbox

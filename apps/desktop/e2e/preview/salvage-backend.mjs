@@ -53,6 +53,15 @@ const DEFAULT_OLD_DATA = [
   },
 ];
 
+function categoryOutcome(overrides) {
+  if (overrides.outcome !== undefined) return overrides.outcome;
+  if (overrides.done === true) return overrides.note ? "noted" : "imported";
+  if (overrides.another_version === true) return "another_version";
+  if (overrides.unreadable === true) return "unreadable";
+  if (overrides.not_found === true) return "not_found";
+  return "skipped";
+}
+
 function categoryDto(key, overrides = {}) {
   const base = DEFAULT_CATEGORIES[key] ?? { label: key, read: 0 };
   return {
@@ -67,6 +76,7 @@ function categoryDto(key, overrides = {}) {
     another_version: false,
     unreadable: false,
     not_found: false,
+    outcome: categoryOutcome(overrides),
     note: null,
     ...overrides,
   };
@@ -153,6 +163,7 @@ export function createSalvageBackend(world) {
     const category = journal.categories[key];
     if (category !== undefined) {
       category.done = true;
+      category.outcome = category.note === null ? "imported" : "noted";
       category.read = category.read === 0 ? 1 : category.read;
       category.skipped = config.failCode === "salvage_disk_full" ? category.read : category.skipped;
     }
@@ -202,7 +213,10 @@ export function createSalvageBackend(world) {
         journal.error = null;
         for (const key of names) {
           const category = journal.categories[key];
-          if (category !== undefined) category.done = false;
+          if (category !== undefined) {
+            category.done = false;
+            category.outcome = "skipped";
+          }
         }
         touch();
         importing = [...names];

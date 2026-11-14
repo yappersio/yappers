@@ -6,6 +6,7 @@ import {
   listOldData,
   parseOldData,
   parseSalvageStatus,
+  SALVAGE_OUTCOMES,
   salvageImport,
   salvageScan,
   salvageSkip,
@@ -30,6 +31,7 @@ function rawCategory(overrides: Record<string, unknown> = {}) {
     another_version: false,
     unreadable: false,
     not_found: false,
+    outcome: "skipped",
     note: null,
     ...overrides,
   };
@@ -79,6 +81,7 @@ describe("the salvage status", () => {
             key: "dm_history",
             label: "DM history",
             another_version: true,
+            outcome: "another_version",
             available: false,
             read: 0,
             damaged: 0,
@@ -92,9 +95,20 @@ describe("the salvage status", () => {
       anotherVersion: true,
       available: false,
       read: 0,
+      outcome: "another_version",
     });
     expect(parsed.accountId).toBe("a".repeat(64));
     expect(parsed.oldDeviceGeneration).toBe(2);
+  });
+
+  it("reads every stable outcome", () => {
+    for (const outcome of SALVAGE_OUTCOMES) {
+      expect(
+        parseSalvageStatus(
+          rawStatus({ categories: [rawCategory({ outcome })] }),
+        ).categories[0].outcome,
+      ).toBe(outcome);
+    }
   });
 
   it("accepts every state, a missing source and a missing reminder", () => {
@@ -126,6 +140,12 @@ describe("the salvage status", () => {
     })],
     ["a category with an unknown flag", rawStatus({
       categories: [rawCategory({ done: "yes" })],
+    })],
+    ["a category with an unknown outcome", rawStatus({
+      categories: [rawCategory({ outcome: "lost" })],
+    })],
+    ["a category with no outcome", rawStatus({
+      categories: [rawCategory({ outcome: undefined })],
     })],
     ["a missing category list", rawStatus({ categories: undefined })],
     ["a source as a number", rawStatus({ source: 5 })],
