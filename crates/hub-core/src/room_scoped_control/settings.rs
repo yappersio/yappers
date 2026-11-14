@@ -156,13 +156,26 @@ impl RoomSpaceHistoryPolicySetAction {
     }
 }
 
+extensions! {
+    /// A channel update's extension region.
+    pub struct ChannelUpdatedExt {
+        /// #214: sets (`Some`) or clears (`None`) the text channel that is
+        /// this voice channel's own chat. Absent: unchanged. Field 1 is odd
+        /// and critical: the pairing is part of the state a governance
+        /// checkpoint commits, so a reader that ignored it would compute
+        /// another state root.
+        1 => chat: Option<RoomChannelId>,
+    }
+}
+
 /// Renames a channel and/or sets its topic and/or its icon (ADR 0055 plan
 /// slice S41a), in the channel's own
 /// `CHANNEL_AUTHORITY` scope, so only its readers ever learn any of them. At
 /// least one field is present. A present name is a display name bounded like
 /// the channel's own; a present empty topic clears the topic, and a nonempty
 /// one is free of surrounding whitespace and of every control character but
-/// the line feed; a present icon is the new one, `Some(None)` clearing it.
+/// the line feed; a present icon is the new one, `Some(None)` clearing it;
+/// #214's `ext.chat` sets or clears a voice channel's own text chat.
 /// Each field folds by plain overwrite in the reducer's canonical operation
 /// order, the rule [`RoomCategoryUpdatedAction`] already follows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,16 +184,25 @@ pub struct RoomChannelUpdatedAction {
     pub name: Option<RoomChannelName>,
     pub topic: Option<RoomChannelTopic>,
     pub icon: Option<Option<RoomIconId>>,
-    pub ext: OpaqueExtensions,
+    pub ext: ChannelUpdatedExt,
 }
 
 impl RoomChannelUpdatedAction {
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
-        if self.name.is_none() && self.topic.is_none() && self.icon.is_none() {
+        if self.name.is_none()
+            && self.topic.is_none()
+            && self.icon.is_none()
+            && self.ext.chat.is_none()
+        {
             return Err(RoomScopedControlShapeError::EmptyChannelUpdate);
         }
         if let Some(Some(icon)) = &self.icon {
             icon.validate_shape()?;
+        }
+        if let Some(Some(chat)) = &self.ext.chat
+            && chat.as_bytes() == &[0; 32]
+        {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
         }
         if let Some(name) = &self.name {
             let name = name.as_str();
