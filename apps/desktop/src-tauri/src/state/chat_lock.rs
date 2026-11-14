@@ -383,8 +383,10 @@ impl DesktopChatLock {
     ) -> Result<(), CommandError> {
         self.sync(app);
         if locked {
+            // Locking is not opening: a lock from a closed session passes the gate and keeps the
+            // session closed, so the chat leaves the list at once.
             if !self.is_open(app, now_ms) {
-                self.open_session(app, gate, now_ms).await?;
+                self.authorize_gate(app, gate, now_ms).await?;
             }
             let account = self
                 .account(app)
@@ -773,6 +775,18 @@ mod tests {
 
     fn dm() -> ChatLockTarget {
         ChatLockTarget::dm(AccountId::from_bytes([7; 32]))
+    }
+
+    /// #173 B1: locking from a closed session passes the gate but never opens the session.
+    #[tokio::test]
+    async fn locking_from_a_closed_session_keeps_the_session_closed() {
+        let (_directory, state) = ready_state(Some("gate-pass")).await;
+        state
+            .chat_lock_set(&chat_key(dm()), true, gate("gate-pass"))
+            .await
+            .unwrap();
+        assert!(state.chat_lock_blocks(dm()));
+        assert!(!state.chat_lock_status().await.unwrap().session_open);
     }
 
     /// #173 test 7: a process starts with the session closed, and the app lock closes it.
