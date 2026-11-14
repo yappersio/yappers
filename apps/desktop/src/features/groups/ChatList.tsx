@@ -273,8 +273,10 @@ export function ChatList({ accountId, contacts, active = null }: {
   // No chat at all is the start of one (0.0.1 mobile m8), never a faint caption.
   const firstChat = !lockedView && !archived && !data.loading && query === "" && shown.length === 0;
   const iconSize = tabBar ? 24 : 16;
-  const lockBadge = (chatLock.status?.entryUnread ?? 0) > 0
-    ? <HubBadge kind="count" tone="accent" emphasis="solid" value={chatLock.status!.entryUnread! > 99 ? "99+" : count.format(chatLock.status!.entryUnread!)} />
+  const lockUnread = rows.filter(row => row.locked === true).reduce((count, row) => count + (row.unread ?? 0), 0);
+  const lockBadgeCount = Math.max(lockUnread, chatLock.status?.entryUnread ?? 0);
+  const lockBadge = chatLock.status?.entryVisible === true && lockBadgeCount > 0
+    ? <HubBadge kind="count" tone="accent" emphasis="solid" value={lockBadgeCount > 99 ? "99+" : count.format(lockBadgeCount)} />
     : undefined;
   const lockToggle = !lockedView && chatLock.status?.entryVisible === true && <HubIconButton size={tabBar ? "default" : "compact"}
     data-chat-lock-toggle="" label={lockCopy.viewTitle} pressed={lockedView} icon={<Lock aria-hidden="true" size={iconSize} />} badge={lockBadge}
