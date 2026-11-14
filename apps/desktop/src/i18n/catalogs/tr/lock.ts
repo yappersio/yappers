@@ -31,6 +31,16 @@ export const lockMessages: MessageCatalog["lock"] = {
   unnamedAccount: "Hesabın",
   passwordLabel: "Parola",
   unlock: "Kilidi aç",
+  // Kilitliyken kimliğin altında içeriksiz bilgiler (#171).
+  ambient: {
+    active: "Yappers çalışıyor",
+    mirroring: (count: number) =>
+      count === 1 ? "1 Space yansıtılıyor" : `${count} Space yansıtılıyor`,
+    holdingBackups: (count: number) =>
+      count === 1 ? "1 arkadaşın yedeği tutuluyor" : `${count} arkadaşın yedeği tutuluyor`,
+    standardMode: "Standart bağlantı",
+    privateMode: "Gizli bağlantı",
+  },
   capsLock: "Caps Lock açık",
   waitOver: "Şimdi tekrar deneyebilirsin.",
   unreadableTitle: "Kilit kontrol edilemedi",

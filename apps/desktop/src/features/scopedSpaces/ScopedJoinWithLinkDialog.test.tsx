@@ -14,10 +14,12 @@ import {
   joinNoteLength,
   joinNoteToSend,
   joinDialogReducer,
+  joinSubmitReady,
   ScopedJoinDialogView,
   type JoinDialogAction,
   type JoinDialogState,
 } from "./ScopedJoinWithLinkDialog";
+import type { JoinPreviewState } from "./scopedJoinPreview";
 import { redeemScopedLinkAction } from "./scopedMemberActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
@@ -122,6 +124,33 @@ describe("joining", () => {
   });
 });
 
+/** A ready preview with the fields `joinSubmitReady` reads. */
+function preview(status: string, linkText: string | null = "yapjoin1:x", admission = "open"): JoinPreviewState {
+  return {
+    input: "x", phase: "ready",
+    answer: {
+      status, spaceId: status === "unreachable" && linkText === null ? null : SPACE_ID,
+      linkKind: "join", linkText, hintedName: null,
+      details: status === "open"
+        ? { spaceName: "Book club", memberCount: 3, onlineCount: 1, inviterName: null, admission, expiresAtMs: null }
+        : null,
+    },
+  } as JoinPreviewState;
+}
+
+describe("joinSubmitReady", () => {
+  it("offers Join for a joinable link and for one nobody answered (#165), never for a code that did not resolve", () => {
+    expect(joinSubmitReady(preview("open"), "")).toBe(true);
+    expect(joinSubmitReady(preview("open", "yapjoin1:x", "approval"), "hi")).toBe(true);
+    expect(joinSubmitReady(preview("open", "yapjoin1:x", "approval"), "a".repeat(JOIN_NOTE_MAX_CHARS + 1))).toBe(false);
+    expect(joinSubmitReady(preview("open", "yapjoin1:x", "invite_only"), "")).toBe(false);
+    expect(joinSubmitReady(preview("alreadyMember"), "")).toBe(true);
+    expect(joinSubmitReady(preview("unreachable"), "")).toBe(true);
+    expect(joinSubmitReady(preview("unreachable", null), "")).toBe(false);
+    expect(joinSubmitReady({ input: "x", phase: "loading", answer: null }, "")).toBe(false);
+  });
+});
+
 describe("attemptScopedJoin", () => {
   it("sends the note cleaned and trimmed, and a blank one as none", async () => {
     redeem.mockResolvedValue({ outcome: "requestPending", spaceId: SPACE_ID });
@@ -161,6 +190,14 @@ describe("attemptScopedJoin", () => {
     expect(redeem).toHaveBeenLastCalledWith(scopedSpaceQueryStore, CODE, null, null);
     await attemptScopedJoin(typed("yapinvite1:x", " Ada "), enCatalog);
     expect(redeem).toHaveBeenLastCalledWith(scopedSpaceQueryStore, "yapinvite1:x", "Ada", null);
+  });
+
+  it("returns a queued join while nobody answered the link (#165)", async () => {
+    redeem.mockResolvedValue({ outcome: "queued", spaceId: SPACE_ID });
+    await expect(attemptScopedJoin(typed("yapjoin1:x"), enCatalog)).resolves.toEqual({
+      kind: "queued",
+      spaceId: SPACE_ID,
+    });
   });
 
   it("puts a code's own failures in the code field while it is on screen", async () => {

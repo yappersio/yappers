@@ -1205,6 +1205,11 @@ pub enum ScopedRoomError {
     Crypto(#[from] hub_crypto::CryptoError),
     #[error(transparent)]
     ChannelObjectCrypto(#[from] hub_crypto::channel_object::ChannelObjectCryptoError),
+    /// The attachment's file changed between the plaintext hash pass and the
+    /// encrypt pass, so the manifest would not match the bytes and no reader
+    /// could open it. The upload is refused before anything is sent.
+    #[error("an attachment changed between hashing and encryption")]
+    AttachmentSourceChanged,
     #[error(transparent)]
     Entropy(#[from] hub_crypto::EntropyError),
     #[error(transparent)]

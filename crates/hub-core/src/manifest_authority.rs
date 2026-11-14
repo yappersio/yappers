@@ -29,6 +29,9 @@ use crate::{
 
 pub type ManifestAuthorityPageEnvelopes =
     BoundedVec<GovernanceEnvelope, MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES>;
+/// One assembled authority closure's envelopes, bounded by its own operation cap.
+pub type ManifestAuthorityClosureEnvelopes =
+    BoundedVec<GovernanceEnvelope, MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_OPERATIONS>;
 pub type ManifestAuthorityEvidenceEntries =
     BoundedVec<ManifestAuthorityEvidenceEntry, MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_OPERATIONS>;
 
@@ -123,7 +126,7 @@ pub struct ManifestAuthorityEvidenceSetBody {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssembledManifestAuthority {
     pub binding: ManifestAuthorityBinding,
-    pub envelopes: Vec<GovernanceEnvelope>,
+    pub envelopes: ManifestAuthorityClosureEnvelopes,
 }
 
 impl ManifestAuthorityCommitment {
@@ -579,7 +582,10 @@ pub fn assemble_manifest_authority_pages(
             .map_err(|_| ManifestAuthorityShapeError::InvalidInlineProof)?;
         return Ok(AssembledManifestAuthority {
             binding: carrier.binding.clone(),
-            envelopes: proof.governance_operations.into_inner(),
+            envelopes: ManifestAuthorityClosureEnvelopes::new(
+                proof.governance_operations.into_inner(),
+            )
+            .map_err(|_| ManifestAuthorityShapeError::InvalidClosure)?,
         });
     }
     if pages.is_empty() {
@@ -655,6 +661,8 @@ pub fn assemble_manifest_authority_pages(
     {
         return Err(ManifestAuthorityShapeError::CommitmentMismatch);
     }
+    let envelopes = ManifestAuthorityClosureEnvelopes::new(envelopes)
+        .map_err(|_| ManifestAuthorityShapeError::InvalidClosure)?;
     Ok(AssembledManifestAuthority {
         binding: carrier.binding.clone(),
         envelopes,
@@ -1082,8 +1090,8 @@ mod tests {
         manifest_authority::{
             MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES, MAX_MANIFEST_AUTHORITY_PAGES,
             ManifestAuthorityBinding, ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier,
-            ManifestAuthorityCommitment, ManifestAuthorityPage, ManifestAuthorityPageEnvelopes,
-            ManifestAuthorityShapeError, ManifestAuthoritySubject,
+            ManifestAuthorityClosureEnvelopes, ManifestAuthorityCommitment, ManifestAuthorityPage,
+            ManifestAuthorityPageEnvelopes, ManifestAuthorityShapeError, ManifestAuthoritySubject,
             assemble_manifest_authority_pages, derive_manifest_authority_binding_id,
             paginate_manifest_authority_pages, proofless_manifest_authority_page_wire_allowance,
             validate_generated_manifest_authority_pages,
@@ -1217,13 +1225,13 @@ mod tests {
             assemble_manifest_authority_pages(&inline, &[])
                 .unwrap()
                 .envelopes,
-            vec![operation.clone()]
+            ManifestAuthorityClosureEnvelopes::new(vec![operation.clone()]).unwrap()
         );
         assert_eq!(
             assemble_manifest_authority_pages(&proofless, std::slice::from_ref(&page))
                 .unwrap()
                 .envelopes,
-            vec![operation]
+            ManifestAuthorityClosureEnvelopes::new(vec![operation]).unwrap()
         );
 
         let mut tampered = page;
@@ -1299,7 +1307,7 @@ mod tests {
             assemble_manifest_authority_pages(&carrier, &pages)
                 .unwrap()
                 .envelopes,
-            chain
+            ManifestAuthorityClosureEnvelopes::new(chain).unwrap()
         );
     }
 

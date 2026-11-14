@@ -114,8 +114,10 @@ impl HubApp {
         )?;
 
         let assembled = assemble_manifest_refresh_pages(request, pages)?;
-        let governance =
-            validate_complete_governance(unsigned.responder_account, &assembled.envelopes)?;
+        let governance = validate_complete_governance(
+            unsigned.responder_account,
+            assembled.envelopes.as_slice(),
+        )?;
         if governance.reduction().needs_newer_app() {
             return Err(AcceptedContactManifestRefreshError::NeedsNewerApp);
         }
@@ -139,7 +141,7 @@ impl HubApp {
         }
         let verified_card = hub_crypto::verify_hub_card(&assembled.route_card, &target)?;
         let mut catalog = ManifestCatalog::new();
-        catalog.validate_and_insert(target.manifest(), &assembled.envelopes)?;
+        catalog.validate_and_insert(target.manifest(), assembled.envelopes.as_slice())?;
         let validated_manifest = catalog
             .validated_manifest(target.manifest().manifest_id)
             .ok_or(AcceptedContactManifestRefreshError::TargetAuthorityMismatch)?;
@@ -152,7 +154,7 @@ impl HubApp {
         let durable = self.store.adopt_accepted_contact_manifest(
             unsigned.requester_account,
             unsigned.responder_account,
-            &assembled.envelopes,
+            assembled.envelopes.as_slice(),
             &validated_manifest,
             &verified_card,
             now_ms,
@@ -262,8 +264,10 @@ impl HubApp {
         )?;
 
         let assembled = assemble_manifest_refresh_pages(request, pages)?;
-        let governance =
-            validate_complete_governance(unsigned.responder_account, &assembled.envelopes)?;
+        let governance = validate_complete_governance(
+            unsigned.responder_account,
+            assembled.envelopes.as_slice(),
+        )?;
         if governance.reduction().needs_newer_app() {
             return Err(SameAccountManifestRefreshError::NeedsNewerApp);
         }
@@ -274,7 +278,7 @@ impl HubApp {
             return Err(SameAccountManifestRefreshError::TargetAuthorityMismatch);
         }
         let mut catalog = ManifestCatalog::new();
-        catalog.validate_and_insert(target.manifest(), &assembled.envelopes)?;
+        catalog.validate_and_insert(target.manifest(), assembled.envelopes.as_slice())?;
 
         let target_requester = active_device(
             target.manifest(),

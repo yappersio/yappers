@@ -5,7 +5,6 @@ use hub_core::{
     ids::{AccountId, DeliveryId, DeviceId, ManifestId, PacketId},
     packet::PacketEnvelope,
     receipt::Receipt,
-    stream::{StreamAccept, StreamOffer, StreamReject, StreamStop},
     wire::ContactState,
 };
 use hub_crypto::{
@@ -815,49 +814,6 @@ impl<'store> InboxRepository<'store> {
     }
 
     #[cfg(test)]
-    pub fn receive_stream_offer<F>(
-        &self,
-        verified: &VerifiedPacket,
-        authority_guard: &crate::PeerGovernanceFrontierGuard,
-        now_ms: u64,
-        build_receipt: F,
-    ) -> Result<InboxReceiveOutcome, InboxStoreError>
-    where
-        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
-    {
-        let plaintext = verified.plaintext();
-        let offer = decode_canonical_body::<StreamOffer>(plaintext)?;
-        self.receive_stream_control(
-            verified,
-            authority_guard,
-            now_ms,
-            crate::stream_session::StreamControl::Offer(&offer),
-            build_receipt,
-        )
-    }
-
-    pub fn receive_stream_offer_with_prepared_authority<F>(
-        &self,
-        verified: &VerifiedPacket,
-        prepared_authority: &crate::PreparedAcceptedArtifactIngress,
-        now_ms: u64,
-        build_receipt: F,
-    ) -> Result<InboxReceiveOutcome, InboxStoreError>
-    where
-        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
-    {
-        let plaintext = verified.plaintext();
-        let offer = decode_canonical_body::<StreamOffer>(plaintext)?;
-        self.receive_stream_control_with_prepared_authority(
-            verified,
-            prepared_authority,
-            now_ms,
-            crate::stream_session::StreamControl::Offer(&offer),
-            build_receipt,
-        )
-    }
-
-    #[cfg(test)]
     pub fn receive_audio_offer<F>(
         &self,
         verified: &VerifiedPacket,
@@ -1027,144 +983,6 @@ impl<'store> InboxRepository<'store> {
             build_receipt,
             |write| {
                 crate::audio_session::record_control_in_write(
-                    write,
-                    envelope.to_account,
-                    envelope,
-                    control,
-                    now_ms,
-                )?;
-                Ok(())
-            },
-        )
-    }
-
-    pub fn receive_stream_accept_with_prepared_authority<F>(
-        &self,
-        verified: &VerifiedPacket,
-        prepared_authority: &crate::PreparedAcceptedArtifactIngress,
-        now_ms: u64,
-        build_receipt: F,
-    ) -> Result<InboxReceiveOutcome, InboxStoreError>
-    where
-        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
-    {
-        let plaintext = verified.plaintext();
-        let accept = decode_canonical_body::<StreamAccept>(plaintext)?;
-        self.receive_stream_control_with_prepared_authority(
-            verified,
-            prepared_authority,
-            now_ms,
-            crate::stream_session::StreamControl::Accept(&accept),
-            build_receipt,
-        )
-    }
-
-    pub fn receive_stream_reject_with_prepared_authority<F>(
-        &self,
-        verified: &VerifiedPacket,
-        prepared_authority: &crate::PreparedAcceptedArtifactIngress,
-        now_ms: u64,
-        build_receipt: F,
-    ) -> Result<InboxReceiveOutcome, InboxStoreError>
-    where
-        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
-    {
-        let plaintext = verified.plaintext();
-        let reject = decode_canonical_body::<StreamReject>(plaintext)?;
-        self.receive_stream_control_with_prepared_authority(
-            verified,
-            prepared_authority,
-            now_ms,
-            crate::stream_session::StreamControl::Reject(&reject),
-            build_receipt,
-        )
-    }
-
-    pub fn receive_stream_stop_with_prepared_authority<F>(
-        &self,
-        verified: &VerifiedPacket,
-        prepared_authority: &crate::PreparedAcceptedArtifactIngress,
-        now_ms: u64,
-        build_receipt: F,
-    ) -> Result<InboxReceiveOutcome, InboxStoreError>
-    where
-        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
-    {
-        let plaintext = verified.plaintext();
-        let stop = decode_canonical_body::<StreamStop>(plaintext)?;
-        self.receive_stream_control_with_prepared_authority(
-            verified,
-            prepared_authority,
-            now_ms,
-            crate::stream_session::StreamControl::Stop(&stop),
-            build_receipt,
-        )
-    }
-
-    #[cfg(test)]
-    fn receive_stream_control<F>(
-        &self,
-        verified: &VerifiedPacket,
-        authority_guard: &crate::PeerGovernanceFrontierGuard,
-        now_ms: u64,
-        control: crate::stream_session::StreamControl<'_>,
-        build_receipt: F,
-    ) -> Result<InboxReceiveOutcome, InboxStoreError>
-    where
-        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
-    {
-        if control.expires_at_ms() <= now_ms {
-            return Err(InboxStoreError::StreamControlExpired);
-        }
-        let envelope = verified.envelope();
-        self.receive_with_hook(
-            verified,
-            build_receipt,
-            |write| {
-                require_accepted_contact(
-                    write,
-                    authority_guard,
-                    envelope.to_account,
-                    envelope.from_account,
-                    envelope.sender_manifest_id,
-                    envelope.from_device,
-                    envelope.from_device_generation,
-                )
-            },
-            |write| {
-                crate::stream_session::record_control_in_write(
-                    write,
-                    envelope.to_account,
-                    envelope,
-                    control,
-                    now_ms,
-                )?;
-                Ok(())
-            },
-        )
-    }
-
-    fn receive_stream_control_with_prepared_authority<F>(
-        &self,
-        verified: &VerifiedPacket,
-        prepared_authority: &crate::PreparedAcceptedArtifactIngress,
-        now_ms: u64,
-        control: crate::stream_session::StreamControl<'_>,
-        build_receipt: F,
-    ) -> Result<InboxReceiveOutcome, InboxStoreError>
-    where
-        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
-    {
-        if control.expires_at_ms() <= now_ms {
-            return Err(InboxStoreError::StreamControlExpired);
-        }
-        let envelope = verified.envelope();
-        self.receive_with_prepared_authority_hook(
-            verified,
-            prepared_authority,
-            build_receipt,
-            |write| {
-                crate::stream_session::record_control_in_write(
                     write,
                     envelope.to_account,
                     envelope,
@@ -1931,8 +1749,6 @@ pub enum InboxStoreError {
     Relationship(#[from] crate::RelationshipStoreError),
 
     #[error(transparent)]
-    StreamSession(#[from] crate::StreamSessionStoreError),
-    #[error(transparent)]
     AudioSession(#[from] crate::AudioSessionStoreError),
     #[error(transparent)]
     MessageArchive(#[from] crate::MessageArchiveStoreError),
@@ -1998,8 +1814,6 @@ pub enum InboxStoreError {
     InvalidProfileCardCarrier,
     #[error("restore rendezvous grant carrier does not match its signed packet")]
     InvalidRestoreRendezvousGrantCarrier,
-    #[error("stream control is expired")]
-    StreamControlExpired,
     #[error("audio control is expired")]
     AudioControlExpired,
 }

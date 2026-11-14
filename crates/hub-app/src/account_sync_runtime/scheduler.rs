@@ -1026,7 +1026,11 @@ fn classify_device_sync_failure(
             AccountDeviceSyncFailure::AccountViewCheckpoint
         }
         DeviceSyncNetworkError::Rebuild(_) => AccountDeviceSyncFailure::Rebuild,
-        DeviceSyncNetworkError::UnexpectedDocument => AccountDeviceSyncFailure::UnexpectedDocument,
+        DeviceSyncNetworkError::UnexpectedDocument
+        | DeviceSyncNetworkError::UnknownDocumentKind
+        | DeviceSyncNetworkError::UnsupportedAutomergeFormat => {
+            AccountDeviceSyncFailure::UnexpectedDocument
+        }
         DeviceSyncNetworkError::InvalidTarget => AccountDeviceSyncFailure::InvalidTarget,
         DeviceSyncNetworkError::AuthenticatedEndpointChanged => {
             AccountDeviceSyncFailure::AuthenticatedEndpointChanged

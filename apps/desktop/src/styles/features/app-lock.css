@@ -203,6 +203,39 @@ html[data-app-locked] :is(#root, [data-hub-layer-root]) {
   color: var(--hub-text-secondary);
 }
 
+/* The quiet facts of a locked app (#171): one pulse and content-free counts. */
+.hub-scope-lock.hub-part-ambient {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  min-width: 0;
+  color: var(--hub-text-tertiary);
+}
+
+.hub-scope-lock.hub-part-pulse {
+  flex: none;
+  inline-size: var(--hub-space-2);
+  block-size: var(--hub-space-2);
+  border-radius: 50%;
+  background: var(--hub-accent-ink);
+  animation: hub-lock-pulse 2.4s ease-in-out infinite;
+}
+
+.hub-scope-lock.hub-part-ambient-copy {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@keyframes hub-lock-pulse {
+  0%, 100% { opacity: 0.45; transform: scale(0.75); }
+  50% { opacity: 1; transform: scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hub-scope-lock.hub-part-pulse { animation: none; }
+}
+
 /* Caps Lock: a line of its own under the field, its room always reserved. */
 .hub-scope-lock.hub-part-caps {
   min-block-size: 1lh;

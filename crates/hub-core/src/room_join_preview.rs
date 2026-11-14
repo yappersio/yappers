@@ -21,7 +21,7 @@ use crate::wire::open_u16_registry;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    codec::{CanonicalBody, CanonicalShapeError, WireBody, private},
+    codec::{CanonicalBody, CanonicalShapeError, ExtensionRegion, UnknownPart, WireBody, private},
     domain::ProfileDisplayName,
     ids::{RoomId, RoomOperationId},
     message::MessageType,
@@ -37,8 +37,8 @@ pub use crate::ALPN_ROOM_SCOPED_PREVIEW as ROOM_JOIN_PREVIEW_ALPN;
 pub const ROOM_JOIN_PREVIEW_REQUEST_BYTES: usize = 128 + crate::limits::SMALL_EXTENSION_BYTES;
 /// The largest encoded [`RoomJoinPreviewResponse`]: a Space name and an
 /// inviter name at their bounds, two counts, a policy and an expiry come to
-/// under 300 bytes.
-pub const ROOM_JOIN_PREVIEW_RESPONSE_BYTES: usize = 512 + crate::limits::SMALL_EXTENSION_BYTES;
+/// under 300 bytes, plus the preview's and the response's own regions.
+pub const ROOM_JOIN_PREVIEW_RESPONSE_BYTES: usize = 512 + 2 * crate::limits::SMALL_EXTENSION_BYTES;
 
 /// What a link holder asks the device its link names.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +96,9 @@ pub struct RoomJoinPreview {
     pub join_policy: RoomScopedJoinPolicy,
     /// When an invite link's invite expires; `None` for a join link.
     pub invite_expires_at_ms: Option<u64>,
+    /// A preview card's own region: a later build may add fields here without
+    /// changing the response carrier.
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl RoomJoinPreview {
@@ -120,6 +123,9 @@ impl RoomJoinPreview {
             .is_some_and(ProfileDisplayName::is_empty)
         {
             return Err(RoomJoinPreviewShapeError::EmptyInviterName);
+        }
+        if let Some(critical) = self.ext.unknown_critical() {
+            return Err(RoomJoinPreviewShapeError::UnknownExtension(critical));
         }
         Ok(())
     }
@@ -198,8 +204,12 @@ impl CanonicalBody for RoomJoinPreviewResponse {
         if !self.status.is_known() {
             return Err(CanonicalShapeError::unknown(self.status.code()));
         }
-        RoomJoinPreviewResponse::validate_shape(self)
-            .map_err(|_| CanonicalShapeError::new("invalid room join preview response"))
+        RoomJoinPreviewResponse::validate_shape(self).map_err(|error| match error {
+            RoomJoinPreviewShapeError::UnknownExtension(field) => {
+                CanonicalShapeError::from_unknown(UnknownPart::CriticalField(field))
+            }
+            _ => CanonicalShapeError::new("invalid room join preview response"),
+        })
     }
 }
 
@@ -225,6 +235,8 @@ pub enum RoomJoinPreviewShapeError {
     OnlineOverMembers,
     #[error("room join preview inviter name must not be empty")]
     EmptyInviterName,
+    #[error("room join preview carries critical extension field {0} this build does not know")]
+    UnknownExtension(u16),
     #[error("room join preview carries a preview exactly when it is open")]
     PreviewStatusMismatch,
 }
@@ -253,6 +265,7 @@ mod tests {
             inviter_name: Some(ProfileDisplayName::new("Ada".to_owned()).unwrap()),
             join_policy: RoomScopedJoinPolicy::APPROVAL,
             invite_expires_at_ms: Some(1_800_000_000_000),
+            ext: Default::default(),
         }
     }
 

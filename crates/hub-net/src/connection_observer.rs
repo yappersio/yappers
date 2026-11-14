@@ -200,11 +200,10 @@ pub fn endpoint_connection_snapshot(
 
 /// The protocols whose open connections a relay change must not break while they run on
 /// a direct path: a DM call's audio, a voice channel's links (its screen shares too), a
-/// screen share's or a byte stream's data, and a file transfer.
-const LIVE_ALPNS: [&[u8]; 4] = [
+/// screen share's data, and a file transfer.
+const LIVE_ALPNS: [&[u8]; 3] = [
     hub_core::ALPN_VOICE_LINK,
     crate::router::HubProtocol::LiveAudio.alpn(),
-    crate::router::HubProtocol::ByteStream.alpn(),
     iroh_blobs::ALPN,
 ];
 

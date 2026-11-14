@@ -1,8 +1,10 @@
 //! #35: the join requests this device sent and waits on, by room: the join
 //! link's text it asks through again, the name and note it asked with, when
-//! it first asked, and whether the Space declined. Local bookkeeping only:
-//! nothing here is signed or synced, and a row that does not decode is left
-//! out of every read and replaced by the next write of its room.
+//! it first asked, whether the Space declined, and whether no member has
+//! answered yet (0.0.1 test #165: a join queued while nobody was online).
+//! Local bookkeeping only: nothing here is signed or synced, and a row that
+//! does not decode is left out of every read and replaced by the next write
+//! of its room.
 //!
 //! At most [`MAX_OUTGOING_JOINS`] rows: a request past it is refused. A row
 //! lives until the join completes, its owner cancels or dismisses it, or
@@ -20,7 +22,7 @@ pub const MAX_OUTGOING_JOINS: usize = 32;
 /// mints.
 pub const OUTGOING_JOIN_LIFETIME_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 
-const VALUE_VERSION: u16 = 1;
+const VALUE_VERSION: u16 = 2;
 
 /// One join request this device sent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +35,10 @@ pub struct RoomScopedOutgoingJoin {
     pub requested_at_ms: u64,
     /// Whether the Space refused it.
     pub declined: bool,
+    /// No member answered the link yet, so the request waits for one to come
+    /// online (0.0.1 test #165). A link device that stored the request clears
+    /// it: from then on the request waits for approval.
+    pub waiting_for_member: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -131,6 +137,7 @@ mod tests {
             note: None,
             requested_at_ms: at,
             declined: false,
+            waiting_for_member: false,
         }
     }
 
@@ -140,6 +147,12 @@ mod tests {
         let store = Store::open(Some(temp.path())).unwrap();
         let room = RoomId::from_bytes([1; 32]);
         store.put_outgoing_join(room, &join(5)).unwrap();
+        let waiting = RoomScopedOutgoingJoin {
+            waiting_for_member: true,
+            ..join(5)
+        };
+        store.put_outgoing_join(room, &waiting).unwrap();
+        assert_eq!(store.outgoing_join(room).unwrap(), Some(waiting));
         let declined = RoomScopedOutgoingJoin {
             declined: true,
             ..join(5)

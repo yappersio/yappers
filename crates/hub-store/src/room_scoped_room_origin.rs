@@ -135,7 +135,9 @@ fn encode_value(record: RoomScopedRoomOriginRecord) -> [u8; VALUE_BYTES] {
     value
 }
 
-fn decode_value(encoded: &[u8]) -> Result<RoomScopedRoomOriginRecord, RoomScopedRoomOriginError> {
+pub(crate) fn decode_value(
+    encoded: &[u8],
+) -> Result<RoomScopedRoomOriginRecord, RoomScopedRoomOriginError> {
     let encoded: &[u8; VALUE_BYTES] = encoded
         .try_into()
         .map_err(|_| RoomScopedRoomOriginError::Corrupt)?;

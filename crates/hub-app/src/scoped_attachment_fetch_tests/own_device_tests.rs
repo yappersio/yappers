@@ -201,7 +201,6 @@ async fn an_own_file_held_only_by_the_uploading_sibling_is_fetched_from_it_by_de
             "application/octet-stream",
             &source_bytes,
         )],
-        uploader.staging_dir.path(),
         base_ms + 30,
     ))
     .await

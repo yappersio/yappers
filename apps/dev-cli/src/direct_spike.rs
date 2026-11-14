@@ -1,12 +1,10 @@
-//! Two real fresh accounts exercise direct friendship, packet receipts and reliable streams.
+//! Two real fresh accounts exercise direct friendship and packet receipts.
 //! The local dedicated host supplies independently pinned current signup and durable request custody.
-mod stream;
 
 use hub_app::{FriendPacketIngress, FriendRequestIngress, HubApp, LocalDeviceNode};
 use hub_core::{
     codec::CanonicalBytes, friend::FriendDisplayName, mailbox::ids::StoreId, wire::ContentType,
 };
-use hub_crypto::OsEntropy;
 use hub_mailbox::hosting::{HostIdentity, HostedService, ServeOptions};
 use hub_net::{
     EndpointMode, FriendPacketHandler, FriendRequestHandler, HubProtocol, HubRouterBuilder,
@@ -41,7 +39,6 @@ pub async fn run(data_root: &Path) -> Result<()> {
     let b_id = b_node.identity().account_id();
     let a_proof = a.current_manifest_proof(a_id)?;
     let b_proof = b.current_manifest_proof(b_id)?;
-    let (send, received) = tokio::sync::oneshot::channel();
     let a_router = HubRouterBuilder::new(a_node.endpoint().clone())
         .accept_handler(
             HubProtocol::FriendRequest,
@@ -80,16 +77,6 @@ pub async fn run(data_root: &Path) -> Result<()> {
                 b_proof.clone(),
                 now_ms,
             )?),
-        )?
-        .accept_handler(
-            HubProtocol::ByteStream,
-            stream::receiver_handler(
-                b_node.identity().iroh_endpoint_id(),
-                Arc::clone(&b),
-                b_id,
-                b_node.shared_signing_device(),
-                send,
-            ),
         )?
         .spawn()?;
     let invite = b.current_friend_invite(b_node.shared_signing_device().as_ref(), "Node B")?;
@@ -146,29 +133,6 @@ pub async fn run(data_root: &Path) -> Result<()> {
         packet.path == hub_app::FriendDeliveryPath::DirectReceipt,
         "packet receipt was not verified",
     )?;
-    stream::run(
-        stream::StreamSpikeNode {
-            app: Arc::clone(&a),
-            account_id: a_id,
-            device: a_node.shared_signing_device(),
-            manifest_proof: a_proof,
-            manifest_id: a.current_manifest_authority(a_id)?.manifest().manifest_id,
-            endpoint: a_node.endpoint().clone(),
-            destination: b_node.endpoint().addr(),
-        },
-        stream::StreamSpikeNode {
-            app: Arc::clone(&b),
-            account_id: b_id,
-            device: b_node.shared_signing_device(),
-            manifest_proof: b_proof,
-            manifest_id: b.current_manifest_authority(b_id)?.manifest().manifest_id,
-            endpoint: b_node.endpoint().clone(),
-            destination: a_node.endpoint().addr(),
-        },
-        received,
-        &mut OsEntropy,
-    )
-    .await?;
     retries.shutdown().await?;
     a_router.shutdown().await?;
     b_router.shutdown().await?;
@@ -178,7 +142,6 @@ pub async fn run(data_root: &Path) -> Result<()> {
     println!("friend_request_durable_custody=true");
     println!("friend_decision_receipt_verified=true");
     println!("generic_packet_receipt_verified=true");
-    println!("reliable_stream_exact_bytes=true");
     println!("routers_shutdown=true");
     Ok(())
 }

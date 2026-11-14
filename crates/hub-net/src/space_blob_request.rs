@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use hub_core::{
     ids::CiphertextBlobHash,
     space_blob_get::{
@@ -6,6 +8,11 @@ use hub_core::{
     },
 };
 use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt, GetRequest, Request};
+
+/// One BLAKE3 chunk, the unit a GET's ranges count in.
+const CHUNK_BYTES: u64 = 1_024;
+/// A span boundary is a whole chunk group: 16 BLAKE3 chunks.
+const SPAN_ALIGN_CHUNKS: u64 = 16;
 
 /// One exact, bounded raw-blob GET prepared for Hub preflight and execution.
 ///
@@ -108,6 +115,52 @@ pub fn split_space_blob_get(
         return Err(SpaceBlobRequestTranslationError::EmptyRanges);
     }
     Ok(parts)
+}
+
+/// Selects the next span of `missing` in file order (P7 5.1): at most
+/// `span_bytes` and [`SPACE_BLOB_GET_INTERVALS`] intervals, chunk-group
+/// aligned except at the end of the file. `None` when nothing is missing.
+/// Returns the request ranges and the byte ranges they cover.
+pub(crate) fn select_space_blob_span(
+    missing: &ChunkRanges,
+    size_bytes: u64,
+    span_bytes: u64,
+) -> Option<(ChunkRanges, Vec<Range<u64>>)> {
+    if size_bytes == 0 || missing.is_empty() {
+        return None;
+    }
+    let mut selected = ChunkRanges::empty();
+    let mut spans = Vec::new();
+    let mut remaining = span_bytes.max(SPAN_ALIGN_CHUNKS * CHUNK_BYTES);
+    let mut intervals = 0_usize;
+    for pair in missing.boundaries().chunks(2) {
+        let start_chunk = pair[0].0;
+        let end_chunk = pair.get(1).map_or(u64::MAX, |end| end.0);
+        let start = start_chunk.saturating_mul(CHUNK_BYTES);
+        if start >= size_bytes {
+            break;
+        }
+        let range_end = end_chunk.saturating_mul(CHUNK_BYTES).min(size_bytes);
+        if range_end <= start {
+            continue;
+        }
+        let mut end = start.saturating_add(remaining).min(range_end);
+        if end < range_end {
+            // A span boundary is one chunk group, except at the end of the blob.
+            end = end / (SPAN_ALIGN_CHUNKS * CHUNK_BYTES) * (SPAN_ALIGN_CHUNKS * CHUNK_BYTES);
+        }
+        if end <= start {
+            break;
+        }
+        selected |= ChunkRanges::chunks(start / CHUNK_BYTES..end.div_ceil(CHUNK_BYTES));
+        spans.push(start..end);
+        remaining = remaining.saturating_sub(end - start);
+        intervals += 1;
+        if remaining < SPAN_ALIGN_CHUNKS * CHUNK_BYTES || intervals >= SPACE_BLOB_GET_INTERVALS {
+            break;
+        }
+    }
+    (!selected.is_empty()).then_some((selected, spans))
 }
 
 /// Converts one decoded Iroh Blobs request into Hub's canonical raw-blob intent.
@@ -298,6 +351,44 @@ mod tests {
         assert_eq!(
             small[0].intent().chunk_ranges.as_slice(),
             &[range(0, Some(3))]
+        );
+    }
+
+    /// P7 5.1: spans come in file order, are chunk-group aligned, never
+    /// exceed the byte size or 64 intervals, and their union is the missing
+    /// data; a holey partial packs many holes into one span.
+    #[test]
+    fn spans_are_ordered_aligned_bounded_and_cover_the_missing_data() {
+        let mib = 1024 * 1024;
+        let whole = ChunkRanges::all();
+        let (selected, spans) = select_space_blob_span(&whole, 100 * mib, mib).unwrap();
+        assert_eq!(spans, vec![0..mib]);
+        assert_eq!(selected.boundaries().len(), 2);
+
+        // The second span starts where the first ended.
+        let rest = whole - &selected;
+        let (_, second) = select_space_blob_span(&rest, 100 * mib, mib).unwrap();
+        assert_eq!(second, vec![mib..2 * mib]);
+
+        // A partial span is aligned down to 16 KiB unless it ends the file.
+        let odd = ChunkRanges::chunks(0..(mib + 5_000).div_ceil(CHUNK_BYTES));
+        let (_, spans) = select_space_blob_span(&odd, mib + 5_000, mib).unwrap();
+        assert_eq!(spans, vec![0..mib]);
+        let rest = odd.clone() - &select_space_blob_span(&odd, mib + 5_000, mib).unwrap().0;
+        let (_, tail) = select_space_blob_span(&rest, mib + 5_000, mib).unwrap();
+        assert_eq!(tail.last().unwrap().end, mib + 5_000);
+
+        // Sixty-four one-chunk holes fit in one span; the sixty-fifth waits.
+        let holes = (0..65).fold(ChunkRanges::empty(), |ranges, index| {
+            ranges | ChunkRanges::chunks(index * 2..index * 2 + 1)
+        });
+        let (selected, spans) = select_space_blob_span(&holes, 10 * mib, 10 * mib).unwrap();
+        assert_eq!(selected.boundaries().len(), 2 * SPACE_BLOB_GET_INTERVALS);
+        assert_eq!(spans.len(), SPACE_BLOB_GET_INTERVALS);
+        assert_eq!(spans[0].start, 0);
+        assert_eq!(
+            spans.last().unwrap().end,
+            2 * (SPACE_BLOB_GET_INTERVALS as u64 - 1) * CHUNK_BYTES + CHUNK_BYTES
         );
     }
 

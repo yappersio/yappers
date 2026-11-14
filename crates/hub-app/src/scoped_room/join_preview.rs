@@ -674,6 +674,7 @@ impl ScopedRoomUseCases {
             inviter_name,
             join_policy: state.join_policy(),
             invite_expires_at_ms,
+            ext: Default::default(),
         })
     }
 }
