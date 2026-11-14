@@ -79,6 +79,28 @@ fn a_source_changed_between_the_hash_and_encrypt_passes_is_refused() {
 }
 
 #[test]
+fn a_source_that_changed_size_between_the_passes_is_refused() {
+    let original = vec![0x42_u8; CONTENT_CHUNK_PLAINTEXT_BYTES as usize + 17];
+    let declared = original.len() as u64;
+    let expected = plaintext_content_hash(&mut Cursor::new(&original), declared).unwrap();
+    let shorter = original[..original.len() - 1].to_vec();
+    let longer = [original.as_slice(), &[0x43]].concat();
+
+    for changed in [shorter, longer] {
+        let mut output = Vec::new();
+        let error = encrypt_content_container_stream(
+            &mut Cursor::new(changed),
+            declared,
+            &mut output,
+            expected,
+            &mut PatternEntropy(1),
+        )
+        .unwrap_err();
+        assert!(matches!(error, ContentCryptoError::PlaintextSizeMismatch));
+    }
+}
+
+#[test]
 fn empty_and_multi_chunk_content_round_trip() {
     for plaintext in [
         Vec::new(),

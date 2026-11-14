@@ -1063,13 +1063,21 @@ fn encrypt_attachment_to_stream(
         &mut sink,
         &mut entropy,
     )
-    .map_err(|error| match error {
-        ChannelObjectCryptoError::Content(ContentCryptoError::PlaintextHashMismatch) => {
-            ScopedRoomError::AttachmentSourceChanged
-        }
-        error => ScopedRoomError::ChannelObjectCrypto(error),
-    })?;
+    .map_err(streamed_attachment_error)?;
     Ok(StreamedAttachment { object, file_bytes })
+}
+
+/// Maps the channel cipher's failure: a source that changed between the hash
+/// and encrypt passes -- a different hash or a different size -- is
+/// [`ScopedRoomError::AttachmentSourceChanged`]; anything else is a
+/// channel-object crypto fault.
+fn streamed_attachment_error(error: ChannelObjectCryptoError) -> ScopedRoomError {
+    match error {
+        ChannelObjectCryptoError::Content(
+            ContentCryptoError::PlaintextHashMismatch | ContentCryptoError::PlaintextSizeMismatch,
+        ) => ScopedRoomError::AttachmentSourceChanged,
+        error => ScopedRoomError::ChannelObjectCrypto(error),
+    }
 }
 
 /// Names the persistent pin of one committed origin's staged ciphertext.
@@ -1274,4 +1282,29 @@ async fn repair_scoped_attachment_pin(
     )
     .await?;
     Ok(PinRepair::Named)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file that changed size between the hash and encrypt passes is the
+    /// same source change as one whose bytes changed, so the person gets the
+    /// "select it again" copy instead of a generic crypto error.
+    #[test]
+    fn a_file_that_changed_size_is_reported_as_a_source_change() {
+        for error in [
+            ContentCryptoError::PlaintextHashMismatch,
+            ContentCryptoError::PlaintextSizeMismatch,
+        ] {
+            assert!(matches!(
+                streamed_attachment_error(ChannelObjectCryptoError::Content(error)),
+                ScopedRoomError::AttachmentSourceChanged
+            ));
+        }
+        assert!(matches!(
+            streamed_attachment_error(ChannelObjectCryptoError::CiphertextLengthMismatch),
+            ScopedRoomError::ChannelObjectCrypto(_)
+        ));
+    }
 }
