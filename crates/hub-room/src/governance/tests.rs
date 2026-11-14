@@ -6304,6 +6304,174 @@ fn another_members_other_rules_checkpoints_do_not_stop_an_honest_checkpoint() {
     assert_eq!(verdict(&evaluator, honest), GovernanceVerdict::Effective);
 }
 
+/// A checkpoint that is due above its author's own chain but not above another
+/// member's effective checkpoint is stored without effect, never rejected, so
+/// its author's later record on the chain is still admitted.
+#[test]
+fn a_checkpoint_not_due_above_another_members_effective_checkpoint_has_no_effect() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 88, member_bits());
+    let (member, third) = join_both(&mut story);
+    let mut last = story.genesis;
+    for index in 1..=u8::MAX {
+        let mut target = [index; 32];
+        target[0] = 0xc4;
+        last = story.invite(0, AccountId::from_bytes(target), vec![last]);
+    }
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[last, member, third])
+        .unwrap();
+    story.tick();
+    let owner = story.space_record(
+        0,
+        &checkpoint_control(&digest, None),
+        vec![last, member, third],
+    );
+    for index in 0..10_u8 {
+        let mut target = [index; 32];
+        target[0] = 0xc5;
+        last = story.invite(0, AccountId::from_bytes(target), vec![last]);
+    }
+    let drafting = evaluate(&story.inputs());
+    assert_eq!(verdict(&drafting, owner), GovernanceVerdict::Effective);
+    let digest = drafting
+        .checkpoint_digest_at(story.space(), &[last, owner])
+        .unwrap();
+    let (_, checkpoint) = sign_drafted_checkpoint(
+        &mut story,
+        &drafting,
+        2,
+        &checkpoint_control(&digest, Some(owner)),
+        vec![last, owner],
+    );
+    let after = story.invite(2, AccountId::from_bytes([0xc6; 32]), vec![checkpoint]);
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(
+        verdict(&evaluator, checkpoint),
+        GovernanceVerdict::NoEffect(ScopedRejectReason::CheckpointNotDue)
+    );
+    assert_eq!(verdict(&evaluator, after), GovernanceVerdict::Effective);
+}
+
+/// The same checkpoint under another rules version has no effect for that
+/// reason, which is checked before the effective due base, and its author's
+/// later record on the chain is still admitted.
+#[test]
+fn an_other_rules_checkpoint_above_an_effective_one_is_stored_without_effect() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 89, member_bits());
+    let (member, third) = join_both(&mut story);
+    let mut last = story.genesis;
+    for index in 1..=u8::MAX {
+        let mut target = [index; 32];
+        target[0] = 0xc7;
+        last = story.invite(0, AccountId::from_bytes(target), vec![last]);
+    }
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[last, member, third])
+        .unwrap();
+    story.tick();
+    let owner = story.space_record(
+        0,
+        &checkpoint_control(&digest, None),
+        vec![last, member, third],
+    );
+    for index in 0..10_u8 {
+        let mut target = [index; 32];
+        target[0] = 0xc8;
+        last = story.invite(0, AccountId::from_bytes(target), vec![last]);
+    }
+    let drafting = evaluate(&story.inputs());
+    assert_eq!(verdict(&drafting, owner), GovernanceVerdict::Effective);
+    let digest = drafting
+        .checkpoint_digest_at(story.space(), &[last, owner])
+        .unwrap();
+    let control = RoomScopedControlAction::governance_checkpoint(
+        &hub_core::room_scoped_control::RoomGovernanceCheckpointAction {
+            version: WireVersion::new(),
+            rules: hub_core::room_scoped_control::GOVERNANCE_RULES_VERSION + 1,
+            previous: Some(owner),
+            covered_chains: digest.covered_chains,
+            covered_root: [0x77; 32],
+            state_rows: digest.state_rows,
+            state_root: [0x77; 32],
+            stub_count: digest.stub_count,
+            stub_root: [0x77; 32],
+            ext: Default::default(),
+        },
+    )
+    .unwrap();
+    let (_, checkpoint) =
+        sign_drafted_checkpoint(&mut story, &drafting, 2, &control, vec![last, owner]);
+    let after = story.invite(2, AccountId::from_bytes([0xc9; 32]), vec![checkpoint]);
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(
+        verdict(&evaluator, checkpoint),
+        GovernanceVerdict::NoEffect(ScopedRejectReason::CheckpointRulesVersion)
+    );
+    assert_eq!(verdict(&evaluator, after), GovernanceVerdict::Effective);
+}
+
+/// The first test's records yield the same verdict for every record whether
+/// they arrive forward or in reverse: a checkpoint's verdict reads only its
+/// own causal past.
+#[test]
+fn a_checkpoint_verdict_is_the_same_in_either_arrival_order() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 88, member_bits());
+    let (member, third) = join_both(&mut story);
+    let mut last = story.genesis;
+    for index in 1..=u8::MAX {
+        let mut target = [index; 32];
+        target[0] = 0xc4;
+        last = story.invite(0, AccountId::from_bytes(target), vec![last]);
+    }
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[last, member, third])
+        .unwrap();
+    story.tick();
+    let owner = story.space_record(
+        0,
+        &checkpoint_control(&digest, None),
+        vec![last, member, third],
+    );
+    for index in 0..10_u8 {
+        let mut target = [index; 32];
+        target[0] = 0xc5;
+        last = story.invite(0, AccountId::from_bytes(target), vec![last]);
+    }
+    let drafting = evaluate(&story.inputs());
+    let digest = drafting
+        .checkpoint_digest_at(story.space(), &[last, owner])
+        .unwrap();
+    let (_, checkpoint) = sign_drafted_checkpoint(
+        &mut story,
+        &drafting,
+        2,
+        &checkpoint_control(&digest, Some(owner)),
+        vec![last, owner],
+    );
+    let after = story.invite(2, AccountId::from_bytes([0xc6; 32]), vec![checkpoint]);
+    let inputs = story.inputs();
+    let forward = evaluate(&inputs);
+    let mut reversed = inputs.clone();
+    reversed.reverse();
+    let backward = evaluate(&reversed);
+    for input in &inputs {
+        let id = input.operation.unsigned.operation_id;
+        assert_eq!(
+            verdict(&forward, id),
+            verdict(&backward, id),
+            "record {id:?}"
+        );
+    }
+    assert_eq!(
+        verdict(&forward, checkpoint),
+        GovernanceVerdict::NoEffect(ScopedRejectReason::CheckpointNotDue)
+    );
+    assert_eq!(verdict(&forward, after), GovernanceVerdict::Effective);
+}
+
 /// A checkpoint due above an ineffective previous still has no effect: the
 /// due check only bounds its cost, it does not make another record's failure
 /// its own.

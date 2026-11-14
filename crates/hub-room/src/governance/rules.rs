@@ -314,11 +314,12 @@ struct Named {
 }
 
 /// What a checkpoint's own past says about it: whether it named an older or
-/// repeated previous, and the greatest coverage among the checkpoints it had
-/// seen.
+/// repeated previous, the greatest coverage among the checkpoints its author
+/// wrote, and the greatest coverage among the effective ones it had seen.
 struct SeenCheckpoints {
     not_latest: bool,
-    base: (u64, u64),
+    own_base: (u64, u64),
+    effective_base: (u64, u64),
 }
 
 /// A named role assignment (with the named versions of its role) or Admin
@@ -4441,11 +4442,14 @@ impl<'a> Ctx<'a> {
     /// so it needs no bit --, the previous checkpoint it names is one of its
     /// scope in its causal past and has effect, it is due -- at least
     /// `GOVERNANCE_CHECKPOINT_DUE_RECORDS` records or
-    /// `GOVERNANCE_CHECKPOINT_DUE_BYTES` of them lie above every checkpoint
-    /// it had seen -- and its counts and roots equal the recomputation at its
-    /// causal frontier.
-    /// Every device holding its past reaches the same verdict, and one
-    /// lacking part of it keeps it waiting, as any record.
+    /// `GOVERNANCE_CHECKPOINT_DUE_BYTES` of them lie above the author's own
+    /// checkpoints in its causal past, or it is refused -- and its counts and
+    /// roots equal the recomputation at its causal frontier. Above another
+    /// member's effective checkpoint that it is not due above, it is stored
+    /// without effect instead. Only its author's own checkpoints can make it
+    /// `Reject`; another member's effective checkpoint can only make it
+    /// `NoEffect`. Every device holding its past reaches the same verdict, and
+    /// one lacking part of it keeps it waiting, as any record.
     fn governance_checkpoint(
         &self,
         node: NodeId,
@@ -4479,10 +4483,11 @@ impl<'a> Ctx<'a> {
         }
         // A checkpoint stored without effect still costs every device a
         // measurement of its past: it must lie a due number of records above
-        // every checkpoint it had seen, so only real activity can buy one.
+        // the author's own checkpoints it had seen, so only real activity can
+        // buy one.
         let covered = checkpoint::coverage_of(self.graph, node, checkpoint);
         let seen = self.checkpoints_seen(node, checkpoint.previous, previous);
-        if !checkpoint::due(&covered, seen.base) {
+        if !checkpoint::due(&covered, seen.own_base) {
             return Ok(reject(Reason::CheckpointNotDue));
         }
         if checkpoint.rules != hub_core::room_scoped_control::GOVERNANCE_RULES_VERSION {
@@ -4499,6 +4504,11 @@ impl<'a> Ctx<'a> {
         }
         if seen.not_latest {
             return Ok(no_effect(Reason::CheckpointNotLatest));
+        }
+        // Another member's effective checkpoint can only stop this one from
+        // having effect, never from being stored.
+        if !checkpoint::due(&covered, seen.effective_base) {
+            return Ok(no_effect(Reason::CheckpointNotDue));
         }
         if self.graph.nested {
             return Ok(GovernanceVerdict::Effective);
@@ -4526,13 +4536,16 @@ impl<'a> Ctx<'a> {
     /// it names a `previous` older than the newest effective checkpoint it
     /// had seen -- `None` while it had seen one -- or repeats another
     /// checkpoint of its author naming the same previous (security review
-    /// 2026-11-12, verified-6 H3), and the greatest coverage among the
-    /// effective checkpoints it had seen and the admitted ones its author
-    /// wrote, whatever their verdict. A checkpoint is due above that
-    /// coverage, so one naming an old or no previous can no longer make every
-    /// device digest the same history again, and another member's checkpoint
-    /// without effect cannot stop an honest one. This reads the verdicts of
-    /// checkpoints in its own past only.
+    /// 2026-11-12, verified-6 H3), the greatest coverage among the
+    /// checkpoints its author wrote, whatever their verdict, and the greatest
+    /// coverage among the effective checkpoints it had seen. A checkpoint is
+    /// due above the first to be stored and above the second to take effect:
+    /// only its own checkpoints can make it `Reject`, and another member's
+    /// effective checkpoint can only make it `NoEffect`. So one naming an old
+    /// or no previous can no longer make every device digest the same history
+    /// again, and another member's checkpoint without effect cannot stop an
+    /// honest one. This reads the verdicts of checkpoints in its own past
+    /// only.
     fn checkpoints_seen(
         &self,
         node: NodeId,
@@ -4543,9 +4556,10 @@ impl<'a> Ctx<'a> {
         let author = self.record(node).author();
         let mut seen = SeenCheckpoints {
             not_latest: false,
-            base: (0, 0),
+            own_base: (0, 0),
+            effective_base: (0, 0),
         };
-        let mut admitted = Vec::new();
+        let mut past = Vec::new();
         for other in self.subject(subject).iter().copied() {
             let Action::GovernanceCheckpoint(earlier) = &self.record(other).action else {
                 continue;
@@ -4554,10 +4568,10 @@ impl<'a> Ctx<'a> {
                 continue;
             }
             let verdict = self.verdict(other);
+            past.push(other);
             if !verdict.is_admitted() {
                 continue;
             }
-            admitted.push(other);
             if Some(other) == previous {
                 continue;
             }
@@ -4566,7 +4580,7 @@ impl<'a> Ctx<'a> {
                 && previous.is_none_or(|previous| self.dominates(other, subject, previous));
             seen.not_latest |= repeated || newer;
         }
-        seen.base = checkpoint::due_base(self.graph, admitted, author);
+        (seen.own_base, seen.effective_base) = checkpoint::due_bases(self.graph, past, author);
         seen
     }
 

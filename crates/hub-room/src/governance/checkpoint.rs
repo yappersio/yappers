@@ -367,26 +367,29 @@ pub(super) fn precheck(
     }
 }
 
-/// The record and byte coverage a new checkpoint of `author` is due above:
-/// the greatest over the effective checkpoints of `checkpoints` and over the
-/// admitted ones `author` wrote, whatever their verdict. Another member's
-/// checkpoint that had no effect cannot raise it.
-pub(super) fn due_base(
+/// The two record and byte coverage bases over `checkpoints`: the greatest
+/// over those whose author is `author`, whatever their verdict, and the
+/// greatest over those with effect. Only the first can make a checkpoint of
+/// `author` `Reject`; another member's effective checkpoint can only make it
+/// `NoEffect`, and one without effect raises neither.
+pub(super) fn due_bases(
     graph: &Graph,
     checkpoints: impl IntoIterator<Item = NodeId>,
     author: AccountId,
-) -> (u64, u64) {
-    checkpoints
-        .into_iter()
-        .filter(|node| {
-            let record = &graph.nodes[*node];
-            record.verdict.is_admitted()
-                && (record.verdict.is_effective() || record.author() == author)
-        })
-        .map(|node| covered_counts(graph, node))
-        .fold((0, 0), |(records, bytes), (node_records, node_bytes)| {
-            (records.max(node_records), bytes.max(node_bytes))
-        })
+) -> ((u64, u64), (u64, u64)) {
+    let mut own = (0, 0);
+    let mut effective = (0, 0);
+    for node in checkpoints {
+        let record = &graph.nodes[node];
+        let counts = covered_counts(graph, node);
+        if record.author() == author {
+            own = (own.0.max(counts.0), own.1.max(counts.1));
+        }
+        if record.verdict.is_effective() {
+            effective = (effective.0.max(counts.0), effective.1.max(counts.1));
+        }
+    }
+    (own, effective)
 }
 
 /// How many records and bytes `node`'s own causal past covers, from its
@@ -637,10 +640,12 @@ impl GovernanceEvaluator {
     /// names, when one is due (P-SPACE-CHECKPOINTS section 3, slice SC5):
     /// `Some(None)` for the scope's first, `None` while fewer than
     /// `GOVERNANCE_CHECKPOINT_DUE_RECORDS` records and
-    /// `GOVERNANCE_CHECKPOINT_DUE_BYTES` lie above the newest effective
-    /// checkpoint and the author's own admitted checkpoints, whatever their
-    /// verdict. O(1) but for the scope's checkpoints, never a scan of its
-    /// records.
+    /// `GOVERNANCE_CHECKPOINT_DUE_BYTES` lie above the component-wise greatest
+    /// coverage of the effective checkpoints and the checkpoints `author`
+    /// wrote, whatever their verdict. Only the author's own checkpoints can
+    /// make a checkpoint not due (`Reject`); another member's effective
+    /// checkpoint can only make it `NoEffect`. O(1) but for the scope's
+    /// checkpoints, never a scan of its records.
     #[must_use]
     pub fn checkpoint_due(
         &self,
@@ -652,7 +657,9 @@ impl GovernanceEvaluator {
         let (records, bytes) = self.graph.totals.get(&channel).copied().unwrap_or_default();
         let subject = SubjectId::of(&checkpoint_subject(channel));
         let checkpoints = self.graph.bucket(Watch::Subject(subject)).iter().copied();
-        let (base_records, base_bytes) = due_base(&self.graph, checkpoints, author);
+        let (own, effective) = due_bases(&self.graph, checkpoints, author);
+        let base_records = own.0.max(effective.0);
+        let base_bytes = own.1.max(effective.1);
         let due = records.saturating_sub(base_records) >= GOVERNANCE_CHECKPOINT_DUE_RECORDS
             || bytes.saturating_sub(base_bytes) >= GOVERNANCE_CHECKPOINT_DUE_BYTES;
         due.then(|| {
