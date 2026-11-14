@@ -178,6 +178,8 @@ pub use short_code::{
     generate_code_secret, open_permanent_ticket, open_short_ticket, seal_permanent_ticket,
     seal_retirement, seal_short_ticket, short_ticket_chunk_count,
 };
+#[cfg(any(test, feature = "internal-test-hooks"))]
+pub use short_code::{record_root_computations_for_test, reset_record_root_cache_for_test};
 pub use signing::{
     MediaAdmissionSigningKey, VerifiedReceipt, verify_account_governance_page_signature,
     verify_account_governance_request_signature, verify_audio_session_proof_signature,
