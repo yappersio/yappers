@@ -20,7 +20,6 @@ use hub_core::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
     },
     receipt::ReceiptUnsigned,
-    relationship_store::RelationshipQuarantineFrontier,
     view::{
         ContactView, RelationshipEventProvenance, RelationshipFreezeGovernanceIds,
         RelationshipGovernanceHeads,
@@ -881,7 +880,6 @@ fn install_checkpoint(store: &Store, fixture: &Fixture, state: Option<ContactSta
             account_id: fixture.receiver_account,
             governance_heads: AccountGovernanceHeads::new(Vec::new()).unwrap(),
             source_heads: BoundedVec::new(Vec::new()).unwrap(),
-            quarantine: RelationshipQuarantineFrontier::empty(fixture.receiver_account).unwrap(),
             documents: AccountDocumentFrontiers::new(vec![AccountDocumentFrontier {
                 document_id: descriptor.derive_document_id().unwrap(),
                 descriptor,

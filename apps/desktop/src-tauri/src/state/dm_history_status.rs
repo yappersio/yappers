@@ -107,7 +107,7 @@ impl DesktopState {
 /// Owner and account lifecycle events bind replacement channels; snapshots use watch.
 /// No network/operation lock spans the event wait.
 pub(crate) fn spawn_status_forwarder(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
+    crate::crash_capture::spawn_logged(async move {
         let state = app.state::<DesktopState>();
         let mut lifecycle = state.network.lock().await.subscribe_dm_history_lifecycle();
         let mut generations = state.network_generation.subscribe();

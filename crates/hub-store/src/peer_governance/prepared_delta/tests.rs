@@ -8,7 +8,6 @@ use hub_core::{
     governance::{GovernanceEnvelope, GovernanceRefs},
     ids::{AccountId, IrohEndpointId},
     manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
-    relationship_store::RelationshipQuarantineFrontier,
     wire::WireVersion,
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
@@ -313,7 +312,6 @@ fn install_current_checkpoint(
             account_id: local,
             governance_heads: AccountGovernanceHeads::new(Vec::new()).unwrap(),
             source_heads: BoundedVec::new(Vec::new()).unwrap(),
-            quarantine: RelationshipQuarantineFrontier::empty(local).unwrap(),
             documents: AccountDocumentFrontiers::new(Vec::new()).unwrap(),
             peer_governance: AccountPeerGovernanceFrontiers::new(frontiers).unwrap(),
         },

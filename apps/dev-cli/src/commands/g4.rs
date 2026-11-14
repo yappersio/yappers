@@ -501,6 +501,9 @@ async fn join_setup(
             Ok(Ok(Ok(ScopedJoinLinkRedemption::RequestPending(_)))) => {
                 return Err("the Space asks for approval; use the link a g4 host printed".into());
             }
+            Ok(Ok(Ok(ScopedJoinLinkRedemption::Queued(_)))) => {
+                eprintln!("g4: no member answered the link; retrying");
+            }
             Ok(Ok(Err(error))) => eprintln!("g4: joining failed ({error}); retrying"),
             Ok(Err(error)) => return Err(error.into()),
             Err(_) => eprintln!("g4: joining timed out; retrying"),

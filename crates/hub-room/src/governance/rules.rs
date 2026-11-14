@@ -34,12 +34,6 @@ use super::{
     FUTURE_DATED_MS, GovernanceRejectReason, GovernanceVerdict, GovernanceWait, checkpoint,
     cuts::{Cuts, Precedence, accepted_offer, named_precedence, ownership_of},
     graph::{Derived, Graph, Node, NodeId, Presence, Watch},
-    member_count::{
-        EndedIncarnations, Incarnation, MemberBranch, MemberFrontierView, MemberSummary,
-        live_incarnation,
-    },
-    member_count_accounts::MemberAccounts,
-    member_count_cache::MemberCountCache,
     subject::{self, GranteeId, OWNER, SubjectId, conflict_class},
 };
 use crate::{AccessLevel, ScopedRejectReason};
@@ -319,6 +313,15 @@ struct Named {
     access: Vec<NodeId>,
 }
 
+/// What a checkpoint's own past says about it: whether it named an older or
+/// repeated previous, the greatest coverage among the checkpoints its author
+/// wrote, and the greatest coverage among the effective ones it had seen.
+struct SeenCheckpoints {
+    not_latest: bool,
+    own_base: (u64, u64),
+    effective_base: (u64, u64),
+}
+
 /// A named role assignment (with the named versions of its role) or Admin
 /// appointment (`role` is `None`).
 struct NamedGrant {
@@ -361,591 +364,6 @@ impl<'a> Ctx<'a> {
         self.reads.borrow_mut().insert(watch);
     }
 
-    fn branch_at(&self, node: NodeId) -> Judged<&MemberBranch> {
-        self.read(Watch::Id(self.record(node).id()));
-        self.record(node)
-            .member_summary
-            .as_ref()
-            .map(|summary| &summary.branch)
-            .ok_or_else(dependency)
-    }
-
-    fn branch_below_stub(&self, chain: usize, seq: u64) -> Judged<Option<&MemberBranch>> {
-        if self
-            .graph
-            .member_chains
-            .ambiguous_before_stub(chain, seq.saturating_add(1))
-        {
-            return Err(dependency());
-        }
-        self.graph
-            .member_chains
-            .before_stub(chain, seq.saturating_add(1))
-            .map(|marker| self.branch_at(marker))
-            .transpose()
-    }
-
-    fn live_at_frontier(
-        &self,
-        frontier: &Derived,
-        account: AccountId,
-    ) -> Judged<Option<Incarnation>> {
-        let at_chain = |chain: usize| -> Judged<Vec<&MemberBranch>> {
-            let mut branches = Vec::new();
-            if let Some(heads) = frontier.maxima.get(&chain) {
-                for head in heads {
-                    branches.push(self.branch_at(*head)?);
-                }
-            }
-            if let Some((seq, _)) = frontier.stubbed.get(&chain)
-                && let Some(branch) = self.branch_below_stub(chain, *seq)?
-            {
-                branches.push(branch);
-            }
-            Ok(branches)
-        };
-        let mut founders = Vec::new();
-        let mut deniers = Vec::new();
-        let in_frontier = |chain: &usize| {
-            frontier.maxima.contains_key(chain) || frontier.stubbed.contains_key(chain)
-        };
-        for chain in self
-            .graph
-            .member_chains
-            .founders(account)
-            .filter(in_frontier)
-        {
-            founders.extend(at_chain(chain)?);
-        }
-        for chain in self
-            .graph
-            .member_chains
-            .deniers(account)
-            .filter(in_frontier)
-        {
-            deniers.extend(at_chain(chain)?);
-        }
-        Ok(live_incarnation(founders, deniers))
-    }
-
-    fn checkpoint_member_view(&self, node: NodeId) -> Judged<std::sync::Arc<MemberFrontierView>> {
-        let record = self.record(node);
-        let (fingerprint, complete) = self.past_fingerprint(node);
-        if !complete
-            && record
-                .digest
-                .get()
-                .and_then(|digest| digest.validated_space_members())
-                .is_none()
-        {
-            return Err(dependency());
-        }
-        if let Some(view) = self
-            .graph
-            .member_frontier_views
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(record.id(), fingerprint)
-        {
-            return Ok(view);
-        }
-        if !checkpoint::covered_frontier_matches(self.graph, node) {
-            return Err(dependency());
-        }
-        let frontier = self.graph.checkpoint_frontier(node);
-        let mut founders = BTreeMap::<AccountId, Incarnation>::new();
-        let mut ended = EndedIncarnations::default();
-        for (chain, heads) in &frontier.maxima {
-            for head in heads {
-                let branch = self.branch_at(*head)?;
-                if let Some(founder) = branch.founder {
-                    founders
-                        .entry(self.graph.chains[*chain].account)
-                        .and_modify(|current| *current = (*current).max(founder))
-                        .or_insert(founder);
-                }
-                ended = ended.merged(&branch.ended);
-            }
-        }
-        for (chain, (seq, _)) in &frontier.stubbed {
-            if let Some(branch) = self.branch_below_stub(*chain, *seq)? {
-                if let Some(founder) = branch.founder {
-                    founders
-                        .entry(self.graph.chains[*chain].account)
-                        .and_modify(|current| *current = (*current).max(founder))
-                        .or_insert(founder);
-                }
-                ended = ended.merged(&branch.ended);
-            }
-        }
-        let members = u32::try_from(
-            founders
-                .values()
-                .filter(|founder| !ended.contains(founder.operation_id))
-                .count(),
-        )
-        .map_err(|_| dependency())?;
-        let view = std::sync::Arc::new(MemberFrontierView {
-            fingerprint,
-            founders,
-            ended,
-            members,
-        });
-        let mut views = self
-            .graph
-            .member_frontier_views
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        views.insert(record.id(), std::sync::Arc::clone(&view));
-        Ok(view)
-    }
-
-    fn past_fingerprint(&self, node: NodeId) -> ([u8; 32], bool) {
-        let mut hasher =
-            blake3::Hasher::new_derive_key("hub.local-space-member-count-dependencies.v1");
-        hasher.update(self.record(node).id().as_bytes());
-        hasher.update(&(self.member_cap() as u64).to_be_bytes());
-        let mut complete = true;
-        let mut parents: Vec<_> = self.graph.walk_edges(node).collect();
-        parents.sort_unstable_by_key(|parent| self.record(*parent).id());
-        parents.dedup();
-        for parent in parents {
-            self.read(Watch::Id(self.record(parent).id()));
-            hasher.update(self.record(parent).id().as_bytes());
-            if let Some(summary) = &self.record(parent).member_summary {
-                hasher.update(&summary.fingerprint);
-                complete &= summary.complete;
-            } else {
-                complete = false;
-                hasher.update(&[0; 32]);
-            }
-        }
-        for (id, _) in self.graph.stub_edges_by_id(node) {
-            hasher.update(id.as_bytes());
-            if let Some(cached) = self
-                .graph
-                .member_counts
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .get(&id)
-            {
-                hasher.update(&cached.dependency_fingerprint);
-            } else {
-                complete = false;
-                hasher.update(&[0; 32]);
-            }
-        }
-        (*hasher.finalize().as_bytes(), complete)
-    }
-
-    /// A parent's account map includes its own current effective action. Unioning
-    /// only same-scope direct dependencies therefore gives exactly this record's
-    /// causal past, including overlapping branches just once.
-    fn past_member_accounts(&self, node: NodeId) -> Option<(MemberAccounts, u64)> {
-        if matches!(self.record(node).action, Action::GovernanceCheckpoint(_))
-            || self.graph.stub_edges_by_id(node).next().is_some()
-        {
-            return None;
-        }
-        let mut accounts = MemberAccounts::default();
-        let mut parents: Vec<_> = self.graph.walk_edges(node).collect();
-        parents.sort_unstable();
-        parents.dedup();
-        let visited = parents.len() as u64;
-        for parent in parents {
-            self.read(Watch::Id(self.record(parent).id()));
-            let summary = self.record(parent).member_summary.as_ref()?;
-            let parent_accounts = summary.accounts.as_ref()?;
-            let (merged, work) = accounts.merged(parent_accounts);
-            self.graph
-                .member_point_queries
-                .fetch_add(work, std::sync::atomic::Ordering::Relaxed);
-            accounts = merged;
-        }
-        Some((accounts, visited))
-    }
-
-    pub(super) fn member_summary(
-        &self,
-        node: NodeId,
-        verdict: &GovernanceVerdict,
-    ) -> Judged<MemberSummary> {
-        let record = self.record(node);
-        let previous = record.body().previous_operation_id;
-        if let Some(stub) = previous.and_then(|id| self.graph.stubs.get(&id))
-            && self
-                .graph
-                .member_chains
-                .ambiguous_before_stub(stub.chain, stub.seq)
-        {
-            return Err(dependency());
-        }
-        let previous = previous.and_then(|id| {
-            self.graph.get(id).or_else(|| {
-                let stub = self.graph.stubs.get(&id)?;
-                self.graph.member_chains.before_stub(stub.chain, stub.seq)
-            })
-        });
-        let mut branch = previous
-            .map(|previous| self.branch_at(previous))
-            .transpose()?
-            .cloned()
-            .unwrap_or_default();
-        // A same-chain fork can be merged by causal parents as well as the predecessor.
-        // Include every maximal branch; a branch already held by another parent adds nothing.
-        let parents: Vec<_> = self
-            .graph
-            .walk_edges(node)
-            .filter(|parent| self.record(*parent).chain == record.chain)
-            .collect();
-        for parent in &parents {
-            if Some(*parent) == previous
-                || parents
-                    .iter()
-                    .any(|other| other != parent && self.graph.in_past(*other, *parent))
-            {
-                continue;
-            }
-            branch = branch.merged(self.branch_at(*parent)?);
-        }
-        let founder = if verdict.is_effective()
-            && matches!(
-                record.action,
-                Action::SpaceCreated(_) | Action::TargetInviteAccepted(_)
-            ) {
-            Some(Incarnation {
-                depth: record.depth,
-                operation_id: record.id(),
-            })
-        } else {
-            None
-        };
-        // What an effective denial ends of its subject in the count: the
-        // incarnation a kick or leave names, and the one live at its frontier,
-        // as `Ctx::ends` reads it (deep audit 2026-11-12, H1; adversarial
-        // review G7). An incarnation concurrent with the denial is left to
-        // the next one: a branch summary cannot tell it, so the count keeps
-        // it, never fewer members than are live.
-        let mut endings: Vec<RoomOperationId> = Vec::new();
-        if verdict.is_effective()
-            && let Action::Denial(action) = &record.action
-        {
-            endings.extend(action.grant_operation_id);
-            let live = record
-                .frontier
-                .as_ref()
-                .map(|frontier| self.live_at_frontier(frontier, action.subject_account_id))
-                .transpose()?
-                .flatten()
-                .map(|incarnation| incarnation.operation_id);
-            endings.extend(live.filter(|live| !endings.contains(live)));
-        }
-        let (past, mut complete) = self.past_fingerprint(node);
-        let mut hasher = blake3::Hasher::new_derive_key("hub.local-space-member-branch.v1");
-        hasher.update(&past);
-        hasher.update(&[
-            u8::from(founder.is_some()),
-            u8::try_from(endings.len()).unwrap_or(u8::MAX),
-        ]);
-        if let Some(founder) = founder {
-            hasher.update(&founder.depth.to_be_bytes());
-            hasher.update(founder.operation_id.as_bytes());
-        }
-        for ending in &endings {
-            hasher.update(ending.as_bytes());
-        }
-        if let Action::GovernanceCheckpoint(_) = record.action {
-            hasher.update(&[u8::from(verdict.is_effective())]);
-            if verdict.is_effective()
-                && record
-                    .digest
-                    .get()
-                    .is_some_and(|digest| digest.validated_space_members().is_some())
-            {
-                complete = true;
-            }
-        }
-        let accounts = self.past_member_accounts(node).map(|(accounts, _)| {
-            let account = match &record.action {
-                Action::SpaceCreated(action) => Some(action.genesis.creator_account_id),
-                Action::TargetInviteAccepted(action) => Some(action.target_account_id),
-                Action::Denial(action) => Some(action.subject_account_id),
-                _ => None,
-            };
-            match account {
-                Some(account) if founder.is_some() || !endings.is_empty() => endings.iter().fold(
-                    accounts.advanced(account, founder, None),
-                    |accounts, ending| accounts.advanced(account, None, Some(*ending)),
-                ),
-                _ => accounts,
-            }
-        });
-        // Availability is independent of `complete`: a validated checkpoint can
-        // restore that flag without restoring an exact ordinary-parent account map.
-        hasher.update(&[u8::from(accounts.is_some())]);
-        Ok(MemberSummary {
-            branch: endings
-                .iter()
-                .fold(branch.advanced(founder, None), |branch, ending| {
-                    branch.advanced(None, Some(*ending))
-                }),
-            accounts,
-            fingerprint: *hasher.finalize().as_bytes(),
-            complete,
-        })
-    }
-
-    /// The live accounts in this record's causal past. Cached counts are read only after their
-    /// causal dependency stamp matches; a global unrelated revision cannot invalidate them.
-    pub(super) fn live_members_in_past(&self, node: NodeId) -> Judged<Option<u32>> {
-        use std::sync::atomic::Ordering;
-        let record = self.record(node);
-        let (fingerprint, complete) = self.past_fingerprint(node);
-        let cap = u32::try_from(self.member_cap()).unwrap_or(u32::MAX);
-        if matches!(record.action, Action::GovernanceCheckpoint(_))
-            && record.body().scope.channel_id.is_none()
-        {
-            // Historical digest.members belongs to the nested checkpoint recomputation. The
-            // current causal projection can differ after an outside rival changes a covered
-            // verdict, so bind the live count to the actual frontier view, never that scalar.
-            let view = self.checkpoint_member_view(node)?;
-            let cached = MemberCountCache {
-                cap,
-                members: view.members,
-                dependency_fingerprint: fingerprint,
-            };
-            let mut counts = self
-                .graph
-                .member_counts
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            if counts.get(&record.id()) == Some(&cached) {
-                self.graph
-                    .member_count_cache_hits
-                    .fetch_add(1, Ordering::Relaxed);
-            } else {
-                counts.insert(record.id(), cached);
-                self.graph
-                    .dirty_member_counts
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .insert(record.id());
-            }
-            return Ok(Some(view.members));
-        }
-        if complete
-            && let Some(cached) = self
-                .graph
-                .member_counts
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .get(&record.id())
-                .copied()
-            && cached.cap == cap
-            && cached.dependency_fingerprint == fingerprint
-        {
-            self.graph
-                .member_count_cache_hits
-                .fetch_add(1, Ordering::Relaxed);
-            return Ok(Some(cached.members));
-        }
-        if complete && let Some((accounts, visited)) = self.past_member_accounts(node) {
-            // This completed recount read the unique direct causal parent records,
-            // then unioned their exact membership maps. Optional-map availability
-            // probes and summary maintenance are not member-count recount walks.
-            self.graph
-                .member_count_walks
-                .fetch_add(1, Ordering::Relaxed);
-            self.graph
-                .member_count_visits
-                .fetch_add(visited, Ordering::Relaxed);
-            let members = accounts.members();
-            self.graph
-                .member_counts
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .insert(
-                    record.id(),
-                    MemberCountCache {
-                        cap,
-                        members,
-                        dependency_fingerprint: fingerprint,
-                    },
-                );
-            self.graph
-                .dirty_member_counts
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .insert(record.id());
-            return Ok(Some(members));
-        }
-        let subject = SubjectId::of(&super::subject::checkpoint_subject(None));
-        let checkpoint = self
-            .subject(subject)
-            .iter()
-            .copied()
-            .filter(|checkpoint| {
-                *checkpoint != node
-                    && self.record(*checkpoint).verdict.is_effective()
-                    && self.graph.reaches(node, *checkpoint)
-            })
-            .filter(|checkpoint| self.record(*checkpoint).digest.get().is_some())
-            .max_by_key(|checkpoint| {
-                (
-                    self.record(*checkpoint)
-                        .digest
-                        .get()
-                        .map_or(0, |digest| digest.covered_records),
-                    self.record(*checkpoint).id(),
-                )
-            });
-        let (base, frontier, baseline_view) = if let Some(checkpoint) = checkpoint {
-            self.verdict(checkpoint);
-            let base = match self.live_members_in_past(checkpoint) {
-                Ok(Some(count)) => count,
-                _ => return Err(dependency()),
-            };
-            (
-                base,
-                Some((checkpoint, self.graph.checkpoint_frontier(checkpoint))),
-                Some(self.checkpoint_member_view(checkpoint)?),
-            )
-        } else {
-            (0, None, None)
-        };
-        let mut visited = BTreeSet::new();
-        let mut delta = BTreeSet::new();
-        let mut stack: Vec<_> = self.graph.walk_edges(node).collect();
-        let mut unknown_stub = false;
-        self.graph
-            .member_count_walks
-            .fetch_add(1, Ordering::Relaxed);
-        for (id, _) in self.graph.stub_edges_by_id(node) {
-            if !frontier.is_some_and(|(checkpoint, _)| {
-                self.graph.head_holds(self.record(checkpoint).id(), id)
-            }) {
-                unknown_stub = true;
-            }
-        }
-        while let Some(current) = stack.pop() {
-            if !visited.insert(current) {
-                continue;
-            }
-            self.graph
-                .member_count_visits
-                .fetch_add(1, Ordering::Relaxed);
-            if frontier.is_some_and(|(checkpoint, covered)| {
-                current == checkpoint || self.graph.contains(covered, current)
-            }) {
-                continue;
-            }
-            delta.insert(current);
-            if delta.len() > crate::MAX_SCOPED_LOG_ACTIONS {
-                tracing::warn!(operation = ?record.id(), "Space member count exceeded the bounded causal walk; cap fails open");
-                return Ok(None);
-            }
-            for (id, _) in self.graph.stub_edges_by_id(current) {
-                if !frontier.is_some_and(|(checkpoint, _)| {
-                    self.graph.head_holds(self.record(checkpoint).id(), id)
-                }) {
-                    unknown_stub = true;
-                }
-            }
-            stack.extend(self.graph.walk_edges(current));
-        }
-        if unknown_stub {
-            return Err(dependency());
-        }
-        let mut account_nodes = BTreeMap::<AccountId, Vec<NodeId>>::new();
-        for current in &delta {
-            let account = match &self.record(*current).action {
-                Action::SpaceCreated(action) => Some(action.genesis.creator_account_id),
-                Action::TargetInviteAccepted(action) => Some(action.target_account_id),
-                Action::Denial(action) => Some(action.subject_account_id),
-                _ => None,
-            };
-            if let Some(account) = account {
-                // Read even ineffective changes so a later verdict flip re-judges the count.
-                self.verdict(*current);
-                account_nodes.entry(account).or_default().push(*current);
-            }
-        }
-        let mut count = i64::from(base);
-        for (account, changes) in account_nodes {
-            self.graph
-                .member_point_queries
-                .fetch_add(2, Ordering::Relaxed);
-            let baseline = baseline_view.as_ref().and_then(|view| view.live(account));
-            let mut latest = baseline_view
-                .as_ref()
-                .and_then(|view| view.founders.get(&account).copied());
-            for current in &changes {
-                let relevant = match &self.record(*current).action {
-                    Action::SpaceCreated(action) => action.genesis.creator_account_id == account,
-                    Action::TargetInviteAccepted(action) => action.target_account_id == account,
-                    _ => false,
-                };
-                if relevant && self.verdict(*current).is_effective() {
-                    latest = latest.max(Some(Incarnation {
-                        depth: self.record(*current).depth,
-                        operation_id: self.record(*current).id(),
-                    }));
-                }
-            }
-            let mut live = latest.is_some();
-            if let Some(latest) = latest {
-                if let Some(view) = &baseline_view {
-                    self.graph
-                        .member_point_queries
-                        .fetch_add(1, Ordering::Relaxed);
-                    live &= !view.ended.contains(latest.operation_id);
-                }
-                for current in &changes {
-                    let Action::Denial(action) = &self.record(*current).action else {
-                        continue;
-                    };
-                    if action.subject_account_id != account
-                        || !self.verdict(*current).is_effective()
-                    {
-                        continue;
-                    }
-                    // The named incarnation, or one its frontier holds, as the
-                    // branch summaries read it (H1, G7).
-                    let ends = action.grant_operation_id == Some(latest.operation_id) || {
-                        // A baseline founder may name a record this graph no longer
-                        // holds; peer input must not reach a panic here.
-                        let Some(incarnation) = self.graph.get(latest.operation_id) else {
-                            return Err(dependency());
-                        };
-                        self.frontier_contains(*current, incarnation)
-                    };
-                    if ends {
-                        live = false;
-                    }
-                }
-            }
-            count += i64::from(live) - i64::from(baseline.is_some());
-        }
-        let members = u32::try_from(count).map_err(|_| dependency())?;
-        let cached = MemberCountCache {
-            cap,
-            members,
-            dependency_fingerprint: fingerprint,
-        };
-        self.graph
-            .member_counts
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(record.id(), cached);
-        self.graph
-            .dirty_member_counts
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(record.id());
-        Ok(Some(members))
-    }
-
-    /// A stored record by id.
     pub(super) fn lookup(&self, operation_id: RoomOperationId) -> Option<NodeId> {
         self.read(Watch::Id(operation_id));
         self.graph.get(operation_id)
@@ -1028,20 +446,6 @@ impl<'a> Ctx<'a> {
     pub(super) fn is_group(&self) -> bool {
         self.genesis().is_some_and(|node| matches!(&self.record(node).action,
             Action::SpaceCreated(created) if created.genesis.space_kind == hub_core::room_scoped_control::SpaceKind::GROUP))
-    }
-
-    fn member_cap(&self) -> usize {
-        self.genesis()
-            .and_then(|node| match &self.record(node).action {
-                Action::SpaceCreated(created)
-                    if created.genesis.space_kind
-                        == hub_core::room_scoped_control::SpaceKind::GROUP =>
-                {
-                    Some(hub_core::limits::MAX_GROUP_MEMBERS)
-                }
-                _ => None,
-            })
-            .unwrap_or(self.graph.member_cap)
     }
 
     /// The Space's genesis, founder and default member mask.
@@ -4019,11 +3423,6 @@ impl<'a> Ctx<'a> {
         {
             return Ok(no_effect(Reason::InviteIssuerLostRight));
         }
-        if let Some(members) = self.live_members_in_past(node)?
-            && members as usize >= self.member_cap()
-        {
-            return Ok(no_effect(Reason::SpaceFull));
-        }
         Ok(GovernanceVerdict::Effective)
     }
 
@@ -4340,8 +3739,7 @@ impl<'a> Ctx<'a> {
             (other != node
                 && self.record(other).author() == author
                 && self.dominates(node, subject, other)
-                && verdict.is_admitted()
-                && *verdict != no_effect(ScopedRejectReason::SpaceFull))
+                && verdict.is_admitted())
             .then_some(reason)
         });
         match repeated {
@@ -5044,10 +4442,14 @@ impl<'a> Ctx<'a> {
     /// so it needs no bit --, the previous checkpoint it names is one of its
     /// scope in its causal past and has effect, it is due -- at least
     /// `GOVERNANCE_CHECKPOINT_DUE_RECORDS` records or
-    /// `GOVERNANCE_CHECKPOINT_DUE_BYTES` of them lie above that one -- and
-    /// its counts and roots equal the recomputation at its causal frontier.
-    /// Every device holding its past reaches the same verdict, and one
-    /// lacking part of it keeps it waiting, as any record.
+    /// `GOVERNANCE_CHECKPOINT_DUE_BYTES` of them lie above the author's own
+    /// checkpoints in its causal past, or it is refused -- and its counts and
+    /// roots equal the recomputation at its causal frontier. Above another
+    /// member's effective checkpoint that it is not due above, it is stored
+    /// without effect instead. Only its author's own checkpoints can make it
+    /// `Reject`; another member's effective checkpoint can only make it
+    /// `NoEffect`. Every device holding its past reaches the same verdict, and
+    /// one lacking part of it keeps it waiting, as any record.
     fn governance_checkpoint(
         &self,
         node: NodeId,
@@ -5079,11 +4481,34 @@ impl<'a> Ctx<'a> {
         if !standing.is_effective() {
             return Ok(standing);
         }
-        if previous.is_some_and(|previous| !self.verdict(previous).is_effective()) {
+        // A checkpoint stored without effect still costs every device a
+        // measurement of its past: it must lie a due number of records above
+        // the author's own checkpoints it had seen, so only real activity can
+        // buy one.
+        let covered = checkpoint::coverage_of(self.graph, node, checkpoint);
+        let seen = self.checkpoints_seen(node, checkpoint.previous, previous);
+        if !checkpoint::due(&covered, seen.own_base) {
             return Ok(reject(Reason::CheckpointNotDue));
         }
-        if self.checkpoint_not_latest(node, checkpoint.previous, previous) {
-            return Ok(reject(Reason::CheckpointNotLatest));
+        if checkpoint.rules != hub_core::room_scoped_control::GOVERNANCE_RULES_VERSION {
+            return Ok(no_effect(Reason::CheckpointRulesVersion));
+        }
+        if let Some(previous) = previous {
+            match self.verdict(previous) {
+                GovernanceVerdict::Effective => {}
+                GovernanceVerdict::NoEffect(_) => {
+                    return Ok(no_effect(Reason::IneffectiveReference));
+                }
+                _ => return Err(dependency()),
+            }
+        }
+        if seen.not_latest {
+            return Ok(no_effect(Reason::CheckpointNotLatest));
+        }
+        // Another member's effective checkpoint can only stop this one from
+        // having effect, never from being stored.
+        if !checkpoint::due(&covered, seen.effective_base) {
+            return Ok(no_effect(Reason::CheckpointNotDue));
         }
         if self.graph.nested {
             return Ok(GovernanceVerdict::Effective);
@@ -5096,66 +4521,67 @@ impl<'a> Ctx<'a> {
         {
             return Err(missing(id));
         }
-        let base = previous
-            .map(|previous| checkpoint::of_record(self.graph, previous))
-            .map_or((0, 0), |base| (base.covered_records, base.covered_bytes));
-        if let Some(reason) = checkpoint::precheck(self.graph, node, checkpoint, base) {
+        if let Some(reason) = checkpoint::precheck(&covered, checkpoint) {
             return Ok(reject(reason));
         }
-        let fresh_digest = self.record(node).digest.get().is_none();
         let digest = checkpoint::of_record(self.graph, node);
         Ok(if digest.matches(checkpoint) {
-            if self.record(node).body().scope.channel_id.is_none()
-                && self.record(node).checkpoint_frontier.get().is_some()
-                && (fresh_digest
-                    || digest.validated_space_members().is_some()
-                    || self
-                        .graph
-                        .member_counts
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .contains_key(&self.record(node).id()))
-            {
-                let _ = self.live_members_in_past(node);
-            }
             GovernanceVerdict::Effective
         } else {
-            reject(Reason::CheckpointMismatch)
+            no_effect(Reason::CheckpointMismatch)
         })
     }
 
-    /// Whether the checkpoint `node` names a `previous` older than the newest
-    /// effective checkpoint of its scope it had seen -- `None` while it had
-    /// seen one -- or had seen another checkpoint of its author naming the
-    /// same previous (security review 2026-11-12, verified-6 H3). A
-    /// checkpoint is due against the coverage of its `previous`, so one
-    /// naming an old or no previous was always due and made every device
-    /// recompute a whole digest; now each previous has one effective
-    /// successor per author, besides concurrent ones. This reads the
-    /// verdicts of checkpoints in its own past only.
-    fn checkpoint_not_latest(
+    /// What the checkpoints in `node`'s own causal past say about it: whether
+    /// it names a `previous` older than the newest effective checkpoint it
+    /// had seen -- `None` while it had seen one -- or repeats another
+    /// checkpoint of its author naming the same previous (security review
+    /// 2026-11-12, verified-6 H3), the greatest coverage among the
+    /// checkpoints its author wrote, whatever their verdict, and the greatest
+    /// coverage among the effective checkpoints it had seen. A checkpoint is
+    /// due above the first to be stored and above the second to take effect:
+    /// only its own checkpoints can make it `Reject`, and another member's
+    /// effective checkpoint can only make it `NoEffect`. So one naming an old
+    /// or no previous can no longer make every device digest the same history
+    /// again, and another member's checkpoint without effect cannot stop an
+    /// honest one. This reads the verdicts of checkpoints in its own past
+    /// only.
+    fn checkpoints_seen(
         &self,
         node: NodeId,
         previous_id: Option<RoomOperationId>,
         previous: Option<NodeId>,
-    ) -> bool {
+    ) -> SeenCheckpoints {
         let subject = SubjectId::of(&subject::checkpoint_subject(self.record(node).channel()));
         let author = self.record(node).author();
-        self.subject(subject).iter().copied().any(|other| {
+        let mut seen = SeenCheckpoints {
+            not_latest: false,
+            own_base: (0, 0),
+            effective_base: (0, 0),
+        };
+        let mut past = Vec::new();
+        for other in self.subject(subject).iter().copied() {
             let Action::GovernanceCheckpoint(earlier) = &self.record(other).action else {
-                return false;
+                continue;
             };
-            if other == node || Some(other) == previous || !self.dominates(node, subject, other) {
-                return false;
+            if other == node || !self.dominates(node, subject, other) {
+                continue;
             }
             let verdict = self.verdict(other);
-            let repeated = self.record(other).author() == author
-                && earlier.previous == previous_id
-                && verdict.is_admitted();
+            past.push(other);
+            if !verdict.is_admitted() {
+                continue;
+            }
+            if Some(other) == previous {
+                continue;
+            }
+            let repeated = self.record(other).author() == author && earlier.previous == previous_id;
             let newer = verdict.is_effective()
                 && previous.is_none_or(|previous| self.dominates(other, subject, previous));
-            repeated || newer
-        })
+            seen.not_latest |= repeated || newer;
+        }
+        (seen.own_base, seen.effective_base) = checkpoint::due_bases(self.graph, past, author);
+        seen
     }
 
     /// An approval of a held message (test round 1, T34): `moderate_messages`

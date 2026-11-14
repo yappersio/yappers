@@ -744,11 +744,6 @@ pub(crate) fn apply_retirement_in_write(
     if retiring
         && (row.publication_gate_count != 0
             || row.hold.is_some()
-            || super::quarantine::pair_quarantined_in_write(
-                write,
-                prepared.local_account,
-                prepared.peer_account,
-            )?
             || crate::outbox::retirement_blocked_in_write(
                 write,
                 prepared.local_account,

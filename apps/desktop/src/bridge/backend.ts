@@ -579,6 +579,15 @@ export async function moveDataAsideAndRestart(): Promise<void> {
   await invoke<unknown>("move_data_aside_and_restart");
 }
 
+/**
+ * The same move as Start fresh, but leaves a request naming the moved folder, so the next start
+ * can offer to recover what is still readable. Deletes nothing; the promise settles only on a
+ * refusal (`startup_fresh_start_unavailable` or `startup_fresh_start_failed`).
+ */
+export async function recoverDataAndRestart(): Promise<void> {
+  await invoke<unknown>("recover_data_and_restart");
+}
+
 /** With `password`, the new device's keys are sealed with that app password (`appLockBridge.ts`). */
 export function createAccount(password?: string): Promise<AccountBackupResponse> {
   return password === undefined

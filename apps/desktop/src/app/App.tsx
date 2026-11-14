@@ -35,6 +35,7 @@ import { ToastHost } from "../shared/ui/overlay/ToastHost";
 import { isMobileRuntime } from "../shared/platform/mobileRuntime";
 import { UpdateOwner } from "../features/updates/UpdateOwner";
 import { ReportOwner } from "../features/reporting/ReportOwner";
+import { SalvageOwner } from "../features/recovery/SalvageFlow";
 
 /**
  * The window is created hidden (owner decision D1b, design-system 2.4 step
@@ -152,6 +153,7 @@ export function App() {
         <StartupStoreNoticeOwner />
         <AccountBackupOwner />
         <ReportOwner />
+        <SalvageOwner />
         <ShellGate state={state} onSnapshot={acceptSnapshot} />
         <ToastHost />
         <UpdateOwner ready={state.kind === "ready"} />

@@ -62,7 +62,6 @@ impl FriendRequestAuthoring<'_> {
             events: &lane_events,
             freeze_openings: &[],
             manifests: &local.catalog,
-            quarantine: RelationshipLaneQuarantine::default(),
         })?;
         require_accepted_event(&reduction, &event)?;
         let proof = active_lane_proof(&reduction, &event)?;

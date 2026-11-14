@@ -14,9 +14,9 @@
 
 use crate::codec::CanonicalBytes;
 use crate::codec::CanonicalShapeError;
-use crate::codec::OpaqueExtensions;
 use crate::codec::canonical_body;
 use crate::codec::decode_canonical_body;
+use crate::codec::extensions;
 use crate::governance::ScopeIdBody;
 use crate::governance::derive_scope_id;
 use crate::ids::DeviceId;
@@ -41,6 +41,16 @@ use crate::{
     manifest::DeviceManifest,
 };
 use serde::{Deserialize, Serialize};
+
+extensions! {
+    /// The pairing bundle's extension region.
+    pub struct PairingBootstrapBundleExt {
+        /// Rule G (AP-5): the source device's sticky account-core anchor generation. Absent means
+        /// one. Critical: a reader that does not know it would seed the joiner at generation one
+        /// and refuse the account's real checkpoints, so it must not install the bundle.
+        1 => anchor_core_generation: u32,
+    }
+}
 
 /// Existing encrypted bootstrap plaintext with current bounded account children.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,7 +82,7 @@ pub struct PairingBootstrapBundle {
     /// Existing bounded document catch-up hints.
     pub document_hints: PairingBootstrapDocuments,
     /// Preserved final E256 region included in the bootstrap commitment.
-    pub ext: OpaqueExtensions,
+    pub ext: PairingBootstrapBundleExt,
 }
 
 impl PairingBootstrapBundle {
@@ -96,6 +106,7 @@ impl PairingBootstrapBundle {
         if self.session_id.as_bytes() == &[0; 16]
             || self.transcript_digest.as_bytes() == &[0; 32]
             || self.authorization_operation_id.as_bytes() == &[0; 32]
+            || self.ext.anchor_core_generation == Some(0)
         {
             return Err(CanonicalShapeError::new("invalid pairing public binding"));
         }

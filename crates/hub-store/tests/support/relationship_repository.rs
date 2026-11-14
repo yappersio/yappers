@@ -1,4 +1,4 @@
-#![allow(dead_code)]
+﻿#![allow(dead_code)]
 use super::store_api as hub_store;
 use super::*;
 
@@ -277,7 +277,7 @@ impl Fixture {
 
     pub(super) fn event(
         &self,
-        sequence: u16,
+        sequence: u32,
         previous: Option<RelationshipEventId>,
         marker: u8,
     ) -> SignedRelationshipEvent {
@@ -287,7 +287,7 @@ impl Fixture {
     pub(super) fn event_with_manifest(
         &self,
         manifest_id: ManifestId,
-        sequence: u16,
+        sequence: u32,
         previous: Option<RelationshipEventId>,
         marker: u8,
     ) -> SignedRelationshipEvent {
@@ -384,7 +384,6 @@ impl Fixture {
             events: std::slice::from_ref(event),
             freeze_openings: &[],
             manifests: &self.catalog,
-            quarantine: RelationshipLaneQuarantine::default(),
         })
         .unwrap()
     }
@@ -404,7 +403,6 @@ impl Fixture {
             events,
             freeze_openings: &[],
             manifests: &self.catalog,
-            quarantine: RelationshipLaneQuarantine::default(),
         })
         .unwrap()
     }
@@ -924,7 +922,6 @@ impl Fixture {
             event_account: candidate.account_id(),
             peer_account: self.account(),
             lanes: &[],
-            quarantine: RelationshipDirectionQuarantine::default(),
         })
         .unwrap();
         let peer_direction = reduce_relationship_direction(RelationshipDirectionInput {
@@ -932,7 +929,6 @@ impl Fixture {
             event_account: self.account(),
             peer_account: candidate.account_id(),
             lanes: std::slice::from_ref(peer_lane),
-            quarantine: RelationshipDirectionQuarantine::default(),
         })
         .unwrap();
         let pair = reduce_relationship_pair(RelationshipPairInput {
@@ -954,12 +950,6 @@ impl Fixture {
         let relationship = project_account_relationship(&pair, &private_policies).unwrap();
         let built = build_account_view(&base, &[relationship], evidence_token).unwrap();
 
-        assert_eq!(candidate.quarantine_frontier().lane_count, 0);
-        assert_eq!(candidate.quarantine_frontier().selector_count, 0);
-        assert_eq!(candidate.quarantine_frontier().peer_gate_count, 1);
-        let mut next_quarantine =
-            RelationshipQuarantineFrontier::empty(candidate.account_id()).unwrap();
-        next_quarantine.revision = candidate.quarantine_frontier().revision + 1;
         let document_frontiers = candidate
             .documents()
             .iter()
@@ -981,7 +971,6 @@ impl Fixture {
             governance_heads: AccountGovernanceHeads::new(candidate.governance_frontier().to_vec())
                 .unwrap(),
             source_heads: base.snapshot().id_body.source_heads.clone(),
-            quarantine: next_quarantine,
             documents: AccountDocumentFrontiers::new(document_frontiers).unwrap(),
             peer_governance: AccountPeerGovernanceFrontiers::new(peer_frontiers).unwrap(),
         };
