@@ -235,7 +235,7 @@ fn header() -> VideoFrameHeader {
 
 #[test]
 fn every_stream_control_round_trips_and_keeps_its_bound() {
-    assert_eq!(STREAM_CONTROL_BYTES, 1_077);
+    assert_eq!(STREAM_CONTROL_BYTES, 1_083);
     for control in controls() {
         let encoded = encode_canonical_body(&control).unwrap();
         assert!(encoded.len() <= STREAM_CONTROL_BYTES, "{control:?}");
@@ -619,17 +619,11 @@ fn a_media_control_message_of_an_unknown_kind_or_critical_field_is_unknown() {
 }
 
 #[test]
-fn stream_controls_reject_what_is_out_of_bounds() {
+fn stream_controls_reject_what_does_not_fit_the_encoding() {
     let mut no_encodings = info();
     no_encodings.encodings = BoundedVec::new(Vec::new()).unwrap();
     let mut bad_codec = encoding(0);
     bad_codec.codec = AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS;
-    let mut bad_width = encoding(0);
-    bad_width.width = 0;
-    let mut bad_height = encoding(0);
-    bad_height.height = 5_000;
-    let mut bad_fps = encoding(0);
-    bad_fps.fps = 61;
     let mut bad_bitrate = encoding(0);
     bad_bitrate.bitrate_kbps = 0;
     let invalid = [
@@ -641,27 +635,6 @@ fn stream_controls_reject_what_is_out_of_bounds() {
             track: TrackKind::SCREEN,
             info: StreamInfo {
                 encodings: BoundedVec::new(vec![bad_codec]).unwrap(),
-                ..info()
-            },
-        },
-        StreamControl::Info {
-            track: TrackKind::SCREEN,
-            info: StreamInfo {
-                encodings: BoundedVec::new(vec![bad_width]).unwrap(),
-                ..info()
-            },
-        },
-        StreamControl::Info {
-            track: TrackKind::SCREEN,
-            info: StreamInfo {
-                encodings: BoundedVec::new(vec![bad_height]).unwrap(),
-                ..info()
-            },
-        },
-        StreamControl::Info {
-            track: TrackKind::SCREEN,
-            info: StreamInfo {
-                encodings: BoundedVec::new(vec![bad_fps]).unwrap(),
                 ..info()
             },
         },
@@ -690,19 +663,6 @@ fn stream_controls_reject_what_is_out_of_bounds() {
                 ..report()
             },
         },
-        StreamControl::Subscribe {
-            track: TrackKind::CAMERA,
-            request: StreamSubscribe {
-                encoding: None,
-                max_temporal: 3,
-                decoders: VideoDecoders::VP8,
-                ext: StreamSubscribeExtensions {
-                    h264_level: Some(0),
-                    ..StreamSubscribeExtensions::default()
-                },
-                max_height: 0,
-            },
-        },
         StreamControl::Serving {
             track: TrackKind::CAMERA,
             serving: StreamServing {
@@ -710,38 +670,6 @@ fn stream_controls_reject_what_is_out_of_bounds() {
                 encoding: None,
                 reason: 0,
                 ext: Default::default(),
-            },
-        },
-        StreamControl::Capacity {
-            track: TrackKind::SCREEN,
-            capacity: StreamCapacity {
-                generation: GENERATION,
-                children: 9,
-                relayed_children: 0,
-            },
-        },
-        StreamControl::Capacity {
-            track: TrackKind::SCREEN,
-            capacity: StreamCapacity {
-                generation: GENERATION,
-                children: 2,
-                relayed_children: 3,
-            },
-        },
-        StreamControl::Parent {
-            track: TrackKind::SCREEN,
-            parent: StreamParent {
-                generation: GENERATION,
-                parent: None,
-                depth: 2,
-            },
-        },
-        StreamControl::Parent {
-            track: TrackKind::SCREEN,
-            parent: StreamParent {
-                generation: GENERATION,
-                parent: Some(peer(0x21)),
-                depth: 5,
             },
         },
         StreamControl::Child {
@@ -1296,25 +1224,27 @@ fn the_camera_info_rides_the_dm_and_voice_link_carriers() {
 /// limit is the typed, even field 2.
 #[test]
 fn a_stream_info_with_full_regions_reaches_the_exact_control_bound() {
-    // A maximal EncodingInfo: its 13-byte core, then a region of 254 entry
-    // bytes framed by a two-byte length = 256.
+    // A maximal EncodingInfo: its 15-byte core (every integer at its widest
+    // varint), then a region of 254 entry bytes framed by a two-byte length
+    // = 256.
     let mut core = postcard::to_allocvec(&EncodingInfo {
         id: 0,
         codec: AudioCodecProfile::from_code(0xffff).unwrap(),
-        width: 4_096,
-        height: 4_096,
-        fps: 60,
+        width: u16::MAX,
+        height: u16::MAX,
+        fps: 255,
         bitrate_kbps: u16::MAX,
-        temporal_layers: 3,
+        temporal_layers: 255,
         ext: Default::default(),
     })
     .unwrap();
     assert_eq!(core.pop(), Some(0), "the empty region is one zero byte");
+    assert_eq!(core.len(), 15);
     let mut one = core;
     one.extend(region(60_000, 249));
-    assert_eq!(one.len(), 269);
+    assert_eq!(one.len(), 271);
     let maximal: EncodingInfo = postcard::from_bytes(&one).unwrap();
-    assert_eq!(postcard::to_allocvec(&maximal).unwrap().len(), 269);
+    assert_eq!(postcard::to_allocvec(&maximal).unwrap().len(), 271);
     let encodings = BoundedVec::new(vec![
         EncodingInfo {
             id: 0,
@@ -1340,7 +1270,7 @@ fn a_stream_info_with_full_regions_reaches_the_exact_control_bound() {
         "the empty region is one zero byte"
     );
     info_bytes.extend(region(60_000, 249));
-    assert_eq!(info_bytes.len(), 10 + 1 + 1 + 3 * 269 + 256);
+    assert_eq!(info_bytes.len(), 10 + 1 + 1 + 3 * 271 + 256);
     let maximal_info: StreamInfo = postcard::from_bytes(&info_bytes).unwrap();
     assert_eq!(
         postcard::to_allocvec(&maximal_info.ext).unwrap().len(),
@@ -1352,7 +1282,80 @@ fn a_stream_info_with_full_regions_reaches_the_exact_control_bound() {
     })
     .unwrap();
     assert_eq!(encoded.len(), STREAM_CONTROL_BYTES);
-    assert_eq!(STREAM_CONTROL_BYTES, 1_077);
+    assert_eq!(STREAM_CONTROL_BYTES, 1_083);
+}
+
+#[test]
+fn a_reader_accepts_product_values_past_its_own_limits() {
+    // Size, frame rate, temporal layers, a viewer's max_temporal and a
+    // node's children and depth are the author's limits. Any value that fits
+    // the field decodes; the reader clamps or ignores it.
+    let over = EncodingInfo {
+        id: 0,
+        codec: AudioCodecProfile::H264_ANNEXB,
+        width: u16::MAX,
+        height: u16::MAX,
+        fps: 255,
+        bitrate_kbps: 1,
+        temporal_layers: 255,
+        ext: Default::default(),
+    };
+    let info = StreamInfo {
+        generation: GENERATION,
+        sound: false,
+        encodings: BoundedVec::new(vec![over]).unwrap(),
+        ext: Default::default(),
+    };
+    let control = StreamControl::Info {
+        track: TrackKind::CAMERA,
+        info,
+    };
+    assert_eq!(
+        decode_canonical_body::<StreamControl>(&encode_canonical_body(&control).unwrap()).unwrap(),
+        control
+    );
+
+    let subscribe = StreamControl::Subscribe {
+        track: TrackKind::CAMERA,
+        request: StreamSubscribe {
+            encoding: Some(1),
+            max_temporal: u8::MAX,
+            decoders: VideoDecoders::H264_ANNEXB,
+            max_height: u16::MAX,
+            ext: StreamSubscribeExtensions::default(),
+        },
+    };
+    assert_eq!(
+        decode_canonical_body::<StreamControl>(&encode_canonical_body(&subscribe).unwrap())
+            .unwrap(),
+        subscribe
+    );
+
+    let capacity = StreamControl::Capacity {
+        track: TrackKind::SCREEN,
+        capacity: StreamCapacity {
+            generation: GENERATION,
+            children: u8::MAX,
+            relayed_children: u8::MAX,
+        },
+    };
+    assert_eq!(
+        decode_canonical_body::<StreamControl>(&encode_canonical_body(&capacity).unwrap()).unwrap(),
+        capacity
+    );
+
+    let parent = StreamControl::Parent {
+        track: TrackKind::SCREEN,
+        parent: StreamParent {
+            generation: GENERATION,
+            parent: Some(peer(4)),
+            depth: u8::MAX,
+        },
+    };
+    assert_eq!(
+        decode_canonical_body::<StreamControl>(&encode_canonical_body(&parent).unwrap()).unwrap(),
+        parent
+    );
 }
 
 #[test]

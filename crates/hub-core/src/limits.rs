@@ -1361,7 +1361,7 @@ pub const VOICE_LINK_PROOF_BYTES: usize = 1 + VOICE_LINK_PROOF_UNSIGNED_BYTES + 
 /// digest = 33, plus the 1,024-byte frame extension region.
 pub const VOICE_LINK_READY_BYTES: usize = 1 + 32 + crate::limits::FRAME_EXTENSION_BYTES;
 /// Exact maximum canonical `VoiceLinkFrame`: V1 byte + tag byte + the largest
-/// kind's body, a stream control carrying a maximal stream info = 1,079. A
+/// kind's body, a stream control carrying a maximal stream info = 1,085. A
 /// video key carrying one maximal signed media key grant
 /// (`MEDIA_KEY_GRANT_SIGNED_BYTES`, 689) is smaller.
 pub const VOICE_LINK_FRAME_BYTES: usize = 1 + 1 + STREAM_CONTROL_BYTES;
@@ -1393,11 +1393,13 @@ pub const VOICE_LINK_HEARTBEAT_TIMEOUT_MS: u64 = 3 * VOICE_LINK_HEARTBEAT_INTERV
 
 /// T13 (`docs/design/screen-share.md`): exact maximum canonical
 /// `StreamControl`: tag byte + track byte + the largest kind's body, a stream
-/// info = 1 + 1 + 1,075 = 1,077. Its core is the generation's ten-byte varint,
+/// info = 1 + 1 + 1,081 = 1,083. Its core is the generation's ten-byte varint,
 /// the sound byte, a one-byte encoding count and three maximal `EncodingInfo`s
-/// of 269 bytes each = 819; its own extension region is 256. A maximal
-/// `EncodingInfo` is its 13-byte core plus a 256-byte extension region.
-pub const STREAM_CONTROL_BYTES: usize = 1 + 1 + 10 + 1 + 1 + 3 * 269 + SMALL_EXTENSION_BYTES;
+/// of 271 bytes each = 813; its own extension region is 256. A maximal
+/// `EncodingInfo` is its 15-byte core (id, a three-byte codec, width, height,
+/// fps, a three-byte bitrate and temporal layers) plus a 256-byte extension
+/// region.
+pub const STREAM_CONTROL_BYTES: usize = 1 + 1 + 10 + 1 + 1 + 3 * 271 + SMALL_EXTENSION_BYTES;
 /// T13: the most ciphertext one video frame carries on its stream, 2 MiB. A
 /// bigger frame is dropped and forces a keyframe.
 pub const VIDEO_FRAME_MAX_BYTES: usize = 2 * 1024 * 1024;

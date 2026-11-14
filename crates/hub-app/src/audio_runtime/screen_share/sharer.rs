@@ -903,12 +903,15 @@ impl ShareHub {
         if sharer.is_camera() || sharer.generation != capacity.generation {
             return;
         }
+        // A node's own limits are its product, not a malformed control: a
+        // value past the tree's fan-out is held to it.
+        let children = capacity.children.min(hub_core::limits::STREAM_MAX_CHILDREN);
         let bitrate = sharer.rate.bitrate_bps();
         sharer.tree.set_capacity(
             from,
             Capacity {
-                children: capacity.children,
-                relayed: capacity.relayed_children,
+                children,
+                relayed: capacity.relayed_children.min(children),
             },
             bitrate,
         );

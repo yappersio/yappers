@@ -324,7 +324,7 @@ fn voice_link_bodies_meet_their_exact_bounds() {
         VOICE_LINK_READY_BYTES,
         33 + hub_core::limits::FRAME_EXTENSION_BYTES
     );
-    assert_eq!(VOICE_LINK_FRAME_BYTES, 1_079);
+    assert_eq!(VOICE_LINK_FRAME_BYTES, 1_085);
 
     let issued = 1 << 63;
     let maximal = |hello: VoiceLinkHello| VoiceLinkHello {
@@ -377,7 +377,7 @@ fn voice_link_bodies_meet_their_exact_bounds() {
         .len();
     assert_eq!(video_key_len, media_key_len);
     assert!(video_key_len <= VOICE_LINK_FRAME_BYTES);
-    assert_eq!(VOICE_LINK_FRAME_BYTES, 1_079);
+    assert_eq!(VOICE_LINK_FRAME_BYTES, 1_085);
 
     // Trailing bytes, a later wire version and an oversize body do not decode.
     for name in ["grant.frame", "heartbeat.frame", "busy.frame"] {

@@ -829,6 +829,15 @@ impl ShareHub {
         if viewer.generation() != Some(parent.generation) {
             return;
         }
+        // A depth past the tree's product limit is clamped to it; zero is no
+        // placement at all and is ignored.
+        if parent.depth == 0 {
+            return;
+        }
+        let parent = StreamParent {
+            depth: parent.depth.min(hub_core::limits::STREAM_MAX_DEPTH),
+            ..parent
+        };
         if let Some(relay) = parent.parent {
             if self.is_blocked(relay) {
                 self.ask_reparent(relay, ReparentReason::REFUSED);

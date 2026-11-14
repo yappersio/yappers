@@ -54,9 +54,8 @@ use crate::{
     },
     ids::{AccountId, AudioSessionId, DeviceId, RoomChannelId, RoomId},
     limits::{
-        SMALL_EXTENSION_BYTES, STREAM_CONTROL_BYTES, STREAM_MAX_CHILDREN, STREAM_MAX_DEPTH,
-        VIDEO_FRAME_HEADER_BYTES, VIDEO_FRAME_MAX_BYTES, VIDEO_FRAME_ORIGIN_BYTES,
-        VIDEO_FRAME_PAYLOAD_MAX_BYTES, VIDEO_MAX_DIMENSION, VIDEO_MAX_FPS,
+        SMALL_EXTENSION_BYTES, STREAM_CONTROL_BYTES, VIDEO_FRAME_HEADER_BYTES,
+        VIDEO_FRAME_MAX_BYTES, VIDEO_FRAME_ORIGIN_BYTES, VIDEO_FRAME_PAYLOAD_MAX_BYTES,
     },
     wire::{AudioCodecProfile, Ed25519Signature, VideoPayloadDigest, WireVersion},
 };
@@ -363,9 +362,8 @@ extensions! {
 
 impl StreamSubscribe {
     pub fn validate_shape(&self) -> Result<(), VideoShapeError> {
-        if self.max_temporal > 2 {
-            return Err(VideoShapeError::InvalidTemporal);
-        }
+        // `max_temporal` is a product limit of the viewer that asks and of
+        // the publisher that reads it, not a shape rule: any byte fits.
         if self.ext.encoded_len() > SMALL_EXTENSION_BYTES {
             return Err(VideoShapeError::ExtensionTooLarge);
         }
@@ -393,15 +391,11 @@ impl EncodingInfo {
         if self.codec.is_known() && !self.codec.is_video() {
             return Err(VideoShapeError::NotAVideoCodec);
         }
-        if !(1..=VIDEO_MAX_DIMENSION).contains(&self.width)
-            || !(1..=VIDEO_MAX_DIMENSION).contains(&self.height)
-        {
-            return Err(VideoShapeError::InvalidDimensions);
-        }
-        if !(1..=VIDEO_MAX_FPS).contains(&self.fps) {
-            return Err(VideoShapeError::InvalidFrameRate);
-        }
-        if self.bitrate_kbps == 0 || self.temporal_layers > 3 {
+        // Size, frame rate and temporal layers are the author's product
+        // limits: a reader accepts any value that fits these fields and
+        // clamps or ignores it, so one over-limit encoding never malforms a
+        // whole stream info. A bitrate is still required.
+        if self.bitrate_kbps == 0 {
             return Err(VideoShapeError::InvalidEncoding);
         }
         if self.ext.encoded_len() > SMALL_EXTENSION_BYTES {
@@ -523,7 +517,8 @@ impl StreamReport {
 }
 
 /// How many children a viewer can feed now: at most
-/// [`STREAM_MAX_CHILDREN`], of which at most `relayed_children` over a relay.
+/// [`crate::limits::STREAM_MAX_CHILDREN`], of which at most
+/// `relayed_children` over a relay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamCapacity {
     pub generation: u64,
@@ -699,26 +694,13 @@ impl StreamControl {
                 generation: value, ..
             } => nonzero_generation(*value),
             Self::Report { report, .. } => report.validate_shape(),
-            Self::Capacity { capacity, .. } => {
-                nonzero_generation(capacity.generation)?;
-                if capacity.children > STREAM_MAX_CHILDREN
-                    || capacity.relayed_children > capacity.children
-                {
-                    return Err(VideoShapeError::InvalidCapacity);
-                }
-                Ok(())
-            }
+            // What a node can feed and how deep the tree placed a viewer are
+            // the publisher's product limits. A reader clamps them.
+            Self::Capacity { capacity, .. } => nonzero_generation(capacity.generation),
             Self::Parent { parent, .. } => {
                 nonzero_generation(parent.generation)?;
-                let valid_depth = match parent.parent {
-                    None => parent.depth == 1,
-                    Some(peer) => {
-                        peer.validate_shape()?;
-                        (2..=STREAM_MAX_DEPTH).contains(&parent.depth)
-                    }
-                };
-                if !valid_depth {
-                    return Err(VideoShapeError::InvalidDepth);
+                if let Some(peer) = parent.parent {
+                    peer.validate_shape()?;
                 }
                 Ok(())
             }
@@ -1383,24 +1365,14 @@ pub enum VideoShapeError {
     NotAVideoCodec,
     #[error("the codec is neither a video codec nor a screen share's sound")]
     NotAShareCodec,
-    #[error("stream dimensions are outside their bounds")]
-    InvalidDimensions,
-    #[error("stream frame rate is outside its bounds")]
-    InvalidFrameRate,
     #[error("stream encoding is outside its bounds")]
     InvalidEncoding,
     #[error("stream info carries no encoding")]
     NoEncodings,
     #[error("stream info repeats an encoding id")]
     DuplicateEncoding,
-    #[error("stream capacity is outside its bounds")]
-    InvalidCapacity,
-    #[error("relay tree depth is outside its bounds")]
-    InvalidDepth,
     #[error("stream report is outside its bounds")]
     InvalidReport,
-    #[error("temporal layer is outside its bounds")]
-    InvalidTemporal,
     #[error("stream serving reason is invalid")]
     InvalidServing,
     #[error("a nested extension region is over its cap")]
