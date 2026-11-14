@@ -46,13 +46,12 @@ const BLOB_STREAM_RATE_WINDOW: Duration = Duration::from_secs(10);
 const BLOB_STREAM_MIN_RATE_BYTES_PER_SECOND: u64 = 16 * 1024;
 /// Windows in a row that may fail the minimum rate before the stream is reset.
 const BLOB_STREAM_FAILED_WINDOWS: u8 = 3;
-/// The relay's per-client receive limit (`deploy/selfhost/relay-node.sh`,
-/// `limits.client.rx`): what this device can send through its relay at all.
-const RELAY_CLIENT_BYTES_PER_SECOND: u64 = 2 * 1024 * 1024;
-/// Serving on a relayed path takes at most 70 % of the relay budget, so the
-/// device's own messages and voice keep room (coordinator decision,
-/// 2026-11-12).
-const RELAYED_SERVE_BYTES_PER_SECOND: u64 = RELAY_CLIENT_BYTES_PER_SECOND * 7 / 10;
+/// Serving on a relayed path takes at most 90 % of the one relay budget when
+/// no call or share runs, and 70 % while a call or voice session is active
+/// (P-08); [`crate::RelayBudget`] lowers it further while voice, video or
+/// sync claims run and never below 64 KiB/s. The old fixed 70 % under-used
+/// an idle relay.
+const RELAYED_SERVE_BYTES_PER_SECOND: u64 = crate::relay_budget::RELAY_BLOB_IDLE_BYTES_PER_SECOND;
 /// What relayed serving may send at once before the pace applies.
 const RELAYED_SERVE_BURST_BYTES: u64 = 256 * 1024;
 const BLOB_EVENT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -250,18 +249,34 @@ impl StreamFlow {
 /// by which every charged byte is paid for.
 struct RelayPacer {
     bytes_per_second: u64,
-    burst: Duration,
+    burst_bytes: u64,
+    /// The one relay budget (P-08); `None` keeps a fixed test pace.
+    budget: Option<crate::RelayBudget>,
     paid_until: Mutex<Option<Instant>>,
 }
 
 impl RelayPacer {
+    #[cfg(any(test, feature = "test-support"))]
     fn new(limits: BlobStreamLimits) -> Self {
-        let bytes_per_second = limits.relayed_bytes_per_second.max(1);
+        Self::with_budget(limits, None)
+    }
+
+    fn with_budget(limits: BlobStreamLimits, budget: Option<crate::RelayBudget>) -> Self {
         Self {
-            bytes_per_second,
-            burst: Self::cost(limits.relayed_burst_bytes, bytes_per_second),
+            bytes_per_second: limits.relayed_bytes_per_second.max(1),
+            burst_bytes: limits.relayed_burst_bytes,
+            budget,
             paid_until: Mutex::new(None),
         }
+    }
+
+    /// The pace now: the shared budget's file share, or the fixed test pace.
+    fn bytes_per_second(&self) -> u64 {
+        self.budget
+            .as_ref()
+            .map_or(self.bytes_per_second, |budget| {
+                budget.blob_bytes_per_second().max(1)
+            })
     }
 
     fn cost(bytes: u64, bytes_per_second: u64) -> Duration {
@@ -271,14 +286,16 @@ impl RelayPacer {
 
     /// Charges `bytes` sent at `now`; `Some` is when the next send may go.
     fn charge(&self, now: Instant, bytes: usize) -> Option<Instant> {
+        let bytes_per_second = self.bytes_per_second();
+        let burst = Self::cost(self.burst_bytes, bytes_per_second);
         let mut paid_until = self
             .paid_until
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let paid = paid_until.map_or(now, |paid| paid.max(now))
-            + Self::cost(bytes as u64, self.bytes_per_second);
+            + Self::cost(bytes as u64, bytes_per_second);
         *paid_until = Some(paid);
-        let next = paid.checked_sub(self.burst)?;
+        let next = paid.checked_sub(burst)?;
         (next > now).then_some(next)
     }
 }
@@ -533,7 +550,10 @@ impl BlobProtocol {
                 usize::MAX,
             ),
             limits: BlobStreamLimits::DEFAULT,
-            relay_pacer: Arc::new(RelayPacer::new(BlobStreamLimits::DEFAULT)),
+            relay_pacer: Arc::new(RelayPacer::with_budget(
+                BlobStreamLimits::DEFAULT,
+                Some(crate::RelayBudget::global().clone()),
+            )),
         }
     }
 
@@ -768,7 +788,7 @@ mod tests {
         assert_eq!(limits.rate_window, Duration::from_secs(10));
         assert_eq!(limits.min_window_bytes, 160 * 1024);
         assert_eq!(limits.failed_windows, 3);
-        assert_eq!(limits.relayed_bytes_per_second, 2 * 1024 * 1024 * 7 / 10);
+        assert_eq!(limits.relayed_bytes_per_second, 2 * 1024 * 1024 * 9 / 10);
     }
 
     #[test]
@@ -813,6 +833,26 @@ mod tests {
         assert_eq!(flow.next_check(), start + Duration::from_secs(10));
         assert!(!flow.violated(start + Duration::from_secs(14)));
         assert!(flow.violated(start + Duration::from_secs(15)));
+    }
+
+    /// P-08: the production pacer reads the one relay budget, so a file gets
+    /// 90 % at idle, 70 % while a call runs, and what a voice claim leaves.
+    #[test]
+    fn relayed_serving_reads_the_one_relay_budget() {
+        let budget = crate::RelayBudget::default();
+        let pacer = RelayPacer::with_budget(BlobStreamLimits::DEFAULT, Some(budget.clone()));
+        assert_eq!(
+            pacer.bytes_per_second(),
+            crate::RELAY_BLOB_IDLE_BYTES_PER_SECOND
+        );
+        let call = budget.enter_audio_session();
+        assert_eq!(
+            pacer.bytes_per_second(),
+            crate::RELAY_CLIENT_BYTES_PER_SECOND * crate::RELAY_BLOB_CALL_SHARE_PERCENT / 100
+        );
+        drop(call);
+        let _voice = budget.claim(crate::RelayPriority::Voice, 1024 * 1024);
+        assert_eq!(pacer.bytes_per_second(), 2 * 1024 * 1024 - 1024 * 1024);
     }
 
     #[test]

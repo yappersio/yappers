@@ -184,6 +184,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["space_attachment_selection_full", "The attachment limit is reached. Remove a file before adding another.", "Ek sınırına ulaşıldı. Yenisi için bir dosya kaldır."],
   ["space_attachment_selection_capacity", "Too many attachment selections are open. Finish or discard one first.", "Çok fazla açık ek seçimi var. Önce birini bitir ya da iptal et."],
   ["space_attachment_source_unavailable", "A selected file could not be read. Check its access and select it again.", "Seçilen dosya okunamadı. İzni kontrol edip tekrar seç."],
+  ["attachment_source_changed", "The file changed while it was being sent. Select it again.", "Dosya gönderilirken değişti. Tekrar seç."],
   ["space_attachment_paste_too_large", "The pasted file is too large. Choose a smaller file.", "Yapıştırılan dosya çok büyük. Daha küçük bir dosya seç."],
   ["space_attachment_paste_invalid", "The pasted file is invalid. Select the original file instead.", "Yapıştırılan dosya geçersiz. Onun yerine asıl dosyayı seç."],
   ["attachment_protection_failed", "The file's safety protection failed. Try saving it again before opening it.", "Dosya güvenli olarak işaretlenemedi. Açmadan önce tekrar kaydetmeyi dene."],

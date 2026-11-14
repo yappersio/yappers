@@ -2448,6 +2448,10 @@ pub enum HubConnectError {
     /// answers this again without dialing (see `PeerLacksProtocol::retry_after`).
     #[error(transparent)]
     PeerLacksProtocol(#[from] crate::PeerLacksProtocol),
+    /// Every pooled blob connection is in use, so no connection was taken
+    /// from another fetch.
+    #[error("every pooled blob connection is in use")]
+    PoolFull,
 }
 
 impl HubConnectError {
@@ -2466,6 +2470,7 @@ impl From<crate::AlpnConnectError> for HubConnectError {
         match error {
             crate::AlpnConnectError::PeerLacksProtocol(refusal) => Self::PeerLacksProtocol(refusal),
             crate::AlpnConnectError::Connect(error) => Self::Connect(error),
+            crate::AlpnConnectError::PoolFull => Self::PoolFull,
         }
     }
 }

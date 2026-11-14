@@ -39,7 +39,6 @@ async fn send_file(
                 "application/octet-stream",
                 bytes,
             )],
-            owner.staging_dir(),
             now_ms,
         )
         .await

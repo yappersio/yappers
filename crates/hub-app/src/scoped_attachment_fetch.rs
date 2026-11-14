@@ -9,10 +9,10 @@
 //!   any GET ([`ScopedAttachmentTransferError::GrantMismatch`]), and the caller's reviewed
 //!   metadata must match the admitted origin.
 //! - **Holders.** [`fetch_from_a_connected_peer`] asks the live session peers that announced
-//!   the file, then the author's devices ([`holder_order`]), up to four at once in 256 KiB
-//!   ranges ([`swarm`]), each range under its own permit. A failing holder is replaced, and a
-//!   busy one (its permit book full) is asked again later; the typed error says whether no
-//!   peer was connected, every peer refused, or every transfer failed.
+//!   the file, then the author's devices ([`holder_order`]), keeping four active at once with
+//!   spans from [`crate::attachment_swarm`], each span under its own permit. A failing holder
+//!   is replaced, and a busy one (its permit book full) is asked again later; the typed error
+//!   says whether no peer was connected, every peer refused, or every transfer failed.
 //! - **Neighbours first.** In a Space of 32 or more members, an automatic fetch that no
 //!   connected peer served waits a random half to all of up to 2 s before it dials the
 //!   author, polling every 100 ms for a session peer's `ObjectHave`; when one arrives it asks
@@ -31,12 +31,10 @@
 //!   (`crate::scoped_room`'s attachment retries, through
 //!   [`crate::AccountAttachmentFetcher::wait_for_holder`]).
 
-mod swarm;
-
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, OnceLock, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -53,7 +51,7 @@ use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_net::{
     BlobStoreError, EndpointHintError, FilesystemBlobStore, IrohEndpoint, PreparedSpaceBlobRange,
     ScopedAttachmentPin, SpaceAttachmentPinInstall, SpaceBlobFetchPreparation,
-    SpaceBlobRangesPreparation, VerifiedSpaceBlobDownload, endpoint_addr_from_device_route,
+    VerifiedSpaceBlobDownload, endpoint_addr_from_device_route,
 };
 use hub_store::{
     PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobStoreError,
@@ -68,14 +66,17 @@ use crate::{
     scoped_room::{ContentAuthorDevices, ScopedAttachmentProvider, ScopedRoomSessionClient},
 };
 
-use swarm::{
-    SWARM_RANGE_BYTES, SWARM_RANGE_DEADLINE, SwarmFailure, SwarmFuture, SwarmOutcome, SwarmPlan,
-    SwarmSource,
+use crate::attachment_swarm::{
+    PlannedSpan, SpanDelivered, SwarmFailure, SwarmFuture, SwarmOutcome, SwarmPlan, SwarmSource,
 };
 
 /// How long a fetch waits for a targeted dial to its holder: the session
 /// runtime's own establish deadline (20 s), and a margin for its answer.
 pub(crate) const TARGETED_DIAL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(25);
+
+/// The most permit requests one fetch sends to one holder session per second
+/// (P7 5.3): one every 83 ms, so a burst cannot spend a provider's bucket.
+const PERMIT_REQUESTS_PER_SECOND: u32 = 12;
 
 /// Fewest members of a Space whose fetches wait for a neighbour.
 const NEIGHBOUR_WAIT_MIN_MEMBERS: usize = 32;
@@ -286,10 +287,6 @@ pub enum ScopedAttachmentTransferError {
     PeerLacksProtocol,
     #[error(transparent)]
     Blob(#[from] BlobStoreError),
-    /// The holder took longer than its deadline for one range
-    /// (P-ATTACHMENT-SWARM), permit included.
-    #[error("the provider did not deliver its range within {0:?}")]
-    Slow(std::time::Duration),
 }
 
 /// The Space-avatar counterpart of [`ScopedAttachmentFetchOutcome`] (ADR
@@ -1313,8 +1310,10 @@ async fn fetch_from_a_connected_peer(
         room_id,
         origin_operation_id,
         expected: *expected,
-        links: Mutex::default(),
+        connections: app.blob_connection_pool().clone(),
+        permit_pacing: PermitPacing::shared(),
         stats: Mutex::default(),
+        asked: Mutex::default(),
     });
     let announced = app
         .scoped_rooms()
@@ -1339,17 +1338,13 @@ async fn fetch_from_a_connected_peer(
     {
         ordered[group..=position].rotate_right(1);
     }
-    asked.extend(
-        ordered
-            .iter()
-            .map(|provider| (provider.account_id(), provider.device_id())),
-    );
     let started = std::time::Instant::now();
     let held_before = blobs
         .space_blob_local_bytes(expected.ciphertext_blob_hash)
         .await
         .unwrap_or(0);
-    let outcome = swarm::fetch_from_holders(Arc::clone(&source), ordered).await;
+    let outcome = crate::attachment_swarm::fetch_from_holders(Arc::clone(&source), ordered).await;
+    asked.extend(source.asked_holders());
     let whole = matches!(outcome, Ok(SwarmOutcome::Whole { .. }));
     let held_after = blobs
         .space_blob_local_bytes(expected.ciphertext_blob_hash)
@@ -1526,9 +1521,6 @@ fn exhausted_error(failures: Vec<SwarmFailure<HolderFailure>>) -> ScopedCipherte
         match failure {
             SwarmFailure::Source(HolderFailure::Refused(error)) => last_refusal = Some(error),
             SwarmFailure::Source(HolderFailure::Transfer(error)) => last_transfer = Some(error),
-            SwarmFailure::Slow => {
-                last_transfer = Some(ScopedAttachmentTransferError::Slow(SWARM_RANGE_DEADLINE));
-            }
         }
     }
     match (last_transfer, last_refusal) {
@@ -1549,24 +1541,65 @@ struct HolderSwarm {
     room_id: RoomId,
     origin_operation_id: RoomOperationId,
     expected: ExpectedScopedCiphertext,
-    /// The blob connection to each holder endpoint this swarm dialed, which its later ranges
-    /// reuse while it is open ([`Self::link`]). At most one per holder; closed when the swarm
-    /// ends.
-    links: Mutex<HashMap<IrohEndpointId, iroh::endpoint::Connection>>,
-    /// What its delivered ranges took (#213).
+    /// The account's blob connections, one per holder endpoint, which every fetch reuses
+    /// (P7 5.4).
+    connections: hub_net::BlobConnectionPool,
+    /// When each holder session may answer its next permit request (P7 5.3),
+    /// the one pacer every fetch shares.
+    permit_pacing: &'static PermitPacing,
+    /// What its delivered spans took (#213).
     stats: Mutex<SwarmStats>,
+    /// The holders an attempt was actually spawned for, so a later attempt
+    /// only skips holders that were asked.
+    asked: Mutex<BTreeSet<(AccountId, DeviceId)>>,
+}
+
+/// The next permit request each holder session may receive (P7 5.3): one
+/// every 83 ms, at most [`PERMIT_REQUESTS_PER_SECOND`] in any second. One
+/// pacer is shared by every fetch in the process, keyed by holder, so thirty
+/// concurrent fetches cannot together send thirty times the limit.
+#[derive(Default)]
+struct PermitPacing(Mutex<BTreeMap<(AccountId, DeviceId), tokio::time::Instant>>);
+
+impl PermitPacing {
+    /// The one pacer every fetch shares.
+    fn shared() -> &'static Self {
+        static SHARED: OnceLock<PermitPacing> = OnceLock::new();
+        SHARED.get_or_init(PermitPacing::default)
+    }
+
+    /// When a permit request to `key` may go, booking the next slot.
+    fn schedule(&self, key: (AccountId, DeviceId)) -> tokio::time::Instant {
+        let interval =
+            Duration::from_nanos(u64::from(1_000_000_000_u32 / PERMIT_REQUESTS_PER_SECOND));
+        let now = tokio::time::Instant::now();
+        let mut pacing = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let next = pacing.entry(key).or_insert(now);
+        let at = (*next).max(now);
+        *next = at + interval;
+        at
+    }
+
+    /// Waits for this holder session's permit slot.
+    async fn wait(&self, key: (AccountId, DeviceId)) {
+        tokio::time::sleep_until(self.schedule(key)).await;
+    }
 }
 
 /// What one swarm's delivered ranges took, for [`crate::AttachmentTransferStats`].
 #[derive(Default)]
 struct SwarmStats {
-    ranges: u32,
+    spans: u32,
     /// Their time, each from its permit request to its last byte.
-    range_time: std::time::Duration,
+    span_time: std::time::Duration,
     holders: BTreeSet<(AccountId, DeviceId)>,
     direct: bool,
     relay: bool,
     rtt: Option<std::time::Duration>,
+    /// Attempts that ended without delivering and were planned again.
+    retries: u32,
+    /// Attempts that stopped making progress.
+    stalls: u32,
 }
 
 impl HolderSwarm {
@@ -1582,8 +1615,8 @@ impl HolderSwarm {
         let selected = paths.iter().find(|path| path.is_selected());
         let rtt = selected.as_ref().and_then(|path| connection.rtt(path.id()));
         let mut stats = self.stats.lock().unwrap_or_else(PoisonError::into_inner);
-        stats.ranges = stats.ranges.saturating_add(1);
-        stats.range_time = stats.range_time.saturating_add(took);
+        stats.spans = stats.spans.saturating_add(1);
+        stats.span_time = stats.span_time.saturating_add(took);
         stats
             .holders
             .insert((holder.account_id(), holder.device_id()));
@@ -1598,12 +1631,29 @@ impl HolderSwarm {
         };
     }
 
+    /// Waits until `holder`'s session may answer its next permit request: at
+    /// most [`PERMIT_REQUESTS_PER_SECOND`] in any second (P7 5.3).
+    async fn pace_permit(&self, holder: ScopedAttachmentProvider) {
+        self.permit_pacing
+            .wait((holder.account_id(), holder.device_id()))
+            .await;
+    }
+
+    /// Whether `connection`'s selected path runs through a relay.
+    fn relayed(&self, connection: &iroh::endpoint::Connection) -> bool {
+        connection
+            .paths()
+            .iter()
+            .find(|path| path.is_selected())
+            .is_some_and(|path| path.is_relay())
+    }
+
     /// Keeps what this swarm did as one of the app's latest transfers (#213), and logs it:
     /// `bytes` it brought in over `elapsed`, `whole` when the file is complete now. A swarm
     /// whose holders delivered nothing is no transfer.
     fn record(&self, app: &HubApp, bytes: u64, elapsed: std::time::Duration, whole: bool) {
         let stats = self.stats.lock().unwrap_or_else(PoisonError::into_inner);
-        if stats.ranges == 0 {
+        if stats.spans == 0 {
             return;
         }
         let millis =
@@ -1611,7 +1661,7 @@ impl HolderSwarm {
         let transfer = crate::AttachmentTransferStats {
             bytes,
             elapsed_ms: millis(elapsed),
-            ranges: stats.ranges,
+            ranges: stats.spans,
             holders: u16::try_from(stats.holders.len()).unwrap_or(u16::MAX),
             transport: match (stats.direct, stats.relay) {
                 (true, false) => crate::AttachmentTransferTransport::Direct,
@@ -1622,71 +1672,82 @@ impl HolderSwarm {
             rtt_ms: stats
                 .rtt
                 .map(|rtt| u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX)),
-            mean_range_ms: u32::try_from(millis(stats.range_time) / u64::from(stats.ranges))
+            mean_range_ms: u32::try_from(millis(stats.span_time) / u64::from(stats.spans))
                 .unwrap_or(u32::MAX),
+            retries: stats.retries,
+            stalls: stats.stalls,
             complete: whole,
         };
         drop(stats);
-        tracing::info!(
+        tracing::debug!(
             bytes = transfer.bytes,
             elapsed_ms = transfer.elapsed_ms,
             bytes_per_second = transfer.bytes_per_second(),
-            ranges = transfer.ranges,
+            spans = transfer.ranges,
             holders = transfer.holders,
             transport = ?transfer.transport,
+            direct_or_relayed = ?transfer.transport,
             rtt_ms = ?transfer.rtt_ms,
-            mean_range_ms = transfer.mean_range_ms,
+            mean_span_ms = transfer.mean_range_ms,
+            retries = transfer.retries,
+            stalls = transfer.stalls,
             whole,
             "scoped attachment transfer"
         );
         app.attachment_downloads.record_transfer(transfer);
     }
 
-    /// The connection `provider_endpoint_id`'s next range rides: the one this swarm already
-    /// holds to it while that is open, else a fresh dial on [`iroh_blobs::ALPN`], kept for
-    /// the ranges after. A holder runs one range at a time, so no two dials of one holder
-    /// race. See this module's own "The GET" doc for why a bare-id dial resolves here.
+    /// The holders an attempt was actually spawned for.
+    fn asked_holders(&self) -> Vec<(AccountId, DeviceId)> {
+        self.asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .copied()
+            .collect()
+    }
+
+    /// The pooled connection `provider_endpoint_id`'s next range rides, dialed on
+    /// [`iroh_blobs::ALPN`] with the fetch transport config when the pool holds none.
+    /// See this module's own "The GET" doc for why a bare-id dial resolves here.
     async fn link(
         &self,
         provider_endpoint_id: IrohEndpointId,
-    ) -> Result<iroh::endpoint::Connection, ScopedAttachmentTransferError> {
-        let open = self
-            .links
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&provider_endpoint_id)
-            .filter(|connection| connection.close_reason().is_none())
-            .cloned();
-        if let Some(open) = open {
-            return Ok(open);
-        }
+    ) -> Result<hub_net::PooledBlobConnection, ScopedAttachmentTransferError> {
         let remote = endpoint_addr_from_device_route(provider_endpoint_id, None)?;
-        let connection = hub_net::connect_alpn(&self.endpoint, remote, iroh_blobs::ALPN)
+        self.connections
+            .connection(
+                &self.endpoint,
+                remote,
+                Some(hub_net::blob_fetch_transport_config()),
+            )
             .await
             .map_err(|error| match error {
                 hub_net::AlpnConnectError::PeerLacksProtocol(_) => {
                     ScopedAttachmentTransferError::PeerLacksProtocol
                 }
                 hub_net::AlpnConnectError::Connect(_) => ScopedAttachmentTransferError::Connect,
-            })?;
-        self.links
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(provider_endpoint_id, connection.clone());
-        Ok(connection)
+                hub_net::AlpnConnectError::PoolFull => ScopedAttachmentTransferError::Connect,
+            })
     }
 }
 
 impl SwarmSource for HolderSwarm {
     type Holder = ScopedAttachmentProvider;
-    type Range = PreparedSpaceBlobRange;
+    type Span = PreparedSpaceBlobRange;
     type Done = VerifiedSpaceBlobDownload;
     type Failure = HolderFailure;
     type Error = ScopedCiphertextFetchError;
 
-    fn plan(
-        &self,
-    ) -> SwarmFuture<'_, Result<SwarmPlan<Self::Done, Self::Range>, ScopedCiphertextFetchError>>
+    fn file_bytes(&self) -> u64 {
+        self.expected.ciphertext_bytes
+    }
+
+    fn plan<'a>(
+        &'a self,
+        max_bytes: u64,
+        in_flight: &'a [std::ops::Range<u64>],
+    ) -> SwarmFuture<'a, Result<SwarmPlan<Self::Done, Self::Span>, ScopedCiphertextFetchError>>
     {
         Box::pin(async move {
             let prepared = within(
@@ -1694,10 +1755,11 @@ impl SwarmSource for HolderSwarm {
                 PLAN_DEADLINE,
                 async {
                     self.blobs
-                        .prepare_space_blob_ranges(
+                        .prepare_space_blob_span(
                             self.expected.ciphertext_blob_hash,
                             self.expected.ciphertext_bytes,
-                            SWARM_RANGE_BYTES,
+                            max_bytes,
+                            in_flight,
                         )
                         .await
                         .map_err(ScopedCiphertextFetchError::from)
@@ -1706,8 +1768,20 @@ impl SwarmSource for HolderSwarm {
             )
             .await?;
             Ok(match prepared {
-                SpaceBlobRangesPreparation::Local(verified) => SwarmPlan::Whole(verified),
-                SpaceBlobRangesPreparation::Remote(ranges) => SwarmPlan::Missing(ranges),
+                hub_net::SpaceBlobSpanPreparation::Local(verified) => SwarmPlan::Whole(verified),
+                hub_net::SpaceBlobSpanPreparation::Waiting => SwarmPlan::Missing(None),
+                hub_net::SpaceBlobSpanPreparation::Remote(planned) => {
+                    let bytes = planned
+                        .ranges
+                        .iter()
+                        .map(|range| range.end - range.start)
+                        .sum();
+                    SwarmPlan::Missing(Some(PlannedSpan {
+                        span: planned.range,
+                        ranges: planned.ranges,
+                        bytes,
+                    }))
+                }
             })
         })
     }
@@ -1715,36 +1789,53 @@ impl SwarmSource for HolderSwarm {
     fn fetch(
         self: Arc<Self>,
         holder: ScopedAttachmentProvider,
-        range: PreparedSpaceBlobRange,
-    ) -> SwarmFuture<'static, Result<(), HolderFailure>> {
+        planned: PlannedSpan<PreparedSpaceBlobRange>,
+        progress: Arc<crate::attachment_swarm::SpanProgress>,
+    ) -> SwarmFuture<'static, Result<SpanDelivered, HolderFailure>> {
         Box::pin(async move {
             let started = std::time::Instant::now();
+            // The session names its peer endpoint, so dial and take a stream
+            // slot before asking for a permit: the permit's 15 s life must
+            // not run out behind the provider's eight-stream limit.
+            let connection = self
+                .link(holder.endpoint_id())
+                .await
+                .map_err(HolderFailure::Transfer)?;
+            let _stream_slot = connection.stream_slot().await;
+            self.pace_permit(holder).await;
             let grant = self
                 .sessions
                 .request_attachment_permit_from_provider(
                     self.room_id,
                     holder,
                     self.origin_operation_id,
-                    range.intent().chunk_ranges.clone(),
+                    planned.span.intent().chunk_ranges.clone(),
                 )
                 .await
                 .map_err(HolderFailure::Refused)?;
-            if !grant_matches_expected(&grant, &self.expected) {
+            if !grant_matches_expected(&grant, &self.expected, holder.endpoint_id()) {
                 return Err(HolderFailure::Transfer(
                     ScopedAttachmentTransferError::GrantMismatch,
                 ));
             }
-            let connection = self
-                .link(grant.provider_endpoint_id)
-                .await
-                .map_err(HolderFailure::Transfer)?;
-            // A failed GET closes its connection, so the holder's next range dials afresh.
+            let get_started = std::time::Instant::now();
+            // A failed GET stops its own stream only; the pooled connection stays for the
+            // holder's next span.
             self.blobs
-                .execute_space_blob_range(connection.clone(), range)
+                .execute_space_blob_range_with_progress(
+                    connection.connection(),
+                    planned.span,
+                    |bytes| progress.delivered(bytes),
+                )
                 .await
                 .map_err(|error| HolderFailure::Transfer(error.into()))?;
+            let took = get_started.elapsed();
             self.note_range(holder, &connection, started.elapsed());
-            Ok(())
+            Ok(SpanDelivered {
+                bytes: planned.bytes,
+                took,
+                relayed: self.relayed(&connection),
+            })
         })
     }
 
@@ -1756,19 +1847,57 @@ impl SwarmSource for HolderSwarm {
             ))
         )
     }
+
+    fn rate_limited(failure: &HolderFailure) -> bool {
+        matches!(
+            failure,
+            HolderFailure::Transfer(ScopedAttachmentTransferError::Blob(
+                BlobStoreError::SpaceBlobFetchInterrupted
+            ))
+        )
+    }
+
+    fn stalled(failure: &HolderFailure) -> bool {
+        matches!(
+            failure,
+            HolderFailure::Transfer(ScopedAttachmentTransferError::Blob(
+                BlobStoreError::SpaceBlobFetchIdleTimeout
+                    | BlobStoreError::SpaceBlobFetchInterrupted
+            ))
+        )
+    }
+
+    fn note_retry(&self) {
+        let mut stats = self.stats.lock().unwrap_or_else(PoisonError::into_inner);
+        stats.retries = stats.retries.saturating_add(1);
+    }
+
+    fn note_stall(&self) {
+        let mut stats = self.stats.lock().unwrap_or_else(PoisonError::into_inner);
+        stats.stalls = stats.stalls.saturating_add(1);
+    }
+
+    fn note_asked(&self, holder: ScopedAttachmentProvider) {
+        self.asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert((holder.account_id(), holder.device_id()));
+    }
 }
 
 /// Whether `grant`'s own claims agree with `expected` -- the local authority
-/// -- on every field that matters: content id, ciphertext hash and
-/// ciphertext byte count. See this module's own "The reference is the
-/// authority, not the peer" doc.
+/// -- on every field that matters: content id, ciphertext hash, ciphertext
+/// byte count, and the provider endpoint the session actually reached. See
+/// this module's own "The reference is the authority, not the peer" doc.
 fn grant_matches_expected(
     grant: &ScopedAttachmentPermitGrant,
     expected: &ExpectedScopedCiphertext,
+    provider_endpoint_id: IrohEndpointId,
 ) -> bool {
     grant.grant.content_id == expected.content_id
         && grant.grant.ciphertext_blob_hash == expected.ciphertext_blob_hash
         && grant.grant.ciphertext_bytes == expected.ciphertext_bytes
+        && grant.provider_endpoint_id == provider_endpoint_id
 }
 
 /// The custody a fetched ciphertext is kept under (test round 1, T38): the
@@ -1854,6 +1983,9 @@ async fn install_custody(
     // record as an unowned orphan stamped with its own clock, and an owner
     // stamped earlier than that is refused as a time regression.
     let blob_operation = app.acquire_physical_blob_operation().await;
+    // E1/G-08: durability and the journal record belong to persist, not the
+    // plan that found the copy complete.
+    blobs.finish_verified_space_blob(verified).await?;
     let pin_install = blobs
         .install_verified_scoped_attachment_pin(verified, pin)
         .await?;
@@ -1945,6 +2077,50 @@ mod tests {
 
     fn account(byte: u8) -> AccountId {
         AccountId::from_bytes([byte; 32])
+    }
+
+    /// P7 5.3: one holder session gets at most twelve permit requests in any
+    /// second; the thirteenth waits for the next second.
+    #[tokio::test(start_paused = true)]
+    async fn permit_requests_to_one_holder_are_paced() {
+        let pacing = PermitPacing::default();
+        let key = (account(1), DeviceId::from_bytes([2; 32]));
+        let started = tokio::time::Instant::now();
+        let mut times = Vec::new();
+        for _ in 0..13 {
+            pacing.wait(key).await;
+            times.push(started.elapsed());
+        }
+        assert_eq!(times[0], Duration::ZERO);
+        for window in times.windows(12) {
+            assert!(
+                window[11] - window[0] < Duration::from_secs(1),
+                "twelve requests fit in one second"
+            );
+        }
+        assert!(
+            times[12] - times[0] >= Duration::from_secs(1),
+            "the thirteenth request waits for the next second"
+        );
+    }
+
+    /// P7 5.3: the pacer is shared by every fetch, so a second fetch cannot
+    /// send another twelve requests in the same second to one holder.
+    #[tokio::test(start_paused = true)]
+    async fn permit_pacing_is_shared_across_fetches() {
+        let first = PermitPacing::shared();
+        let second = PermitPacing::shared();
+        let key = (account(0x5a), DeviceId::from_bytes([0x5b; 32]));
+        for _ in 0..PERMIT_REQUESTS_PER_SECOND {
+            first.wait(key).await;
+        }
+        let started = tokio::time::Instant::now();
+        second.wait(key).await;
+        assert!(
+            started.elapsed() >= Duration::from_millis(80),
+            "a second fetch's thirteenth request to the same holder waited {:?}",
+            started.elapsed()
+        );
     }
 
     /// P-ATTACHMENT-SWARM `download_uses_peers_that_announced_the_object_first`:

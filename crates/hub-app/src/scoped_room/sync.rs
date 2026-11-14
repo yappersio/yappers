@@ -1524,6 +1524,12 @@ impl ScopedSyncHandle {
         self.peer_device.0
     }
 
+    /// The endpoint this session authenticated as its peer's, the same value
+    /// a granted attachment permit names as `provider_endpoint_id`.
+    pub(super) fn peer_endpoint_id(&self) -> IrohEndpointId {
+        self.peer_endpoint_id
+    }
+
     /// ADR 0055 plan slice S37d: the peer device's generation, which the
     /// session runtime checks is still active.
     pub(super) fn peer_device_generation(&self) -> u32 {

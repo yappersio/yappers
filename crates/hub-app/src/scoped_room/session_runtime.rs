@@ -2267,6 +2267,9 @@ pub(crate) struct ScopedAttachmentProvider {
     peer: SessionPeer,
     account_id: AccountId,
     device_id: DeviceId,
+    /// The endpoint this session authenticated as the device's, known before
+    /// a permit so the blob connection and a stream slot come first.
+    endpoint_id: IrohEndpointId,
 }
 
 impl ScopedAttachmentProvider {
@@ -2276,6 +2279,10 @@ impl ScopedAttachmentProvider {
 
     pub(crate) const fn device_id(self) -> DeviceId {
         self.device_id
+    }
+
+    pub(crate) const fn endpoint_id(self) -> IrohEndpointId {
+        self.endpoint_id
     }
 }
 
@@ -4164,10 +4171,11 @@ async fn run(
                         let providers = sessions
                             .range(first..=last)
                             .filter(|(_, entry)| !entry.handle.is_finished())
-                            .map(|((_, peer, device_id), _)| ScopedAttachmentProvider {
+                            .map(|((_, peer, device_id), entry)| ScopedAttachmentProvider {
                                 peer: *peer,
                                 account_id: peer.member().unwrap_or(local_account_id),
                                 device_id: *device_id,
+                                endpoint_id: entry.handle.peer_endpoint_id(),
                             })
                             .collect();
                         let _ = reply.send(providers);

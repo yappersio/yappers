@@ -150,7 +150,6 @@ async fn transfer_bench_space_file_download_against_plain_iroh_blobs() {
             channel_id,
             "",
             vec![attachment],
-            owner.staging_dir.path(),
             base_ms + 30,
         )
         .await
