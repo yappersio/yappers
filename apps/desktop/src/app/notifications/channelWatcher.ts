@@ -18,7 +18,8 @@ import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import type { ScopedChannelSummary, ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import type { InvalidationScope } from "../../bridge/stateEvents";
 import { CatchUpQueue, CoalescingTimer } from "../../features/messages/catchUpQueue";
-import { chatLockHidesKey, chatLockStore } from "../../features/chatLock/chatLockStore";import {
+import { chatLockHidesKey, chatLockStore } from "../../features/chatLock/chatLockStore";
+import {
   SCOPED_SPACE_LIST_KEY,
   scopedChannelsKey,
   scopedMembersKey,
