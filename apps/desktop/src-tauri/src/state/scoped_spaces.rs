@@ -3337,6 +3337,57 @@ mod tests {
         );
     }
 
+    /// #173 test 3: a locked group page keeps ids, author, times, delivery state and the
+    /// host-computed mention, and none of the text, files, reply, reactions or review.
+    #[test]
+    fn a_locked_group_message_keeps_ids_and_mentions_but_no_content() {
+        use hub_core::ids::{DeviceId, RoomMessageId, RoomOperationId};
+
+        let mut view = ScopedMessageView {
+            message_id: RoomMessageId::from_bytes([1; 32]),
+            create_operation_id: RoomOperationId::from_bytes([2; 32]),
+            author_account_id: AccountId::from_bytes([3; 32]),
+            author_device_id: DeviceId::from_bytes([4; 32]),
+            created_at_ms: 0,
+            received_at_ms: Some(1),
+            content: ScopedMessageContent::Available {
+                text: Some("MARKER message".to_owned()),
+                attachments: Vec::new(),
+            },
+            edited: true,
+            delivery: None,
+            reactions: Vec::new(),
+            pinned: true,
+            blocked_author: false,
+            reply_to: Some(ScopedMessageReply {
+                target_operation_id: RoomOperationId::from_bytes([5; 32]),
+                state: ScopedReplyState::Available {
+                    author_account_id: AccountId::from_bytes([6; 32]),
+                    author_display_name: None,
+                    excerpt: "MARKER reply".to_owned(),
+                    has_attachments: true,
+                    mentions_reader: true,
+                },
+            }),
+            review: None,
+            newcomer: false,
+            role_mention: false,
+            references: Vec::new(),
+        };
+        let json = serde_json::to_value(scoped_message_locked_dto(view.clone())).unwrap();
+        assert_eq!(json["content"]["kind"], "locked");
+        assert_eq!(json["mentionsMe"], true);
+        assert_eq!(json["edited"], true);
+        assert!(json["replyTo"].is_null());
+        assert_eq!(json["reactions"], serde_json::json!([]));
+        assert_eq!(json["pinned"], false);
+        assert!(!json.to_string().contains("MARKER"));
+        // The same row in normal mode keeps its content.
+        view.role_mention = false;
+        let shown = serde_json::to_value(scoped_message_dto(view)).unwrap();
+        assert!(shown.to_string().contains("MARKER message"));
+    }
+
     /// Test round 1, T34: a message waiting for review carries why, and one
     /// that does not carries `null`.
     #[test]
