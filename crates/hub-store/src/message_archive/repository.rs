@@ -17,7 +17,7 @@ use super::{
     model::{
         ArchivedMessage, MAX_MESSAGE_ARCHIVE_PAGE, MessageArchiveCursor,
         MessageArchiveHistoryEntry, MessageArchivePage, MessageArchiveRepository,
-        MessageArchiveStoreError, MessageArchiveUsage,
+        MessageArchiveStoreError, MessageArchiveTimelinePage, MessageArchiveUsage,
     },
     usage::{load_conversation_usage_in_read, load_global_usage_in_read},
 };
@@ -298,7 +298,7 @@ impl MessageArchiveRepository<'_> {
         until_ms: u64,
         before: Option<MessageArchiveCursor>,
         max_messages: usize,
-    ) -> Result<Vec<MessageArchiveHistoryEntry>, MessageArchiveStoreError> {
+    ) -> Result<MessageArchiveTimelinePage, MessageArchiveStoreError> {
         super::keys::validate_conversation(account_id, peer_account_id)?;
         if max_messages == 0 || since_ms > until_ms {
             return Err(MessageArchiveStoreError::InvalidPage);
@@ -309,6 +309,7 @@ impl MessageArchiveRepository<'_> {
         let edits = read.open_table(schema::MESSAGE_ARCHIVE_EDITS)?;
         let start = timeline_key(account_id, peer_account_id, since_ms, 0);
         let mut keys = Vec::new();
+        let exhausted;
         if let Some(before) = before {
             // A cursor may sit past the grant's approval time (a switched-device resume sends
             // `seq = u64::MAX`): the range still ends at `until_ms`.
@@ -322,22 +323,20 @@ impl MessageArchiveRepository<'_> {
                     before.archive_seq,
                 )
             };
-            for row in timeline.range(start.as_slice()..end.as_slice())?.rev() {
+            let mut rows = timeline.range(start.as_slice()..end.as_slice())?.rev();
+            for row in rows.by_ref().take(max_messages) {
                 let (key, delivery) = row?;
                 keys.push((key.value().to_vec(), delivery.value().to_vec()));
-                if keys.len() == max_messages {
-                    break;
-                }
             }
+            exhausted = rows.next().is_none();
         } else {
             let end = timeline_key(account_id, peer_account_id, until_ms, u64::MAX);
-            for row in timeline.range(start.as_slice()..=end.as_slice())?.rev() {
+            let mut rows = timeline.range(start.as_slice()..=end.as_slice())?.rev();
+            for row in rows.by_ref().take(max_messages) {
                 let (key, delivery) = row?;
                 keys.push((key.value().to_vec(), delivery.value().to_vec()));
-                if keys.len() == max_messages {
-                    break;
-                }
             }
+            exhausted = rows.next().is_none();
         }
         let mut messages = Vec::new();
         for (key, delivery) in keys {
@@ -390,7 +389,7 @@ impl MessageArchiveRepository<'_> {
                 });
             }
         }
-        Ok(entries)
+        Ok(MessageArchiveTimelinePage { entries, exhausted })
     }
 
     /// #182: how many live messages of `(account_id, peer_account_id)` have a creation time in

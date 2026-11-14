@@ -1091,7 +1091,7 @@ fn a_share_cursor_past_until_ms_never_reads_newer_messages() {
         .unwrap();
     }
 
-    let entries = store
+    let page = store
         .message_archive()
         .timeline_history_entries(
             account,
@@ -1105,7 +1105,9 @@ fn a_share_cursor_past_until_ms_never_reads_newer_messages() {
             64,
         )
         .unwrap();
-    let messages = entries
+    assert!(page.exhausted);
+    let messages = page
+        .entries
         .iter()
         .filter_map(|entry| match entry {
             super::model::MessageArchiveHistoryEntry::Message { message, .. } => Some(message),

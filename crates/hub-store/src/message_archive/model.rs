@@ -364,6 +364,13 @@ impl MessageArchiveHistoryEntry {
 /// transaction: `next_seq` is where the next read resumes, at least the last entry's sequence,
 /// and `head_seq` the newest sequence the log allocated, at least `next_seq`. Rows a newer event
 /// replaced, or whose DM left the archive, leave gaps.
+/// #182: one bounded range read for a share page, and whether the range ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessageArchiveTimelinePage {
+    pub entries: Vec<MessageArchiveHistoryEntry>,
+    pub exhausted: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MessageArchiveHistoryPage {
     pub log_id: DmHistoryLogId,

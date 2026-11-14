@@ -427,8 +427,10 @@ fn page(
     want.validate_shape()
         .map_err(|_| DmHistoryShareServeError::Gone)?;
     let unsigned = &grant.unsigned;
-    let max_groups = usize::from(want.max_entries).min(DM_HISTORY_PAGE_ENTRIES);
-    let entries = app.store().message_archive().timeline_history_entries(
+    let max_entries = usize::from(want.max_entries).min(DM_HISTORY_PAGE_ENTRIES);
+    // Every message contributes at least its own entry, so reading a page's worth of messages
+    // is enough to fill the entry cap; groups stay whole below.
+    let read = app.store().message_archive().timeline_history_entries(
         account_id,
         unsigned.requester_account_id,
         unsigned.since_ms,
@@ -437,10 +439,10 @@ fn page(
             created_at_ms: cursor.created_at_ms,
             archive_seq: cursor.seq,
         }),
-        max_groups,
+        DM_HISTORY_PAGE_ENTRIES,
     )?;
     let mut groups: Vec<Vec<hub_store::MessageArchiveHistoryEntry>> = Vec::new();
-    for entry in entries {
+    for entry in read.entries {
         let same_group = groups.last().is_some_and(|group| {
             group
                 .first()
@@ -454,44 +456,54 @@ fn page(
             groups.push(vec![entry]);
         }
     }
-    let more = groups.len() == max_groups;
+    let group_count = groups.len();
     let mut selected: Vec<DmHistoryEntry> = Vec::new();
     let mut next = None;
-    let mut cut = false;
+    let mut selected_groups = 0;
     for group in groups {
         let mut group_entries = Vec::new();
-        let mut last_cursor = None;
+        let mut group_cursor = None;
         for entry in &group {
-            let mut encoded = app.message_history().history_entry(device, entry)?;
-            encoded.seq = u64::try_from(selected.len() + group_entries.len() + 1)
-                .map_err(|_| DmHistoryShareServeError::Gone)?;
             if let hub_store::MessageArchiveHistoryEntry::Message { message, .. } = entry {
-                last_cursor = Some(DmHistoryShareCursor {
+                group_cursor = Some(DmHistoryShareCursor {
                     created_at_ms: message.created_at_ms(),
                     seq: message.archive_seq(),
                 });
             }
+            let Ok(encoded) = app.message_history().history_entry(device, entry) else {
+                // A row this device cannot open is skipped; the rest of the page goes on.
+                continue;
+            };
             group_entries.push(encoded);
+        }
+        let exceeds_entries = selected.len() + group_entries.len() > max_entries;
+        if exceeds_entries && !selected.is_empty() {
+            break;
         }
         let mut trial = selected.clone();
         trial.extend_from_slice(&group_entries);
+        let trial_next = group_cursor.or(next);
         let page = DmHistorySharePage {
             entries: BoundedVec::new(trial).map_err(|_| DmHistoryShareServeError::Gone)?,
-            next,
+            next: trial_next,
             done: false,
             ext: Default::default(),
         };
         let too_large = hub_core::codec::encode_canonical_body(&page)
             .map(|bytes| bytes.len() > hub_core::limits::DM_HISTORY_SHARE_PAYLOAD_BYTES)
             .unwrap_or(true);
-        if !selected.is_empty() && too_large {
-            cut = true;
+        if too_large && !selected.is_empty() {
             break;
         }
         selected.extend(group_entries);
-        next = last_cursor.or(next);
+        next = group_cursor.or(next);
+        selected_groups += 1;
     }
-    let done = !cut && !more;
+    for (index, entry) in selected.iter_mut().enumerate() {
+        entry.seq = u64::try_from(index + 1).map_err(|_| DmHistoryShareServeError::Gone)?;
+    }
+    // Only an exhausted range whose every read group made it onto this page is done.
+    let done = read.exhausted && selected_groups == group_count;
     Ok(DmHistorySharePage {
         entries: BoundedVec::new(selected).map_err(|_| DmHistoryShareServeError::Gone)?,
         next: if done { None } else { next },

@@ -8,8 +8,10 @@ use std::{
 
 use hub_core::{
     bounded::BoundedBytes,
+    channel_reaction::ChannelReactionEmoji,
     codec::encode_canonical_body,
-    direct_message::{DIRECT_MESSAGE_CONTENT_TYPE, DirectMessage},
+    direct_message::{DIRECT_MESSAGE_CONTENT_TYPE, DirectMessage, DirectMessageText},
+    dm_history::{DmHistoryEdit, DmHistoryEditExt, DmHistoryReaction},
     dm_history_share::{
         DmHistoryShareFrame, DmHistoryShareGrantUnsigned, DmHistoryShareHello, DmHistoryShareKind,
         DmHistorySharePayload, DmHistoryShareWant, SignedDmHistoryShareGrant,
@@ -24,7 +26,7 @@ use hub_core::{
         RelayUrls,
     },
     message::MessageType,
-    wire::WireVersion,
+    wire::{ActivityDirection, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
@@ -358,6 +360,66 @@ fn archive_message(friend: &TestDevice, requester: AccountId, marker: u8) {
     );
 }
 
+/// One edit and two present reactions on `marker`'s message, as the friend's device holds them.
+fn archive_edit_and_reactions(
+    friend: &TestDevice,
+    requester: AccountId,
+    marker: u8,
+    created_at_ms: u64,
+) {
+    let archive = friend.app.store().message_archive();
+    let target = DeliveryId::from_bytes([marker; 16]);
+    assert!(
+        archive
+            .admit_copied_edit(
+                &friend.device,
+                friend.account,
+                requester,
+                &DmHistoryEdit {
+                    target,
+                    edit_delivery_id: DeliveryId::from_bytes([marker.wrapping_add(0x40); 16]),
+                    edit_packet_id: PacketId::from_bytes([marker.wrapping_add(0x40); 32]),
+                    edited_at_ms: created_at_ms + 1,
+                    text: DirectMessageText::new("edited share message".to_owned()).unwrap(),
+                    ext: DmHistoryEditExt {
+                        direction: Some(ActivityDirection::SENT),
+                        ..DmHistoryEditExt::default()
+                    },
+                },
+                now_ms(),
+                &mut PatternEntropy(marker.wrapping_add(1)),
+            )
+            .unwrap()
+    );
+    for (index, emoji) in ["\u{1f44d}", "\u{1f389}"].into_iter().enumerate() {
+        let marker = marker.wrapping_add(0x50 + u8::try_from(index).unwrap() * 0x10);
+        assert!(
+            archive
+                .admit_copied_reaction(
+                    &friend.device,
+                    friend.account,
+                    requester,
+                    &DmHistoryReaction {
+                        target,
+                        reaction_delivery_id: DeliveryId::from_bytes([marker; 16]),
+                        reactor: if index == 0 {
+                            friend.account
+                        } else {
+                            requester
+                        },
+                        emoji: ChannelReactionEmoji::new(emoji.to_owned()).unwrap(),
+                        present: true,
+                        reacted_at_ms: created_at_ms + 2 + u64::try_from(index).unwrap(),
+                        ext: Default::default(),
+                    },
+                    now_ms(),
+                    &mut PatternEntropy(marker),
+                )
+                .unwrap()
+        );
+    }
+}
+
 fn signed_grant_until(
     friend: &TestDevice,
     requester: &TestDevice,
@@ -515,6 +577,7 @@ async fn an_unknown_even_frame_is_skipped_before_hello_and_between_wants() {
     let friend = account(FRIEND_WORDS, &[31]).await.pop().unwrap();
     befriend(&requester, &friend);
     archive_message(&friend, requester.account, 1);
+    archive_message(&friend, requester.account, 2);
     let server = FriendServer::start(&friend);
     let now = now_ms();
     let grant = signed_grant(&friend, &requester, now);
@@ -544,7 +607,7 @@ async fn an_unknown_even_frame_is_skipped_before_hello_and_between_wants() {
     let DmHistorySharePayload::Page(second) = second.payload().unwrap() else {
         panic!("expected the second page");
     };
-    assert!(second.entries.is_empty());
+    assert_eq!(second.entries.len(), 1);
     assert!(second.done);
 
     drop(client);
@@ -586,6 +649,84 @@ async fn a_cursor_past_the_grant_never_reads_messages_newer_than_until() {
     };
     assert!(message.created_at_ms <= until);
     assert!(page.done);
+
+    drop(client);
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pages_hold_whole_groups_up_to_the_entry_cap_and_end_done() {
+    let requester = account(REQUESTER_WORDS, &[24]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[34]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let now = now_ms();
+    let base = now.saturating_sub(1_000_000);
+    for marker in 1..=70 {
+        let created_at_ms = base + u64::from(marker);
+        archive_message_at(&friend, requester.account, marker, created_at_ms);
+        archive_edit_and_reactions(&friend, requester.account, marker, created_at_ms);
+    }
+    let server = FriendServer::start(&friend);
+    let grant = signed_grant_until(&friend, &requester, now);
+    let mut client = ShareClient::connect(&requester, &friend).await;
+    client.send(&hello(&grant)).await;
+
+    let mut cursor = None;
+    let mut delivery_ids = Vec::new();
+    let mut page_sizes = Vec::new();
+    loop {
+        client.send(&want_with(cursor, 64)).await;
+        let frame = client.read().await;
+        let DmHistorySharePayload::Page(page) = frame.payload().unwrap() else {
+            panic!("expected a page");
+        };
+        assert!(
+            page.entries.len() <= 64,
+            "a page holds at most the entry cap"
+        );
+        let kinds = page
+            .entries
+            .as_slice()
+            .iter()
+            .map(|entry| entry.kind)
+            .collect::<Vec<_>>();
+        assert_eq!(kinds.len() % 4, 0, "whole four-entry groups only");
+        for group in kinds.chunks(4) {
+            assert_eq!(
+                group,
+                &[
+                    hub_core::dm_history::DmHistoryEntryKind::MESSAGE,
+                    hub_core::dm_history::DmHistoryEntryKind::EDIT,
+                    hub_core::dm_history::DmHistoryEntryKind::REACTION,
+                    hub_core::dm_history::DmHistoryEntryKind::REACTION,
+                ]
+            );
+        }
+        for entry in page.entries.as_slice() {
+            if let hub_core::dm_history::DecodedDmHistoryEntry::Message(message) =
+                entry.decode().unwrap()
+            {
+                delivery_ids.push(message.delivery_id);
+            }
+        }
+        page_sizes.push(page.entries.len());
+        if page.done {
+            assert!(page.next.is_none());
+            break;
+        }
+        cursor = page.next;
+        assert!(cursor.is_some(), "a page that is not done names its cursor");
+    }
+
+    assert_eq!(page_sizes, vec![64, 64, 64, 64, 24]);
+    assert_eq!(
+        delivery_ids,
+        (1..=70_u8)
+            .rev()
+            .map(|marker| DeliveryId::from_bytes([marker; 16]))
+            .collect::<Vec<_>>(),
+        "newest first, no gap and no duplicate"
+    );
 
     drop(client);
     server.shutdown().await;
