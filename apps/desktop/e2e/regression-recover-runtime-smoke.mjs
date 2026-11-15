@@ -139,6 +139,7 @@ async function finishRecovery(f, setup) {
   const f = await fixture(["a", "b"]);
   try {
     const setup = await prepareBroken(f);
+    // Fails if a damaged start hides either way out or stops saying the data is kept.
     await check("REC", "REC the failure screen offers both ways out", async () => {
       assert.match(setup.code, /store_corrupt|store_open_failed|store_io_failed/u,
         `unexpected startup code ${setup.code}`);
@@ -148,6 +149,7 @@ async function finishRecovery(f, setup) {
       assert.match(body, /kept|deleted/iu, "the copy does not say the old data is kept");
       return `code=${setup.code}; both actions shown`;
     });
+    // Fails if Start fresh deletes the old folder or drops its row or database flag.
     await check("REC", "REC Start fresh keeps the old folder and lists it", async () => {
       const restarting = tryInvoke(setup.A, "move_data_aside_and_restart");
       const restarted = await relaunch(f, "a");
@@ -179,6 +181,7 @@ async function finishRecovery(f, setup) {
     const setup = await prepareBroken(f, { block: true, sibling: true, readableDatabase: true });
     let recovered = null;
     let scan = null;
+    // Fails if Recover data does not restart into the offer with a named source.
     await check("REC", "REC Recover data restarts and offers the recovery", async () => {
       const again = await finishRecovery(f, setup);
       recovered = again;
@@ -191,6 +194,7 @@ async function finishRecovery(f, setup) {
       assert.match(body, /kept aside|Nothing was deleted/iu, "the offer does not say the data is kept");
       return `source=${String(status.source).split(/[\\/]/u).at(-1)}`;
     });
+    // Fails if a category has no contract state or an unreadable one claims read rows.
     await check("REC", "REC the scan lists each category with a state and counts", async () => {
       // Run the UI's own Scan first, so the DOM and the host journal agree.
       await recovered.page.getByRole("button", { name: /^Recover data$/iu }).last().click();
@@ -223,6 +227,8 @@ async function finishRecovery(f, setup) {
       }
       return `${scan.categories.length} categories, states and counts present`;
     });
+    // Fails if an imported category is not reported imported, an unreadable one is,
+    // or a non-imported DOM row says Recovered.
     await check("REC", "REC importing the chosen categories brings them back", async () => {
       const available = scan.categories
         .filter((category) => category.available && !category.done)
@@ -327,6 +333,7 @@ async function finishRecovery(f, setup) {
       }
       return `friend, DM, Space, block and settings imported; mailbox=${mailbox.outcome}/${mailbox.note_code}`;
     });
+    // Fails if the recovered device reuses the old key or a DM reaches Bob twice.
     await check("REC", "REC the recovered device is a new device of the same account", async () => {
       const value = await snapshot(recovered);
       assert.equal(value.account.state, "ready",
@@ -347,6 +354,7 @@ async function finishRecovery(f, setup) {
         "the recovered DM arrived more than once");
       return `same account, new device ${value.account.deviceId.slice(0, 6)}; DM once`;
     });
+    // Fails if an outcome is outside the seven codes or note_code breaks the noted pairing.
     await check("REC", "REC a category that ends with a note has a stable outcome", async () => {
       const status = await invoke(recovered, "salvage_status");
       assert.ok(Array.isArray(status.categories) && status.categories.length > 0,
@@ -392,6 +400,7 @@ async function finishRecovery(f, setup) {
   try {
     const setup = await prepareBroken(f);
     let skippedFolder = null;
+    // Fails if Skip imports an account or removes the old folder from the list.
     await check("REC", "REC skip leaves a clean fresh account", async () => {
       const again = await finishRecovery(f, setup);
       // Opening the offer scans before Skip exists; the host has no journal
@@ -407,6 +416,7 @@ async function finishRecovery(f, setup) {
       skippedFolder = rows[0];
       return `state=skipped; old folder still listed`;
     });
+    // Fails if deleting the old folder removes the live data or accepts an outside path.
     await check("REC", "REC deleting old data removes only that folder", async () => {
       assert.ok(skippedFolder, "no old folder to delete");
       const again = f.apps.get("a");

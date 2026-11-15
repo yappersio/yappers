@@ -546,6 +546,7 @@ try {
 
   // -- #150: an offline Space member as a friend ---------------------------
 
+  // Fails if an offline member cannot be added from its card, or the request never arrives.
   await check("#150", "#150 an offline member is added through the code on its card", async () => {
     A = await ensureReady(clients[0]);
     B = await ensureReady(clients[1]);
@@ -606,6 +607,7 @@ try {
     return "offline member added through the card code; DM passed";
   });
 
+  // Fails if a member with Space requests off still receives a request while offline.
   await check("#150", "#150 a member with Space friend requests off cannot be added while offline", async () => {
     A = await ensureReady(clients[0]);
     B = await ensureReady(clients[1]);
@@ -650,6 +652,7 @@ try {
     return "refused with member_unreachable; no request arrived";
   });
 
+  // Fails if a member that left the Space can still be added from its old card code.
   await check("#150", "#150 leaving the Space retires the code", async () => {
     A = await ensureReady(clients[0]);
     B = await ensureReady(clients[1]);
@@ -681,6 +684,7 @@ try {
     return `left member refused with ${refused.code}`;
   });
 
+  // Fails if a rotated friend code still delivers a request to the retired code.
   await check("#150", "#150 resetting the friend code retires the old member code", async () => {
     A = await ensureReady(clients[0]);
     B = await ensureReady(clients[1]);
@@ -726,6 +730,7 @@ try {
 
   // -- #165: a queued join -------------------------------------------------
 
+  // Fails if a queued join is missing from the command or the Spaces DOM while the owner is offline.
   await check("#165", "#165 a join asked while the owner is offline waits in the list", async () => {
     A = await ensureReady(clients[0]);
     B = await ensureReady(clients[1]);
@@ -822,6 +827,7 @@ try {
     return `waiting row; joined with channels and history; owner lists the member once`;
   });
 
+  // Fails if a restart drops the queued row before it can complete.
   await check("#165", "#165 the pending join survives a restart", async () => {
     A = await ensureReady(clients[0]);
     B = await ensureReady(clients[1]);
@@ -851,6 +857,7 @@ try {
     return "row survived the restart and completed";
   });
 
+  // Fails if only the owner can complete a queued join and a member's history is not served.
   await check("#165", "#165 the join completes when only a second member comes online", async () => {
     A = await ensureReady(clients[0]);
     B = await ensureReady(clients[1]);
@@ -891,6 +898,7 @@ try {
     return "joined while the owner stayed offline; a member served the history";
   });
 
+  // Fails if a cancelled join stays listed or the returning owner still adds the guest.
   await check("#165", "#165 cancelling a pending join removes it everywhere", async () => {
     A = await ensureReady(clients[0]);
     B = await ensureReady(clients[1]);
@@ -923,6 +931,7 @@ try {
     return "row gone from command and DOM; owner's return added nothing";
   });
 
+  // Fails if the owner sees no request (or more than one) or a denial leaves the guest waiting.
   await check("#165", "#165 an approval-policy Space shows the request to the owner once", async () => {
     A = await ensureReady(clients[0]);
     B = await ensureReady(clients[1]);

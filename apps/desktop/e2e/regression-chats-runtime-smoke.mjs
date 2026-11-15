@@ -109,6 +109,7 @@ async function friendsCheck(f, step) {
 
 // -- #173 locked chats -------------------------------------------------------
 
+// Fails if a locked DM still has a summary row or a chats-list row.
 await check("#173", "#173 locking a DM hides it from the list", async () => {
   const f = await fixture();
   const { A, B, C, bob, carol } = await friendsCheck(f, "locking a DM hides it from the list");
@@ -141,6 +142,7 @@ await check("#173", "#173 locking a DM hides it from the list", async () => {
   return `locked row hidden; C's row kept; session closed`;
 });
 
+// Fails if a locked DM's marker is found by chat search, palette or activity.
 await check("#173", "#173 search does not find a locked chat", async () => {
   const f = await fixture();
   const { A, B, bob } = await friendsCheck(f, "search does not find a locked chat");
@@ -178,10 +180,11 @@ await check("#173", "#173 search does not find a locked chat", async () => {
   return "search, palette and activity clean; Bob still under People";
 });
 
+// Fails if a locked message raises the bell, Home attention or notification text.
 await check("#173", "#173 the bell shows nothing from a locked chat", async () => {
   const f = await fixture();
   const logFile = path.join(f.clients[0].runtimeDir, "notifications.jsonl");
-  const { A, B, bob } = await friendsCheck(f, "the bell shows nothing from a locked chat");
+  const { A, B, C, bob, carol } = await friendsCheck(f, "the bell shows nothing from a locked chat");
   await setAppPassword(A);
   await lockDm(A, bob.account.accountId);
   await closeLock(A);
@@ -190,6 +193,11 @@ await check("#173", "#173 the bell shows nothing from a locked chat", async () =
   await wait(async () => (await noticeLines(logFile)).length > 0,
     "the locked message produced no notification at all", 60_000);
   await A.page.waitForTimeout(2_000);
+  // Positive control in the same step: an unlocked message does reach the bell.
+  await sendDm(C, (await snapshot(A)).account.accountId, marker("open-bell"));
+  await wait(async () => (await dmTexts(A, carol.account.accountId)).length > 0,
+    "the unlocked control message did not arrive", 60_000);
+  await A.page.waitForTimeout(500);
 
   const activityPage = await invoke(A, "get_activity_page", { after: null });
   const recent = await invoke(A, "get_recent_activity");
@@ -203,6 +211,8 @@ await check("#173", "#173 the bell shows nothing from a locked chat", async () =
   const bell = await bodyText(A);
   assert.equal(bell.includes(secret), false, "the bell shows the locked text");
   assert.equal(bell.includes("Bob"), false, "the bell shows the locked sender");
+  assert.equal(bell.includes("Carol"), true,
+    "the bell does not show the unlocked control message; an empty bell cannot prove a leak");
   await A.page.keyboard.press("Escape");
   await openRoute(A, "/home");
   const home = await bodyText(A);
@@ -221,6 +231,7 @@ await check("#173", "#173 the bell shows nothing from a locked chat", async () =
   return `generic notice "${notice.title}: ${notice.body}"; bell and Home clean`;
 });
 
+// Fails if a content command returns a locked DM instead of chat_locked.
 await check("#173", "#173 content commands refuse while closed", async () => {
   const f = await fixture();
   const { A, B, bob } = await friendsCheck(f, "content commands refuse while closed");
@@ -245,6 +256,7 @@ await check("#173", "#173 content commands refuse while closed", async () => {
   return `page=${page.code}; around=${around.code}`;
 });
 
+// Fails if the right password does not restore the row, hit and message, or a wrong one reveals them.
 await check("#173", "#173 opening the session brings it back", async () => {
   const f = await fixture();
   const { A, B, bob } = await friendsCheck(f, "opening the session brings it back");
@@ -289,6 +301,7 @@ await check("#173", "#173 opening the session brings it back", async () => {
   return `opened then wrong=${wrong.code}; content stayed closed`;
 });
 
+// Fails if the hidden entry appears, unread is counted, or a wrong code opens the session.
 await check("#173", "#173 the secret code opens from search", async () => {
   const f = await fixture();
   const { A, B, bob } = await friendsCheck(f, "the secret code opens from search");
@@ -331,6 +344,7 @@ await check("#173", "#173 the secret code opens from search", async () => {
   return "hidden entry absent; right code opens; wrong code says only chat_lock_no_match";
 });
 
+// Fails if locking the app leaves the chat session open.
 await check("#173", "#173 the app lock closes the session", async () => {
   const f = await fixture();
   const { A, B, bob } = await friendsCheck(f, "the app lock closes the session");
@@ -352,6 +366,7 @@ await check("#173", "#173 the app lock closes the session", async () => {
   return `closed by app_lock; still closed after unlock`;
 });
 
+// Fails if a restart drops the lock and shows B's row without the gate.
 await check("#173", "#173 a restart keeps the chat locked", async () => {
   const f = await fixture();
   const { A, B, bob } = await friendsCheck(f, "a restart keeps the chat locked");
@@ -427,6 +442,7 @@ async function historyCheck(f, step, options = {}) {
   return restoredSetup(f, { A, ...options });
 }
 
+// Fails if R's ask does not put exactly one request on B and none on C.
 await check("#182", "#182 the restored device asks and the friend sees one request", async () => {
   const f = await fixture(["a", "b", "c", "d"]);
   const { B, R, bob } = await historyCheck(f, "the restored device asks and the friend sees one request");
@@ -454,6 +470,7 @@ await check("#182", "#182 the restored device asks and the friend sees one reque
   return `one pending request; card and bell shown`;
 });
 
+// Fails if a single message arrives before the friend approves.
 await check("#182", "#182 nothing moves before approval", async () => {
   const f = await fixture(["a", "b", "c", "d"]);
   const { R, bob, mb } = await historyCheck(f, "nothing moves before approval");
@@ -467,6 +484,7 @@ await check("#182", "#182 nothing moves before approval", async () => {
   return "state asked; conversation still empty";
 });
 
+// Fails if B's history is not there once, in order, or C's text leaks onto R.
 await check("#182", "#182 after approval only that DM's history arrives", async () => {
   const f = await fixture(["a", "b", "c", "d"]);
   const { R, B, bob, carol, mb, mc } = await historyCheck(f, "after approval only that DM's history arrives");
@@ -509,6 +527,7 @@ await check("#182", "#182 after approval only that DM's history arrives", async 
   return `${got.length} messages once, in order, friendCopy; Carol untouched`;
 });
 
+// Fails if a decline delivers history or moves the state off asked.
 await check("#182", "#182 a decline gives nothing and can be asked again later", async () => {
   const f = await fixture(["a", "b", "c", "d"]);
   const { R, C, carol, mc } = await historyCheck(f, "a decline gives nothing and can be asked again later");
@@ -542,6 +561,7 @@ await check("#182", "#182 a decline gives nothing and can be asked again later",
   return "decline looks like silence; nothing arrived; a second ask waits for the 7-day window";
 });
 
+// Fails if a normal paired device is refused (or, where allowed, its ask does not reach the friend).
 await check("#182", "#182 a device that was not restored cannot use it", async () => {
   const f = await fixture(["a", "b", "c", "d", "e"]);
   const { R, B, bob } = await historyCheck(f, "a device that was not restored cannot use it");
@@ -573,6 +593,7 @@ await check("#182", "#182 a device that was not restored cannot use it", async (
   return `refused with ${asked.code}`;
 });
 
+// Fails if Stop leaves a half message or loses the messages that already arrived.
 await check("#182", "#182 stop ends a running share", async () => {
   const f = await fixture(["a", "b", "c", "d"]);
   const { R, B, bob, mb } = await historyCheck(f, "stop ends a running share", { bulk: 400 });
@@ -658,6 +679,7 @@ async function pinSurface(app, peerAccountId) {
   return bodyText(app);
 }
 
+// Fails if a pin set by A is missing on B or A2, or missing from a DOM pin mark.
 await check("#142", "#142 either side pins and the other sees it", async () => {
   const f = await fixture();
   const { A, B, A2, bob, message } = await pinsCheck(f, "either side pins and the other sees it");
@@ -681,6 +703,7 @@ await check("#142", "#142 either side pins and the other sees it", async () => {
   return "A's pin visible on A, B and the paired device; marks and panel present";
 });
 
+// Fails if the peer's unpin leaves the pin on any of the three devices.
 await check("#142", "#142 either side unpins the other's pin", async () => {
   const f = await fixture();
   const { A, B, A2, bob, message } = await pinsCheck(f, "either side unpins the other's pin");
@@ -696,6 +719,7 @@ await check("#142", "#142 either side unpins the other's pin", async () => {
   return "B unpinned A's pin on all three clients";
 });
 
+// Fails if pinning the same message twice leaves two entries.
 await check("#142", "#142 pinning twice changes nothing", async () => {
   const f = await fixture();
   const { A, bob, message } = await pinsCheck(f, "pinning twice changes nothing");
@@ -707,6 +731,7 @@ await check("#142", "#142 pinning twice changes nothing", async () => {
   return "one entry after two pin calls";
 });
 
+// Fails if a pin made while B was offline is not there when B returns.
 await check("#142", "#142 a pin made while the peer is offline arrives", async () => {
   const f = await fixture();
   const { A, B, bob, message } = await pinsCheck(f, "a pin made while the peer is offline arrives");
@@ -722,6 +747,7 @@ await check("#142", "#142 a pin made while the peer is offline arrives", async (
   return "pin delivered after B came online";
 });
 
+// Fails if a deleted message's pin stays listed.
 await check("#142", "#142 deleting a message removes its pin", async () => {
   const f = await fixture();
   const { A, bob, message } = await pinsCheck(f, "deleting a message removes its pin");
@@ -738,6 +764,7 @@ await check("#142", "#142 deleting a message removes its pin", async () => {
   return "delete removed the pin row";
 });
 
+// Fails if a pin of an absent message is accepted.
 await check("#142", "#142 a pin of a missing message is refused", async () => {
   const f = await fixture();
   const { A, bob } = await pinsCheck(f, "a pin of a missing message is refused");
@@ -753,6 +780,7 @@ await check("#142", "#142 a pin of a missing message is refused", async () => {
   return "dm_pin_target_missing";
 });
 
+// Fails if a restart loses a pin that was already published.
 await check("#142", "#142 pins survive a restart", async () => {
   const f = await fixture();
   const { A, bob, message } = await pinsCheck(f, "pins survive a restart");

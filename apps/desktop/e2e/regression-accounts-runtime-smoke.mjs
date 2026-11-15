@@ -151,6 +151,7 @@ async function multiAccountSetup(f, { M: existingM = null } = {}) {
   };
 }
 
+// Fails if a switch leaves two active slots or a snapshot naming the wrong account.
 await check("#156", "#156 switching shows the other account", async () => {
   const f = await fixture(["a", "b", "c"]);
   const M = await f.start("a");
@@ -174,6 +175,7 @@ await check("#156", "#156 switching shows the other account", async () => {
   return `slots=${pSlot.slice(0, 4)}/${qSlot.slice(0, 4)}; one active each time`;
 });
 
+// Fails if any marker of the inactive account appears on an active account surface.
 await check("#156", "#156 no cross-account leak in the UI", async () => {
   const f = await fixture(["a", "b", "c"]);
   const M = await f.start("a");
@@ -187,17 +189,24 @@ await check("#156", "#156 no cross-account leak in the UI", async () => {
   const pNeedles = [
     `P-${pMarker}`, `dp-${pMarker}`, `SpaceP-${pMarker}`, `spacep-${pMarker}`,
   ];
-  assertAbsent(await visibleSurfaces(setup.M, pNeedles[0]), pNeedles, "Q's UI");
-
-  await switchTo(setup.M, pSlot);
-  assert.equal((await snapshot(setup.M)).account.accountId, p.account.accountId);
   const qNeedles = [
     `Q-${qMarker}`, `dq-${qMarker}`, `SpaceQ-${qMarker}`, `spaceq-${qMarker}`,
   ];
-  assertAbsent(await visibleSurfaces(setup.M, qNeedles[0]), qNeedles, "P's UI");
+  const onQ = await visibleSurfaces(setup.M, pNeedles[0]);
+  assert.ok(qNeedles.some((needle) => onQ.includes(needle)),
+    "Q's own markers are not on Q's UI; an empty surface cannot prove a leak");
+  assertAbsent(onQ, pNeedles, "Q's UI");
+
+  await switchTo(setup.M, pSlot);
+  assert.equal((await snapshot(setup.M)).account.accountId, p.account.accountId);
+  const onP = await visibleSurfaces(setup.M, qNeedles[0]);
+  assert.ok(pNeedles.some((needle) => onP.includes(needle)),
+    "P's own markers are not on P's UI; an empty surface cannot prove a leak");
+  assertAbsent(onP, qNeedles, "P's UI");
   return "both directions clean: lists, search, palette, bell, Home, Spaces, storage";
 });
 
+// Fails if a command lists the inactive account's peers or opens its conversation.
 await check("#156", "#156 commands answer for the active account only", async () => {
   const f = await fixture(["a", "b", "c"]);
   const M = await f.start("a");
@@ -239,6 +248,7 @@ await check("#156", "#156 commands answer for the active account only", async ()
   return `spaces=${spaces.spaces.map((space) => space.name).join(",")}; foreign page empty/refused`;
 });
 
+// Fails if a message for the inactive account is dropped or shows before its switch.
 await check("#156", "#156 a message for the inactive account waits and arrives", async () => {
   const f = await fixture(["a", "b", "c"]);
   const logFile = path.join(f.clients[0].runtimeDir, "notifications.jsonl");
@@ -270,6 +280,7 @@ await check("#156", "#156 a message for the inactive account waits and arrives",
   return `waited under Q; once under P (${p.account.accountId.slice(0, 6)})`;
 });
 
+// Fails if a send crossing a switch vanishes or reaches the friend twice.
 await check("#156", "#156 a switch during a send loses nothing", async () => {
   const f = await fixture(["a", "b", "c"]);
   const M = await f.start("a");
@@ -304,6 +315,7 @@ await check("#156", "#156 a switch during a send loses nothing", async () => {
   return `send=${outcome.ok ? "ok" : outcome.code}; archived or visibly waiting; received once`;
 });
 
+// Fails if removing Q also loses P's friend, DM or Space, or leaves Q's bytes behind.
 await check("#156", "#156 removing an account leaves the other intact", async () => {
   const f = await fixture(["a", "b", "c"]);
   const M = await f.start("a");

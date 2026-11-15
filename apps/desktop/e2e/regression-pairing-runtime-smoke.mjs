@@ -87,6 +87,7 @@ async function startReversePairing(owner, joiner) {
   return { shown, code };
 }
 
+// Fails if the two sides derive different comparison words from one transcript.
 await check("T49", "T49 both devices show the same words", async () => {
   const f = await fixture(["a", "b"]);
   const A1 = await f.start("a");
@@ -112,6 +113,7 @@ function wordsArePresent(words) {
   return words.every((word) => typeof word === "string" && word.trim().length > 0);
 }
 
+// Fails if matches:false still completes pairing or leaves account data on the joiner.
 await check("T49", "T49 a word mismatch is refused", async () => {
   const f = await fixture(["a", "b"]);
   const A1 = await f.start("a");
@@ -172,6 +174,7 @@ await check("T49", "T49 a word mismatch is refused", async () => {
   return `approver refusal=${failed.reason}; joiner refusal=${refusedOnJoiner.reason}`;
 });
 
+// Fails if matching words stop delivering the account or its pre-pairing DM history.
 await check("T49", "T49 matching words complete the pairing", async () => {
   const f = await fixture(["a", "b", "c"]);
   const A1 = await f.start("a");
@@ -210,6 +213,7 @@ await check("T49", "T49 matching words complete the pairing", async () => {
   return `joined ${ready.accountId.slice(0, 6)}; dm=${texts.length}`;
 });
 
+// Fails if a second account can claim a code the first approver already owns.
 await check("T49/DEV-03", "T49/DEV-03 an unrelated approver is refused", async () => {
   const f = await fixture(["a", "b", "c"]);
   const A1 = await f.start("a");
@@ -250,6 +254,7 @@ await check("T49/DEV-03", "T49/DEV-03 an unrelated approver is refused", async (
   return `refused=${unrelated.code ?? "refused"}; joined Alice once`;
 });
 
+// Fails if a shown reverse code cannot reach matching words and deliver the account.
 await check("#79", "#79 the existing device shows the code and the new device joins", async () => {
   const f = await fixture(["a", "b"]);
   const A1 = await f.start("a");
@@ -282,6 +287,7 @@ await check("#79", "#79 the existing device shows the code and the new device jo
   return "reverse code shown; words matched; account delivered";
 });
 
+// Fails if a reverse-mode mismatch still adds a device or gives the joiner the account.
 await check("#79", "#79 a mismatch in reverse mode adds nothing", async () => {
   const f = await fixture(["a", "b"]);
   const A1 = await f.start("a");
@@ -309,6 +315,7 @@ await check("#79", "#79 a mismatch in reverse mode adds nothing", async () => {
   return `state=${failed.reason ?? "failed"}; nothing added`;
 });
 
+// Fails if a second scanner is accepted or the first joiner is not told pairing stopped.
 await check("#79", "#79 a second scanner stops the session", async () => {
   const f = await fixture(["a", "b", "c"]);
   const A1 = await f.start("a");
@@ -343,6 +350,7 @@ await check("#79", "#79 a second scanner stops the session", async () => {
   return `approver=${ended.error_code ?? ended.errorCode}; joiner=${joiner.reason}`;
 });
 
+// Fails if a cancelled code still starts a pairing or installs an account.
 await check("#79", "#79 a cancelled code no longer works", async () => {
   const f = await fixture(["a", "b"]);
   const A1 = await f.start("a");
@@ -373,6 +381,7 @@ await check("#79", "#79 a cancelled code no longer works", async () => {
   return "cancelled code refused";
 });
 
+// Fails if a code that finished one pairing can pair a second device.
 await check("#79", "#79 a code is single use", async () => {
   const f = await fixture(["a", "b", "c"]);
   const A1 = await f.start("a");
