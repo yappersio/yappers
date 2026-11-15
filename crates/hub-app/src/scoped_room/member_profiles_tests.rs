@@ -1184,6 +1184,70 @@ async fn rotating_the_permanent_code_rotates_the_member_code_too() {
     );
 }
 
+/// #150: the newcomer-probation gate stands before any registry lookup: a
+/// newcomer asking for a member whose card already carries a resolvable
+/// invite is still refused.
+#[tokio::test(start_paused = true)]
+async fn a_newcomer_on_probation_is_still_refused_before_any_lookup() {
+    let owner = TestAccount::create("wire3-probation-owner", "Owner").await;
+    let member = TestAccount::create("wire3-probation-member", "Member").await;
+    let room_id = space_with_members(&owner, &[&member], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_new_member_wait(&owner.device, room_id, 60, 2_000)
+        .expect("set the new-member wait");
+    let ops = authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room_id))
+        .expect("read the owner's space operations");
+    member
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, ops, Vec::new())
+        .expect("the member imports the wait");
+    let (invite, _registry) = sealed_member_invite(&owner, "wire3-probation-owner").await;
+    install_local_card(&member, "wire3-probation-member").await;
+    let card = signed_card_with_optional_invite(&owner, room_id, 4, "Owner", Some(invite));
+    member
+        .app
+        .store()
+        .put_room_scoped_member_profile(&card)
+        .expect("store the owner's card");
+    member
+        .app
+        .unlock_app_password(
+            VaultPassword::new("wire3-probation-member"),
+            system_now_ms(),
+        )
+        .await
+        .expect("unlock the member's app password");
+    let mut network =
+        crate::AccountNetworkSupervisor::start(member.app.clone(), EndpointMode::LocalOnly)
+            .await
+            .expect("start the member's network");
+    let client = network.short_code_client().expect("the short-code client");
+    // The owner joined at 1,100 ms; one hour later the member is still a
+    // newcomer on probation and no contact of the owner.
+    let now = 1_000 + 3_600_000;
+    assert!(
+        !member
+            .app
+            .scoped_rooms()
+            .may_request_member(room_id, owner.account_id(), now)
+            .expect("the probation check"),
+        "the member is no newcomer on probation"
+    );
+    let refused = client
+        .member_friend_invite(room_id, owner.account_id(), now)
+        .await;
+    assert!(
+        matches!(
+            refused,
+            Err(crate::AccountShortCodeError::NewcomerProbation)
+        ),
+        "the card lookup ran before the probation gate: {refused:?}"
+    );
+}
+
 /// #150: installs `account`'s local card and publishes its member code,
 /// returning the invite and the registry holding its ticket.
 async fn sealed_member_invite(
