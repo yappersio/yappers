@@ -1,5 +1,5 @@
 // The sites this device's reader trusts, so a link to one opens without the question (test
-// round 1, wave 4, T6 and T16). Device-local, like the notification preferences: one strict JSON
+// round 1, wave 4, T6 and T16). In the open account's storage, like the notification preferences: one strict JSON
 // document in `hub.linkPolicy.v1`, read when this module loads and written on every change. Trust
 // is kept per account, since one device can hold more than one: a site trusted by one account is
 // still asked about by another. The host owns whether previews load at all (M10,
@@ -12,6 +12,7 @@
 
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
+import { accountStorage } from "../../shared/storage/scopedStorage";
 
 const LINK_POLICY_VERSION = 2;
 export const LINK_POLICY_STORAGE_KEY = "hub.linkPolicy.v1";
@@ -156,13 +157,7 @@ export function createLinkPolicyStore(getStorage: () => Storage | null): LinkPol
   });
 }
 
-export const linkPolicyStore = createLinkPolicyStore(() => {
-  try {
-    return typeof window === "undefined" ? null : window.localStorage;
-  } catch {
-    return null;
-  }
-});
+export const linkPolicyStore = createLinkPolicyStore(() => accountStorage);
 
 function useLinkPolicy<Selected>(selector: (state: LinkPolicyState) => Selected): Selected {
   return useStore(linkPolicyStore, selector);
