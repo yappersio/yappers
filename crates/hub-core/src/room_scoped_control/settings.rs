@@ -39,6 +39,11 @@ impl fmt::Debug for RoomScopedSpaceAvatarKey {
 pub struct RoomScopedSpaceAvatar {
     pub version: WireVersion,
     pub image: RoomAvatarContentRef,
+    /// Travels in the clear inside the signed `SPACE_AVATAR_SET` action, so it
+    /// is plaintext in every member's governance log and in what an invitee
+    /// receives before joining. Deliberate for an avatar invitees must see;
+    /// never reuse the pattern for content only members may see (banners with
+    /// private art, emoji packs).
     pub content_key: RoomScopedSpaceAvatarKey,
     pub ciphertext_blob_hash: CiphertextBlobHash,
     pub ciphertext_bytes: u64,
