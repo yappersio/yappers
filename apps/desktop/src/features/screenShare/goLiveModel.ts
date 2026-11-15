@@ -227,12 +227,3 @@ export function writeGoLiveChoice(storage: ChoiceStorage | null, choice: GoLiveC
     // Private browsing, a full disk: the next open starts from the default.
   }
 }
-
-/** The page's `localStorage`, or `null` where it cannot be reached. */
-export function browserChoiceStorage(): ChoiceStorage | null {
-  try {
-    return typeof localStorage === "undefined" ? null : localStorage;
-  } catch {
-    return null;
-  }
-}
