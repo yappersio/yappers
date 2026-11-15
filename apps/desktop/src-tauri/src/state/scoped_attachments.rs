@@ -629,10 +629,15 @@ impl DesktopState {
         text: Option<String>,
         reply_to: Option<String>,
         mentions: Vec<String>,
+        references: Option<Vec<super::ScopedTextReferenceInput>>,
         attachment_selection: ScopedAttachmentSelectionRef,
     ) -> Result<ScopedSendAttachmentsResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let refs = super::scoped_spaces::text_refs_for_caption(
+            text.as_deref().unwrap_or_default(),
+            references.as_deref(),
+        );
         let reply_to = reply_to
             .as_deref()
             .map(parse_scoped_operation_id)
@@ -664,6 +669,7 @@ impl DesktopState {
                 room_id,
                 channel_id,
                 &text,
+                &refs,
                 reply_to,
                 &lease,
                 attachment_selection.allow_unstripped_photos,
@@ -716,6 +722,7 @@ impl DesktopState {
         room_id: RoomId,
         channel_id: RoomChannelId,
         text: &str,
+        refs: &[hub_core::channel_message_payload::TextRef],
         reply_to: Option<RoomOperationId>,
         lease: &AttachmentSelectionLease,
         allow_unstripped_photos: bool,
@@ -812,7 +819,7 @@ impl DesktopState {
                     device.signing_device(),
                     &mut staged,
                     text,
-                    &[],
+                    refs,
                     reply_to,
                     commit_now,
                 )
@@ -2115,6 +2122,7 @@ mod tests {
                 Some("a caption".to_owned()),
                 None,
                 Vec::new(),
+                None,
                 attachment_selection,
             )
             .await
@@ -2266,6 +2274,7 @@ mod tests {
                 Some(over),
                 None,
                 Vec::new(),
+                None,
                 selection,
             )
             .await;
@@ -2296,6 +2305,7 @@ mod tests {
                 Some(exact.clone()),
                 None,
                 Vec::new(),
+                None,
                 retry,
             )
             .await
@@ -2335,6 +2345,7 @@ mod tests {
                 Some("look".to_owned()),
                 None,
                 vec!["not-an-account".to_owned()],
+                None,
                 selection,
             )
             .await;
@@ -2358,6 +2369,7 @@ mod tests {
                 Some("look".to_owned()),
                 None,
                 vec![own_account, "ab".repeat(32)],
+                None,
                 retry,
             )
             .await
@@ -2411,6 +2423,7 @@ mod tests {
                     Some("first".to_owned()),
                     None,
                     Vec::new(),
+                    None,
                     first,
                 )
                 .await
@@ -2452,6 +2465,7 @@ mod tests {
                         Some("second".to_owned()),
                         None,
                         Vec::new(),
+                        None,
                         second,
                     )
                     .await
@@ -2506,6 +2520,7 @@ mod tests {
                     Some("second".to_owned()),
                     None,
                     Vec::new(),
+                    None,
                     retry,
                 )
                 .await;
@@ -2603,6 +2618,7 @@ mod tests {
                 Some("a caption".to_owned()),
                 None,
                 Vec::new(),
+                None,
                 attachment_selection,
             )
             .await
@@ -3226,7 +3242,7 @@ mod tests {
         };
         assert!(matches!(
             state
-                .scoped_send_attachments(space_id, channel_id, None, None, Vec::new(), bogus)
+                .scoped_send_attachments(space_id, channel_id, None, None, Vec::new(), None, bogus)
                 .await,
             Err(DesktopStateError::SpaceAttachmentSelectionInvalid)
         ));
@@ -3284,6 +3300,7 @@ mod tests {
                         Some("staged caption".to_owned()),
                         None,
                         Vec::new(),
+                        None,
                         attachment_selection,
                     )
                     .await

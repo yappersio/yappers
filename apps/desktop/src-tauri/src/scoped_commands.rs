@@ -169,6 +169,7 @@ pub async fn scoped_send_message(
     text: String,
     reply_to: Option<String>,
     mentions: Option<Vec<String>>,
+    references: Option<Vec<crate::state::ScopedTextReferenceInput>>,
     request_id: Option<String>,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedMessageSentResponse, CommandError> {
@@ -179,6 +180,7 @@ pub async fn scoped_send_message(
             text,
             reply_to,
             mentions.unwrap_or_default(),
+            references,
             request_id,
         )
         .await
@@ -191,10 +193,11 @@ pub async fn scoped_edit_message(
     channel_id: String,
     create_operation_id: String,
     text: String,
+    references: Option<Vec<crate::state::ScopedTextReferenceInput>>,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedMessageSentResponse, CommandError> {
     state
-        .scoped_edit_message(space_id, channel_id, create_operation_id, text)
+        .scoped_edit_message(space_id, channel_id, create_operation_id, text, references)
         .await
         .map_err(Into::into)
 }

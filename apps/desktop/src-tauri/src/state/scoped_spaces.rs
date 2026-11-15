@@ -13,8 +13,8 @@ use hub_app::{
     ScopedMessageContent, ScopedMessageCursor, ScopedMessageDelivery, ScopedMessagePageRequest,
     ScopedMessageReply, ScopedMessageReview, ScopedMessageView, ScopedProjectionError,
     ScopedReactionSummary, ScopedReadMarkerError, ScopedReplyState, ScopedRoomError,
-    ScopedSpaceMember, ScopedSpaceSummary, ScopedSyncingSpace, ScopedVoiceCallFull,
-    UnlockedLocalDevice,
+    ScopedSpaceMember, ScopedSpaceSummary, ScopedSyncingSpace, ScopedTextReference,
+    ScopedTextReferenceTarget, ScopedVoiceCallFull, UnlockedLocalDevice,
 };
 use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId};
 use hub_core::room_scoped_control::{
@@ -439,6 +439,74 @@ pub enum ScopedChannelType {
 /// text one (plan slice V9). `topic` is `null` while none is set, and
 /// `pinned_count` counts the messages this device shows as pinned (ADR 0055
 /// plan slices S41d and S42d); a deleted channel is never listed.
+/// #220: one reference the composer picked, in UTF-16 code units of `text`
+/// (what a JS string index is).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedTextReferenceInput {
+    start: u32,
+    end: u32,
+    kind: String,
+    id: String,
+}
+
+/// Converts the composer's UTF-16 spans to the byte spans the wire carries.
+/// A span that does not parse or does not lie on character boundaries is
+/// dropped; it never fails the send.
+pub(super) fn text_refs_for_caption(
+    text: &str,
+    references: Option<&[ScopedTextReferenceInput]>,
+) -> Vec<hub_core::channel_message_payload::TextRef> {
+    text_refs_from_input(text, references)
+}
+
+fn text_refs_from_input(
+    text: &str,
+    references: Option<&[ScopedTextReferenceInput]>,
+) -> Vec<hub_core::channel_message_payload::TextRef> {
+    let Some(references) = references else {
+        return Vec::new();
+    };
+    let units = text.encode_utf16().count();
+    let byte_at = |unit: u32| -> Option<usize> {
+        let unit = usize::try_from(unit).ok()?;
+        if unit > units {
+            return None;
+        }
+        if unit == 0 {
+            return Some(0);
+        }
+        let mut seen = 0;
+        for (byte, character) in text.char_indices() {
+            seen += character.len_utf16();
+            if seen >= unit {
+                return (seen == unit).then_some(byte + character.len_utf8());
+            }
+        }
+        None
+    };
+    references
+        .iter()
+        .filter_map(|reference| {
+            let start = byte_at(reference.start)?;
+            let end = byte_at(reference.end)?;
+            let target = match reference.kind.as_str() {
+                "channel" => hub_core::channel_message_payload::TextRefTarget::Channel(
+                    parse_scoped_channel_id(&reference.id).ok()?,
+                ),
+                "member" => hub_core::channel_message_payload::TextRefTarget::Member(
+                    super::parse_account_id(&reference.id).ok()?,
+                ),
+                "role" => hub_core::channel_message_payload::TextRefTarget::Role(
+                    parse_scoped_operation_id(&reference.id).ok()?,
+                ),
+                _ => return None,
+            };
+            Some(hub_core::channel_message_payload::TextRef { start, end, target })
+        })
+        .collect()
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScopedChannelSummaryDto {
@@ -532,6 +600,24 @@ pub(super) struct ScopedMessageDto {
     review: Option<ScopedMessageReviewDto>,
     newcomer: bool,
     role_mention: bool,
+    /// #220: the message's references, spans in UTF-16 units of the shown
+    /// text; omitted when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    references: Vec<ScopedTextReferenceDto>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedTextReferenceDto {
+    start: u32,
+    end: u32,
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    channel_type: Option<ScopedChannelType>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    named: Option<bool>,
 }
 
 /// Why a message waits for review (test round 1, T34):
@@ -741,7 +827,68 @@ pub(super) fn scoped_space_member_dto(member: ScopedSpaceMember) -> ScopedSpaceM
     }
 }
 
+/// Converts a byte span of `text` to UTF-16 code units, what the webview
+/// indexes a string by.
+fn utf16_span(text: &str, start: usize, end: usize) -> Option<(u32, u32)> {
+    if start > end
+        || end > text.len()
+        || !text.is_char_boundary(start)
+        || !text.is_char_boundary(end)
+    {
+        return None;
+    }
+    let units = |slice: &str| u32::try_from(slice.encode_utf16().count()).ok();
+    Some((units(&text[..start])?, units(&text[..end])?))
+}
+
+fn scoped_text_reference_dto(
+    text: &str,
+    reference: &ScopedTextReference,
+) -> Option<ScopedTextReferenceDto> {
+    let (start, end) = utf16_span(text, reference.start, reference.end)?;
+    let (kind, id, channel_type, named) = match &reference.target {
+        ScopedTextReferenceTarget::Channel {
+            channel_id,
+            channel_type,
+        } => (
+            "channel",
+            Some(encode_id(channel_id.as_bytes())),
+            Some(scoped_channel_type(*channel_type)),
+            None,
+        ),
+        ScopedTextReferenceTarget::UnknownChannel => ("unknownChannel", None, None, None),
+        ScopedTextReferenceTarget::Member { account_id, named } => (
+            "member",
+            Some(encode_id(account_id.as_bytes())),
+            None,
+            Some(*named),
+        ),
+        ScopedTextReferenceTarget::Role { role_id } => {
+            ("role", Some(encode_id(role_id.as_bytes())), None, None)
+        }
+        ScopedTextReferenceTarget::UnknownRole => ("unknownRole", None, None, None),
+    };
+    Some(ScopedTextReferenceDto {
+        start,
+        end,
+        kind,
+        id,
+        channel_type,
+        named,
+    })
+}
+
 pub(super) fn scoped_message_dto(view: ScopedMessageView) -> ScopedMessageDto {
+    let references = match &view.content {
+        ScopedMessageContent::Available {
+            text: Some(text), ..
+        } => view
+            .references
+            .iter()
+            .filter_map(|reference| scoped_text_reference_dto(text, reference))
+            .collect(),
+        _ => Vec::new(),
+    };
     ScopedMessageDto {
         message_id: encode_id(view.message_id.as_bytes()),
         create_operation_id: encode_id(view.create_operation_id.as_bytes()),
@@ -763,6 +910,7 @@ pub(super) fn scoped_message_dto(view: ScopedMessageView) -> ScopedMessageDto {
         review: view.review.map(scoped_message_review_dto),
         newcomer: view.newcomer,
         role_mention: view.role_mention,
+        references,
     }
 }
 
@@ -1724,7 +1872,7 @@ impl DesktopState {
         channel_id: String,
         text: String,
     ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
-        self.scoped_send_text(space_id, channel_id, text, None, Vec::new())
+        self.scoped_send_text(space_id, channel_id, text, None, Vec::new(), None)
             .await
     }
 
@@ -1740,7 +1888,7 @@ impl DesktopState {
         text: String,
         reply_to: String,
     ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
-        self.scoped_send_text(space_id, channel_id, text, Some(reply_to), Vec::new())
+        self.scoped_send_text(space_id, channel_id, text, Some(reply_to), Vec::new(), None)
             .await
     }
 
@@ -1756,9 +1904,12 @@ impl DesktopState {
         text: String,
         reply_to: Option<String>,
         mentions: Vec<String>,
+        references: Option<Vec<ScopedTextReferenceInput>>,
     ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
-        self.scoped_send_text_for_request(space_id, channel_id, text, reply_to, mentions, None)
-            .await
+        self.scoped_send_text_for_request(
+            space_id, channel_id, text, reply_to, mentions, references, None,
+        )
+        .await
     }
 
     /// Sends text for the send request `request_id` of this
@@ -1773,9 +1924,11 @@ impl DesktopState {
         text: String,
         reply_to: Option<String>,
         mentions: Vec<String>,
+        references: Option<Vec<ScopedTextReferenceInput>>,
         request_id: Option<String>,
     ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
         let mut trace = CommandTrace::start("send_message");
+        let refs = text_refs_from_input(&text, references.as_deref());
         let request_id = request_id
             .as_deref()
             .map(super::pending_sends::parse_send_request_id)
@@ -1809,15 +1962,8 @@ impl DesktopState {
             if let Some(request_id) = request_id {
                 return scoped
                     .send_text_completing_send(
-                        signing,
-                        room_id,
-                        channel_id,
-                        &text,
-                        &[],
-                        reply_to,
-                        &mentions,
-                        request_id,
-                        now,
+                        signing, room_id, channel_id, &text, &refs, reply_to, &mentions,
+                        request_id, now,
                     )
                     .map(|done| (done.sent, true));
             }
@@ -1825,10 +1971,10 @@ impl DesktopState {
             scoped.ensure_writer_lane(signing, room_id, channel_id, now)?;
             match reply_to {
                 Some(target) => scoped
-                    .send_reply(signing, room_id, channel_id, &text, target, now)
+                    .send_reply_with_refs(signing, room_id, channel_id, &text, &refs, target, now)
                     .map(|sent| (sent, false)),
                 None => scoped
-                    .send_text(signing, room_id, channel_id, &text, now)
+                    .send_text_with_refs(signing, room_id, channel_id, &text, &refs, now)
                     .map(|sent| (sent, false)),
             }
         });
@@ -1857,10 +2003,12 @@ impl DesktopState {
         channel_id: String,
         create_operation_id: String,
         text: String,
+        references: Option<Vec<ScopedTextReferenceInput>>,
     ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let create_operation_id = parse_scoped_operation_id(&create_operation_id)?;
+        let refs = text_refs_from_input(&text, references.as_deref());
         let now = now_ms()?;
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
@@ -1872,7 +2020,7 @@ impl DesktopState {
                 channel_id,
                 create_operation_id,
                 &text,
-                &[],
+                &refs,
                 now,
             )
         });
@@ -2268,6 +2416,61 @@ impl DesktopState {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn utf16_reference_spans_become_byte_spans() {
+        let channel = "a".repeat(64);
+        let text = "ş😀#chat";
+        let refs = super::text_refs_from_input(
+            text,
+            Some(&[super::ScopedTextReferenceInput {
+                start: 3,
+                end: 8,
+                kind: "channel".to_owned(),
+                id: channel,
+            }]),
+        );
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].start, "ş😀".len());
+        assert_eq!(refs[0].end, text.len());
+    }
+
+    #[test]
+    fn a_reference_that_does_not_convert_is_dropped_and_the_message_is_sent() {
+        let text = "plain";
+        for input in [
+            super::ScopedTextReferenceInput {
+                start: 0,
+                end: 99,
+                kind: "channel".to_owned(),
+                id: "a".repeat(64),
+            },
+            super::ScopedTextReferenceInput {
+                start: 0,
+                end: 5,
+                kind: "nonsense".to_owned(),
+                id: "a".repeat(64),
+            },
+        ] {
+            assert!(super::text_refs_from_input(text, Some(&[input])).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_shown_reference_is_returned_in_utf16_units() {
+        let text = "ş #chat";
+        let start = text.find('#').unwrap();
+        let reference = hub_app::ScopedTextReference {
+            start,
+            end: text.len(),
+            target: hub_app::ScopedTextReferenceTarget::Channel {
+                channel_id: RoomChannelId::from_bytes([2; 32]),
+                channel_type: hub_core::room_scoped_control::RoomChannelType::TEXT,
+            },
+        };
+        let dto = super::scoped_text_reference_dto(text, &reference).unwrap();
+        assert_eq!((dto.start, dto.end), (2, 7));
+    }
+
     use super::*;
 
     /// Mirrors the established `state/*` test-harness convention (see e.g.
@@ -2508,6 +2711,7 @@ mod tests {
                 channel_id.clone(),
                 create_operation_id.clone(),
                 "hello scoped, edited".to_owned(),
+                None,
             )
             .await
             .unwrap();
@@ -3662,7 +3866,8 @@ mod tests {
                     space_id,
                     channel_id,
                     "bad-operation-id".to_owned(),
-                    "x".to_owned()
+                    "x".to_owned(),
+                    None,
                 )
                 .await,
             Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
