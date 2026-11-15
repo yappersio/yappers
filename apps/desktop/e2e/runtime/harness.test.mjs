@@ -8,6 +8,7 @@ import {
   assertSafeRuntimeRoot,
   assertLoopbackPortOwnedByJob,
   createRuntimeRoot,
+  isUnknownCommand,
   launchOwnedProcess,
   nullOnRetryableFailure,
   pollUntil,
@@ -21,6 +22,36 @@ import {
   waitForReload,
   withTimeout,
 } from "./harness.mjs";
+
+// RG-a: only Tauri's own `Command <name> not found` means the command is absent.
+{
+  const unknown = "Command definitely_not_a_command_xyz not found";
+  assert.equal(
+    isUnknownCommand({ ok: false, answer: unknown }, "definitely_not_a_command_xyz"),
+    true,
+    "the host's real unknown-command answer was not recognised",
+  );
+  assert.equal(
+    isUnknownCommand({ ok: false, answer: "peer not found" }, "signature"),
+    false,
+    "a peer-not-found refusal was taken as a missing command",
+  );
+  assert.equal(
+    isUnknownCommand({ ok: false, answer: "conversation not found" }, "get_conversation_page"),
+    false,
+    "a conversation-not-found refusal was taken as a missing command",
+  );
+  assert.equal(
+    isUnknownCommand({ ok: false, code: "not_found", answer: unknown }, "definitely_not_a_command_xyz"),
+    false,
+    "an error with a code was taken as a missing command",
+  );
+  assert.equal(
+    isUnknownCommand({ ok: false, answer: "Command another_command not found" }, "definitely_not_a_command_xyz"),
+    false,
+    "another command's answer was taken as this command's absence",
+  );
+}
 
 // H2: a fake page proves the old-document check and the probe re-install without a client.
 {

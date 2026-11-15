@@ -77,6 +77,20 @@ export function withTimeout(promise, timeoutMs, message) {
   ]).finally(() => clearTimeout(timer));
 }
 
+/**
+ * True only for Tauri's own answer for an unknown command, exactly
+ * `Command <name> not found` (tauri 2, webview/mod.rs). Any other refusal --
+ * "peer not found", a missing conversation -- means the command exists.
+ */
+export function isUnknownCommand(result, name) {
+  if (result?.ok || result?.code) return false;
+  const answer = typeof result?.answer === "string"
+    ? result.answer
+    : String(result?.message ?? "");
+  const escaped = String(name).replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  return new RegExp(`^Command ${escaped} not found$`, "iu").test(answer);
+}
+
 export async function pollUntil(
   operation,
   { message, timeoutMs, intervalMs = 100, shouldRetryError = () => true },
@@ -450,7 +464,10 @@ export async function waitForReload(app, action, { timeoutMs = 60_000 } = {}) {
               await window.__TAURI_INTERNALS__.invoke("accounts_bind_ui", {});
               return true;
             } catch (error) {
-              if (!/not found|unknown command|invalid command/i.test(String(error))) {
+              const answer = typeof error === "string"
+                ? error
+                : String(error?.message ?? error);
+              if (!isUnknownCommand({ ok: false, answer }, "accounts_bind_ui")) {
                 return false;
               }
               try {

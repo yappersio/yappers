@@ -9,6 +9,7 @@ import path from "node:path";
 import { readForegroundWindow } from "./foreground-state.mjs";
 import {
   createRuntimeRoot,
+  isUnknownCommand,
   launchDesktopClient,
   pollUntil,
   prepareRuntimeClients,
@@ -79,23 +80,18 @@ export function createRegressionFixture({ prefix, executable, chromium, log }) {
         code: error.code,
         retryAtMs: error.payload?.retryAtMs,
         message: String(error.message),
+        answer: typeof error.payload === "string"
+          ? error.payload
+          : error.payload?.message ?? null,
       };
     }
   }
   const snapshot = (app) => invoke(app, "get_app_snapshot");
 
-  /** True when the host answered that the command does not exist, not that it refused. */
-  function isUnknownCommand(result) {
-    return (
-      !result.ok &&
-      !result.code &&
-      /command .*not found|unknown command|invalid command|not found/i.test(result.message)
-    );
-  }
   /** One invoke; a known command's own refusal still proves that it exists. */
   async function commandExists(app, name) {
     const result = await tryInvoke(app, name, {});
-    return result.ok || !isUnknownCommand(result);
+    return result.ok || !isUnknownCommand(result, name);
   }
   /**
    * The first line of a pending check: throws the expected-pending result when
