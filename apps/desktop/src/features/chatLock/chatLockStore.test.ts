@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ChatLockStatus } from "../../bridge/chatLockBridge";
 import { freshChatPreferences, orderedChats, type ChatRow } from "../groups/chatModel";
-import { createChatLockStore } from "./chatLockStore";
+import { createChatLockStore, chatLockHiddenFor } from "./chatLockStore";
 
 function status(seq: number, overrides: Partial<ChatLockStatus> = {}): ChatLockStatus {
   return {
@@ -40,5 +40,20 @@ describe("the chat-lock store", () => {
       { lockedKeys: new Set(store.getState().status!.locked) },
     );
     expect(listed).toEqual([]);
+  });
+
+  it("hides a key while the session is closed and shows it again while the session is open", () => {
+    const store = createChatLockStore();
+    const key = `dm:${"c".repeat(64)}` as const;
+    store.getState().applyStatus(status(1, { locked: [key] }));
+    expect(chatLockHiddenFor(store.getState(), key)).toBe(true);
+    store.getState().applySession({
+      status: status(2, { locked: [key], sessionOpen: true }),
+      chats: [key],
+      entryHidden: false,
+    });
+    expect(chatLockHiddenFor(store.getState(), key)).toBe(false);
+    store.getState().applyStatus(status(3, { locked: [key] }));
+    expect(chatLockHiddenFor(store.getState(), key)).toBe(true);
   });
 });

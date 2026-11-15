@@ -40,7 +40,7 @@ import { useGroupsCopy } from "./groupsCopy";
 import { useGroupLabel } from "./groupMembers";
 import { MessagesNav } from "../messages/MessagesNav";
 import { LockedChatGate } from "../chatLock/LockedChatGate";
-import { chatLockHidesKey } from "../chatLock/chatLockStore";
+import { useChatLockHides } from "../chatLock/chatLockStore";
 import { GroupInfoSheet } from "./GroupInfoSheet";
 import "./groups.css";
 
@@ -61,6 +61,9 @@ export function GroupChatPage({ accountId, contacts, localName }: {
     scopedChannelMessagesKey(groupId ?? "", info?.textChannelId ?? ""));
   const [highlight, setHighlight] = useState<string | null>(null);
   const { localeTag, messages } = useI18n();
+  // #173: the group's own route raises the gate while the session is closed and redraws the chat
+  // the moment the gate passes.
+  const lockedGroup = useChatLockHides(groupId !== undefined ? `group:${groupId}` : null);
   const mobile = isMobileRuntime(), contextColumn = useContextColumn();
   const openDetails = () => { setSheet(true); if (mobile) contextColumn.reveal(); };
   const closeDetails = () => { setSheet(false); if (mobile) contextColumn.hide(); };
@@ -141,7 +144,7 @@ export function GroupChatPage({ accountId, contacts, localName }: {
       disabled={callDisabled} onClick={() => void join(true)} />}
   </>;
   const title = info ? label(info) : copy.groups;
-  const locked = groupId !== undefined && chatLockHidesKey(`group:${groupId}`);
+  const locked = groupId !== undefined && lockedGroup;
   const memberCount = info ? new Intl.NumberFormat(localeTag).format(info.memberCount) : "";
   const subtitle = info ? copy.memberCount(memberCount) : copy.syncing;
   const header = <div className="group-chat-header">

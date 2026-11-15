@@ -33,7 +33,7 @@ import { ConversationPanel } from "./ConversationPanel";
 import { ConversationProfileDrawer } from "./ConversationProfileDrawer";
 import { MessagesNav } from "./MessagesNav";
 import { LockedChatGate } from "../chatLock/LockedChatGate";
-import { chatLockHidesKey } from "../chatLock/chatLockStore";
+import { useChatLockHides } from "../chatLock/chatLockStore";
 import { DmSharedContent } from "./sharedContent/DmSharedContent";
 import { sharedPanelOpen, toggleSharedPanel } from "./sharedContextModel";
 import { conversationEligibility } from "./messagesModel";
@@ -66,6 +66,9 @@ export function MessagesRoute({
   const { peerAccountId } = useParams<{
     peerAccountId?: string;
   }>();
+  // #173: a locked DM's route raises the gate while the session is closed and redraws the chat
+  // the moment the gate passes.
+  const lockedDm = useChatLockHides(peerAccountId ? `dm:${peerAccountId}` : null);
   const document = useUiLayoutStore((state) => state.document);
   const setDestination = useUiLayoutStore(
     (state) => state.setMessagesDestination,
@@ -228,8 +231,7 @@ export function MessagesRoute({
   }
 
   const contact = eligibility.contact;
-  const locked = chatLockHidesKey(`dm:${contact.accountId}`);
-  if (locked) {
+  if (lockedDm) {
     return (
       <>
         <MessagesNav

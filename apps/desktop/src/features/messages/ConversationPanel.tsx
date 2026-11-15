@@ -52,7 +52,7 @@ import { MessageComposer } from "./MessageComposer";
 import { compareDecimalStrings } from "./messagesModel";
 import { MessageTimeline } from "./MessageTimeline";
 import { LockedChatGate } from "../chatLock/LockedChatGate";
-import { chatLockHidesKey } from "../chatLock/chatLockStore";
+import { useChatLockHides } from "../chatLock/chatLockStore";
 
 /** Skeleton groups while the first page loads (design-system 10.2 and 10.9: eight, in the final geometry). */
 const SKELETON_GROUPS = 8;
@@ -118,6 +118,9 @@ export const ConversationPanel = memo(function ConversationPanel({
   const consumedNotificationJump = useRef<string | null>(null);
   const text = messages.messages;
   const key = conversationKey(accountId, contact.accountId);
+  // #173: a locked chat's own pane or route raises the gate while the session is closed, and
+  // redraws the chat the moment the gate passes.
+  const locked = useChatLockHides(`dm:${contact.accountId}`);
   const entry = useConversationEntry(key);
   const profileName = useCanonicalStore((state) =>
     state.loadState.kind === "ready" &&
@@ -364,7 +367,7 @@ export const ConversationPanel = memo(function ConversationPanel({
             : null;
 
   // #173: a locked chat's own route or pane raises the gate instead of drawing the redacted page.
-  if (chatLockHidesKey(`dm:${contact.accountId}`)) {
+  if (locked) {
     return <LockedChatGate chat={`dm:${contact.accountId}`} name={peerName} />;
   }
 

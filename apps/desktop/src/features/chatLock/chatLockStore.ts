@@ -71,6 +71,25 @@ export function chatLockHidesKey(key: ChatKey): boolean {
   return chatLockIsLocked(key);
 }
 
+/**
+ * The selector behind [`useChatLockHides`]: a key is hidden while it is locked and the Locked
+ * chats session is closed. Pure, so the flip can be tested without React.
+ */
+export function chatLockHiddenFor(
+  state: Pick<ChatLockState, "status">,
+  key: ChatKey,
+): boolean {
+  return state.status?.sessionOpen !== true && state.status?.locked.includes(key) === true;
+}
+
+/**
+ * Whether `key`'s own surface must show the gate now. Subscribes to the store, so a passing gate
+ * loads the chat and a closed session draws the gate again without a route change.
+ */
+export function useChatLockHides(key: ChatKey | null): boolean {
+  return useStore(chatLockStore, (state) => key !== null && chatLockHiddenFor(state, key));
+}
+
 /** Whether the Locked chats entry is visible in the Chats header. */
 export function chatLockEntryVisible(): boolean {
   return chatLockStore.getState().status?.entryVisible === true;
