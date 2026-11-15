@@ -692,12 +692,30 @@ impl Graph {
         closure
     }
 
-    /// Takes `node` out of every index -- its id, its chain, its buckets, the
-    /// records it names and waits for -- as if it never arrived. Its slot
-    /// stays, reached by nothing. Every record naming it must go with it
+    /// Takes `nodes` out of every index -- their ids, chains, buckets, the
+    /// records they name and wait for -- as if they never arrived, sweeping
+    /// the waiting map once for the batch. Their slots stay, reached by
+    /// nothing. Every record naming one must go with it
     /// ([`Graph::namer_closure`]): no frontier, jump table or presence of a
     /// record staying reads it.
-    pub(super) fn remove(&mut self, node: NodeId) {
+    pub(super) fn remove(&mut self, nodes: &[NodeId]) {
+        let mut removed = BTreeSet::new();
+        let mut operation_ids = Vec::with_capacity(nodes.len());
+        for node in nodes {
+            operation_ids.push(self.remove_one(*node));
+            removed.insert(*node);
+        }
+        self.waiting.retain(|_, waiters| {
+            waiters.retain(|waiter| !removed.contains(waiter));
+            !waiters.is_empty()
+        });
+        for operation_id in operation_ids {
+            self.waiting.remove(&operation_id);
+        }
+    }
+
+    /// One node's part of [`Graph::remove`], returning its operation id.
+    fn remove_one(&mut self, node: NodeId) -> RoomOperationId {
         let operation_id = self.nodes[node].id();
         let offered_link = match &self.nodes[node].action {
             DecodedRoomScopedControlAction::OwnershipOffered(_) => self.nodes[node]
@@ -775,11 +793,6 @@ impl Graph {
                 }
             }
         }
-        self.waiting.retain(|_, waiters| {
-            waiters.retain(|waiter| *waiter != node);
-            !waiters.is_empty()
-        });
-        self.waiting.remove(&operation_id);
         for id in self.references(node) {
             if let Some(namers) = self.namers.get_mut(&id) {
                 namers.retain(|namer| *namer != node);
@@ -801,6 +814,7 @@ impl Graph {
         record.self_leaves_seen = Vec::new();
         record.self_denials_seen = Vec::new();
         record.verdict = GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new()));
+        operation_id
     }
 
     /// How many slots removed records hold ([`Graph::remove`]).

@@ -25,6 +25,7 @@ import { HistoryRequestRow } from "./historyRequest/HistoryRequestRow";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { endPersonCallsAfter, personCallLinesNow } from "../calls/callImpact";
 import { markConversationClearOpener } from "./ClearConversationModal";
+import { LockChatAction } from "../chatLock/LockChatAction";
 import {
   conversationBlockRequest,
   projectConversationProfile,
@@ -212,6 +213,7 @@ export function ConversationProfileDrawer({
         >
           {text.localControlsDetail}
         </p>
+        <LockChatAction accountId={accountId} chat={`dm:${profile.accountId}`} />
         {!isMobileRuntime() && <HubButton
           type="button"
           variant="secondary"

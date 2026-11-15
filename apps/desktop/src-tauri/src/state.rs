@@ -20,10 +20,7 @@ use hub_app::{
     RelationshipPublicationRuntimeSnapshot, StateInvalidation, collect_content_gc_pass,
     recover_content_gc_claims,
 };
-use hub_core::{
-    ids::{AccountId, DeliveryId, FriendRequestId},
-    pairing_code::decode_pairing_qr,
-};
+use hub_core::ids::{AccountId, DeliveryId, FriendRequestId};
 use hub_crypto::{CryptoError, VaultError};
 use hub_net::{EndpointMode, FilesystemBlobStore, RelayStatusPublisher, RelayStatusUpdate};
 use hub_store::{LocalIdentity, StoreError, StoreFailureKind, VaultAccessError};
@@ -40,7 +37,7 @@ use crate::projection::{ReadyAccountSnapshot, ready_account_snapshot};
 
 const MAX_SEED_INPUT_BYTES: usize = 512;
 const MAX_BACKUP_WORD_INPUT_BYTES: usize = 32;
-const MAX_PAIRING_CODE_INPUT_BYTES: usize = 2 * 1024;
+pub(crate) const MAX_PAIRING_CODE_INPUT_BYTES: usize = 2 * 1024;
 const CONTENT_BLOB_DIRECTORY: &str = "content-blobs";
 /// D4: how long a content store's first corruption-class failure is remembered before its folder
 /// is moved aside even within one app run.
@@ -182,6 +179,9 @@ pub(crate) use joiner_pairing::{
 };
 use joiner_pairing::{JoinerPairingSnapshot, JoinerPairingState};
 mod dm_history_share;
+mod pairing_invitation;
+pub use pairing_invitation::PairingInvitationSnapshot;
+pub(crate) use pairing_invitation::PairingInvitationUpdate;
 mod dm_history_status;
 mod dm_typing;
 pub use dm_history_share::{
@@ -220,11 +220,19 @@ pub use app_health::AppHealthResponse;
 mod storage_compaction;
 pub use storage_compaction::StorageCompactionResponse;
 mod app_lock;
+mod chat_lock;
 mod lock_indicators;
 mod recovery_words;
 pub use app_lock::AppLockStatusResponse;
 use app_lock::DesktopAppLock;
 pub(crate) use app_lock::{AppLockErrorKind, AppUnlock};
+#[cfg(test)]
+pub(crate) use chat_lock::CHAT_LOCK_IDLE_MS;
+pub(crate) use chat_lock::ChatLockGate;
+use chat_lock::DesktopChatLock;
+#[cfg(target_os = "android")]
+pub(crate) use chat_lock::parse_chat_key;
+pub use chat_lock::{ChatLockSession, ChatLockStatus};
 mod deadhand;
 pub(crate) use deadhand::DeadhandTick;
 use deadhand::DesktopDeadhand;
@@ -407,6 +415,8 @@ pub(crate) struct ApproverComparison {
     pub(crate) expires_at_ms: u64,
     pub(crate) confirmed: bool,
     pub(crate) answer: Option<tokio::sync::oneshot::Sender<hub_app::PairingComparisonDecision>>,
+    /// D2: three same-list decoys, for a code this device showed only.
+    pub(crate) decoys: Option<[String; 3]>,
 }
 
 /// Fills the approver comparison snapshot and hands `answer_pairing_words` the decision.
@@ -415,6 +425,8 @@ pub(crate) struct DesktopComparisonGate {
     revision: Arc<AtomicU64>,
     app: Arc<HubApp>,
     account_id: hub_core::ids::AccountId,
+    /// D2: the decoys of this approval when it started from this device's own code.
+    decoys: Option<[String; 3]>,
 }
 
 impl hub_app::PairingComparisonGate for DesktopComparisonGate {
@@ -432,6 +444,7 @@ impl hub_app::PairingComparisonGate for DesktopComparisonGate {
             expires_at_ms,
             confirmed: false,
             answer: Some(answer),
+            decoys: self.decoys.clone(),
         });
         self.revision.fetch_add(1, Ordering::AcqRel);
         self.app.notify_account_state_changed(self.account_id);
@@ -443,7 +456,7 @@ impl hub_app::PairingComparisonGate for DesktopComparisonGate {
     }
 }
 
-fn parse_pairing_session_id(
+pub(crate) fn parse_pairing_session_id(
     value: &str,
 ) -> Result<hub_core::ids::PairingSessionId, DesktopStateError> {
     if value.len() != 32 {
@@ -480,6 +493,9 @@ pub struct DesktopState {
     /// T49 approver-side comparison while `approve_pairing` waits for its person and the
     /// joining person, with neither network lock held.
     approver_comparison: Arc<Mutex<Option<ApproverComparison>>>,
+    /// #79: the `hubjoin:` code this device shows and the state of its X0 claim.
+    pairing_invitation: Mutex<Option<pairing_invitation::ShownPairingInvitation>>,
+    pairing_invitation_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     next_pairing_attempt: AtomicU64,
     account_lifecycle: Mutex<AccountLifecycleState>,
     network: AsyncMutex<DesktopNetwork>,
@@ -605,6 +621,8 @@ pub struct DesktopState {
     device_book: DeviceBook,
     /// The app password's lock (test round 1, T30; see `state/app_lock.rs`).
     app_lock: DesktopAppLock,
+    /// #173: the locked chats and their open session (see `state/chat_lock.rs`).
+    chat_lock: Arc<DesktopChatLock>,
     /// The deadhand's wipe and timer (test round 1, T44; see
     /// `state/deadhand.rs`).
     deadhand: DesktopDeadhand,
@@ -897,6 +915,10 @@ pub enum DesktopStateError {
     /// The pairing code was consumed by an earlier approval on this device. The joiner
     /// finishes through pairing recovery; the code is never accepted twice.
     PairingCodeUsed,
+    /// #79: a `hubjoin:` code was given to the device that should show one.
+    PairingCodeForNewDevice,
+    /// #79: a `hubpair:` code was given to the device that should join with one.
+    PairingCodeForExistingDevice,
     /// P-DEVICE-CAP: the account already has its most devices; the joiner
     /// was told so and stops.
     PairingDeviceLimit,
@@ -1806,6 +1828,9 @@ impl DesktopState {
             state.backup_exclusion_failed = backup_exclusion_failed;
             crate::ios_background::install(state.app());
         }
+        // FT-08: the same transfer assertion starts the `dataSync` service on Android.
+        #[cfg(target_os = "android")]
+        crate::android_background::install_transfer_assertion(state.app());
         Ok(state)
     }
 
@@ -2003,6 +2028,8 @@ impl DesktopState {
             joiner_pairing: Mutex::new(joiner_pairing),
             joiner_pairing_task: Mutex::new(None),
             approver_comparison: Arc::new(Mutex::new(None)),
+            pairing_invitation: Mutex::new(None),
+            pairing_invitation_task: Mutex::new(None),
             next_pairing_attempt: AtomicU64::new(0),
             account_lifecycle: Mutex::new(AccountLifecycleState::Idle),
             network: AsyncMutex::new(DesktopNetwork::new(network_config, session_id)),
@@ -2086,6 +2113,7 @@ impl DesktopState {
             space_relay_trust,
             device_book,
             app_lock,
+            chat_lock: Arc::new(DesktopChatLock::open()),
             deadhand: DesktopDeadhand::new(false),
             screen_share,
         };
@@ -3422,15 +3450,42 @@ impl DesktopState {
         if pairing_code.len() > MAX_PAIRING_CODE_INPUT_BYTES {
             return Err(DesktopStateError::PairingCodeTooLong);
         }
-        let qr = decode_pairing_qr(pairing_code.trim()).map_err(|error| match error {
-            hub_core::pairing_code::PairingCodeError::Unsupported => {
-                DesktopStateError::CodeUnsupported
+        let code =
+            hub_core::pairing_code::decode_pairing_code(pairing_code.trim()).map_err(|error| {
+                match error {
+                    hub_core::pairing_code::PairingCodeError::Unsupported => {
+                        DesktopStateError::CodeUnsupported
+                    }
+                    _ => DesktopStateError::InvalidPairingCode,
+                }
+            })?;
+        let qr = match code {
+            hub_core::pairing_code::PairingCode::Offer(qr) => qr,
+            hub_core::pairing_code::PairingCode::Invitation(_) => {
+                return Err(DesktopStateError::PairingCodeForNewDevice);
             }
-            _ => DesktopStateError::InvalidPairingCode,
-        })?;
+        };
+        // Feeding a code to this device ends the code it was showing.
+        self.cancel_open_pairing_invitation();
+        self.approve_pairing_payload(&qr, hub_app::PairingOrigin::ScannedOffer)
+            .await
+    }
+    /// The approval body shared by a scanned `hubpair:` code and this device's own claimed
+    /// `hubjoin:` code.
+    pub(crate) async fn approve_pairing_payload(
+        &self,
+        qr: &hub_core::pairing::PairingQrPayload,
+        origin: hub_app::PairingOrigin,
+    ) -> Result<ApprovedPairingResponse, DesktopStateError> {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(self.pairing_context_unavailable("shutdown"));
         }
+        // The shown code races the person's wait. Clone the handle before the origin moves
+        // into the approval.
+        let invitation = match &origin {
+            hub_app::PairingOrigin::OwnInvitation(handle) => Some(handle.clone()),
+            hub_app::PairingOrigin::ScannedOffer => None,
+        };
         let mut context = self
             .capture_network_operation_context(DesktopStateError::PairingUnavailable)
             .await
@@ -3485,7 +3540,7 @@ impl DesktopState {
                 return Err(self.pairing_context_unavailable("before_transport"));
             }
             let result = network
-                .begin_pairing_approval(Arc::clone(&self.app), &qr)
+                .begin_pairing_approval(Arc::clone(&self.app), qr, origin)
                 .await;
             // A live comparison behind a transport the approval no longer owns would leave the
             // joiner waiting: end it before refusing.
@@ -3513,21 +3568,69 @@ impl DesktopState {
                     .await;
             }
         };
+        // D2: a code this device showed gets three fresh decoys from the same word list. A
+        // scanned code has no picker, so it needs none.
+        let decoys = match &invitation {
+            Some(_) => {
+                let mut entropy = hub_crypto::OsEntropy;
+                match hub_crypto::pairing::pairing_comparison_decoys(
+                    &begun.prompt().words,
+                    &mut entropy,
+                ) {
+                    Ok(decoys) => Some(decoys.map(str::to_owned)),
+                    Err(error) => {
+                        self.clear_approver_comparison();
+                        begun.abandon().await;
+                        return self
+                            .commit_pairing_approval(
+                                context,
+                                Err(AccountPairingApprovalError::Crypto(error).into()),
+                                configured,
+                                running,
+                                failure,
+                            )
+                            .await;
+                    }
+                }
+            }
+            None => None,
+        };
         // D2: the words wait outside `network` and `network_owner_transition`, so another
-        // network command can run while the person reads.
+        // network command can run while the person reads. A shown code that ends during the
+        // words (cancel, expiry, app lock) counts as "They don't match": the approval is
+        // abandoned and the joiner is told with close code 3, without waiting for the person.
         let decision = {
             let comparison_gate = DesktopComparisonGate {
                 comparison: Arc::clone(&self.approver_comparison),
                 revision: Arc::clone(&self.revision),
                 app: Arc::clone(&self.app),
                 account_id: context.identity.account_id(),
+                decoys,
             };
-            tokio::time::timeout_at(
+            let waiting = tokio::time::timeout_at(
                 begun.deadline(),
                 comparison_gate.decide(begun.prompt().clone()),
-            )
-            .await
-            .ok()
+            );
+            match &invitation {
+                Some(handle) => tokio::select! {
+                    biased;
+                    end = handle.ended() => {
+                        self.clear_approver_comparison();
+                        begun.abandon().await;
+                        return self
+                            .commit_pairing_approval(
+                                context,
+                                Err(AccountPairingApprovalError::Invitation(end).into()),
+                                configured,
+                                running,
+                                failure,
+                            )
+                            .await;
+                    }
+                    decision = waiting => decision.ok(),
+                },
+                None => waiting.await.ok(),
+            }
         };
         // D2: polling X2 until the joining person answers also runs outside both locks. A
         // mismatch, timeout or rejected re-check ends the joiner with close code 3 there. The

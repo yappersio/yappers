@@ -314,6 +314,9 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
             api.prevent_close();
             if let Some(state) = app.try_state::<DesktopState>() {
                 state.foreground_changed(false);
+                // #173 D5: hiding to the tray closes the Locked chats session.
+                state.chat_lock_close();
+                crate::chat_lock_commands::emit_current(app);
             }
             app.state::<RevealLatch>().mark();
             app.state::<TrayHidden>().set(true);
@@ -321,6 +324,22 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
                 let _ = window.hide();
             }
             refresh_dormancy(app);
+        }
+        RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::Resized(size),
+            ..
+        } if label == MAIN_WINDOW_LABEL && (size.width == 0 || size.height == 0) => {
+            // #173 D5: minimising closes the Locked chats session; a plain blur does not.
+            if app
+                .get_webview_window(MAIN_WINDOW_LABEL)
+                .and_then(|window| window.is_minimized().ok())
+                .unwrap_or(false)
+                && let Some(state) = app.try_state::<DesktopState>()
+            {
+                state.chat_lock_close();
+                crate::chat_lock_commands::emit_current(app);
+            }
         }
         RunEvent::ExitRequested { api, .. } => {
             let phase = app.state::<QuitCoordinator>().phase();
@@ -474,6 +493,8 @@ fn request_quit(app: &AppHandle) {
         return;
     }
     let app = app.clone();
+    // Shutdown ends a shown pairing code; restore the standing cover before the window goes.
+    crate::commands::restore_pairing_code_capture(&app, &app.state::<DesktopState>());
     crate::crash_capture::spawn_logged(async move {
         let outcome = finish_shutdown(
             &app.state::<QuitCoordinator>(),

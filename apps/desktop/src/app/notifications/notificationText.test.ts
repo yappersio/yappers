@@ -4,6 +4,7 @@ import { enCatalog } from "../../i18n/catalogs/en";
 import { trCatalog } from "../../i18n/catalogs/tr";
 import {
   MAX_NOTICE_BODY,
+  chatLockedNotice,
   channelNotice,
   directNotice,
   friendAcceptedNotice,
@@ -253,5 +254,27 @@ describe("friend notices", () => {
     expect(friendRequestsNotice(tr, "3").body).toBe(
       "3 ki\u{15f}i seninle arkada\u{15f} olmak istiyor.",
     );
+  });
+});
+
+describe("a locked chat's notice", () => {
+  it("keeps no sender or text and marks itself locked in both catalogs", () => {
+    const words = [
+      { one: en.newMessage, many: en.newMessages("{count}"), copy: en },
+      { one: trCatalog.chatLock.noticeOne, many: trCatalog.chatLock.noticeMany, copy: tr },
+    ];
+    for (const { one, many, copy } of words) {
+      const notice = chatLockedNotice(
+        copy,
+        { kind: "direct", peerAccountId: "p".repeat(64) },
+        { noticeOne: one, noticeMany: many },
+      );
+      expect(notice.title).toBe(copy.lockedTitle);
+      expect(notice.body).toBe(one);
+      expect(notice.locked).toBe(true);
+      expect(notice.target).toEqual({ kind: "direct", peerAccountId: "p".repeat(64) });
+      expect(JSON.stringify(notice)).not.toContain("MARKER");
+    }
+    expect(trCatalog.chatLock.noticeOne).toBe("Yeni mesaj");
   });
 });

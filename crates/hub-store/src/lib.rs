@@ -72,6 +72,7 @@ mod account_restore;
 mod account_view;
 mod audio_session;
 mod authority_commit;
+mod chat_locks;
 mod content_gc;
 mod content_resource_policy;
 mod content_staging;
@@ -228,6 +229,9 @@ pub use account_backup::AccountBackupRepository;
 pub use authority_commit::{
     AppendRevokeWithManifestAndFreezesInput, GovernanceManifestCommit,
     GovernanceManifestCommitError, RelationshipFreezePublication,
+};
+pub use chat_locks::{
+    ChatLockCode, ChatLockKind, ChatLockRepository, ChatLockSettings, ChatLockTarget,
 };
 pub use content_gc::{ContentGcRepository, PhysicalBlobGcCompletion};
 pub use content_resource_policy::{

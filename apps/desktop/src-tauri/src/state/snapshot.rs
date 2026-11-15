@@ -99,6 +99,7 @@ impl From<NetworkStatus> for NetworkSnapshot {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn account_snapshot(
     app: &HubApp,
     account: StartupAccount,
@@ -107,6 +108,7 @@ pub(super) fn account_snapshot(
     pairing: Option<JoinerPairingSnapshot>,
     device_book: &DeviceBook,
     pairing_approval: Option<crate::projection::ApproverComparisonSnapshot>,
+    pairing_invitation: Option<crate::state::PairingInvitationSnapshot>,
 ) -> Result<AccountSnapshot, DesktopStateError> {
     Ok(match account {
         StartupAccount::Uninitialized => AccountSnapshot::Uninitialized { pairing },
@@ -118,6 +120,7 @@ pub(super) fn account_snapshot(
             friend_invite,
             device_book,
             pairing_approval,
+            pairing_invitation,
         )?),
         StartupAccount::Recovering(identity) => recovery_required_snapshot(app, Some(identity))?,
         StartupAccount::RecoveryRequired(identity) => recovery_required_snapshot(app, identity)?,
@@ -236,6 +239,7 @@ impl DesktopState {
                     self.joiner_pairing_snapshot()?,
                     &self.device_book,
                     self.approver_comparison_snapshot(),
+                    self.pairing_invitation_snapshot(),
                 )?
             },
         })
@@ -253,6 +257,7 @@ impl DesktopState {
             .map(|comparison| crate::projection::ApproverComparisonSnapshot {
                 session_id: encode_id(comparison.session_id.as_bytes()),
                 words: comparison.prompt.words.map(str::to_owned),
+                decoys: comparison.decoys.clone(),
                 account_id: encode_id(comparison.prompt.account_id.as_bytes()),
                 display_name: comparison
                     .prompt

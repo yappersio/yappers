@@ -1811,6 +1811,26 @@ fn is_loss(operation: &SignedRoomScopedOperation) -> bool {
     )
 }
 
+/// SC-06/SP-07: a statement-free loss that touches exactly one account.
+/// A denial names its subject. An unassignment names only the assignment it
+/// ends, so the subject comes from the state's own loss expansion.
+fn single_subject_loss(
+    state: &GovernanceState,
+    operation: &SignedRoomScopedOperation,
+) -> Option<AccountId> {
+    match decode_room_scoped_control_action(operation) {
+        Ok(DecodedRoomScopedControlAction::Denial(action)) => Some(action.subject_account_id),
+        Ok(DecodedRoomScopedControlAction::RoleUnassigned(_)) => {
+            let mut subjects = state
+                .loss_subjects(operation.unsigned.operation_id)
+                .into_iter();
+            let subject = subjects.next()?;
+            subjects.next().is_none().then_some(subject)
+        }
+        _ => None,
+    }
+}
+
 fn deferred_chain_losses(state: &GovernanceState, chain: &IndexChain) -> BTreeSet<RoomOperationId> {
     let lane = &chain.lane;
     let mut losses = state.permission_losses_for(lane.account_id, lane.channel_id);
@@ -1824,7 +1844,13 @@ fn deferred_chain_losses(state: &GovernanceState, chain: &IndexChain) -> BTreeSe
     losses
 }
 
-const PERMISSION_PAIR_CHUNK: usize = 8;
+pub(super) const PERMISSION_PAIR_CHUNK: usize = 8;
+/// The Space-wide walk examines this many pairs, lanes and chains per chunk;
+/// it writes at most [`PERMISSION_PAIR_CHUNK`] recomputed chains.
+const PERMISSION_SCAN_CHUNK: usize = 256;
+/// The inline subject path may reconcile this many account x channel pairs
+/// before falling back to the Space-wide walk.
+const SUBJECT_PAIRS_INLINE: usize = 512;
 const PERMISSION_MARKER_TAG: u8 = 0x71;
 fn permission_marker_key(room: RoomId, channel: Option<RoomChannelId>) -> Vec<u8> {
     let mut key = room.as_bytes().to_vec();
@@ -4644,8 +4670,10 @@ impl<'a> IndexBatch<'a> {
         let deferred: BTreeSet<_> = operations
             .iter()
             .filter(|operation| {
-                permission_control(operation)
-                    || (is_loss(operation) && state.statement_free(operation.unsigned.operation_id))
+                (permission_control(operation)
+                    || (is_loss(operation)
+                        && state.statement_free(operation.unsigned.operation_id)))
+                    && single_subject_loss(&state, operation).is_none()
             })
             .map(|operation| operation.unsigned.operation_id)
             .collect();
@@ -4655,6 +4683,25 @@ impl<'a> IndexBatch<'a> {
         {
             self.defer_permissions(operation)?;
             self.recount_permission_scope(operation.unsigned.id_body.scope.channel_id, None)?;
+        }
+        // A statement-free loss of one account takes the same subject path
+        // as a denial with cutoffs: its receipt and its reaction recount,
+        // never the Space-wide marker.
+        for operation in operations {
+            let operation_id = operation.unsigned.operation_id;
+            let would_defer = is_loss(operation) && state.statement_free(operation_id);
+            if would_defer
+                && !deferred.contains(&operation_id)
+                && let Some(subject) = single_subject_loss(&state, operation)
+            {
+                self.app
+                    .scoped_room_runtime
+                    .capture_permission_receipt(self.room_id, operation_id);
+                self.recount_permission_scope(
+                    operation.unsigned.id_body.scope.channel_id,
+                    Some(subject),
+                )?;
+            }
         }
         let created_channels: BTreeSet<_> = operations
             .iter()
@@ -4684,36 +4731,38 @@ impl<'a> IndexBatch<'a> {
         let mut affected = Some(BTreeSet::new());
         for operation in &planned {
             use hub_core::room_scoped_control::RoomChannelAccessGrantee;
-            let subject = match decode_room_scoped_control_action(operation) {
-                Ok(
-                    DecodedRoomScopedControlAction::SpaceCreated(_)
+            if matches!(
+                decode_room_scoped_control_action(operation),
+                Ok(DecodedRoomScopedControlAction::SpaceCreated(_)
                     | DecodedRoomScopedControlAction::ChannelCreated(_)
                     | DecodedRoomScopedControlAction::RoleDefined(_)
-                    | DecodedRoomScopedControlAction::ChannelKeyEpoch(_),
-                ) => continue,
-                Ok(DecodedRoomScopedControlAction::Denial(action)) => {
-                    Some(action.subject_account_id)
-                }
-                Ok(DecodedRoomScopedControlAction::RevocationCutoff(action)) => {
-                    Some(action.subject_account_id)
-                }
-                Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(action)) => {
-                    Some(action.target_account_id)
-                }
-                Ok(DecodedRoomScopedControlAction::RoleAssigned(action)) => {
-                    Some(action.subject_account_id)
-                }
-                Ok(DecodedRoomScopedControlAction::AdminAppointed(action)) => {
-                    Some(action.subject_account_id)
-                }
-                Ok(DecodedRoomScopedControlAction::ChannelAccessGranted(action)) => {
-                    match action.grantee {
-                        RoomChannelAccessGrantee::Member { account_id, .. } => Some(account_id),
-                        _ => None,
+                    | DecodedRoomScopedControlAction::ChannelKeyEpoch(_))
+            ) {
+                continue;
+            }
+            let subject = single_subject_loss(&state, operation).or_else(|| {
+                match decode_room_scoped_control_action(operation) {
+                    Ok(DecodedRoomScopedControlAction::RevocationCutoff(action)) => {
+                        Some(action.subject_account_id)
                     }
+                    Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(action)) => {
+                        Some(action.target_account_id)
+                    }
+                    Ok(DecodedRoomScopedControlAction::RoleAssigned(action)) => {
+                        Some(action.subject_account_id)
+                    }
+                    Ok(DecodedRoomScopedControlAction::AdminAppointed(action)) => {
+                        Some(action.subject_account_id)
+                    }
+                    Ok(DecodedRoomScopedControlAction::ChannelAccessGranted(action)) => {
+                        match action.grantee {
+                            RoomChannelAccessGrantee::Member { account_id, .. } => Some(account_id),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
                 }
-                _ => None,
-            };
+            });
             match (affected.as_mut(), subject) {
                 (Some(accounts), Some(account)) => {
                     accounts.insert(account);
@@ -4746,10 +4795,9 @@ impl<'a> IndexBatch<'a> {
             self.counter_stale(channel_id)?;
         }
         self.snapshot_losses(operations)?;
-        if affected
-            .as_ref()
-            .is_some_and(|accounts| accounts.len().saturating_mul(channels.len()) > 64)
-        {
+        if affected.as_ref().is_some_and(|accounts| {
+            accounts.len().saturating_mul(channels.len()) > SUBJECT_PAIRS_INLINE
+        }) {
             self.defer_permission_scope(None, false)?;
         }
         if self.permission_work_pending()? {
@@ -4866,9 +4914,8 @@ impl<'a> IndexBatch<'a> {
             }
             let fingerprint = content_fingerprint(&*state, channel_id, account_id);
             let key = fingerprints_key(self.room_id, topic, account_id);
-            if self.rows.get(Table::Fingerprints, &key)?.as_deref() == Some(&fingerprint[..]) {
-                continue;
-            }
+            let changed =
+                self.rows.get(Table::Fingerprints, &key)?.as_deref() != Some(&fingerprint[..]);
             for lane_scope in scopes {
                 let (start, end) = (
                     lane_chain_key(lane_scope, DeviceId::from_bytes(ZERO_ID), 0),
@@ -4888,7 +4935,17 @@ impl<'a> IndexBatch<'a> {
                     .note_permission_chains(chains.len());
                 for (chain_key, value) in chains {
                     let (chain, old) = ChainState::decode(&chain_key, &value)?;
-                    self.recompute_chain(chain, &old, old.clone(), &state)?;
+                    for loss in deferred_chain_losses(&state, &chain) {
+                        let caught_up = self.app.scoped_room_runtime.permission_receipt_caught_up(
+                            self.room_id,
+                            loss,
+                            topic,
+                        );
+                        self.snapshot_permission_chain(loss, &chain, &old, caught_up)?;
+                    }
+                    if changed {
+                        self.recompute_chain(chain, &old, old.clone(), &state)?;
+                    }
                 }
             }
             self.rows
@@ -5239,7 +5296,7 @@ impl<'a> IndexBatch<'a> {
             .map_or(start, |key| if in_pair { key.to_vec() } else { after(key) });
         let pairs = self
             .rows
-            .range(Table::Fingerprints, &from, &end, PERMISSION_PAIR_CHUNK)?;
+            .range(Table::Fingerprints, &from, &end, PERMISSION_SCAN_CHUNK)?;
         #[cfg(test)]
         self.app
             .scoped_room_runtime
@@ -5251,6 +5308,9 @@ impl<'a> IndexBatch<'a> {
         }
         let state = self.state()?;
         let (mut examined_lanes, mut examined_chains) = (0_usize, 0_usize);
+        let mut recomputed = 0_usize;
+        let mut last_completed: Option<Vec<u8>> = None;
+        let mut last_topic: Option<(RoomScopeId, RoomChannelId)> = None;
         for (pair_key, old_fingerprint) in pairs {
             let resuming = in_pair && pair_cursor.as_ref() == Some(&pair_key);
             let mut input = RowReader(&pair_key);
@@ -5276,18 +5336,25 @@ impl<'a> IndexBatch<'a> {
                 Table::Lanes,
                 &lane_from,
                 &last_lane,
-                PERMISSION_PAIR_CHUNK - examined_lanes,
+                PERMISSION_SCAN_CHUNK - examined_lanes,
             )?;
-            let actual_channel = self
-                .app
-                .store()
-                .room_scoped_known_scope(self.room_id, topic)?
-                .filter(|scope| {
-                    scope.kind == RoomScopeKind::CHANNEL_AUTHORITY
-                        && derive_room_scope_id(scope).ok() == Some(topic)
-                })
-                .and_then(|scope| scope.channel_id)
-                .ok_or_else(corrupt)?;
+            let actual_channel = match last_topic {
+                Some((known, channel)) if known == topic => channel,
+                _ => {
+                    let channel = self
+                        .app
+                        .store()
+                        .room_scoped_known_scope(self.room_id, topic)?
+                        .filter(|scope| {
+                            scope.kind == RoomScopeKind::CHANNEL_AUTHORITY
+                                && derive_room_scope_id(scope).ok() == Some(topic)
+                        })
+                        .and_then(|scope| scope.channel_id)
+                        .ok_or_else(corrupt)?;
+                    last_topic = Some((topic, channel));
+                    channel
+                }
+            };
             let fingerprint = content_fingerprint(&*state, actual_channel, account);
             for (lane_key, value) in lanes {
                 examined_lanes += 1;
@@ -5306,7 +5373,7 @@ impl<'a> IndexBatch<'a> {
                     Table::Chains,
                     &from_chain,
                     &last_chain,
-                    PERMISSION_PAIR_CHUNK - examined_chains,
+                    PERMISSION_SCAN_CHUNK - examined_chains,
                 )?;
                 #[cfg(test)]
                 self.app
@@ -5330,6 +5397,12 @@ impl<'a> IndexBatch<'a> {
                         || old_fingerprint.as_slice() != current.as_slice()
                     {
                         self.recompute_chain(chain, &old, old.clone(), &state)?;
+                        recomputed += 1;
+                        #[cfg(test)]
+                        self.app
+                            .scoped_room_runtime
+                            .index_knobs()
+                            .note_permission_recompute();
                         if revision == REPAIR_REVISION {
                             self.enqueue_chain(&chain, 0, u64::MAX, ALL_NEEDS)?;
                             self.counter_stale(actual_channel)?;
@@ -5355,7 +5428,18 @@ impl<'a> IndexBatch<'a> {
                             );
                         }
                     }
-                    if examined_chains == PERMISSION_PAIR_CHUNK {
+                    if recomputed == PERMISSION_PAIR_CHUNK {
+                        self.keep_permission_cursor(
+                            key,
+                            channel,
+                            revision,
+                            &pair_key,
+                            Some(&lane_key),
+                            Some(&chain_key),
+                        );
+                        return Ok(false);
+                    }
+                    if examined_chains == PERMISSION_SCAN_CHUNK {
                         self.keep_permission_cursor(
                             key,
                             channel,
@@ -5368,7 +5452,7 @@ impl<'a> IndexBatch<'a> {
                     }
                 }
                 chain_cursor = None;
-                if examined_lanes == PERMISSION_PAIR_CHUNK {
+                if examined_lanes == PERMISSION_SCAN_CHUNK {
                     self.keep_permission_cursor(
                         key,
                         channel,
@@ -5384,11 +5468,23 @@ impl<'a> IndexBatch<'a> {
             // fingerprint only here, so a paused pair never skips its suffix.
             self.rows
                 .put(Table::Fingerprints, &pair_key, fingerprint.to_vec());
-            self.keep_permission_cursor(key, channel, revision, &pair_key, None, None);
+            last_completed = Some(pair_key.clone());
             pair_cursor = Some(pair_key);
             in_pair = false;
             lane_cursor = None;
             chain_cursor = None;
+        }
+        if let Some(pair) = last_completed {
+            let next = after(&pair);
+            if self
+                .rows
+                .range(Table::Fingerprints, &next, &end, 1)?
+                .is_empty()
+            {
+                self.rows.delete(Table::Fallout, key);
+                return Ok(true);
+            }
+            self.keep_permission_cursor(key, channel, revision, &pair, None, None);
         }
         Ok(false)
     }
@@ -7489,6 +7585,20 @@ pub(super) fn reconcile_permission_chunk(
         channels,
         settled: !pending,
     })
+}
+
+/// Test-only: forces the old Space-wide permission walk after the subject
+/// path has run, so a test can compare the rows both leave behind.
+#[cfg(test)]
+pub(super) fn force_space_wide_permission_walk(
+    app: &HubApp,
+    room_id: RoomId,
+) -> Result<(), ScopedRoomError> {
+    let mut batch = IndexBatch::new(app, room_id);
+    batch.defer_permission_scope(None, false)?;
+    app.store()
+        .commit_room_scoped_index_deferred(&batch.rows.into_delta(app))?;
+    Ok(())
 }
 
 /// How long a write reconciles the permission work it would wait on, chunk by
@@ -9850,6 +9960,25 @@ impl ScopedRoomUseCases {
         Ok(counted.saturating_add(late).min(cap))
     }
 
+    /// Whether `operation_id`'s create in `channel_id` mentions the reader, from the same
+    /// `Mentions` row the dashboard's `mention_count` counts. Kept for a locked page, whose
+    /// content the reader cannot see: a plain `@name` must still count as a mention.
+    pub fn message_mentions_reader(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        created_at_ms: u64,
+        operation_id: RoomOperationId,
+    ) -> Result<bool, ScopedRoomError> {
+        let topic = channel_topic(room_id, channel_id)?;
+        let key = mentions_key(topic, created_at_ms, operation_id);
+        Ok(self
+            .app
+            .store()
+            .room_scoped_index_get(Table::Mentions, &key)?
+            .is_some())
+    }
+
     /// P2.1 (ADR 0057 D10): how many of `channel_id`'s unread messages mention
     /// `local_account_id`, as this device's decrypt worker found them once
     /// (`super::derived`): those newer than the read marker and within
@@ -10116,6 +10245,7 @@ pub(super) struct IndexTestKnobs {
     upgrade_work: std::sync::atomic::AtomicUsize,
     permission_pairs: std::sync::atomic::AtomicUsize,
     permission_chains: std::sync::atomic::AtomicUsize,
+    permission_recomputes: std::sync::atomic::AtomicUsize,
     permission_rows: std::sync::atomic::AtomicUsize,
     /// Touch rows the index batches read (BE-09).
     touch_rows: std::sync::atomic::AtomicUsize,
@@ -10194,6 +10324,14 @@ impl IndexTestKnobs {
     fn note_permission_chains(&self, count: usize) {
         self.permission_chains
             .fetch_add(count, std::sync::atomic::Ordering::Relaxed);
+    }
+    fn note_permission_recompute(&self) {
+        self.permission_recomputes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    pub(super) fn take_permission_recomputes(&self) -> usize {
+        self.permission_recomputes
+            .swap(0, std::sync::atomic::Ordering::Relaxed)
     }
     pub(super) fn take_permission_pairs(&self) -> usize {
         self.permission_pairs

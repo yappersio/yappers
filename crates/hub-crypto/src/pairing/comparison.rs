@@ -16,10 +16,40 @@ use hub_core::{
 };
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-use crate::{CryptoError, PairingExporterSecret};
+use crate::{CryptoError, EntropySource, PairingExporterSecret};
 
 /// The exact number of words both people compare.
 pub const PAIRING_COMPARISON_WORDS: usize = 4;
+
+/// The 2048-word list the comparison words come from, for the D2 decoys.
+#[must_use]
+pub fn pairing_comparison_word_list() -> &'static [&'static str; 2048] {
+    bip39::Language::English.word_list()
+}
+
+/// Draws three decoys for one shown approval from the same word list, none of them a real
+/// word and none repeated. The random order of the seven candidates is the UI's.
+pub fn pairing_comparison_decoys<E: EntropySource>(
+    words: &[&str; PAIRING_COMPARISON_WORDS],
+    entropy: &mut E,
+) -> Result<[&'static str; 3], CryptoError> {
+    let list = pairing_comparison_word_list();
+    let mut decoys = ["", "", ""];
+    for slot in 0..decoys.len() {
+        loop {
+            let mut bytes = [0_u8; 8];
+            entropy.fill(&mut bytes)?;
+            // 2^64 is a multiple of 2048, so the draw is uniform.
+            let candidate = list[(u64::from_be_bytes(bytes) % list.len() as u64) as usize];
+            let repeated = decoys[..slot].contains(&candidate);
+            if !words.contains(&candidate) && !repeated {
+                decoys[slot] = candidate;
+                break;
+            }
+        }
+    }
+    Ok(decoys)
+}
 
 const COMMITMENT_CONTEXT: &str = "hub.pairing-comparison-commitment.v1";
 const COMMIT_DIGEST_CONTEXT: &str = "hub.pairing-comparison-commit-digest.v1";
@@ -329,6 +359,13 @@ mod tests {
         }
     }
 
+    fn invitation_transcript() -> PairingPreAuthorizationTranscript {
+        let mut transcript = transcript();
+        transcript.offer.mode = PairingMode::INVITATION;
+        transcript.challenge.mode = PairingMode::INVITATION;
+        transcript
+    }
+
     fn comparison_commit(
         transcript: &PairingPreAuthorizationTranscript,
         approver_nonce: PairingNonce,
@@ -428,6 +465,163 @@ mod tests {
                 .unwrap()
                 .as_bytes()),
             "961f676d67be79df874581cf949acb01bd87db2e86fb106f19ac33e95788d8b9"
+        );
+    }
+
+    #[test]
+    fn comparison_words_change_with_the_pairing_mode() {
+        let forward = transcript();
+        let invitation = invitation_transcript();
+        let (exporter, _, initiator_nonce, approver_nonce) = vector(&forward);
+        let forward_commit = comparison_commit(&forward, approver_nonce);
+        let invitation_commit = comparison_commit(&invitation, approver_nonce);
+        let forward_secret = secret(
+            &forward,
+            &exporter,
+            &forward_commit,
+            initiator_nonce,
+            approver_nonce,
+        );
+        let invitation_secret = secret(
+            &invitation,
+            &exporter,
+            &invitation_commit,
+            initiator_nonce,
+            approver_nonce,
+        );
+        assert_ne!(forward_secret.words(), invitation_secret.words());
+        assert_ne!(
+            derive_pairing_transcript_digest(&forward).unwrap(),
+            derive_pairing_transcript_digest(&invitation).unwrap()
+        );
+    }
+
+    #[test]
+    fn confirmation_does_not_open_across_pairing_modes() {
+        let forward = transcript();
+        let invitation = invitation_transcript();
+        let (exporter, _, initiator_nonce, approver_nonce) = vector(&forward);
+        let forward_secret = secret(
+            &forward,
+            &exporter,
+            &comparison_commit(&forward, approver_nonce),
+            initiator_nonce,
+            approver_nonce,
+        );
+        let invitation_secret = secret(
+            &invitation,
+            &exporter,
+            &comparison_commit(&invitation, approver_nonce),
+            initiator_nonce,
+            approver_nonce,
+        );
+        let forward_tag = forward_secret
+            .confirmation(PairingConfirmationRole::APPROVER, &forward)
+            .unwrap();
+        assert_eq!(
+            invitation_secret.verify_confirmation(
+                PairingConfirmationRole::APPROVER,
+                &invitation,
+                &forward_tag
+            ),
+            Err(CryptoError::PairingComparisonFailed)
+        );
+        let invitation_tag = invitation_secret
+            .confirmation(PairingConfirmationRole::APPROVER, &invitation)
+            .unwrap();
+        assert_eq!(
+            forward_secret.verify_confirmation(
+                PairingConfirmationRole::APPROVER,
+                &forward,
+                &invitation_tag
+            ),
+            Err(CryptoError::PairingComparisonFailed)
+        );
+    }
+
+    #[test]
+    #[ignore = "manual frozen invitation-comparison vector regeneration"]
+    fn print_invitation_comparison_vector() {
+        let transcript = invitation_transcript();
+        let (exporter, commit, initiator_nonce, approver_nonce) = vector(&transcript);
+        let secret = secret(
+            &transcript,
+            &exporter,
+            &commit,
+            initiator_nonce,
+            approver_nonce,
+        );
+        println!(
+            "T={}",
+            hex(derive_pairing_transcript_digest(&transcript)
+                .unwrap()
+                .as_bytes())
+        );
+        println!(
+            "commit={}",
+            hex(hub_core::codec::encode_canonical_body(&commit)
+                .unwrap()
+                .as_slice())
+        );
+        println!("S={}", hex(&secret.0));
+        println!("words={:?}", secret.words());
+        println!(
+            "approver={}",
+            hex(secret
+                .confirmation(PairingConfirmationRole::APPROVER, &transcript)
+                .unwrap()
+                .as_bytes())
+        );
+        println!(
+            "initiator={}",
+            hex(secret
+                .confirmation(PairingConfirmationRole::INITIATOR, &transcript)
+                .unwrap()
+                .as_bytes())
+        );
+    }
+
+    #[test]
+    fn comparison_vector_for_an_invitation_transcript_is_frozen() {
+        let transcript = invitation_transcript();
+        let (exporter, commit, initiator_nonce, approver_nonce) = vector(&transcript);
+        let secret = secret(
+            &transcript,
+            &exporter,
+            &commit,
+            initiator_nonce,
+            approver_nonce,
+        );
+        assert_eq!(
+            hex(derive_pairing_transcript_digest(&transcript)
+                .unwrap()
+                .as_bytes()),
+            "e49ae0ab4cf737f5a9f393d7585a0cb26940d075dcb839527ffdc5075573cfcd"
+        );
+        assert_eq!(
+            hex(hub_core::codec::encode_canonical_body(&commit)
+                .unwrap()
+                .as_slice()),
+            "0128282828282828282828282828282828e49ae0ab4cf737f5a9f393d7585a0cb26940d075dcb839527ffdc5075573cfcdc85740ad00f140c0cbed946e0462a4e32e1af3cdd88ccf331080b8b51803d7f500"
+        );
+        assert_eq!(
+            hex(&secret.0),
+            "cddcb6cb2107fba789868efe6d7a0168166e3c48730407a321f137b8f608bbd2"
+        );
+        assert_eq!(secret.words(), ["prevent", "school", "pistol", "galaxy"]);
+        assert_eq!(
+            hex(secret
+                .confirmation(PairingConfirmationRole::APPROVER, &transcript)
+                .unwrap()
+                .as_bytes()),
+            "18a421fe28dfe19911c4fb3dd1fa8006cde0dad15c2499aa47261f8bcab9a354"
+        );
+        assert_eq!(
+            hex(secret
+                .confirmation(PairingConfirmationRole::INITIATOR, &transcript)
+                .unwrap()
+                .as_bytes()),
+            "4547f5298ec543ba8eb18ae4acec987c912fd6566af0f33cee29757231a9042b"
         );
     }
 
@@ -579,6 +773,33 @@ mod tests {
             secret.verify_confirmation(PairingConfirmationRole::INITIATOR, &transcript, &approver),
             Err(CryptoError::PairingComparisonFailed)
         );
+    }
+
+    #[test]
+    fn comparison_decoys_are_three_distinct_words_outside_the_real_four() {
+        let transcript = transcript();
+        let (exporter, commit, initiator_nonce, approver_nonce) = vector(&transcript);
+        let words = secret(
+            &transcript,
+            &exporter,
+            &commit,
+            initiator_nonce,
+            approver_nonce,
+        )
+        .words();
+        let mut entropy = PatternEntropy(7);
+        for _ in 0..32 {
+            let decoys = pairing_comparison_decoys(&words, &mut entropy).unwrap();
+            assert_eq!(decoys.len(), 3);
+            for (index, decoy) in decoys.iter().enumerate() {
+                assert!(!words.contains(decoy), "a decoy must not be a real word");
+                assert!(
+                    !decoys[..index].contains(decoy),
+                    "the three decoys must be distinct"
+                );
+                assert!(pairing_comparison_word_list().contains(decoy));
+            }
+        }
     }
 
     #[test]

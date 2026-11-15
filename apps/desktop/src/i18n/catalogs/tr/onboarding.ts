@@ -151,6 +151,10 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   pairDeviceHeading: "Bu cihazı eşleştir",
   pairDeviceDetail:
     "Hesabının açık olduğu cihazla tara.",
+  scanCodeStep: "Diğer cihazındaki kodu tara. Orada: Ayarlar, Cihazlar, Cihaz eşleştir.",
+  enterOtherCode: "Diğer cihazındaki kodu gir",
+  showCodeInstead: "Bunun yerine kod göster",
+  reachingOtherDevice: "Diğer cihazına ulaşılıyor…",
   pairingQrCode: "Cihaz eşleştirme QR kodu",
   comparisonTitle: "Kelimeleri karşılaştır",
   comparisonJoinerStep: "Diğer cihazın dört kelime gösteriyor. Aynıysa devam et.",
@@ -212,6 +216,9 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
       case "words_mismatch":
       case "words_rejected":
       case "words_timed_out":
+      case "invitation_ended":
+      case "invitation_expired":
+      case "invitation_unreachable":
         return "Eşleştirme durduruldu";
       case "interrupted":
         return "Eşleştirme yarıda kaldı";

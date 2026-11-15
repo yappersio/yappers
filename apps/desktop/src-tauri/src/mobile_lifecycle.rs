@@ -10,6 +10,13 @@ pub fn install(_app: &mut App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// A phone has no tray: its webview is never put to sleep behind a hidden window, so there is no
+/// call or share state to watch (the desktop's P3 dormancy watch).
+pub(crate) fn spawn_dormancy_watch(_app: AppHandle) {}
+
+/// A phone's window is never hidden in a tray, so showing it needs no wake.
+pub(crate) fn mark_main_window_shown(_app: &AppHandle) {}
+
 pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     if let RunEvent::WindowEvent { event, .. } = &event {
@@ -17,6 +24,9 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
             match event {
                 tauri::WindowEvent::Suspended => {
                     state.foreground_changed(false);
+                    // #173 D5: the app going to the background closes the Locked chats session.
+                    state.chat_lock_close();
+                    crate::chat_lock_commands::emit_current(app);
                     let app = app.clone();
                     crate::crash_capture::spawn_blocking_logged(move || {
                         if let Some(state) = app.try_state::<DesktopState>() {
@@ -64,6 +74,9 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
         }
     }
     if matches!(event, RunEvent::Exit) {
+        // FT-08: the transfer service never outlives the app that owns the transfers.
+        #[cfg(target_os = "android")]
+        crate::android_background::stop_transfer_service();
         let Some(state) = app.try_state::<DesktopState>() else {
             return;
         };

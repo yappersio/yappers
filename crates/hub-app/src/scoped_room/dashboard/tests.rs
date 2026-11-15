@@ -295,6 +295,10 @@ fn pruning_retained_content_removes_its_dashboard_activity() {
             .create_space(device, "pruned dashboard", 1000)
             .unwrap()
             .room_id;
+        let keeper = rooms
+            .create_space(device, "unrelated dashboard", 5000)
+            .unwrap()
+            .room_id;
         let channel = rooms.create_channel(device, room, "general", 1100).unwrap();
         let mut sent = None;
         for n in 0..256u64 {
@@ -310,19 +314,26 @@ fn pruning_retained_content_removes_its_dashboard_activity() {
             .unwrap()
             .unwrap()
             .created_at_ms;
-        assert_eq!(
-            rooms.spaces_dashboard_for(device, &[room]).unwrap()[0].last_activity_ms,
-            Some(at)
-        );
+        let before = rooms.spaces_dashboard_for(device, &[room, keeper]).unwrap();
+        assert_eq!(before.len(), 2);
+        let settling = before
+            .iter()
+            .find(|space| space.room_id == room)
+            .expect("the Space to prune is listed")
+            .clone();
         rooms
             .prune_content(device, room, Some(&[channel]), at + 1, false, at + 2)
             .unwrap();
-        assert!(matches!(
-            rooms.spaces_dashboard_for(device, &[room]),
-            Err(ScopedProjectionError::Room(
-                super::super::ScopedRoomError::Pending { .. }
-            ))
-        ));
+        // A settling Space is served from its last entry; the other one is read.
+        let listed = rooms.spaces_dashboard_for(device, &[room, keeper]).unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(
+            listed
+                .iter()
+                .find(|space| space.room_id == room)
+                .expect("the settling Space keeps its last entry"),
+            &settling
+        );
         let key = hub_store::decrypt_queue_key(
             room,
             10,
@@ -338,13 +349,57 @@ fn pruning_retained_content_removes_its_dashboard_activity() {
             !cursor.is_empty(),
             "the bounded seek saves its cursor before yielding"
         );
+        // The serving half is proven above. Forget it so the final loop's
+        // unchanged "listed only once fresh" shape still watches the settle.
+        app.scoped_room_runtime
+            .dashboard
+            .lock()
+            .unwrap()
+            .forget_served(room);
         for _ in 0..100 {
             rooms.run_decrypt_chunk(device, room).unwrap();
-            if let Ok(dashboard) = rooms.spaces_dashboard_for(device, &[room]) {
-                assert_eq!(dashboard[0].last_activity_ms, None);
+            let dashboard = rooms.spaces_dashboard_for(device, &[room, keeper]).unwrap();
+            if let Some(dashboard) = dashboard.iter().find(|space| space.room_id == room) {
+                assert_eq!(dashboard.last_activity_ms, None);
                 return;
             }
         }
         panic!("pruned activity did not settle");
+    });
+}
+
+#[test]
+fn a_space_never_served_is_omitted_while_it_settles() {
+    with_account(|app, device| {
+        let rooms = app.scoped_rooms();
+        let room = rooms
+            .create_space(device, "settling dashboard", 1000)
+            .unwrap()
+            .room_id;
+        let keeper = rooms
+            .create_space(device, "listed dashboard", 5000)
+            .unwrap()
+            .room_id;
+        let channel = rooms.create_channel(device, room, "general", 1100).unwrap();
+        let mut sent = None;
+        for n in 0..256u64 {
+            sent = Some(
+                rooms
+                    .send_text(device, room, channel, "prune this activity", 1200 + n)
+                    .unwrap(),
+            );
+        }
+        let sent = sent.unwrap();
+        let at = rooms
+            .scoped_message_view(device, room, channel, sent.operation_id)
+            .unwrap()
+            .unwrap()
+            .created_at_ms;
+        rooms
+            .prune_content(device, room, Some(&[channel]), at + 1, false, at + 2)
+            .unwrap();
+        let listed = rooms.spaces_dashboard_for(device, &[room, keeper]).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].room_id, keeper);
     });
 }

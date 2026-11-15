@@ -256,6 +256,7 @@ export function createDirectMessageBackend(world, host, mock) {
       const oldest = page.at(-1);
       return {
         revision: host.revision(),
+        locked: false,
         messages: page.map((message) => messageView(args.peerAccountId, message)),
         nextBeforeSeq:
           oldest !== undefined && older.length > PAGE_SIZE ? String(oldest.seq) : null,
@@ -284,6 +285,7 @@ export function createDirectMessageBackend(world, host, mock) {
       const page = messages.slice(start, end).reverse();
       return {
         revision: host.revision(),
+        locked: false,
         messages: page.map((message) => messageView(args.peerAccountId, message)),
         nextBeforeSeq: start > 0 ? String(page.at(-1).seq) : null,
         readThroughSeq: readThroughSeq > 0 ? String(readThroughSeq) : null,

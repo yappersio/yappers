@@ -40,7 +40,7 @@ export function IOSQrScanButton({ kind, targetKey, disabled = false, onValue, au
     const owner = targetKey;
     const operationId = `qr-${Date.now()}-${++sequence}`;
     pending.current = operationId; setBusy(true); setError(null);
-    const title = kind === "friend" ? text.scanFriendTitle : kind === "space" ? text.scanSpaceTitle : text.scanPairTitle;
+    const title = kind === "friend" ? text.scanFriendTitle : kind === "space" ? text.scanSpaceTitle : kind === "join" ? text.scanJoinTitle : text.scanPairTitle;
     try {
       const reply = await requestAndroidNative<ScanReply>("qr.scan", { operationId, title, cancel: messages.common.cancel });
       if (pending.current !== operationId || current.current.targetKey !== owner || current.current.disabled) return;

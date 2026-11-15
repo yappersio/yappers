@@ -23,6 +23,8 @@ export interface MobileTabSearchProps {
   label: string;
   clearLabel: string;
   resultCountLabel?: string;
+  onSubmit?(value: string): void;
+  submitMode?: "live" | "enter";
 }
 
 /**
@@ -39,7 +41,7 @@ export function MobileTabHeader({ tab, search, action }: { tab: MobileTab; searc
   </>;
 }
 
-function MobileTabSearch({ value, onValueChange, label, clearLabel, resultCountLabel }: MobileTabSearchProps) {
+function MobileTabSearch({ value, onValueChange, label, clearLabel, resultCountLabel, onSubmit, submitMode }: MobileTabSearchProps) {
   const [open, setOpen] = useState(value !== "");
   const field = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -79,7 +81,7 @@ function MobileTabSearch({ value, onValueChange, label, clearLabel, resultCountL
   return <MobileHeaderSearch open={open} onClose={close}>
     {open ? <div ref={field} className="mobile-tab-search" onBlur={blur}>
       <HubSearchField value={value} onValueChange={onValueChange} label={label} placeholder={label} clearLabel={clearLabel}
-        resultCountLabel={resultCountLabel} />
+        resultCountLabel={resultCountLabel} onSubmit={onSubmit} submitMode={submitMode} />
     </div> : <HubIconButton ref={trigger} label={label} icon={<Search size={24} />} aria-expanded={false}
       data-mobile-action="search" onClick={expand} />}
   </MobileHeaderSearch>;

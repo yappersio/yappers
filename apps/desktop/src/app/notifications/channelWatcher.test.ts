@@ -4,6 +4,8 @@ import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import { CATCH_UP_DELAY_MS } from "../../features/messages/catchUpQueue";
 import { NOW, channelScope, createHarness, type Harness } from "./notificationHarness";
 import { GENERAL, RANDOM, SPACE, channelSummary, scopedMessage } from "./notificationFixtures";
+import { chatLockStore } from "../../features/chatLock/chatLockStore";
+import { enCatalog } from "../../i18n/catalogs/en";
 
 const KEY = (channelId = GENERAL) => `${SPACE}/${channelId}`;
 
@@ -16,6 +18,31 @@ async function arrive(harness: Harness, page: ScopedMessage[], channelId = GENER
   harness.world.pages.set(KEY(channelId), page);
   await harness.emit([channelScope(channelId)]);
 }
+
+describe("a locked group", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("keeps its notice content-free while the Locked view is open", async () => {
+    const harness = createHarness();
+    await harness.start();
+    harness.world.focused = false;
+    chatLockStore.getState().applyStatus({
+      canLock: true, deviceAuth: true, appPassword: false, entryVisible: true,
+      entryUnread: null, codeSet: false, locked: [`group:${SPACE}`], sessionOpen: true, seq: 20,
+    });
+    await arrive(harness, [fresh({ text: "MARKER secret" })]);
+    const shown = harness.notifier.show.mock.calls.at(-1)?.[0];
+    expect(shown?.title).not.toContain("Atlas");
+    expect(shown?.body).toBe(enCatalog.chatLock.noticeOne);
+    expect(JSON.stringify(shown)).not.toContain("MARKER");
+    chatLockStore.getState().applyStatus({
+      canLock: true, deviceAuth: true, appPassword: false, entryVisible: false,
+      entryUnread: null, codeSet: false, locked: [], sessionOpen: false, seq: 21,
+    });
+    harness.engine.stop();
+  });
+});
 
 describe("a full invalidation", () => {
   beforeEach(() => vi.useFakeTimers());

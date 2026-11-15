@@ -407,9 +407,14 @@ impl DesktopState {
                 DesktopStateError::ActivityProjection
             })?;
         let provider_items = self.recent_content_provider_activity(identity.account_id())?;
+        let blocked = self.chat_lock_blocked_targets();
         Ok(RecentActivityResponse {
             revision: self.revision.load(Ordering::Acquire),
-            items: items.into_iter().map(ActivityItemSnapshot::from).collect(),
+            items: items
+                .into_iter()
+                .filter(|item| !blocked.contains(&hub_store::ChatLockTarget::dm(item.peer_account)))
+                .map(ActivityItemSnapshot::from)
+                .collect(),
             provider_items,
         })
     }
@@ -482,11 +487,13 @@ impl DesktopState {
                 );
                 DesktopStateError::ActivityProjection
             })?;
+        let blocked = self.chat_lock_blocked_targets();
         Ok(ActivityPageResponse {
             revision: self.revision.load(Ordering::Acquire),
             items: page
                 .items
                 .into_iter()
+                .filter(|item| !blocked.contains(&hub_store::ChatLockTarget::dm(item.peer_account)))
                 .map(ActivityItemSnapshot::from)
                 .collect(),
             next_cursor: page.next_cursor.map(ActivityCursorSnapshot::from),

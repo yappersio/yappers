@@ -56,6 +56,12 @@ describe("unreadBadgeCount", () => {
     expect(badge({ directUnread: 2 }, [[SPACE, [channelSummary({ unreadCount: 3 })]]])).toBe(5);
   });
 
+  it("counts locked chats while their entry is visible and not at all when it is hidden", () => {
+    expect(badge({ directUnread: 5, lockedUnread: 4 })).toBe(5);
+    expect(badge({ directUnread: 5, lockedUnread: 4, lockedHidden: true })).toBe(1);
+    expect(badge({ directUnread: 3, lockedUnread: 9, lockedHidden: true })).toBe(0);
+  });
+
   it("leaves out a muted Space", () => {
     const count = badge({ preferences: preferences({ mutedSpaces: [SPACE] }) }, [
       [SPACE, [channelSummary({ unreadCount: 3 })]],

@@ -1,6 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { classifyScannedQr } from "./qrScanModel";
 
+describe("pairing code kind", () => {
+  it("classifies_hubjoin_only_for_kind_join", () => {
+    expect(classifyScannedQr("hubjoin:ybndrfg8", "join")).toBe("hubjoin:ybndrfg8");
+    expect(classifyScannedQr("hubjoin:ybndrfg8", "pair")).toBeNull();
+  });
+
+  it("classifies_hubpair_only_for_kind_pair", () => {
+    expect(classifyScannedQr("hubpair:ybndrfg8", "pair")).toBe("hubpair:ybndrfg8");
+    expect(classifyScannedQr("hubpair:ybndrfg8", "join")).toBeNull();
+  });
+});
+
 describe("QR destination isolation", () => {
   it("fills only the matching form for short codes and signed link envelopes", () => {
     // Friend and Space codes share one form: the backend tells them apart (`code_wrong_kind`).
@@ -21,6 +33,9 @@ describe("QR destination isolation", () => {
     expect(classifyScannedQr("yapjoin1:Abc_123", "space")).toBe("yapjoin1:Abc_123");
     expect(classifyScannedQr("yappers://spaces/join?link=yapjoin1%3AAbc_123", "space")).toBe("yapjoin1:Abc_123");
     expect(classifyScannedQr("hubpair:ybndrfg8", "pair")).toBe("hubpair:ybndrfg8");
+    expect(classifyScannedQr("hubjoin:ybndrfg8", "pair")).toBeNull();
+    expect(classifyScannedQr("hubjoin:ybndrfg8", "join")).toBe("hubjoin:ybndrfg8");
+    expect(classifyScannedQr("hubpair:ybndrfg8", "join")).toBeNull();
     // The phone takes as long a pairing code as the backend does.
     const longest = `hubpair:${"y".repeat(2_048)}`;
     expect(classifyScannedQr(longest, "pair")).toBe(longest);

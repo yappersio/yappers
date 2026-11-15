@@ -29,12 +29,19 @@ export function notificationCopy(locale: string): NotificationCopy {
   return (locale === "tr" ? tr : en).toast;
 }
 
+export interface ChatLockNoticeCopy {
+  noticeOne: string;
+  noticeMany: string;
+}
+
 export interface Notice {
   title: string;
   body: string;
   /** The conversation a click opens; none for a notice that names one, like the locked notice. */
   target?: NoticeTarget;
   history?: NotificationHistory;
+  /** #173: the chat is locked; the bell keeps no row and the OS notice is content-free. */
+  locked?: boolean;
 }
 
 /** The longest body, in characters; a system notification shows about three lines. */
@@ -112,4 +119,22 @@ export function friendAcceptedNotice(copy: NotificationCopy, name: string): Noti
 /** The one notice a locked app shows, whatever the news. */
 export function lockedNotice(copy: NotificationCopy): Notice {
   return { title: copy.lockedTitle, body: copy.lockedBody };
+}
+
+/** #173: the content-free notice a locked chat shows; `target` opens the gate prompt. */
+export function chatLockedNotice(
+  copy: NotificationCopy,
+  target?: Notice["target"],
+  words?: ChatLockNoticeCopy,
+): Notice {
+  const chatLockCopy = words ?? {
+    noticeOne: copy.newMessage,
+    noticeMany: copy.newMessages("{count}"),
+  };
+  return {
+    title: copy.lockedTitle,
+    body: chatLockCopy.noticeOne,
+    target,
+    locked: true,
+  };
 }

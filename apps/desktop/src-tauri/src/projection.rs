@@ -28,6 +28,8 @@ pub struct ReadyAccountSnapshot {
     pub restored_at_ms: Option<u64>,
     /// T49: the words the approving device is comparing, or null.
     pub pairing_approval: Option<ApproverComparisonSnapshot>,
+    /// #79: the `hubjoin:` code this device shows, or null.
+    pub pairing_invitation: Option<crate::state::PairingInvitationSnapshot>,
 }
 
 #[derive(Debug, Serialize)]
@@ -35,10 +37,22 @@ pub struct ReadyAccountSnapshot {
 pub struct ApproverComparisonSnapshot {
     pub session_id: String,
     pub words: [String; 4],
+    /// D2: three same-list decoys for a code this device showed; `None` for a scanned code.
+    pub decoys: Option<[String; 3]>,
     pub account_id: String,
     pub display_name: Option<String>,
     pub expires_at_ms: u64,
     pub confirmed: bool,
+}
+
+impl ReadyAccountSnapshot {
+    /// The hex ids of accepted contacts, for the chat-lock list's stale-row read.
+    pub(crate) fn accepted_contact_ids(&self) -> impl Iterator<Item = &str> {
+        self.contacts
+            .iter()
+            .filter(|contact| matches!(contact.state, ContactSnapshotState::Accepted))
+            .map(|contact| contact.account_id.as_str())
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -147,6 +161,7 @@ pub fn ready_account_snapshot(
     friend_invite: Option<String>,
     device_book: &DeviceBook,
     pairing_approval: Option<ApproverComparisonSnapshot>,
+    pairing_invitation: Option<crate::state::PairingInvitationSnapshot>,
 ) -> Result<ReadyAccountSnapshot, DesktopStateError> {
     let projection = app
         .project_ready_account(identity.account_id(), now_ms)
@@ -209,6 +224,7 @@ pub fn ready_account_snapshot(
         friend_invite,
         backup_pending,
         pairing_approval,
+        pairing_invitation,
     );
     // #182: the one-line "Older messages aren't on this device" hint reads this mark.
     snapshot.restored_at_ms = app.account_restored_at_ms();
@@ -241,6 +257,7 @@ fn map_projection(
     friend_invite: Option<String>,
     backup_pending: bool,
     pairing_approval: Option<ApproverComparisonSnapshot>,
+    pairing_invitation: Option<crate::state::PairingInvitationSnapshot>,
 ) -> ReadyAccountSnapshot {
     ReadyAccountSnapshot {
         account_id: encode_id(identity.account_id().as_bytes()),
@@ -317,6 +334,7 @@ fn map_projection(
         is_admin,
         backup_pending,
         pairing_approval,
+        pairing_invitation,
         mailbox_recovery: None,
     }
 }

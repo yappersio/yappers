@@ -28,6 +28,8 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "app_unlock_biometric",
     "attachment_download_progress",
     "cancel_link_image",
+    "chat_lock_close",
+    "chat_lock_status",
     "clear_system_notifications",
     "connection_privacy_get",
     "contact_presence",
@@ -170,6 +172,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "answer_pairing_words",
     "apply_server_link",
     "approve_pairing",
+    "show_pairing_code",
     "ask_friend_for_restore_backup",
     "attachment_content_safety",
     "attachment_reveal_saved",
@@ -184,7 +187,15 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "block_contact",
     "cancel_delivery",
     "cancel_device_pairing",
+    "cancel_pairing_code",
     "cancel_update",
+    "chat_lock_open",
+    "chat_lock_open_with_code",
+    "chat_lock_reset_code",
+    "chat_lock_touch",
+    "chat_lock_set",
+    "chat_lock_set_code",
+    "chat_lock_set_entry_hidden",
     "check_mailbox_change",
     "clear_content_cache",
     "clear_conversation_history",
@@ -425,6 +436,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "stage_restore_account_backup",
     "start_account_restore_empty",
     "start_device_pairing",
+    "start_device_pairing_from_code",
     "storage_compaction_status",
     "submit_private_report",
     "test_mailbox",
@@ -470,7 +482,11 @@ mod tests {
             .find("generate_handler![")
             .expect("lib.rs registers its commands");
         let body = &source[start + "generate_handler![".len()..];
-        let body = &body[..body.find("]))").expect("the list ends")];
+        let body = body
+            .lines()
+            .take_while(|line| line.trim() != "],")
+            .collect::<Vec<_>>()
+            .join("\n");
         body.lines()
             .map(str::trim)
             .filter(|line| !line.is_empty() && !line.starts_with("//") && !line.starts_with('#'))

@@ -75,8 +75,11 @@ impl HubApp {
         now_ms: u64,
         entropy: &mut E,
     ) -> Result<PreparedPairingTranscript, PairingRuntimeError> {
-        qr.validate_shape()?;
-        if qr.offer.mode != PairingMode::QR || now_ms >= qr.offer.expires_at_ms {
+        qr.validate_offer_shape()?;
+        if !matches!(qr.offer.mode, PairingMode::QR | PairingMode::INVITATION) {
+            return Err(PairingRuntimeError::InvalidPairingMode);
+        }
+        if now_ms >= qr.offer.expires_at_ms {
             return Err(PairingRuntimeError::ExpiredOffer);
         }
         let minimum_selection_expires_at_ms = now_ms
@@ -114,7 +117,7 @@ impl HubApp {
         let exchange = authority.for_pairing(device, qr.offer.session_id)?;
         let challenge = PairingApproverChallenge {
             version: WireVersion::new(),
-            mode: PairingMode::QR,
+            mode: qr.offer.mode,
             session_id: qr.offer.session_id,
             requested_account_id: identity.account_id(),
             approver_endpoint_id: identity.iroh_endpoint_id(),
@@ -178,6 +181,10 @@ fn pairing_targets(
 pub enum PairingRuntimeError {
     #[error("pairing offer is expired")]
     ExpiredOffer,
+    #[error("pairing offer mode does not match the code's origin")]
+    InvalidPairingMode,
+    #[error("pairing offer is for another invitation")]
+    InvitationSessionMismatch,
     #[error("local approver device is not active in the current manifest")]
     ApproverNotActive,
     #[error("local approver keys or endpoint do not match the current manifest")]

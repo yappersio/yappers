@@ -47,7 +47,9 @@ pub async fn reveal_recovery_words(
     state: State<'_, DesktopState>,
 ) -> Result<hub_app::RecoveryWords, CommandError> {
     state
-        .reveal_recovery_words(password, move || confirm_reveal(app, language))
+        .reveal_recovery_words(password, language.presence_reason(), move || {
+            confirm_reveal(app, language)
+        })
         .await
 }
 
@@ -60,6 +62,14 @@ pub enum RecoveryConfirmLocale {
 }
 
 impl RecoveryConfirmLocale {
+    /// The reason a platform user-presence prompt shows.
+    const fn presence_reason(self) -> &'static str {
+        match self {
+            Self::En => "Show your account recovery words.",
+            Self::Tr => "Hesabının kurtarma kelimelerini göster.",
+        }
+    }
+
     /// Title, text, confirm button, cancel button.
     #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
     const fn copy(self) -> (&'static str, &'static str, &'static str, &'static str) {
@@ -189,6 +199,8 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::PairingWordsRejected => "pairing_words_rejected",
             DesktopStateError::PairingWordsTimedOut => "pairing_words_timed_out",
             DesktopStateError::PairingCodeUsed => "pairing_code_used",
+            DesktopStateError::PairingCodeForNewDevice => "pairing_code_for_new_device",
+            DesktopStateError::PairingCodeForExistingDevice => "pairing_code_for_existing_device",
             DesktopStateError::PairingDeviceLimit => "pairing_device_limit",
             DesktopStateError::PairingInProgress => "pairing_in_progress",
             DesktopStateError::PairingNotActive => "pairing_not_active",
@@ -1278,6 +1290,8 @@ pub async fn approve_pairing(
     state: State<'_, DesktopState>,
 ) -> Result<ApprovedPairingResponse, CommandError> {
     let result = state.approve_pairing(pairing_code).await;
+    // `approve_pairing` ends any shown code first; its capture exclusion is gone either way.
+    restore_pairing_code_capture(&app, &state);
     match result {
         Ok(response) => {
             emit_revision(&app, response.revision());
@@ -1288,6 +1302,101 @@ pub async fn approve_pairing(
             Err(error.into())
         }
     }
+}
+
+/// D3: keep the shown `hubjoin:` code out of screenshots and screen capture where the OS
+/// allows it. macOS and iOS are best effort through the app's content protection.
+fn set_pairing_code_capture(app: &AppHandle, protected: bool) {
+    #[cfg(any(windows, target_os = "macos"))]
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_content_protected(protected);
+    }
+    #[cfg(target_os = "android")]
+    crate::android_background::secure_window(protected);
+    #[cfg(target_os = "ios")]
+    crate::mirror_privacy_cover(protected);
+    let _ = (app, protected);
+}
+
+/// L10: after the shown code is gone, restore the standing privacy cover. On a phone it is
+/// the app-password setting (`mirror_privacy_cover(status.password_set())`); the desktop
+/// capture exclusion is off because nothing else uses it.
+pub(crate) fn restore_pairing_code_capture(app: &AppHandle, state: &DesktopState) {
+    #[cfg(any(windows, target_os = "macos"))]
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_content_protected(false);
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let covered = state
+            .app_lock_status()
+            .is_ok_and(|status| status.password_set());
+        #[cfg(target_os = "android")]
+        crate::android_background::secure_window(covered);
+        #[cfg(target_os = "ios")]
+        crate::mirror_privacy_cover(covered);
+    }
+    let _ = (app, state);
+}
+#[tauri::command]
+pub async fn show_pairing_code(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<AppSnapshot, CommandError> {
+    let (snapshot, handle, session_id) = state
+        .begin_pairing_invitation()
+        .await
+        .map_err(CommandError::from)?;
+    set_pairing_code_capture(&app, true);
+    let task_app = app.clone();
+    let task = tokio::spawn(async move {
+        let state = task_app.state::<DesktopState>();
+        let result = state
+            .drive_pairing_invitation(handle, session_id, |update| {
+                emit_revision(&task_app, update.revision());
+                if matches!(update, crate::state::PairingInvitationUpdate::Claimed(_)) {
+                    restore_pairing_code_capture(&task_app, &state);
+                }
+            })
+            .await;
+        restore_pairing_code_capture(&task_app, &state);
+        let _ = result;
+    });
+    state.set_pairing_invitation_task(task);
+    emit_revision(&app, snapshot.revision());
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub async fn cancel_pairing_code(
+    session_id: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<AppSnapshot, CommandError> {
+    let session_id =
+        crate::state::parse_pairing_session_id(&session_id).map_err(CommandError::from)?;
+    let snapshot = state
+        .cancel_pairing_invitation(session_id)
+        .map_err(CommandError::from)?;
+    restore_pairing_code_capture(&app, &state);
+    emit_revision(&app, snapshot.revision());
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub async fn start_device_pairing_from_code(
+    pairing_code: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<AppSnapshot, CommandError> {
+    let started = match state.start_device_pairing_from_code(pairing_code).await {
+        Ok(started) => started,
+        Err(error) => {
+            emit_failed(&app, &state);
+            return Err(error.into());
+        }
+    };
+    Ok(spawn_joiner_pairing(app, started))
 }
 
 #[tauri::command]

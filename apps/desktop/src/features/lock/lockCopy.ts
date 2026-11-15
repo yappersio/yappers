@@ -7,13 +7,23 @@ import type { MessageCatalog } from "../../i18n/types";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 let current: MessageCatalog["lock"] = enCatalog.lock;
+let currentChatLock: MessageCatalog["chatLock"] = enCatalog.chatLock;
 
-export function setLockCopy(copy: MessageCatalog["lock"]): void {
+export function setLockCopy(
+  copy: MessageCatalog["lock"],
+  chatLock: MessageCatalog["chatLock"] = enCatalog.chatLock,
+): void {
   current = copy;
+  currentChatLock = chatLock;
 }
 
 export function lockCopy(): MessageCatalog["lock"] {
   return platformLockCopy(current);
+}
+
+/** The chat-lock words a non-component action needs (removing the password unlocks its chats). */
+export function chatLockCopy(): MessageCatalog["chatLock"] {
+  return currentChatLock;
 }
 
 export function platformLockCopy(copy: MessageCatalog["lock"], mobile = isMobileRuntime()): MessageCatalog["lock"] {

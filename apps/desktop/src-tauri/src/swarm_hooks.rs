@@ -198,6 +198,31 @@ pub async fn start_device_pairing(
     Ok(spawn_joiner_pairing(state, started))
 }
 
+/// #79: opens this device's `hubjoin:` code and drives the claimed approval.
+pub async fn show_pairing_code(
+    state: &Arc<DesktopState>,
+) -> Result<AppSnapshot, DesktopStateError> {
+    let (snapshot, handle, session_id) = state.begin_pairing_invitation().await?;
+    let driving = Arc::clone(state);
+    tokio::spawn(async move {
+        let _ = driving
+            .drive_pairing_invitation(handle, session_id, |_| {})
+            .await;
+    });
+    Ok(snapshot)
+}
+
+/// #79: starts the join from another device's `hubjoin:` code.
+pub async fn start_device_pairing_from_code(
+    state: &Arc<DesktopState>,
+    code: &str,
+) -> Result<AppSnapshot, DesktopStateError> {
+    let started = state
+        .start_device_pairing_from_code(code.to_owned())
+        .await?;
+    Ok(spawn_joiner_pairing(state, started))
+}
+
 /// `commands::resume_device_pairing`: resumes the pairing a restart
 /// interrupted (`session_id` as the snapshot's pairing names it), running it
 /// as `start_device_pairing` does.

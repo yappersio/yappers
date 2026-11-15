@@ -663,6 +663,8 @@ export function rowContent(
       return { kind: "deleted", label: text.deletedMessage };
     case "malformed":
       return { kind: "malformed", label: text.malformedMessage };
+    case "locked":
+      return { kind: "contentPending", label: text.contentPendingMessage };
   }
 }
 
