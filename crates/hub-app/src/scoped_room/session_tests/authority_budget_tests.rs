@@ -382,17 +382,16 @@ async fn a_refused_initiator_reads_busy_and_its_retry_after() {
     let room_id = joined_space(&owner, &member);
     // The whole budget held elsewhere, small lane included.
     let budget = owner.app.scoped_room_runtime.authority_reception();
-    let fillers = (0..=17_u8)
+    // Small closures from as many peers as the budget holds, so it stays full whatever its
+    // size, lanes or per-peer share.
+    let fillers = (0..AUTHORITY_RECEPTION_BUDGET_BYTES / AUTHORITY_SMALL_CLOSURE_BYTES)
         .map(|index| {
-            let bytes = match index {
-                0 => 64 * MIB,
-                1 => 16 * MIB,
-                _ => MIB,
-            };
+            let mut peer = [0xf0_u8; 32];
+            peer[..8].copy_from_slice(&index.to_be_bytes());
             budget
                 .try_reserve(
-                    hub_core::ids::IrohEndpointId::from_bytes([index; 32]),
-                    bytes,
+                    hub_core::ids::IrohEndpointId::from_bytes(peer),
+                    AUTHORITY_SMALL_CLOSURE_BYTES,
                 )
                 .expect("an empty budget takes it")
         })
