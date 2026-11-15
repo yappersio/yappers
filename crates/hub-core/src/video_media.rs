@@ -503,10 +503,7 @@ impl StreamReport {
         if self.generation == 0 {
             return Err(VideoShapeError::ZeroGeneration);
         }
-        if self.interval_ms == 0
-            || self.late_frames > self.received_frames
-            || self.decoded_frames > self.received_frames
-        {
+        if self.interval_ms == 0 {
             return Err(VideoShapeError::InvalidReport);
         }
         if self.ext.encoded_len() > SMALL_EXTENSION_BYTES {

@@ -656,13 +656,6 @@ fn stream_controls_reject_what_does_not_fit_the_encoding() {
                 ..info()
             },
         },
-        StreamControl::Report {
-            track: TrackKind::CAMERA,
-            report: StreamReport {
-                late_frames: 31,
-                ..report()
-            },
-        },
         StreamControl::Serving {
             track: TrackKind::CAMERA,
             serving: StreamServing {
@@ -1503,6 +1496,28 @@ fn an_encoding_region_is_nested_even_and_critical_alike() {
     ));
 }
 
+/// A draining decoder queue may decode more frames than one interval
+/// received, and late frames may exceed them too; both round-trip.
+#[test]
+fn a_report_of_more_late_or_decoded_frames_round_trips() {
+    let report = StreamReport {
+        received_frames: 10,
+        late_frames: 12,
+        decoded_frames: 15,
+        ..report()
+    };
+    assert_eq!(report.validate_shape(), Ok(()));
+    let control = StreamControl::Report {
+        track: TrackKind::SCREEN,
+        report,
+    };
+    let encoded = encode_canonical_body(&control).unwrap();
+    assert_eq!(
+        decode_canonical_body::<StreamControl>(&encoded).unwrap(),
+        control
+    );
+}
+
 /// MD-08: delay and frozen time are carried in the report and do not change
 /// its shape rules; a maximal report still fits the control bound.
 #[test]
@@ -1529,21 +1544,16 @@ fn a_report_carries_delay_and_freeze_inside_the_control_bound() {
     };
     assert_eq!(report.delay_ms, u16::MAX);
     assert_eq!(report.frozen_ms, u16::MAX);
-    // Shape stays about the interval and the frame counts.
-    for broken in [
+    // Shape stays about the interval; the frame counts may exceed what one
+    // interval received.
+    assert!(
         StreamReport {
             interval_ms: 0,
             ..report.clone()
-        },
-        StreamReport {
-            received_frames: 10,
-            decoded_frames: 11,
-            late_frames: 0,
-            ..report.clone()
-        },
-    ] {
-        assert!(broken.validate_shape().is_err());
-    }
+        }
+        .validate_shape()
+        .is_err()
+    );
     assert!(
         StreamReport {
             delay_ms: u16::MAX,
