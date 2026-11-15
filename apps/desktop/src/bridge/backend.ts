@@ -109,6 +109,15 @@ export interface PairingApprovalSnapshot {
   confirmed: boolean;
 }
 
+/** #79: the `hubjoin:` code this existing device shows and its claim state. */
+export interface PairingInvitationSnapshot {
+  sessionId: string;
+  state: "shown" | "connecting" | "approved" | "failed";
+  pairingCode: string | null;
+  expiresAtMs: number;
+  errorCode: string | null;
+}
+
 export type AccountSnapshot =
   | { state: "uninitialized"; pairing: JoinerPairingSnapshot | null }
   | {
@@ -126,6 +135,8 @@ export type AccountSnapshot =
       mailboxRecovery?: MailboxRecovery | null;
       /** T49: the words this approving device is comparing, or null. */
       pairingApproval?: PairingApprovalSnapshot | null;
+      /** #79: the `hubjoin:` code this device shows, or null. */
+      pairingInvitation?: PairingInvitationSnapshot | null;
     }
   | {
       state: "recovery_required";
@@ -151,6 +162,7 @@ export type JoinerPairingSnapshot = { session_id: string } & (
       expires_at_ms: number;
       confirmed: boolean;
     }
+  | { state: "connecting" }
   | { state: "catching_up" }
   | { state: "installing" }
   | { state: "cancelling" }
@@ -175,6 +187,9 @@ export type PairingFailure =
   | "words_mismatch"
   | "words_rejected"
   | "words_timed_out"
+  | "invitation_ended"
+  | "invitation_expired"
+  | "invitation_unreachable"
   | "interrupted"
   | "sync_refused"
   | "failed";
@@ -650,6 +665,19 @@ export function abandonAccountRestore(): Promise<AppSnapshot> {
 
 export function startDevicePairing(): Promise<AppSnapshot> {
   return invoke<unknown>("start_device_pairing").then(parseAppSnapshot);
+}
+
+export function startDevicePairingFromCode(pairingCode: string): Promise<AppSnapshot> {
+  return invoke<unknown>("start_device_pairing_from_code", { pairingCode })
+    .then(parseAppSnapshot);
+}
+
+export function showPairingCode(): Promise<AppSnapshot> {
+  return invoke<unknown>("show_pairing_code").then(parseAppSnapshot);
+}
+
+export function cancelPairingCode(sessionId: string): Promise<AppSnapshot> {
+  return invoke<unknown>("cancel_pairing_code", { sessionId }).then(parseAppSnapshot);
 }
 
 export function resumeDevicePairing(sessionId: string): Promise<AppSnapshot> {

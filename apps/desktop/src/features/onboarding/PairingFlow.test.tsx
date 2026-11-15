@@ -16,6 +16,7 @@ function render(pairing: JoinerPairingSnapshot, pending = false): string {
         onRetry={() => {}}
         onResume={() => {}}
         onAnswerWords={() => {}}
+        onStartFromCode={() => {}}
       />
     </I18nProvider>,
   );
@@ -66,6 +67,12 @@ describe("interrupted pairing", () => {
 });
 
 describe("pairing progress", () => {
+  it("shows the reverse join connecting before the words", () => {
+    const html = render({ session_id: "s", state: "connecting" });
+    expect(html).toContain("Reaching your other device");
+    expect(buttons(html)).toHaveLength(1);
+  });
+
   it("plays the shared status animation with Cancel while catching up", () => {
     const html = render({ session_id: "s", state: "catching_up" });
     expect(html).toMatch(/data-scope="status" data-part="stage" data-state="running"/);

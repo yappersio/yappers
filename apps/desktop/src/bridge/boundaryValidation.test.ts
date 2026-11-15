@@ -91,11 +91,15 @@ it("validates nested ready-account data and optional device flags", () => {
   const account = { ...snapshotFixture.account, contacts: [contact],
     profile: { ...contact.profile, revision: 0 }, devices: { manifestId: "c".repeat(64), items: [device] },
     pairingApproval: { sessionId: "e".repeat(32), words: ["merge", "live", "lumber", "hard"],
-      accountId: "a".repeat(64), displayName: "Alice", expiresAtMs: 1, confirmed: true } };
+      accountId: "a".repeat(64), displayName: "Alice", expiresAtMs: 1, confirmed: true },
+    pairingInvitation: { sessionId: "e".repeat(32), state: "shown", pairingCode: "hubjoin:ybndrfg8",
+      expiresAtMs: 1, errorCode: null } };
   const value = { ...snapshotFixture, account };
   expect(parseAppSnapshot(value)).toEqual(value);
   expect(() => parseAppSnapshot({ ...value,
     account: { ...account, pairingApproval: { ...account.pairingApproval, words: ["one"] } } })).toThrow();
+  expect(() => parseAppSnapshot({ ...value,
+    account: { ...account, pairingInvitation: { ...account.pairingInvitation, state: "waiting" } } })).toThrow();
   for (const patch of [{ contacts: [{}] }, { profile: { ...account.profile, revision: null } },
     { devices: { ...account.devices, items: [{ ...device, deviceGeneration: 0 }] } },
     { devices: { ...account.devices, items: [{ ...device, inactive: "yes" }] } },
@@ -113,7 +117,7 @@ it("accepts all pairing phases and rejects missing phase payloads", () => {
     { session_id: "1", state: "comparing", words: ["merge", "live", "lumber", "hard"],
       approver_account_id: "a".repeat(64), approver_display_name: null, expires_at_ms: 1,
       confirmed: false },
-    ...["catching_up", "installing", "cancelling"].map((state) => ({ session_id: "1", state })),
+    ...["connecting", "catching_up", "installing", "cancelling"].map((state) => ({ session_id: "1", state })),
     { session_id: "1", state: "recovery", reason: "interrupted", history_unavailable: true, bootstrap_pending: false },
     { session_id: "1", state: "discard_required", reason: "failed", discard_started: false },
     { session_id: "1", state: "failed", reason: "device_limit" }];

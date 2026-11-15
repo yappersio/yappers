@@ -6,7 +6,7 @@ export const snapshotFixture: AppSnapshot = {
     contentStorageDegraded: false, network: { state: "waiting_for_account" } },
   account: { state: "ready", accountId: "a".repeat(64), deviceId: "b".repeat(64), deviceGeneration: 1,
     profile: null, friendInvite: null, contacts: [], devices: { manifestId: "c".repeat(64), items: [] },
-    isAdmin: true, backupPending: true, pairingApproval: null },
+    isAdmin: true, backupPending: true, pairingApproval: null, pairingInvitation: null },
 };
 export const packetFixture: PacketDeliveryResponse = {
   revision: 7, snapshot: null, accountId: "a".repeat(64), peerAccountId: "b".repeat(64),
