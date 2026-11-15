@@ -196,6 +196,8 @@ export function createDirectMessageBackend(
 
 export interface PreviewInstallOptions {
   scenario: PreviewScenarioName;
+  /** The catalogue id the URL named, for fixtures that answer one scenario's own commands. */
+  previewId?: string | null;
   /** Overrides the scenario's read delay; `null` keeps it. */
   delayMs: number | null;
   /** Keeps the real clock instead of anchoring it at `BASE_TIME_MS`. */
