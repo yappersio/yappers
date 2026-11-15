@@ -205,7 +205,7 @@ async fn pair(approver: &mut Device, joiner: &mut Device) {
     )
     .await
     .unwrap();
-    let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
+    let qr = decode_pairing_qr(pending.pairing_code().expect("forward pairing code")).unwrap();
     let joining = tokio::spawn(pairing_match::complete_matching(pending));
     approver
         .network()

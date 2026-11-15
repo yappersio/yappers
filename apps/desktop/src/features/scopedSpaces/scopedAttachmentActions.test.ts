@@ -140,6 +140,7 @@ describe("sendScopedAttachmentsAction", () => {
       { selectionToken: "tok-1", generation: 1 },
       null,
       [],
+      [],
     );
     expect(result).toEqual({ ok: true });
   });
@@ -159,6 +160,7 @@ describe("sendScopedAttachmentsAction", () => {
       { selectionToken: "tok-1", generation: 1 },
       answered,
       [],
+      [],
     );
   });
 
@@ -175,6 +177,7 @@ describe("sendScopedAttachmentsAction", () => {
       null,
       expect.objectContaining({ selectionToken: "tok-1" }),
       null,
+      [],
       [],
     );
   });
@@ -196,6 +199,7 @@ describe("sendScopedAttachmentsAction", () => {
       { selectionToken: "tok-1", generation: 0 },
       null,
       [mentioned],
+      [],
     );
   });
 
@@ -257,6 +261,7 @@ describe("attach -> remove -> send (the composer's own full sequence)", () => {
       "caption",
       { selectionToken: "tok-1", generation: 1 },
       null,
+      [],
       [],
     );
     expect(sendOutcome).toEqual({ ok: true });

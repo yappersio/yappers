@@ -82,6 +82,123 @@
     gap: var(--hub-space-2);
   }
 
+  /*
+   * D2: the approver's word picker fills the same fixed stage box as the comparison words.
+   * The seven candidates wrap in the centre, the two answers sit under them, and the dialog
+   * footer stays hidden while the picker shows.
+   */
+  .hub-scope-pairing.hub-part-word-pick {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: auto minmax(min-content, 1fr) auto;
+    gap: var(--hub-space-2);
+    block-size: 100%;
+    min-block-size: 0;
+    padding: var(--hub-space-2) var(--hub-space-3);
+    overflow-y: auto;
+    color: var(--hub-text-primary);
+    text-align: start;
+  }
+
+  .hub-scope-pairing.hub-part-word-pick > p,
+  .hub-scope-pairing.hub-part-word-pick > ul {
+    grid-column: 1 / -1;
+  }
+
+  .hub-scope-pairing.hub-part-word-pick > p {
+    margin: var(--hub-space-1) 0 0;
+    color: var(--hub-text-secondary);
+    font: var(--hub-type-caption);
+  }
+
+  .hub-scope-pairing.hub-part-word-pick > ul {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    align-content: center;
+    gap: var(--hub-space-2);
+    min-block-size: 0;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    overflow-y: auto;
+  }
+
+  .hub-scope-pairing.hub-part-word-pick > ul > li {
+    display: flex;
+    min-inline-size: 0;
+  }
+
+  .hub-scope-pairing.hub-part-word-pick > ul > li > button {
+    inline-size: 100%;
+    min-inline-size: 0;
+    justify-content: center;
+    padding-inline: var(--hub-space-1);
+    font: var(--hub-type-caption);
+  }
+
+  .hub-scope-pairing.hub-part-word-pick > .hub-scope-button[data-size] {
+    grid-row: 3;
+    justify-self: stretch;
+    padding-inline: var(--hub-space-2);
+    font: var(--hub-type-caption);
+  }
+
+  .hub-scope-pairing.hub-part-word-pick > .hub-scope-button[data-variant="secondary"] {
+    grid-column: 1;
+  }
+
+  .hub-scope-pairing.hub-part-word-pick > .hub-scope-button[data-variant="primary"] {
+    grid-column: 2;
+  }
+
+  @media (max-width: 480px) {
+    .hub-scope-pairing.hub-part-word-pick {
+      gap: var(--hub-space-1);
+      padding: var(--hub-space-1) var(--hub-space-2);
+    }
+
+    .hub-scope-pairing.hub-part-word-pick > ul {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: var(--hub-space-1);
+    }
+
+    .hub-scope-pairing.hub-part-word-pick
+      > ul
+      > li
+      > .hub-scope-button[data-size] {
+      padding-inline: 2px;
+      font: var(--hub-type-micro);
+    }
+
+    .hub-scope-pairing.hub-part-word-pick
+      > ul
+      > li
+      > .hub-scope-button[data-size]
+      [data-part="label"] {
+      font: var(--hub-type-micro);
+    }
+  }
+
+  @media (max-width: 360px) {
+    .hub-scope-pairing.hub-part-word-pick
+      > ul
+      > li
+      > .hub-scope-button[data-size] {
+      padding-inline: 0;
+      font-size: 9px;
+      letter-spacing: 0;
+    }
+
+    .hub-scope-pairing.hub-part-word-pick
+      > ul
+      > li
+      > .hub-scope-button[data-size]
+      [data-part="label"] {
+      font-size: 9px;
+      letter-spacing: 0;
+    }
+  }
+
   @media (max-width: 480px) {
     .hub-scope-pairing.hub-part-comparison {
       gap: var(--hub-space-1);
@@ -144,7 +261,7 @@
 @layer hub.mobile {
   @media (max-width: 360px) {
     :root[data-mobile-runtime]
-      .hub-scope-dialog:has(.hub-scope-pairing.hub-part-comparison)
+      .hub-scope-dialog:has(.hub-scope-pairing.hub-part-comparison, .hub-scope-pairing.hub-part-word-pick)
       .hub-scope-dialog.hub-part-title {
       overflow: visible;
       font-size: var(--hub-type-panel-size);

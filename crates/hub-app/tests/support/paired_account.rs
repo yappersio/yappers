@@ -31,7 +31,10 @@ pub(super) async fn join(
         )
         .await
         .unwrap();
-        let qr = hub_core::pairing_code::decode_pairing_qr(pending.pairing_code()).unwrap();
+        let qr = hub_core::pairing_code::decode_pairing_qr(
+            pending.pairing_code().expect("forward pairing code"),
+        )
+        .unwrap();
         let joined = tokio::spawn(pairing_match::complete_matching(pending));
         let now = hub_core::time::unix_now_ms_saturating();
         let node = owner

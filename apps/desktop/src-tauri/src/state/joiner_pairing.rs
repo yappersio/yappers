@@ -243,6 +243,8 @@ pub(super) struct ComparingWords {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ActivePairingStage {
     Waiting,
+    /// #79: a code-based join is delivering its offer; it shows no code.
+    Connecting,
     Comparing,
     CatchingUp,
     Installing,
@@ -307,7 +309,9 @@ impl DesktopState {
         match start_result {
             Ok(pending) => {
                 let session_id = pending.session_id();
-                let pairing_code = Zeroizing::new(pending.pairing_code().to_owned());
+                let pairing_code = pending
+                    .pairing_code()
+                    .map(|code| Zeroizing::new(code.to_owned()));
                 let expires_at_ms = pending.expires_at_ms();
                 let comparison = pending.comparison();
                 let attempt = JoinerPairingAttempt::Fresh(pending);
@@ -316,7 +320,7 @@ impl DesktopState {
                     attempt,
                     session_id,
                     ActivePairingStage::Waiting,
-                    Some(pairing_code),
+                    pairing_code,
                     expires_at_ms,
                     replaced,
                     Some(comparison),
@@ -336,6 +340,95 @@ impl DesktopState {
             }
             Err(error) => {
                 tracing::warn!(?error, "device pairing: the pairing did not start");
+                self.restore_after_start_failure(attempt_id).await;
+                Err(pairing_start_error(&error))
+            }
+        }
+    }
+
+    /// #79: decodes and starts the join from an existing device's `hubjoin:` code.
+    pub async fn start_device_pairing_from_code(
+        &self,
+        pairing_code: String,
+    ) -> Result<StartedJoinerPairing, DesktopStateError> {
+        let pairing_code = Zeroizing::new(pairing_code);
+        if pairing_code.len() > super::MAX_PAIRING_CODE_INPUT_BYTES {
+            return Err(DesktopStateError::PairingCodeTooLong);
+        }
+        let decoded =
+            hub_core::pairing_code::decode_pairing_code(pairing_code.trim()).map_err(|error| {
+                match error {
+                    hub_core::pairing_code::PairingCodeError::Unsupported => {
+                        DesktopStateError::CodeUnsupported
+                    }
+                    _ => DesktopStateError::InvalidPairingCode,
+                }
+            })?;
+        match decoded {
+            hub_core::pairing_code::PairingCode::Invitation(invitation) => {
+                self.prepare_joiner_pairing_from_code(invitation).await
+            }
+            hub_core::pairing_code::PairingCode::Offer(_) => {
+                Err(DesktopStateError::PairingCodeForExistingDevice)
+            }
+        }
+    }
+
+    /// #79: starts the join from an existing device's `hubjoin:` code.
+    pub async fn prepare_joiner_pairing_from_code(
+        &self,
+        invitation: hub_core::pairing::PairingInvitation,
+    ) -> Result<StartedJoinerPairing, DesktopStateError> {
+        let replaced = self.retire_waiting_pairing().await?;
+        let (attempt_id, mode, relays) = self.reserve_fresh_pairing_start().await?;
+        #[cfg(test)]
+        enter_network_operation_gate(&self.joiner_pairing_start_gates, |gates| {
+            gates.before_network.clone()
+        })
+        .await;
+        let start_result = PendingDevicePairing::start_from_invitation(
+            Arc::clone(&self.app),
+            mode,
+            &relays,
+            invitation,
+        )
+        .await;
+        #[cfg(test)]
+        enter_network_operation_gate(&self.joiner_pairing_start_gates, |gates| {
+            gates.before_commit.clone()
+        })
+        .await;
+        match start_result {
+            Ok(pending) => {
+                let session_id = pending.session_id();
+                let expires_at_ms = pending.expires_at_ms();
+                let comparison = pending.comparison();
+                let attempt = JoinerPairingAttempt::Fresh(pending);
+                self.finish_pairing_start(
+                    attempt_id,
+                    attempt,
+                    session_id,
+                    ActivePairingStage::Connecting,
+                    None,
+                    expires_at_ms,
+                    replaced,
+                    Some(comparison),
+                )
+                .await
+                .map(
+                    |(attempt_id, attempt, cancel, task_registration, snapshot)| {
+                        StartedJoinerPairing {
+                            attempt_id,
+                            attempt,
+                            cancel,
+                            task_registration,
+                            snapshot,
+                        }
+                    },
+                )
+            }
+            Err(error) => {
+                tracing::warn!(?error, "device pairing: the code join did not start");
                 self.restore_after_start_failure(attempt_id).await;
                 Err(pairing_start_error(&error))
             }
@@ -885,6 +978,10 @@ impl DesktopState {
             return None;
         }
         match progress {
+            DevicePairingProgress::ReachingApprover => {
+                active.pairing_code = None;
+                active.stage = ActivePairingStage::Connecting;
+            }
             DevicePairingProgress::ComparingWords(prompt) => {
                 active.pairing_code = None;
                 active.stage = ActivePairingStage::Comparing;
@@ -1129,6 +1226,15 @@ impl JoinerPairingAttemptError {
             }
             Self::Fresh(DevicePairingError::ComparisonTimedOut) => {
                 PairingFailureSnapshot::WordsTimedOut
+            }
+            Self::Fresh(DevicePairingError::InvitationEnded) => {
+                PairingFailureSnapshot::InvitationEnded
+            }
+            Self::Fresh(DevicePairingError::InvitationExpired) => {
+                PairingFailureSnapshot::InvitationExpired
+            }
+            Self::Fresh(DevicePairingError::InvitationUnreachable) => {
+                PairingFailureSnapshot::InvitationUnreachable
             }
             Self::Fresh(DevicePairingError::DeviceCatalog(error))
                 if error.source_is_unavailable() =>

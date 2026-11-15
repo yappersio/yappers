@@ -184,6 +184,248 @@ pub(super) async fn comparison_words(exec: &Arc<Exec>) -> Result<(), String> {
     Ok(())
 }
 
+/// Coverage 37 (#79): the existing device shows a `hubjoin:` code and the new device joins
+/// from it. A second scanner, a cancelled code and an expired code are refused, and forward
+/// pairing still completes in the same run.
+pub(super) async fn reverse_pairing(exec: &Arc<Exec>) -> Result<(), String> {
+    let (existing, other, existing_id, other_id) = pair(exec)?;
+    let approver = existing
+        .devices
+        .first()
+        .ok_or("reverse pairing needs an existing device")?;
+    let joiner = existing
+        .devices
+        .get(1)
+        .ok_or("reverse pairing needs a spare, unpaired slot on the existing account")?;
+    let second_scanner = other
+        .devices
+        .get(1)
+        .ok_or("reverse pairing needs a spare, unpaired slot on the second account")?;
+    poll(exec, approver, "info", json!({}), |value| {
+        value["accountReady"] == true && value["network"] == "ready"
+    })
+    .await?;
+    let created = call(
+        exec,
+        approver,
+        "create_space",
+        json!({"name":"reverse pairing"}),
+    )
+    .await?;
+    let space = created["spaceId"].clone();
+    let existing_before = device_ids(&call(exec, approver, "info", json!({})).await?);
+    let other_before = device_ids(
+        &call(
+            exec,
+            other
+                .devices
+                .first()
+                .ok_or("second account device missing")?,
+            "info",
+            json!({}),
+        )
+        .await?,
+    );
+
+    // The existing device shows the code; the new device joins from it and both people see
+    // the same four words.
+    let (shown, code, _session) = show_code(exec, approver).await?;
+    start_from_code(exec, joiner, &code).await?;
+    let (joiner_session, approver_session, joiner_words, approver_words) =
+        wait_for_comparing(exec, joiner, approver).await?;
+    if joiner_words != approver_words {
+        return Err(format!(
+            "reverse pairing showed different words: joiner {joiner_words}, approver {approver_words}"
+        ));
+    }
+
+    // A second device presenting an offer for the claimed code is refused as a used code,
+    // and the first pairing keeps its session.
+    start_from_code(exec, second_scanner, &code).await?;
+    poll(exec, second_scanner, "snapshot", json!({}), |value| {
+        let pairing = &value["account"]["pairing"];
+        pairing["state"] == "failed" && pairing["reason"] == "invitation_ended"
+    })
+    .await
+    .map_err(|error| format!("the second scanner was not refused: {error}"))?;
+    if device_ids(&call(exec, approver, "info", json!({})).await?)[..] != existing_before[..] {
+        return Err("the second scanner changed the approver's device list".into());
+    }
+
+    answer(exec, joiner, &joiner_session, true).await?;
+    answer(exec, approver, &approver_session, true).await?;
+    let ready = poll(exec, joiner, "info", json!({}), |value| {
+        value["accountReady"] == true
+    })
+    .await?;
+    exec.log.write(&json!({
+        "event": "coverage_reverse_pairing_match",
+        "pairedDeviceId": ready["deviceId"],
+        "shownExpiresAtMs": shown["expiresAtMs"],
+    }));
+    if ready["accountId"] != json!(existing_id) {
+        return Err(format!(
+            "reverse pairing joined the new device into another account: {ready}"
+        ));
+    }
+    let wanted_peer = json!(other_id);
+    poll(exec, joiner, "contacts", json!({}), move |value| {
+        value["contacts"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row["accountId"] == wanted_peer && row["state"] == "accepted")
+        })
+    })
+    .await
+    .map_err(|error| format!("reverse pairing did not bring the friend: {error}"))?;
+    let wanted_space = space.clone();
+    poll(exec, joiner, "spaces", json!({}), move |value| {
+        value["spaces"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row["spaceId"] == wanted_space && row["isMember"] == true)
+        })
+    })
+    .await
+    .map_err(|error| format!("reverse pairing did not bring the Space: {error}"))?;
+    let existing_after = poll(exec, approver, "info", json!({}), |value| {
+        device_ids(value).len() == existing_before.len() + 1
+    })
+    .await
+    .map_err(|error| format!("reverse pairing did not add one device: {error}"))?;
+    let existing_after = device_ids(&existing_after);
+
+    // An expired code from the same shown session is refused by the joining device before it
+    // dials. The code is moved past the clock skew rather than waited out for its five minutes.
+    let (shown, code, session) = show_code(exec, approver).await?;
+    let mut invitation = hub_core::pairing_code::decode_pairing_invitation(&code)
+        .map_err(|error| format!("the shown reverse code did not decode: {error}"))?;
+    invitation.expires_at_ms = hub_core::time::unix_now_ms_saturating()
+        .saturating_sub(hub_core::limits::ALLOWED_CLOCK_SKEW_MS + 1);
+    let expired = hub_core::pairing_code::encode_pairing_invitation(&invitation)
+        .map_err(|error| format!("the expired reverse code did not encode: {error}"))?;
+    match call(
+        exec,
+        second_scanner,
+        "start_device_pairing_from_code",
+        json!({"code":expired}),
+    )
+    .await
+    {
+        Err(code) if code == "pairing_start_failed" => {}
+        other => {
+            return Err(format!(
+                "an expired reverse code was not refused: {other:?}"
+            ));
+        }
+    }
+    call(
+        exec,
+        approver,
+        "cancel_pairing_code",
+        json!({"sessionId":session}),
+    )
+    .await?;
+    exec.log.write(&json!({
+        "event": "coverage_reverse_pairing_expired",
+        "shownExpiresAtMs": shown["expiresAtMs"],
+        "movedExpiryToMs": invitation.expires_at_ms,
+    }));
+
+    // A code cancelled before any scanner reads it answers that scanner with the ended code.
+    let (shown, code, session) = show_code(exec, approver).await?;
+    call(
+        exec,
+        approver,
+        "cancel_pairing_code",
+        json!({"sessionId":session}),
+    )
+    .await?;
+    start_from_code(exec, second_scanner, &code).await?;
+    poll(exec, second_scanner, "snapshot", json!({}), |value| {
+        let pairing = &value["account"]["pairing"];
+        pairing["state"] == "failed" && pairing["reason"] == "invitation_ended"
+    })
+    .await
+    .map_err(|error| format!("the cancelled code was not refused: {error}"))?;
+    exec.log.write(&json!({
+        "event": "coverage_reverse_pairing_cancelled",
+        "shownExpiresAtMs": shown["expiresAtMs"],
+    }));
+    if device_ids(&call(exec, approver, "info", json!({})).await?)[..] != existing_after[..] {
+        return Err("a refused reverse code changed the approver's device list".into());
+    }
+
+    // Forward pairing still completes in the same run: the spare device shows a `hubpair:`
+    // code and the existing device approves it.
+    let forward_code = start_pairing_code(exec, second_scanner).await?;
+    let approval = spawn_approval(exec, approver, &forward_code);
+    let (_, _, joiner_words, approver_words) =
+        wait_for_comparing(exec, second_scanner, approver).await?;
+    if joiner_words != approver_words {
+        return Err(format!(
+            "forward pairing showed different words: joiner {joiner_words}, approver {approver_words}"
+        ));
+    }
+    let answerer = exec.spawn_pairing_words_answerer(second_scanner, approver);
+    let approved = approval
+        .await
+        .map_err(|error| format!("forward pairing approval task failed: {error}"))?;
+    answerer.abort();
+    approved.map_err(|error| format!("forward pairing was refused: {error}"))?;
+    let ready = poll(exec, second_scanner, "info", json!({}), |value| {
+        value["accountReady"] == true
+    })
+    .await?;
+    if ready["accountId"] != json!(other_id) {
+        return Err(format!(
+            "forward pairing joined the spare device into another account: {ready}"
+        ));
+    }
+    poll(
+        exec,
+        other
+            .devices
+            .first()
+            .ok_or("second account device missing")?,
+        "info",
+        json!({}),
+        |value| device_ids(value).len() == other_before.len() + 1,
+    )
+    .await
+    .map_err(|error| format!("forward pairing did not add one device: {error}"))?;
+    exec.log.write(&json!({
+        "event": "coverage_reverse_pairing_forward",
+        "pairedDeviceId": ready["deviceId"],
+    }));
+    Ok(())
+}
+
+/// Starts a join from a shown code, retrying while the spare device's network is not ready.
+async fn start_from_code(exec: &Exec, device: &str, code: &str) -> Result<Value, String> {
+    poll(
+        exec,
+        device,
+        "start_device_pairing_from_code",
+        json!({"code":code}),
+        |value| !value["pairing"].is_null(),
+    )
+    .await
+}
+
+/// Shows a `hubjoin:` code and returns the snapshot, its text and its session id.
+async fn show_code(exec: &Exec, device: &str) -> Result<(Value, String, String), String> {
+    let shown = call(exec, device, "show_pairing_code", json!({})).await?;
+    let invitation = &shown["pairingInvitation"];
+    let code = invitation["pairingCode"]
+        .as_str()
+        .ok_or("show_pairing_code returned no code")?
+        .to_owned();
+    let session = invitation["sessionId"]
+        .as_str()
+        .ok_or("show_pairing_code returned no session id")?
+        .to_owned();
+    Ok((invitation.clone(), code, session))
+}
+
 /// Starts pairing on a fresh slot, retrying while its network is not ready yet.
 async fn start_pairing_code(exec: &Exec, device: &str) -> Result<String, String> {
     let started = poll(exec, device, "start_pairing", json!({}), |value| {

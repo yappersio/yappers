@@ -208,6 +208,8 @@ export interface PreviewInstallOptions {
   salvage?: SalvageWorld;
   /** The approver's T49 comparison state the fixture starts its next approval in. */
   pairingApproval?: "waiting" | "confirmed";
+  /** The shown `hubjoin:` code state this device starts in. */
+  pairingInvitation?: "shown" | "connecting";
 }
 
 /** Installs the mocked backend in the page; answers the scenario's default route. */
@@ -230,6 +232,8 @@ export interface ScenarioCatalogueEntry {
   readonly salvage?: SalvageWorld;
   /** The approver's T49 comparison state the fixture starts its next approval in. */
   readonly pairingApproval?: "waiting" | "confirmed";
+  /** The shown `hubjoin:` code state this device starts in. */
+  readonly pairingInvitation?: "shown" | "connecting";
   /** The steps `run()` performs by default, unless `?run=` names one of `runs` instead. */
   readonly steps?: readonly PreviewStep[];
   readonly runs?: Readonly<Record<string, readonly PreviewStep[]>>;

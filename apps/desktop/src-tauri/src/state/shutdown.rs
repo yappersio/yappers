@@ -44,6 +44,7 @@ impl DesktopState {
             state: self,
             armed: true,
         };
+        self.cancel_open_pairing_invitation();
         if !self.shutdown_joiner_pairing().await {
             let _ =
                 self.record_shutdown_failure(DesktopNetworkFailure::JoinerPairingShutdown, false);
