@@ -161,9 +161,7 @@ pub(super) async fn republish_pass(
             false
         }
     };
-    if every_code
-        && let Err(error) = codes.make_member_code(now_ms)
-    {
+    if every_code && let Err(error) = codes.make_member_code(now_ms) {
         tracing::warn!(?error, "short codes: no member code could be made ahead");
     }
     let work_changed = !every_code && matches!(codes.friend_work_changed(), Ok(true));
