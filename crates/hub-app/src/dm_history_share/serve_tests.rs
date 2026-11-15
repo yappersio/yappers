@@ -1501,6 +1501,86 @@ async fn blocking_or_unfriending_mid_transfer_ends_the_next_page_gone() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn removing_the_requesting_device_mid_transfer_ends_the_next_page_gone() {
+    let requesters = account(REQUESTER_WORDS, &[78, 79]).await;
+    let requester = &requesters[0];
+    let friend = account(FRIEND_WORDS, &[80]).await.pop().unwrap();
+    befriend(requester, &friend);
+    archive_message(&friend, requester.account, 1);
+    archive_message(&friend, requester.account, 2);
+    let server = FriendServer::start(&friend);
+    let now = now_ms();
+    let grant = signed_grant(&friend, requester, now);
+    let mut client = ShareClient::connect(requester, &friend).await;
+    client.send(&hello(&grant)).await;
+    client.send(&want(None)).await;
+    let frame = client.read().await;
+    let DmHistorySharePayload::Page(page) = frame.payload().unwrap() else {
+        panic!("expected a first page");
+    };
+    assert!(!page.done);
+    let cursor = page.next.expect("a first page has a cursor");
+
+    // The requester's account revokes the connected device; the friend learns the new manifest.
+    let root = AccountMnemonic::import(REQUESTER_WORDS)
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+    let before = requester
+        .app
+        .current_manifest_authority(requester.account)
+        .unwrap();
+    let heads = before
+        .manifest()
+        .id_body
+        .governance_heads
+        .as_slice()
+        .to_vec();
+    let revoked = root
+        .revoke_device(
+            requester.device.device_id(),
+            requester.device.generation(),
+            0,
+            None,
+            GovernanceRefs::new(heads.clone()).unwrap(),
+            1,
+        )
+        .unwrap();
+    requester
+        .app
+        .store()
+        .governance()
+        .append(&revoked, &heads)
+        .unwrap();
+    let descriptor = AccountDocumentDescriptor::account_core(requester.account).unwrap();
+    requester
+        .app
+        .rebuild_account(requester.account, &[descriptor.body])
+        .unwrap();
+    requester
+        .app
+        .rebuild_account_view(requester.account)
+        .unwrap();
+    let current = requester
+        .app
+        .current_manifest_authority(requester.account)
+        .unwrap();
+    crate::friend_test_support::install_peer_authority(
+        &friend.app,
+        requester.account,
+        current.operations(),
+    );
+
+    client.send(&want_with(Some(cursor), 64)).await;
+    assert_eq!(
+        client.read_close().await.code,
+        hub_core::dm_history_share::DmHistoryShareCloseCode::GONE
+    );
+    drop(client);
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_flood_guard_runs_only_after_the_gates() {
     let sender = account(STRANGER_WORDS, &[51]).await.pop().unwrap();
     let recipient = account(FRIEND_WORDS, &[52]).await.pop().unwrap();
