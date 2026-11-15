@@ -1,14 +1,15 @@
 // The push-to-talk key (plan slice V9): one non-modifier key, by its
 // layout-independent `KeyboardEvent.code`, with any modifiers held with it;
 // how a key event matches it; the accelerator string the global-shortcut
-// plugin registers for it; and its per-machine persistence.
+// plugin registers for it; and its persistence.
 //
-// The binding and whether it also works system-wide persist in this
-// machine's local storage, beside the backend's own `voice-settings.json`
-// that keeps the devices and whether push-to-talk is on: both name this
-// machine's keyboard and devices rather than the account. Every storage
-// access is guarded, like `i18n/localePreference.ts`: a missing or throwing
-// storage reads back the defaults.
+// The binding and whether it also works system-wide persist in the open
+// account's storage on this machine, beside the backend's own
+// `voice-settings.json` that keeps the devices and whether push-to-talk is
+// on. Every storage access is guarded, like `i18n/localePreference.ts`: a
+// missing or throwing storage reads back the defaults.
+
+import { accountStorage } from "../../shared/storage/scopedStorage";
 
 export interface ScopedVoiceKeyBinding {
   /** `KeyboardEvent.code` of the main key, never a modifier. */
@@ -186,7 +187,7 @@ function parseBinding(value: unknown): ScopedVoiceKeyBinding | null {
 
 /** The persisted binding and global choice; the defaults when nothing valid is stored or storage throws. */
 export function readScopedVoiceShortcutPreference(
-  getStorage: () => Storage = () => window.localStorage,
+  getStorage: () => Storage = () => accountStorage,
 ): ScopedVoiceShortcutPreference {
   try {
     const stored = getStorage().getItem(STORAGE_KEY);
@@ -209,7 +210,7 @@ export function readScopedVoiceShortcutPreference(
 /** Persists the binding and global choice; losing them to a throwing storage is acceptable, throwing out of here is not. */
 export function writeScopedVoiceShortcutPreference(
   preference: ScopedVoiceShortcutPreference,
-  getStorage: () => Storage = () => window.localStorage,
+  getStorage: () => Storage = () => accountStorage,
 ): void {
   try {
     getStorage().setItem(STORAGE_KEY, JSON.stringify(preference));
