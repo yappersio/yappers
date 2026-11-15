@@ -56,9 +56,10 @@ impl ScopedRoomUseCases {
         self.spaces_dashboard_for(device, &rooms)
     }
 
-    /// Refreshes only the named Spaces. Missing, departed, archived and unreadable entries are
-    /// omitted so clients can remove those entries while retaining every unrelated cached
-    /// Space; one Space that cannot be read does not fail the others.
+    /// Refreshes only the named Spaces. Missing, departed and archived entries are omitted so
+    /// clients can remove those entries while retaining every unrelated cached Space; a Space
+    /// that is only settling permissions is served from the last entry read for it, and one that
+    /// is unreadable is omitted. One Space that cannot be read does not fail the others.
     pub fn spaces_dashboard_for(
         &self,
         device: &DeviceKeyBundle,
@@ -69,8 +70,39 @@ impl ScopedRoomUseCases {
         let mut dashboard = Vec::new();
         for room in rooms {
             match self.space_dashboard(device, *room, local, directory.as_deref()) {
-                Ok(Some(space)) => dashboard.push(space),
-                Ok(None) => {}
+                Ok(Some(space)) => {
+                    self.app
+                        .scoped_room_runtime
+                        .dashboard
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .serve(*room, space.clone());
+                    dashboard.push(space);
+                }
+                Ok(None) => {
+                    self.app
+                        .scoped_room_runtime
+                        .dashboard
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .forget_served(*room);
+                }
+                Err(ScopedProjectionError::Room(super::ScopedRoomError::Pending { .. })) => {
+                    tracing::debug!(
+                        room = ?room,
+                        "scoped dashboard: a Space is settling; its last entry is served"
+                    );
+                    if let Some(space) = self
+                        .app
+                        .scoped_room_runtime
+                        .dashboard
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .served(*room)
+                    {
+                        dashboard.push(space);
+                    }
+                }
                 Err(error) => tracing::warn!(
                     room = ?room,
                     ?error,

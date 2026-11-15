@@ -17,6 +17,9 @@ struct Entry {
 #[derive(Default)]
 pub(in crate::scoped_room) struct DashboardCache {
     entries: BTreeMap<(RoomId, RoomChannelId), Entry>,
+    /// The last Space entry `spaces_dashboard_for` returned for each room,
+    /// served again while the Space settles permissions.
+    served: BTreeMap<RoomId, ScopedSpaceDashboard>,
     clock: u64,
     bytes: usize,
     #[cfg(test)]
@@ -25,6 +28,17 @@ pub(in crate::scoped_room) struct DashboardCache {
     pub(in crate::scoped_room) channel_builds: usize,
 }
 impl DashboardCache {
+    /// Keeps the entry the last read returned for `room`, to serve again
+    /// while the Space settles permissions.
+    pub(in crate::scoped_room) fn serve(&mut self, room: RoomId, space: ScopedSpaceDashboard) {
+        self.served.insert(room, space);
+    }
+    pub(in crate::scoped_room) fn served(&self, room: RoomId) -> Option<ScopedSpaceDashboard> {
+        self.served.get(&room).cloned()
+    }
+    pub(in crate::scoped_room) fn forget_served(&mut self, room: RoomId) {
+        self.served.remove(&room);
+    }
     pub(in crate::scoped_room) fn lookup(
         &mut self,
         room: RoomId,
