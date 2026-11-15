@@ -169,7 +169,7 @@ pub(super) async fn apply_entry(
             now,
         )?,
         DecodedDmHistoryEntry::Pin(pin) => {
-            if pin.actor != identity.account_id() {
+            if pin.actor != identity.account_id() && pin.actor != entry.peer {
                 return Err(DmHistoryError::InvalidPage("pin by an outsider"));
             }
             archive.apply_pin(

@@ -157,10 +157,10 @@ fn prepare_copied_history_with(
         }
         DecodedDmHistoryEntry::Delete(delete) => Effect::Delete(delete.clone()),
         DecodedDmHistoryEntry::Read(read) => Effect::Read(read.through_created_at_ms),
-        // #142's wire row lands here in the pin slice; the carrier rejects it
-        // until then rather than guess an effect.
         DecodedDmHistoryEntry::Pin(pin) => {
-            if pin.actor != source.account || pin.target == pin.pin_delivery_id {
+            if (pin.actor != source.account && pin.actor != source.peer)
+                || pin.target == pin.pin_delivery_id
+            {
                 return Err(MessageArchiveStoreError::InvalidPlaintext);
             }
             Effect::Pin {
