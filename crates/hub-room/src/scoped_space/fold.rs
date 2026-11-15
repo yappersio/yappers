@@ -4014,35 +4014,6 @@ fn authorize_target_invite_accepted(
     if !issuer_invites_at(state, invitation, operation) {
         return ScopedAuthorization::NoEffect(ScopedRejectReason::InviteIssuerLostRight);
     }
-    if state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP) {
-        let past = causal_past(state, operation);
-        let mut memberships = BTreeMap::new();
-        if let Some(genesis) = &state.genesis {
-            memberships.insert(genesis.operation_id, genesis.founder_account_id);
-        }
-        for id in &past {
-            if state.ineffective.contains_key(id) {
-                continue;
-            }
-            if let Some(record) = state.admitted.get(id)
-                && let Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(join)) =
-                    decode_room_scoped_control_action(record)
-            {
-                memberships.insert(*id, join.target_account_id);
-            }
-        }
-        for (id, denial) in &state.denials {
-            if past.contains(id) {
-                for incarnation in &denial.ended {
-                    memberships.remove(incarnation);
-                }
-            }
-        }
-        let live: BTreeSet<_> = memberships.values().copied().collect();
-        if live.len() >= hub_core::limits::MAX_GROUP_MEMBERS {
-            return ScopedAuthorization::NoEffect(ScopedRejectReason::SpaceFull);
-        }
-    }
     ScopedAuthorization::Admit
 }
 
@@ -4193,8 +4164,7 @@ fn live_incarnation_in_past(
 
 /// The refusal of an acceptance or cancellation of `invite_id` whose causal
 /// past holds one of that invite by its own account (deep audit 2026-11-12,
-/// H2), but for an acceptance that found the Space full, as the evaluator's
-/// `Ctx::invite_response` reads it.
+/// H2), as the evaluator's `Ctx::invite_response` reads it.
 fn repeated_invite_response(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
@@ -4203,9 +4173,7 @@ fn repeated_invite_response(
     let author = operation.unsigned.id_body.author_account_id;
     causal_past(state, operation).iter().find_map(|id| {
         let earlier = state.admitted.get(id)?;
-        if earlier.unsigned.id_body.author_account_id != author
-            || state.ineffective.get(id) == Some(&ScopedRejectReason::SpaceFull)
-        {
+        if earlier.unsigned.id_body.author_account_id != author {
             return None;
         }
         let reason = match decode_room_scoped_control_action(earlier) {

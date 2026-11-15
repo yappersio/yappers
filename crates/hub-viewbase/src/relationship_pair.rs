@@ -276,7 +276,7 @@ impl PublicBody {
 /// The lane position, `(lane_seq, previous_event_id)`, of each event of a kind this build does
 /// not know (P-FORWARD-COMPAT): a link of its lane with no effect on the pair. No edge waits on
 /// one, and no event may select one.
-type UnknownLinks = BTreeMap<RelationshipEventId, (u16, Option<RelationshipEventId>)>;
+type UnknownLinks = BTreeMap<RelationshipEventId, (u32, Option<RelationshipEventId>)>;
 
 #[derive(Clone)]
 struct IndexedEvent {
@@ -284,7 +284,7 @@ struct IndexedEvent {
     body: PublicBody,
     edges: Vec<RelationshipEventId>,
     sequence_predecessor: Option<RelationshipEventId>,
-    lane: Option<(u16, Option<RelationshipEventId>)>,
+    lane: Option<(u32, Option<RelationshipEventId>)>,
     request_authorized: bool,
 }
 

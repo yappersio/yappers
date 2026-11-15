@@ -1,8 +1,9 @@
 //! Reviews R2-01 and S9: a record that cannot have effect -- dated ahead of
 //! the clock, resting on a record that is not admitted, or signed without
 //! the right it needs -- takes no part in a race of competing records, so
-//! it never voids the one with effect: an ownership acceptance (or, once
-//! due, disputes it: ADR 0063), an invite acceptance, or the
+//! it never voids the one with effect: an ownership acceptance (once due, a
+//! fork by the same heir is the same contender, and one by another heir
+//! disputes it: ADR 0063), an invite acceptance, or the
 //! creation of a channel or category whose id any member may copy. Once
 //! its time comes it is judged like any other, the same whatever the
 //! arrival order.
@@ -518,14 +519,12 @@ fn future_dated_acceptance_must_not_restore_the_previous_owner() {
     );
 }
 
-/// ADR 0063 test T3: once the clock reaches a future-dated fork of the
-/// acceptance, the two stand and neither had seen the other, so ownership is
-/// disputed: neither has effect, the Space has no owner, and the founder
-/// does not get it back. Two evaluators fed the records in opposite orders
-/// whose clocks move to its date, and one that is past it from the start,
-/// reach the same verdicts.
+/// OWN-2: a future-dated fork of the heir's own acceptance is the same
+/// contender. Once due it has effect beside the first, the heir still owns
+/// the Space and the founder does not get it back, in every arrival order
+/// and in a fresh evaluator.
 #[test]
-fn a_future_acceptance_once_due_disputes_the_handover_in_every_order() {
+fn a_future_fork_of_the_heirs_acceptance_once_due_changes_nothing_in_every_order() {
     let (mut space, membership) = Space::joined();
     let offer = space.offer(membership, 350);
     let offer_id = space.add(offer);
@@ -551,17 +550,18 @@ fn a_future_acceptance_once_due_disputes_the_handover_in_every_order() {
     assert_eq!(verdicts(&forward), verdicts(&backward));
 
     let changed = forward.set_now(DUE);
-    assert!(changed.contains(&future_id) && changed.contains(&legitimate_id));
+    assert!(changed.contains(&future_id));
     backward.set_now(DUE);
     let fresh = evaluate(space.room, DUE, &space.history);
     for evaluator in [&forward, &backward, &fresh] {
         for acceptance in [future_id, legitimate_id] {
-            assert_eq!(
-                verdict(evaluator, acceptance),
-                GovernanceVerdict::NoEffect(ScopedRejectReason::OwnershipDisputed)
-            );
+            assert_eq!(verdict(evaluator, acceptance), GovernanceVerdict::Effective);
         }
-        assert_eq!(evaluator.owner(), None);
+        assert_eq!(
+            evaluator.owner(),
+            Some(MEMBER),
+            "the founder does not get the Space back"
+        );
     }
     assert_eq!(verdicts(&forward), verdicts(&backward));
     assert_eq!(verdicts(&forward), verdicts(&fresh));
@@ -570,8 +570,8 @@ fn a_future_acceptance_once_due_disputes_the_handover_in_every_order() {
 /// A fork of the acceptance resting on a record that is not admitted -- one
 /// MEMBER's other device dated ahead, and so dated ahead itself (ADR 0062
 /// R4) -- waits, and takes no part in the race meanwhile, in either arrival
-/// order; once that record is due, the fork disputes the handover as any
-/// concurrent acceptance does.
+/// order; once that record is due, the fork is the same heir's contender
+/// (OWN-2) and has effect beside the first.
 #[test]
 fn an_acceptance_waiting_for_a_parent_does_not_race() {
     let (mut space, membership) = Space::joined();
@@ -633,12 +633,9 @@ fn an_acceptance_waiting_for_a_parent_does_not_race() {
     for evaluator in [&forward, &backward] {
         assert!(verdict(evaluator, waiting_id).is_admitted());
         for acceptance in [resting_id, legitimate_id] {
-            assert_eq!(
-                verdict(evaluator, acceptance),
-                GovernanceVerdict::NoEffect(ScopedRejectReason::OwnershipDisputed)
-            );
+            assert_eq!(verdict(evaluator, acceptance), GovernanceVerdict::Effective);
         }
-        assert_eq!(evaluator.owner(), None);
+        assert_eq!(evaluator.owner(), Some(MEMBER));
     }
     assert_eq!(verdicts(&forward), verdicts(&backward));
 }

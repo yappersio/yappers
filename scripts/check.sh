@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Harness builds (the workspace check and `swarm`) compile yappers-swarm's
+# swarm-hooks into hub-desktop; the desktop build guard requires this marker.
+export HUB_SWARM_HOOKS_BUILD=1
+
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo_root=$(cd -- "$script_dir/.." && pwd)
 cd "$repo_root"

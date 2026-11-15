@@ -1382,7 +1382,7 @@ impl ScopedRoomUseCases {
         }
     }
 
-    /// A client-side current-state gate only; causal acceptance verdicts are separate.
+    /// The member cap: checked here, where a member is added, and nowhere else.
     pub(super) fn require_member_capacity(
         &self,
         state: &hub_room::GovernanceState,

@@ -6,9 +6,7 @@ use hub_core::{
     ids::{AccountId, DeviceId, DocumentId, ManifestId, OperationId, RelationshipEventId, ScopeId},
     relationship_policy::{
         ContactBlocked, ContactUnblocked, PrivateOperationParents, PrivateRelationshipParents,
-        PrivateRelationshipPolicyBody, PrivateRelationshipPolicyPayload,
-        RelationshipLaneOverflowWitnessHash, RelationshipLaneOverflowed,
-        RelationshipSelectorOverflowWitnessHash, RelationshipSelectorOverflowed, RequestExpired,
+        PrivateRelationshipPolicyBody, PrivateRelationshipPolicyPayload, RequestExpired,
         RequestIgnored,
     },
     wire::{
@@ -26,8 +24,8 @@ use crate::{
         reduce_private_relationship_policies,
     },
     relationship_projection::{
-        DeniedRelationshipLane, IGNORE_COOLDOWN_MS, RelationshipContactProjection,
-        RelationshipContactProjectionInput, project_relationship_contact,
+        IGNORE_COOLDOWN_MS, RelationshipContactProjection, RelationshipContactProjectionInput,
+        project_relationship_contact,
     },
     source::AcceptedSourceOperation,
 };
@@ -394,72 +392,6 @@ fn expire_closes_pending_request() {
 }
 
 #[test]
-fn lane_overflow_removes_only_exact_lane_evidence_without_blocking() {
-    let local = account(1);
-    let peer = account(2);
-    let denied_request = requested(peer, local, 1);
-    let reverse_request = requested(local, peer, 2);
-    let reverse_acceptance = accepted(peer, local, &reverse_request, 3);
-    let pair = pair(
-        local,
-        peer,
-        vec![reverse_request.clone()],
-        vec![denied_request, reverse_acceptance.clone()],
-    );
-    let overflow = lane_overflow(local, peer, local, DeviceId::from_bytes([1; 32]), 4);
-
-    let result = project(&pair, policies(local, peer, &[&overflow], &pair));
-
-    assert_eq!(
-        result.denied_lanes(),
-        &[DeniedRelationshipLane {
-            event_account: peer,
-            peer_account: local,
-            device_id: DeviceId::from_bytes([1; 32]),
-            device_generation: 1,
-        }]
-    );
-    let contact = result.contact().unwrap();
-    assert_eq!(contact.state, ContactState::ACCEPTED);
-    assert_eq!(
-        contact.requested.as_ref().unwrap().event_id,
-        event_id(&reverse_request)
-    );
-    assert_eq!(
-        contact.accepted.as_ref().unwrap().event_id,
-        event_id(&reverse_acceptance)
-    );
-    assert_ne!(contact.state, ContactState::BLOCKED);
-}
-
-#[test]
-fn selector_overflow_removes_only_exact_direction() {
-    let local = account(1);
-    let peer = account(2);
-    let denied_request = requested(peer, local, 1);
-    let surviving_request = requested(local, peer, 2);
-    let pair = pair(
-        local,
-        peer,
-        vec![surviving_request.clone()],
-        vec![denied_request],
-    );
-    let overflow = selector_overflow(local, peer, local, 3);
-
-    let result = project(&pair, policies(local, peer, &[&overflow], &pair));
-
-    let contact = result.contact().unwrap();
-    assert_eq!(contact.state, ContactState::PENDING);
-    assert_eq!(
-        contact.requested.as_ref().unwrap().event_id,
-        event_id(&surviving_request)
-    );
-    assert_eq!(result.denied_directions().len(), 1);
-    assert_eq!(result.denied_directions()[0].event_account, peer);
-    assert_eq!(result.denied_directions()[0].peer_account, local);
-}
-
-#[test]
 fn projection_input_permutations_converge() {
     let local = account(1);
     let peer = account(2);
@@ -603,55 +535,6 @@ fn expire(
         .unwrap(),
         vec![],
         vec![event_id(request)],
-    )
-}
-
-fn lane_overflow(
-    local: AccountId,
-    event_account: AccountId,
-    event_peer: AccountId,
-    device_id: DeviceId,
-    marker: u8,
-) -> AcceptedSourceOperation {
-    policy(
-        local,
-        marker,
-        PrivateRelationshipPolicyCode::LANE_OVERFLOW,
-        encode_canonical_body(&RelationshipLaneOverflowed {
-            ext: Default::default(),
-            version: WireVersion::new(),
-            event_account,
-            peer_account: event_peer,
-            device_id,
-            device_generation: 1,
-            witness_hash: RelationshipLaneOverflowWitnessHash::from_bytes([marker; 32]),
-        })
-        .unwrap(),
-        vec![],
-        vec![],
-    )
-}
-
-fn selector_overflow(
-    local: AccountId,
-    event_account: AccountId,
-    event_peer: AccountId,
-    marker: u8,
-) -> AcceptedSourceOperation {
-    policy(
-        local,
-        marker,
-        PrivateRelationshipPolicyCode::SELECTOR_OVERFLOW,
-        encode_canonical_body(&RelationshipSelectorOverflowed {
-            ext: Default::default(),
-            version: WireVersion::new(),
-            event_account,
-            peer_account: event_peer,
-            witness_hash: RelationshipSelectorOverflowWitnessHash::from_bytes([marker; 32]),
-        })
-        .unwrap(),
-        vec![],
-        vec![],
     )
 }
 

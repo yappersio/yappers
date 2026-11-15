@@ -173,6 +173,7 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "start_pairing" => start_pairing(bot).await,
         "wait_ready" => wait_ready(bot, &a).await,
         "approve_pairing" => approve_pairing(bot, &a).await,
+        "answer_pairing_words" => answer_pairing_words(bot, &a).await,
         "set_profile" => set_profile(bot, &a).await,
         "friend_code" => friend_code(bot, &a).await,
         "resolve_code" => Ok(to_json(
@@ -792,6 +793,14 @@ async fn approve_pairing(bot: &Bot, a: &Args<'_>) -> CmdResult {
     }))
 }
 
+async fn answer_pairing_words(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let snapshot = to_json(
+        &bot.state
+            .answer_pairing_words(a.str("sessionId")?, a.bool_or("matches", false))?,
+    )?;
+    Ok(json!({ "revision": snapshot["revision"] }))
+}
+
 async fn friend_code(bot: &Bot, a: &Args<'_>) -> CmdResult {
     let kind = a.str("kind")?;
     let code = match kind.as_str() {
@@ -1171,6 +1180,7 @@ async fn send_space(bot: &Bot, a: &Args<'_>) -> CmdResult {
                 a.str("text")?,
                 None,
                 a.strings("mentions"),
+                None,
                 a.opt_str("requestId"),
             )
             .await?,
@@ -1215,6 +1225,7 @@ async fn send_space_files(bot: &Bot, a: &Args<'_>) -> CmdResult {
                 Some(text),
                 None,
                 Vec::new(),
+                None,
                 selection,
             )
             .await;
@@ -1244,7 +1255,7 @@ async fn edit_space(bot: &Bot, a: &Args<'_>) -> CmdResult {
         .to_owned();
     to_json(
         &bot.state
-            .scoped_edit_message(space, channel, operation, a.str("text")?)
+            .scoped_edit_message(space, channel, operation, a.str("text")?, None)
             .await?,
     )
 }

@@ -6,6 +6,11 @@
 mod android_keystore;
 #[cfg(any(test, target_os = "macos", target_os = "ios"))]
 mod macos_keychain;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub use macos_keychain::purge_system_dek_cache;
+/// Other platforms keep no system DEK cache.
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+pub async fn purge_system_dek_cache() {}
 mod mailbox;
 mod operations;
 mod password;

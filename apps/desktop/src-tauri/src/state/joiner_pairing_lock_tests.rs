@@ -34,11 +34,13 @@ async fn joiner_pairing_refresh_after_failed_approval_gets_a_new_code_and_pairs(
         let fixture = JoinerStartFixture::open().await;
         let directory = tempfile::tempdir().unwrap();
 
-        let owner = DesktopState::open_with_network(
-            Some(directory.path()),
-            Some(DesktopNetworkConfig::local()),
-        )
-        .unwrap();
+        let owner = Arc::new(
+            DesktopState::open_with_network(
+                Some(directory.path()),
+                Some(DesktopNetworkConfig::local()),
+            )
+            .unwrap(),
+        );
         let created = owner.create_account().await.unwrap();
         let words: Vec<_> = created.backup_words.split_whitespace().collect();
         owner
@@ -105,7 +107,27 @@ async fn joiner_pairing_refresh_after_failed_approval_gets_a_new_code_and_pairs(
             done.send(completion.account_ready).unwrap();
         });
         fresh.task_registration.send(task).unwrap();
+        let watcher_approver = Arc::clone(&owner);
+        let watcher_joiner = Arc::clone(&fixture.state);
+        let watcher = tokio::spawn(async move {
+            loop {
+                let session = watcher_approver
+                    .approver_comparison
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                    .map(|active| active.session_id);
+                if let Some(session) = session {
+                    let session = super::encode_id(session.as_bytes());
+                    let _ = watcher_joiner.answer_pairing_words(session.clone(), true);
+                    let _ = watcher_approver.answer_pairing_words(session, true);
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
         owner.approve_pairing(code).await.unwrap();
+        watcher.abort();
         assert!(completed.await.unwrap());
         assert!(matches!(
             fixture.state.snapshot().unwrap().account,

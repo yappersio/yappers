@@ -1,13 +1,20 @@
 use std::{collections::BTreeMap, fmt::Write as _};
 
 use hub_core::{
+    account_view::{
+        AccountDocumentFrontiers, AccountEvidenceFrontier, AccountGovernanceHeads,
+        AccountPeerGovernanceFrontiers,
+    },
     bounded::BoundedVec,
     codec::encode_canonical_body,
     ids::{
         AccountId, DeviceId, FriendRequestId, GovernanceOpId, ManifestId, OperationId,
         RelationshipEventId,
     },
-    view::{ContactView, RelationshipEventProvenance, TrustedRelationshipLaneHead},
+    view::{
+        ContactView, RelationshipEventProvenance, TrustedRelationshipLaneHead, TrustedSourceHead,
+        TrustedSourceHeads,
+    },
     wire::{ContactState, WireVersion},
 };
 
@@ -49,6 +56,27 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
     let requested = provenance(6, account(2));
     let accepted = provenance(7, account(1));
     vec![
+        (
+            "evidence-frontier",
+            encode_canonical_body(&AccountEvidenceFrontier {
+                version: WireVersion::new(),
+                account_id: account(1),
+                governance_heads: AccountGovernanceHeads::new(vec![GovernanceOpId::from_bytes(
+                    [11; 32],
+                )])
+                .unwrap(),
+                source_heads: TrustedSourceHeads::new(vec![TrustedSourceHead {
+                    device_id: DeviceId::from_bytes([3; 32]),
+                    device_generation: 4,
+                    source_seq: 5,
+                    operation_id: OperationId::from_bytes([12; 32]),
+                }])
+                .unwrap(),
+                documents: AccountDocumentFrontiers::new(Vec::new()).unwrap(),
+                peer_governance: AccountPeerGovernanceFrontiers::new(Vec::new()).unwrap(),
+            })
+            .unwrap(),
+        ),
         (
             "lane-head",
             encode_canonical_body(&TrustedRelationshipLaneHead {

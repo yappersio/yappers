@@ -576,7 +576,7 @@ pub(crate) fn spawn_revocation_events(app: AppHandle) {
         .app
         .scoped_rooms()
         .subscribe_mirror_revocations();
-    tauri::async_runtime::spawn(async move {
+    crate::crash_capture::spawn_logged(async move {
         loop {
             let events = app.state::<DesktopState>().take_mirror_revocations().await;
             for event in &events {

@@ -65,6 +65,20 @@ impl EntropySource for FailOnceEntropy {
     }
 }
 
+/// DEV-03: the joiner's finished-session close is the same user-visible outcome as a code
+/// this device already spent, not a generic approval failure.
+#[test]
+fn a_finished_session_reads_as_a_used_code() {
+    assert!(matches!(
+        PairingApprovalError::from(PairingClientError::SessionFinished),
+        PairingApprovalError::CodeAlreadyUsed
+    ));
+    assert!(matches!(
+        PairingApprovalError::from(PairingClientError::Timeout),
+        PairingApprovalError::Network(PairingClientError::Timeout)
+    ));
+}
+
 #[tokio::test]
 async fn production_approval_reuses_exact_source_after_post_install_failure() {
     let fixture = Fixture::new();
@@ -141,13 +155,19 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
 
     let approval = approver_app.pairing_approval();
     let received = approval
-        .request_authorization(&endpoint, destination.clone(), fixture.transcript.clone())
+        .request_authorization(
+            crate::pairing_comparison::confirmed_for_test(),
+            &endpoint,
+            destination.clone(),
+            fixture.transcript.clone(),
+        )
         .await
         .unwrap();
     let prepared = approval.prepare_root_authorization(received).unwrap();
     let authorized = approval
         .authorize_with_root(unlock_root_session(), prepared)
-        .unwrap();
+        .unwrap()
+        .0;
     assert_pending_authorization(&approver_app, &fixture, &authorized);
     let prepared_bootstrap = approval
         .prepare_bootstrap(Arc::clone(&fixture.approver), &authorized)
@@ -551,6 +571,7 @@ fn expired_root_stage_needs_fresh_unlock_for_clean_retry() {
         transcript: fixture.transcript.clone(),
         proposal: verified.clone(),
         clock: Arc::new(clock.clone()),
+        confirmed: crate::pairing_comparison::confirmed_for_test(),
     };
     clock.set(PairingNow::new(0, 426_000));
     let prepared = approval.prepare_root_authorization(received).unwrap();
@@ -578,6 +599,7 @@ fn expired_root_stage_needs_fresh_unlock_for_clean_retry() {
         transcript: fixture.transcript.clone(),
         proposal: verified,
         clock: Arc::new(retry_clock),
+        confirmed: crate::pairing_comparison::confirmed_for_test(),
     };
     let retry_prepared = retry.prepare_root_authorization(retry_received).unwrap();
     retry
@@ -605,6 +627,7 @@ fn root_stage_starts_after_stable_preparation() {
         transcript: fixture.transcript,
         proposal: verified,
         clock: Arc::new(clock.clone()),
+        confirmed: crate::pairing_comparison::confirmed_for_test(),
     };
 
     clock.set(PairingNow::new(0, 426_000));
@@ -634,12 +657,14 @@ async fn stable_authorization_admits_valid_initial_route_after_commit() {
         transcript: fixture.transcript.clone(),
         proposal: verified,
         clock: Arc::new(clock),
+        confirmed: crate::pairing_comparison::confirmed_for_test(),
     };
 
     let prepared = approval.prepare_root_authorization(received).unwrap();
     let authorized = approval
         .authorize_with_root(unlock_root_session(), prepared)
-        .unwrap();
+        .unwrap()
+        .0;
 
     assert_eq!(
         governance_operations(&approver_app, fixture.root.account_id()).len(),
@@ -679,13 +704,15 @@ async fn expired_initial_route_does_not_block_stable_authorization() {
         transcript: fixture.transcript.clone(),
         proposal: verified,
         clock: Arc::new(clock.clone()),
+        confirmed: crate::pairing_comparison::confirmed_for_test(),
     };
 
     let prepared = approval.prepare_root_authorization(received).unwrap();
     clock.set(PairingNow::new(10_000, 0));
     let authorized = approval
         .authorize_with_root(unlock_root_session(), prepared)
-        .unwrap();
+        .unwrap()
+        .0;
 
     assert_eq!(
         governance_operations(&approver_app, fixture.root.account_id()).len(),
@@ -729,12 +756,14 @@ async fn forged_initial_route_does_not_block_stable_authorization() {
         transcript: fixture.transcript.clone(),
         proposal: verified,
         clock: Arc::new(clock),
+        confirmed: crate::pairing_comparison::confirmed_for_test(),
     };
 
     let prepared = approval.prepare_root_authorization(received).unwrap();
     let authorized = approval
         .authorize_with_root(unlock_root_session(), prepared)
-        .unwrap();
+        .unwrap()
+        .0;
 
     assert_eq!(
         governance_operations(&approver_app, fixture.root.account_id()).len(),
@@ -774,11 +803,13 @@ async fn bootstrap_stage_starts_after_exact_bundle_freezes() {
         transcript: fixture.transcript.clone(),
         proposal: verified,
         clock: Arc::new(clock.clone()),
+        confirmed: crate::pairing_comparison::confirmed_for_test(),
     };
     let prepared = approval.prepare_root_authorization(received).unwrap();
     let authorized = approval
         .authorize_with_root(unlock_root_session(), prepared)
-        .unwrap();
+        .unwrap()
+        .0;
 
     const PRE_FREEZE_WORK_MS: u64 = 456_660;
     clock.set(PairingNow::new(0, PRE_FREEZE_WORK_MS));
@@ -828,11 +859,13 @@ async fn a_delivery_retry_after_the_target_activated_reports_the_delivered_devic
         transcript: fixture.transcript.clone(),
         proposal: verified,
         clock: Arc::new(clock),
+        confirmed: crate::pairing_comparison::confirmed_for_test(),
     };
     let prepared = approval.prepare_root_authorization(received).unwrap();
     let authorized = approval
         .authorize_with_root(unlock_root_session(), prepared)
-        .unwrap();
+        .unwrap()
+        .0;
     let delivery =
         activate_installed_target_and_admit_route(&approver_app, &fixture, &approval, &authorized)
             .await;
@@ -929,13 +962,19 @@ async fn an_unrelated_governance_advance_does_not_fail_the_frozen_delivery() {
         .unwrap();
     let approval = approver_app.pairing_approval();
     let received = approval
-        .request_authorization(&endpoint, destination.clone(), fixture.transcript.clone())
+        .request_authorization(
+            crate::pairing_comparison::confirmed_for_test(),
+            &endpoint,
+            destination.clone(),
+            fixture.transcript.clone(),
+        )
         .await
         .unwrap();
     let prepared = approval.prepare_root_authorization(received).unwrap();
     let authorized = approval
         .authorize_with_root(unlock_root_session(), prepared)
-        .unwrap();
+        .unwrap()
+        .0;
     let delivery = approval
         .prepare_bootstrap(Arc::clone(&fixture.approver), &authorized)
         .unwrap();

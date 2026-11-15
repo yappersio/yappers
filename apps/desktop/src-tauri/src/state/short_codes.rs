@@ -539,7 +539,7 @@ impl DesktopState {
         let Ok(now) = now_ms() else {
             return;
         };
-        tokio::spawn(async move {
+        crate::crash_capture::spawn_logged(async move {
             if let Err(error) = client.retire_pending(now).await {
                 tracing::warn!(?error, "short codes: forgotten codes were not retired yet");
             }

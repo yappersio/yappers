@@ -37,8 +37,6 @@ pub(crate) enum Here {
 pub(crate) enum Keyed {
     /// A packet's live relationship publication fails (keyed by packet).
     LivePublicationFails,
-    /// Staged recovery, before the growth view is prepared (keyed by packet).
-    RecoveryBeforePublish,
     /// Staged recovery, after the growth admission, before the write consumes it (packet).
     RecoveryAfterGrowthAdmission,
     /// The store recovery worker's next marker page fails (keyed by account).
@@ -170,12 +168,4 @@ pub(crate) fn set_force_unrelated_account_view_failure(fail: bool) {
     } else {
         disarm_here(Here::UnrelatedAccountViewFailure);
     }
-}
-
-/// Runs `hook` once before `packet_id`'s staged recovery prepares its growth view.
-pub(crate) fn set_recovery_before_publish_hook(
-    packet_id: PacketId,
-    hook: Box<dyn FnOnce() + Send + 'static>,
-) {
-    set_recovery_hook(packet_id, Keyed::RecoveryBeforePublish, hook);
 }

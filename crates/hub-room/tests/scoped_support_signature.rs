@@ -332,6 +332,7 @@ fn device_past_fix(
             writes: BoundedVec::new(vec![]).unwrap(),
             reads: BoundedVec::new(vec![]).unwrap(),
             authority: BoundedVec::new(vec![]).unwrap(),
+            ext: Default::default(),
         },
         action: RoomScopedControlAction::device_past_fixed(&action).unwrap(),
     };

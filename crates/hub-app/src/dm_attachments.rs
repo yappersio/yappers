@@ -394,14 +394,24 @@ fn encrypt_direct_message_attachment_to_stream(
         plaintext_blake3,
         &mut entropy,
     )
-    .map_err(|error| match error {
-        ContentCryptoError::PlaintextHashMismatch => DirectMessageAttachmentError::SourceChanged,
-        error => DirectMessageAttachmentError::ContentCrypto(error),
-    })?;
+    .map_err(streamed_content_error)?;
     Ok(StreamedDirectMessageContent {
         encrypted,
         plaintext_bytes,
     })
+}
+
+/// Maps the stream cipher's failure: a source that changed between the hash
+/// and encrypt passes -- a different hash or a different size -- is a source
+/// change the person can fix by selecting the file again; anything else is a
+/// content-crypto fault.
+fn streamed_content_error(error: ContentCryptoError) -> DirectMessageAttachmentError {
+    match error {
+        ContentCryptoError::PlaintextHashMismatch | ContentCryptoError::PlaintextSizeMismatch => {
+            DirectMessageAttachmentError::SourceChanged
+        }
+        error => DirectMessageAttachmentError::ContentCrypto(error),
+    }
 }
 
 /// Drops the outgoing pins [`stage_direct_message_attachments`] took for
@@ -1770,6 +1780,26 @@ mod tests {
         assert!(buffer.write(b"x").is_err());
         assert!(buffer.exceeded);
         assert_eq!(buffer.bytes, b"four");
+    }
+
+    /// A file that changed size between the hash and encrypt passes is the
+    /// same source change as one whose bytes changed, so the person gets the
+    /// "select it again" copy instead of a generic crypto error.
+    #[test]
+    fn a_file_that_changed_size_is_reported_as_a_source_change() {
+        for error in [
+            ContentCryptoError::PlaintextHashMismatch,
+            ContentCryptoError::PlaintextSizeMismatch,
+        ] {
+            assert!(matches!(
+                streamed_content_error(error),
+                DirectMessageAttachmentError::SourceChanged
+            ));
+        }
+        assert!(matches!(
+            streamed_content_error(ContentCryptoError::AuthenticationFailed),
+            DirectMessageAttachmentError::ContentCrypto(_)
+        ));
     }
 
     #[tokio::test]

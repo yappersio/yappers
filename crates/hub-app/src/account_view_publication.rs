@@ -23,10 +23,6 @@ use hub_core::{
     relationship::SignedRelationshipEvent,
     relationship_publication::{RelationshipDocumentRecord, RelationshipDocumentRecordKind},
     relationship_smt::RelationshipLaneFreezeOpening,
-    relationship_store::{
-        RelationshipPeerSafetyGate, RelationshipQuarantineEntry, RelationshipQuarantineFrontier,
-        RelationshipQuarantineSetHashBody, derive_relationship_quarantine_set_hash,
-    },
     wire::{ContactState, SyncDocumentDescriptorKind, WireVersion},
 };
 use hub_store::{
@@ -37,13 +33,13 @@ use hub_viewbase::{
     AccountReducerInput, AccountRelationshipView, AccountViewBuildError, AppliedAccountCheckpoint,
     CompleteGovernance, CompleteGovernanceError, DocumentCatalog, DocumentCatalogError,
     ManifestCatalog, ManifestCatalogError, PrivateRelationshipPolicyInput,
-    RelationshipDirectionInput, RelationshipDirectionQuarantine, RelationshipDocument,
-    RelationshipDocumentError, RelationshipLaneInput, RelationshipLaneQuarantine,
-    RelationshipLaneReduction, RelationshipLaneSelector, RelationshipPairInput, SourceReduceError,
-    SourceReduction, ValidatedAccountViewCheckpoint, blocked_policy_peers, build_account_view,
-    prepare_account_view_checkpoint_with_intervals, project_account_relationship, reduce_account,
-    reduce_private_relationship_policies, reduce_relationship_direction, reduce_relationship_lane,
-    reduce_relationship_pair, validate_complete_governance,
+    RelationshipDirectionInput, RelationshipDocument, RelationshipDocumentError,
+    RelationshipLaneInput, RelationshipLaneReduction, RelationshipLaneSelector,
+    RelationshipPairInput, SourceReduceError, SourceReduction, ValidatedAccountViewCheckpoint,
+    blocked_policy_peers, build_account_view, prepare_account_view_checkpoint_with_intervals,
+    project_account_relationship, reduce_account, reduce_private_relationship_policies,
+    reduce_relationship_direction, reduce_relationship_lane, reduce_relationship_pair,
+    validate_complete_governance,
 };
 
 use hub_viewbase::{checkpoint::RotatingCheckpointDocument, reducer::reduce_account_with_rotation};
@@ -169,6 +165,35 @@ pub(crate) struct PreparedAccountViewPublication {
     pub(crate) applied_checkpoint: Option<AppliedAccountCheckpoint>,
     #[cfg(test)]
     pub(crate) used_cached_authority: bool,
+}
+
+impl PreparedAccountViewPublication {
+    /// Rule H (AP-5): the operations of the applied checkpoint's container, as this preparation's
+    /// evidence holds them. A head operation the sources no longer accept (a revocation froze it
+    /// out) is taken from here, so the next rotation still carries its proof.
+    pub(crate) fn applied_container_operations(
+        &self,
+    ) -> Result<Vec<SignedOp>, AccountViewPublicationError> {
+        let Some(applied) = self.applied_checkpoint.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let descriptor = AccountDocumentDescriptor::account_core_generation(
+            applied.account_id(),
+            applied.core_generation(),
+        )?;
+        let document = self
+            .evidence
+            .documents()
+            .iter()
+            .find(|document| document.document_id == descriptor.document_id)
+            .ok_or(AccountViewPublicationError::EvidenceMismatch)?;
+        let (extracted, _) = SignedOpDocument::extract_saved(
+            descriptor,
+            &document.bytes,
+            DocumentLimits::production(),
+        )?;
+        Ok(extracted.operations)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -752,7 +777,7 @@ pub(crate) fn prepare_checkpoint_candidate_with_peer_governance(
 fn prepare_account_view_from_evidence(
     store: &Store,
     evidence: UntrustedAccountViewEvidence,
-    finalize_publication: bool,
+    _finalize_publication: bool,
     cached_authority: Option<&crate::CurrentManifestAuthority>,
 ) -> Result<PreparedAccountViewPublication, AccountViewPublicationError> {
     let account_id = evidence.account_id();
@@ -822,8 +847,14 @@ fn prepare_account_view_from_evidence(
         },
         |catalog| catalog,
     );
-    let (applied_checkpoint, source_reductions, account_documents) =
-        reduce_local_account_evidence(account_id, local_governance, local_manifests, &evidence)?;
+    let anchor_generation = evidence.anchor_generation();
+    let (applied_checkpoint, source_reductions, account_documents) = reduce_local_account_evidence(
+        account_id,
+        local_governance,
+        local_manifests,
+        &evidence,
+        anchor_generation,
+    )?;
     let document_catalog = DocumentCatalog::new(account_id, &account_documents)?;
     let input = AccountReducerInput {
         account_id,
@@ -850,17 +881,19 @@ fn prepare_account_view_from_evidence(
         &accepted_source_operations,
     )?;
     let built = build_account_view(&base, &relationships, evidence.evidence_token())?;
-    let frontier = build_evidence_frontier(
-        &evidence,
-        built.snapshot().id_body.source_heads.clone(),
-        finalize_publication,
-    )?;
+    let frontier =
+        build_evidence_frontier(&evidence, built.snapshot().id_body.source_heads.clone())?;
     let checkpoint = prepare_account_view_checkpoint_with_intervals(
         &built,
         frontier,
         unrelated_blocks,
         unrelated_intervals,
-    )?;
+    )?
+    .with_anchor_generation(
+        applied_checkpoint
+            .as_ref()
+            .map(hub_viewbase::checkpoint::AppliedAccountCheckpoint::core_generation),
+    );
     Ok(PreparedAccountViewPublication {
         evidence,
         checkpoint: Arc::new(checkpoint),
@@ -883,6 +916,7 @@ fn reduce_local_account_evidence(
     governance: &CompleteGovernance,
     manifests: &ManifestCatalog,
     evidence: &UntrustedAccountViewEvidence,
+    anchor_generation: u32,
 ) -> Result<
     (
         Option<AppliedAccountCheckpoint>,
@@ -958,8 +992,20 @@ fn reduce_local_account_evidence(
         manifests,
         &catalog,
         &rotations,
+        anchor_generation,
     );
     for diagnostic in reduced.rotation_diagnostics() {
+        if matches!(
+            diagnostic,
+            hub_viewbase::checkpoint::RotationDiagnostic::GenerationBeyondAnchorWindow { .. }
+        ) {
+            tracing::warn!(
+                ?diagnostic,
+                code = "account_core_generation_window_exceeded",
+                "account view: this device is beyond its account-core anchor window; pair it again"
+            );
+            continue;
+        }
         tracing::debug!(
             ?diagnostic,
             "account view: rotating checkpoint not applied as is"
@@ -979,7 +1025,9 @@ struct PeerContext {
 }
 mod request_nodes;
 mod request_parents;
-pub(crate) use request_parents::requested_parents;
+pub(crate) use request_parents::{PairRequestEvidence, accepted_pair_events, requested_parents};
+#[cfg(test)]
+pub(crate) use request_parents::{evidence_loads_for_test, reset_evidence_loads_for_test};
 
 fn build_peer_contexts(
     peers: &[AccountViewPeerGovernanceEvidence],
@@ -1114,7 +1162,6 @@ pub(crate) fn validate_synced_relationship_records(
     reduce_relationship_lanes(
         local_account,
         descriptor.peer_account,
-        evidence,
         &local_governance,
         &local_manifests,
         &peers,
@@ -1198,7 +1245,6 @@ enum MissingPeerAuthority {
 fn reduce_relationship_lanes(
     local_account: AccountId,
     peer_account: AccountId,
-    evidence: &UntrustedAccountViewEvidence,
     local_governance: &CompleteGovernance,
     local_manifests: &ManifestCatalog,
     peers: &BTreeMap<AccountId, PeerContext>,
@@ -1248,21 +1294,6 @@ fn reduce_relationship_lanes(
             };
             (&peer.governance, &peer.manifests)
         };
-        let quarantine = evidence
-            .lane_quarantine()
-            .iter()
-            .find(|row| {
-                row.event_account == selector.event_account
-                    && row.peer_account == selector.peer_account
-                    && row.device_id == selector.device_id
-                    && row.device_generation == selector.device_generation
-            })
-            .map(|row| {
-                // SAFETY: candidate rows came from the exclusive store snapshot after full audit.
-                unsafe { RelationshipLaneQuarantine::restore_trusted_store_record(row) }
-            })
-            .transpose()?
-            .unwrap_or_default();
         // The other account's removals never freeze this lane: a removed requester device only
         // commits this lane's acceptance of its request, which the lane keeps as evidence.
         let (foreign_revokes, requester) = if selector.event_account == local_account {
@@ -1286,7 +1317,6 @@ fn reduce_relationship_lanes(
             events: &lane_events,
             freeze_openings: &openings,
             manifests,
-            quarantine,
         })?;
         if let Some(requester) = requester.filter(|_| !acceptor_openings.is_empty()) {
             reduction.admit_acceptor_freeze_openings(requester, &acceptor_openings);
@@ -1363,7 +1393,6 @@ fn reduce_relationships(
         let reductions = reduce_relationship_lanes(
             local_account,
             peer_account,
-            evidence,
             local_governance,
             local_manifests,
             peers,
@@ -1384,14 +1413,12 @@ fn reduce_relationships(
             event_account: local_account,
             peer_account,
             lanes: &local_lanes,
-            quarantine: direction_quarantine(evidence, local_account, peer_account)?,
         })?;
         let peer_direction = reduce_relationship_direction(RelationshipDirectionInput {
             requests: &request_nodes.peer,
             event_account: peer_account,
             peer_account: local_account,
             lanes: &peer_lanes,
-            quarantine: direction_quarantine(evidence, peer_account, local_account)?,
         })?;
         let reduced = (|| -> Result<AccountRelationshipView, AccountViewPublicationError> {
             let pair = reduce_relationship_pair(RelationshipPairInput {
@@ -1419,12 +1446,7 @@ fn reduce_relationships(
                     %error,
                     "account view: a relationship pair does not reduce; it is denied"
                 );
-                policy_only_view(
-                    local_account,
-                    peer_account,
-                    evidence,
-                    peer_policies(peer_account),
-                )?
+                policy_only_view(local_account, peer_account, peer_policies(peer_account))?
             }
         };
         views.push(view);
@@ -1444,12 +1466,7 @@ fn reduce_relationships(
         if reserved.contains(&peer_account) {
             continue;
         }
-        let view = policy_only_view(
-            local_account,
-            peer_account,
-            evidence,
-            peer_policies(peer_account),
-        )?;
+        let view = policy_only_view(local_account, peer_account, peer_policies(peer_account))?;
         if !view.block_intervals().is_empty() {
             unrelated_intervals.insert(peer_account, view.block_intervals().to_vec());
         }
@@ -1469,7 +1486,6 @@ fn reduce_relationships(
 fn policy_only_view(
     local_account: AccountId,
     peer_account: AccountId,
-    evidence: &UntrustedAccountViewEvidence,
     source_operations: &[&hub_viewbase::AcceptedSourceOperation],
 ) -> Result<AccountRelationshipView, AccountViewPublicationError> {
     let local_direction = reduce_relationship_direction(RelationshipDirectionInput {
@@ -1477,14 +1493,12 @@ fn policy_only_view(
         event_account: local_account,
         peer_account,
         lanes: &[],
-        quarantine: direction_quarantine(evidence, local_account, peer_account)?,
     })?;
     let peer_direction = reduce_relationship_direction(RelationshipDirectionInput {
         requests: &[],
         event_account: peer_account,
         peer_account: local_account,
         lanes: &[],
-        quarantine: direction_quarantine(evidence, peer_account, local_account)?,
     })?;
     let pair = reduce_relationship_pair(RelationshipPairInput {
         local_account,
@@ -1519,28 +1533,9 @@ fn relationship_records(
     Ok(relationship.records()?)
 }
 
-fn direction_quarantine(
-    evidence: &UntrustedAccountViewEvidence,
-    event_account: AccountId,
-    peer_account: AccountId,
-) -> Result<RelationshipDirectionQuarantine, AccountViewPublicationError> {
-    evidence
-        .selector_quarantine()
-        .iter()
-        .find(|row| row.event_account == event_account && row.peer_account == peer_account)
-        .map(|row| {
-            // SAFETY: candidate rows came from the exclusive store snapshot after full audit.
-            unsafe { RelationshipDirectionQuarantine::restore_trusted_store_record(row) }
-        })
-        .transpose()
-        .map(|value| value.unwrap_or_default())
-        .map_err(Into::into)
-}
-
 fn build_evidence_frontier(
     evidence: &UntrustedAccountViewEvidence,
     source_heads: hub_core::view::TrustedSourceHeads,
-    finalize_publication: bool,
 ) -> Result<AccountEvidenceFrontier, AccountViewPublicationError> {
     let governance_heads = AccountGovernanceHeads::new(evidence.governance_frontier().to_vec())?;
     let documents = evidence
@@ -1570,11 +1565,6 @@ fn build_evidence_frontier(
         account_id: evidence.account_id(),
         governance_heads,
         source_heads,
-        quarantine: if finalize_publication {
-            synthetic_quarantine_frontier(evidence)?
-        } else {
-            evidence.quarantine_frontier().clone()
-        },
         documents: AccountDocumentFrontiers::new(documents)?,
         peer_governance: AccountPeerGovernanceFrontiers::new(peer_governance)?,
     })
@@ -1595,71 +1585,6 @@ fn empty_peer_frontier(
         canonical_bytes: 0,
         refresh_required: true,
     })
-}
-
-fn synthetic_quarantine_frontier(
-    evidence: &UntrustedAccountViewEvidence,
-) -> Result<RelationshipQuarantineFrontier, AccountViewPublicationError> {
-    let publication = evidence
-        .publication()
-        .ok_or(AccountViewPublicationError::EvidenceMismatch)?;
-    let mut entries = evidence
-        .lane_quarantine()
-        .iter()
-        .cloned()
-        .map(RelationshipQuarantineEntry::lane)
-        .collect::<Vec<_>>();
-    entries.extend(
-        evidence
-            .selector_quarantine()
-            .iter()
-            .cloned()
-            .map(RelationshipQuarantineEntry::selector),
-    );
-    for reservation in evidence.reservations() {
-        let decrement = reservation.document_id == publication.document_id;
-        let gates = reservation
-            .publication_gate_count
-            .checked_sub(u32::from(decrement))
-            .ok_or(AccountViewPublicationError::EvidenceMismatch)?;
-        if gates != 0 || reservation.hold.is_some() {
-            let gate = RelationshipPeerSafetyGate::new(
-                evidence.account_id(),
-                reservation.document_id,
-                reservation.descriptor.peer_account,
-                gates,
-                reservation.hold.clone(),
-            )
-            .map_err(|_| AccountViewPublicationError::EvidenceMismatch)?;
-            entries.push(RelationshipQuarantineEntry::peer_gate(gate));
-        }
-    }
-    let body = RelationshipQuarantineSetHashBody::from_entries(evidence.account_id(), entries)?;
-    RelationshipQuarantineFrontier::new(
-        evidence.account_id(),
-        evidence
-            .quarantine_frontier()
-            .revision
-            .checked_add(1)
-            .ok_or(AccountViewPublicationError::EvidenceMismatch)?,
-        derive_relationship_quarantine_set_hash(&body)?,
-        body.entries
-            .as_slice()
-            .iter()
-            .filter(|entry| entry.lane.is_some())
-            .count() as u32,
-        body.entries
-            .as_slice()
-            .iter()
-            .filter(|entry| entry.selector.is_some())
-            .count() as u32,
-        body.entries
-            .as_slice()
-            .iter()
-            .filter(|entry| entry.peer_gate.is_some())
-            .count() as u32,
-    )
-    .map_err(|_| AccountViewPublicationError::EvidenceMismatch)
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -39,6 +39,11 @@ impl fmt::Debug for RoomScopedSpaceAvatarKey {
 pub struct RoomScopedSpaceAvatar {
     pub version: WireVersion,
     pub image: RoomAvatarContentRef,
+    /// Travels in the clear inside the signed `SPACE_AVATAR_SET` action, so it
+    /// is plaintext in every member's governance log and in what an invitee
+    /// receives before joining. Deliberate for an avatar invitees must see;
+    /// never reuse the pattern for content only members may see (banners with
+    /// private art, emoji packs).
     pub content_key: RoomScopedSpaceAvatarKey,
     pub ciphertext_blob_hash: CiphertextBlobHash,
     pub ciphertext_bytes: u64,
@@ -426,6 +431,18 @@ impl RoomWordFilterEntriesSetAction {
     }
 }
 
+/// The version of the governance rules and checkpoint row encoding this build
+/// computes a checkpoint's roots with. A checkpoint of another version has no
+/// effect here: its roots were computed by other rules.
+pub const GOVERNANCE_RULES_VERSION: u16 = 1;
+
+/// Reserved: field 1 of a checkpoint action's extension region. Odd, so
+/// critical: a build that does not know it stores the checkpoint without
+/// effect and stops writing governance in that Space until it is updated.
+/// A later build uses it to declare finality (P-SPACE-CHECKPOINTS, "Freeze
+/// decisions"). This build never writes it.
+pub const GOVERNANCE_CHECKPOINT_EXT_FINALITY: u16 = 1;
+
 /// A semantic checkpoint of the governance scope it is written in
 /// (P-SPACE-CHECKPOINTS section 2): its record's causal past there is the
 /// covered set, and it commits to the covered frontier -- every chain with
@@ -438,6 +455,7 @@ impl RoomWordFilterEntriesSetAction {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomGovernanceCheckpointAction {
     pub version: WireVersion,
+    pub rules: u16,
     pub previous: Option<RoomOperationId>,
     pub covered_chains: u32,
     pub covered_root: [u8; 32],
@@ -457,6 +475,9 @@ impl RoomGovernanceCheckpointAction {
             .is_some_and(|previous| previous.as_bytes() == &[0; 32])
         {
             return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        if self.rules == 0 {
+            return Err(RoomScopedControlShapeError::ZeroCheckpointRules);
         }
         if self.covered_chains == 0 || self.state_rows == 0 {
             return Err(RoomScopedControlShapeError::EmptyCheckpoint);

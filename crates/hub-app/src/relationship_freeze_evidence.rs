@@ -78,6 +78,31 @@ const BYPASS_MEMORY: usize = 4096;
 static BYPASSES: LazyLock<Mutex<BTreeMap<(AccountId, AccountId), Instant>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
+/// Forgets the account pairs whose removals are still inside their bypass
+/// window; an account switch must not carry one into the next account.
+pub(crate) fn forget_process_state() {
+    BYPASSES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+}
+
+#[cfg(test)]
+pub(crate) fn remember_bypass(local: AccountId, peer: AccountId) {
+    BYPASSES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert((local, peer), Instant::now());
+}
+
+#[cfg(test)]
+pub(crate) fn bypass_remembered(local: AccountId, peer: AccountId) -> bool {
+    BYPASSES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains_key(&(local, peer))
+}
+
 /// Enqueues the lanes `removal` froze for each of `peers`, the friends whose pair documents its
 /// commit wrote openings into: one packet per friend while its lanes fit, paced, until `cancel`.
 /// Returns the deliveries queued; a friend that cannot be read or sent to is logged and skipped.

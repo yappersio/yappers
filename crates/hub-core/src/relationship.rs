@@ -54,7 +54,7 @@ pub struct RelationshipEventIdBody {
     pub author_device_id: DeviceId,
     pub author_device_generation: u32,
     pub author_manifest_id: ManifestId,
-    pub lane_seq: u16,
+    pub lane_seq: u32,
     pub previous_event_id: Option<RelationshipEventId>,
     pub causal_parents: RelationshipCausalParents,
     pub created_at_ms: u64,
@@ -93,8 +93,8 @@ impl RelationshipEventIdBody {
             return Err(RelationshipShapeError::InvalidDeviceGeneration);
         }
         match (self.lane_seq, self.previous_event_id) {
-            (1, None) | (2..=RELATIONSHIP_LANE_EVENTS_U16, Some(_)) => {}
-            (0, _) | (RELATIONSHIP_LANE_EVENTS_PLUS_ONE..=u16::MAX, _) => {
+            (1, None) | (2..=RELATIONSHIP_LANE_EVENTS_U32, Some(_)) => {}
+            (0, _) | (RELATIONSHIP_LANE_EVENTS_PLUS_ONE..=u32::MAX, _) => {
                 return Err(RelationshipShapeError::InvalidLaneSequence);
             }
             _ => return Err(RelationshipShapeError::InvalidPreviousEvent),
@@ -238,7 +238,7 @@ fn is_strictly_sorted<T: Ord>(values: &[T]) -> bool {
     values.windows(2).all(|pair| pair[0] < pair[1])
 }
 
-fn event_sort_key(event: &SignedRelationshipEvent) -> (u16, RelationshipEventId) {
+fn event_sort_key(event: &SignedRelationshipEvent) -> (u32, RelationshipEventId) {
     (event.unsigned.id_body.lane_seq, event.unsigned.event_id)
 }
 
@@ -252,8 +252,8 @@ fn lane_selector(event: &SignedRelationshipEvent) -> (AccountId, DeviceId, u32, 
     )
 }
 
-const RELATIONSHIP_LANE_EVENTS_U16: u16 = RELATIONSHIP_LANE_EVENTS as u16;
-const RELATIONSHIP_LANE_EVENTS_PLUS_ONE: u16 = RELATIONSHIP_LANE_EVENTS_U16 + 1;
+const RELATIONSHIP_LANE_EVENTS_U32: u32 = RELATIONSHIP_LANE_EVENTS as u32;
+const RELATIONSHIP_LANE_EVENTS_PLUS_ONE: u32 = RELATIONSHIP_LANE_EVENTS_U32 + 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RelationshipShapeError {

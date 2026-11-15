@@ -113,6 +113,16 @@ export const deviceMessages: MessageCatalog["devices"] = {
   removedDescription: "Bu cihaz artık hesabının cihaz listesinde yok.",
   detailHelp:
     "Cihazlarından biri. Kaldırırsan oturumu kapanır.",
+  comparisonTitle: "Kelimeleri karşılaştır",
+  comparisonApproverStep: "Yeni cihaz dört kelime gösteriyor. Aynıysa devam et.",
+  comparisonApproverAccount: "Eklenecek hesap",
+  comparisonNoName: "Ad belirlenmemiş",
+  comparisonMatch: "Aynı",
+  comparisonMismatch: "Farklı",
+  comparisonApproverConfirmed: "Yeni cihaz bekleniyor…",
+  comparisonWhy: "Kelimeler neden var?",
+  comparisonWhyBody:
+    "Kelimeler aynıysa iki cihazın birbiriyle konuşuyor; kodunu kopyalayan biri araya giremez. Diğer cihazda kelime yoksa \"Farklı\"yı seç.",
   pairingAuthorityExplanation:
     "Yeni cihaz hesabına tam erişim kazanır.",
   pairingEnterCode: "Bunun yerine kod gir",

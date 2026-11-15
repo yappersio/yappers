@@ -34,6 +34,9 @@ concurrency:
   cancel-in-progress: ${{ inputs.full != true }}
 
 env:
+  # The workspace check and `swarm` selection compile yappers-swarm's
+  # swarm-hooks into hub-desktop; the desktop build guard requires this marker.
+  HUB_SWARM_HOOKS_BUILD: "1"
   # The growing workspace makes Windows link.exe exceed the MSVC program-database
   # limit (LNK1140) when linking test binaries. Trim dev/test debug info and
   # disable incremental to bound compile time and runner disk use. The decisive

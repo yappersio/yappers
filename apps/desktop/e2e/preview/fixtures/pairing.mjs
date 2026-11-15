@@ -35,6 +35,22 @@ export const PAIRING_SCRIPTS = {
     { state: "waiting" },
     { state: "discard_required", discardStarted: false, reason: "interrupted" },
   ],
+  words: [
+    {
+      state: "comparing",
+      words: ["merge", "live", "lumber", "hard"],
+      approverAccountId: hexId("account:preview-approver"),
+      approverDisplayName: "Alice",
+      confirmed: false,
+    },
+  ],
+  wordsTimedOut: [
+    { state: "waiting" },
+    { state: "comparing", words: ["merge", "live", "lumber", "hard"],
+      approverAccountId: hexId("account:preview-approver"), approverDisplayName: "Alice",
+      confirmed: false },
+    { state: "failed", reason: "words_timed_out" },
+  ],
 };
 
 export const PAIRING_SCRIPT_NAMES = Object.keys(PAIRING_SCRIPTS);
@@ -77,5 +93,6 @@ export function pairedAccount() {
     },
     isAdmin: false,
     backupPending: false,
+    pairingApproval: null,
   };
 }

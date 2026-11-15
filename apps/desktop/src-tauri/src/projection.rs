@@ -23,6 +23,19 @@ pub struct ReadyAccountSnapshot {
     pub backup_pending: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mailbox_recovery: Option<MailboxRecoverySnapshot>,
+    /// T49: the words the approving device is comparing, or null.
+    pub pairing_approval: Option<ApproverComparisonSnapshot>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApproverComparisonSnapshot {
+    pub session_id: String,
+    pub words: [String; 4],
+    pub account_id: String,
+    pub display_name: Option<String>,
+    pub expires_at_ms: u64,
+    pub confirmed: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -130,6 +143,7 @@ pub fn ready_account_snapshot(
     now_ms: u64,
     friend_invite: Option<String>,
     device_book: &DeviceBook,
+    pairing_approval: Option<ApproverComparisonSnapshot>,
 ) -> Result<ReadyAccountSnapshot, DesktopStateError> {
     let projection = app
         .project_ready_account(identity.account_id(), now_ms)
@@ -191,6 +205,7 @@ pub fn ready_account_snapshot(
         is_admin,
         friend_invite,
         backup_pending,
+        pairing_approval,
     );
     // account_restore_status corroborates retrying against the actual live App
     // driver/service registration. A retained journal alone is never a retry.
@@ -211,6 +226,7 @@ pub fn ready_account_snapshot(
     Ok(snapshot)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn map_projection(
     identity: LocalIdentity,
     projection: AccountProjection,
@@ -219,6 +235,7 @@ fn map_projection(
     is_admin: bool,
     friend_invite: Option<String>,
     backup_pending: bool,
+    pairing_approval: Option<ApproverComparisonSnapshot>,
 ) -> ReadyAccountSnapshot {
     ReadyAccountSnapshot {
         account_id: encode_id(identity.account_id().as_bytes()),
@@ -293,6 +310,7 @@ fn map_projection(
         },
         is_admin,
         backup_pending,
+        pairing_approval,
         mailbox_recovery: None,
     }
 }

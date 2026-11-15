@@ -59,6 +59,28 @@ fn app_key(app: &Arc<HubApp>) -> usize {
     Arc::as_ptr(app) as usize
 }
 
+/// The process-wide manifest-refresh work a swap must find finished.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ManifestRefreshProcessState {
+    pub(crate) peers: usize,
+    pub(crate) accounts: usize,
+}
+
+pub(crate) fn process_state() -> ManifestRefreshProcessState {
+    fn count<T>(active: Option<&'static Mutex<BTreeSet<T>>>) -> usize {
+        active.map_or(0, |active| {
+            active
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .len()
+        })
+    }
+    ManifestRefreshProcessState {
+        peers: count(MANIFEST_REFRESH_ACTIVE_PEERS.get()),
+        accounts: count(MANIFEST_REFRESH_ACTIVE_ACCOUNTS.get()),
+    }
+}
+
 mod public_bootstrap;
 mod use_cases;
 

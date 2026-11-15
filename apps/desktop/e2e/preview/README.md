@@ -359,6 +359,19 @@ a valid loading surface; an unnamed or hidden cover and an otherwise empty root 
   `__HUB_PREVIEW__.backend.invoke("preview_hold_message", { spaceId, channelId, authorAccountId,
   text, entries, createdAtMs })` makes another member's message arrive held.
 
+### Wave 5: the recovery job (U1)
+
+- `salvage-backend.mjs` answers `salvage_status`, `salvage_scan`, `salvage_import`,
+  `salvage_skip`, `list_old_data`, `delete_old_data` and `recover_data_and_restart` over one
+  mutable journal, so each screen state is a state the commands reach: the offer after a Recover
+  data restart, the scan's categories with their counts and states, an import landing category by
+  category, the completed summary, a failed job, the old-password prompt, a device without the
+  account key, and Settings > Storage's old-data list with its due 30-day reminder. A scenario
+  entry supplies its own `salvage` object (`scenarios/recovery.mjs`); `autoOffer` sets the
+  one-start offer flag before the app mounts. `recover_data_and_restart` reloads into
+  `recovery-offer` as the host restarts; the console's `__HUB_PREVIEW__.salvage` reaches the same
+  backend.
+
 ### Wave 5: screen sharing (T13, SS5 and SS6)
 
 - `screen-share-backend.mjs` answers `screen_share_settings`, `_set_help_relay`, `_state`,
