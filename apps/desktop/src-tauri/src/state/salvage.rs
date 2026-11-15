@@ -174,6 +174,10 @@ impl SalvageCommandError {
     pub(crate) const fn new(code: &'static str) -> Self {
         Self { code }
     }
+
+    pub(crate) const fn code(&self) -> &'static str {
+        self.code
+    }
 }
 
 fn now_ms() -> u64 {
@@ -433,8 +437,45 @@ fn adoption_restores(journal: &SalvageJournal) -> bool {
     journal.created_account
 }
 
-/// Releases the one-job flag however the import task ends. A panic leaves the journal importing,
-/// so the guard also ends it as failed instead of leaving the app busy forever.
+/// Claims the one job and writes the importing journal. The returned guard releases the slot when
+/// the task that owns it ends, however it ends.
+fn prepare_salvage_import(
+    state: &DesktopState,
+    categories: Vec<String>,
+) -> Result<(SalvageStatusDto, JobSlot), SalvageCommandError> {
+    let job = claim_job_slot_guard().ok_or_else(|| SalvageCommandError::new("salvage_busy"))?;
+    SALVAGE_CANCEL.store(false, Ordering::Release);
+    let directory = data_dir(state);
+    let mut journal =
+        load_journal(&directory).ok_or_else(|| SalvageCommandError::new("salvage_unavailable"))?;
+    let mut selected = Vec::new();
+    for name in categories {
+        let Some(category) = SalvageCategory::parse(&name) else {
+            return Err(SalvageCommandError::new("salvage_category_invalid"));
+        };
+        if !selected.contains(&category.as_str().to_owned()) {
+            selected.push(category.as_str().to_owned());
+        }
+    }
+    if selected.is_empty() {
+        return Err(SalvageCommandError::new("salvage_category_invalid"));
+    }
+    // A fresh start after a finished or failed job never reuses its copies; a resume keeps
+    // them for the database category.
+    if journal.state != SalvageState::Importing {
+        cleanup_work(&directory.join(WORK_DIR));
+    }
+    journal.selected = selected;
+    journal.state = SalvageState::Importing;
+    journal.error = None;
+    journal.updated_at_ms = now_ms();
+    save_journal(&directory, &journal)
+        .map_err(|_| SalvageCommandError::new("salvage_import_failed"))?;
+    Ok((status_from_journal(&journal), job))
+}
+
+/// Ends a journal left importing when the task did not finish. The job slot is released by the
+/// guard `prepare_salvage_import` returns, which the task holds from start to end.
 struct SalvageTask {
     app: AppHandle,
 }
@@ -444,7 +485,6 @@ impl Drop for SalvageTask {
         if let Some(state) = self.app.try_state::<DesktopState>() {
             fail_interrupted_journal(&data_dir(&state));
         }
-        release_job_slot();
     }
 }
 
@@ -530,45 +570,10 @@ impl DesktopState {
         password: Option<String>,
     ) -> Result<SalvageStatusDto, SalvageCommandError> {
         let password = password.map(Zeroizing::new);
-        if !claim_job_slot() {
-            return Err(SalvageCommandError::new("salvage_busy"));
-        }
-        SALVAGE_CANCEL.store(false, Ordering::Release);
-        let directory = data_dir(state);
-        let mut journal = load_journal(&directory).ok_or_else(|| {
-            release_job_slot();
-            SalvageCommandError::new("salvage_unavailable")
-        })?;
-        let mut selected = Vec::new();
-        for name in categories {
-            let Some(category) = SalvageCategory::parse(&name) else {
-                release_job_slot();
-                return Err(SalvageCommandError::new("salvage_category_invalid"));
-            };
-            if !selected.contains(&category.as_str().to_owned()) {
-                selected.push(category.as_str().to_owned());
-            }
-        }
-        if selected.is_empty() {
-            release_job_slot();
-            return Err(SalvageCommandError::new("salvage_category_invalid"));
-        }
-        // A fresh start after a finished or failed job never reuses its copies; a resume keeps
-        // them for the database category.
-        if journal.state != SalvageState::Importing {
-            cleanup_work(&directory.join(WORK_DIR));
-        }
-        journal.selected = selected;
-        journal.state = SalvageState::Importing;
-        journal.error = None;
-        journal.updated_at_ms = now_ms();
-        save_journal(&directory, &journal).map_err(|_| {
-            release_job_slot();
-            SalvageCommandError::new("salvage_import_failed")
-        })?;
-        let status = status_from_journal(&journal);
+        let (status, job) = prepare_salvage_import(state, categories)?;
         let task_app = app.clone();
         tauri::async_runtime::spawn(async move {
+            let _job = job;
             let _task = SalvageTask {
                 app: task_app.clone(),
             };
@@ -644,6 +649,37 @@ impl DesktopState {
     }
 }
 
+/// The swarm's headless import: the same journal and runner as the host command, without an
+/// `AppHandle` to spawn through. Only the `swarm-hooks` build compiles it.
+#[cfg(feature = "swarm-hooks")]
+impl DesktopState {
+    pub(crate) fn start_salvage_import_headless(
+        self: &std::sync::Arc<Self>,
+        categories: Vec<String>,
+        password: Option<String>,
+    ) -> Result<SalvageStatusDto, SalvageCommandError> {
+        let password = password.map(Zeroizing::new);
+        let (status, job) = prepare_salvage_import(self, categories)?;
+        let state = std::sync::Arc::clone(self);
+        tauri::async_runtime::spawn(async move {
+            let _job = job;
+            let directory = data_dir(&state);
+            if let Err(error) = run_import_state(&state, password).await
+                && let Some(mut journal) = load_journal(&directory)
+            {
+                journal.error = Some(error.to_owned());
+                let ended = if SALVAGE_CANCEL.load(Ordering::Acquire) {
+                    SalvageState::Cancelled
+                } else {
+                    SalvageState::Failed
+                };
+                finish_job(&directory, &mut journal, ended);
+            }
+        });
+        Ok(status)
+    }
+}
+
 fn delete_old_data_now(directory: &Path, candidate: &Path) -> Result<(), SalvageCommandError> {
     if !is_moved_aside_sibling(directory, candidate) {
         return Err(SalvageCommandError::new("salvage_path_refused"));
@@ -676,7 +712,14 @@ async fn run_import(
     password: Option<Zeroizing<String>>,
 ) -> Result<(), &'static str> {
     let state = app.state::<DesktopState>();
-    let directory = data_dir(&state);
+    run_import_state(state.inner(), password).await
+}
+
+async fn run_import_state(
+    state: &DesktopState,
+    password: Option<Zeroizing<String>>,
+) -> Result<(), &'static str> {
+    let directory = data_dir(state);
     let mut journal = load_journal(&directory).ok_or("salvage_unavailable")?;
     let source = PathBuf::from(&journal.source);
     let work = directory.join(WORK_DIR).join(work_name(&source));
@@ -722,7 +765,7 @@ async fn run_import(
         } else {
             match category {
                 SalvageCategory::Keys => {
-                    match import_keys(&state, &source, &work, &keys, password_text).await {
+                    match import_keys(state, &source, &work, &keys, password_text).await {
                         Ok((done, created)) => {
                             created_account = created;
                             Ok(done)
@@ -742,7 +785,7 @@ async fn run_import(
                     } else if let Some(error) = account_failure {
                         Err(error)
                     } else {
-                        match import_account(&state, &source, &work, &keys, password_text, &journal)
+                        match import_account(state, &source, &work, &keys, password_text, &journal)
                             .await
                         {
                             Ok(done) => {
@@ -758,7 +801,7 @@ async fn run_import(
                 }
                 SalvageCategory::DmHistory => {
                     import_dm(
-                        &state,
+                        state,
                         database.as_deref(),
                         &source,
                         &keys,
@@ -767,12 +810,12 @@ async fn run_import(
                     )
                     .await
                 }
-                SalvageCategory::Settings => import_settings(&state, &source, &directory).await,
+                SalvageCategory::Settings => import_settings(state, &source, &directory).await,
                 SalvageCategory::Mailbox => Ok(SalvageCategoryDone {
                     note: Some("Tickets are re-issued after the device change".to_owned()),
                     ..Default::default()
                 }),
-                SalvageCategory::SentFiles => import_files(&state, &source, &work).await,
+                SalvageCategory::SentFiles => import_files(state, &source, &work).await,
             }
         };
         if created_account {

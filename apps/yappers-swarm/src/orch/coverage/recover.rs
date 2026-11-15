@@ -1,0 +1,353 @@
+//! Coverage 35 (REC-11): one account recovers its moved-aside data while four friends keep
+//! chatting. The probe checks the recovered device is a new device of the same account, no peer
+//! gains a duplicate friend or a relationship lane fork, a DM sent during the recovery arrives
+//! once, and every salvage category ends in a stable outcome.
+use super::spaces::joined_membership;
+use super::{call, online, poll, wait_dm};
+use crate::orch::{exec::Exec, ledger, plan::PlanAccount};
+use serde_json::{Value, json};
+
+const ACCOUNTS: usize = 5;
+
+pub(super) async fn recover_under_traffic(exec: &Exec) -> Result<(), String> {
+    if exec.plan.accounts.len() < ACCOUNTS {
+        return Err(format!(
+            "REC-11 needs {ACCOUNTS} accounts (one recovers, four chat)"
+        ));
+    }
+    let recovering = exec.plan.accounts[0].clone();
+    let mut peers = Vec::new();
+    for account in &exec.plan.accounts[1..] {
+        let id = ledger::lock(&exec.ledger)
+            .account_id(&account.id)
+            .ok_or("REC-11 peer account id missing")?;
+        peers.push((account.clone(), id));
+    }
+
+    let before = poll(exec, &recovering.devices[0], "info", json!({}), |value| {
+        value["accountReady"] == true && value["network"] == "ready"
+    })
+    .await?;
+    let recovering_id = before["accountId"]
+        .as_str()
+        .ok_or("REC-11 recovering account id missing")?
+        .to_owned();
+    let old_device_id = before["deviceId"]
+        .as_str()
+        .ok_or("REC-11 recovering device id missing")?
+        .to_owned();
+
+    let created = call(
+        exec,
+        &recovering.devices[0],
+        "create_space",
+        json!({"name":"recover under traffic"}),
+    )
+    .await?;
+    let space = created["spaceId"].clone();
+    let channel = created["channels"][0]["channelId"].clone();
+    for (peer, peer_id) in &peers {
+        let invite = call(
+            exec,
+            &recovering.devices[0],
+            "invite_link",
+            json!({"spaceId":space,"targetAccountId":peer_id}),
+        )
+        .await?;
+        call(
+            exec,
+            &peer.devices[0],
+            "redeem_invite",
+            json!({"linkText":invite["linkText"],"spaceId":space,"joinHistory":"all"}),
+        )
+        .await?;
+        joined_membership(exec, &recovering, peer, peer_id, &space).await?;
+    }
+
+    send_round(exec, &recovering_id, &peers, &space, &channel, 0).await?;
+    online(exec, &recovering, false).await?;
+
+    // What "Recover data" does after the startup screen turns the unreadable store into a moved
+    // source: the store keeps another build's stamp, the folder moves aside, and the fresh folder
+    // names it. The next start opens the fresh store and offers the source.
+    let slot = exec
+        .fleet
+        .slot(&recovering.devices[0])
+        .ok_or("REC-11 slot missing")?;
+    let data_dir = slot.data_dir.clone();
+    let store = data_dir.join("hub.redb");
+    crate::store_stamp::write(&store, Some(999), Some(999))?;
+    let moved = data_dir.with_file_name(format!(
+        "{}.moved-{}",
+        data_dir
+            .file_name()
+            .ok_or("REC-11 data folder name missing")?
+            .to_string_lossy(),
+        crate::now_ms()
+    ));
+    if moved.exists() {
+        return Err(format!("REC-11 moved folder already exists: {moved:?}"));
+    }
+    std::fs::rename(&data_dir, &moved).map_err(|error| format!("move aside: {error}"))?;
+    std::fs::create_dir_all(&data_dir).map_err(|error| format!("fresh data folder: {error}"))?;
+    let request = json!({"source": moved.to_string_lossy()});
+    std::fs::write(
+        data_dir.join("salvage-source.json"),
+        serde_json::to_vec(&request).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| format!("salvage request: {error}"))?;
+    exec.log.write(&json!({
+        "event": "coverage_recover_source",
+        "store": store,
+        "moved": moved,
+        "schemaVersion": 999
+    }));
+
+    online(exec, &recovering, true).await?;
+    poll(
+        exec,
+        &recovering.devices[0],
+        "salvage_status",
+        json!({}),
+        |value| value["state"] == "available",
+    )
+    .await?;
+    let scanned = call(exec, &recovering.devices[0], "salvage_scan", json!({})).await?;
+    if scanned["root_readable"] != true || scanned["root_needs_password"] == true {
+        return Err(format!(
+            "REC-11 needs the fixture's account key readable without a password: {scanned}"
+        ));
+    }
+    let dm_history = scanned["categories"].as_array().and_then(|categories| {
+        categories
+            .iter()
+            .find(|category| category["key"] == "dm_history")
+    });
+    if dm_history.is_none_or(|category| category["another_version"] != true) {
+        return Err(format!(
+            "REC-11 expected the other schema stamp to hide the database categories: {scanned}"
+        ));
+    }
+    let categories = scanned["categories"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|category| category["available"] == true)
+        .filter_map(|category| category["key"].as_str().map(str::to_owned))
+        .collect::<Vec<_>>();
+    if !categories.iter().any(|category| category == "keys") {
+        return Err(format!(
+            "REC-11 needs the keys category available to restore the account: {scanned}"
+        ));
+    }
+    exec.log.write(&json!({
+        "event": "coverage_recover_scan",
+        "categories": categories,
+        "status": scanned
+    }));
+
+    call(
+        exec,
+        &recovering.devices[0],
+        "salvage_import",
+        json!({"categories":categories}),
+    )
+    .await?;
+    send_round(exec, &recovering_id, &peers, &space, &channel, 1).await?;
+    let during = crate::nonce::item_nonce(exec.config.seed, "recover-dm-during");
+    call(
+        exec,
+        &peers[0].0.devices[0],
+        "send_dm",
+        json!({"peer":recovering_id,"text":crate::nonce::item_marker(&during)}),
+    )
+    .await?;
+    send_round(exec, &recovering_id, &peers, &space, &channel, 2).await?;
+
+    let status = poll(
+        exec,
+        &recovering.devices[0],
+        "salvage_status",
+        json!({}),
+        |value| value["state"] != "importing" && value["state"] != "scanned",
+    )
+    .await?;
+    if status["state"] != "completed" || status["error"].is_string() {
+        return Err(format!("REC-11 salvage did not complete: {status}"));
+    }
+    check_outcomes(&status)?;
+    let done = status["categories"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|category| category["done"] == true)
+        .count();
+    if done != categories.len() {
+        return Err(format!(
+            "REC-11 imported {done} of {} selected categories: {status}",
+            categories.len()
+        ));
+    }
+
+    // Reopen as the recovered device: services start from the restored account and rebuild the
+    // network, as the app does after the recovery screen finishes.
+    online(exec, &recovering, false).await?;
+    online(exec, &recovering, true).await?;
+    let expected_account = json!(recovering_id);
+    let old_device = json!(old_device_id);
+    let info = poll(exec, &recovering.devices[0], "info", json!({}), |value| {
+        value["accountReady"] == true
+            && value["accountId"] == expected_account
+            && value["deviceId"] != old_device
+            && value["network"] == "ready"
+    })
+    .await
+    .map_err(|error| format!("the recovered device is not a ready new device: {error}"))?;
+    exec.log.write(&json!({
+        "event": "coverage_recover_device",
+        "before": {"accountId": recovering_id, "deviceId": old_device_id},
+        "after": info
+    }));
+
+    for (index, (peer, peer_id)) in peers.iter().enumerate() {
+        let wanted = json!(recovering_id);
+        poll(
+            exec,
+            &peer.devices[0],
+            "contacts",
+            json!({}),
+            move |value| {
+                value["contacts"].as_array().is_some_and(|rows| {
+                    rows.iter().filter(|row| row["accountId"] == wanted).count() == 1
+                        && rows
+                            .iter()
+                            .any(|row| row["accountId"] == wanted && row["state"] == "accepted")
+                })
+            },
+        )
+        .await
+        .map_err(|error| {
+            format!("{peer_id} did not keep exactly one accepted friend row: {error}")
+        })?;
+        let hello = crate::nonce::item_nonce(exec.config.seed, &format!("recover-hello-{index}"));
+        call(
+            exec,
+            &recovering.devices[0],
+            "send_dm",
+            json!({"peer":peer_id,"text":crate::nonce::item_marker(&hello)}),
+        )
+        .await?;
+        wait_dm(exec, &peer.devices[0], &recovering_id, &hello).await?;
+        let evidence = poll(
+            exec,
+            &peer.devices[0],
+            "relationship_lane_evidence",
+            json!({"peer":recovering_id}),
+            |value| value["events"].as_u64().is_some_and(|events| events > 0),
+        )
+        .await?;
+        if !evidence["forks"].as_array().is_some_and(Vec::is_empty) {
+            return Err(format!(
+                "{peer_id} recorded a relationship lane fork for the recovered account: {evidence}"
+            ));
+        }
+    }
+
+    poll(
+        exec,
+        &recovering.devices[0],
+        "dm_count",
+        json!({"peer":peers[0].1,"nonce":during}),
+        |value| value["count"].as_u64() == Some(1),
+    )
+    .await
+    .map_err(|error| format!("the DM sent during the recovery did not arrive once: {error}"))?;
+
+    let wanted_space = space.clone();
+    poll(
+        exec,
+        &recovering.devices[0],
+        "spaces",
+        json!({}),
+        move |value| {
+            value["spaces"].as_array().is_some_and(|rows| {
+                rows.iter()
+                    .any(|row| row["spaceId"] == wanted_space && row["isMember"] == true)
+            })
+        },
+    )
+    .await
+    .map_err(|error| format!("the recovered device lost the shared Space: {error}"))?;
+
+    // The web's own push is not in this run; this is the traffic the recovery ran under.
+    send_round(exec, &recovering_id, &peers, &space, &channel, 3).await?;
+    poll(
+        exec,
+        &recovering.devices[0],
+        "dm_count",
+        json!({"peer":peers[0].1,"nonce":during}),
+        |value| value["count"].as_u64() == Some(1),
+    )
+    .await
+    .map_err(|error| format!("the DM sent during the recovery later duplicated: {error}"))?;
+    Ok(())
+}
+
+/// One round of the friends' traffic: a DM to the next friend, a DM to the recovering account and
+/// a Space message, each with its own marker.
+async fn send_round(
+    exec: &Exec,
+    recovering_id: &str,
+    peers: &[(PlanAccount, String)],
+    space: &Value,
+    channel: &Value,
+    round: u32,
+) -> Result<(), String> {
+    for (index, (peer, _)) in peers.iter().enumerate() {
+        let next = &peers[(index + 1) % peers.len()];
+        let label = format!("recover-traffic-{round}-{index}");
+        let dm = crate::nonce::item_nonce(exec.config.seed, &format!("{label}-dm"));
+        call(
+            exec,
+            &peer.devices[0],
+            "send_dm",
+            json!({"peer":next.1,"text":crate::nonce::item_marker(&dm)}),
+        )
+        .await?;
+        let to_recovering =
+            crate::nonce::item_nonce(exec.config.seed, &format!("{label}-to-recovering"));
+        call(
+            exec,
+            &peer.devices[0],
+            "send_dm",
+            json!({"peer":recovering_id,"text":crate::nonce::item_marker(&to_recovering)}),
+        )
+        .await?;
+        let message = crate::nonce::item_nonce(exec.config.seed, &format!("{label}-space"));
+        call(
+            exec,
+            &peer.devices[0],
+            "send_space",
+            json!({
+                "spaceId":space,
+                "channelId":channel,
+                "text":crate::nonce::item_marker(&message)
+            }),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Today's status has no per-category outcome field; when the recover-outcome lane adds it, an
+/// outcome outside the stable set fails the probe rather than being read as a pass.
+fn check_outcomes(status: &Value) -> Result<(), String> {
+    for category in status["categories"].as_array().into_iter().flatten() {
+        if let Some(outcome) = category["outcome"].as_str()
+            && !matches!(outcome, "imported" | "noted" | "skipped")
+        {
+            return Err(format!("unstable salvage outcome: {category}"));
+        }
+    }
+    Ok(())
+}
