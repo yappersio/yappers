@@ -661,33 +661,6 @@ pub(crate) fn append_dm_history_share_decision_in_write(
 }
 
 impl MessageArchiveRepository<'_> {
-    /// #182: appends this device's share decision for one conversation to its history log, so
-    /// its siblings learn it live or through the own-account mailbox. A newer decision replaces
-    /// the older row of the same contact.
-    pub fn append_dm_history_share_decision(
-        &self,
-        account_id: AccountId,
-        peer_account_id: AccountId,
-        decision: &hub_core::dm_history_share::DmHistoryShareDecision,
-    ) -> Result<u64, MessageArchiveStoreError> {
-        decision
-            .validate_shape()
-            .map_err(|_| MessageArchiveStoreError::InvalidHistoryRequest)?;
-        let write = crate::durable_write(&self.store.database())?;
-        let sequence = append_log_in_write(
-            &write,
-            LogSubject::ShareDecision {
-                account_id,
-                peer_account_id,
-                request_id: decision.request_id,
-                decision: decision.decision.code(),
-                decided_at_ms: decision.decided_at_ms,
-            },
-        )?;
-        write.commit()?;
-        Ok(sequence)
-    }
-
     /// This device's DM history log: its id and the newest sequence it allocated, 0 for a log
     /// that never held a row.
     pub fn history_log(&self) -> Result<(DmHistoryLogId, u64), MessageArchiveStoreError> {

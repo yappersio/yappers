@@ -103,6 +103,47 @@ pub struct IncomingShare {
     pub grant_expires_at_ms: Option<u64>,
 }
 
+/// #182: one approval whose row, decision log entry and grant packet commit together.
+#[derive(Clone, Copy, Debug)]
+pub struct DmHistoryShareApproval<'a> {
+    pub row: &'a IncomingShare,
+    pub decision: &'a DmHistoryShareDecision,
+}
+
+/// Writes the approved row and its decision in `write`. Refuses when the stored row is no
+/// longer the pending request this approval was built from, so a concurrent decline or a newer
+/// request is never overwritten by a late approval.
+pub(crate) fn put_approval_in_write(
+    write: &redb::WriteTransaction,
+    approval: &DmHistoryShareApproval<'_>,
+) -> Result<(), crate::MessageArchiveStoreError> {
+    let row = approval.row;
+    let existing = write
+        .open_table(schema::DM_HISTORY_SHARE_INCOMING)?
+        .get(share_key(row.account_id, row.peer_account_id).as_slice())?
+        .map(|value| decode_incoming(row.account_id, row.peer_account_id, value.value()))
+        .transpose()?;
+    let Some(existing) = existing else {
+        return Err(crate::MessageArchiveStoreError::ChangeRefused);
+    };
+    if existing.request_id != row.request_id || existing.state != IncomingShareState::Pending {
+        return Err(crate::MessageArchiveStoreError::ChangeRefused);
+    }
+    write
+        .open_table(schema::DM_HISTORY_SHARE_INCOMING)?
+        .insert(
+            share_key(row.account_id, row.peer_account_id).as_slice(),
+            encode_incoming(row)?.as_slice(),
+        )?;
+    crate::message_archive::append_dm_history_share_decision_in_write(
+        write,
+        row.account_id,
+        row.peer_account_id,
+        approval.decision,
+    )?;
+    Ok(())
+}
+
 /// Where this device's own request stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutgoingShareState {

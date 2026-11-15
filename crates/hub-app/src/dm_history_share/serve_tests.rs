@@ -1718,6 +1718,159 @@ async fn a_decline_writes_its_row_and_decision_together() {
     assert_eq!(row.state, IncomingShareState::Declined);
 }
 
+fn pending_share_row(
+    friend: &TestDevice,
+    requester: &TestDevice,
+    request_id: [u8; 16],
+    now: u64,
+) -> IncomingShare {
+    IncomingShare {
+        account_id: friend.account,
+        peer_account_id: requester.account,
+        request_id,
+        days: 7,
+        requester_device_id: requester.device.device_id(),
+        requester_device_generation: requester.device.generation(),
+        received_at_ms: now,
+        state: IncomingShareState::Pending,
+        decided_at_ms: None,
+        grant_expires_at_ms: None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_approval_commits_its_row_decision_and_grant_together() {
+    let requester = account(REQUESTER_WORDS, &[68]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[69]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let now = now_ms();
+    let request_id = [0x8f; 16];
+    friend
+        .app
+        .store()
+        .put_dm_history_share_incoming(&pending_share_row(&friend, &requester, request_id, now))
+        .unwrap();
+    let before = friend
+        .app
+        .store()
+        .message_archive()
+        .history_log()
+        .unwrap()
+        .1;
+
+    let row = super::approve(
+        &friend.app,
+        &friend.device,
+        friend.account,
+        friend.endpoint_id(),
+        requester.account,
+        request_id,
+        now,
+        &mut PatternEntropy(0x73),
+    )
+    .unwrap();
+
+    assert_eq!(row.state, IncomingShareState::Approved);
+    assert_eq!(row.request_id, request_id);
+    let after = friend
+        .app
+        .store()
+        .message_archive()
+        .history_log()
+        .unwrap()
+        .1;
+    assert_eq!(after, before + 1, "the decision log entry committed");
+    let (pending, _) = friend
+        .app
+        .store()
+        .outbox()
+        .pending_account_page(friend.account, None, 10)
+        .unwrap();
+    let grants = pending
+        .iter()
+        .filter(|delivery| {
+            delivery.envelope.content_type.as_str()
+                == hub_core::dm_history_share::DM_HISTORY_SHARE_GRANT_CONTENT_TYPE
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(grants.len(), 1, "the grant packet committed");
+    assert_eq!(grants[0].envelope.to_account, requester.account);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_approval_that_loses_its_pending_row_commits_nothing() {
+    let requester = account(REQUESTER_WORDS, &[70]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[71]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let now = now_ms();
+    let request_id = [0x90; 16];
+    let pending = pending_share_row(&friend, &requester, request_id, now);
+    friend
+        .app
+        .store()
+        .put_dm_history_share_incoming(&pending)
+        .unwrap();
+    let before = friend
+        .app
+        .store()
+        .message_archive()
+        .history_log()
+        .unwrap()
+        .1;
+    let mut declined = pending;
+    declined.state = IncomingShareState::Declined;
+    declined.decided_at_ms = Some(now + 1);
+    crate::friend_test_hooks::set_before_generic_enqueue_hook(
+        &friend.app,
+        Box::new(move |app| {
+            app.store()
+                .put_dm_history_share_incoming(&declined)
+                .unwrap();
+        }),
+    );
+
+    let error = super::approve(
+        &friend.app,
+        &friend.device,
+        friend.account,
+        friend.endpoint_id(),
+        requester.account,
+        request_id,
+        now,
+        &mut PatternEntropy(0x74),
+    )
+    .unwrap_err();
+    assert!(matches!(error, super::DmHistoryShareError::Authoring(_)));
+    let after = friend
+        .app
+        .store()
+        .message_archive()
+        .history_log()
+        .unwrap()
+        .1;
+    assert_eq!(after, before, "the losing approval wrote no decision");
+    let (pending, _) = friend
+        .app
+        .store()
+        .outbox()
+        .pending_account_page(friend.account, None, 10)
+        .unwrap();
+    assert!(
+        pending.iter().all(|delivery| {
+            delivery.envelope.content_type.as_str()
+                != hub_core::dm_history_share::DM_HISTORY_SHARE_GRANT_CONTENT_TYPE
+        }),
+        "the losing approval sent no grant"
+    );
+    let row = friend
+        .app
+        .store()
+        .dm_history_share_incoming(friend.account, requester.account)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.state, IncomingShareState::Declined);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_grant_for_another_device_needs_the_matching_generation() {
     let requesters = account(REQUESTER_WORDS, &[63, 64]).await;

@@ -332,34 +332,34 @@ pub fn approve(
     };
     let plaintext = encode_canonical_body(&packet)?;
     let authority = app.current_manifest_authority(local_account)?;
-    app.friend_packet_authoring().enqueue_expiring(
-        device,
-        authority,
-        peer_account,
-        ContentType::new(
-            hub_core::dm_history_share::DM_HISTORY_SHARE_GRANT_CONTENT_TYPE.to_owned(),
-        )
-        .map_err(|_| DmHistoryShareError::InvalidRequest)?,
-        &plaintext,
-        now_ms,
-        packet.grant.unsigned.expires_at_ms,
-        entropy,
-    )?;
     row.state = IncomingShareState::Approved;
     row.decided_at_ms = Some(now_ms);
     row.grant_expires_at_ms = Some(packet.grant.unsigned.expires_at_ms);
-    app.store().put_dm_history_share_incoming(&row)?;
-    app.store()
-        .message_archive()
-        .append_dm_history_share_decision(
-            local_account,
+    let decision = DmHistoryShareDecision {
+        request_id,
+        decision: DmHistoryShareDecisionCode::APPROVED,
+        decided_at_ms: now_ms,
+        ext: Default::default(),
+    };
+    // The row, its decision log entry and the grant packet are one committed intent: a crash
+    // leaves either the pending row with nothing sent, or all three.
+    app.friend_packet_authoring()
+        .enqueue_expiring_with_approval(
+            device,
+            authority,
             peer_account,
-            &DmHistoryShareDecision {
-                request_id,
-                decision: DmHistoryShareDecisionCode::APPROVED,
-                decided_at_ms: now_ms,
-                ext: Default::default(),
+            ContentType::new(
+                hub_core::dm_history_share::DM_HISTORY_SHARE_GRANT_CONTENT_TYPE.to_owned(),
+            )
+            .map_err(|_| DmHistoryShareError::InvalidRequest)?,
+            &plaintext,
+            now_ms,
+            packet.grant.unsigned.expires_at_ms,
+            hub_store::DmHistoryShareApproval {
+                row: &row,
+                decision: &decision,
             },
+            entropy,
         )?;
     publish(app, local_account, peer_account);
     Ok(row)
