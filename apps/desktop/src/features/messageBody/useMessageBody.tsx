@@ -87,6 +87,7 @@ export function useMessageBody(
         unknownChannelLabel={messages.messageBody.unknownChannelChip}
         unknownChannelAccessibleLabel={messages.messageBody.unknownChannelLabel}
         onOpenChannel={channels.open}
+        channelName={channels.name}
         onOpenLink={(link) => void openLink(link.href, link.text)}
         renderAtom={(atom) => <SpaceLinkChip atom={atom} />}
         trailing={trailing}

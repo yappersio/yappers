@@ -15,6 +15,16 @@ const INTENT_VERSION = 1;
 const ACCOUNT_ID = /^[0-9a-f]{64}$/u;
 /** The most people one message's mentions tell (as `scopedSendMessage` allows). */
 const MAX_MENTIONS = 8;
+/** The most references one message carries (hub-core's `CHANNEL_MESSAGE_REFERENCES`). */
+const MAX_REFERENCES = 24;
+
+/** One reference the composer picked; spans are UTF-16 code units of the text. */
+export interface SpaceReference {
+  start: number;
+  end: number;
+  kind: "channel" | "member" | "role";
+  id: string;
+}
 
 export interface DirectSendIntent {
   kind: "direct";
@@ -30,6 +40,8 @@ export interface SpaceSendIntent {
   text: string;
   replyTo?: ComposerReply;
   mentions?: readonly string[];
+  /** #220: the references the composer recorded, spans in UTF-16 units of `text`. */
+  references?: readonly SpaceReference[];
 }
 
 export type SendIntent = DirectSendIntent | SpaceSendIntent;
@@ -41,6 +53,26 @@ export function encodeSendIntent(intent: SendIntent): string {
 
 function isId(value: unknown): value is string {
   return typeof value === "string" && ACCOUNT_ID.test(value);
+}
+
+function readReference(value: unknown): SpaceReference | null {
+  if (typeof value !== "object" || value === null) return null;
+  const reference = value as Record<string, unknown>;
+  const { start, end, kind, id } = reference;
+  if (
+    typeof start !== "number" ||
+    typeof end !== "number" ||
+    !Number.isInteger(start) ||
+    !Number.isInteger(end) ||
+    start < 0 ||
+    end <= start ||
+    (kind !== "channel" && kind !== "member" && kind !== "role") ||
+    typeof id !== "string" ||
+    id.length === 0
+  ) {
+    return null;
+  }
+  return { start, end, kind, id };
 }
 
 function readReply(value: unknown): ComposerReply | null | undefined {
@@ -81,12 +113,13 @@ export function decodeSendIntent(raw: string): SendIntent | null {
   if (intent.v !== INTENT_VERSION || typeof intent.text !== "string" || intent.text.length === 0) {
     return null;
   }
+  const text = intent.text;
   const replyTo = readReply(intent.replyTo);
   if (replyTo === null) return null;
   const reply = replyTo === undefined ? {} : { replyTo };
   if (intent.kind === "direct") {
     if (!isId(intent.peerAccountId)) return null;
-    return { kind: "direct", peerAccountId: intent.peerAccountId, text: intent.text, ...reply };
+    return { kind: "direct", peerAccountId: intent.peerAccountId, text, ...reply };
   }
   if (intent.kind === "space") {
     if (!isId(intent.spaceId) || !isId(intent.channelId)) return null;
@@ -97,13 +130,26 @@ export function decodeSendIntent(raw: string): SendIntent | null {
     ) {
       return null;
     }
+    const readReferences =
+      intent.references === undefined
+        ? []
+        : Array.isArray(intent.references) && intent.references.length <= MAX_REFERENCES
+          ? intent.references.map(readReference)
+          : null;
+    if (readReferences === null || readReferences.some((reference) => reference === null)) {
+      return null;
+    }
+    const references = (readReferences as SpaceReference[]).filter(
+      (reference) => reference.end <= text.length,
+    );
     return {
       kind: "space",
       spaceId: intent.spaceId,
       channelId: intent.channelId,
-      text: intent.text,
+      text,
       ...reply,
       ...(mentions === undefined || mentions.length === 0 ? {} : { mentions: [...(mentions as string[])] }),
+      ...(references.length === 0 ? {} : { references }),
     };
   }
   return null;

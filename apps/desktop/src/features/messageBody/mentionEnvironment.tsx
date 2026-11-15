@@ -32,6 +32,8 @@ const MentionEnvironmentContext = createContext<MentionEnvironment>(EMPTY_ENVIRO
 export interface ChannelMentionEnvironment {
   /** Opens a channel a #220 reference names. */
   open(channelId: string): void;
+  /** The channel's current name, when this reader can see it. */
+  name?(channelId: string): string | undefined;
 }
 
 const NO_OPEN_CHANNEL = () => undefined;
@@ -46,14 +48,16 @@ const ChannelMentionEnvironmentContext =
 /** Opens a message's channel references in this timeline. */
 export function ChannelMentionProvider({
   onOpen,
+  name,
   children,
 }: {
   onOpen?(channelId: string): void;
+  name?(channelId: string): string | undefined;
   children: ReactNode;
 }) {
   const value = useMemo<ChannelMentionEnvironment>(
-    () => ({ open: onOpen ?? NO_OPEN_CHANNEL }),
-    [onOpen],
+    () => ({ open: onOpen ?? NO_OPEN_CHANNEL, ...(name === undefined ? {} : { name }) }),
+    [name, onOpen],
   );
   return (
     <ChannelMentionEnvironmentContext.Provider value={value}>

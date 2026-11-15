@@ -33,6 +33,8 @@ export interface MessageMarkupProps {
   references?: readonly MessageTextReference[];
   /** Opens a channel chip. */
   onOpenChannel?(channelId: string): void;
+  /** The channel's current name, so a renamed channel shows its new name. */
+  channelName?(channelId: string): string | undefined;
   /** The neutral chip's text and accessible name (copy). */
   unknownChannelLabel?: string;
   unknownChannelAccessibleLabel?: string;
@@ -48,6 +50,7 @@ interface Environment {
   mentions: MentionDirectory | null;
   references: readonly MessageTextReference[];
   onOpenChannel: ((channelId: string) => void) | undefined;
+  channelName: ((channelId: string) => string | undefined) | undefined;
   unknownChannelLabel: string;
   unknownChannelAccessibleLabel: string;
   onOpenLink(link: LinkNode): void;
@@ -128,11 +131,12 @@ function renderReference(
         }}
         className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-channel-mention"
       >
-        {written}
+        {reference.id === undefined
+          ? written
+          : `#${environment.channelName?.(reference.id) ?? written.replace(/^#/u, "")}`}
       </button>
     );
-  }
-  if (reference.kind === "member") {
+  }  if (reference.kind === "member") {
     return (
       <span
         key={key}
@@ -338,6 +342,7 @@ export function MessageMarkup({
   mentions = null,
   references = [],
   onOpenChannel,
+  channelName,
   unknownChannelLabel = "#unknown-channel",
   unknownChannelAccessibleLabel = "A channel you can't see",
   onOpenLink,
@@ -348,6 +353,7 @@ export function MessageMarkup({
     mentions,
     references,
     onOpenChannel,
+    channelName,
     unknownChannelLabel,
     unknownChannelAccessibleLabel,
     onOpenLink,
