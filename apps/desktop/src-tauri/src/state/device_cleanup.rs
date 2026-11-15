@@ -12,6 +12,8 @@
 //! this machine is running, never for the local device. An intent that fails that check, or names
 //! an unreadable id, can never run and is dropped.
 
+use std::sync::atomic::Ordering;
+
 use hub_app::ScopedDeviceMessage;
 use hub_core::ids::{AccountId, DeliveryId};
 use serde::{Deserialize, Serialize};
@@ -129,9 +131,13 @@ impl DesktopState {
 
     /// L5: runs again every cleanup a quit or crash left unfinished, over its own window. One
     /// that cannot run yet (no ready account, a locked app) is tried again after
-    /// [`RESUME_RETRY`]; this returns once none is left.
+    /// [`RESUME_RETRY`]; this returns once none is left, or once shutdown began, so it
+    /// keeps no closed account's state alive.
     pub async fn resume_device_cleanups(&self) {
         loop {
+            if self.shutting_down.load(Ordering::Acquire) {
+                return;
+            }
             let resumed = {
                 let _run = CLEANUP_RUN.lock().await;
                 let mut resumed = Ok(());
@@ -164,7 +170,13 @@ impl DesktopState {
                 Ok(()) => return,
                 Err(error) => {
                     tracing::debug!(?error, "device cleanup: resuming waits");
-                    tokio::time::sleep(RESUME_RETRY).await;
+                    if self
+                        .until_shutdown(tokio::time::sleep(RESUME_RETRY))
+                        .await
+                        .is_none()
+                    {
+                        return;
+                    }
                 }
             }
         }
@@ -396,6 +408,35 @@ mod tests {
         ));
         assert!(state.cleanup_intents().is_empty());
         assert!(!directory.path().join(INTENT_FILE).exists());
+    }
+
+    /// F5: a resume waiting to try again ends once shutdown begins, and keeps its intent for
+    /// the next start; before, it slept and retried for as long as the process lived.
+    #[tokio::test]
+    async fn a_waiting_resume_ends_when_shutdown_begins() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = std::sync::Arc::new(DesktopState::open(Some(directory.path())).unwrap());
+        // No account yet: the intent cannot run, so the resume waits to try again.
+        let intent = CleanupIntent {
+            device_id: "33".repeat(32),
+            device_generation: 1,
+            since_ms: 1_790_000_000_000,
+        };
+        state
+            .write_cleanup_intents(std::slice::from_ref(&intent))
+            .unwrap();
+        let resume = tokio::spawn({
+            let state = std::sync::Arc::clone(&state);
+            async move { state.resume_device_cleanups().await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!resume.is_finished(), "the resume waits to try again");
+        let _ = state.shutdown_network().await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), resume)
+            .await
+            .expect("the resume ends once shutdown began")
+            .unwrap();
+        assert_eq!(state.cleanup_intents(), vec![intent]);
     }
 
     /// An intent no build writes is dropped instead of retried forever.
