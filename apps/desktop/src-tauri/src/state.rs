@@ -3574,7 +3574,9 @@ impl DesktopState {
             None => None,
         };
         // D2: the words wait outside `network` and `network_owner_transition`, so another
-        // network command can run while the person reads.
+        // network command can run while the person reads. A shown code that ends during the
+        // words (cancel, expiry, app lock) counts as "They don't match": the approval is
+        // abandoned and the joiner is told with close code 3, without waiting for the person.
         let decision = {
             let comparison_gate = DesktopComparisonGate {
                 comparison: Arc::clone(&self.approver_comparison),
@@ -3587,7 +3589,26 @@ impl DesktopState {
                 begun.deadline(),
                 comparison_gate.decide(begun.prompt().clone()),
             );
-            waiting.await.ok()
+            match &invitation {
+                Some(handle) => tokio::select! {
+                    biased;
+                    end = handle.ended() => {
+                        self.clear_approver_comparison();
+                        begun.abandon().await;
+                        return self
+                            .commit_pairing_approval(
+                                context,
+                                Err(AccountPairingApprovalError::Invitation(end).into()),
+                                configured,
+                                running,
+                                failure,
+                            )
+                            .await;
+                    }
+                    decision = waiting => decision.ok(),
+                },
+                None => waiting.await.ok(),
+            }
         };
         // D2: polling X2 until the joining person answers also runs outside both locks. A
         // mismatch, timeout or rejected re-check ends the joiner with close code 3 there. The
