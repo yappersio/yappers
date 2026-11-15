@@ -537,20 +537,36 @@ async fn pairing_approval_holds_no_network_lock_while_the_joiner_has_not_answere
             .unwrap();
         timeout(Duration::from_secs(20), async {
             loop {
-                if fixture
+                let confirmed = fixture
                     .owner
                     .approver_comparison
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .is_none()
-                {
+                    .as_ref()
+                    .is_some_and(|active| active.confirmed);
+                if confirmed {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
-        .expect("the approval must take the approving person's answer");
+        .expect(
+            "the approval must keep the confirmed words while the joining person has not answered",
+        );
+        let snapshot = fixture.owner.snapshot().unwrap();
+        let AccountSnapshot::Ready(ready) = snapshot.account else {
+            panic!("the approving account must stay ready during the wait");
+        };
+        let shown = ready
+            .pairing_approval
+            .expect("the confirmed words must stay in the snapshot during the wait");
+        assert!(
+            shown.confirmed,
+            "the approving person's answer must be shown"
+        );
+        assert_eq!(shown.session_id, session);
+        assert_eq!(shown.words.len(), 4);
         // The approving device is now polling X2; its own person has answered.
         tokio::time::sleep(Duration::from_millis(100)).await;
         timeout(SHORT_WAIT, fixture.owner.prepare_friend_invite())

@@ -473,7 +473,8 @@ pub struct DesktopState {
     operations: tokio::sync::RwLock<()>,
     joiner_pairing: Mutex<JoinerPairingState>,
     joiner_pairing_task: Mutex<Option<joiner_pairing::JoinerPairingTaskSlot>>,
-    /// T49 approver-side comparison while `approve_pairing` holds the network lock.
+    /// T49 approver-side comparison while `approve_pairing` waits for its person and the
+    /// joining person, with neither network lock held.
     approver_comparison: Arc<Mutex<Option<ApproverComparison>>>,
     next_pairing_attempt: AtomicU64,
     account_lifecycle: Mutex<AccountLifecycleState>,
@@ -3337,8 +3338,8 @@ impl DesktopState {
     }
 
     /// T49: answers the words on whichever side this session belongs to. It takes no
-    /// `network`, `network_owner_transition` or `operations` lock: `approve_pairing` holds the
-    /// network lock while it waits for this answer.
+    /// `network`, `network_owner_transition` or `operations` lock: `approve_pairing` waits for
+    /// this answer with neither network lock held.
     pub fn answer_pairing_words(
         &self,
         session_id: String,
@@ -3455,10 +3456,16 @@ impl DesktopState {
             let result = network
                 .begin_pairing_approval(Arc::clone(&self.app), &qr)
                 .await;
+            // A live comparison behind a transport the approval no longer owns would leave the
+            // joiner waiting: end it before refusing.
+            let result = match result {
+                Ok(begun) if network.running_identity() != Some(context.identity) => {
+                    begun.abandon().await;
+                    return Err(self.pairing_context_unavailable("after_transport_identity"));
+                }
+                result => result,
+            };
             let failure = pairing_network_failure(result.as_ref().err());
-            if result.is_ok() && network.running_identity() != Some(context.identity) {
-                return Err(self.pairing_context_unavailable("after_transport_identity"));
-            }
             (
                 result,
                 network.is_configured(),
@@ -3484,18 +3491,20 @@ impl DesktopState {
                 app: Arc::clone(&self.app),
                 account_id: context.identity.account_id(),
             };
-            let decision = tokio::time::timeout_at(
+            tokio::time::timeout_at(
                 begun.deadline(),
                 comparison_gate.decide(begun.prompt().clone()),
             )
             .await
-            .ok();
-            self.clear_approver_comparison();
-            decision
+            .ok()
         };
         // D2: polling X2 until the joining person answers also runs outside both locks. A
-        // mismatch, timeout or rejected re-check ends the joiner with close code 3 there.
-        let confirmed = match begun.finish_comparison(decision).await {
+        // mismatch, timeout or rejected re-check ends the joiner with close code 3 there. The
+        // snapshot keeps the words with `confirmed` set until this wait ends, so the dialog
+        // shows "Waiting for the new device…" instead of falling back to "Connecting".
+        let finished = begun.finish_comparison(decision).await;
+        self.clear_approver_comparison();
+        let confirmed = match finished {
             Ok(confirmed) => confirmed,
             Err(error) => {
                 return self
@@ -3527,7 +3536,6 @@ impl DesktopState {
                     .running_identity()
                     .is_some_and(|identity| identity != context.identity)
             {
-                self.clear_approver_comparison();
                 confirmed.abandon().await;
                 return Err(self.pairing_context_unavailable("after_wait"));
             }

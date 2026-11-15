@@ -104,7 +104,8 @@ async fn answer_pairing_words_routes_to_the_approver() {
     );
 }
 
-/// T49: answering must not wait on the network lock `approve_pairing` holds.
+/// T49: answering must not wait on the network lock, which `approve_pairing` does not hold
+/// while it waits for the words.
 #[tokio::test]
 async fn answer_pairing_words_does_not_wait_for_the_network_lock() {
     let directory = tempfile::tempdir().unwrap();
