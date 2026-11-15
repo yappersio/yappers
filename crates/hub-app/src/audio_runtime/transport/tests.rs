@@ -96,6 +96,29 @@ fn selected_rtt_conversion_is_bounded() {
     assert_eq!(selected_rtt_ms(Some(Duration::from_secs(70))), 10_000);
 }
 
+#[tokio::test(start_paused = true)]
+async fn video_key_grants_share_the_stream_control_budget() {
+    let now = tokio::time::Instant::now();
+    let mut streams = crate::audio_runtime::ForwardAdmission::with_burst(
+        now,
+        crate::audio_runtime::STREAM_CONTROL_BURST,
+    );
+    for _ in 0..crate::audio_runtime::STREAM_CONTROL_BURST {
+        assert!(!stream_budget_spent(&mut streams));
+    }
+    assert!(stream_budget_spent(&mut streams), "the burst is spent");
+
+    // A normal rotation sends one key a minute and never reaches the burst.
+    let mut streams = crate::audio_runtime::ForwardAdmission::with_burst(
+        now,
+        crate::audio_runtime::STREAM_CONTROL_BURST,
+    );
+    for _ in 0..10 {
+        assert!(!stream_budget_spent(&mut streams));
+        tokio::time::advance(Duration::from_secs(60)).await;
+    }
+}
+
 fn parameters() -> AudioSessionParameters {
     let offerer = participant(2, 3, 4, 5);
     let answerer = participant(6, 7, 8, 9);

@@ -591,7 +591,10 @@ async fn run_control_reader(
             {
                 LinkEventKind::Failed(LiveAudioTransportError::ControlFlood)
             }
-            Ok(MediaControlMessage::Stream(_)) if !streams.admit(tokio::time::Instant::now()) => {
+            Ok(MediaControlMessage::Stream(_)) if stream_budget_spent(&mut streams) => {
+                LinkEventKind::Failed(LiveAudioTransportError::ControlFlood)
+            }
+            Ok(MediaControlMessage::VideoKey(_)) if stream_budget_spent(&mut streams) => {
                 LinkEventKind::Failed(LiveAudioTransportError::ControlFlood)
             }
             Ok(MediaControlMessage::ReceiverReport(report)) => LinkEventKind::Report(report),
@@ -617,6 +620,15 @@ async fn run_control_reader(
             return;
         }
     }
+}
+
+/// Whether the stream-control budget is spent. Video key grants share it
+/// with the stream controls (MD-3): each grant with a higher epoch costs the
+/// receiver one signature check and one key open, so a peer may not send
+/// them without limit, while a normal rotation of one a minute never comes
+/// near the burst.
+fn stream_budget_spent(streams: &mut super::ForwardAdmission) -> bool {
+    !streams.admit(tokio::time::Instant::now())
 }
 
 /// Whether `read` is a control a newer peer sent that this build cannot
