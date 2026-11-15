@@ -185,10 +185,21 @@ async function inviteMember(owner, guest, spaceId) {
 async function openSpacesPage(app) {
   const root = await app.page.evaluate(() => new URL("/", location.href).href);
   await app.page.goto(root);
-  const link = app.page.locator('a[href="/spaces"]:visible').first();
-  if (await link.count()) await link.click();
-  else await app.page.goto(`${root}spaces`);
-  await app.page.waitForTimeout(500);
+  // The memory router ignores page.goto("/spaces"), and a click before the shell
+  // mounts stays on Home. Use the shell's own Spaces destination, wait for the
+  // dashboard it opens, and only then read the pending row.
+  const link = app.page.locator(
+    'a[data-scope="sysnav"][data-part="item"][data-kind="destination"][aria-label="Spaces"]',
+  ).first();
+  if (await link.isVisible().catch(() => false)) {
+    await link.click();
+  } else {
+    const more = app.page.locator('[data-scope="sysnav"] button[aria-haspopup="menu"]').last();
+    await more.click();
+    await app.page.getByRole("menuitem", { name: /^Spaces$/u }).click();
+  }
+  await app.page.locator('section[data-scope="spaces-dashboard"][data-part="root"]')
+    .first().waitFor({ state: "visible" });
 }
 async function pendingJoins(app) {
   return (await invoke(app, "scoped_pending_joins")).joins;
@@ -830,6 +841,7 @@ try {
     A = await ensureReady(clients[0]);
     B = await ensureReady(clients[1]);
     const queued = await offlineSpace(A, "Queued restart");
+    await invoke(A, "scoped_set_join_policy", { spaceId: queued.spaceId, policy: "open" });
     const link = await createJoinLink(A, queued.spaceId);
     await stopDesktopClient(A);
     await invoke(B, "scoped_redeem_join_link", {
@@ -859,6 +871,7 @@ try {
     B = await ensureReady(clients[1]);
     C = await ensureReady(clients[2]);
     const queued = await offlineSpace(A, "Queued via member");
+    await invoke(A, "scoped_set_join_policy", { spaceId: queued.spaceId, policy: "open" });
     await inviteMember(A, C, queued.spaceId);
     await invoke(A, "scoped_send_message", {
       spaceId: queued.spaceId,
@@ -897,6 +910,7 @@ try {
     A = await ensureReady(clients[0]);
     B = await ensureReady(clients[1]);
     const queued = await offlineSpace(A, "Queued cancel");
+    await invoke(A, "scoped_set_join_policy", { spaceId: queued.spaceId, policy: "open" });
     const link = await createJoinLink(A, queued.spaceId);
     await stopDesktopClient(A);
     await invoke(B, "scoped_redeem_join_link", {
