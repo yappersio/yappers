@@ -518,6 +518,84 @@ async fn a_dropped_link_resumes_from_its_stored_cursor_without_a_gap_or_a_duplic
     limited.shutdown().await;
 }
 
+/// A Cancel between two pages leaves no row: the resumed pull writes nothing and ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_between_two_pages_leaves_no_row() {
+    let requester = account(REQUESTER_WORDS, &[79]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[90]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let base = now_ms().saturating_sub(3_600_000);
+    for marker in 1..=70_u8 {
+        archive_message_at(
+            &friend,
+            requester.account,
+            marker,
+            base + u64::from(marker) * 10,
+        );
+    }
+    let until = now_ms();
+    let request_id = [0x47; 16];
+    let grant = signed_grant_range(&friend, &requester, request_id, 0, until);
+    requester
+        .app
+        .store()
+        .put_dm_history_share_outgoing(&getting_row(
+            &requester, &friend, request_id, 0, grant, until,
+        ))
+        .unwrap();
+    let server = FriendServer::start_limited(&friend, 1);
+    let first = pull_share(
+        &requester.app,
+        &requester.endpoint,
+        requester.identity(),
+        Arc::clone(&requester.device),
+        friend.account,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(first.retry);
+    assert_eq!(first.imported, 64);
+
+    super::cancel(&requester.app, requester.account, friend.account).unwrap();
+    assert!(
+        requester
+            .app
+            .store()
+            .dm_history_share_outgoing(requester.account, friend.account)
+            .unwrap()
+            .is_none()
+    );
+
+    let second = pull_share(
+        &requester.app,
+        &requester.endpoint,
+        requester.identity(),
+        Arc::clone(&requester.device),
+        friend.account,
+    )
+    .await
+    .unwrap();
+    assert!(second.is_none(), "the cancelled pull is not brought back");
+    assert!(
+        requester
+            .app
+            .store()
+            .dm_history_share_outgoing(requester.account, friend.account)
+            .unwrap()
+            .is_none(),
+        "a cancelled row stays cancelled"
+    );
+    assert_eq!(
+        (1..=70_u8)
+            .filter(|marker| message_origin(&requester, *marker).is_some())
+            .count(),
+        64,
+        "what arrived before the cancel stays"
+    );
+    server.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_grant_that_expires_between_pages_ends_cleanly_and_keeps_what_arrived() {
     let requester = account(REQUESTER_WORDS, &[68]).await.pop().unwrap();

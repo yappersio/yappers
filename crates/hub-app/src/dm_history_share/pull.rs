@@ -61,7 +61,7 @@ pub(crate) async fn pull_share(
     };
     let now = hub_core::time::unix_now_ms().map_err(|_| dm_history::DmHistoryError::Identity)?;
     if now >= grant.unsigned.expires_at_ms {
-        return Ok(Some(finish_expired(app, &row)?));
+        return finish_expired(app, &row);
     }
     let mut candidates = crate::delivery_retry::recipient_devices::refresh_candidates(
         app,
@@ -110,7 +110,9 @@ pub(crate) async fn pull_share(
             DeviceResult::Done(row) => return Ok(Some(done_report(&row))),
             DeviceResult::Gone => continue,
             DeviceResult::Retry(row) => return Ok(Some(retry_report(&row))),
-            DeviceResult::Expired(row) => return Ok(Some(finish_expired(app, &row)?)),
+            DeviceResult::Expired(row) => return finish_expired(app, &row),
+            // A Cancel or a newer request took the row; nothing is written or published.
+            DeviceResult::Cancelled => return Ok(None),
         }
     }
     // The last device may have advanced the cursor before saying GONE; keep that progress.
@@ -119,7 +121,7 @@ pub(crate) async fn pull_share(
         .dm_history_share_outgoing(identity.account_id(), peer_account)?
         .unwrap_or(row);
     if every_device_gone {
-        Ok(Some(finish_ended(app, &row)?))
+        finish_ended(app, &row)
     } else {
         Ok(Some(retry_report(&row)))
     }
@@ -131,6 +133,7 @@ enum DeviceResult {
     Gone,
     Retry(OutgoingShare),
     Expired(OutgoingShare),
+    Cancelled,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -172,10 +175,10 @@ async fn pull_device(
             .store()
             .dm_history_share_outgoing(identity.account_id(), peer_account)?
         else {
-            return Ok(DeviceResult::Gone);
+            return Ok(DeviceResult::Cancelled);
         };
         if row.state != OutgoingShareState::Getting {
-            return Ok(DeviceResult::Gone);
+            return Ok(DeviceResult::Cancelled);
         }
         let now =
             hub_core::time::unix_now_ms().map_err(|_| dm_history::DmHistoryError::Identity)?;
@@ -275,7 +278,9 @@ async fn pull_device(
                         ));
                     }
                     row.state = OutgoingShareState::Done;
-                    app.store().put_dm_history_share_outgoing(&row)?;
+                    if !app.store().commit_dm_history_share_pull(&row)? {
+                        return Ok(DeviceResult::Cancelled);
+                    }
                     publish(app, identity.account_id(), peer_account);
                     let _ = send.send_mut().finish();
                     return Ok(DeviceResult::Done(row));
@@ -287,7 +292,9 @@ async fn pull_device(
                 }
                 // Persist the cursor after every applied page; a crash here re-reads a page
                 // whose entries dedupe as already here.
-                app.store().put_dm_history_share_outgoing(&row)?;
+                if !app.store().commit_dm_history_share_pull(&row)? {
+                    return Ok(DeviceResult::Cancelled);
+                }
                 publish(app, identity.account_id(), peer_account);
                 let _ = app.publish_state_invalidation(
                     identity.account_id(),
@@ -412,40 +419,46 @@ fn retry_report(row: &OutgoingShare) -> PullReport {
     }
 }
 
-/// The grant's lifetime ran out: keep what arrived; a pull that took nothing expired.
+/// The grant's lifetime ran out: keep what arrived; a pull that took nothing expired. A
+/// cancelled row is not brought back.
 fn finish_expired(
     app: &HubApp,
     row: &OutgoingShare,
-) -> Result<PullReport, dm_history::DmHistoryError> {
+) -> Result<Option<PullReport>, dm_history::DmHistoryError> {
     let mut row = row.clone();
     row.state = if row.imported == 0 {
         OutgoingShareState::Expired
     } else {
         OutgoingShareState::Ended
     };
-    app.store().put_dm_history_share_outgoing(&row)?;
+    if !app.store().commit_dm_history_share_pull(&row)? {
+        return Ok(None);
+    }
     publish(app, row.account_id, row.peer_account_id);
-    Ok(PullReport {
+    Ok(Some(PullReport {
         imported: row.imported,
         state: row.state,
         retry: false,
-    })
+    }))
 }
 
-/// No friend device will serve this grant: the transfer ends with what already arrived.
+/// No friend device will serve this grant: the transfer ends with what already arrived. A
+/// cancelled row is not brought back.
 fn finish_ended(
     app: &HubApp,
     row: &OutgoingShare,
-) -> Result<PullReport, dm_history::DmHistoryError> {
+) -> Result<Option<PullReport>, dm_history::DmHistoryError> {
     let mut row = row.clone();
     row.state = OutgoingShareState::Ended;
-    app.store().put_dm_history_share_outgoing(&row)?;
+    if !app.store().commit_dm_history_share_pull(&row)? {
+        return Ok(None);
+    }
     publish(app, row.account_id, row.peer_account_id);
-    Ok(PullReport {
+    Ok(Some(PullReport {
         imported: row.imported,
         state: row.state,
         retry: false,
-    })
+    }))
 }
 
 fn publish(app: &HubApp, account_id: AccountId, peer_account_id: AccountId) {

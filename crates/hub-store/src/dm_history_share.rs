@@ -534,6 +534,29 @@ impl Store {
         Ok(())
     }
 
+    /// #182: commits one page's cursor, imported count and state only while the stored row is
+    /// still this request and `Getting`. A Cancel or a newer request refuses the write, so a
+    /// pull never brings a row back.
+    pub fn commit_dm_history_share_pull(&self, row: &OutgoingShare) -> Result<bool, StoreError> {
+        let write = crate::durable_write(&self.database())?;
+        let key = share_key(row.account_id, row.peer_account_id);
+        let mut table = write.open_table(schema::DM_HISTORY_SHARE_OUTGOING)?;
+        let stored = table
+            .get(key.as_slice())?
+            .map(|value| decode_outgoing(row.account_id, row.peer_account_id, value.value()))
+            .transpose()?;
+        let Some(stored) = stored else {
+            return Ok(false);
+        };
+        if stored.request_id != row.request_id || stored.state != OutgoingShareState::Getting {
+            return Ok(false);
+        }
+        table.insert(key.as_slice(), encode_outgoing(row)?.as_slice())?;
+        drop(table);
+        write.commit()?;
+        Ok(true)
+    }
+
     /// Forgets the request to `peer_account` (Cancel).
     pub fn delete_dm_history_share_outgoing(
         &self,
@@ -1228,6 +1251,53 @@ mod tests {
                 .dm_history_share_outgoing(account(1), account(2))
                 .unwrap(),
             None
+        );
+    }
+
+    #[test]
+    fn a_pull_write_refuses_a_cancelled_or_changed_row() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        store.put_dm_history_share_outgoing(&outgoing()).unwrap();
+
+        let mut page = outgoing();
+        page.cursor = Some(DmHistoryShareCursor {
+            created_at_ms: 1_699_999_998_000,
+            seq: 9,
+        });
+        page.imported = 24;
+        assert!(store.commit_dm_history_share_pull(&page).unwrap());
+        assert_eq!(
+            store
+                .dm_history_share_outgoing(account(1), account(2))
+                .unwrap()
+                .unwrap(),
+            page
+        );
+
+        // Cancel removes the row; the late page write does not bring it back.
+        store
+            .delete_dm_history_share_outgoing(account(1), account(2))
+            .unwrap();
+        assert!(!store.commit_dm_history_share_pull(&page).unwrap());
+        assert_eq!(
+            store
+                .dm_history_share_outgoing(account(1), account(2))
+                .unwrap(),
+            None
+        );
+
+        // A newer request owns the row; the old pull writes nothing over it.
+        let mut newer = outgoing();
+        newer.request_id = [8; 16];
+        store.put_dm_history_share_outgoing(&newer).unwrap();
+        assert!(!store.commit_dm_history_share_pull(&page).unwrap());
+        assert_eq!(
+            store
+                .dm_history_share_outgoing(account(1), account(2))
+                .unwrap()
+                .unwrap(),
+            newer
         );
     }
 
