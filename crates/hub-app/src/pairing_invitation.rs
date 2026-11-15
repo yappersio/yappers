@@ -339,10 +339,12 @@ impl PairingInvitationRegistry {
             return None;
         }
         // The secret leaves the registry with the first claim; a later caller has nothing
-        // left to hand over and waits for the end instead.
+        // left to hand over and waits for the end instead. The offer is public and stays, so
+        // the claimed joiner's retry of the same offer is still answered (section 4.1 check 6).
+        let offer = live.offer.clone()?;
         Some(ClaimedPairingInvitation {
             qr: live.qr.take()?,
-            offer: live.offer.take()?,
+            offer,
         })
     }
 
@@ -862,6 +864,22 @@ mod tests {
             .deliver_offer_at(IrohEndpointId::from_bytes(PEER), offer, 1_000, 0)
             .unwrap();
         assert_eq!(first, second);
+    }
+
+    #[tokio::test]
+    async fn the_claimed_endpoints_repeated_offer_is_answered_after_the_claim_was_taken() {
+        let (registry, _clock) = registry(EndpointMode::LocalOnly);
+        let opened = open(&registry, None);
+        let offer = offer(PEER[0], 1, PairingMode::INVITATION, None);
+        let first = registry
+            .deliver_offer_at(IrohEndpointId::from_bytes(PEER), offer.clone(), 1_000, 0)
+            .unwrap();
+        opened.handle.claimed().await.unwrap();
+        let again = registry
+            .deliver_offer_at(IrohEndpointId::from_bytes(PEER), offer, 1_000, 0)
+            .unwrap();
+        assert_eq!(first, again);
+        assert!(opened.handle.end_reason().is_none());
     }
 
     #[test]
