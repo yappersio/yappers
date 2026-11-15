@@ -22,6 +22,7 @@ mod mailbox_switch;
 mod messages;
 mod offline_signup;
 mod ownership;
+mod pairing;
 mod pressure;
 mod push;
 mod recover;
@@ -139,7 +140,7 @@ async fn poll(
 ) -> Result<Value, String> {
     let deadline = tokio::time::Instant::now()
         + Duration::from_secs(
-            if matches!(exec.plan.coverage.as_slice(), [22 | 31 | 32 | 34 | 35]) {
+            if matches!(exec.plan.coverage.as_slice(), [22 | 31 | 32 | 34 | 35 | 36]) {
                 180
             } else {
                 60
@@ -386,6 +387,7 @@ coverage_ranks! {
     33 => relationships::block_across_devices(exec).await,
     34 => ownership::offline_member_sees_handover(exec).await,
     35 => recover::recover_under_traffic(exec).await,
+    36 => pairing::comparison_words(exec).await,
 }
 
 #[cfg(test)]
