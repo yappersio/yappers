@@ -116,7 +116,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, PoisonError},
 };
 
 use hub_core::{
@@ -151,19 +151,13 @@ use super::{
 /// read says a removed member may still read it.
 const REMOVED_MEMBER_NOTICE_AFTER_MS: u64 = 10 * 60 * 1_000;
 
-/// SEC-1: when this device first saw each channel exposed, per room, kept in
-/// memory: the honest age a non-manager's notice can name without a local
-/// admission time for the loss that exposed the line.
-static EXPOSURE_FIRST_SEEN: Mutex<BTreeMap<(RoomId, RoomChannelId), u64>> =
-    Mutex::new(BTreeMap::new());
-
 /// SEC-1: whether a non-manager's channel read should say that a removed
 /// member may still read new messages in `channel_id`: the local account
-/// lacks `manage_channels`, the channel's epoch is exposed
-/// ([`EpochRefresh::Rotate`]), and this device first saw that exposure more
-/// than ten minutes ago. The age is this device's own memory, not a stored
-/// admission time. A channel that stops being exposed forgets its start, so a
-/// later exposure is timed afresh.
+/// lacks `manage_channels`, and this device first saw the channel's current
+/// epoch exposed more than ten minutes ago. Reads one map entry, never the
+/// store: the exposure scan that fills it runs in the room's watcher
+/// ([`note_exposures`]). The age is this device's own memory, not a stored
+/// admission time.
 pub(super) fn removed_member_may_read(
     app: &Arc<crate::HubApp>,
     state: &GovernanceState,
@@ -186,22 +180,64 @@ pub(super) fn removed_member_may_read_at(
     let Ok(local_account_id) = app.scoped_rooms().local_account_id() else {
         return false;
     };
-    let manager = state
+    if state
         .permission_of(local_account_id)
-        .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
-    let exposed = !manager
-        && epoch_refresh_with_bundles(app, state, channel_id)
-            .is_ok_and(|refresh| refresh == EpochRefresh::Rotate);
-    let key = (state.room_id(), channel_id);
-    let mut seen = EXPOSURE_FIRST_SEEN
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if !exposed {
-        seen.remove(&key);
+        .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
+    {
         return false;
     }
-    let first_seen_ms = *seen.entry(key).or_insert(now_ms);
-    now_ms.saturating_sub(first_seen_ms) > REMOVED_MEMBER_NOTICE_AFTER_MS
+    let Some(current) = state.channel_key_epoch(channel_id) else {
+        return false;
+    };
+    app.scoped_room_runtime
+        .exposure_first_seen(state.room_id(), channel_id, current.epoch_id)
+        .is_some_and(|first_seen_ms| {
+            now_ms.saturating_sub(first_seen_ms) > REMOVED_MEMBER_NOTICE_AFTER_MS
+        })
+}
+
+/// SEC-1: records, in this device's runtime, the first sight of every exposed
+/// channel among `channels` and forgets every one no longer exposed. The
+/// room's watcher runs this off the UI path on a device without
+/// `manage_channels`, in its first pass and in every loss sweep, and returns
+/// the earliest first-seen time a notice falls due from.
+pub(super) fn note_exposures(
+    app: &Arc<crate::HubApp>,
+    state: &GovernanceState,
+    channels: impl IntoIterator<Item = RoomChannelId>,
+    now_ms: u64,
+) -> Option<u64> {
+    let mut earliest = None;
+    for channel_id in channels {
+        match epoch_refresh_with_bundles(app, state, channel_id) {
+            Ok(EpochRefresh::Rotate) => {
+                let Some(current) = state.channel_key_epoch(channel_id) else {
+                    continue;
+                };
+                let first_seen_ms = app.scoped_room_runtime.note_exposure(
+                    state.room_id(),
+                    channel_id,
+                    current.epoch_id,
+                    now_ms,
+                );
+                earliest =
+                    Some(earliest.map_or(first_seen_ms, |earlier: u64| earlier.min(first_seen_ms)));
+            }
+            Ok(_) => {
+                app.scoped_room_runtime
+                    .forget_exposure(state.room_id(), channel_id);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    room = ?state.room_id(),
+                    channel = ?channel_id,
+                    ?error,
+                    "scoped notice: an exposure could not be read; it waits for the next scan"
+                );
+            }
+        }
+    }
+    earliest
 }
 
 /// What a channel's current epoch needs before this device encrypts

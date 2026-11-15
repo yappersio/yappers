@@ -883,6 +883,10 @@ async fn watch_room(
     // -- or clears them on a device that no longer holds `manage_channels`.
     let mut owed_at = Some(Instant::now());
     let mut owed_due_ms = current_time_ms().unwrap_or(0);
+    // SEC-1: the first pass also records this non-manager device's first sight
+    // of every exposed channel, so the notice survives a restart; later loss
+    // sweeps record the channels they visit.
+    let mut first_sweep = true;
     loop {
         let wake = due.as_ref().map(|due| due.at);
         let own_seals_wake = own_seals.as_ref().map(|own_seals| own_seals.at);
@@ -940,6 +944,17 @@ async fn watch_room(
             // sweep back.
             () = tokio::time::sleep_until(wake.unwrap_or_else(Instant::now)), if wake.is_some() => {
                 if let Some(sweep) = due.take() {
+                    // SEC-1: a first pass, or a sweep a loss asked for, records
+                    // the exposure this device's notice is timed from.
+                    let scan_exposures = std::mem::take(&mut first_sweep)
+                        || sweep
+                            .target
+                            .losses
+                            .as_ref()
+                            .is_none_or(|losses| !losses.is_empty());
+                    if scan_exposures {
+                        let _earliest = note_exposures(&app, room_id, &sweep.target).await;
+                    }
                     ranked = off_runtime(&app, &device, ranked, move |app, device, ranked| {
                         run_sweep(app, device, room_id, sweep, ranked);
                     })
@@ -1279,6 +1294,35 @@ fn room_member(app: &Arc<HubApp>, room_id: RoomId, account_id: AccountId) -> boo
         Ok(state) => state.is_member(account_id),
         Err(_) => true,
     }
+}
+
+/// SEC-1: records, off the async runtime, this non-manager device's first
+/// sight of every exposed channel `target` visits and forgets the ones no
+/// longer exposed. Returns the earliest first-seen time a notice falls due
+/// from. A manager's device keeps no notice and scans nothing; a read that
+/// fails is logged and waits for the next scan.
+async fn note_exposures(app: &Arc<HubApp>, room_id: RoomId, target: &SweepTarget) -> Option<u64> {
+    let app = Arc::clone(app);
+    let target = target.clone();
+    tokio::task::spawn_blocking(move || {
+        let now_ms = current_time_ms()?;
+        let local_account_id = app.scoped_rooms().local_account_id().ok()?;
+        let state = governance::state(&app, room_id).ok()?;
+        if state
+            .permission_of(local_account_id)
+            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
+        {
+            return None;
+        }
+        let channels = match &target.channels {
+            SweptChannels::Every => projection::known_channel_ids(&app, room_id).ok()?,
+            SweptChannels::Only(channels) => channels.iter().copied().collect(),
+        };
+        epoch_rotation::note_exposures(&app, &state, channels, now_ms)
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// Runs one due sweep of `room_id` as `device`, at the wall clock floored at

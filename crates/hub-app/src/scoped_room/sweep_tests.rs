@@ -798,6 +798,10 @@ fn the_removed_member_notice_needs_a_non_manager_exposure_older_than_ten_minutes
     import_lane(&owner, &dave, room_id, channel);
     let state = space_state(&dave, room_id);
     assert_eq!(
+        epoch_rotation::note_exposures(&dave.app, &state, [channel], now_ms),
+        Some(now_ms)
+    );
+    assert_eq!(
         epoch_rotation::epoch_refresh_with_bundles(&dave.app, &state, channel)
             .expect("read the exposure"),
         epoch_rotation::EpochRefresh::Rotate
@@ -847,6 +851,97 @@ fn the_removed_member_notice_needs_a_non_manager_exposure_older_than_ten_minutes
         ),
         "an unexposed channel is quiet"
     );
+}
+
+/// SEC-1: the notice scan runs in the watcher, never in a channel read: after
+/// the watcher's first pass, listing channels on a non-manager scans no key
+/// rows, and the line turns on once the stored first sight is over ten
+/// minutes old.
+#[tokio::test(start_paused = true)]
+async fn a_non_managers_channel_listing_never_scans_keys_for_the_notice() {
+    let owner = TestAccount::create("sec1-notice-scan-owner");
+    let bob = TestAccount::create("sec1-notice-scan-bob");
+    let carol = TestAccount::create("sec1-notice-scan-carol");
+    let dave = TestAccount::create("sec1-notice-scan-dave");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let room_id = space_with_members(&owner, &[&bob, &carol, &dave], 1_000);
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .expect("create a public channel");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), now_ms - 1_000)
+        .expect("the first kick rotates in its batch");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), now_ms)
+        .expect("the second kick leaves the channel exposed");
+    import_space(&owner, &dave, room_id);
+    import_channel(&owner, &dave, room_id, channel);
+    import_lane(&owner, &dave, room_id, channel);
+    let state = space_state(&dave, room_id);
+    let epoch = state
+        .channel_key_epoch(channel)
+        .expect("the channel has an epoch")
+        .epoch_id;
+
+    let cancel = CancellationToken::new();
+    let mut sweeps = ScopedSweeps::new(cancel.clone());
+    sweeps.watch(&dave.app, &dave.shared_device(), [room_id]);
+    advance_until_watcher(|| {
+        dave.app
+            .scoped_room_runtime
+            .exposure_first_seen(room_id, channel, epoch)
+            .is_some()
+    })
+    .await;
+
+    let listed = |account: &TestAccount| {
+        account
+            .app
+            .scoped_rooms()
+            .channels(room_id)
+            .expect("list the channels")
+            .into_iter()
+            .find(|summary| summary.channel_id == channel)
+            .expect("the channel is listed")
+    };
+    let before = super::epoch_rotation::key_refresh_reads();
+    for _ in 0..8 {
+        assert!(
+            !listed(&dave).removed_member_may_read,
+            "the notice waits ten minutes"
+        );
+    }
+    assert_eq!(
+        super::epoch_rotation::key_refresh_reads(),
+        before,
+        "a channel listing scans no key rows"
+    );
+
+    let first_seen_ms = now_ms - 10 * 60 * 1_000 - 1;
+    dave.app
+        .scoped_room_runtime
+        .forget_exposure(room_id, channel);
+    dave.app
+        .scoped_room_runtime
+        .note_exposure(room_id, channel, epoch, first_seen_ms);
+    assert!(
+        listed(&dave).removed_member_may_read,
+        "an exposure first seen more than ten minutes ago is told"
+    );
+    assert_eq!(
+        super::epoch_rotation::key_refresh_reads(),
+        before,
+        "the aged listing still scans no key rows"
+    );
+
+    cancel.cancel();
+    sweeps.shutdown().await;
 }
 
 /// SEC-1: a device without `manage_channels` cannot pay a row: its first pass

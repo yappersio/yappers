@@ -784,6 +784,9 @@ pub(crate) struct ScopedRoomRuntime {
     /// P-SPACE-SCALE SS5: the channels whose keys were last found complete, with the governance
     /// and seal generation they were found complete under; see [`Self::channel_keys_complete`].
     complete_channels: Mutex<BTreeMap<(RoomId, RoomChannelId), CompleteChannelKeys>>,
+    /// SEC-1: per room and channel, the epoch this device first saw an exposure
+    /// on and when; see [`Self::note_exposure`].
+    exposure_first_seen: Mutex<BTreeMap<(RoomId, RoomChannelId), (ChannelKeyEpochId, u64)>>,
     /// ADR 0055 plan slice S46g: per room, how many operations its pending
     /// buffer ever dropped unadmitted; see [`Self::pending_drops`].
     pending_drops: Mutex<BTreeMap<RoomId, u64>>,
@@ -1900,6 +1903,63 @@ impl ScopedRoomRuntime {
                 seal_generation,
             },
         );
+    }
+
+    /// SEC-1: notes that this device saw `channel_id` of `room_id` exposed on
+    /// `epoch_id` at `now_ms`, and returns when that exposure was first seen.
+    /// The same epoch keeps its first sight; a different one starts afresh.
+    pub(super) fn note_exposure(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        epoch_id: ChannelKeyEpochId,
+        now_ms: u64,
+    ) -> u64 {
+        let mut seen = self
+            .exposure_first_seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match seen.entry((room_id, channel_id)) {
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                if entry.get().0 == epoch_id {
+                    entry.get().1
+                } else {
+                    entry.insert((epoch_id, now_ms));
+                    now_ms
+                }
+            }
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert((epoch_id, now_ms));
+                now_ms
+            }
+        }
+    }
+
+    /// SEC-1: when this device first saw `channel_id` of `room_id` exposed on
+    /// `epoch_id`; an entry from an earlier epoch is no longer current.
+    pub(super) fn exposure_first_seen(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        epoch_id: ChannelKeyEpochId,
+    ) -> Option<u64> {
+        self.exposure_first_seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(room_id, channel_id))
+            .filter(|(stored, _)| *stored == epoch_id)
+            .map(|(_, first_seen_ms)| *first_seen_ms)
+    }
+
+    /// SEC-1: forgets `channel_id` of `room_id`'s exposure, since it is no
+    /// longer exposed or a new epoch already covers it; returns whether an
+    /// entry was there.
+    pub(super) fn forget_exposure(&self, room_id: RoomId, channel_id: RoomChannelId) -> bool {
+        self.exposure_first_seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&(room_id, channel_id))
+            .is_some()
     }
 
     /// P-SPACE-SCALE SS6: how many equal digest exchanges on `topic` of `room_id` with a peer of
