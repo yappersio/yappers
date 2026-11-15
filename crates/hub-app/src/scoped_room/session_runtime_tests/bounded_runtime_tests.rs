@@ -105,6 +105,153 @@ async fn a_dropped_session_is_redialed_on_the_next_pass() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_suspended_phone_keeps_only_its_reduced_budget_without_visits_and_keeps_a_call() {
+    use crate::{
+        ScopedSessionNotificationLevel as Level, ScopedSessionPriorityChoice,
+        ScopedSessionPriorityUpdate as Update,
+    };
+    let owner = TestAccount::create("b2-background-owner").await;
+    let member = TestAccount::create("b2-background-member").await;
+    let mut rooms = Vec::new();
+    for _ in 0..30 {
+        rooms.push(join_space(&owner, &member, test_now_ms()).0);
+    }
+    let group = owner
+        .app
+        .scoped_rooms()
+        .create_group(&owner.device, "Call", test_now_ms())
+        .unwrap();
+    let call_room = group.room_id;
+    join_room(&owner, &member, call_room, test_now_ms());
+    let mut choices: Vec<ScopedSessionPriorityChoice> = rooms
+        .iter()
+        .enumerate()
+        .map(|(index, room)| ScopedSessionPriorityChoice {
+            space_id: *room,
+            level: if index == 0 {
+                Level::All
+            } else {
+                Level::Mentions
+            },
+        })
+        .collect();
+    choices.push(ScopedSessionPriorityChoice {
+        space_id: call_room,
+        level: Level::Mentions,
+    });
+    owner
+        .app
+        .update_scoped_session_priorities(Update::Snapshot {
+            choices,
+            muted_spaces: vec![],
+            muted_channels: vec![],
+        })
+        .unwrap();
+    // A group call in a Space not set to every message must still keep its link.
+    owner.app.scoped_room_runtime.group_calls().sample(
+        call_room,
+        group.voice_channel_id,
+        owner.account_id(),
+        vec![owner.account_id()],
+        test_now_ms(),
+    );
+    owner.app.scoped_rooms().set_on_screen(None, None).unwrap();
+    let network = MemoryNetwork::new();
+    let count = Arc::new(AtomicUsize::new(0));
+    let acceptor = spawn_manual_acceptor(
+        Arc::clone(&member.app),
+        Arc::clone(&member.device),
+        network.listen(member.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+        Arc::clone(&count),
+    );
+    let runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&owner.app),
+        owner.identity,
+        Arc::clone(&owner.device),
+        network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+    let deadline = tokio::time::Instant::now() + WAIT_FOR_HARD_BOUND;
+    loop {
+        let snapshot = runtime.session_budget_snapshot(None).await;
+        if snapshot.off_screen_live >= 10 && runtime.installed_session_count(call_room).await > 0 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the normal profile must fill its budget first: {snapshot:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    owner.app.set_mobile_background(true);
+    settle().await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    settle().await;
+    let deadline = tokio::time::Instant::now() + WAIT_FOR_HARD_BOUND;
+    let suspended = loop {
+        let snapshot = runtime.session_budget_snapshot(None).await;
+        if snapshot.planned_persistent_rooms == 2 && snapshot.off_screen_live <= 6 {
+            break snapshot;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "a suspended phone must cut back to the reduced profile: {snapshot:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(suspended.planned_persistent_slots, 2);
+    assert!(
+        runtime.installed_session_count(call_room).await > 0,
+        "the call keeps its link through the switch"
+    );
+
+    let visits = suspended.completed_visits;
+    for _ in 0..10 {
+        tokio::time::advance(Duration::from_secs(30)).await;
+        settle().await;
+        let snapshot = runtime.session_budget_snapshot(None).await;
+        assert_eq!(
+            snapshot.completed_visits, visits,
+            "a suspended phone dials no visit"
+        );
+        assert!(snapshot.off_screen_live <= 6);
+    }
+
+    // The call renews its voice presence; the profile must have kept its link on the way
+    // back too.
+    owner.app.scoped_room_runtime.group_calls().sample(
+        call_room,
+        group.voice_channel_id,
+        owner.account_id(),
+        vec![owner.account_id()],
+        test_now_ms(),
+    );
+    owner.app.set_mobile_background(false);
+    settle().await;
+    assert!(runtime.installed_session_count(call_room).await > 0);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    settle().await;
+    let resumed = runtime.session_budget_snapshot(None).await;
+    assert_eq!(resumed.requested_off_screen_limit, 24);
+    let deadline = tokio::time::Instant::now() + WAIT_FOR_HARD_BOUND;
+    loop {
+        tokio::time::advance(Duration::from_secs(30)).await;
+        settle().await;
+        let snapshot = runtime.session_budget_snapshot(None).await;
+        if snapshot.completed_visits > visits && snapshot.planned_persistent_slots == 24 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the normal budget and visits must return after resume: {snapshot:?}"
+        );
+    }
+    runtime.shutdown().await.unwrap();
+    acceptor.abort();
+}
+
+#[tokio::test(start_paused = true)]
 async fn completion_before_install_is_reaped_without_closing_the_next_session() {
     let owner = TestAccount::create("b1-early-owner").await;
     let member = TestAccount::create("b1-early-member").await;

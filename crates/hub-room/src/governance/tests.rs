@@ -6607,6 +6607,45 @@ fn a_due_checkpoint_naming_an_ineffective_previous_has_no_effect() {
 /// not to their square.
 #[test]
 fn many_checkpoints_cost_linear_causal_tests() {
+    let fixture = concurrent_checkpoints_fixture(200);
+    let mut evaluator = evaluate(&fixture.before);
+    for id in &fixture.checkpoints {
+        assert_eq!(verdict(&evaluator, *id), GovernanceVerdict::Effective);
+    }
+    let before = evaluator.causal_tests();
+    evaluator.insert(vec![
+        GovernanceInput::from_operation(Arc::new(fixture.above)).unwrap(),
+    ]);
+    assert_eq!(
+        verdict(&evaluator, fixture.above_id),
+        GovernanceVerdict::Effective
+    );
+    let tested = evaluator.causal_tests() - before;
+    assert!(
+        tested <= 4 * fixture.checkpoints.len() as u64,
+        "{} checkpoints cost {tested} causal tests",
+        fixture.checkpoints.len()
+    );
+}
+
+/// The 200 concurrent checkpoints [`many_checkpoints_cost_linear_causal_tests`]
+/// measures, the invites before them, and one checkpoint signed above them
+/// afterwards.
+struct ConcurrentCheckpoints {
+    /// Every record before the checkpoint above them.
+    before: Vec<GovernanceInput>,
+    /// The checkpoint signed above the 200, with the header drafted at them.
+    above: SignedRoomScopedOperation,
+    /// The 200 concurrent checkpoints.
+    checkpoints: Vec<RoomOperationId>,
+    /// The checkpoint above the 200.
+    above_id: RoomOperationId,
+}
+
+/// Builds `checkpoints` concurrent checkpoints as
+/// [`many_checkpoints_cost_linear_causal_tests`] writes 200 of them, and the
+/// one above them afterwards.
+fn concurrent_checkpoints_fixture(checkpoints: usize) -> ConcurrentCheckpoints {
     let mut cast = cast();
     let manifest = cast[2].manifest;
     for seed in 21_u8..=220 {
@@ -6616,7 +6655,6 @@ fn many_checkpoints_cost_linear_causal_tests() {
             manifest,
         });
     }
-    let checkpoints = 200_usize;
     let mut story = Story::new(&cast, 78, member_bits());
     join_both(&mut story);
     let mut last = story.genesis;
@@ -6632,13 +6670,11 @@ fn many_checkpoints_cost_linear_causal_tests() {
     let control = checkpoint_control(&digest, None);
     let mut written = Vec::with_capacity(checkpoints);
     for author in 5..5 + checkpoints {
-        let (operation, id) =
-            sign_drafted_checkpoint(&mut story, &drafting, author, &control, vec![last]);
-        written.push((operation, id));
+        let (_, id) = sign_drafted_checkpoint(&mut story, &drafting, author, &control, vec![last]);
+        written.push(id);
     }
-    let heads: Vec<RoomOperationId> = written.iter().map(|(_, id)| *id).collect();
     let mut new_records = 0_usize;
-    for chunk in heads.chunks(25) {
+    for chunk in written.chunks(25) {
         let mut target = [0xa8; 32];
         target[1] = new_records as u8;
         last = story.invite(0, AccountId::from_bytes(target), chunk.to_vec());
@@ -6651,25 +6687,20 @@ fn many_checkpoints_cost_linear_causal_tests() {
         last = story.invite(0, AccountId::from_bytes(target), vec![]);
         new_records += 1;
     }
-    let mut evaluator = evaluate(&story.inputs());
-    for (_, id) in &written {
-        assert_eq!(verdict(&evaluator, *id), GovernanceVerdict::Effective);
-    }
+    let before = story.inputs();
+    let evaluator = evaluate(&before);
     let digest = evaluator
         .checkpoint_digest_at(story.space(), &[last])
         .unwrap();
-    let control = checkpoint_control(&digest, Some(written[0].1));
-    let before = evaluator.causal_tests();
-    let (operation, id) = sign_drafted_checkpoint(&mut story, &evaluator, 0, &control, vec![last]);
-    evaluator.insert(vec![
-        GovernanceInput::from_operation(Arc::new(operation)).unwrap(),
-    ]);
-    assert_eq!(verdict(&evaluator, id), GovernanceVerdict::Effective);
-    let tested = evaluator.causal_tests() - before;
-    assert!(
-        tested <= 4 * checkpoints as u64,
-        "{checkpoints} checkpoints cost {tested} causal tests"
-    );
+    let control = checkpoint_control(&digest, Some(written[0]));
+    let (above, above_id) =
+        sign_drafted_checkpoint(&mut story, &evaluator, 0, &control, vec![last]);
+    ConcurrentCheckpoints {
+        before,
+        above,
+        checkpoints: written,
+        above_id,
+    }
 }
 
 /// A checkpoint whose roots differ has no effect and is not refused, so its
@@ -7279,6 +7310,775 @@ fn an_acceptance_past_the_member_cap_has_effect() {
     assert_eq!(verdict(&evaluator, member), GovernanceVerdict::Effective);
     assert_eq!(verdict(&evaluator, third), GovernanceVerdict::Effective);
 }
+
+/// Builds and incrementally evaluates a `members`-member Space, renames a
+/// channel `channel_updates` times on one causal chain and records `losses`
+/// member leaves, then prints N4's truncated-clock fallback count and N5's
+/// frontier memory. Every record is signed under the production-derived header,
+/// so subject clocks truncate exactly as they do in a client.
+fn measure_member_space(members: usize, channel_updates: usize, losses: usize) {
+    let started = std::time::Instant::now();
+    let mut cast = cast();
+    for index in 0..members - 2 {
+        let mut account = [0xe1; 32];
+        account[..4].copy_from_slice(&(index as u32).to_be_bytes());
+        let mut manifest = [0xe2; 32];
+        manifest[..4].copy_from_slice(&(index as u32).to_be_bytes());
+        cast.push(Author {
+            key: DeviceKeyBundle::generate(1, &mut Entropy((index % 255 + 1) as u8)).unwrap(),
+            account: AccountId::from_bytes(account),
+            manifest: ManifestId::from_bytes(manifest),
+        });
+    }
+    let joiners: Vec<usize> = [2, 4].into_iter().chain(5..cast.len()).collect();
+    assert_eq!(joiners.len(), members);
+
+    let mut story = SignedPermissionStory::new(&cast, 84, member_bits());
+    let mut acceptances = Vec::with_capacity(joiners.len());
+    for (done, &author) in joiners.iter().enumerate() {
+        acceptances.push((author, story.join(author)));
+        if (done + 1) % 100 == 0 {
+            eprintln!(
+                "N4/N5: {}/{members} joins built in {:?}",
+                done + 1,
+                started.elapsed()
+            );
+        }
+    }
+    let channel = story.channel();
+    let mut previous_update = None;
+    let updates = channel_updates.min(members);
+    for (done, &author) in joiners.iter().take(updates).enumerate() {
+        let action = RoomScopedControlAction::channel_updated(&RoomChannelUpdatedAction {
+            version: WireVersion::new(),
+            name: Some(RoomChannelName::new(format!("member {} channel", author)).unwrap()),
+            topic: None,
+            icon: None,
+            ext: Default::default(),
+        })
+        .unwrap();
+        // One causal chain of updates, so every later clock joins all the
+        // chains before it and the production header truncates them.
+        story.parents = previous_update.map(|id| vec![id]);
+        previous_update = Some(story.control(author, Some(channel), action));
+        if (done + 1) % 100 == 0 {
+            eprintln!(
+                "N4/N5: {}/{updates} channel updates built in {:?}",
+                done + 1,
+                started.elapsed()
+            );
+        }
+    }
+    // Every join was admitted, so the fixture really is a live Space with a
+    // heavily shared subject.
+    let joined = story.evaluator.state().member_count();
+    assert!(joined >= members - 1, "only {joined} members joined");
+    // The losses: the records that keep a derived frontier for the
+    // evaluator's life.
+    let losses = losses.min(members);
+    for &(author, acceptance) in acceptances.iter().take(losses) {
+        let body = &story
+            .story
+            .history()
+            .iter()
+            .find(|operation| operation.unsigned.operation_id == acceptance)
+            .unwrap()
+            .unsigned
+            .id_body;
+        let cutoff = RoomScopedChainCutoff {
+            writer_membership_operation_id: None,
+            device_id: body.author_device_id,
+            device_generation: body.author_device_generation,
+            author_seq: body.author_seq,
+            last_operation_id: acceptance,
+        };
+        let action = RoomScopedControlAction::denial(&RoomScopedDenialAction {
+            version: WireVersion::new(),
+            kind: RoomScopedDenialKind::MEMBER_LEFT,
+            subject_account_id: cast[author].account,
+            grant_operation_id: Some(acceptance),
+            cutoffs: BoundedVec::new(vec![cutoff]).unwrap(),
+            ext: Default::default(),
+        })
+        .unwrap();
+        story.control(author, None, action);
+    }
+
+    // The losses were admitted too, leaving the rest of the Space live.
+    assert!(story.evaluator.state().member_count() >= members - 1 - losses);
+
+    let measurement = story.evaluator.measurements();
+    eprintln!(
+        "N4: {} truncated clocks written (largest clock {} entries); {} truncated-clock \
+         fallbacks to Graph::in_past among {} causal tests in a {members}-member Space with \
+         {updates} channel updates ({:.4}%); {} ancestry walk visits in all",
+        measurement.truncated_clocks,
+        measurement.max_clock_entries,
+        measurement.causal_fallbacks,
+        measurement.causal_tests,
+        if measurement.causal_tests == 0 {
+            0.0
+        } else {
+            100.0 * measurement.causal_fallbacks as f64 / measurement.causal_tests as f64
+        },
+        measurement.ancestry_walk_visits
+    );
+
+    let frontier = story.evaluator.frontier_measurement();
+    eprintln!(
+        "N5: {} of {} records hold a frontier, {} entries and ~{} bytes in all; ~{:.1} bytes \
+         per node and ~{:.1} per frontier record; the largest holds {} entries",
+        frontier.frontier_nodes,
+        frontier.nodes,
+        frontier.entries,
+        frontier.bytes,
+        if frontier.nodes == 0 {
+            0.0
+        } else {
+            frontier.bytes as f64 / frontier.nodes as f64
+        },
+        if frontier.frontier_nodes == 0 {
+            0.0
+        } else {
+            frontier.bytes as f64 / frontier.frontier_nodes as f64
+        },
+        frontier.max_entries
+    );
+    for (kind, (records, entries, bytes)) in frontier.by_kind {
+        eprintln!("N5 record kind {kind}: {records} records, {entries} entries, ~{bytes} bytes");
+    }
+    eprintln!(
+        "N4/N5: {members}-member fixture finished in {:?}",
+        started.elapsed()
+    );
+}
+
+/// N4/N5 prerun: the same fixture at 500 members, so a slow fixture is found
+/// before the 5,000-member run.
+#[test]
+#[ignore = "opt-in measurement prerun: signs a 500-member Space and 500 channel updates"]
+fn measure_five_hundred_member_fallbacks_and_frontier_memory() {
+    measure_member_space(500, 500, 50);
+}
+
+/// N4/N5 measurement: a Space at the real member cap, with the owner's invites
+/// and every member's acceptance signed under the production-derived header
+/// (so subject clocks truncate exactly as they do in a client), then a channel
+/// member renames. 1,500 updates pass the 1,024-entry subject-clock cap.
+/// Ignored by default; prints the truncated-clock fallback count and the
+/// frontier memory the evaluator keeps.
+#[test]
+#[ignore = "opt-in measurement: signs a 5,000-member Space and 1,500 channel updates"]
+fn measure_five_thousand_member_fallbacks_and_frontier_memory() {
+    measure_member_space(hub_core::limits::MAX_SPACE_MEMBERS, 1_500, 100);
+}
+
+/// N6 measurement: checkpoints over a Space's life, each one judged by the
+/// latest-checkpoint rule, which scans every earlier checkpoint of its subject.
+/// Ignored by default; prints the scan, walk and replay counts at three
+/// checkpoint counts and the frontier bytes the checkpoints keep.
+#[test]
+#[ignore = "opt-in measurement: signs up to 40 checkpoints and 10,240 invites"]
+fn measure_checkpoint_scan_cost_over_a_space_life() {
+    for checkpoints in [10_usize, 20, 40] {
+        let fixture_started = std::time::Instant::now();
+        let cast = cast();
+        let mut story = Story::new(&cast, 86, member_bits());
+        let mut last = story.genesis;
+        let mut previous = None;
+        let mut ids = Vec::with_capacity(checkpoints);
+        for round in 0..checkpoints {
+            for index in 0..256_u32 {
+                let mut target = [0xf1; 32];
+                target[..4].copy_from_slice(&(round as u32 * 256 + index).to_be_bytes());
+                last = story.invite(0, AccountId::from_bytes(target), vec![last]);
+            }
+            let digest = evaluate(&story.inputs())
+                .checkpoint_digest_at(story.space(), &[last])
+                .unwrap();
+            story.tick();
+            let checkpoint =
+                story.space_record(0, &checkpoint_control(&digest, previous), vec![last]);
+            previous = Some(checkpoint);
+            ids.push(checkpoint);
+            eprintln!(
+                "N6: built {}/{checkpoints} checkpoints in {:?}",
+                round + 1,
+                fixture_started.elapsed()
+            );
+        }
+        let started = std::time::Instant::now();
+        let evaluator = evaluate(&story.inputs());
+        for id in &ids {
+            let _ = verdict(&evaluator, *id);
+        }
+        let elapsed = started.elapsed();
+        let measured = evaluator.measurements();
+        let frontier = evaluator.frontier_measurement();
+        let checkpoint_frontier = frontier
+            .by_kind
+            .get("GovernanceCheckpoint")
+            .copied()
+            .unwrap_or_default();
+        let pairs = (checkpoints * (checkpoints - 1) / 2) as u64;
+        let replay_micros = if measured.digest_replays == 0 {
+            0.0
+        } else {
+            measured.digest_replay_nanos as f64 / measured.digest_replays as f64 / 1_000.0
+        };
+        eprintln!(
+            "N6: {checkpoints} checkpoints judged in {elapsed:?}; {} checkpoint records scanned \
+             ({} per checkpoint, {:.2}x the {pairs} pairs); coverage: {} full-past walks, {} \
+             visits; reaches from checkpoints_seen: {} visits; digest replays: {} ({replay_micros:.1} \
+             us each); checkpoint frontier: {} records, {} entries, ~{} bytes; the fixture took {:?} \
+             in all",
+            measured.checkpoint_subject_scans,
+            measured.checkpoint_subject_scans / checkpoints as u64,
+            if pairs == 0 {
+                0.0
+            } else {
+                measured.checkpoint_subject_scans as f64 / pairs as f64
+            },
+            measured.coverage_walks,
+            measured.coverage_walk_visits,
+            measured.checkpoint_reaches_visits,
+            measured.digest_replays,
+            checkpoint_frontier.0,
+            checkpoint_frontier.1,
+            checkpoint_frontier.2,
+            fixture_started.elapsed()
+        );
+    }
+}
+
+/// Cuts every write and read clock in `inputs` to the record's own chain and
+/// marks it truncated, as a client past `SUBJECT_CLOCK_ENTRIES` writes them;
+/// the superseded and seen lists stay whole.
+fn truncate_clocks(inputs: &mut [GovernanceInput]) {
+    for input in inputs {
+        let own = chain_ref_of(&input.operation);
+        let header = &input.header;
+        let writes: Vec<SubjectWrite> = header
+            .writes
+            .as_slice()
+            .iter()
+            .map(|write| SubjectWrite {
+                subject: write.subject,
+                supersedes: BoundedVec::new(write.supersedes.as_slice().to_vec()).unwrap(),
+                clock: SubjectClock {
+                    entries: BoundedVec::new(
+                        write
+                            .clock
+                            .entries
+                            .as_slice()
+                            .iter()
+                            .copied()
+                            .filter(|(chain, _)| *chain == own)
+                            .collect(),
+                    )
+                    .unwrap(),
+                    truncated: true,
+                },
+            })
+            .collect();
+        let reads: Vec<SubjectRead> = header
+            .reads
+            .as_slice()
+            .iter()
+            .map(|read| SubjectRead {
+                subject: read.subject,
+                seen: BoundedVec::new(read.seen.as_slice().to_vec()).unwrap(),
+                clock: SubjectClock {
+                    entries: BoundedVec::new(
+                        read.clock
+                            .entries
+                            .as_slice()
+                            .iter()
+                            .copied()
+                            .filter(|(chain, _)| *chain == own)
+                            .collect(),
+                    )
+                    .unwrap(),
+                    truncated: true,
+                },
+            })
+            .collect();
+        input.header = GovernanceHeader {
+            writes: BoundedVec::new(writes).unwrap(),
+            reads: BoundedVec::new(reads).unwrap(),
+            authority: BoundedVec::new(header.authority.as_slice().to_vec()).unwrap(),
+            ext: header.ext.clone(),
+        };
+    }
+}
+
+/// A 20-member Space whose clocks are cut to their own chains, as truncated
+/// clocks are: 60 members took a debug build past 30 s.
+fn truncated_clock_fixture() -> Vec<GovernanceInput> {
+    let mut cast = cast();
+    for index in 0..18_u32 {
+        let mut account = [0xe1; 32];
+        account[..4].copy_from_slice(&index.to_be_bytes());
+        let mut manifest = [0xe2; 32];
+        manifest[..4].copy_from_slice(&index.to_be_bytes());
+        cast.push(Author {
+            key: DeviceKeyBundle::generate(1, &mut Entropy((index % 255 + 1) as u8)).unwrap(),
+            account: AccountId::from_bytes(account),
+            manifest: ManifestId::from_bytes(manifest),
+        });
+    }
+    let joiners: Vec<usize> = [2, 4].into_iter().chain(5..cast.len()).collect();
+    assert_eq!(joiners.len(), 20);
+    let mut story = Story::new(&cast, 84, member_bits());
+    let mut last = story.genesis;
+    for &author in &joiners {
+        let invite = story.invite(0, cast[author].account, vec![last]);
+        last = story.accept(author, invite, vec![invite]);
+    }
+    let (channel, creation) = story.create_channel(0);
+    let mut previous = creation;
+    for &author in &joiners {
+        previous = story.rename_channel(author, channel, vec![previous]);
+    }
+    let mut inputs = story.inputs();
+    truncate_clocks(&mut inputs);
+    inputs
+}
+
+/// The checkpoint-control action with `rules` instead of the current rules.
+fn checkpoint_control_with_rules(
+    digest: &crate::CheckpointDigest,
+    previous: Option<RoomOperationId>,
+    rules: u16,
+) -> RoomScopedControlAction {
+    RoomScopedControlAction::governance_checkpoint(
+        &hub_core::room_scoped_control::RoomGovernanceCheckpointAction {
+            version: WireVersion::new(),
+            rules,
+            previous,
+            covered_chains: digest.covered_chains,
+            covered_root: digest.covered_root,
+            state_rows: digest.state_rows,
+            state_root: digest.state_root,
+            stub_count: digest.stub_count,
+            stub_root: digest.stub_root,
+            ext: Default::default(),
+        },
+    )
+    .unwrap()
+}
+
+/// Twelve checkpoints 256 invites apart, by three authors, one mismatching
+/// and one of another rules version.
+fn checkpoint_chain_fixture() -> (Vec<GovernanceInput>, Vec<RoomOperationId>) {
+    let cast = cast();
+    let mut story = SignedPermissionStory::new(&cast, 86, member_bits());
+    let mut last = story.join(2);
+    story.join(4);
+    let authors = [0_usize, 2, 4];
+    let mut previous = None;
+    let mut checkpoints = Vec::with_capacity(12);
+    for round in 0..12_usize {
+        for index in 0..256_u32 {
+            let mut target = [0xf1; 32];
+            target[..4].copy_from_slice(&(round as u32 * 256 + index).to_be_bytes());
+            let action = RoomTargetInviteAction {
+                version: WireVersion::new(),
+                target_account_id: AccountId::from_bytes(target),
+                invite_nonce: story.story.builder.nonce(),
+                expires_at_ms: default_room_target_invite_expiry(story.story.builder.clock())
+                    .unwrap(),
+                ext: Default::default(),
+            };
+            let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
+            story.parents = Some(vec![last]);
+            last = story.control(0, None, control);
+        }
+        let mut heads = vec![last];
+        heads.extend(previous);
+        let mut digest = story
+            .evaluator
+            .checkpoint_digest_at(story.story.space(), &heads)
+            .unwrap();
+        if round == 3 {
+            digest.covered_root = [0x5a; 32];
+        }
+        let control = if round == 6 {
+            checkpoint_control_with_rules(&digest, previous, 2)
+        } else {
+            checkpoint_control(&digest, previous)
+        };
+        let mut parents = vec![last];
+        parents.extend(previous);
+        story.parents = Some(parents);
+        let checkpoint = story.control(authors[round % 3], None, control);
+        previous = Some(checkpoint);
+        checkpoints.push(checkpoint);
+    }
+    let inputs = story
+        .story
+        .history()
+        .iter()
+        .map(|operation| GovernanceInput::from_operation(Arc::new(operation.clone())).unwrap())
+        .collect();
+    (inputs, checkpoints)
+}
+
+/// A blake3 over every stored record's operation id and verdict, in verdict
+/// order: what a change that moves one verdict changes.
+fn verdict_fingerprint(inputs: &[GovernanceInput]) -> String {
+    let evaluator = evaluate(inputs);
+    let mut hasher = blake3::Hasher::new();
+    for (id, verdict) in evaluator.verdicts() {
+        hasher.update(id.as_bytes());
+        hasher.update(format!("{verdict:?}").as_bytes());
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
+/// Pins the verdicts of the three scale fixtures, so every later commit of
+/// the lane can show it moved none of them. The 60-member and 200-checkpoint
+/// fixtures are cut to 20 members and 80 checkpoints: each still fits the
+/// 30 s debug budget, which the full sizes did not.
+#[test]
+fn the_scale_fixtures_keep_their_verdicts() {
+    let truncated = truncated_clock_fixture();
+    let (chain, _) = checkpoint_chain_fixture();
+    let concurrent = concurrent_checkpoints_fixture(80);
+    let mut concurrent_inputs = concurrent.before;
+    concurrent_inputs.push(GovernanceInput::from_operation(Arc::new(concurrent.above)).unwrap());
+    for (name, inputs, expected) in [
+        (
+            "20-member truncated clocks",
+            &truncated,
+            "5565595aa8562c8b76297ea9cbe5611e60e7f90d290be7dec08434ce747c6385",
+        ),
+        (
+            "12 checkpoints",
+            &chain,
+            "63c68dbbd1bf4cbec92e7569773411b7abccd435422c9f779b5a10c0b58a25ac",
+        ),
+        (
+            "80 concurrent checkpoints",
+            &concurrent_inputs,
+            "8422966965fead588976e370eb804f80cb834326bf8414d347ed1ff3f797c3db",
+        ),
+    ] {
+        let fingerprint = verdict_fingerprint(inputs);
+        assert_eq!(fingerprint, expected, "{name}: {fingerprint}");
+    }
+}
+
+/// The ownership `Story` of `t14b`: two handovers and a disputed first link.
+fn ownership_story_fixture() -> Vec<GovernanceInput> {
+    let cast = cast();
+    let mut story = Story::new(&cast, 6320, member_bits());
+    let (member, third) = join_both(&mut story);
+    let first = story.hand_over(0, 2, MEMBER, member, vec![member, third]);
+    story.hand_over(2, 4, THIRD, third, vec![first]);
+    let forged = story.offer(3, OWNER, story.genesis, vec![first]);
+    story.accept_offer(1, forged, vec![forged]);
+    story.inputs()
+}
+
+/// The seeded-stub story of
+/// [`checkpoint_recomputation_through_a_stub_keeps_original_evidence_and_excludes_future`]
+/// without the pruned record, and a seeder for that record's stub.
+fn seeded_stub_fixture() -> (Vec<GovernanceInput>, impl Fn(&mut GovernanceEvaluator)) {
+    let cast = cast();
+    let mut story = Story::new(&cast, 187, member_bits());
+    let (_, _) = join_both(&mut story);
+    let (channel, creation) = story.create_channel_with_icon(0, None);
+    let renamed = story.rename_channel(0, channel, vec![creation]);
+    let crown = RoomIconId::new("crown".to_string()).unwrap();
+    let crowned = story.set_channel_icon(0, channel, Some(crown), vec![renamed]);
+    let renamed_again = story.rename_channel(0, channel, vec![crowned]);
+    story.set_channel_icon(0, channel, None, vec![renamed_again]);
+    let inputs = story.inputs();
+    let stub = evaluate(&inputs).stub(renamed).unwrap();
+    let stubs = BTreeMap::from([(renamed, stub)]);
+    let kept = inputs
+        .into_iter()
+        .filter(|input| input.operation.unsigned.operation_id != renamed)
+        .collect();
+    (kept, move |evaluator: &mut GovernanceEvaluator| {
+        evaluator.seed_stubs(stubs.clone());
+    })
+}
+
+/// Asserts the bounded walk answers as the oracle for every ordered pair of
+/// present records, in forward and reversed arrival order.
+fn assert_bounded_past_agrees(inputs: &[GovernanceInput], seed: impl Fn(&mut GovernanceEvaluator)) {
+    let room = inputs[0].operation.unsigned.id_body.scope.room_id;
+    for reverse in [false, true] {
+        let mut evaluator = GovernanceEvaluator::new(room, NOW_MS);
+        seed(&mut evaluator);
+        let mut arrival = inputs.to_vec();
+        if reverse {
+            arrival.reverse();
+        }
+        evaluator.insert(arrival);
+        let present = evaluator.present_records();
+        for &node in &present {
+            for &other in &present {
+                assert!(
+                    evaluator.past_walk_agrees(node, other),
+                    "reverse={reverse}: {node} in the past of {other}"
+                );
+            }
+        }
+    }
+}
+
+/// The bounded past walk answers exactly as the full walk on a truncated-clock
+/// story, a seeded-stub story and an ownership story.
+#[test]
+fn the_bounded_past_walk_answers_as_the_full_walk() {
+    let truncated = truncated_clock_fixture();
+    assert_bounded_past_agrees(&truncated, |_| {});
+    let (stubbed, seed_stubs) = seeded_stub_fixture();
+    assert_bounded_past_agrees(&stubbed, seed_stubs);
+    let ownership = ownership_story_fixture();
+    assert_bounded_past_agrees(&ownership, |_| {});
+}
+
+/// The story of [`a_checkpoint_flood_without_new_records_is_not_due`]: one
+/// due checkpoint, then a flood naming no new records.
+fn checkpoint_flood_fixture() -> (Vec<GovernanceInput>, Vec<RoomOperationId>) {
+    let mut cast = cast();
+    let manifest = cast[0].manifest;
+    for seed in 201..=204 {
+        cast.push(Author {
+            key: DeviceKeyBundle::generate(1, &mut Entropy(seed)).unwrap(),
+            account: OWNER,
+            manifest,
+        });
+    }
+    let mut story = Story::new(&cast, 72, member_bits());
+    let mut last = story.genesis;
+    for index in 1..=u8::MAX {
+        let mut target = [index; 32];
+        target[0] = 0xa2;
+        last = story.invite(0, AccountId::from_bytes(target), vec![]);
+    }
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[last])
+        .unwrap();
+    story.tick();
+    let first = story.space_record(0, &checkpoint_control(&digest, None), vec![last]);
+    story.tick();
+    let flood: Vec<RoomOperationId> = [
+        checkpoint_control(&digest, Some(first)),
+        checkpoint_control(&digest, None),
+        checkpoint_control(&digest, Some(first)),
+        checkpoint_control(&digest, None),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, control)| story.space_record(5 + index, &control, vec![first]))
+    .collect();
+    let renamed = RoomScopedControlAction::space_updated(
+        &hub_core::room_scoped_control::RoomSpaceUpdatedAction {
+            version: WireVersion::new(),
+            name: Some(RoomName::new("Renamed after the flood".to_string()).unwrap()),
+            description: None,
+            ext: Default::default(),
+        },
+    )
+    .unwrap();
+    story.tick();
+    story.space_record(0, &renamed, vec![]);
+    let mut checkpoints = vec![first];
+    checkpoints.extend(flood);
+    (story.inputs(), checkpoints)
+}
+
+/// The story of
+/// [`another_members_mismatching_checkpoints_do_not_stop_an_honest_checkpoint`].
+fn another_members_mismatching_fixture() -> (Vec<GovernanceInput>, Vec<RoomOperationId>) {
+    let cast = cast();
+    let mut story = Story::new(&cast, 86, member_bits());
+    let (member, third) = join_both(&mut story);
+    let mut last = story.genesis;
+    let mut named = Vec::new();
+    let mut floods = Vec::new();
+    let mut previous_flood = None;
+    for _ in 0..2 {
+        for index in 1..=u8::MAX {
+            let mut target = [index; 32];
+            target[0] = 0xc0;
+            last = story.invite(0, AccountId::from_bytes(target), std::mem::take(&mut named));
+        }
+        let mut wrong = evaluate(&story.inputs())
+            .checkpoint_digest_at(story.space(), &[last, third])
+            .unwrap();
+        wrong.state_root = [0x5a; 32];
+        story.tick();
+        let flood = story.space_record(4, &checkpoint_control(&wrong, previous_flood), vec![last]);
+        floods.push(flood);
+        named.push(flood);
+        previous_flood = Some(flood);
+    }
+    for index in 1..=200_u8 {
+        let mut target = [index; 32];
+        target[0] = 0xc1;
+        last = story.invite(0, AccountId::from_bytes(target), std::mem::take(&mut named));
+    }
+    let drafting = evaluate(&story.inputs());
+    let digest = drafting
+        .checkpoint_digest_at(story.space(), &[last, member])
+        .unwrap();
+    let (_, honest) = sign_drafted_checkpoint(
+        &mut story,
+        &drafting,
+        2,
+        &checkpoint_control(&digest, None),
+        vec![last],
+    );
+    let mut checkpoints = floods;
+    checkpoints.push(honest);
+    (story.inputs(), checkpoints)
+}
+
+/// The story of
+/// [`another_members_other_rules_checkpoints_do_not_stop_an_honest_checkpoint`].
+fn another_members_other_rules_fixture() -> (Vec<GovernanceInput>, Vec<RoomOperationId>) {
+    let cast = cast();
+    let mut story = Story::new(&cast, 87, member_bits());
+    let (member, _) = join_both(&mut story);
+    let mut last = story.genesis;
+    let mut named = Vec::new();
+    let mut floods = Vec::new();
+    let mut previous_flood = None;
+    for _ in 0..2 {
+        for index in 1..=u8::MAX {
+            let mut target = [index; 32];
+            target[0] = 0xc2;
+            last = story.invite(0, AccountId::from_bytes(target), std::mem::take(&mut named));
+        }
+        let digest = evaluate(&story.inputs())
+            .checkpoint_digest_at(story.space(), &[last, member])
+            .unwrap();
+        let control = RoomScopedControlAction::governance_checkpoint(
+            &hub_core::room_scoped_control::RoomGovernanceCheckpointAction {
+                version: WireVersion::new(),
+                rules: hub_core::room_scoped_control::GOVERNANCE_RULES_VERSION + 1,
+                previous: previous_flood,
+                covered_chains: digest.covered_chains,
+                covered_root: [0x77; 32],
+                state_rows: digest.state_rows,
+                state_root: [0x77; 32],
+                stub_count: digest.stub_count,
+                stub_root: [0x77; 32],
+                ext: Default::default(),
+            },
+        )
+        .unwrap();
+        story.tick();
+        let flood = story.space_record(4, &control, vec![last]);
+        floods.push(flood);
+        named.push(flood);
+        previous_flood = Some(flood);
+    }
+    for index in 1..=200_u8 {
+        let mut target = [index; 32];
+        target[0] = 0xc3;
+        last = story.invite(0, AccountId::from_bytes(target), std::mem::take(&mut named));
+    }
+    let drafting = evaluate(&story.inputs());
+    let digest = drafting
+        .checkpoint_digest_at(story.space(), &[last, member])
+        .unwrap();
+    let (_, honest) = sign_drafted_checkpoint(
+        &mut story,
+        &drafting,
+        2,
+        &checkpoint_control(&digest, None),
+        vec![last],
+    );
+    let mut checkpoints = floods;
+    checkpoints.push(honest);
+    (story.inputs(), checkpoints)
+}
+
+/// A checkpoint whose counts come from a verified restored boundary: its
+/// frontier and digest are handed in before its own record arrives.
+fn restored_boundary_fixture() -> (
+    Vec<GovernanceInput>,
+    RoomOperationId,
+    Frontier,
+    crate::CheckpointDigest,
+) {
+    let cast = cast();
+    let mut story = Story::new(&cast, 73, member_bits());
+    let mut last = story.genesis;
+    for index in 1..=u8::MAX {
+        let mut target = [index; 32];
+        target[0] = 0xa1;
+        last = story.invite(0, AccountId::from_bytes(target), vec![]);
+    }
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[last])
+        .unwrap();
+    story.tick();
+    let checkpoint = story.space_record(0, &checkpoint_control(&digest, None), vec![]);
+    let inputs = story.inputs();
+    let frontier = evaluate(&inputs)
+        .frontier(checkpoint)
+        .expect("the checkpoint keeps a frontier")
+        .clone();
+    (inputs, checkpoint, frontier, digest)
+}
+
+/// Asserts the kept checkpoint-past answer equals the pairwise walk for every
+/// checkpoint, in forward and reversed arrival order.
+fn assert_kept_checkpoint_past_agrees(
+    inputs: &[GovernanceInput],
+    checkpoints: &[RoomOperationId],
+    seed: impl Fn(&mut GovernanceEvaluator),
+) {
+    let room = inputs[0].operation.unsigned.id_body.scope.room_id;
+    for reverse in [false, true] {
+        let mut evaluator = GovernanceEvaluator::new(room, NOW_MS);
+        seed(&mut evaluator);
+        let mut arrival = inputs.to_vec();
+        if reverse {
+            arrival.reverse();
+        }
+        evaluator.insert(arrival);
+        for &checkpoint in checkpoints {
+            assert_eq!(
+                evaluator.checkpoint_seen_kept(checkpoint),
+                evaluator.checkpoint_seen_pairwise(checkpoint),
+                "reverse={reverse}: checkpoint {checkpoint:?}"
+            );
+        }
+    }
+}
+
+/// The kept checkpoint past answers exactly as the pairwise walk on the two
+/// scale fixtures and every checkpoint story the gates name.
+#[test]
+fn the_kept_checkpoint_past_answers_as_the_pairwise_walk() {
+    let (chain, chain_checkpoints) = checkpoint_chain_fixture();
+    assert_kept_checkpoint_past_agrees(&chain, &chain_checkpoints, |_| {});
+    let concurrent = concurrent_checkpoints_fixture(80);
+    assert_kept_checkpoint_past_agrees(&concurrent.before, &concurrent.checkpoints, |_| {});
+    let (flood, flood_checkpoints) = checkpoint_flood_fixture();
+    assert_kept_checkpoint_past_agrees(&flood, &flood_checkpoints, |_| {});
+    let (mismatching, mismatching_checkpoints) = another_members_mismatching_fixture();
+    assert_kept_checkpoint_past_agrees(&mismatching, &mismatching_checkpoints, |_| {});
+    let (other_rules, other_rules_checkpoints) = another_members_other_rules_fixture();
+    assert_kept_checkpoint_past_agrees(&other_rules, &other_rules_checkpoints, |_| {});
+    let (restored, checkpoint, frontier, digest) = restored_boundary_fixture();
+    assert_kept_checkpoint_past_agrees(&restored, &[checkpoint], |evaluator| {
+        evaluator.seed(
+            BTreeMap::from([(checkpoint, frontier.clone())]),
+            BTreeMap::from([(checkpoint, digest.clone())]),
+        );
+    });
+}
+
 #[path = "join_link_tests.rs"]
 mod join_link_tests;
 

@@ -1,4 +1,7 @@
-use std::{path::Path, time::Instant};
+use std::{
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 use hub_core::ids::{AccountId, DeviceId, ManifestId};
 use hub_crypto::VaultPassword;
@@ -39,6 +42,19 @@ fn entries(directory: &Path) -> Vec<String> {
         .collect::<Vec<_>>();
     names.sort();
     names
+}
+
+/// The folders a staging put inside `data_dir`; their names carry a stamp.
+fn staged_profiles(directory: &Path) -> Vec<PathBuf> {
+    fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(STAGED_WEBVIEW_PROFILE))
+        })
+        .collect()
 }
 
 #[test]
@@ -455,7 +471,9 @@ async fn a_begun_wipe_destroys_the_keys_at_once_and_the_next_start_finishes_it()
     drop(app);
 
     assert_eq!(
-        deadhand_start(directory.path(), T0, &[]).await.unwrap(),
+        deadhand_start(directory.path(), T0, &[], None)
+            .await
+            .unwrap(),
         DeadhandStart::FinishedWipe
     );
     assert!(entries(directory.path()).is_empty());
@@ -468,7 +486,9 @@ async fn a_begun_wipe_destroys_the_keys_at_once_and_the_next_start_finishes_it()
     ));
     drop(app);
     assert_eq!(
-        deadhand_start(directory.path(), T0, &[]).await.unwrap(),
+        deadhand_start(directory.path(), T0, &[], None)
+            .await
+            .unwrap(),
         DeadhandStart::Continue
     );
 }
@@ -528,7 +548,7 @@ async fn the_wipe_destroys_moved_aside_folders_and_nothing_else_beside_the_data_
     drop(app);
 
     assert_eq!(
-        deadhand_start(&data_dir, T0, &[]).await.unwrap(),
+        deadhand_start(&data_dir, T0, &[], None).await.unwrap(),
         DeadhandStart::FinishedWipe
     );
     assert!(entries(&data_dir).is_empty());
@@ -541,6 +561,241 @@ async fn the_wipe_destroys_moved_aside_folders_and_nothing_else_beside_the_data_
             "yappers.moved-backup",
         ]
     );
+}
+
+#[tokio::test]
+async fn the_wipe_deletes_the_logs_and_the_staged_webview_profile_after_the_keys() {
+    let directory = tempfile::tempdir().unwrap();
+    let profile = tempfile::tempdir().unwrap();
+    fs::create_dir_all(profile.path().join("IndexedDB")).unwrap();
+    fs::write(
+        profile
+            .path()
+            .join("IndexedDB")
+            .join("yappers-device-inbox"),
+        b"who and when",
+    )
+    .unwrap();
+    fs::create_dir_all(directory.path().join("logs")).unwrap();
+    fs::write(directory.path().join("logs").join("app.log"), b"line").unwrap();
+    fs::write(directory.path().join("logs").join("app.1.log"), b"line").unwrap();
+    drop(password_account(directory.path(), "app password"));
+    write_wipe_marker(directory.path()).unwrap();
+    assert!(directory.path().join("vault").exists());
+
+    assert_eq!(
+        deadhand_start(directory.path(), T0, &[], Some(profile.path()))
+            .await
+            .unwrap(),
+        DeadhandStart::FinishedWipe
+    );
+
+    assert!(entries(directory.path()).is_empty());
+    assert!(!profile.path().exists());
+}
+
+/// P0: a profile the wipe cannot take leaves no wipe-incomplete marker and never
+/// quarantines the store. A new account made after the wipe survives later starts.
+#[cfg(any(windows, unix))]
+#[tokio::test]
+async fn a_profile_staging_failure_never_keeps_the_wipe_incomplete() {
+    let directory = tempfile::tempdir().unwrap();
+    let profile_root = tempfile::tempdir().unwrap();
+    let profile = profile_root.path().join("webview");
+    fs::create_dir_all(profile.join("IndexedDB")).unwrap();
+    let inbox = profile.join("IndexedDB").join("yappers-device-inbox");
+    fs::write(&inbox, b"who and when").unwrap();
+    let held = block_profile_move(&profile, &inbox);
+    drop(password_account(directory.path(), "app password"));
+    write_wipe_marker(directory.path()).unwrap();
+
+    assert_eq!(
+        deadhand_start(directory.path(), T0, &[], Some(&profile))
+            .await
+            .unwrap(),
+        DeadhandStart::FinishedWipe
+    );
+
+    assert!(
+        !directory.path().join(WIPE_INCOMPLETE_FILE).exists(),
+        "the profile must not keep the wipe incomplete"
+    );
+    assert!(directory.path().join(WEBVIEW_PROFILE_PENDING_FILE).exists());
+    assert!(profile.exists(), "the held profile is left where it is");
+
+    drop(held);
+    // A new account after the wipe: its store must survive the retry starts.
+    drop(password_account(directory.path(), "new password"));
+    let store = directory.path().join("hub.redb");
+    assert!(store.is_file());
+    for _ in 0..2 {
+        assert_eq!(
+            deadhand_start(directory.path(), T0, &[], Some(&profile))
+                .await
+                .unwrap(),
+            DeadhandStart::Continue
+        );
+        assert!(store.is_file());
+        assert!(!directory.path().join(WIPE_INCOMPLETE_FILE).exists());
+    }
+}
+
+/// Makes the staging rename fail as a running WebView's folder does: a held
+/// file on Windows, a parent the process may not write on Unix.
+#[cfg(windows)]
+fn block_profile_move(_profile: &Path, inbox: &Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(inbox)
+        .unwrap()
+}
+
+#[cfg(unix)]
+fn block_profile_move(profile: &Path, _inbox: &Path) -> ReadOnlyDirectory {
+    use std::os::unix::fs::PermissionsExt;
+
+    let parent = profile.parent().unwrap().to_path_buf();
+    let original = fs::metadata(&parent).unwrap().permissions();
+    let mut read_only = original.clone();
+    read_only.set_mode(0o555);
+    fs::set_permissions(&parent, read_only).unwrap();
+    ReadOnlyDirectory { parent, original }
+}
+
+#[cfg(unix)]
+struct ReadOnlyDirectory {
+    parent: PathBuf,
+    original: fs::Permissions,
+}
+
+#[cfg(unix)]
+impl Drop for ReadOnlyDirectory {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(&self.parent, self.original.clone());
+    }
+}
+
+/// The profile-only retry takes the profile at the next start, before any window,
+/// deletes it there and clears its own marker; the store is never touched.
+#[test]
+fn the_profile_only_retry_stages_the_profile_at_the_next_start_and_clears_its_marker() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("yappers");
+    fs::create_dir_all(&directory).unwrap();
+    let profile = root.path().join("webview");
+    fs::create_dir_all(profile.join("IndexedDB")).unwrap();
+    fs::write(
+        profile.join("IndexedDB").join("yappers-device-inbox"),
+        b"who and when",
+    )
+    .unwrap();
+    fs::write(directory.join(WEBVIEW_PROFILE_PENDING_FILE), []).unwrap();
+    // A store made after the wipe: the retry must not touch it.
+    drop(password_account(&directory, "new password"));
+    let store = fs::read(directory.join("hub.redb")).unwrap();
+
+    retry_pending_webview_profile(&directory, &profile).unwrap();
+
+    assert!(!profile.exists());
+    assert!(!directory.join(WEBVIEW_PROFILE_PENDING_FILE).exists());
+    assert_eq!(fs::read(directory.join("hub.redb")).unwrap(), store);
+    assert!(staged_profiles(&directory).is_empty());
+}
+
+/// The staged name carries a stamp and a counter: a taken name moves the counter
+/// on, and an exhausted set refuses instead of falling back to an existing folder.
+#[test]
+fn a_staged_profile_name_is_never_one_that_already_exists() {
+    let directory = tempfile::tempdir().unwrap();
+    let first = unique_staged_profile(directory.path(), T0).unwrap();
+    assert_eq!(
+        first,
+        directory
+            .path()
+            .join(format!("{STAGED_WEBVIEW_PROFILE}-{T0}"))
+    );
+    fs::create_dir(&first).unwrap();
+    let second = unique_staged_profile(directory.path(), T0).unwrap();
+    assert_eq!(
+        second,
+        directory
+            .path()
+            .join(format!("{STAGED_WEBVIEW_PROFILE}-{T0}-2"))
+    );
+    for attempt in 2..=STAGED_PROFILE_ATTEMPTS {
+        fs::create_dir(
+            directory
+                .path()
+                .join(format!("{STAGED_WEBVIEW_PROFILE}-{T0}-{attempt}")),
+        )
+        .unwrap();
+    }
+    assert!(
+        unique_staged_profile(directory.path(), T0)
+            .is_err_and(|error| error.kind() == ErrorKind::AlreadyExists)
+    );
+}
+
+#[test]
+fn a_pending_wipe_is_read_without_arming_it() {
+    let directory = tempfile::tempdir().unwrap();
+    assert!(!deadhand_wipe_pending(directory.path(), T0));
+    write_wipe_marker(directory.path()).unwrap();
+    assert!(deadhand_wipe_pending(directory.path(), T0));
+    fs::remove_file(directory.path().join(WIPE_MARKER_FILE)).unwrap();
+
+    store(
+        directory.path(),
+        StoredDeadhand {
+            inactivity_days: Some(3),
+            last_unlocked_ms: T0,
+            ..StoredDeadhand::default()
+        },
+    );
+    let due = T0 + 3 * DAY_MS;
+    assert!(!deadhand_wipe_pending(directory.path(), due));
+    assert!(
+        !directory.path().join(ARMED_FILE).exists(),
+        "reading a pending wipe must not arm it"
+    );
+    fs::write(directory.path().join(ARMED_FILE), due.to_be_bytes()).unwrap();
+    assert!(!deadhand_wipe_pending(
+        directory.path(),
+        due + WIPE_GRACE_MS - 1
+    ));
+    assert!(deadhand_wipe_pending(directory.path(), due + WIPE_GRACE_MS));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_webview_profile_that_is_a_junction_is_left_alone() {
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path().join("yappers");
+    fs::create_dir_all(&data).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("keep"), b"keep").unwrap();
+    let profile = directory.path().join("webview");
+    let created = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&profile)
+        .arg(outside.path())
+        .output()
+        .unwrap();
+    assert!(created.status.success());
+
+    stage_webview_profile(&data, &profile).unwrap();
+
+    assert!(outside.path().join("keep").exists());
+    assert!(profile.exists());
+    assert!(staged_profiles(&data).is_empty());
+    fs::remove_dir(&profile).unwrap();
 }
 
 #[tokio::test]
@@ -584,7 +839,9 @@ async fn a_closed_wipe_cut_short_at_each_crash_point_is_finished_at_the_next_sta
         }
 
         assert_eq!(
-            deadhand_start(directory.path(), T0, &[]).await.unwrap(),
+            deadhand_start(directory.path(), T0, &[], None)
+                .await
+                .unwrap(),
             DeadhandStart::FinishedWipe
         );
         assert!(entries(directory.path()).is_empty());
@@ -717,7 +974,7 @@ async fn the_wipe_never_follows_a_junction_with_a_moved_aside_name() {
     write_wipe_marker(&data_dir).unwrap();
 
     assert_eq!(
-        deadhand_start(&data_dir, T0, &[]).await.unwrap(),
+        deadhand_start(&data_dir, T0, &[], None).await.unwrap(),
         DeadhandStart::FinishedWipe
     );
     assert!(outside.path().join("keep").exists());
@@ -734,7 +991,9 @@ async fn a_wipe_cut_short_right_after_its_marker_is_finished_at_the_next_start()
     assert!(directory.path().join("vault").exists());
 
     assert_eq!(
-        deadhand_start(directory.path(), T0, &[]).await.unwrap(),
+        deadhand_start(directory.path(), T0, &[], None)
+            .await
+            .unwrap(),
         DeadhandStart::FinishedWipe
     );
     assert!(entries(directory.path()).is_empty());
@@ -756,7 +1015,7 @@ async fn the_inactivity_timer_wipes_at_the_start_once_its_period_passed() {
 
     let due = T0 + 3 * DAY_MS;
     assert_eq!(
-        deadhand_start(directory.path(), due - 1, &["startup.lock"])
+        deadhand_start(directory.path(), due - 1, &["startup.lock"], None)
             .await
             .unwrap(),
         DeadhandStart::Continue
@@ -764,29 +1023,39 @@ async fn the_inactivity_timer_wipes_at_the_start_once_its_period_passed() {
     assert!(directory.path().join("vault").exists());
     // A clock moved back before the last unlock never wipes.
     assert_eq!(
-        deadhand_start(directory.path(), T0 - DAY_MS, &["startup.lock"])
+        deadhand_start(directory.path(), T0 - DAY_MS, &["startup.lock"], None)
             .await
             .unwrap(),
         DeadhandStart::Continue
     );
     // The clock alone never wipes: the first start past the period arms the wipe.
     assert_eq!(
-        deadhand_start(directory.path(), due, &["startup.lock"])
+        deadhand_start(directory.path(), due, &["startup.lock"], None)
             .await
             .unwrap(),
         DeadhandStart::Continue
     );
     assert!(directory.path().join("vault").exists());
     assert_eq!(
-        deadhand_start(directory.path(), due + WIPE_GRACE_MS - 1, &["startup.lock"])
-            .await
-            .unwrap(),
+        deadhand_start(
+            directory.path(),
+            due + WIPE_GRACE_MS - 1,
+            &["startup.lock"],
+            None
+        )
+        .await
+        .unwrap(),
         DeadhandStart::Continue
     );
     assert_eq!(
-        deadhand_start(directory.path(), due + WIPE_GRACE_MS, &["startup.lock"])
-            .await
-            .unwrap(),
+        deadhand_start(
+            directory.path(),
+            due + WIPE_GRACE_MS,
+            &["startup.lock"],
+            None
+        )
+        .await
+        .unwrap(),
         DeadhandStart::InactivityWipe
     );
     // What the calling process holds stays; everything else is gone.
@@ -808,7 +1077,7 @@ async fn a_clock_jump_alone_never_wipes() {
         },
     );
     let jumped = T0 + 400 * DAY_MS;
-    let start = |now_ms| deadhand_start(directory.path(), now_ms, &[]);
+    let start = |now_ms| deadhand_start(directory.path(), now_ms, &[], None);
     assert_eq!(start(jumped).await.unwrap(), DeadhandStart::Continue);
     assert_eq!(start(T0 + DAY_MS).await.unwrap(), DeadhandStart::Continue);
     assert_eq!(
@@ -892,7 +1161,7 @@ async fn two_devices_of_one_account_keep_their_own_deadhand() {
     let first_app = HubApp::open(Some(first.path())).unwrap();
     first_app.begin_deadhand_wipe().await.unwrap();
     drop(first_app);
-    deadhand_start(first.path(), T0, &[]).await.unwrap();
+    deadhand_start(first.path(), T0, &[], None).await.unwrap();
     assert!(entries(first.path()).is_empty());
     second_app
         .unlock_app_password(password("app password"), T0 + 600_000)
@@ -1152,7 +1421,7 @@ async fn durable_activity_supersedes_arming_from_before_the_unlock_after_restart
     fs::write(directory.path().join(ARMED_FILE), old_arming).unwrap();
     drop(app);
     assert_eq!(
-        deadhand_start(directory.path(), T0 + 4 * DAY_MS, &[])
+        deadhand_start(directory.path(), T0 + 4 * DAY_MS, &[], None)
             .await
             .unwrap(),
         DeadhandStart::Continue
@@ -1281,7 +1550,7 @@ async fn a_failed_partial_or_complete_marker_write_is_removed_before_returning()
         app.record_deadhand_presence(T0 + DAY_MS).unwrap();
         drop(app);
         assert_eq!(
-            deadhand_start(directory.path(), T0 + 2 * DAY_MS, &[])
+            deadhand_start(directory.path(), T0 + 2 * DAY_MS, &[], None)
                 .await
                 .unwrap(),
             DeadhandStart::Continue
@@ -1452,7 +1721,9 @@ async fn damaged_metadata_unlocks_and_never_arms_from_the_old_deadline_across_re
         }
         for now in [T0 + 3 * DAY_MS, T0 + 4 * DAY_MS] {
             assert_eq!(
-                deadhand_start(directory.path(), now, &[]).await.unwrap(),
+                deadhand_start(directory.path(), now, &[], None)
+                    .await
+                    .unwrap(),
                 DeadhandStart::Continue
             );
             assert!(!directory.path().join(ARMED_FILE).exists(), "{fault}");
@@ -1697,7 +1968,7 @@ async fn a_wipe_finishes_past_an_entry_it_cannot_delete_once_the_keys_are_gone()
         .unwrap();
 
     assert_eq!(
-        deadhand_start(&data_dir, T0, &[]).await.unwrap(),
+        deadhand_start(&data_dir, T0, &[], None).await.unwrap(),
         DeadhandStart::FinishedWipe
     );
     assert!(!data_dir.join(WIPE_MARKER_FILE).exists());
@@ -1706,7 +1977,7 @@ async fn a_wipe_finishes_past_an_entry_it_cannot_delete_once_the_keys_are_gone()
     drop(held);
 
     assert_eq!(
-        deadhand_start(&data_dir, T0, &[]).await.unwrap(),
+        deadhand_start(&data_dir, T0, &[], None).await.unwrap(),
         DeadhandStart::FinishedWipe
     );
     assert!(!data_dir.join(WIPE_INCOMPLETE_FILE).exists());
@@ -1733,7 +2004,7 @@ async fn an_incomplete_wipe_retries_a_locked_store_at_the_next_start_and_starts_
     write_wipe_marker(&data_dir).unwrap();
 
     assert_eq!(
-        deadhand_start(&data_dir, T0, &[]).await.unwrap(),
+        deadhand_start(&data_dir, T0, &[], None).await.unwrap(),
         DeadhandStart::FinishedWipe
     );
     assert!(data_dir.join("hub.redb").exists());
@@ -1742,7 +2013,7 @@ async fn an_incomplete_wipe_retries_a_locked_store_at_the_next_start_and_starts_
     drop(held);
 
     assert_eq!(
-        deadhand_start(&data_dir, T0, &[]).await.unwrap(),
+        deadhand_start(&data_dir, T0, &[], None).await.unwrap(),
         DeadhandStart::FinishedWipe
     );
     assert!(!data_dir.join("hub.redb").exists());
@@ -1766,7 +2037,9 @@ async fn an_incomplete_wipe_marker_clears_once_the_leftover_is_gone() {
     write_wipe_incomplete(directory.path()).unwrap();
 
     assert_eq!(
-        deadhand_start(directory.path(), T0, &[]).await.unwrap(),
+        deadhand_start(directory.path(), T0, &[], None)
+            .await
+            .unwrap(),
         DeadhandStart::FinishedWipe
     );
     assert!(!directory.path().join(WIPE_INCOMPLETE_FILE).exists());

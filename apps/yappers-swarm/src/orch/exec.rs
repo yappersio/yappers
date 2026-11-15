@@ -69,6 +69,25 @@ fn pairing_retry(attempts: u32, code: &str, remaining: Duration) -> bool {
     attempts == 1 && code == "pairing_unavailable" && remaining > Duration::from_secs(1)
 }
 
+/// The two session ids of a live T49 comparison, once both devices show the same words.
+fn comparison_sessions(joiner: &Value, approver: &Value) -> Option<(String, String)> {
+    let pairing = &joiner["account"]["pairing"];
+    let approval = &approver["account"]["pairingApproval"];
+    if pairing["state"] != "comparing"
+        || approval.is_null()
+        || pairing["words"] != approval["words"]
+    {
+        return None;
+    }
+    let joiner_session = pairing["session_id"]
+        .as_str()
+        .or_else(|| pairing["sessionId"].as_str())?;
+    let approver_session = approval["sessionId"]
+        .as_str()
+        .or_else(|| approval["session_id"].as_str())?;
+    Some((joiner_session.to_owned(), approver_session.to_owned()))
+}
+
 #[cfg(test)]
 #[test]
 fn pairing_retry_is_one_narrow_retry_inside_the_remaining_bound() {
@@ -89,6 +108,48 @@ fn pairing_retry_is_one_narrow_retry_inside_the_remaining_bound() {
     let disabled = Config::load(true, Some(json!({ "pairing_approval_retry": false }))).unwrap();
     assert!(!disabled.pairing_approval_retry);
     assert!(Config::default().pairing_approval_retry);
+}
+
+#[cfg(test)]
+#[test]
+fn pairing_words_sessions_read_both_snapshot_shapes_and_need_equal_words() {
+    let joiner = json!({
+        "account": {
+            "state": "uninitialized",
+            "pairing": {
+                "state": "comparing",
+                "session_id": "joiner-session",
+                "words": ["one", "two", "three", "four"],
+            },
+        },
+    });
+    let approver = json!({
+        "account": {
+            "state": "ready",
+            "pairingApproval": {
+                "sessionId": "approver-session",
+                "words": ["one", "two", "three", "four"],
+            },
+        },
+    });
+    assert_eq!(
+        comparison_sessions(&joiner, &approver),
+        Some(("joiner-session".to_owned(), "approver-session".to_owned()))
+    );
+    let other_words = json!({
+        "account": {
+            "state": "ready",
+            "pairingApproval": {
+                "sessionId": "approver-session",
+                "words": ["one", "two", "three", "five"],
+            },
+        },
+    });
+    assert_eq!(comparison_sessions(&joiner, &other_words), None);
+    let not_comparing = json!({
+        "account": {"state": "uninitialized", "pairing": {"state": "waiting"}},
+    });
+    assert_eq!(comparison_sessions(&not_comparing, &approver), None);
 }
 
 pub struct Act<'a> {
@@ -453,7 +514,7 @@ impl Exec {
     /// Runs one action with its retries and records it.
     /// T49: watches both bots while an approval waits, compares the two word lists and answers
     /// each device with its own session id.
-    fn spawn_pairing_words_answerer(
+    pub(super) fn spawn_pairing_words_answerer(
         &self,
         joiner: &str,
         approver: &str,
@@ -469,30 +530,26 @@ impl Exec {
                 else {
                     continue;
                 };
-                let Ok(joiner_info) = fleet
-                    .call(&joiner_slot, "info", json!({}), Duration::from_secs(5))
+                let Ok(joiner_snapshot) = fleet
+                    .call(&joiner_slot, "snapshot", json!({}), Duration::from_secs(5))
                     .await
                 else {
                     continue;
                 };
-                let Ok(approver_info) = fleet
-                    .call(&approver_slot, "info", json!({}), Duration::from_secs(5))
+                let Ok(approver_snapshot) = fleet
+                    .call(
+                        &approver_slot,
+                        "snapshot",
+                        json!({}),
+                        Duration::from_secs(5),
+                    )
                     .await
                 else {
                     continue;
                 };
-                let joiner_pairing = &joiner_info.result["pairing"];
-                let approval = &approver_info.result["account"]["pairingApproval"];
-                if joiner_pairing["state"] != "comparing" || approval.is_null() {
-                    continue;
-                }
-                if joiner_pairing["words"] != approval["words"] {
-                    continue;
-                }
-                let Some(joiner_session) = joiner_pairing["sessionId"].as_str() else {
-                    continue;
-                };
-                let Some(approver_session) = approval["sessionId"].as_str() else {
+                let Some((joiner_session, approver_session)) =
+                    comparison_sessions(&joiner_snapshot.result, &approver_snapshot.result)
+                else {
                     continue;
                 };
                 let _ = fleet

@@ -423,10 +423,20 @@ impl GovernanceEvaluator {
             } else {
                 share
             };
+            let clock = clock_of(clock, Some(own), share);
+            #[cfg(test)]
+            {
+                use std::sync::atomic::Ordering::Relaxed;
+                let entries = clock.entries.as_slice().len() as u64;
+                self.graph.max_clock_entries.fetch_max(entries, Relaxed);
+                if clock.truncated {
+                    self.graph.truncated_clocks.fetch_add(1, Relaxed);
+                }
+            }
             written.push(SubjectWrite {
                 subject,
                 supersedes: ids_of(&ctx, &heads),
-                clock: clock_of(clock, Some(own), share),
+                clock,
             });
         }
         let mut read = Vec::with_capacity(reads.len());
@@ -434,10 +444,20 @@ impl GovernanceEvaluator {
             let id = SubjectId::of(&subject);
             let heads = subject_heads(&ctx, id, &draft.scope, GOVERNANCE_NAMED_IDS);
             let clock = joined(&ctx, &heads, id, None);
+            let clock = clock_of(clock, None, share);
+            #[cfg(test)]
+            {
+                use std::sync::atomic::Ordering::Relaxed;
+                let entries = clock.entries.as_slice().len() as u64;
+                self.graph.max_clock_entries.fetch_max(entries, Relaxed);
+                if clock.truncated {
+                    self.graph.truncated_clocks.fetch_add(1, Relaxed);
+                }
+            }
             read.push(SubjectRead {
                 subject,
                 seen: ids_of(&ctx, &heads),
-                clock: clock_of(clock, None, share),
+                clock,
             });
         }
         Ok(GovernanceHeader {

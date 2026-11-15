@@ -16,6 +16,7 @@ use std::{
 };
 
 use hub_core::{
+    channel_message_payload::ChannelMessageBody,
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
     channel_reaction::ChannelReactionError,
@@ -1782,6 +1783,45 @@ fn worker_rows(account: &TestAccount) -> BTreeMap<(RoomScopedIndexTable, Vec<u8>
     rows
 }
 
+/// The body `account` reads of `message`, opened with the channel key it
+/// resolves.
+fn message_body_of(account: &TestAccount, message: Message) -> ChannelMessageBody {
+    let scoped = account.app.scoped_rooms();
+    let resolved = scoped
+        .resolve_message(
+            message.room_id,
+            message.channel_id,
+            message.create_operation_id,
+        )
+        .expect("resolve the message")
+        .expect("the message is held");
+    let publication = decode_scoped_channel_publication(&resolved.create).expect("publication");
+    let object_id =
+        derive_channel_object_commitment_digest(&publication.commitment).expect("object id");
+    let object = account
+        .app
+        .store()
+        .room_scoped_object(object_id)
+        .expect("read the object")
+        .expect("the object is held");
+    let epoch_key = scoped
+        .resolve_channel_epoch_key(
+            message.room_id,
+            message.channel_id,
+            account.device(),
+            publication.epoch_id,
+        )
+        .expect("resolve the epoch key")
+        .expect("the epoch key is held");
+    let plaintext = hub_crypto::open_channel_object_with_epoch(
+        &epoch_key,
+        &publication.commitment,
+        &object.ciphertext,
+    )
+    .expect("open the object");
+    ChannelMessageBody::decode(&plaintext).expect("a body decodes")
+}
+
 /// `author`'s writer lane of `channel_id`, as `holder` holds it.
 fn lane_of(
     holder: &TestAccount,
@@ -2091,6 +2131,105 @@ fn a_fold_matches_the_local_accounts_current_name() {
         "the new name is mentioned"
     );
 }
+/// PF-2: a name mention raises the flag only while its `Mentions` row is
+/// new; planning the same held message again (an edit, a re-fold or a
+/// rebuild) does not. A role mention has no row to compare against, so it
+/// raises the flag on every plan.
+#[test]
+fn a_held_name_mention_does_not_raise_the_flag_again() {
+    let owner = TestAccount::create("pf2-mention-owner");
+    let member = TestAccount::create("pf2-mention-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
+    catch_up(&owner, &member, room_id, channel_id);
+    member
+        .app
+        .profile_authoring()
+        .set(
+            member.device(),
+            crate::ProfileUpdate {
+                display_name: hub_core::domain::ProfileDisplayName::new("Deniz".to_owned())
+                    .expect("a display name"),
+                about: None,
+                status: None,
+                avatar: crate::ProfileAvatarUpdate::Keep,
+                banner: crate::ProfileBannerUpdate::Keep,
+            },
+            1_100,
+        )
+        .expect("rename the member");
+    member
+        .app
+        .rebuild_account_view(member.account_id())
+        .expect("rebuild the account view");
+    let moderators = owner
+        .app
+        .scoped_rooms()
+        .define_role(
+            owner.device(),
+            room_id,
+            "Moderators",
+            hub_core::room_permissions::RoomPermissions::KICK,
+            Default::default(),
+            1_200,
+        )
+        .expect("define the role");
+    owner
+        .app
+        .scoped_rooms()
+        .assign_role(
+            owner.device(),
+            room_id,
+            moderators,
+            member.account_id(),
+            1_210,
+        )
+        .expect("assign the role");
+    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+    let named = send(&owner, room_id, channel_id, "hello @Deniz", 1_300);
+    let role = send(&owner, room_id, channel_id, "@Moderators please", 1_310);
+    import_scope(
+        &owner,
+        &member,
+        room_id,
+        lane_of(&owner, room_id, channel_id, owner.account_id()),
+    );
+
+    let mut batch = index::IndexBatch::new(&member.app, room_id);
+    let named_item = batch
+        .derivable(named.create_operation_id)
+        .expect("judge the named message")
+        .expect("the named message derives");
+    let named_body = message_body_of(&member, named);
+    let first = derived::plan_revision(&mut batch, &named_item, Some(&named_body))
+        .expect("plan the named mention");
+    assert!(
+        first.mentions_reader(),
+        "the new name mention raises the flag"
+    );
+    first.apply(batch.rows());
+    let again = derived::plan_revision(&mut batch, &named_item, Some(&named_body))
+        .expect("plan the held name mention again");
+    assert!(
+        !again.mentions_reader(),
+        "a held name mention does not raise the flag again"
+    );
+
+    let role_item = batch
+        .derivable(role.create_operation_id)
+        .expect("judge the role message")
+        .expect("the role message derives");
+    let role_body = message_body_of(&member, role);
+    for _ in 0..2 {
+        let planned = derived::plan_revision(&mut batch, &role_item, Some(&role_body))
+            .expect("plan the role mention");
+        assert!(
+            planned.mentions_reader(),
+            "a role mention has no row to compare against, so it raises the flag every time"
+        );
+        planned.apply(batch.rows());
+    }
+}
+
 /// PM-1: a message naming a role the local account holds raises the
 /// channel's mention flag, so the watcher reads it, and files no `Mentions`
 /// row: the mention list keeps its meaning.
@@ -2162,58 +2301,78 @@ fn a_role_mention_raises_the_channels_mention_flag_without_a_mention_row() {
     );
 }
 
-/// PM-1: a message naming the local account's profile name still raises the
-/// flag and files its mention row.
+/// PF-3: the fold path raises the role mention's flag too: the member holds
+/// the channel key (it sent a message), so the admission folds the owner's
+/// "@Moderators" create, leaves no queue row, files no `Mentions` row and
+/// publishes the channel with its mention invalidation.
 #[test]
-fn a_profile_name_mention_raises_the_flag() {
-    let owner = TestAccount::create("pm1-name-owner");
-    let member = TestAccount::create("pm1-name-member");
+fn a_folded_role_mention_raises_the_channels_mention_flag_without_a_mention_row() {
+    let owner = TestAccount::create("pf3-role-owner");
+    let member = TestAccount::create("pf3-role-member");
     let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
-    member
-        .app
-        .profile_authoring()
-        .set(
-            member.device(),
-            crate::ProfileUpdate {
-                display_name: hub_core::domain::ProfileDisplayName::new("Deniz".to_owned())
-                    .expect("a display name"),
-                about: None,
-                status: None,
-                avatar: crate::ProfileAvatarUpdate::Keep,
-                banner: crate::ProfileBannerUpdate::Keep,
-            },
-            1_100,
-        )
-        .expect("rename the member");
-    member
-        .app
-        .rebuild_account_view(member.account_id())
-        .expect("rebuild the account view");
-    send(&owner, room_id, channel_id, "hello @Deniz", 1_200);
     catch_up(&owner, &member, room_id, channel_id);
-    let chunk = member
+    // Sending opens the channel's key on the member's device, so the
+    // admission below can fold the owner's create instead of queueing it.
+    send(&member, room_id, channel_id, "hello", 1_100);
+    let moderators = owner
         .app
         .scoped_rooms()
-        .run_decrypt_chunk(member.device(), room_id)
-        .expect("run a worker transaction");
-    assert!(
-        chunk.mentioned.contains(&channel_id),
-        "the channel is in the mentioned set"
+        .define_role(
+            owner.device(),
+            room_id,
+            "Moderators",
+            hub_core::room_permissions::RoomPermissions::KICK,
+            Default::default(),
+            1_200,
+        )
+        .expect("define the role");
+    owner
+        .app
+        .scoped_rooms()
+        .assign_role(
+            owner.device(),
+            room_id,
+            moderators,
+            member.account_id(),
+            1_210,
+        )
+        .expect("assign the role");
+    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+    let mut invalidations = member.app.subscribe_state_invalidations();
+    send(&owner, room_id, channel_id, "@Moderators please", 1_300);
+    import_scope(
+        &owner,
+        &member,
+        room_id,
+        lane_of(&owner, room_id, channel_id, owner.account_id()),
     );
-    let history = governance::state(&member.app, room_id)
-        .expect("read the member's governance")
-        .channel_history(member.account_id(), channel_id)
-        .expect("the member reads the channel");
+    assert!(
+        queue_states(&member, room_id).is_empty(),
+        "the admission folded it"
+    );
+    let mut flagged = false;
+    while let Ok(invalidation) = invalidations.try_recv() {
+        flagged |= invalidation.scopes.as_slice().contains(
+            &crate::StateInvalidationScope::SpaceChannelMention {
+                room_id,
+                channel_id,
+            },
+        );
+    }
+    assert!(
+        flagged,
+        "the admission's invalidation names the role mention"
+    );
     assert_eq!(
-        member
-            .app
-            .scoped_rooms()
-            .unread_mentions(room_id, channel_id, member.account_id(), history)
-            .expect("count the mentions"),
-        (1, false),
-        "the profile name files its mention row"
+        worker_rows(&member)
+            .keys()
+            .filter(|(table, _)| *table == RoomScopedIndexTable::Mentions)
+            .count(),
+        0,
+        "a role mention files no row"
     );
 }
+
 // ---------------------------------------------------------------------------
 // #51: latest-state reaction records (`super::reaction_states`).
 // ---------------------------------------------------------------------------
