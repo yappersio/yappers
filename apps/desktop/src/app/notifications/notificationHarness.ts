@@ -306,7 +306,10 @@ export function createHarness(options: HarnessOptions = {}) {
 
 export type Harness = ReturnType<typeof createHarness>;
 
-export function channelScope(channelId = GENERAL, spaceId = SPACE): InvalidationScope {
+export function channelScope(
+  channelId = GENERAL,
+  spaceId = SPACE,
+): Extract<InvalidationScope, { kind: "spaceChannel" }> {
   return { kind: "spaceChannel", spaceId, channelId };
 }
 
