@@ -23,6 +23,12 @@ pub struct RootSigningKey {
 // The only field is a signing secret that zeroizes on drop (see provider.rs).
 impl ZeroizeOnDrop for RootSigningKey {}
 
+// The real field type; provider.rs proves its own ed25519 key leaf.
+const _: fn() = || {
+    fn zeroizes_on_drop<T: ZeroizeOnDrop>() {}
+    zeroizes_on_drop::<SigningSecret>();
+};
+
 impl RootSigningKey {
     /// Crate-private mailbox transcript signing; public callers use typed mailbox issuance.
     pub(crate) fn sign_mailbox_bytes(&self, bytes: &[u8]) -> hub_core::wire::Ed25519Signature {

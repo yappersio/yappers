@@ -279,6 +279,13 @@ pub struct RootVaultSession {
 // Both secret fields zeroize on drop; the marker makes that claim checkable.
 impl ZeroizeOnDrop for RootVaultSession {}
 
+// The real secret field types; the unlock time is not secret.
+const _: fn() = || {
+    fn zeroizes_on_drop<T: ZeroizeOnDrop>() {}
+    zeroizes_on_drop::<AccountMnemonic>();
+    zeroizes_on_drop::<RootSigningKey>();
+};
+
 impl RootVaultSession {
     #[must_use]
     pub fn root(&self) -> &RootSigningKey {
@@ -344,6 +351,13 @@ pub struct DeviceVaultSession {
 
 // The device and endpoint secrets zeroize on drop; the binding is public.
 impl ZeroizeOnDrop for DeviceVaultSession {}
+
+// The real secret field types; the optional public binding is not claimed.
+const _: fn() = || {
+    fn zeroizes_on_drop<T: ZeroizeOnDrop>() {}
+    zeroizes_on_drop::<DeviceKeyBundle>();
+    zeroizes_on_drop::<IrohEndpointSecret>();
+};
 
 /// Produced only after authenticating and decrypting one immutable vault record.
 /// Mutable Store password throttling is not part of this provenance.

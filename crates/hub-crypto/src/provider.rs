@@ -24,6 +24,12 @@ pub(crate) struct SigningSecret(SigningKey);
 // ed25519-dalek's "zeroize" feature gives SigningKey a zeroizing Drop.
 impl ZeroizeOnDrop for SigningSecret {}
 
+// The real field type: if ed25519-dalek's zeroize feature went away, this would not compile.
+const _: fn() = || {
+    fn zeroizes_on_drop<T: ZeroizeOnDrop>() {}
+    zeroizes_on_drop::<SigningKey>();
+};
+
 impl SigningSecret {
     pub(crate) fn from_seed(seed: Zeroizing<[u8; 32]>) -> Self {
         Self(SigningKey::from_bytes(&seed))
@@ -70,6 +76,12 @@ pub(crate) struct HpkeRecipientSecret {
 
 // The secret is a Zeroizing buffer; the public key is not secret.
 impl ZeroizeOnDrop for HpkeRecipientSecret {}
+
+// The real secret field type; the public key is not claimed.
+const _: fn() = || {
+    fn zeroizes_on_drop<T: ZeroizeOnDrop>() {}
+    zeroizes_on_drop::<Zeroizing<[u8; 32]>>();
+};
 
 impl HpkeRecipientSecret {
     pub(crate) fn from_ikm(ikm: Zeroizing<[u8; 32]>) -> Self {
