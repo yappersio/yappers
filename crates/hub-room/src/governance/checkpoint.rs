@@ -518,7 +518,7 @@ fn digest(
         Some(channel_id) => state.channel_checkpoint_entries(channel_id),
         None => state.space_checkpoint_entries(),
     };
-    let stub_entries = stubs(&evaluator.graph, &evaluator, scope);
+    let stub_entries = stubs(&evaluator.graph, &evaluator, scope, &state);
 
     let (state_rows, state_root) = commit(CheckpointList::State, state_entries);
     let (stub_count, stub_root) = commit(CheckpointList::Stubs, stub_entries);
@@ -591,11 +591,16 @@ fn replaceable(action: &Action) -> bool {
 /// The stubs of the records of `scope` in `graph`, the covered set and what
 /// it rests on, that a device may prune: replaceable and, in every subject
 /// it writes, seen by another record of that subject. Each keeps its id,
-/// chain, sequence and the newest losses in its causal past.
-fn stubs(graph: &Graph, evaluator: &GovernanceEvaluator, scope: RoomScopeIdBody) -> Vec<Vec<u8>> {
+/// chain, sequence and the newest losses in its causal past. `state` is the
+/// evaluator's state, already built for the digest.
+fn stubs(
+    graph: &Graph,
+    evaluator: &GovernanceEvaluator,
+    scope: RoomScopeIdBody,
+    state: &super::GovernanceState,
+) -> Vec<Vec<u8>> {
     let ctx = Ctx::new(graph, &evaluator.cuts, u64::MAX);
-    let group =
-        evaluator.state().space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP);
+    let group = state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP);
     let mut entries = Vec::new();
     // A subsequent checkpoint commits the same eligible stub entries whether
     // their ORIGINAL signed bodies are still held or already absent.
