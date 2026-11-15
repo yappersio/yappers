@@ -58,6 +58,13 @@ impl<K> CachedDekStore<K> {
             deks: tokio::sync::Mutex::const_new(BTreeMap::new()),
         }
     }
+
+    /// Forgets every DEK this process cached; each `Zeroizing` entry zeroizes
+    /// on drop, and a later open reads its keychain item again. An account
+    /// switch calls this so the key of the account that left is not kept.
+    pub(super) async fn purge(&self) {
+        self.deks.lock().await.clear();
+    }
 }
 
 impl<K: KeychainItems> MacOsDekStore for CachedDekStore<K> {
@@ -105,6 +112,12 @@ impl<K: KeychainItems> MacOsDekStore for CachedDekStore<K> {
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(super) static SYSTEM_DEK_STORE: CachedDekStore<SystemKeychain> =
     CachedDekStore::new(SystemKeychain);
+
+/// Drops the process's cached system DEKs (see [`CachedDekStore::purge`]).
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub async fn purge_system_dek_cache() {
+    SYSTEM_DEK_STORE.purge().await;
+}
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(super) struct SystemKeychain;
@@ -425,6 +438,16 @@ mod tests {
         assert_eq!(store.load([4; 16]).await, Err(VaultError::UnlockFailed));
         assert_eq!(store.load([4; 16]).await, Err(VaultError::UnlockFailed));
         assert_eq!(reads(&store), 5);
+    }
+
+    #[tokio::test]
+    async fn purge_forgets_every_cached_dek() {
+        let store = CachedDekStore::new(CountingKeychain::default());
+        store.store([9; 16], &[7; 32]).await.unwrap();
+        assert_eq!(reads(&store), 0);
+        store.purge().await;
+        assert_eq!(*store.load([9; 16]).await.unwrap(), [7; 32]);
+        assert_eq!(reads(&store), 1);
     }
 
     #[tokio::test]

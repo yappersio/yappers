@@ -143,10 +143,12 @@ mod pairing_session;
 mod parked_replay;
 mod peer_governance;
 mod photo_metadata;
+mod process_state;
 mod profile_authoring;
 mod profile_avatar;
 mod profile_card_asks;
 mod profile_photo;
+pub use process_state::{ProcessStateBusy, ProcessStateUsers, forget_process_state};
 mod profile_publication;
 pub mod push_registration;
 mod queued_friend_control;
@@ -330,7 +332,7 @@ pub use content_serve::ContentServePolicyRuntime;
 pub use deadhand::{
     DEADHAND_INACTIVITY_DAYS, DeadhandError, DeadhandRecoveryProof, DeadhandSettings,
     DeadhandStart, MAX_PANIC_SHORTCUT_BYTES, deadhand_start, is_moved_aside_name,
-    remove_old_mobile_store,
+    remove_old_mobile_store, wipe_closed_data_dir, wipe_pending,
 };
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
 pub(crate) use delivery_retry::ExactDeliveryRetryOutcome;
@@ -1925,9 +1927,8 @@ impl HubApp {
         &self.store
     }
 
-    /// What a suspended app must not lose and need not keep: writes the diagnostics held,
-    /// puts every commit on disk, and drops the closure cache. Blocking; call it off the
-    /// async workers.
+    /// What a suspended app must not lose: writes the diagnostics held and puts every
+    /// commit on disk. Blocking; call it off the async workers.
     pub fn prepare_for_background(&self) {
         if let Err(error) = self.store.flush_local_diagnostics() {
             tracing::warn!(%error, "background: held diagnostics could not be written");
@@ -1935,7 +1936,6 @@ impl HubApp {
         if let Err(error) = self.store.flush_all_to_disk() {
             tracing::warn!(%error, "background: committed writes could not be put on disk");
         }
-        self.store.release_room_scoped_closure_cache();
     }
 
     /// #37: this device's clock against our servers' (`message_clock`).

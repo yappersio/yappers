@@ -332,7 +332,7 @@ pub(crate) mod salvage;
 mod scoped_voice;
 mod scoped_word_filter;
 mod screen_share;
-mod settings_file;
+pub(crate) mod settings_file;
 use push_settings::DesktopPushSettings;
 pub use push_settings::{PushSettingsResponse, PushWakeResponse};
 mod short_codes;
@@ -483,6 +483,14 @@ pub struct DesktopState {
     joiner_pairing_start_gates: AsyncMutex<NetworkOperationTestGates>,
     #[cfg(test)]
     device_unlock_gates: AsyncMutex<NetworkOperationTestGates>,
+    /// Every device-vault unlock this state's commands ran, for tests that
+    /// bound how often a list read unlocks.
+    #[cfg(test)]
+    device_unlocks: std::sync::atomic::AtomicUsize,
+    /// Every "DM opened" profile-card ask, for tests that require the DM list
+    /// never to fire one.
+    #[cfg(test)]
+    dm_open_profile_card_asks: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     account_export_gates: AsyncMutex<NetworkOperationTestGates>,
     #[cfg(test)]
@@ -1958,6 +1966,10 @@ impl DesktopState {
             joiner_pairing_start_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
             #[cfg(test)]
             device_unlock_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
+            #[cfg(test)]
+            device_unlocks: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            dm_open_profile_card_asks: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             account_export_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
             #[cfg(test)]

@@ -133,7 +133,7 @@ pub(crate) fn spawn_events(app: AppHandle) {
             state.subscribe_dm_call_ended(),
         )
     };
-    tauri::async_runtime::spawn(async move {
+    crate::crash_capture::spawn_logged(async move {
         let mut announced = None;
         let mut speakers_throttle = EventThrottle::new(VOICE_EVENT_INTERVAL);
         loop {

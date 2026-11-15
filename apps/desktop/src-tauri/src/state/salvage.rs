@@ -6,7 +6,7 @@
 //! destroys the old keys first and removes entries by literal path without following links.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
@@ -85,15 +85,72 @@ impl SalvageState {
     }
 }
 
+/// One category's stable result, independent of the note code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SalvageOutcome {
+    Imported,
+    Noted,
+    Skipped,
+    Failed,
+    NotFound,
+    AnotherVersion,
+    Unreadable,
+}
+
+/// Why a category finished without importing: a stable code the UI words itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SalvageNoteCode {
+    AccountAlreadyRestored,
+    DatabaseUnreadable,
+    FileIndexUnreadable,
+    FileStoreMissing,
+    ReissuedAfterDeviceChange,
+}
+
 /// One category's imported result.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SalvageCategoryDone {
+    /// What the category did; `note_code` says why when this is `noted`.
+    pub outcome: SalvageOutcome,
     pub read: u64,
     pub damaged: u64,
     pub skipped: u64,
     pub bytes: u64,
-    /// A reason the category could not import; absent on success.
-    pub note: Option<String>,
+    /// Why a `noted` category imported nothing; absent on a plain import.
+    pub note_code: Option<SalvageNoteCode>,
+}
+
+impl SalvageCategoryDone {
+    /// A category that imported its data.
+    fn imported() -> Self {
+        Self {
+            outcome: SalvageOutcome::Imported,
+            read: 0,
+            damaged: 0,
+            skipped: 0,
+            bytes: 0,
+            note_code: None,
+        }
+    }
+
+    /// A category that finished without importing and says why, as a code the UI words.
+    fn noted(note_code: SalvageNoteCode) -> Self {
+        Self {
+            outcome: SalvageOutcome::Noted,
+            note_code: Some(note_code),
+            ..Self::imported()
+        }
+    }
+
+    /// A category that ended without importing anything.
+    fn skipped() -> Self {
+        Self {
+            outcome: SalvageOutcome::Skipped,
+            ..Self::imported()
+        }
+    }
 }
 
 /// The journal, stored in the new data folder.
@@ -103,6 +160,8 @@ pub struct SalvageJournal {
     pub state: SalvageState,
     pub selected: Vec<String>,
     pub completed: BTreeMap<String, SalvageCategoryDone>,
+    /// Categories whose last attempt ended with an error; a retry imports them again.
+    pub failed: BTreeSet<String>,
     /// This job created the account from the old root keys, so the account body may restore into
     /// it. An account that already had state merges instead.
     pub created_account: bool,
@@ -150,7 +209,10 @@ pub struct SalvageCategoryDto {
     pub another_version: bool,
     pub unreadable: bool,
     pub not_found: bool,
-    pub note: Option<String>,
+    /// What this category actually did; serialised as its snake_case name.
+    pub outcome: SalvageOutcome,
+    /// Why a `noted` category imported nothing; the UI words this code itself.
+    pub note_code: Option<SalvageNoteCode>,
 }
 
 /// One moved-aside folder in Settings > Storage.
@@ -318,6 +380,16 @@ fn category_dto(category: SalvageCategory, journal: &SalvageJournal) -> SalvageC
                 .report
                 .as_ref()
                 .is_some_and(|report| report.database.another_version));
+    let outcome = match done {
+        Some(done) => done.outcome,
+        None if journal.failed.contains(category.as_str()) => SalvageOutcome::Failed,
+        None if another_version => SalvageOutcome::AnotherVersion,
+        None if report.is_some_and(|report| report.unreadable) => SalvageOutcome::Unreadable,
+        None if report.is_some_and(|report| report.not_found && report.read == 0) => {
+            SalvageOutcome::NotFound
+        }
+        None => SalvageOutcome::Skipped,
+    };
     SalvageCategoryDto {
         key: category.as_str().to_owned(),
         label: category_label(category).to_owned(),
@@ -338,7 +410,8 @@ fn category_dto(category: SalvageCategory, journal: &SalvageJournal) -> SalvageC
         another_version,
         unreadable: report.is_some_and(|report| report.unreadable),
         not_found: report.is_some_and(|report| report.not_found),
-        note: done.and_then(|done| done.note.clone()),
+        outcome,
+        note_code: done.and_then(|done| done.note_code),
     }
 }
 
@@ -394,7 +467,8 @@ fn status_from_source(source: Option<PathBuf>) -> SalvageStatusDto {
                 another_version: false,
                 unreadable: false,
                 not_found: false,
-                note: None,
+                outcome: SalvageOutcome::Skipped,
+                note_code: None,
             })
             .collect(),
         error: None,
@@ -488,6 +562,7 @@ impl DesktopState {
             state: SalvageState::Scanned,
             selected: Vec::new(),
             completed: BTreeMap::new(),
+            failed: BTreeSet::new(),
             created_account: false,
             report: Some(scan.report),
             account_id: keys.account_id().map(hex_account),
@@ -557,6 +632,9 @@ impl DesktopState {
         // them for the database category.
         if journal.state != SalvageState::Importing {
             cleanup_work(&directory.join(WORK_DIR));
+        }
+        for name in &selected {
+            journal.failed.remove(name);
         }
         journal.selected = selected;
         journal.state = SalvageState::Importing;
@@ -730,7 +808,7 @@ async fn run_import(
                         Err(error) => Err(error),
                     }
                 }
-                SalvageCategory::Identity => Ok(SalvageCategoryDone::default()),
+                SalvageCategory::Identity => Ok(SalvageCategoryDone::skipped()),
                 SalvageCategory::Profile
                 | SalvageCategory::Friends
                 | SalvageCategory::Blocks
@@ -768,10 +846,9 @@ async fn run_import(
                     .await
                 }
                 SalvageCategory::Settings => import_settings(&state, &source, &directory).await,
-                SalvageCategory::Mailbox => Ok(SalvageCategoryDone {
-                    note: Some("Tickets are re-issued after the device change".to_owned()),
-                    ..Default::default()
-                }),
+                SalvageCategory::Mailbox => Ok(SalvageCategoryDone::noted(
+                    SalvageNoteCode::ReissuedAfterDeviceChange,
+                )),
                 SalvageCategory::SentFiles => import_files(&state, &source, &work).await,
             }
         };
@@ -785,12 +862,14 @@ async fn run_import(
         }
         match outcome {
             Ok(done) => {
+                journal.failed.remove(&name);
                 journal.completed.insert(name, done);
                 journal.updated_at_ms = now_ms();
                 let _ = save_journal(&directory, &journal);
             }
             Err(error) => {
                 first_error.get_or_insert(error);
+                journal.failed.insert(name);
                 journal.error = Some(error.to_owned());
                 journal.updated_at_ms = now_ms();
                 let _ = save_journal(&directory, &journal);
@@ -827,10 +906,7 @@ async fn import_keys(
         .is_some()
     {
         return Ok((
-            SalvageCategoryDone {
-                note: Some("The account is already restored".to_owned()),
-                ..Default::default()
-            },
+            SalvageCategoryDone::noted(SalvageNoteCode::AccountAlreadyRestored),
             false,
         ));
     }
@@ -860,7 +936,7 @@ async fn import_keys(
         .await
         .map_err(|_| "salvage_restore_failed")?;
     wait_for_identity(state).await?;
-    Ok((SalvageCategoryDone::default(), true))
+    Ok((SalvageCategoryDone::imported(), true))
 }
 
 async fn wait_for_identity(state: &DesktopState) -> Result<(), &'static str> {
@@ -925,7 +1001,7 @@ async fn import_account(
             + adoption.blocks
             + adoption.spaces) as u64,
         skipped: (adoption.contacts_failed + adoption.account_records_left) as u64,
-        ..Default::default()
+        ..SalvageCategoryDone::imported()
     })
 }
 
@@ -938,10 +1014,9 @@ async fn import_dm(
     work: &Path,
 ) -> Result<SalvageCategoryDone, &'static str> {
     let Some(database) = database else {
-        return Ok(SalvageCategoryDone {
-            note: Some("The old database could not be read".to_owned()),
-            ..Default::default()
-        });
+        return Ok(SalvageCategoryDone::noted(
+            SalvageNoteCode::DatabaseUnreadable,
+        ));
     };
     let old_device =
         if keys.device_protector() == Some(hub_crypto::VaultProtectorKind::PasswordArgon2id) {
@@ -1008,7 +1083,7 @@ async fn import_dm(
         damaged: report.damaged,
         skipped: report.skipped,
         bytes: 0,
-        note: None,
+        ..SalvageCategoryDone::imported()
     })
 }
 
@@ -1145,13 +1220,15 @@ async fn import_settings(
     }
 
     state.apply_presence_settings();
+    let outcome = if read > 0 {
+        SalvageCategoryDone::imported()
+    } else {
+        SalvageCategoryDone::skipped()
+    };
     Ok(SalvageCategoryDone {
         read,
         skipped,
-        note: Some(
-            "push-settings.json was left out: its owner has no typed file reader".to_owned(),
-        ),
-        ..Default::default()
+        ..outcome
     })
 }
 
@@ -1286,30 +1363,27 @@ async fn import_files(
     })) {
         Ok(Ok(store)) => store,
         Ok(Err(_)) | Err(_) => {
-            return Ok(SalvageCategoryDone {
-                note: Some("The old database could not be read".to_owned()),
-                ..Default::default()
-            });
+            return Ok(SalvageCategoryDone::noted(
+                SalvageNoteCode::DatabaseUnreadable,
+            ));
         }
     };
     let Ok(custody) = old_store.physical_blobs().custody() else {
-        return Ok(SalvageCategoryDone {
-            note: Some("The old file index could not be read".to_owned()),
-            ..Default::default()
-        });
+        return Ok(SalvageCategoryDone::noted(
+            SalvageNoteCode::FileIndexUnreadable,
+        ));
     };
     let sent = outgoing_content_ids(&old_store.content_pins().list().unwrap_or_default());
     drop(old_store);
     let blobs = salvage_blobs(custody, &sent);
     if blobs.is_empty() {
-        return Ok(SalvageCategoryDone::default());
+        return Ok(SalvageCategoryDone::skipped());
     }
     let old_root = source.join(super::CONTENT_BLOB_DIRECTORY);
     if !old_root.is_dir() {
         return Ok(SalvageCategoryDone {
             skipped: blobs.len() as u64,
-            note: Some("The old file store is missing".to_owned()),
-            ..Default::default()
+            ..SalvageCategoryDone::noted(SalvageNoteCode::FileStoreMissing)
         });
     }
     tokio::fs::create_dir_all(work)
@@ -1433,7 +1507,7 @@ async fn import_files(
         read,
         skipped,
         bytes,
-        ..Default::default()
+        ..SalvageCategoryDone::imported()
     })
 }
 
@@ -1623,9 +1697,10 @@ mod tests {
                 "friends".to_owned(),
                 SalvageCategoryDone {
                     read: 3,
-                    ..Default::default()
+                    ..SalvageCategoryDone::imported()
                 },
             )]),
+            failed: BTreeSet::new(),
             created_account: false,
             report: Some(SalvageReport::default()),
             account_id: None,
@@ -1641,7 +1716,141 @@ mod tests {
         save_journal(directory.path(), &journal).unwrap();
         let loaded = load_journal(directory.path()).expect("journal");
         assert_eq!(loaded.completed["friends"].read, 3);
+        assert_eq!(
+            loaded.completed["friends"].outcome,
+            SalvageOutcome::Imported
+        );
         assert_eq!(loaded.state, SalvageState::Importing);
+    }
+
+    #[test]
+    fn every_category_row_states_what_it_actually_did() {
+        use hub_store::salvage::CategoryReport;
+
+        let mut journal = SalvageJournal {
+            source: "old".to_owned(),
+            state: SalvageState::Scanned,
+            selected: Vec::new(),
+            completed: BTreeMap::new(),
+            failed: BTreeSet::new(),
+            created_account: false,
+            report: Some(SalvageReport::default()),
+            account_id: None,
+            old_device_id: None,
+            old_device_generation: None,
+            root_readable: false,
+            root_needs_password: false,
+            device_readable: false,
+            error: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        };
+
+        journal.completed.insert(
+            SalvageCategory::Profile.as_str().to_owned(),
+            SalvageCategoryDone::imported(),
+        );
+        journal.completed.insert(
+            SalvageCategory::Mailbox.as_str().to_owned(),
+            SalvageCategoryDone::noted(SalvageNoteCode::ReissuedAfterDeviceChange),
+        );
+        journal
+            .failed
+            .insert(SalvageCategory::Friends.as_str().to_owned());
+        let report = journal.report.as_mut().expect("report");
+        report.categories.insert(
+            SalvageCategory::Blocks,
+            CategoryReport {
+                another_version: true,
+                ..Default::default()
+            },
+        );
+        report.categories.insert(
+            SalvageCategory::Spaces,
+            CategoryReport {
+                unreadable: true,
+                ..Default::default()
+            },
+        );
+        report.categories.insert(
+            SalvageCategory::HeldCopies,
+            CategoryReport {
+                not_found: true,
+                ..Default::default()
+            },
+        );
+        report.categories.insert(
+            SalvageCategory::BackupBuddies,
+            CategoryReport {
+                read: 3,
+                not_found: true,
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(
+            category_dto(SalvageCategory::Profile, &journal).outcome,
+            SalvageOutcome::Imported
+        );
+        let mailbox = category_dto(SalvageCategory::Mailbox, &journal);
+        assert_eq!(mailbox.outcome, SalvageOutcome::Noted);
+        assert_eq!(
+            mailbox.note_code,
+            Some(SalvageNoteCode::ReissuedAfterDeviceChange)
+        );
+        assert_eq!(
+            category_dto(SalvageCategory::Friends, &journal).outcome,
+            SalvageOutcome::Failed
+        );
+        assert_eq!(
+            category_dto(SalvageCategory::Blocks, &journal).outcome,
+            SalvageOutcome::AnotherVersion
+        );
+        assert_eq!(
+            category_dto(SalvageCategory::Spaces, &journal).outcome,
+            SalvageOutcome::Unreadable
+        );
+        assert_eq!(
+            category_dto(SalvageCategory::HeldCopies, &journal).outcome,
+            SalvageOutcome::NotFound
+        );
+        // Rows were found even though one table is missing: the category is still importable.
+        assert_eq!(
+            category_dto(SalvageCategory::BackupBuddies, &journal).outcome,
+            SalvageOutcome::Skipped
+        );
+        assert_eq!(
+            category_dto(SalvageCategory::Settings, &journal).outcome,
+            SalvageOutcome::Skipped
+        );
+        // The page's bridge parses this JSON field as a closed set, so pin its two-word name.
+        assert_eq!(
+            serde_json::to_value(category_dto(SalvageCategory::Blocks, &journal))
+                .expect("category row")["outcome"],
+            serde_json::json!("another_version")
+        );
+    }
+
+    #[test]
+    fn note_codes_serialize_as_their_snake_case_names() {
+        for (code, serialized) in [
+            (
+                SalvageNoteCode::AccountAlreadyRestored,
+                "account_already_restored",
+            ),
+            (SalvageNoteCode::DatabaseUnreadable, "database_unreadable"),
+            (
+                SalvageNoteCode::FileIndexUnreadable,
+                "file_index_unreadable",
+            ),
+            (SalvageNoteCode::FileStoreMissing, "file_store_missing"),
+            (
+                SalvageNoteCode::ReissuedAfterDeviceChange,
+                "reissued_after_device_change",
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(code).unwrap(), serialized);
+        }
     }
 
     #[test]
@@ -1676,6 +1885,7 @@ mod tests {
             state: SalvageState::Importing,
             selected: vec!["friends".to_owned()],
             completed: BTreeMap::new(),
+            failed: BTreeSet::new(),
             created_account: false,
             report: Some(SalvageReport::default()),
             account_id: None,
@@ -1691,7 +1901,7 @@ mod tests {
         // The account already had state: even a completed Keys category merges.
         journal.completed.insert(
             SalvageCategory::Keys.as_str().to_owned(),
-            SalvageCategoryDone::default(),
+            SalvageCategoryDone::imported(),
         );
         assert!(!adoption_restores(&journal));
         // This run created the account from the old keys: the body restores.
@@ -1727,7 +1937,92 @@ mod tests {
         .unwrap();
 
         assert!(!created);
-        assert!(done.note.is_some());
+        assert_eq!(done.outcome, SalvageOutcome::Noted);
+        assert_eq!(
+            done.note_code,
+            Some(SalvageNoteCode::AccountAlreadyRestored)
+        );
+    }
+
+    #[tokio::test]
+    async fn dm_history_without_a_database_finishes_noted() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let keys = SalvageKeys::read(source.path()).unwrap();
+
+        let done = import_dm(
+            &state,
+            None,
+            source.path(),
+            &keys,
+            None,
+            &directory.path().join("work"),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(done.outcome, SalvageOutcome::Noted);
+        assert_eq!(done.note_code, Some(SalvageNoteCode::DatabaseUnreadable));
+    }
+
+    #[tokio::test]
+    async fn sent_files_with_nothing_of_ours_finish_skipped() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let work = directory.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+
+        let done = import_files(&state, source.path(), &work).await.unwrap();
+
+        assert_eq!(done.outcome, SalvageOutcome::Skipped);
+    }
+
+    #[tokio::test]
+    async fn sent_files_without_the_old_blob_folder_finish_noted() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let work = directory.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+
+        // One outgoing content pin that is ours: the old store knows a blob worth importing,
+        // but the old folder has no content-blobs directory to read it from.
+        let record = pin(7, Some(hub_store::ContentPinReason::OutgoingTransfer));
+        let old_store = hub_store::Store::open(Some(&work)).unwrap();
+        old_store
+            .content_pins()
+            .add_reference(
+                record.content_id,
+                record.hash,
+                record.ciphertext_bytes,
+                record.references[0].clone(),
+                record.references[0].created_at_ms,
+            )
+            .unwrap();
+        drop(old_store);
+
+        let done = import_files(&state, source.path(), &work).await.unwrap();
+
+        assert_eq!(done.outcome, SalvageOutcome::Noted);
+        assert_eq!(done.note_code, Some(SalvageNoteCode::FileStoreMissing));
+        assert_eq!(done.skipped, 1);
+    }
+
+    #[tokio::test]
+    async fn sent_files_with_a_garbage_database_finish_noted() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let work = directory.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+        fs::write(work.join("hub.redb"), b"not a database").unwrap();
+
+        let done = import_files(&state, source.path(), &work).await.unwrap();
+
+        assert_eq!(done.outcome, SalvageOutcome::Noted);
+        assert_eq!(done.note_code, Some(SalvageNoteCode::DatabaseUnreadable));
     }
 
     #[test]
@@ -1763,6 +2058,7 @@ mod tests {
             state: SalvageState::Importing,
             selected: vec!["dm_history".to_owned()],
             completed: BTreeMap::new(),
+            failed: BTreeSet::new(),
             created_account: false,
             report: Some(SalvageReport::default()),
             account_id: None,
@@ -1796,9 +2092,10 @@ mod tests {
                 "friends".to_owned(),
                 SalvageCategoryDone {
                     read: 3,
-                    ..Default::default()
+                    ..SalvageCategoryDone::imported()
                 },
             )]),
+            failed: BTreeSet::new(),
             created_account: false,
             report: Some(SalvageReport::default()),
             account_id: None,
@@ -1858,6 +2155,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(done.read, 1);
+        assert_eq!(done.outcome, SalvageOutcome::Imported);
         assert_eq!(
             state.network.lock().await.endpoint_mode(),
             hub_net::EndpointMode::RelayOnly
@@ -1868,6 +2166,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(done.skipped, 1);
+        assert_eq!(done.outcome, SalvageOutcome::Skipped);
         assert_eq!(
             state.network.lock().await.endpoint_mode(),
             hub_net::EndpointMode::RelayOnly
@@ -1919,12 +2218,29 @@ mod tests {
             .unwrap();
 
         assert_eq!(done.read, 1);
+        assert_eq!(done.outcome, SalvageOutcome::Imported);
+        assert_eq!(done.note_code, None);
         assert!(
             data_dir(&state)
                 .join("mailbox-trusted-catalog.json")
                 .is_file(),
             "the setter writes the trusted catalogue beside the choice"
         );
+    }
+
+    #[tokio::test]
+    async fn settings_with_nothing_to_import_finish_skipped() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let source = tempfile::tempdir().unwrap();
+
+        let done = import_settings(&state, source.path(), &data_dir(&state))
+            .await
+            .unwrap();
+
+        assert_eq!(done.read, 0);
+        assert_eq!(done.outcome, SalvageOutcome::Skipped);
+        assert_eq!(done.note_code, None);
     }
 
     fn pin(
