@@ -969,13 +969,14 @@ impl ScopedRoomUseCases {
             }
             let mut exposed = Vec::new();
             let mut read_failed = false;
+            // A loss's own line is the Space's for a Space-scope denial, which
+            // may have exposed private channels' lines too; paying it rotates
+            // every channel this device finds exposed, as the loss batch
+            // would have.
             let channels: Vec<RoomChannelId> = if line == state.space_line() {
                 state
                     .channels()
-                    .filter(|(channel_id, _)| {
-                        state.channel_line(*channel_id) == Some(line)
-                            && !state.is_channel_archived(*channel_id)
-                    })
+                    .filter(|(channel_id, _)| !state.is_channel_archived(*channel_id))
                     .map(|(channel_id, _)| channel_id)
                     .collect()
             } else if state.channel_line(line) == Some(line) && !state.is_channel_archived(line) {
