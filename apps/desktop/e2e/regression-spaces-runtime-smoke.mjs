@@ -809,6 +809,9 @@ try {
     }, "the joined Space has no channels", 120_000);
     assert.ok(channels.channels.some((channel) => channel.channelId === queued.channelId),
       "the joined Space has no channels");
+    // Open the joined Space as its new member does, which starts its session and
+    // brings the history the join policy granted.
+    await openChannel(B, queued.spaceId, queued.channelId);
     const messages = await wait(async () => {
       const value = await invoke(B, "scoped_channel_messages", {
         spaceId: queued.spaceId,
@@ -880,6 +883,9 @@ try {
         .catch(() => ({ channels: [] }));
       return value.channels.some((channel) => channel.channelId === queued.channelId);
     }, "the second member did not get the Space channels", 120_000);
+    // A member serves and receives the Space's messages with its session live,
+    // which opening the Space starts.
+    await openChannel(C, queued.spaceId, queued.channelId);
     await invoke(A, "scoped_send_message", {
       spaceId: queued.spaceId,
       channelId: queued.channelId,
