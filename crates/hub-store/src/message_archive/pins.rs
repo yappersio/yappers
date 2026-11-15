@@ -129,21 +129,23 @@ pub(super) fn decode(key: &[u8], value: &[u8]) -> Result<ArchivedPin, MessageArc
 }
 
 /// Applies one pin record in `write`: the newer `(changed_at_ms,
-/// pin_delivery_id)` wins, and only a live archived target of the same
-/// conversation is pinnable.
+/// pin_delivery_id)` wins. A target that has not arrived yet keeps its
+/// register row, as a reaction that arrives before its message does; a
+/// deleted target or one of another conversation is refused.
 pub(super) fn apply_pin_in_write(
     write: &redb::WriteTransaction,
     account: AccountId,
     peer: AccountId,
     pin: ArchivedPin,
 ) -> Result<PinOutcome, MessageArchiveStoreError> {
-    if tombstone_in_write(write, account, pin.target)?.is_some() {
+    if tombstone_in_write(write, account, pin.target)?.is_some()
+        || super::sibling_changes::copied_tombstone_in_write(write, account, pin.target)?.is_some()
+    {
         return Ok(PinOutcome::MissingTarget);
     }
-    let Some((message, _)) = record_in_write(write, account, pin.target)? else {
-        return Ok(PinOutcome::MissingTarget);
-    };
-    if message.peer_account_id() != peer {
+    if let Some((message, _)) = record_in_write(write, account, pin.target)?
+        && message.peer_account_id() != peer
+    {
         return Ok(PinOutcome::MissingTarget);
     }
     let row_key = key(account, peer, pin.target);

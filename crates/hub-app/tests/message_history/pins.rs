@@ -173,6 +173,38 @@ async fn a_new_action_is_stamped_after_the_row_it_replaces() {
 }
 
 #[tokio::test]
+async fn a_pin_that_arrives_before_its_message_shows_once_the_message_does() {
+    let fixture = Fixture::new().await;
+    let target = DeliveryId::from_bytes([120; 16]);
+    peer_pin(&fixture, target, true, 110, 2_000).await;
+    let held = fixture
+        .app
+        .store()
+        .message_archive()
+        .pin(
+            fixture.local_account_id(),
+            fixture.peer_account_id(),
+            target,
+        )
+        .unwrap()
+        .expect("the pin register waits for its message");
+    assert!(held.pinned);
+    assert!(pinned_rows(&fixture).is_empty(), "the reader skips it");
+
+    fixture.receive_incoming("late", 120, 2_500).await;
+    let message = conversation(&fixture)
+        .into_iter()
+        .find(|message| message.delivery_id == target)
+        .expect("the message arrived after its pin");
+    assert!(message.pinned);
+    assert_eq!(
+        pinned_rows(&fixture),
+        vec![(target, 2_000, false)],
+        "the waiting pin shows once its message does"
+    );
+}
+
+#[tokio::test]
 async fn a_pin_from_a_blocked_peer_is_dropped() {
     let fixture = Fixture::new().await;
     fixture.receive_incoming("incoming", 80, 2_000).await;
