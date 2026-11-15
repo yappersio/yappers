@@ -41,8 +41,6 @@ export const chatLockMessages = {
   settingHide: "Hide Locked chats",
   hideTip: "The Locked chats button disappears. Only your secret code opens them.",
   resetRow: "Reset secret code",
-  resetConfirm:
-    "Your chats stay locked. The Locked chats button comes back.",
   resetTitle: "Reset secret code?",
   resetAction: "Reset",
   lockTip: "A lock is for this device. Lock the chat on your other devices too.",
@@ -55,7 +53,6 @@ export const chatLockMessages = {
   unlockAction: "Unlock",
   lockedRow: "Locked",
   gateTitle: "Locked chats",
-  gateError: "Could not open the locked chats. Try again.",
   noMatch: "No matching chats",
   search: "Search locked chats",
   close: "Close",
