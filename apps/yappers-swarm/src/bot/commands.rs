@@ -182,6 +182,13 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 to_json(&swarm_hooks::start_device_pairing_from_code(&bot.state, &code).await?)?;
             Ok(json!({ "pairing": snapshot["account"]["pairing"] }))
         }
+        "cancel_pairing_code" => {
+            let snapshot = to_json(&swarm_hooks::cancel_pairing_code(
+                &bot.state,
+                &a.str("sessionId")?,
+            )?)?;
+            Ok(json!({ "pairingInvitation": snapshot["account"]["pairingInvitation"] }))
+        }
         "wait_ready" => wait_ready(bot, &a).await,
         "approve_pairing" => approve_pairing(bot, &a).await,
         "answer_pairing_words" => answer_pairing_words(bot, &a).await,
