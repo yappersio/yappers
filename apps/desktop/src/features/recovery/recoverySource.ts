@@ -12,6 +12,8 @@
 //            empty local data; its other devices and a friend's copy sync in later. The choice
 //            is also noted for the window session, so a copy found after a reload never blocks.
 
+import { accountSessionStorage } from "../../shared/storage/scopedStorage";
+
 export type RecoverySource = "device" | "friend" | "file" | "empty";
 
 /** The account whose restore started empty, for the window session. */
@@ -19,19 +21,11 @@ const STARTED_EMPTY_KEY = "hub.recovery.startedEmpty.v1";
 
 let pending: { accountId: string; source: RecoverySource } | null = null;
 
-function sessionStorageOrNull(): Storage | null {
-  try {
-    return typeof window === "undefined" ? null : window.sessionStorage;
-  } catch {
-    return null;
-  }
-}
-
 /** #179: remembers that `accountId` started empty until the window session ends. */
 export function rememberStartedEmpty(accountId: string): void {
   if (accountId === "") return;
   try {
-    sessionStorageOrNull()?.setItem(STARTED_EMPTY_KEY, accountId);
+    accountSessionStorage.setItem(STARTED_EMPTY_KEY, accountId);
   } catch {
     // A blocked storage keeps the in-memory source only.
   }
@@ -39,7 +33,7 @@ export function rememberStartedEmpty(accountId: string): void {
 
 export function startedEmptyRemembered(accountId: string): boolean {
   try {
-    return sessionStorageOrNull()?.getItem(STARTED_EMPTY_KEY) === accountId;
+    return accountSessionStorage.getItem(STARTED_EMPTY_KEY) === accountId;
   } catch {
     return false;
   }
@@ -48,7 +42,7 @@ export function startedEmptyRemembered(accountId: string): boolean {
 /** A later restore of this account, or Start over, is not the empty one any more. */
 export function forgetStartedEmpty(): void {
   try {
-    sessionStorageOrNull()?.removeItem(STARTED_EMPTY_KEY);
+    accountSessionStorage.removeItem(STARTED_EMPTY_KEY);
   } catch {
     // Nothing was stored.
   }
