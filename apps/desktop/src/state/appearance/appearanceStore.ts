@@ -18,6 +18,7 @@ import {
 } from "./appearanceSchema";
 import { readAppearanceWithState, writeAppearance } from "./appearanceStorage";
 import { parseTerminalColors } from "./terminalColors";
+import { accountStorage } from "../../shared/storage/scopedStorage";
 
 export type AppearancePatch = Partial<Omit<AppearanceDocument, "version">>;
 
@@ -30,7 +31,7 @@ export interface AppearanceState {
    * expected to persist, so nothing failed.
    */
   saveFailed: boolean;
-  /** True when this device had no stored document at startup. */
+  /** True when the open account had no stored document at startup. */
   firstRun: boolean;
   previewPatch(patch: AppearancePatch): void;
   commitPreview(): void;
@@ -144,13 +145,7 @@ export function createAppearanceStore(options: AppearanceStoreOptions): StoreApi
 }
 
 export const appearanceStore = createAppearanceStore({
-  storage: () => {
-    try {
-      return typeof window === "undefined" ? null : window.localStorage;
-    } catch {
-      return null;
-    }
-  },
+  storage: () => accountStorage,
   now: () => Date.now(),
 });
 

@@ -9,26 +9,19 @@ import {
   parseAppearance,
   type AppearanceDocument,
 } from "./appearanceSchema";
+import { accountStorage } from "../../shared/storage/scopedStorage";
 
 export interface AppearanceRead {
   document: AppearanceDocument;
-  /** True when the device had no stored document (a first run). */
+  /** True when the account had no stored document (a first run). */
   fresh: boolean;
-}
-
-function browserStorage(): Storage | null {
-  try {
-    return typeof window === "undefined" ? null : window.localStorage;
-  } catch {
-    return null;
-  }
 }
 
 function byteLength(value: string): number {
   return new TextEncoder().encode(value).byteLength;
 }
 
-export function readAppearanceWithState(storage: Storage | null = browserStorage()): AppearanceRead {
+export function readAppearanceWithState(storage: Storage | null = accountStorage): AppearanceRead {
   if (storage === null) return { document: DEFAULT_APPEARANCE, fresh: true };
   let serialized: string | null;
   try {
@@ -58,7 +51,7 @@ export function readAppearanceWithState(storage: Storage | null = browserStorage
 /** Writes the document; false when storage refused it (the caller keeps it in memory). */
 export function writeAppearance(
   document: AppearanceDocument,
-  storage: Storage | null = browserStorage(),
+  storage: Storage | null = accountStorage,
 ): boolean {
   if (storage === null) return false;
   const serialized = JSON.stringify(document);
