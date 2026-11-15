@@ -629,6 +629,38 @@ impl GovernanceEvaluator {
         self.graph.in_past(node, other) == self.graph.in_past_oracle(node, other)
     }
 
+    /// The past-walk answer and the full-walk oracle for two records, and
+    /// their depths, for the fork-below-a-stub test.
+    #[cfg(test)]
+    pub(crate) fn past_walk_answers(
+        &self,
+        node: RoomOperationId,
+        other: RoomOperationId,
+    ) -> Option<(u32, u32, bool, bool)> {
+        let node = self.graph.get(node)?;
+        let other = self.graph.get(other)?;
+        Some((
+            self.graph.nodes[node].depth,
+            self.graph.nodes[other].depth,
+            self.graph.in_past(node, other),
+            self.graph.in_past_oracle(node, other),
+        ))
+    }
+
+    /// Whether a checkpoint's kept coverage holds the list of checkpoints in
+    /// its past (`None` after a stub or a restored boundary).
+    #[cfg(test)]
+    pub(crate) fn checkpoint_coverage_has_checkpoint_list(
+        &self,
+        operation_id: RoomOperationId,
+    ) -> Option<bool> {
+        let node = self.graph.get(operation_id)?;
+        self.graph.nodes[node]
+            .coverage
+            .get()
+            .map(|coverage| coverage.seen.is_some())
+    }
+
     /// Derives (or reads) a checkpoint's kept frontier, for the trim tests.
     #[cfg(test)]
     pub(crate) fn derive_checkpoint_frontier(

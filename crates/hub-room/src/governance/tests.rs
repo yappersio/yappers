@@ -7862,6 +7862,87 @@ fn the_bounded_past_walk_answers_as_the_full_walk() {
     assert_bounded_past_agrees(&ownership, |_| {});
 }
 
+/// A chain whose sixth update is pruned to a stub: a fork at the fifth
+/// sequence, naming a deep record on a member's chain, has a depth far above
+/// the seventh update's. The full walk puts the fork in the seventh update's
+/// past through the stub, while the old depth-bounded walk answered false.
+fn fork_below_stub_fixture() -> (
+    Vec<GovernanceInput>,
+    BTreeMap<RoomOperationId, crate::GovernanceStub>,
+    RoomOperationId,
+    RoomOperationId,
+) {
+    let name = |text: &str| {
+        RoomScopedControlAction::space_updated(
+            &hub_core::room_scoped_control::RoomSpaceUpdatedAction {
+                version: WireVersion::new(),
+                name: Some(RoomName::new(text.to_string()).unwrap()),
+                description: None,
+                ext: Default::default(),
+            },
+        )
+        .unwrap()
+    };
+    let cast = cast();
+    let mut story = Story::new(&cast, 92, member_bits());
+    let invite_member = story.invite(0, MEMBER, vec![story.genesis]);
+    let member = story.accept(2, invite_member, vec![invite_member]);
+    let invite_third = story.invite(0, THIRD, vec![member]);
+    story.accept(4, invite_third, vec![invite_third, member]);
+    let mut updates = Vec::new();
+    let mut previous = story.genesis;
+    for text in ["First", "Second", "Third", "Fourth", "Fifth"] {
+        story.tick();
+        let update = story.space_record(0, &name(text), vec![previous]);
+        updates.push(update);
+        previous = update;
+    }
+    // A deep record on another member's chain: the fork names it, so its
+    // depth is far above the owner chain's fifth update without naming a
+    // record ahead of its own chain position.
+    let mut deep = member;
+    for index in 0..10_u32 {
+        story.tick();
+        deep = story.space_record(2, &name(&format!("Member {index}")), vec![deep]);
+    }
+    let draft = story.builder.space_draft(&name("Fork"));
+    let fork = story.sign(0, draft, vec![deep], Some((5, Some(updates[0]))));
+    let inputs = story.inputs();
+    let full = evaluate(&inputs);
+    let pruned = updates[2];
+    let stub = full.stub(pruned).expect("a present replaceable record");
+    let kept = inputs
+        .into_iter()
+        .filter(|input| input.operation.unsigned.operation_id != pruned)
+        .collect();
+    (kept, BTreeMap::from([(pruned, stub)]), updates[3], fork)
+}
+
+/// Below a stub a chain is linear by its sequence alone (SC4b), so a
+/// chain-fork record there is in the past however deep it is; the full walk
+/// and the bounded walk agree on true.
+#[test]
+fn a_fork_below_a_stub_is_in_the_past() {
+    let (inputs, stubs, walker, fork) = fork_below_stub_fixture();
+    let room = inputs[0].operation.unsigned.id_body.scope.room_id;
+    let mut evaluator = GovernanceEvaluator::new(room, NOW_MS);
+    evaluator.seed_stubs(stubs);
+    evaluator.insert(inputs);
+    let (walker_depth, fork_depth, answer, oracle) = evaluator
+        .past_walk_answers(walker, fork)
+        .expect("both records are present");
+    assert!(
+        walker_depth <= fork_depth,
+        "the fixture must put the fork at or above the walking record's depth: {walker_depth} vs {fork_depth}"
+    );
+    assert!(oracle, "the full walk sees the record below the stub");
+    assert!(
+        answer,
+        "below a stub the chain is linear, so the fork is in the past"
+    );
+    assert_eq!(answer, oracle);
+}
+
 /// The story of [`a_checkpoint_flood_without_new_records_is_not_due`]: one
 /// due checkpoint, then a flood naming no new records.
 fn checkpoint_flood_fixture() -> (Vec<GovernanceInput>, Vec<RoomOperationId>) {
@@ -8021,33 +8102,57 @@ fn another_members_other_rules_fixture() -> (Vec<GovernanceInput>, Vec<RoomOpera
     (story.inputs(), checkpoints)
 }
 
-/// A checkpoint whose counts come from a verified restored boundary: its
-/// frontier and digest are handed in before its own record arrives.
+/// A restored checkpoint's frontier and digest, handed in before its record.
+type RestoredBoundarySeeds = BTreeMap<RoomOperationId, (Frontier, crate::CheckpointDigest)>;
+
+/// Three checkpoints 256 invites apart whose last one is a verified restored
+/// boundary: its frontier and digest are handed in before its own record
+/// arrives, so its kept coverage has no checkpoint list and reads the pairwise
+/// walk for the two it had seen.
 fn restored_boundary_fixture() -> (
     Vec<GovernanceInput>,
-    RoomOperationId,
-    Frontier,
-    crate::CheckpointDigest,
+    Vec<RoomOperationId>,
+    RestoredBoundarySeeds,
 ) {
     let cast = cast();
     let mut story = Story::new(&cast, 73, member_bits());
     let mut last = story.genesis;
-    for index in 1..=u8::MAX {
-        let mut target = [index; 32];
-        target[0] = 0xa1;
-        last = story.invite(0, AccountId::from_bytes(target), vec![]);
+    let mut previous = None;
+    let mut checkpoints = Vec::with_capacity(3);
+    for round in 0..3_u32 {
+        for index in 0..256_u32 {
+            let mut target = [0xa1; 32];
+            target[..4].copy_from_slice(&(round * 256 + index).to_be_bytes());
+            last = story.invite(0, AccountId::from_bytes(target), vec![]);
+        }
+        let mut heads = vec![last];
+        heads.extend(previous);
+        let digest = evaluate(&story.inputs())
+            .checkpoint_digest_at(story.space(), &heads)
+            .unwrap();
+        story.tick();
+        let mut parents = vec![last];
+        parents.extend(previous);
+        let checkpoint = story.space_record(0, &checkpoint_control(&digest, previous), parents);
+        previous = Some(checkpoint);
+        checkpoints.push(checkpoint);
     }
-    let digest = evaluate(&story.inputs())
-        .checkpoint_digest_at(story.space(), &[last])
-        .unwrap();
-    story.tick();
-    let checkpoint = story.space_record(0, &checkpoint_control(&digest, None), vec![]);
     let inputs = story.inputs();
-    let frontier = evaluate(&inputs)
-        .frontier(checkpoint)
+    let full = evaluate(&inputs);
+    let restored = *checkpoints.last().unwrap();
+    let frontier = full
+        .frontier(restored)
         .expect("the checkpoint keeps a frontier")
         .clone();
-    (inputs, checkpoint, frontier, digest)
+    let digest = (*full
+        .checkpoint_digest(restored)
+        .expect("the last checkpoint's digest"))
+    .clone();
+    (
+        inputs,
+        checkpoints,
+        BTreeMap::from([(restored, (frontier, digest))]),
+    )
 }
 
 /// Asserts the kept checkpoint-past answer equals the pairwise walk for every
@@ -8090,13 +8195,58 @@ fn the_kept_checkpoint_past_answers_as_the_pairwise_walk() {
     assert_kept_checkpoint_past_agrees(&mismatching, &mismatching_checkpoints, |_| {});
     let (other_rules, other_rules_checkpoints) = another_members_other_rules_fixture();
     assert_kept_checkpoint_past_agrees(&other_rules, &other_rules_checkpoints, |_| {});
-    let (restored, checkpoint, frontier, digest) = restored_boundary_fixture();
-    assert_kept_checkpoint_past_agrees(&restored, &[checkpoint], |evaluator| {
+    let (restored, restored_checkpoints, seeds) = restored_boundary_fixture();
+    assert_kept_checkpoint_past_agrees(&restored, &restored_checkpoints, |evaluator| {
         evaluator.seed(
-            BTreeMap::from([(checkpoint, frontier.clone())]),
-            BTreeMap::from([(checkpoint, digest.clone())]),
+            seeds
+                .iter()
+                .map(|(checkpoint, (frontier, _))| (*checkpoint, frontier.clone()))
+                .collect(),
+            seeds
+                .iter()
+                .map(|(checkpoint, (_, digest))| (*checkpoint, digest.clone()))
+                .collect(),
         );
     });
+}
+
+/// A restored boundary among several checkpoints really takes the pairwise
+/// path: its kept coverage has no checkpoint list, and every answer still
+/// equals the pairwise oracle.
+#[test]
+fn a_restored_boundary_with_several_checkpoints_uses_the_pairwise_past() {
+    let (inputs, checkpoints, seeds) = restored_boundary_fixture();
+    let room = inputs[0].operation.unsigned.id_body.scope.room_id;
+    let mut evaluator = GovernanceEvaluator::new(room, NOW_MS);
+    evaluator.seed(
+        seeds
+            .iter()
+            .map(|(checkpoint, (frontier, _))| (*checkpoint, frontier.clone()))
+            .collect(),
+        seeds
+            .iter()
+            .map(|(checkpoint, (_, digest))| (*checkpoint, digest.clone()))
+            .collect(),
+    );
+    evaluator.insert(inputs);
+    let first = checkpoints[0];
+    let restored = *checkpoints.last().unwrap();
+    assert_eq!(
+        evaluator.checkpoint_coverage_has_checkpoint_list(first),
+        Some(true)
+    );
+    assert_eq!(
+        evaluator.checkpoint_coverage_has_checkpoint_list(restored),
+        Some(false),
+        "a restored boundary keeps no checkpoint list"
+    );
+    for checkpoint in &checkpoints {
+        assert_eq!(
+            evaluator.checkpoint_seen_kept(*checkpoint),
+            evaluator.checkpoint_seen_pairwise(*checkpoint),
+            "{checkpoint:?}"
+        );
+    }
 }
 
 /// A frontier the trim drops is derived again equal, after every checkpoint of

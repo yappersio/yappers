@@ -1615,9 +1615,14 @@ impl Graph {
 
     /// Whether `other` lies in `node`'s causal past in its own scope: the
     /// fallback for a truncated clock that omits `other`'s chain (erratum
-    /// E10), walking only records deeper than `other`: one no deeper never
-    /// rests on it.
+    /// E10). Without a stub it walks only records deeper than `other`: one no
+    /// deeper never rests on it. A stub makes a chain linear by sequence
+    /// below it (P-SPACE-CHECKPOINTS SC4b), so a fork there can sit at any
+    /// depth and the full walk decides.
     pub(super) fn in_past(&self, node: NodeId, other: NodeId) -> bool {
+        if !self.stubs.is_empty() {
+            return self.in_past_through_stubs(node, other);
+        }
         let floor = self.nodes[other].depth;
         if node == other || self.nodes[node].depth <= floor {
             return false;
@@ -1644,8 +1649,33 @@ impl Graph {
         false
     }
 
+    /// The full causal-past walk, for a graph holding a stub: no depth bound,
+    /// since a record below a stub is inside it by its chain sequence alone.
+    fn in_past_through_stubs(&self, node: NodeId, other: NodeId) -> bool {
+        let mut visited = BTreeSet::new();
+        let mut stack = vec![node];
+        while let Some(current) = stack.pop() {
+            #[cfg(test)]
+            self.ancestry_walk_visits
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if current == other && current != node {
+                return true;
+            }
+            if visited.insert(current) {
+                if self
+                    .stub_edges(current)
+                    .any(|stub| self.stub_holds(stub, other))
+                {
+                    return true;
+                }
+                stack.extend(self.walk_edges(current));
+            }
+        }
+        false
+    }
+
     /// Test oracle for [`Graph::in_past`]: the full causal-past walk it ran
-    /// before the depth bound.
+    /// before the depth bound, kept as an independent copy of the fallback.
     #[cfg(test)]
     pub(super) fn in_past_oracle(&self, node: NodeId, other: NodeId) -> bool {
         let mut visited = BTreeSet::new();
