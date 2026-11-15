@@ -278,5 +278,14 @@
   .chat-lock-setting-copy { display: flex; flex: 1; align-items: center; gap: var(--hub-space-2); min-inline-size: 0; color: var(--hub-text-primary);
     font: var(--hub-type-body); font-stretch: var(--hub-type-body-stretch); letter-spacing: var(--hub-type-body-tracking); }
   .chat-lock-setting-control { display: flex; align-items: center; gap: var(--hub-space-2); flex: none; }
-  .chat-lock-setting-row > [data-scope="switch"] { inline-size: auto; flex: none; }
+  .chat-lock-setting-row > .hub-scope-switch.hub-part-root { inline-size: auto; flex: none; }
+}
+
+@layer hub.mobile-skins {
+  /* #173: in the Locked chats settings the switch is the row's control, not a full-width
+     settings row of its own; on a phone the shell's switch rule would otherwise squeeze the
+     words to one character per line. */
+  :root[data-mobile-runtime] .chat-lock-setting-row > .hub-scope-switch.hub-part-root {
+    inline-size: auto;
+  }
 }
