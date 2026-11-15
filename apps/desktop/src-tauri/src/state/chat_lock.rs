@@ -297,27 +297,38 @@ impl DesktopChatLock {
             .map_err(chat_lock_error)
     }
 
-    /// Opens the session with the secret code; every miss answers `chat_lock_no_match`.
-    pub(crate) fn open_with_code(
+    /// Opens the session with the secret code; every miss answers `chat_lock_no_match`. The
+    /// Argon2id check runs on a blocking worker, never under the state lock every guard check
+    /// needs.
+    pub(crate) async fn open_with_code(
         &self,
         app: &HubApp,
         code: &str,
         now_ms: u64,
     ) -> Result<(), CommandError> {
         self.sync(app);
-        let mut state = self.state();
-        let Some(stored) = state.settings.code else {
-            return Err(CommandError::from_code("chat_lock_no_match"));
+        let stored = {
+            let mut state = self.state();
+            let Some(stored) = state.settings.code else {
+                return Err(CommandError::from_code("chat_lock_no_match"));
+            };
+            if state.wrong_codes > 0
+                && now_ms.saturating_sub(state.last_wrong_ms) >= WRONG_CODE_QUIET_MS
+            {
+                state.wrong_codes = 0;
+            }
+            if now_ms < state.blocked_until_ms {
+                return Err(CommandError::from_code("chat_lock_no_match"));
+            }
+            stored
         };
-        if state.wrong_codes > 0
-            && now_ms.saturating_sub(state.last_wrong_ms) >= WRONG_CODE_QUIET_MS
-        {
-            state.wrong_codes = 0;
-        }
-        if now_ms < state.blocked_until_ms {
-            return Err(CommandError::from_code("chat_lock_no_match"));
-        }
-        let matches = HubApp::chat_lock_code_matches(code, stored).map_err(chat_lock_error)?;
+        let candidate = code.to_owned();
+        let matches =
+            tokio::task::spawn_blocking(move || HubApp::chat_lock_code_matches(&candidate, stored))
+                .await
+                .map_err(|_| CommandError::from_code("chat_lock_failed"))?
+                .map_err(chat_lock_error)?;
+        let mut state = self.state();
         if matches {
             state.wrong_codes = 0;
             state.blocked_until_ms = 0;
@@ -614,7 +625,8 @@ impl DesktopState {
         code: &str,
     ) -> Result<ChatLockSession, CommandError> {
         self.chat_lock
-            .open_with_code(&self.app, code, now_ms().map_err(CommandError::from)?)?;
+            .open_with_code(&self.app, code, now_ms().map_err(CommandError::from)?)
+            .await?;
         self.chat_lock_session()
             .await?
             .ok_or_else(|| CommandError::from_code("state_unavailable"))
@@ -864,12 +876,16 @@ mod tests {
                 state
                     .chat_lock
                     .open_with_code(&state.app, "wrong", 1_000)
+                    .await
                     .unwrap_err()
             ),
             "chat_lock_no_match"
         );
         for _ in 0..9 {
-            let _ = state.chat_lock.open_with_code(&state.app, "wrong", 1_000);
+            let _ = state
+                .chat_lock
+                .open_with_code(&state.app, "wrong", 1_000)
+                .await;
         }
         // Ten misses are now remembered; the right code waits.
         assert_eq!(
@@ -877,6 +893,7 @@ mod tests {
                 state
                     .chat_lock
                     .open_with_code(&state.app, "kilit-1234", 2_000)
+                    .await
                     .unwrap_err()
             ),
             "chat_lock_no_match"
@@ -884,6 +901,7 @@ mod tests {
         state
             .chat_lock
             .open_with_code(&state.app, "kilit-1234", 32_001)
+            .await
             .expect("a right code opens after the 30 s pause");
         assert!(state.chat_lock.is_open(&state.app, 32_002));
     }
