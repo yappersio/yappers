@@ -45,6 +45,7 @@ describe("the preview recovery job", () => {
       read: 213,
       damaged: 2,
       available: true,
+      outcome: "skipped",
     });
   });
 
@@ -56,11 +57,40 @@ describe("the preview recovery job", () => {
     expect(started.state).toBe("importing");
     await vi.advanceTimersByTimeAsync(100);
     const one = parseSalvageStatus(await job.invoke("salvage_status"));
-    expect(one.categories.find((row) => row.key === "keys")?.done).toBe(true);
+    expect(one.categories.find((row) => row.key === "keys")).toMatchObject({
+      done: true,
+      outcome: "imported",
+    });
     await vi.advanceTimersByTimeAsync(200);
     const done = parseSalvageStatus(await job.invoke("salvage_status"));
     expect(done.state).toBe("completed");
-    expect(done.categories.find((row) => row.key === "friends")?.done).toBe(true);
+    expect(done.categories.find((row) => row.key === "friends")).toMatchObject({
+      done: true,
+      outcome: "imported",
+    });
+  });
+
+  it("finishes a category with a note code as noted, not imported", async () => {
+    const job = backend({
+      state: "scanned",
+      importStepMs: 100,
+      categories: {
+        dm_history: {
+          note_code: "database_unreadable",
+          read: 48_120,
+          damaged: 37,
+        },
+      },
+    });
+    await job.invoke("salvage_import", { categories: ["dm_history"] });
+    await vi.advanceTimersByTimeAsync(200);
+    const done = parseSalvageStatus(await job.invoke("salvage_status"));
+    expect(done.state).toBe("completed");
+    expect(done.categories.find((row) => row.key === "dm_history")).toMatchObject({
+      done: true,
+      outcome: "noted",
+      noteCode: "database_unreadable",
+    });
   });
 
   it("asks for the old password and refuses a wrong one", async () => {

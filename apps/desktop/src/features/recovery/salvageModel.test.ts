@@ -24,7 +24,8 @@ function category(overrides: Partial<SalvageCategory> = {}): SalvageCategory {
     anotherVersion: false,
     unreadable: false,
     notFound: false,
-    note: null,
+    outcome: "skipped",
+    noteCode: null,
     ...overrides,
   };
 }
@@ -156,10 +157,17 @@ describe("the recovery categories", () => {
 });
 
 describe("the finished totals", () => {
-  it("counts only the categories that finished", () => {
+  it("counts only the imported categories' read, damaged and bytes", () => {
     const totals = salvageTotals([
-      category({ key: "keys", done: true, read: 1 }),
-      category({ key: "friends", done: true, read: 213, damaged: 2, skipped: 1 }),
+      category({ key: "keys", done: true, outcome: "imported", read: 1 }),
+      category({
+        key: "friends",
+        done: true,
+        outcome: "imported",
+        read: 213,
+        damaged: 2,
+        skipped: 1,
+      }),
       category({ key: "spaces", done: false, read: 99 }),
     ]);
     expect(totals).toEqual({ read: 214, damaged: 2, skipped: 1, bytes: 0, done: 2 });
@@ -168,5 +176,29 @@ describe("the finished totals", () => {
       category({ done: false }),
       category({ done: true }),
     ])).toBe(2);
+  });
+
+  it("keeps a noted category's scan out of the recovered counts", () => {
+    const totals = salvageTotals([
+      category({
+        key: "settings",
+        done: true,
+        outcome: "imported",
+        read: 4,
+        damaged: 1,
+        bytes: 2_048,
+      }),
+      category({
+        key: "dm_history",
+        done: true,
+        outcome: "noted",
+        noteCode: "database_unreadable",
+        read: 48_120,
+        damaged: 37,
+        skipped: 3,
+        bytes: 1_000_000,
+      }),
+    ]);
+    expect(totals).toEqual({ read: 4, damaged: 1, skipped: 3, bytes: 2_048, done: 2 });
   });
 });

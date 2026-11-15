@@ -52,6 +52,28 @@ export const RECOVERY_SCENARIOS = [
     ],
   },
   {
+    id: "recovery-noted",
+    world: "onboarding",
+    salvage: {
+      autoOffer: true,
+      state: "scanned",
+      importStepMs: 50,
+      categories: {
+        dm_history: {
+          note_code: "database_unreadable",
+          read: 48_120,
+          damaged: 37,
+        },
+      },
+    },
+    steps: [
+      { kind: "wait-for", selector: '[data-scope="salvage"][data-part="categories"]' },
+      { kind: "click", role: "button", nameKey: "salvage.importSelected" },
+      { kind: "wait", ms: 1_600 },
+      { kind: "scroll", role: "checkbox", nameKey: "salvage.categoryDmHistory" },
+    ],
+  },
+  {
     id: "recovery-failed",
     world: "onboarding",
     salvage: {
@@ -62,6 +84,8 @@ export const RECOVERY_SCENARIOS = [
         keys: { done: true },
         profile: { done: true },
         friends: { done: true },
+        blocks: { outcome: "failed" },
+        settings: { done: true, outcome: "skipped" },
       },
     },
   },

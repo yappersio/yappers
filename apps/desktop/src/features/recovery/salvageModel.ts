@@ -146,19 +146,24 @@ export interface SalvageTotals {
   done: number;
 }
 
-/** The counts of the categories that finished, for the summary. */
+/**
+ * The counts of the categories that finished, for the summary. Only an `imported` category adds
+ * read, damaged and bytes: a noted or skipped row kept its scan counts but brought nothing back.
+ * Its skipped rows are still real rows that were left, so they stay in the summary.
+ */
 export function salvageTotals(categories: readonly SalvageCategory[]): SalvageTotals {
   return categories.reduce<SalvageTotals>(
-    (totals, category) =>
-      category.done
-        ? {
-            read: totals.read + category.read,
-            damaged: totals.damaged + category.damaged,
-            skipped: totals.skipped + category.skipped,
-            bytes: totals.bytes + category.bytes,
-            done: totals.done + 1,
-          }
-        : totals,
+    (totals, category) => {
+      if (!category.done) return totals;
+      const imported = category.outcome === "imported";
+      return {
+        read: totals.read + (imported ? category.read : 0),
+        damaged: totals.damaged + (imported ? category.damaged : 0),
+        skipped: totals.skipped + category.skipped,
+        bytes: totals.bytes + (imported ? category.bytes : 0),
+        done: totals.done + 1,
+      };
+    },
     { read: 0, damaged: 0, skipped: 0, bytes: 0, done: 0 },
   );
 }
