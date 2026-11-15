@@ -268,7 +268,7 @@ impl DesktopState {
 
     /// Waits for the claim, then runs the unchanged approval. Used by the swarm's
     /// `show_pairing_code` command and the desktop command, which passes a revision emitter.
-    pub async fn drive_pairing_invitation<F>(
+    pub(crate) async fn drive_pairing_invitation<F>(
         &self,
         handle: PairingInvitationHandle,
         session_id: hub_core::ids::PairingSessionId,
