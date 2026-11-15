@@ -196,8 +196,9 @@ pub(super) async fn apply_entry(
                 content_type: message.content_type.as_str(),
                 body: message.body.as_slice(),
             };
-            // #182: a sibling's copy of a friend copy stays marked; a delivered one does not.
-            let outcome = if message.is_friend_copy() {
+            // #182: any origin mark is a copy, including a value this build does not know;
+            // only an absent origin is a delivered message.
+            let outcome = if message.ext.origin.is_some() {
                 archive.admit_friend_copy(
                     device,
                     identity.account_id(),
