@@ -233,7 +233,13 @@ impl DesktopChatLock {
 
     /// The one idle-close task: aborts the previous one and, while the session is open, sleeps
     /// until the limit and closes it. `on_closed` runs once, only when a session really closed.
+    /// A caller outside a Tokio runtime (a plain command handler on the main thread) keeps the
+    /// task already armed instead of panicking or disarming it.
     pub(crate) fn arm_idle_close(self: &Arc<Self>, on_closed: impl FnOnce() + Send + 'static) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            tracing::warn!("chat-lock idle close is not armed: no Tokio runtime");
+            return;
+        };
         self.disarm_idle_close();
         let deadline = {
             let state = self.state();
@@ -243,7 +249,7 @@ impl DesktopChatLock {
             state.last_activity + Duration::from_millis(CHAT_LOCK_IDLE_MS)
         };
         let lock = Arc::clone(self);
-        let handle = tokio::spawn(async move {
+        let handle = runtime.spawn(async move {
             tokio::time::sleep_until(deadline).await;
             if lock.close_if_idle() {
                 on_closed();
@@ -1035,6 +1041,32 @@ mod tests {
         tokio::task::yield_now().await;
         assert_eq!(announcements.try_recv(), Ok(false));
         assert!(!state.chat_lock_session_open());
+    }
+
+    /// #173 R4-1: arming from a thread outside Tokio must not panic and must leave the task
+    /// already armed, which still closes the session at the limit.
+    #[tokio::test(start_paused = true)]
+    async fn arming_from_a_thread_without_a_runtime_keeps_the_armed_task() {
+        let lock = Arc::new(DesktopChatLock::open());
+        lock.set_session_for_test(true);
+        let (closed, announcements) = std::sync::mpsc::channel();
+        lock.arm_idle_close(move || {
+            let _ = closed.send(());
+        });
+        let thread_lock = Arc::clone(&lock);
+        std::thread::spawn(move || thread_lock.arm_idle_close(|| {}))
+            .join()
+            .expect("arming without a runtime must not panic");
+        assert!(announcements.try_recv().is_err(), "nothing closed yet");
+
+        tokio::time::advance(Duration::from_millis(CHAT_LOCK_IDLE_MS + 1)).await;
+        tokio::task::yield_now().await;
+
+        assert!(
+            announcements.try_recv().is_ok(),
+            "the earlier task still closed the session"
+        );
+        assert!(!lock.state().session_open);
     }
 
     /// #173 S3: a status read drops a row whose chat no longer exists.

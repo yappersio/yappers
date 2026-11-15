@@ -44,10 +44,14 @@ pub async fn chat_lock_status(
 /// Real input while the Locked view is open: the webview sends it from the app lock's input
 /// events, at most once a minute. It carries no setting and no duration: the host owns the limit.
 #[tauri::command]
-pub fn chat_lock_touch(app: AppHandle, state: State<'_, DesktopState>) {
+pub async fn chat_lock_touch(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<(), CommandError> {
     if state.chat_lock_touch() {
         arm_idle_close(&app, &state);
     }
+    Ok(())
 }
 
 #[tauri::command]
