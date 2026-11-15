@@ -958,6 +958,97 @@ fn a_flood_of_rejected_records_costs_no_reload() {
     assert_eq!(view_of(&space_state(&owner, room_id), &accounts), before);
 }
 
+/// SC-04/SP-06: a refused record that was the use case's only uncommitted
+/// one leaves the evaluator as one that never saw it, so letting go of the
+/// room's lock does not reload the whole room.
+#[test]
+fn a_refused_record_does_not_reload_the_room() {
+    let owner = TestAccount::create("sp06-refused-owner");
+    let member = TestAccount::create("sp06-refused-member");
+    let room_id = space_with_member(&owner, &member, 1_000);
+    space_state(&member, room_id);
+    let loads = governance::loads(&member.app);
+    // A member without `CREATE_INVITES` runs a use case that signs one
+    // governance record; the evaluator refuses it.
+    let refused = member.app.scoped_rooms().invite(
+        member.device(),
+        room_id,
+        AccountId::from_bytes([91; 32]),
+        1_100,
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(crate::scoped_room::ScopedRoomError::Rejected(_))
+        ),
+        "{refused:?}"
+    );
+    let live = space_state(&member, room_id);
+    assert_eq!(
+        governance::loads(&member.app),
+        loads,
+        "a refused sole record costs no reload"
+    );
+    governance::reload(&member.app, room_id);
+    let reloaded = space_state(&member, room_id);
+    assert_eq!(live.first_difference(&reloaded), None);
+}
+
+/// A refusal after an earlier record of the same use case was signed leaves
+/// that record uncommitted, so letting go of the room's lock still reloads:
+/// only a reload is certainly equal to the store.
+#[test]
+fn a_refusal_after_a_signed_record_still_reloads() {
+    let owner = TestAccount::create("sp06-signed-owner");
+    let member = TestAccount::create("sp06-signed-member");
+    let room_id = space_with_member(&owner, &member, 1_000);
+    let_members_rename(&owner, &member, room_id, 1_050);
+    space_state(&member, room_id);
+    let author = member
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .expect("the member's authority");
+    let space = authoring::space_scope(room_id);
+    let loads = governance::loads(&member.app);
+    {
+        let room_owner = member.app.scoped_rooms().room_owner(room_id).unwrap();
+        let _held = room_owner.lock().unwrap();
+        let signed = governance::sign(
+            &member.app,
+            member.device(),
+            space,
+            &author,
+            &rename(1),
+            &[],
+            1_100,
+        )
+        .expect("the member may rename");
+        let refused = governance::sign(
+            &member.app,
+            member.device(),
+            space,
+            &author,
+            &role(1),
+            &[signed],
+            1_110,
+        );
+        assert!(
+            matches!(
+                refused,
+                Err(crate::scoped_room::ScopedRoomError::Rejected(_))
+            ),
+            "{refused:?}"
+        );
+    }
+    space_state(&member, room_id);
+    assert_eq!(
+        governance::loads(&member.app),
+        loads + 1,
+        "an earlier signed record makes the refusal reload once"
+    );
+}
+
 /// The rejection budget through the pending buffer (ADR 0055 plan slice
 /// S46m, wave-3 review B2): a member pushes the owner 100 records that wait
 /// on a route of its the owner lacks, then the route. The route is admitted

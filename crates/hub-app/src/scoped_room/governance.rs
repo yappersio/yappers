@@ -46,9 +46,11 @@
 //! [`sign`] signs a record with the header the evaluator
 //! drafts (`hub_room::GovernanceEvaluator::draft_header`), inserts it, and
 //! refuses it unless it is effective -- what the fold's `require_admit`
-//! checked before. A refused record leaves the evaluator again at once, the
-//! use case's records signed before it staying, still uncommitted. Records
-//! a later [`sign`] does not chain after were abandoned, and leave with the
+//! checked before. A refused record leaves the evaluator again at once: when
+//! it was the use case's only uncommitted record, nothing remains and the
+//! room is not reloaded; records signed before it stay, still uncommitted,
+//! and the next use after they are let go loads the room again. Records a
+//! later [`sign`] does not chain after were abandoned, and leave with the
 //! evaluator.
 //!
 //! **Store rows.** [`rows`] writes the governance records and positions
@@ -555,8 +557,9 @@ pub(super) fn note_mirror_commit(
 
 /// A writer's hold on its room. Let go of with changes to the room's
 /// evaluator that never landed -- an error anywhere between an [`admit`] or
-/// a [`sign`] and its commit -- it drops the evaluator, so the next use
-/// reloads it from the store; the lock is released after.
+/// a [`sign`] and its commit, except a refused record that was the only one
+/// uncommitted -- it drops the evaluator, so the next use reloads it from
+/// the store; the lock is released after.
 pub(super) struct RoomLock<'a> {
     room_id: RoomId,
     governance: &'a Mutex<Option<RoomGovernance>>,
@@ -1472,6 +1475,7 @@ fn sign_with_pending(
     if governance.evaluator.update_required() && !own_membership(&action, account_id) {
         return Err(ScopedRoomError::UpdateRequired { room_id });
     }
+    let opened = governance.uncommitted.is_none();
     governance.begin();
     // The author's own record is not future-dated to itself, but its clock
     // never moves the evaluator's past what admission would allow.
@@ -1590,6 +1594,13 @@ fn sign_with_pending(
         let refusal = authored_refusal(verdict);
         // Nothing names a record just signed, so it leaves alone.
         governance.remove(&[operation_id]);
+        if opened {
+            // The refused record was the use case's only uncommitted one:
+            // removing it leaves the evaluator as one that never saw it, so
+            // the room need not be reloaded when the lock is let go.
+            debug_assert!(governance.authored.is_empty());
+            governance.uncommitted = None;
+        }
         return Err(refusal);
     }
     governance.authored.insert(operation_id, input);
