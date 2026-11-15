@@ -803,6 +803,7 @@ impl ShareHub {
             .iter()
             .map(|encoding| (encoding.id, encoding.codec))
             .collect::<BTreeMap<_, _>>();
+        let mut other = None;
         let end = if !hash.contains_key(&viewer.encoding) {
             Some(WatchEnd::Unavailable)
         } else if viewer
@@ -818,7 +819,18 @@ impl ShareHub {
             .get(&viewer.encoding)
             .is_some_and(|codec| viewer.decoders.decodes(*codec))
         {
-            Some(WatchEnd::UnsupportedCodec)
+            // The encoding watched is undecodable now, but another may not
+            // be: a newer codec can sit on the main encoding later.
+            match hash
+                .iter()
+                .find(|(_, codec)| viewer.decoders.decodes(**codec))
+            {
+                Some((encoding, _)) => {
+                    other = Some(*encoding);
+                    None
+                }
+                None => Some(WatchEnd::UnsupportedCodec),
+            }
         } else {
             None
         };
@@ -829,8 +841,16 @@ impl ShareHub {
         if track.is_camera() {
             viewer.reorder.set_limit(CAMERA_REORDER_BYTES);
         }
+        let resend = other.map(|encoding| {
+            viewer.change_encoding(encoding);
+            viewer.watch()
+        });
         viewer.info = Some(info.clone());
         viewer.emit(ViewerEvent::Info(info));
+        if let Some(watch) = resend {
+            let sharer = viewer.sharer;
+            self.send_to(sharer, watch);
+        }
     }
 
     pub(super) fn viewer_ended(&mut self, generation: u64) {

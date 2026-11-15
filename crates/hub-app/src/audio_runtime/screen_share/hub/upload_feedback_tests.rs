@@ -939,6 +939,68 @@ async fn camera_intent_ignores_a_parent_before_info_and_refuses_a_relay_parent_w
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_undecodable_watched_encoding_moves_the_watch_to_one_it_decodes() {
+    let mut hub = hub();
+    let root = ControlsOnly::new(2);
+    hub.link_up(2, root.clone(), false);
+    let camera = hub_core::video_media::TrackKind::CAMERA;
+    let (events, mut received) = mpsc::channel(8);
+    hub.start_watch(
+        1,
+        root.peer.peer,
+        camera,
+        VideoDecoders::H264_ANNEXB,
+        events,
+    )
+    .unwrap();
+    let future = hub_core::wire::AudioCodecProfile::from_code(77).unwrap();
+    let encoding = |id, codec| hub_core::video_media::EncodingInfo {
+        id,
+        codec,
+        width: 1_280,
+        height: 720,
+        fps: 30,
+        bitrate_kbps: 2_500,
+        temporal_layers: 0,
+        ext: Default::default(),
+    };
+    let info = StreamInfo {
+        generation: 7,
+        sound: false,
+        encodings: hub_core::bounded::BoundedVec::new(vec![
+            encoding(0, future),
+            encoding(1, hub_core::wire::AudioCodecProfile::H264_ANNEXB),
+        ])
+        .unwrap(),
+        ext: Default::default(),
+    };
+    hub.handle_stream_control(2, info_control(camera, info));
+    settle().await;
+
+    let subscribe = root
+        .received
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find_map(|control| match control {
+            StreamControl::Subscribe { request, .. } => Some(request.clone()),
+            _ => None,
+        })
+        .expect("the viewer asks again");
+    assert_eq!(subscribe.encoding, Some(1));
+    let viewer = hub
+        .subscriptions
+        .get(&(root.peer.peer, camera))
+        .expect("the watch lives");
+    assert_eq!(viewer.encoding, 1);
+    assert!(
+        !matches!(received.try_recv(), Ok(ViewerEvent::Ended(_))),
+        "a decodable encoding keeps the watch alive"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn refused_camera_watch_tells_the_sharer_it_stopped() {
     let mut hub = hub();
     let root = ControlsOnly::new(2);
