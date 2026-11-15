@@ -15,7 +15,6 @@ export const chatLockMessages = {
   noMethodText: "Kilidin açılacak bir yolu olmalı. Uygulama parolası belirle, sonra sohbeti kilitle.",
   noMethodAction: "Parola belirle",
   nativeReason: "Kilitli sohbetlerini aç",
-  nativeFallback: "Uygulama parolasını kullan",
   passwordLine: "Uygulama parolanı gir",
   passwordAction: "Aç",
   passwordLabel: "Parola",
@@ -59,6 +58,4 @@ export const chatLockMessages = {
   noMatch: "Eşleşen sohbet yok",
   search: "Kilitli sohbetlerde ara",
   close: "Kapat",
-  cancel: "Vazgeç",
-  save: "Kaydet",
 } as const;

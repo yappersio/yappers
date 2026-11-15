@@ -388,7 +388,7 @@ export function ChatList({ accountId, contacts, active = null }: {
   };
   return <div ref={root} data-scope={mobile ? undefined : "messages-nav"} data-part={mobile ? undefined : "root"}
     className={mobile ? "group-chat-list" : "hub-has-scope hub-scope-messages-nav hub-has-part hub-part-root"}>
-    {tabBar ? <MobileTabHeader tab="messages" search={search} action={actions} />
+    {tabBar ? <MobileTabHeader tab="messages" search={search} />
       : <>
         <div className="group-list-toolbar">{title}{actions}</div>
         <HubSearchField {...search} placeholder={search.label} />
@@ -396,7 +396,7 @@ export function ChatList({ accountId, contacts, active = null }: {
     {data.errorCode && <p role="alert" className="group-list-empty" data-type="caption">{copy.failed}</p>}
     <section key={lockedView ? "locked" : archived ? "archived" : "chats"} className="chat-list-view" aria-labelledby={tabBar ? undefined : "chat-list-title"}
       aria-label={tabBar ? (lockedView ? lockCopy.viewTitle : archived ? copy.archived : copy.chats) : undefined}>
-      {tabBar && (archived || lockedView) && <div className="group-list-toolbar">{title}</div>}
+      {tabBar && <div className="group-list-toolbar">{title}{actions}</div>}
       {firstChat ? <HubEmptyState className="group-chat-empty" kind="no-messages-dm" size={tabBar ? "page" : "panel"} title={copy.emptyTitle} description={copy.emptyLine}
         actions={<><HubButton variant="primary" icon={<MessageCirclePlus aria-hidden="true" size={16} />} onClick={startChat}>{copy.startChat}</HubButton>
           <HubButton variant="secondary" icon={<UserPlus aria-hidden="true" size={16} />} onClick={() => addPerson()}>{messages.people.addFriend}</HubButton></>} />

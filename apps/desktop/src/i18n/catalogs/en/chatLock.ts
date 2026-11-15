@@ -15,7 +15,6 @@ export const chatLockMessages = {
   noMethodText: "A lock needs a way to open it. Set an app password, then lock the chat.",
   noMethodAction: "Set password",
   nativeReason: "Open your locked chats",
-  nativeFallback: "Use app password",
   passwordLine: "Enter your app password",
   passwordAction: "Open",
   passwordLabel: "Password",
@@ -60,6 +59,4 @@ export const chatLockMessages = {
   noMatch: "No matching chats",
   search: "Search locked chats",
   close: "Close",
-  cancel: "Cancel",
-  save: "Save",
 } as const;

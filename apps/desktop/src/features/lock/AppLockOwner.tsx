@@ -55,7 +55,7 @@ export function AppLockOwner({ children, unreadable }: { children: ReactNode; un
   // The lock's read failing and the app's start failing are one problem: the startup screen says it.
   const startupScreen = phase === "failed" && startupFailed;
 
-  useEffect(() => setLockCopy(messages.lock), [messages]);
+  useEffect(() => setLockCopy(messages.lock, messages.chatLock), [messages]);
   useEffect(() => startAppLock(), []);
   // A refusal of the last lock does not wait for the next one: an unlock from anywhere ends it.
   useEffect(() => {
