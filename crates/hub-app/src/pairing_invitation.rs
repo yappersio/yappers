@@ -88,8 +88,8 @@ impl fmt::Debug for OpenPairingInvitation {
     }
 }
 
-/// A claim the approving person may still be told about.
-#[derive(Clone)]
+/// A claim the approving person may still be told about. It owns the only copy of the code's
+/// secret once the registry hands it over.
 pub struct ClaimedPairingInvitation {
     qr: PairingQrPayload,
     offer: PairingSessionOffer,
@@ -202,6 +202,18 @@ impl PairingInvitationHandle {
     #[must_use]
     pub fn end_reason(&self) -> Option<PairingInvitationEnd> {
         self.registry.end_reason(self.session_id)
+    }
+
+    /// Ends the code as `Rejected` after a failed approval. A confirmed code keeps the
+    /// session; [`PairingInvitationRegistry::finish`] moves it to the terminal set.
+    pub(crate) fn reject(&self) {
+        self.registry
+            .end(self.session_id, PairingInvitationEnd::Rejected);
+    }
+
+    /// Moves a finished approval's session id to the terminal set, whatever its outcome.
+    pub(crate) fn finish(&self) {
+        self.registry.finish(self.session_id);
     }
 }
 
@@ -321,14 +333,16 @@ impl PairingInvitationRegistry {
     }
 
     fn claimed(&self, session_id: PairingSessionId) -> Option<ClaimedPairingInvitation> {
-        let inner = self.lock();
-        let live = inner.live.as_ref()?;
+        let mut inner = self.lock();
+        let live = inner.live.as_mut()?;
         if live.invitation.session_id != session_id || live.state != InvitationState::Claimed {
             return None;
         }
+        // The secret leaves the registry with the first claim; a later caller has nothing
+        // left to hand over and waits for the end instead.
         Some(ClaimedPairingInvitation {
-            qr: live.qr.clone()?,
-            offer: live.offer.clone()?,
+            qr: live.qr.take()?,
+            offer: live.offer.take()?,
         })
     }
 
@@ -380,8 +394,36 @@ impl PairingInvitationRegistry {
             return false;
         }
         live.state = InvitationState::Confirmed;
+        // The approval owns every copy of the secret by now.
+        live.qr = None;
+        live.offer = None;
         live.notify.notify_waiters();
         true
+    }
+
+    /// The approval is over: its session id stays terminal so a later X0 is a used code.
+    pub(crate) fn finish(&self, session_id: PairingSessionId) {
+        let mut inner = self.lock();
+        let now_monotonic_ms = self.clock.now().monotonic_ms();
+        prune(&mut inner, now_monotonic_ms);
+        if inner
+            .live
+            .as_ref()
+            .is_some_and(|live| live.invitation.session_id == session_id)
+        {
+            let live = inner
+                .live
+                .take()
+                .expect("the matching live invitation was checked above");
+            inner.terminal.insert(
+                session_id,
+                (
+                    now_monotonic_ms.saturating_add(PAIRING_SESSION_CONTROL_TTL_MS),
+                    PairingInvitationEnd::Rejected,
+                ),
+            );
+            live.notify.notify_waiters();
+        }
     }
 
     /// Ends the live code, if any: app lock, shutdown and a runtime restart.
@@ -566,6 +608,24 @@ impl PairingInvitationRegistry {
             ),
         );
         live.notify.notify_waiters();
+    }
+
+    /// Test-only: whether the registry still holds a non-zero copy of the code's secret.
+    #[cfg(test)]
+    fn holds_a_nonzero_secret(&self, session_id: PairingSessionId) -> bool {
+        let inner = self.lock();
+        inner.live.as_ref().is_some_and(|live| {
+            live.invitation.session_id == session_id
+                && (live
+                    .invitation
+                    .session_secret
+                    .as_bytes()
+                    .iter()
+                    .any(|byte| *byte != 0)
+                    || live.qr.as_ref().is_some_and(|qr| {
+                        qr.session_secret.as_bytes().iter().any(|byte| *byte != 0)
+                    }))
+        })
     }
 }
 
@@ -1253,12 +1313,42 @@ mod tests {
                     }
                 }
                 PairingInvitationEnd::Replaced => {
-                    let _ = open(&registry, None);
+                    let mut next = invitation(None);
+                    next.session_id = PairingSessionId::from_bytes([8; 16]);
+                    let _ = registry
+                        .open(next, Zeroizing::new("hubjoin:test2".to_owned()))
+                        .unwrap();
                 }
             }
             assert_eq!(opened.handle.ended().await, end);
             assert_eq!(opened.handle.end_reason(), Some(end));
+            assert!(
+                !registry.holds_a_nonzero_secret(PairingSessionId::from_bytes([7; 16])),
+                "the registry still holds a secret after {end:?}"
+            );
         }
+
+        // The claim hand-over moves the only copy to the approval.
+        let (registry, _clock) = registry(EndpointMode::LocalOnly);
+        let opened = open(&registry, None);
+        registry
+            .deliver_offer_at(
+                IrohEndpointId::from_bytes(PEER),
+                offer(PEER[0], 1, PairingMode::INVITATION, None),
+                1_000,
+                0,
+            )
+            .unwrap();
+        let claimed = opened.handle.claimed().await.unwrap();
+        assert_eq!(claimed.qr().session_secret.as_bytes(), &[0x44; 32]);
+        assert!(
+            !registry.holds_a_nonzero_secret(opened.handle.session_id()),
+            "the registry still holds a secret after the claim hand-over"
+        );
+        assert!(
+            registry.claimed(opened.handle.session_id()).is_none(),
+            "the payload may leave the registry only once"
+        );
     }
 }
 

@@ -183,6 +183,8 @@ pub enum PairingRuntimeError {
     ExpiredOffer,
     #[error("pairing offer mode does not match the code's origin")]
     InvalidPairingMode,
+    #[error("pairing offer is for another invitation")]
+    InvitationSessionMismatch,
     #[error("local approver device is not active in the current manifest")]
     ApproverNotActive,
     #[error("local approver keys or endpoint do not match the current manifest")]

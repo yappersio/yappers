@@ -64,6 +64,9 @@ impl BegunAccountPairingApproval {
 
     /// Ends the comparison on the joiner when the host cannot continue this approval.
     pub async fn abandon(self) {
+        if let Some(handle) = &self.invitation {
+            handle.reject();
+        }
         self.comparison.end().await;
     }
 
@@ -71,6 +74,20 @@ impl BegunAccountPairingApproval {
     /// on a mismatch or timeout, re-checks the code and authority, and polls X2 until the joiner
     /// confirms. The caller holds no lock here.
     pub async fn finish_comparison(
+        self,
+        decision: Option<PairingComparisonDecision>,
+    ) -> Result<ConfirmedAccountPairingApproval, AccountPairingApprovalError> {
+        let invitation = self.invitation.clone();
+        let result = self.finish_comparison_inner(decision).await;
+        if result.is_err()
+            && let Some(handle) = &invitation
+        {
+            handle.reject();
+        }
+        result
+    }
+
+    async fn finish_comparison_inner(
         self,
         decision: Option<PairingComparisonDecision>,
     ) -> Result<ConfirmedAccountPairingApproval, AccountPairingApprovalError> {
@@ -131,6 +148,9 @@ pub struct ConfirmedAccountPairingApproval {
 impl ConfirmedAccountPairingApproval {
     /// Ends the comparison on the joiner when the host cannot continue this approval.
     pub async fn abandon(self) {
+        if let Some(handle) = &self.invitation {
+            handle.reject();
+        }
         end_joiner_comparison(&self.endpoint, self.destination, &self.transcript).await;
     }
 }
@@ -155,8 +175,29 @@ impl AccountNetworkSupervisor {
         qr: &PairingQrPayload,
         origin: PairingOrigin,
     ) -> Result<BegunAccountPairingApproval, AccountPairingApprovalError> {
+        let invitation = origin.invitation().cloned();
+        let result = self.begin_pairing_approval_inner(qr, origin).await;
+        if result.is_err()
+            && let Some(handle) = &invitation
+        {
+            // A failed start leaves nothing for the holder to repeat: the code ends here.
+            handle.reject();
+        }
+        result
+    }
+
+    async fn begin_pairing_approval_inner(
+        &mut self,
+        qr: &PairingQrPayload,
+        origin: PairingOrigin,
+    ) -> Result<BegunAccountPairingApproval, AccountPairingApprovalError> {
         qr.validate_for_mode(origin.expected_mode())
             .map_err(|_| PairingRuntimeError::InvalidPairingMode)?;
+        if let Some(handle) = origin.invitation()
+            && qr.offer.session_id != handle.session_id()
+        {
+            return Err(PairingRuntimeError::InvitationSessionMismatch.into());
+        }
         let invitation = origin.invitation().cloned();
         // The account runtime already owns relay fallback. Await its readiness
         // events before freezing the route in a transcript, within the QR's life.
@@ -304,6 +345,20 @@ impl AccountNetworkSupervisor {
     /// The caller holds the network locks, so no other network command interleaves with the
     /// commit.
     pub async fn finish_pairing_approval(
+        &mut self,
+        confirmed: ConfirmedAccountPairingApproval,
+    ) -> Result<AccountPairingApprovalReport, AccountPairingApprovalError> {
+        // A finished approval is terminal on the approver whatever its outcome. A failure
+        // before `mark_confirmed` already ended the code as rejected.
+        let invitation = confirmed.invitation.clone();
+        let result = self.finish_pairing_approval_inner(confirmed).await;
+        if let Some(handle) = &invitation {
+            handle.finish();
+        }
+        result
+    }
+
+    async fn finish_pairing_approval_inner(
         &mut self,
         confirmed: ConfirmedAccountPairingApproval,
     ) -> Result<AccountPairingApprovalReport, AccountPairingApprovalError> {

@@ -55,6 +55,105 @@ async fn reverse_pairing_with_matching_words_completes() {
     supervisor.shutdown().await.unwrap();
 }
 
+/// #79: a reverse approval that fails ends the code, so the session id is terminal on the
+/// approver whatever the outcome. A later X0 for it is a used code (close code 5).
+#[tokio::test]
+async fn a_failed_reverse_approval_ends_the_code() {
+    use hub_core::{
+        bounded::BoundedString,
+        pairing::{PairingDirectAddresses, PairingRelayUrls, PairingSessionOffer},
+        wire::{PairingMode, PairingNonce, WireVersion},
+    };
+
+    let Approver {
+        _directory,
+        app: _approver_app,
+        mut supervisor,
+        _mailbox,
+    } = Approver::start(0x51).await;
+    let opened = supervisor.open_pairing_invitation().await.unwrap();
+    let invitation = hub_core::pairing_code::decode_pairing_invitation(opened.code()).unwrap();
+    let session_id = invitation.session_id;
+    let approver_endpoint = invitation.approver_endpoint_id;
+    let approver_direct = invitation.direct_addresses.clone();
+    let approver_relays = invitation.relay_urls.clone();
+    let joiner_directory = tempfile::tempdir().unwrap();
+    let joiner = Arc::new(crate::HubApp::open(Some(joiner_directory.path())).unwrap());
+    let pending = PendingDevicePairing::start_from_invitation(
+        Arc::clone(&joiner),
+        EndpointMode::LocalOnly,
+        &RelayChoice::Default,
+        invitation,
+    )
+    .await
+    .unwrap();
+    let mut run = JoinerRun::start(pending);
+    let claimed = opened.handle.claimed().await.unwrap();
+    let begun = supervisor
+        .begin_pairing_approval(
+            claimed.qr(),
+            crate::PairingOrigin::OwnInvitation(opened.handle.clone()),
+        )
+        .await
+        .unwrap();
+    let _ = run.words().await;
+    let _ = begun.prompt();
+    let result = begun
+        .finish_comparison(Some(PairingComparisonDecision::Mismatch))
+        .await;
+    match result {
+        Err(error) => assert!(comparison_mismatch(error)),
+        Ok(_) => panic!("a mismatch must not confirm the comparison"),
+    }
+    assert_eq!(
+        opened.handle.end_reason(),
+        Some(crate::PairingInvitationEnd::Rejected),
+        "a failed approval must end the code"
+    );
+    assert!(matches!(
+        run.finish().await,
+        Err(DevicePairingError::ComparisonMismatch | DevicePairingError::ComparisonRejected)
+    ));
+
+    let second = EndpointConfig::new(SecretKey::from_bytes(&[0x52; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let device = hub_crypto::DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap();
+    let direct = second
+        .bound_sockets()
+        .first()
+        .map(|address| BoundedString::new(address.to_string()).unwrap())
+        .into_iter()
+        .collect();
+    let offer = PairingSessionOffer {
+        version: WireVersion::new(),
+        mode: PairingMode::INVITATION,
+        session_id,
+        expires_at_ms: opened.expires_at_ms,
+        initiator_endpoint_id: IrohEndpointId::from_bytes(*second.id().as_bytes()),
+        initiator_device_id: device.device_id(),
+        proposed_device_generation: 1,
+        signing_public_key: device.signing_key().public_key(),
+        encryption_public_key: device.encryption_key().public_key(),
+        direct_addresses: PairingDirectAddresses::new(direct).unwrap(),
+        relay_urls: PairingRelayUrls::new(vec![]).unwrap(),
+        initiator_nonce: PairingNonce::from_bytes([0x53; 32]),
+    };
+    let destination =
+        hub_net::endpoint_addr_from_hints(approver_endpoint, &approver_direct, &approver_relays)
+            .unwrap();
+    let result = hub_net::PairingClient::new()
+        .deliver_invitation_offer(&second, destination, &offer)
+        .await;
+    assert!(
+        matches!(result, Err(hub_net::PairingClientError::InvitationEnded)),
+        "the ended session id must answer X0 with close code 5: {result:?}"
+    );
+    second.close().await;
+    supervisor.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn matching_words_on_both_devices_complete_the_pairing() {
     let Approver {
