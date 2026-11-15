@@ -61,6 +61,22 @@ impl fmt::Debug for PairingInvitationSnapshot {
     }
 }
 
+/// A progress step of a shown code's approval, with the revision the snapshot changed at.
+pub(crate) enum PairingInvitationUpdate {
+    /// X0 claimed the code; the QR left the snapshot.
+    Claimed(u64),
+    /// The approval finished, whatever the outcome.
+    Finished(u64),
+}
+
+impl PairingInvitationUpdate {
+    pub(crate) const fn revision(&self) -> u64 {
+        match self {
+            Self::Claimed(revision) | Self::Finished(revision) => *revision,
+        }
+    }
+}
+
 impl DesktopState {
     pub(super) fn pairing_invitation_snapshot(&self) -> Option<PairingInvitationSnapshot> {
         self.pairing_invitation
@@ -251,26 +267,39 @@ impl DesktopState {
     }
 
     /// Waits for the claim, then runs the unchanged approval. Used by the swarm's
-    /// `show_pairing_code` command; the desktop commands keep their revision emitter.
-    #[cfg_attr(not(feature = "swarm-hooks"), allow(dead_code))]
-    pub async fn drive_pairing_invitation(
+    /// `show_pairing_code` command and the desktop command, which passes a revision emitter.
+    pub async fn drive_pairing_invitation<F>(
         &self,
         handle: PairingInvitationHandle,
         session_id: hub_core::ids::PairingSessionId,
-    ) -> Result<ApprovedPairingResponse, DesktopStateError> {
+        mut on_update: F,
+    ) -> Result<ApprovedPairingResponse, DesktopStateError>
+    where
+        F: FnMut(PairingInvitationUpdate),
+    {
         let claimed = match handle.claimed().await {
             Ok(claimed) => claimed,
             Err(end) => {
-                self.finish_pairing_invitation(session_id, Err(Self::invitation_ended_error(end)));
+                if let Some(revision) = self
+                    .finish_pairing_invitation(session_id, Err(Self::invitation_ended_error(end)))
+                {
+                    on_update(PairingInvitationUpdate::Finished(revision));
+                }
                 return Err(DesktopStateError::PairingApproval);
             }
         };
-        self.note_pairing_invitation_claimed(session_id);
+        if let Some(revision) = self.note_pairing_invitation_claimed(session_id) {
+            on_update(PairingInvitationUpdate::Claimed(revision));
+        }
         let result = self
             .approve_pairing_payload(claimed.qr(), hub_app::PairingOrigin::OwnInvitation(handle))
             .await;
         let failure = result.as_ref().err().map(invitation_failure_code);
-        self.finish_pairing_invitation(session_id, failure.map_or(Ok(()), Err));
+        if let Some(revision) =
+            self.finish_pairing_invitation(session_id, failure.map_or(Ok(()), Err))
+        {
+            on_update(PairingInvitationUpdate::Finished(revision));
+        }
         result
     }
 }

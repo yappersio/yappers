@@ -1338,41 +1338,17 @@ pub async fn show_pairing_code(
     set_pairing_code_capture(&app, true);
     let task_app = app.clone();
     let task = tokio::spawn(async move {
-        match handle.claimed().await {
-            Ok(claimed) => {
-                let state = task_app.state::<DesktopState>();
-                restore_pairing_code_capture(&task_app, &state);
-                if let Some(revision) = state.note_pairing_invitation_claimed(session_id) {
-                    emit_revision(&task_app, revision);
+        let state = task_app.state::<DesktopState>();
+        let result = state
+            .drive_pairing_invitation(handle, session_id, |update| {
+                emit_revision(&task_app, update.revision());
+                if matches!(update, crate::state::PairingInvitationUpdate::Claimed(_)) {
+                    restore_pairing_code_capture(&task_app, &state);
                 }
-                let result = state
-                    .approve_pairing_payload(
-                        claimed.qr(),
-                        hub_app::PairingOrigin::OwnInvitation(handle),
-                    )
-                    .await;
-                let failure = result
-                    .as_ref()
-                    .err()
-                    .map(crate::state::invitation_failure_code);
-                if let Some(revision) =
-                    state.finish_pairing_invitation(session_id, failure.map_or(Ok(()), Err))
-                {
-                    emit_revision(&task_app, revision);
-                }
-                restore_pairing_code_capture(&task_app, &state);
-            }
-            Err(end) => {
-                let state = task_app.state::<DesktopState>();
-                if let Some(revision) = state.finish_pairing_invitation(
-                    session_id,
-                    Err(crate::state::DesktopState::invitation_ended_error(end)),
-                ) {
-                    emit_revision(&task_app, revision);
-                }
-                restore_pairing_code_capture(&task_app, &state);
-            }
-        }
+            })
+            .await;
+        restore_pairing_code_capture(&task_app, &state);
+        let _ = result;
     });
     state.set_pairing_invitation_task(task);
     emit_revision(&app, snapshot.revision());

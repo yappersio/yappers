@@ -180,7 +180,7 @@ pub(crate) use joiner_pairing::{
 use joiner_pairing::{JoinerPairingSnapshot, JoinerPairingState};
 mod pairing_invitation;
 pub use pairing_invitation::PairingInvitationSnapshot;
-pub(crate) use pairing_invitation::invitation_failure_code;
+pub(crate) use pairing_invitation::PairingInvitationUpdate;
 mod dm_history_status;
 mod dm_typing;
 pub use dm_typing::DmTypingResponse;

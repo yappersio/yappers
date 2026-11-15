@@ -205,7 +205,9 @@ pub async fn show_pairing_code(
     let (snapshot, handle, session_id) = state.begin_pairing_invitation().await?;
     let driving = Arc::clone(state);
     tokio::spawn(async move {
-        let _ = driving.drive_pairing_invitation(handle, session_id).await;
+        let _ = driving
+            .drive_pairing_invitation(handle, session_id, |_| {})
+            .await;
     });
     Ok(snapshot)
 }
