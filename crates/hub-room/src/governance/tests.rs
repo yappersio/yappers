@@ -7753,6 +7753,243 @@ fn the_bounded_past_walk_answers_as_the_full_walk() {
     assert_bounded_past_agrees(&ownership, |_| {});
 }
 
+/// The story of [`a_checkpoint_flood_without_new_records_is_not_due`]: one
+/// due checkpoint, then a flood naming no new records.
+fn checkpoint_flood_fixture() -> (Vec<GovernanceInput>, Vec<RoomOperationId>) {
+    let mut cast = cast();
+    let manifest = cast[0].manifest;
+    for seed in 201..=204 {
+        cast.push(Author {
+            key: DeviceKeyBundle::generate(1, &mut Entropy(seed)).unwrap(),
+            account: OWNER,
+            manifest,
+        });
+    }
+    let mut story = Story::new(&cast, 72, member_bits());
+    let mut last = story.genesis;
+    for index in 1..=u8::MAX {
+        let mut target = [index; 32];
+        target[0] = 0xa2;
+        last = story.invite(0, AccountId::from_bytes(target), vec![]);
+    }
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[last])
+        .unwrap();
+    story.tick();
+    let first = story.space_record(0, &checkpoint_control(&digest, None), vec![last]);
+    story.tick();
+    let flood: Vec<RoomOperationId> = [
+        checkpoint_control(&digest, Some(first)),
+        checkpoint_control(&digest, None),
+        checkpoint_control(&digest, Some(first)),
+        checkpoint_control(&digest, None),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, control)| story.space_record(5 + index, &control, vec![first]))
+    .collect();
+    let renamed = RoomScopedControlAction::space_updated(
+        &hub_core::room_scoped_control::RoomSpaceUpdatedAction {
+            version: WireVersion::new(),
+            name: Some(RoomName::new("Renamed after the flood".to_string()).unwrap()),
+            description: None,
+            ext: Default::default(),
+        },
+    )
+    .unwrap();
+    story.tick();
+    story.space_record(0, &renamed, vec![]);
+    let mut checkpoints = vec![first];
+    checkpoints.extend(flood);
+    (story.inputs(), checkpoints)
+}
+
+/// The story of
+/// [`another_members_mismatching_checkpoints_do_not_stop_an_honest_checkpoint`].
+fn another_members_mismatching_fixture() -> (Vec<GovernanceInput>, Vec<RoomOperationId>) {
+    let cast = cast();
+    let mut story = Story::new(&cast, 86, member_bits());
+    let (member, third) = join_both(&mut story);
+    let mut last = story.genesis;
+    let mut named = Vec::new();
+    let mut floods = Vec::new();
+    let mut previous_flood = None;
+    for _ in 0..2 {
+        for index in 1..=u8::MAX {
+            let mut target = [index; 32];
+            target[0] = 0xc0;
+            last = story.invite(0, AccountId::from_bytes(target), std::mem::take(&mut named));
+        }
+        let mut wrong = evaluate(&story.inputs())
+            .checkpoint_digest_at(story.space(), &[last, third])
+            .unwrap();
+        wrong.state_root = [0x5a; 32];
+        story.tick();
+        let flood = story.space_record(4, &checkpoint_control(&wrong, previous_flood), vec![last]);
+        floods.push(flood);
+        named.push(flood);
+        previous_flood = Some(flood);
+    }
+    for index in 1..=200_u8 {
+        let mut target = [index; 32];
+        target[0] = 0xc1;
+        last = story.invite(0, AccountId::from_bytes(target), std::mem::take(&mut named));
+    }
+    let drafting = evaluate(&story.inputs());
+    let digest = drafting
+        .checkpoint_digest_at(story.space(), &[last, member])
+        .unwrap();
+    let (_, honest) = sign_drafted_checkpoint(
+        &mut story,
+        &drafting,
+        2,
+        &checkpoint_control(&digest, None),
+        vec![last],
+    );
+    let mut checkpoints = floods;
+    checkpoints.push(honest);
+    (story.inputs(), checkpoints)
+}
+
+/// The story of
+/// [`another_members_other_rules_checkpoints_do_not_stop_an_honest_checkpoint`].
+fn another_members_other_rules_fixture() -> (Vec<GovernanceInput>, Vec<RoomOperationId>) {
+    let cast = cast();
+    let mut story = Story::new(&cast, 87, member_bits());
+    let (member, _) = join_both(&mut story);
+    let mut last = story.genesis;
+    let mut named = Vec::new();
+    let mut floods = Vec::new();
+    let mut previous_flood = None;
+    for _ in 0..2 {
+        for index in 1..=u8::MAX {
+            let mut target = [index; 32];
+            target[0] = 0xc2;
+            last = story.invite(0, AccountId::from_bytes(target), std::mem::take(&mut named));
+        }
+        let digest = evaluate(&story.inputs())
+            .checkpoint_digest_at(story.space(), &[last, member])
+            .unwrap();
+        let control = RoomScopedControlAction::governance_checkpoint(
+            &hub_core::room_scoped_control::RoomGovernanceCheckpointAction {
+                version: WireVersion::new(),
+                rules: hub_core::room_scoped_control::GOVERNANCE_RULES_VERSION + 1,
+                previous: previous_flood,
+                covered_chains: digest.covered_chains,
+                covered_root: [0x77; 32],
+                state_rows: digest.state_rows,
+                state_root: [0x77; 32],
+                stub_count: digest.stub_count,
+                stub_root: [0x77; 32],
+                ext: Default::default(),
+            },
+        )
+        .unwrap();
+        story.tick();
+        let flood = story.space_record(4, &control, vec![last]);
+        floods.push(flood);
+        named.push(flood);
+        previous_flood = Some(flood);
+    }
+    for index in 1..=200_u8 {
+        let mut target = [index; 32];
+        target[0] = 0xc3;
+        last = story.invite(0, AccountId::from_bytes(target), std::mem::take(&mut named));
+    }
+    let drafting = evaluate(&story.inputs());
+    let digest = drafting
+        .checkpoint_digest_at(story.space(), &[last, member])
+        .unwrap();
+    let (_, honest) = sign_drafted_checkpoint(
+        &mut story,
+        &drafting,
+        2,
+        &checkpoint_control(&digest, None),
+        vec![last],
+    );
+    let mut checkpoints = floods;
+    checkpoints.push(honest);
+    (story.inputs(), checkpoints)
+}
+
+/// A checkpoint whose counts come from a verified restored boundary: its
+/// frontier and digest are handed in before its own record arrives.
+fn restored_boundary_fixture() -> (
+    Vec<GovernanceInput>,
+    RoomOperationId,
+    Frontier,
+    crate::CheckpointDigest,
+) {
+    let cast = cast();
+    let mut story = Story::new(&cast, 73, member_bits());
+    let mut last = story.genesis;
+    for index in 1..=u8::MAX {
+        let mut target = [index; 32];
+        target[0] = 0xa1;
+        last = story.invite(0, AccountId::from_bytes(target), vec![]);
+    }
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[last])
+        .unwrap();
+    story.tick();
+    let checkpoint = story.space_record(0, &checkpoint_control(&digest, None), vec![]);
+    let inputs = story.inputs();
+    let frontier = evaluate(&inputs)
+        .frontier(checkpoint)
+        .expect("the checkpoint keeps a frontier")
+        .clone();
+    (inputs, checkpoint, frontier, digest)
+}
+
+/// Asserts the kept checkpoint-past answer equals the pairwise walk for every
+/// checkpoint, in forward and reversed arrival order.
+fn assert_kept_checkpoint_past_agrees(
+    inputs: &[GovernanceInput],
+    checkpoints: &[RoomOperationId],
+    seed: impl Fn(&mut GovernanceEvaluator),
+) {
+    let room = inputs[0].operation.unsigned.id_body.scope.room_id;
+    for reverse in [false, true] {
+        let mut evaluator = GovernanceEvaluator::new(room, NOW_MS);
+        seed(&mut evaluator);
+        let mut arrival = inputs.to_vec();
+        if reverse {
+            arrival.reverse();
+        }
+        evaluator.insert(arrival);
+        for &checkpoint in checkpoints {
+            assert_eq!(
+                evaluator.checkpoint_seen_kept(checkpoint),
+                evaluator.checkpoint_seen_pairwise(checkpoint),
+                "reverse={reverse}: checkpoint {checkpoint:?}"
+            );
+        }
+    }
+}
+
+/// The kept checkpoint past answers exactly as the pairwise walk on the two
+/// scale fixtures and every checkpoint story the gates name.
+#[test]
+fn the_kept_checkpoint_past_answers_as_the_pairwise_walk() {
+    let (chain, chain_checkpoints) = checkpoint_chain_fixture();
+    assert_kept_checkpoint_past_agrees(&chain, &chain_checkpoints, |_| {});
+    let concurrent = concurrent_checkpoints_fixture(80);
+    assert_kept_checkpoint_past_agrees(&concurrent.before, &concurrent.checkpoints, |_| {});
+    let (flood, flood_checkpoints) = checkpoint_flood_fixture();
+    assert_kept_checkpoint_past_agrees(&flood, &flood_checkpoints, |_| {});
+    let (mismatching, mismatching_checkpoints) = another_members_mismatching_fixture();
+    assert_kept_checkpoint_past_agrees(&mismatching, &mismatching_checkpoints, |_| {});
+    let (other_rules, other_rules_checkpoints) = another_members_other_rules_fixture();
+    assert_kept_checkpoint_past_agrees(&other_rules, &other_rules_checkpoints, |_| {});
+    let (restored, checkpoint, frontier, digest) = restored_boundary_fixture();
+    assert_kept_checkpoint_past_agrees(&restored, &[checkpoint], |evaluator| {
+        evaluator.seed(
+            BTreeMap::from([(checkpoint, frontier.clone())]),
+            BTreeMap::from([(checkpoint, digest.clone())]),
+        );
+    });
+}
+
 #[path = "join_link_tests.rs"]
 mod join_link_tests;
 

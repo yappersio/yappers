@@ -128,10 +128,10 @@ pub(super) struct Node {
     /// A checkpoint's recomputation at its causal frontier, once a judgment
     /// asked for it (P-SPACE-CHECKPOINTS): fixed, since its past is.
     pub(super) digest: OnceLock<CheckpointDigest>,
-    /// How many records and bytes a checkpoint's own causal past covers,
+    /// What a checkpoint's own causal past covers and the checkpoints in it,
     /// measured by its judgment even when it has no effect: what a later
-    /// checkpoint's due check subtracts.
-    pub(super) covered: OnceLock<(u64, u64)>,
+    /// checkpoint's due check subtracts and its "had seen" answers read.
+    pub(super) coverage: OnceLock<super::checkpoint::Coverage>,
 }
 
 impl Node {
@@ -546,7 +546,7 @@ impl Graph {
             verdict: GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new())),
             removed: false,
             digest: seeded_digest.map_or_else(OnceLock::new, OnceLock::from),
-            covered: OnceLock::new(),
+            coverage: OnceLock::new(),
         });
         self.by_id.insert(operation_id, node);
         let offered_link = match &self.nodes[node].action {
@@ -792,6 +792,7 @@ impl Graph {
         record.up = Vec::new();
         record.frontier = None;
         record.checkpoint_frontier = OnceLock::new();
+        record.coverage = OnceLock::new();
         record.restored_checkpoint_frontier = false;
         record.newest_losses = Vec::new();
         record.self_leaves_seen = Vec::new();
