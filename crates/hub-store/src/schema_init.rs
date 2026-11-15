@@ -12,7 +12,7 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// Schema 133 makes DM clears device-local and persists bounded reclamation jobs.
 /// Schema 136 orders the outbox pending index by queue sequence (FIFO per route).
 /// Schema 137 stamps the reader level and frames the unversioned store rows.
-pub const CURRENT_SCHEMA_VERSION: u64 = 139;
+pub const CURRENT_SCHEMA_VERSION: u64 = 138;
 
 /// The forward marker: the oldest schema version whose builds read a store this build writes.
 /// A build stamps it on a fresh store, and every build refuses a store stamped above its own

@@ -61,8 +61,8 @@ impl RoomScopedHistoryWindow {
         bytes[1] = match self.choice {
             RoomScopedHistoryChoice::Last7Days => 1,
             RoomScopedHistoryChoice::Last30Days => 2,
-            RoomScopedHistoryChoice::Last90Days => 3,
-            RoomScopedHistoryChoice::All => 4,
+            RoomScopedHistoryChoice::Last90Days => 4,
+            RoomScopedHistoryChoice::All => 3,
         };
         bytes[2..10].copy_from_slice(&self.since_ms.to_be_bytes());
         bytes[10..18].copy_from_slice(&self.chosen_at_ms.to_be_bytes());
@@ -75,8 +75,8 @@ impl RoomScopedHistoryWindow {
         let choice = match bytes[1] {
             1 => RoomScopedHistoryChoice::Last7Days,
             2 => RoomScopedHistoryChoice::Last30Days,
-            3 => RoomScopedHistoryChoice::Last90Days,
-            4 => RoomScopedHistoryChoice::All,
+            3 => RoomScopedHistoryChoice::All,
+            4 => RoomScopedHistoryChoice::Last90Days,
             _ => return None,
         };
         let since_ms = u64::from_be_bytes(bytes[2..10].try_into().ok()?);
@@ -345,6 +345,24 @@ mod tests {
         assert_eq!(
             RoomScopedHistoryWindow::decode(&window.encode()),
             Some(window)
+        );
+    }
+
+    #[test]
+    fn an_all_window_stored_before_the_ninety_day_choice_still_reads_as_all() {
+        let chosen_at_ms = 100_u64 * 86_400_000;
+        // The bytes an `All` window had before `Last90Days` existed: choice code 3.
+        let mut bytes = [0; 18];
+        bytes[0] = 1;
+        bytes[1] = 3;
+        bytes[2..10].copy_from_slice(&0_u64.to_be_bytes());
+        bytes[10..18].copy_from_slice(&chosen_at_ms.to_be_bytes());
+        assert_eq!(
+            RoomScopedHistoryWindow::decode(&bytes),
+            Some(RoomScopedHistoryWindow::at(
+                RoomScopedHistoryChoice::All,
+                chosen_at_ms
+            ))
         );
     }
 
