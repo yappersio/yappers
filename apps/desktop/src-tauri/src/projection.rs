@@ -256,7 +256,6 @@ fn map_projection(
             revision: profile.revision,
         }),
         friend_invite,
-        mailbox_recovery: None,
         restored_at_ms: None,
         contacts: projection
             .contacts
