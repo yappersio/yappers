@@ -293,6 +293,12 @@ pub(crate) async fn finish_comparison(
                 return Err(PairingComparisonError::TimedOut);
             }
             Ok(Err(error)) => {
+                // A bad tag from the joiner is its answer: end the session there instead of
+                // leaving it waiting for an authorization that will never come. A peer that
+                // already closed with code 3 needs no answer.
+                if matches!(error, PairingClientError::ComparisonInvalid) {
+                    end_comparison(&endpoint, destination.clone(), &transcript).await;
+                }
                 let error = comparison_exchange_error(error);
                 // One X2 attempt timed out; the session's own deadline still owns the wait.
                 if matches!(error, PairingComparisonError::TimedOut)

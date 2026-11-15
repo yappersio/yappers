@@ -389,7 +389,7 @@ impl PendingDevicePairing {
         let control = Duration::from_millis(PAIRING_SESSION_CONTROL_TTL_MS);
         let authorized = match tokio::time::timeout_at(
             stage_deadline(self.started, self.started, control),
-            self.wait_for(true, true),
+            self.wait_for(true, true, false),
         )
         .await
         .map_err(|_| DevicePairingError::Timeout)??
@@ -525,7 +525,7 @@ impl PendingDevicePairing {
         let wait = async {
             tokio::select! {
                 biased;
-                wait = self.wait_for(false, false) => {
+                wait = self.wait_for(false, false, true) => {
                     match wait.map_err(DevicePairingError::BootstrapEvent)? {
                         PairingWait::Bootstrap(installed) => {
                             Ok(AuthorizedBootstrap::Installed(installed))
@@ -657,11 +657,14 @@ impl PendingDevicePairing {
     }
 
     /// The first event of this session among the bootstrap install, the approver's device-limit
-    /// refusal and, when asked for, the authorization staging and the validation start.
+    /// refusal and, when asked for, the authorization staging, the validation start and the
+    /// comparison ending. A comparison-ended close after the words were confirmed means the
+    /// approver gave up before authorizing, so the joiner must not wait for a bootstrap.
     async fn wait_for(
         &mut self,
         staged: bool,
         validation: bool,
+        comparison: bool,
     ) -> Result<PairingWait, broadcast::error::RecvError> {
         loop {
             tokio::select! {
@@ -684,6 +687,11 @@ impl PendingDevicePairing {
                 event = self.device_limit_refusals.recv() => {
                     if event?.session_id == self.session_id {
                         return Ok(PairingWait::DeviceLimitReached);
+                    }
+                }
+                event = self.comparison_events.recv(), if comparison => {
+                    if let PairingComparisonEvent::Ended(reason) = event? {
+                        return Ok(PairingWait::ComparisonEnded(reason));
                     }
                 }
             }

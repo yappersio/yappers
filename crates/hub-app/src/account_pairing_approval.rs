@@ -320,7 +320,13 @@ impl AccountNetworkSupervisor {
         };
         #[cfg(test)]
         crate::pairing_comparison::record_root_unlock_for_test(transcript.offer.session_id);
-        let root = app.unlock_local_root_platform_user().await?;
+        let root = match app.unlock_local_root_platform_user().await {
+            Ok(root) => root,
+            Err(error) => {
+                end_joiner_comparison(&endpoint, destination.clone(), &transcript).await;
+                return Err(error.into());
+            }
+        };
         let authorizing_app = Arc::clone(&app);
         let authorized = match tokio::task::spawn_blocking(move || {
             let (authorized, root) = authorizing_app
@@ -582,7 +588,7 @@ fn clone_pairing_qr(qr: &PairingQrPayload) -> PairingQrPayload {
 
 /// Tells the joiner this comparison is over, so it does not wait out its session control
 /// window after it latched Confirmed.
-async fn end_joiner_comparison(
+pub(crate) async fn end_joiner_comparison(
     endpoint: &IrohEndpoint,
     destination: IrohEndpointAddr,
     transcript: &PairingPreAuthorizationTranscript,

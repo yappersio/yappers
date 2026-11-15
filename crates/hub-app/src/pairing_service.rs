@@ -268,9 +268,6 @@ struct AuthenticatedPairingHandoff {
     bootstrap_install_event_pending: bool,
     comparison: ComparisonState,
     comparison_watch: watch::Sender<Option<crate::PairingComparisonDecision>>,
-    /// Set once an authorization proposal was answered: a comparison-ended close from here on
-    /// belongs to a dead retry, not to the session that is already being authorized.
-    authorization_staged: bool,
 }
 
 pub struct PairingConfirmationService<E, C> {
@@ -285,6 +282,8 @@ pub struct PairingConfirmationService<E, C> {
     comparison_events: broadcast::Sender<PairingComparisonEvent>,
     #[cfg(test)]
     auto_match_comparison: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(test)]
+    answer_wrong_comparison_tag: Arc<std::sync::atomic::AtomicBool>,
     state: Arc<Mutex<PairingServiceState<E>>>,
     clock: Arc<C>,
 }
@@ -303,6 +302,8 @@ impl<E, C> Clone for PairingConfirmationService<E, C> {
             comparison_events: self.comparison_events.clone(),
             #[cfg(test)]
             auto_match_comparison: Arc::clone(&self.auto_match_comparison),
+            #[cfg(test)]
+            answer_wrong_comparison_tag: Arc::clone(&self.answer_wrong_comparison_tag),
             state: Arc::clone(&self.state),
             clock: Arc::clone(&self.clock),
         }
@@ -329,6 +330,8 @@ impl<E, C> PairingConfirmationService<E, C> {
             comparison_events,
             #[cfg(test)]
             auto_match_comparison: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            #[cfg(test)]
+            answer_wrong_comparison_tag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             state: Arc::new(Mutex::new(PairingServiceState {
                 registry: PairingSessionRegistry::new(),
                 entropy,
@@ -625,7 +628,6 @@ impl<E, C> PairingConfirmationService<E, C> {
             state.authenticated.remove(&session_id);
             return Err(PairingConfirmationServiceError::ExpiredAuthenticatedHandoff);
         }
-        handoff.authorization_staged = true;
         Ok(handoff.claim.renew_for_bootstrap_stage(now.monotonic_ms()))
     }
 
@@ -921,8 +923,11 @@ where
                 end = Some(PairingComparisonEndReason::Repeated);
                 return Err(PairingServiceError::ComparisonEnded);
             };
-            let digest = hub_core::pairing::derive_pairing_transcript_digest(&transcript)
-                .map_err(|_| PairingServiceError::ComparisonInvalid)?;
+            let digest =
+                hub_core::pairing::derive_pairing_transcript_digest(&transcript).map_err(|_| {
+                    end = Some(PairingComparisonEndReason::InvalidProof);
+                    PairingServiceError::ComparisonInvalid
+                })?;
             if approver_reveal.session_id != session_id
                 || approver_reveal.transcript_digest != digest
                 || approver_reveal.role != hub_core::wire::PairingConfirmationRole::APPROVER
@@ -937,7 +942,10 @@ where
                 initiator_nonce,
                 &approver_reveal.nonce,
             )
-            .map_err(|_| PairingServiceError::ComparisonInvalid)?;
+            .map_err(|_| {
+                end = Some(PairingComparisonEndReason::InvalidProof);
+                PairingServiceError::ComparisonInvalid
+            })?;
             let prompt = crate::PairingComparisonPrompt {
                 session_id,
                 words: secret.words(),
@@ -1032,6 +1040,8 @@ where
                         return Err(PairingServiceError::ComparisonEnded);
                     }
                     let answer = joiner_confirmation(&secret, &transcript, confirm.session_id)?;
+                    #[cfg(test)]
+                    let answer = self.maybe_answer_wrong_comparison_tag(answer);
                     handoff.comparison = ComparisonState::Confirmed { secret };
                     state.authenticated.insert(confirm.session_id, handoff);
                     return Ok(hub_net::PairingComparisonAnswer::Confirmed(answer));
@@ -1061,6 +1071,8 @@ where
                     }
                     if local == Some(crate::PairingComparisonDecision::Match) {
                         let answer = joiner_confirmation(&secret, &transcript, confirm.session_id)?;
+                        #[cfg(test)]
+                        let answer = self.maybe_answer_wrong_comparison_tag(answer);
                         handoff.comparison = ComparisonState::Confirmed { secret };
                         state.authenticated.insert(confirm.session_id, handoff);
                         let _ = self
@@ -1133,6 +1145,8 @@ where
                     )?));
                 }
                 let answer = joiner_confirmation(&secret, &transcript, confirm.session_id)?;
+                #[cfg(test)]
+                let answer = self.maybe_answer_wrong_comparison_tag(answer);
                 handoff.comparison = ComparisonState::Confirmed { secret };
                 state.authenticated.insert(confirm.session_id, handoff);
                 let _ = self
@@ -1165,7 +1179,6 @@ where
             .iter()
             .find(|(_, handoff)| {
                 handoff.claim.transcript().challenge.approver_endpoint_id == peer.endpoint_id()
-                    && !handoff.authorization_staged
             })
             .map(|(session_id, _)| *session_id);
         drop(state);
@@ -1313,6 +1326,29 @@ where
                 confirm
             })
             .unwrap()
+    }
+
+    /// Test-only: the next own-tag answer carries a wrong tag, as a faulty joiner would send.
+    #[cfg(test)]
+    pub(crate) fn answer_wrong_comparison_tag_for_test(&self) {
+        self.answer_wrong_comparison_tag
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    fn maybe_answer_wrong_comparison_tag(
+        &self,
+        mut answer: hub_core::pairing::PairingComparisonConfirm,
+    ) -> hub_core::pairing::PairingComparisonConfirm {
+        if self
+            .answer_wrong_comparison_tag
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            let mut tag = *answer.tag.as_bytes();
+            tag[0] ^= 1;
+            answer.tag = hub_core::wire::PairingComparisonTag::from_bytes(tag);
+        }
+        answer
     }
 
     #[cfg(test)]
@@ -1577,7 +1613,6 @@ where
                             }
                         },
                         comparison_watch: watch::channel(None).0,
-                        authorization_staged: false,
                     },
                 );
                 debug_assert!(replaced.is_none());

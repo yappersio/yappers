@@ -440,6 +440,43 @@ async fn joiner_ends_the_session_on_local_mismatch() {
 
 #[tokio::test]
 #[cfg(windows)]
+async fn joiner_ends_the_session_on_a_wrong_commitment_opening() {
+    let fixture = Fixture::new();
+    let (service, peer) = authenticated_service(&fixture).await;
+    let mut events = service.subscribe_comparison_events();
+    let commit = comparison_commit(&fixture.transcript, PairingNonce::from_bytes([0x33; 32]));
+    service
+        .begin_comparison(
+            peer.peer(),
+            commit,
+            PairingExporterSecret::try_from_bytes([72; 32]).unwrap(),
+        )
+        .await
+        .unwrap();
+    // The reveal opens a different nonce than the commitment bound.
+    assert!(matches!(
+        service.finish_comparison(
+            fixture.transcript.offer.session_id,
+            hub_core::pairing::PairingComparisonReveal {
+                version: WireVersion::new(),
+                session_id: fixture.transcript.offer.session_id,
+                transcript_digest: derive_pairing_transcript_digest(&fixture.transcript).unwrap(),
+                role: PairingConfirmationRole::APPROVER,
+                nonce: PairingNonce::from_bytes([0x44; 32]),
+                ext: Default::default(),
+            },
+        ),
+        Err(PairingServiceError::ComparisonInvalid)
+    ));
+    assert_ended(
+        &mut events,
+        crate::pairing_service::PairingComparisonEndReason::InvalidProof,
+    );
+    assert_terminal_replay(&service, fixture.qr_payload());
+}
+
+#[tokio::test]
+#[cfg(windows)]
 async fn joiner_ends_the_session_on_a_second_comparison_commit() {
     let fixture = Fixture::new();
     let (service, peer) = authenticated_service(&fixture).await;

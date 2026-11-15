@@ -109,16 +109,72 @@ impl PairingApproverServer {
                 gate,
             )
             .await?;
-            let received = app
+            let received = match app
                 .pairing_approval()
-                .request_authorization(comparison, node.endpoint(), destination.clone(), transcript)
-                .await?;
-            let prepared_authorization = app
+                .request_authorization(
+                    comparison,
+                    node.endpoint(),
+                    destination.clone(),
+                    transcript.clone(),
+                )
+                .await
+            {
+                Ok(received) => received,
+                Err(error) => {
+                    crate::account_pairing_approval::end_joiner_comparison(
+                        node.endpoint(),
+                        destination.clone(),
+                        &transcript,
+                    )
+                    .await;
+                    return Err(error.into());
+                }
+            };
+            let prepared_authorization = match app
                 .pairing_approval()
-                .prepare_root_authorization(received)?;
+                .prepare_root_authorization(received)
+            {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    if matches!(
+                        error,
+                        PairingApprovalError::Authorization(
+                            crate::pairing_authorization::PairingRootAuthorizationError::DeviceLimitReached { .. }
+                        )
+                    ) {
+                        // P-DEVICE-CAP: the joiner learns the refusal instead of waiting.
+                        let _ = PairingClient::new()
+                            .refuse_for_device_limit(
+                                node.endpoint(),
+                                destination.clone(),
+                                &transcript,
+                            )
+                            .await;
+                    } else {
+                        crate::account_pairing_approval::end_joiner_comparison(
+                            node.endpoint(),
+                            destination.clone(),
+                            &transcript,
+                        )
+                        .await;
+                    }
+                    return Err(error.into());
+                }
+            };
             #[cfg(test)]
             crate::pairing_comparison::record_root_unlock_for_test(session_id);
-            let root = app.unlock_local_root_platform_user().await?;
+            let root = match app.unlock_local_root_platform_user().await {
+                Ok(root) => root,
+                Err(error) => {
+                    crate::account_pairing_approval::end_joiner_comparison(
+                        node.endpoint(),
+                        destination.clone(),
+                        &transcript,
+                    )
+                    .await;
+                    return Err(error.into());
+                }
+            };
             let authorizing_app = Arc::clone(&app);
             let (authorized, root) = tokio::task::spawn_blocking(move || {
                 let approval = authorizing_app.pairing_approval();

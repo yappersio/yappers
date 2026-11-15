@@ -376,6 +376,79 @@ async fn a_dropped_decision_counts_as_a_mismatch() {
 }
 
 #[tokio::test]
+async fn a_wrong_joiner_tag_ends_the_session_on_the_joiner() {
+    let Approver {
+        _directory,
+        app,
+        supervisor,
+        _mailbox,
+    } = Approver::start(0x31).await;
+    let account_id = app.store().local_identity().unwrap().unwrap().account_id();
+    let approver_endpoint =
+        IrohEndpointId::from_bytes(*supervisor.endpoint_addr().unwrap().id.as_bytes());
+    let joiner = Joiner::start().await;
+    let joiner_service = joiner.pending.comparison_service_for_test();
+    let qr = joiner.qr();
+    let device = qr.offer.initiator_device_id;
+    let (gate, answer) = ChannelGate::new();
+    let mut run = JoinerRun::start(joiner.pending);
+    // The joiner's next own tag is wrong; the approver must reject it and end the session.
+    joiner_service.answer_wrong_comparison_tag_for_test();
+    let approval = spawn_approval(supervisor, qr, gate.clone());
+    let _ = run.words().await;
+    let _ = gate.prompt().await;
+    answer.send(PairingComparisonDecision::Match).unwrap();
+    run.answer(PairingComparisonDecision::Match);
+    let (result, supervisor) = approval.await.unwrap();
+    assert!(comparison_rejected(result.unwrap_err()));
+    assert!(
+        yield_until_peer_end(approver_endpoint).await,
+        "the approver must close the joiner with the comparison-ended code"
+    );
+    assert!(matches!(
+        run.finish().await,
+        Err(DevicePairingError::ComparisonRejected)
+    ));
+    assert!(!account_has_device(&app, account_id, device));
+    supervisor.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_root_that_cannot_be_unlocked_after_both_confirmed_ends_the_joiner() {
+    let Approver {
+        _directory,
+        app,
+        supervisor,
+        _mailbox,
+    } = Approver::start_root_closed(0x32).await;
+    let account_id = app.store().local_identity().unwrap().unwrap().account_id();
+    let joiner = Joiner::start().await;
+    let qr = joiner.qr();
+    let device = qr.offer.initiator_device_id;
+    let (gate, answer) = ChannelGate::new();
+    let mut run = JoinerRun::start(joiner.pending);
+    let approval = spawn_approval(supervisor, qr, gate.clone());
+    let _ = run.words().await;
+    let _ = gate.prompt().await;
+    answer.send(PairingComparisonDecision::Match).unwrap();
+    run.answer(PairingComparisonDecision::Match);
+    let (result, supervisor) = approval.await.unwrap();
+    assert!(
+        matches!(result, Err(AccountPairingApprovalError::RootUnlock(_))),
+        "a closed root cannot be unlocked by the approval"
+    );
+    assert!(
+        matches!(
+            run.finish().await,
+            Err(DevicePairingError::ComparisonRejected)
+        ),
+        "the joiner must learn the session ended, not wait out its control window"
+    );
+    assert!(!account_has_device(&app, account_id, device));
+    supervisor.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_reused_code_is_still_refused_after_a_failed_comparison() {
     let Approver {
         _directory,
