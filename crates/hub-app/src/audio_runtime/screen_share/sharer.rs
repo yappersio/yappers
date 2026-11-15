@@ -1086,21 +1086,30 @@ impl ShareHub {
         max_temporal: u8,
         paused: bool,
     ) {
-        let Some((changed, old, generation, placement, feeds)) =
+        let Some((old, generation, placement, feeds, has_low)) =
             self.published.get(&track).map(|sharer| {
-                let old = sharer.encoding.get(&viewer).copied().unwrap_or(0);
-                let changed = old != encoding;
                 (
-                    changed,
-                    old,
+                    sharer.encoding.get(&viewer).copied().unwrap_or(0),
                     sharer.generation,
                     sharer.tree.placement(viewer),
                     !sharer.tree.children_of(Some(viewer)).is_empty(),
+                    sharer.settings.stream.low,
                 )
             })
         else {
             return;
         };
+        // A camera viewer under a relay is fed the low encoding only, so an
+        // ask for main stays at low and gets no Serving{0}.
+        let encoding = if track.is_camera()
+            && has_low
+            && placement.is_some_and(|placement| placement.parent.is_some())
+        {
+            1
+        } else {
+            encoding
+        };
+        let changed = old != encoding;
         let _ = self.with_publication(track, |_, sharer| {
             sharer.encoding.insert(viewer, encoding);
             sharer.max_temporal.insert(viewer, max_temporal);

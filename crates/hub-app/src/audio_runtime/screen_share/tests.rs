@@ -1217,6 +1217,78 @@ async fn an_encoding_switch_resets_the_viewers_origin_window_and_reorder_state()
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_low_camera_viewer_relays_low_frames_and_never_main() {
+    let publisher = Node::new(0, relay(300_000));
+    let low_viewer = Node::new(1, relay(WIDE_UPLOAD));
+    let child = Node::new(2, relay(WIDE_UPLOAD));
+    mesh(&[&publisher, &low_viewer, &child]);
+    let share = publisher
+        .runtime
+        .start(camera_settings(true))
+        .await
+        .expect("the camera starts");
+    let _events = share.events;
+    let mut low_watch = low_viewer.watch_track(&publisher, TrackKind::CAMERA).await;
+    assert!(matches!(
+        next_event(&mut low_watch).await,
+        ViewerEvent::Info(_)
+    ));
+    until_state(&publisher, |state| {
+        state
+            .live
+            .get(&TrackKind::CAMERA)
+            .is_some_and(|live| live.viewers.len() == 1)
+    })
+    .await;
+
+    // The publisher lowers the only viewer to low; it measures the stream
+    // and reports the places it can relay.
+    low_viewer.end_to(&publisher).deliver(camera_subscribe(1));
+    catching_up(&mut low_watch).await;
+    push_camera_frames(&publisher, 1, 0, 60, 0x22, |sequence| {
+        sequence.is_multiple_of(15)
+    })
+    .await;
+    push_camera_frames(&publisher, 0, 0, 60, 0x11, |sequence| {
+        sequence.is_multiple_of(15)
+    })
+    .await;
+    sleep(Duration::from_secs(3)).await;
+
+    let mut child_watch = child.watch_track(&publisher, TrackKind::CAMERA).await;
+    assert!(matches!(
+        next_event(&mut child_watch).await,
+        ViewerEvent::Info(_)
+    ));
+    until_state(&publisher, |state| {
+        state.live.get(&TrackKind::CAMERA).is_some_and(|live| {
+            live.viewers
+                .iter()
+                .any(|viewer| viewer.peer == child.peer && viewer.parent == Some(low_viewer.peer))
+        })
+    })
+    .await;
+
+    let mut first = None;
+    tokio::join!(
+        push_camera_frames(&publisher, 1, 100, 30, 0x22, |sequence| sequence == 100),
+        async {
+            first = Some(next_frame(&mut child_watch).await);
+        }
+    );
+    let first = first.expect("a low frame reaches the child");
+    assert_eq!(first.payload, vec![0x22; 1_000]);
+    for _ in 0..5 {
+        let frame = next_frame(&mut child_watch).await;
+        assert_eq!(
+            frame.payload,
+            vec![0x22; 1_000],
+            "the child gets low frames through its parent, never main"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn eight_live_viewers_with_capacity_eight_get_frames_within_depth_three() {
     let sharer = Node::new(0, relay(WIDE_UPLOAD));
     let viewers: Vec<Node> = (1..=8)

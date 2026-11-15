@@ -8,8 +8,8 @@ use super::*;
 use hub_core::{
     ids::{AudioSessionId, RoomChannelId, RoomId},
     video_media::{
-        ChildAction, StreamChild, StreamParent, StreamRefusal, StreamReport, StreamServing,
-        StreamSubscribe, TrackKind,
+        ChildAction, ReparentReason, StreamChild, StreamParent, StreamRefusal, StreamReport,
+        StreamServing, StreamSubscribe, TrackKind,
     },
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy};
@@ -775,86 +775,167 @@ async fn steady_frames_do_not_rebuild_the_call_metadata() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn camera_intent_refuses_relay_parent_and_child_before_stream_info() {
-    for assign_parent in [false, true] {
-        let mut hub = hub();
-        let root = ControlsOnly::new(2);
-        let relay = ControlsOnly::new(3);
-        hub.link_up(2, root.clone(), false);
-        hub.link_up(3, relay.clone(), false);
-        let info = stream_info();
-        hub.handle_stream_control(
-            2,
-            info_control(hub_core::video_media::TrackKind::CAMERA, info),
-        );
-        let (events, mut received) = mpsc::channel(8);
-        hub.start_watch(
-            1,
-            root.peer.peer,
-            hub_core::video_media::TrackKind::CAMERA,
-            VideoDecoders::H264_ANNEXB,
-            events,
-        )
-        .unwrap();
-        let status = hub.with_watch(1, |hub| hub.watch_status()).unwrap();
-        assert!(status.generation.is_none());
-        if assign_parent {
-            hub.handle_stream_control(
-                2,
-                parent_control(
-                    hub_core::video_media::TrackKind::CAMERA,
-                    StreamParent {
-                        generation: 7,
-                        parent: Some(relay.peer.peer),
-                        depth: 2,
-                    },
-                ),
-            );
-            assert!(hub.subscriptions.is_empty());
-            assert!(matches!(
-                received.try_recv(),
-                Ok(ViewerEvent::Ended(WatchEnd::Unavailable))
-            ));
-        } else {
-            // The REMOVE names another generation, so the answer shows which one was answered.
-            for (generation, action) in [(7, ChildAction::ADD), (9, ChildAction::REMOVE)] {
-                hub.handle_stream_control(
-                    2,
-                    child_control(
-                        hub_core::video_media::TrackKind::CAMERA,
-                        StreamChild {
-                            generation,
-                            child: relay.peer.peer,
-                            action,
-                        },
-                    ),
-                );
+async fn camera_intent_ignores_a_parent_before_info_and_refuses_a_relay_parent_while_main() {
+    let mut hub = hub();
+    let root = ControlsOnly::new(2);
+    let relay = ControlsOnly::new(3);
+    hub.link_up(2, root.clone(), false);
+    hub.link_up(3, relay.clone(), false);
+    let camera = hub_core::video_media::TrackKind::CAMERA;
+    let (events, mut received) = mpsc::channel(8);
+    hub.start_watch(
+        1,
+        root.peer.peer,
+        camera,
+        VideoDecoders::H264_ANNEXB,
+        events,
+    )
+    .unwrap();
+
+    // Before the stream info names a generation, a parent is ignored: it
+    // belongs to no placement this watch knows.
+    hub.handle_stream_control(
+        2,
+        parent_control(
+            camera,
+            StreamParent {
+                generation: 7,
+                parent: Some(relay.peer.peer),
+                depth: 2,
+            },
+        ),
+    );
+    settle().await;
+    assert!(received.try_recv().is_err(), "the watch does not end");
+    assert_eq!(hub.subscriptions.len(), 1);
+
+    // The camera's intent is main before any Serving: its ADD is refused.
+    hub.handle_stream_control(
+        2,
+        child_control(
+            camera,
+            StreamChild {
+                generation: 7,
+                child: relay.peer.peer,
+                action: ChildAction::ADD,
+            },
+        ),
+    );
+    settle().await;
+    let removes: Vec<_> = root
+        .received
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|control| match control {
+            StreamControl::Child { child, .. } if child.action == ChildAction::REMOVE => {
+                Some(*child)
             }
-            settle().await;
-            // Only the ADD is answered: a REMOVE coming back is never reflected again.
-            let received = root.received.lock().unwrap();
-            let children: Vec<_> = received
-                .iter()
-                .filter_map(|control| match control {
-                    StreamControl::Child { child, .. } => Some(*child),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(children.len(), 1);
-            assert_eq!(children[0].child, relay.peer.peer);
-            assert_eq!(children[0].action, ChildAction::REMOVE);
-            assert_eq!(children[0].generation, 7);
-            drop(received);
-            assert!(!hub.subscriptions_link_wants().contains(&relay.peer.peer));
-        }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(removes.len(), 1);
+    assert_eq!(removes[0].child, relay.peer.peer);
+    assert!(
+        hub.link_of(relay.peer.peer)
+            .unwrap()
+            .mux
+            .as_ref()
+            .is_none_or(|mux| !mux.has_lane(LaneKey::relayed(root.peer.peer, camera, 0)))
+    );
+
+    hub.handle_stream_control(2, info_control(camera, stream_info()));
+    hub.handle_stream_control(
+        2,
+        parent_control(
+            camera,
+            StreamParent {
+                generation: 7,
+                parent: Some(relay.peer.peer),
+                depth: 2,
+            },
+        ),
+    );
+    settle().await;
+    // Still served main: the viewer asks for another parent and stays.
+    let reparent = root
+        .received
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|control| match control {
+            StreamControl::Reparent { reparent, .. } => Some(*reparent),
+            _ => None,
+        })
+        .expect("the viewer asks to leave the relay");
+    assert_eq!(reparent.parent, relay.peer.peer);
+    assert_eq!(reparent.reason, ReparentReason::REFUSED);
+    assert_eq!(hub.subscriptions.len(), 1);
+    while let Ok(event) = received.try_recv() {
         assert!(
-            hub.link_of(relay.peer.peer)
-                .unwrap()
-                .mux
-                .as_ref()
-                .is_none_or(|mux| !mux.has_lane(LaneKey::relayed(root.peer.peer, TRACK, 0)))
+            !matches!(event, ViewerEvent::Ended(_)),
+            "the watch does not end"
         );
     }
+
+    // Served low, the same relay parent is accepted, and its child too.
+    hub.handle_stream_control(
+        2,
+        StreamControl::Serving {
+            track: camera,
+            serving: StreamServing {
+                generation: 7,
+                encoding: Some(1),
+                reason: StreamServing::RELAY_BUDGET,
+                ext: Default::default(),
+            },
+        },
+    );
+    hub.handle_stream_control(
+        2,
+        parent_control(
+            camera,
+            StreamParent {
+                generation: 7,
+                parent: Some(relay.peer.peer),
+                depth: 2,
+            },
+        ),
+    );
+    settle().await;
+    let status = hub.with_watch(1, |hub| hub.watch_status()).unwrap();
+    assert_eq!(
+        status.parent,
+        Some(crate::audio_runtime::screen_share::WatchParent::Relay(
+            relay.peer.peer
+        ))
+    );
+    assert_eq!(status.depth, Some(2));
+    while let Ok(event) = received.try_recv() {
+        assert!(
+            !matches!(event, ViewerEvent::Ended(_)),
+            "the watch still does not end"
+        );
+    }
+
+    hub.handle_stream_control(
+        2,
+        child_control(
+            camera,
+            StreamChild {
+                generation: 7,
+                child: relay.peer.peer,
+                action: ChildAction::ADD,
+            },
+        ),
+    );
+    settle().await;
+    assert!(
+        hub.subscriptions
+            .get(&(root.peer.peer, camera))
+            .is_some_and(|viewer| viewer.children.contains(&relay.peer.peer)),
+        "a low camera viewer relays its child"
+    );
 }
 
 #[tokio::test(start_paused = true)]

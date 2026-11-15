@@ -871,16 +871,22 @@ impl ShareHub {
         let Some(viewer) = self.focus.as_ref() else {
             return;
         };
-        if viewer.is_camera() && (parent.parent.is_some() || parent.depth != 1) {
-            let _ = self.stop_focused(WatchEnd::Unavailable);
-            return;
-        }
         if viewer.generation() != Some(parent.generation) {
             return;
         }
         // A depth past the tree's product limit is clamped to it; zero is no
         // placement at all and is ignored.
         if parent.depth == 0 {
+            return;
+        }
+        // A camera served main never relays, so a relay parent cannot feed
+        // it; one served low is fed like a screen viewer. Before the stream
+        // info names a generation the check above ignores the control.
+        if viewer.is_camera()
+            && viewer.encoding == 0
+            && let Some(relay) = parent.parent
+        {
+            self.ask_reparent(relay, ReparentReason::REFUSED);
             return;
         }
         let parent = StreamParent {
