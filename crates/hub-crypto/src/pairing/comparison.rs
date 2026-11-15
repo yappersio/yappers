@@ -16,10 +16,40 @@ use hub_core::{
 };
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-use crate::{CryptoError, PairingExporterSecret};
+use crate::{CryptoError, EntropySource, PairingExporterSecret};
 
 /// The exact number of words both people compare.
 pub const PAIRING_COMPARISON_WORDS: usize = 4;
+
+/// The 2048-word list the comparison words come from, for the D2 decoys.
+#[must_use]
+pub fn pairing_comparison_word_list() -> &'static [&'static str; 2048] {
+    bip39::Language::English.word_list()
+}
+
+/// Draws three decoys for one shown approval from the same word list, none of them a real
+/// word and none repeated. The random order of the seven candidates is the UI's.
+pub fn pairing_comparison_decoys<E: EntropySource>(
+    words: &[&str; PAIRING_COMPARISON_WORDS],
+    entropy: &mut E,
+) -> Result<[&'static str; 3], CryptoError> {
+    let list = pairing_comparison_word_list();
+    let mut decoys = ["", "", ""];
+    for slot in 0..decoys.len() {
+        loop {
+            let mut bytes = [0_u8; 8];
+            entropy.fill(&mut bytes)?;
+            // 2^64 is a multiple of 2048, so the draw is uniform.
+            let candidate = list[(u64::from_be_bytes(bytes) % list.len() as u64) as usize];
+            let repeated = decoys[..slot].contains(&candidate);
+            if !words.contains(&candidate) && !repeated {
+                decoys[slot] = candidate;
+                break;
+            }
+        }
+    }
+    Ok(decoys)
+}
 
 const COMMITMENT_CONTEXT: &str = "hub.pairing-comparison-commitment.v1";
 const COMMIT_DIGEST_CONTEXT: &str = "hub.pairing-comparison-commit-digest.v1";
@@ -743,6 +773,33 @@ mod tests {
             secret.verify_confirmation(PairingConfirmationRole::INITIATOR, &transcript, &approver),
             Err(CryptoError::PairingComparisonFailed)
         );
+    }
+
+    #[test]
+    fn comparison_decoys_are_three_distinct_words_outside_the_real_four() {
+        let transcript = transcript();
+        let (exporter, commit, initiator_nonce, approver_nonce) = vector(&transcript);
+        let words = secret(
+            &transcript,
+            &exporter,
+            &commit,
+            initiator_nonce,
+            approver_nonce,
+        )
+        .words();
+        let mut entropy = PatternEntropy(7);
+        for _ in 0..32 {
+            let decoys = pairing_comparison_decoys(&words, &mut entropy).unwrap();
+            assert_eq!(decoys.len(), 3);
+            for (index, decoy) in decoys.iter().enumerate() {
+                assert!(!words.contains(decoy), "a decoy must not be a real word");
+                assert!(
+                    !decoys[..index].contains(decoy),
+                    "the three decoys must be distinct"
+                );
+                assert!(pairing_comparison_word_list().contains(decoy));
+            }
+        }
     }
 
     #[test]
