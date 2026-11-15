@@ -609,6 +609,24 @@ impl GovernanceEvaluator {
         }
     }
 
+    /// The graph numbers of the present records, for the past-walk test.
+    #[cfg(test)]
+    pub(crate) fn present_records(&self) -> Vec<usize> {
+        self.graph
+            .by_id
+            .values()
+            .copied()
+            .filter(|node| self.graph.nodes[*node].is_present())
+            .collect()
+    }
+
+    /// Whether the bounded past walk answers as the full walk for `node` and
+    /// `other`, for the equality test.
+    #[cfg(test)]
+    pub(crate) fn past_walk_agrees(&self, node: usize, other: usize) -> bool {
+        self.graph.in_past(node, other) == self.graph.in_past_oracle(node, other)
+    }
+
     /// The frontier memory this evaluation keeps, by record kind, for the
     /// ignored scale benches.
     #[cfg(test)]

@@ -7680,6 +7680,79 @@ fn the_scale_fixtures_keep_their_verdicts() {
     }
 }
 
+/// The ownership `Story` of `t14b`: two handovers and a disputed first link.
+fn ownership_story_fixture() -> Vec<GovernanceInput> {
+    let cast = cast();
+    let mut story = Story::new(&cast, 6320, member_bits());
+    let (member, third) = join_both(&mut story);
+    let first = story.hand_over(0, 2, MEMBER, member, vec![member, third]);
+    story.hand_over(2, 4, THIRD, third, vec![first]);
+    let forged = story.offer(3, OWNER, story.genesis, vec![first]);
+    story.accept_offer(1, forged, vec![forged]);
+    story.inputs()
+}
+
+/// The seeded-stub story of
+/// [`checkpoint_recomputation_through_a_stub_keeps_original_evidence_and_excludes_future`]
+/// without the pruned record, and a seeder for that record's stub.
+fn seeded_stub_fixture() -> (Vec<GovernanceInput>, impl Fn(&mut GovernanceEvaluator)) {
+    let cast = cast();
+    let mut story = Story::new(&cast, 187, member_bits());
+    let (_, _) = join_both(&mut story);
+    let (channel, creation) = story.create_channel_with_icon(0, None);
+    let renamed = story.rename_channel(0, channel, vec![creation]);
+    let crown = RoomIconId::new("crown".to_string()).unwrap();
+    let crowned = story.set_channel_icon(0, channel, Some(crown), vec![renamed]);
+    let renamed_again = story.rename_channel(0, channel, vec![crowned]);
+    story.set_channel_icon(0, channel, None, vec![renamed_again]);
+    let inputs = story.inputs();
+    let stub = evaluate(&inputs).stub(renamed).unwrap();
+    let stubs = BTreeMap::from([(renamed, stub)]);
+    let kept = inputs
+        .into_iter()
+        .filter(|input| input.operation.unsigned.operation_id != renamed)
+        .collect();
+    (kept, move |evaluator: &mut GovernanceEvaluator| {
+        evaluator.seed_stubs(stubs.clone());
+    })
+}
+
+/// Asserts the bounded walk answers as the oracle for every ordered pair of
+/// present records, in forward and reversed arrival order.
+fn assert_bounded_past_agrees(inputs: &[GovernanceInput], seed: impl Fn(&mut GovernanceEvaluator)) {
+    let room = inputs[0].operation.unsigned.id_body.scope.room_id;
+    for reverse in [false, true] {
+        let mut evaluator = GovernanceEvaluator::new(room, NOW_MS);
+        seed(&mut evaluator);
+        let mut arrival = inputs.to_vec();
+        if reverse {
+            arrival.reverse();
+        }
+        evaluator.insert(arrival);
+        let present = evaluator.present_records();
+        for &node in &present {
+            for &other in &present {
+                assert!(
+                    evaluator.past_walk_agrees(node, other),
+                    "reverse={reverse}: {node} in the past of {other}"
+                );
+            }
+        }
+    }
+}
+
+/// The bounded past walk answers exactly as the full walk on a truncated-clock
+/// story, a seeded-stub story and an ownership story.
+#[test]
+fn the_bounded_past_walk_answers_as_the_full_walk() {
+    let truncated = truncated_clock_fixture();
+    assert_bounded_past_agrees(&truncated, |_| {});
+    let (stubbed, seed_stubs) = seeded_stub_fixture();
+    assert_bounded_past_agrees(&stubbed, seed_stubs);
+    let ownership = ownership_story_fixture();
+    assert_bounded_past_agrees(&ownership, |_| {});
+}
+
 #[path = "join_link_tests.rs"]
 mod join_link_tests;
 

@@ -1557,14 +1557,42 @@ impl Graph {
 
     /// Whether `other` lies in `node`'s causal past in its own scope: the
     /// fallback for a truncated clock that omits `other`'s chain (erratum
-    /// E10), which walks until it meets `other` or runs out.
+    /// E10), walking only records deeper than `other`: one no deeper never
+    /// rests on it.
     pub(super) fn in_past(&self, node: NodeId, other: NodeId) -> bool {
+        let floor = self.nodes[other].depth;
+        if node == other || self.nodes[node].depth <= floor {
+            return false;
+        }
         let mut visited = BTreeSet::new();
         let mut stack = vec![node];
         while let Some(current) = stack.pop() {
             #[cfg(test)]
             self.ancestry_walk_visits
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if current == other && current != node {
+                return true;
+            }
+            if visited.insert(current) && (current == node || self.nodes[current].depth > floor) {
+                if self
+                    .stub_edges(current)
+                    .any(|stub| self.stub_holds(stub, other))
+                {
+                    return true;
+                }
+                stack.extend(self.walk_edges(current));
+            }
+        }
+        false
+    }
+
+    /// Test oracle for [`Graph::in_past`]: the full causal-past walk it ran
+    /// before the depth bound.
+    #[cfg(test)]
+    pub(super) fn in_past_oracle(&self, node: NodeId, other: NodeId) -> bool {
+        let mut visited = BTreeSet::new();
+        let mut stack = vec![node];
+        while let Some(current) = stack.pop() {
             if current == other && current != node {
                 return true;
             }
