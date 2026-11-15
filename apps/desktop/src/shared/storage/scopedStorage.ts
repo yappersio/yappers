@@ -202,6 +202,15 @@ export function accountDatabaseName(name: string): string {
   return `${name}@${activeSlot}`;
 }
 
+/**
+ * Opens the open account's IndexedDB database called `name` at `version`;
+ * `null` where the page has no IndexedDB. Throws before the first bind.
+ */
+export function openAccountDatabase(name: string, version: number): IDBOpenDBRequest | null {
+  const factory = rawIndexedDb();
+  return factory === null ? null : factory.open(accountDatabaseName(name), version);
+}
+
 /** Removes every `a.<slot>.` key of a slot not in `known`; answers the slots it found. */
 function sweepKeys(storage: Storage | null, known: ReadonlySet<string>, found: Set<string>): void {
   if (storage === null) return;

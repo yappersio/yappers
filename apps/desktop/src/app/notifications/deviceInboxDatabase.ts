@@ -1,9 +1,16 @@
-/** Account-scoped device storage. Items never use localStorage or an account-synced document. */
+/** The open account's inbox on this device: an IndexedDB database of its own, never synced. */
+import { DEVICE_INBOX_DATABASE, openAccountDatabase } from "../../shared/storage/scopedStorage";
+
 let opening: Promise<IDBDatabase> | null = null;
 function database(): Promise<IDBDatabase> {
   if (opening) return opening;
   opening = new Promise((resolve, reject) => {
-    const request = indexedDB.open("yappers-device-inbox", 1);
+    const request = openAccountDatabase(DEVICE_INBOX_DATABASE, 1);
+    if (request === null) {
+      opening = null;
+      reject(new Error("inbox_storage_unavailable"));
+      return;
+    }
     request.onupgradeneeded = () => request.result.createObjectStore("accounts");
     request.onsuccess = () => {
       const db = request.result;

@@ -1,11 +1,12 @@
 // This device's interface-sound choices (test round 1, T47): whether the short cues that answer
-// the person's own actions play, how loud, and whether every button click taps. Device-local like
-// the notification preferences, and a document of its own, so neither reads the other's: one
-// strict JSON document in `hub.interface-sounds.v1`, read synchronously when this module loads
-// and written on every change. Nothing is stored per account or synced.
+// the person's own actions play, how loud, and whether every button click taps. Kept in the open
+// account's storage like the notification preferences, and a document of its own, so neither
+// reads the other's: one strict JSON document in `hub.interface-sounds.v1`, read synchronously
+// when this module loads and written on every change. Nothing is synced.
 
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
+import { accountStorage } from "../../shared/storage/scopedStorage";
 
 const UI_SOUND_PREFERENCES_VERSION = 1;
 export const UI_SOUND_PREFERENCES_STORAGE_KEY = "hub.interface-sounds.v1";
@@ -124,13 +125,7 @@ export function createUISoundPreferencesStore(
 }
 
 export const uiSoundPreferencesStore: UISoundPreferencesStore = createUISoundPreferencesStore(
-  () => {
-    try {
-      return typeof window === "undefined" ? null : window.localStorage;
-    } catch {
-      return null;
-    }
-  },
+  () => accountStorage,
 );
 
 export function useUISoundPreferences<Selected>(

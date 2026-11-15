@@ -1,9 +1,8 @@
 // This device's notification preferences (plan slice T5): whether desktop notifications and sounds
 // are on, the sounds' volume, whether a notification shows the message text, Do Not Disturb, and
-// which Spaces and channels the device has muted. Device-local, like the appearance document and
-// the Space art: one strict JSON document in `hub.notifications.v1`, read synchronously when this
-// module loads and written on every change. Nothing is stored per account or synced (a mute names
-// Space and channel ids, which no two accounts share). The appearance document itself stays frozen
+// which Spaces and channels the device has muted. Kept in the open account's storage, like the
+// appearance document and the Space art: one strict JSON document in `hub.notifications.v1`, read
+// synchronously when this module loads and written on every change. Nothing is synced. The appearance document itself stays frozen
 // at version 1 and is mirrored by `public/boot-appearance.js`, so these preferences are a sibling
 // document with the same kind of store, not new fields on that one.
 
@@ -22,6 +21,7 @@ import {
   timedMuteActive,
   type MutedUntil,
 } from "./muteUntil";
+import { accountStorage } from "../../shared/storage/scopedStorage";
 
 const NOTIFICATION_PREFERENCES_VERSION = 1;
 export const NOTIFICATION_PREFERENCES_STORAGE_KEY = "hub.notifications.v1";
@@ -387,13 +387,7 @@ function sameEnds(left: MutedUntil, right: MutedUntil): boolean {
   return keys.length === Object.keys(right).length && keys.every((key) => left[key] === right[key]);
 }
 
-export const notificationPreferencesStore = createNotificationPreferencesStore(() => {
-  try {
-    return typeof window === "undefined" ? null : window.localStorage;
-  } catch {
-    return null;
-  }
-});
+export const notificationPreferencesStore = createNotificationPreferencesStore(() => accountStorage);
 
 export function useNotificationPreferences<Selected>(
   selector: (state: NotificationPreferencesState) => Selected,
