@@ -7475,30 +7475,43 @@ fn measure_five_thousand_member_fallbacks_and_frontier_memory() {
 
 /// N6 measurement: checkpoints over a Space's life, each one judged by the
 /// latest-checkpoint rule, which scans every earlier checkpoint of its subject.
-/// Ignored by default; prints the scan, walk and replay counts at three
-/// checkpoint counts and the frontier bytes the checkpoints keep.
+/// The fixture is built through one incremental evaluator, so its construction
+/// costs one judgment per record rather than a fresh history replay per
+/// checkpoint; the timed evaluation below is still a cold one. Ignored by
+/// default; prints the scan, walk and replay counts at three checkpoint counts
+/// and the frontier bytes the checkpoints keep.
 #[test]
 #[ignore = "opt-in measurement: signs up to 40 checkpoints and 10,240 invites"]
 fn measure_checkpoint_scan_cost_over_a_space_life() {
     for checkpoints in [10_usize, 20, 40] {
         let fixture_started = std::time::Instant::now();
         let cast = cast();
-        let mut story = Story::new(&cast, 86, member_bits());
-        let mut last = story.genesis;
+        let mut story = SignedPermissionStory::new(&cast, 86, member_bits());
+        let mut last = story.story.genesis;
         let mut previous = None;
         let mut ids = Vec::with_capacity(checkpoints);
         for round in 0..checkpoints {
             for index in 0..256_u32 {
                 let mut target = [0xf1; 32];
                 target[..4].copy_from_slice(&(round as u32 * 256 + index).to_be_bytes());
-                last = story.invite(0, AccountId::from_bytes(target), vec![last]);
+                let action = RoomTargetInviteAction {
+                    version: WireVersion::new(),
+                    target_account_id: AccountId::from_bytes(target),
+                    invite_nonce: story.story.builder.nonce(),
+                    expires_at_ms: default_room_target_invite_expiry(story.story.builder.clock())
+                        .unwrap(),
+                    ext: Default::default(),
+                };
+                let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
+                story.parents = Some(vec![last]);
+                last = story.control(0, None, control);
             }
-            let digest = evaluate(&story.inputs())
-                .checkpoint_digest_at(story.space(), &[last])
+            let digest = story
+                .evaluator
+                .checkpoint_digest_at(story.story.space(), &[last])
                 .unwrap();
-            story.tick();
-            let checkpoint =
-                story.space_record(0, &checkpoint_control(&digest, previous), vec![last]);
+            story.parents = Some(vec![last]);
+            let checkpoint = story.control(0, None, checkpoint_control(&digest, previous));
             previous = Some(checkpoint);
             ids.push(checkpoint);
             eprintln!(
@@ -7507,8 +7520,15 @@ fn measure_checkpoint_scan_cost_over_a_space_life() {
                 fixture_started.elapsed()
             );
         }
+        let inputs: Vec<GovernanceInput> = story
+            .story
+            .history()
+            .iter()
+            .cloned()
+            .map(|operation| GovernanceInput::from_operation(Arc::new(operation)).unwrap())
+            .collect();
         let started = std::time::Instant::now();
-        let evaluator = evaluate(&story.inputs());
+        let evaluator = evaluate(&inputs);
         for id in &ids {
             let _ = verdict(&evaluator, *id);
         }
