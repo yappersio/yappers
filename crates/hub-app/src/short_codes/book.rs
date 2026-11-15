@@ -75,6 +75,14 @@ pub(super) fn encode_book(book: &ShortCodeBook) -> Zeroizing<Vec<u8>> {
                 }
                 None => bytes.push(0),
             }
+            match &friend.member {
+                Some(member) => {
+                    bytes.push(1);
+                    bytes.extend_from_slice(&member.secret);
+                    bytes.extend_from_slice(&member.sealed_at_ms.to_be_bytes());
+                }
+                None => bytes.push(0),
+            }
             match &friend.short {
                 Some(short) => {
                     bytes.push(1);
@@ -134,6 +142,14 @@ pub(super) fn decode_book(bytes: &[u8]) -> Option<ShortCodeBook> {
         } else {
             None
         };
+        let member = if reader.flag()? {
+            Some(MemberCode {
+                secret: reader.array::<SHORT_CODE_SECRET_BYTES>()?,
+                sealed_at_ms: u64::from_be_bytes(reader.array::<8>()?),
+            })
+        } else {
+            None
+        };
         let short = if reader.flag()? {
             Some(reader.short()?)
         } else {
@@ -143,6 +159,7 @@ pub(super) fn decode_book(bytes: &[u8]) -> Option<ShortCodeBook> {
             ticket,
             label: Some(label.to_owned()).filter(|label| !label.is_empty()),
             permanent,
+            member,
             short,
         });
     }

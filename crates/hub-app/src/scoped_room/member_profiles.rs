@@ -120,7 +120,10 @@ use std::{
 use hub_core::{
     domain::ProfileSmallAvatar,
     ids::{AccountId, CiphertextBlobHash, ContentId, RoomId, RoomOperationId, RoomScopeId},
-    limits::{ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED, ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS},
+    limits::{
+        ALLOWED_CLOCK_SKEW_MS, ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED,
+        ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS,
+    },
     profile_avatar::inspect_small_avatar,
     room_member_profile_card::{
         MemberCardExt, MemberPhoto, RoomMemberProfileCard, RoomMemberProfileCardUnsigned,
@@ -659,17 +662,21 @@ impl SessionMemberProfiles {
         );
         if self.peer != self.local_account_id {
             let profiles = self.app.scoped_room_runtime.member_profiles();
-            let (held_manifest_generation, held_revision) =
-                profiles.with_held(&self.app, self.room_id, |names| {
-                    names.by_account.get(&self.peer).map_or((0, 0), |name| {
-                        (name.manifest_generation, name.profile_revision)
+            let (held_manifest_generation, held_revision, held_invite_sealed_at_ms) = profiles
+                .with_held(&self.app, self.room_id, |names| {
+                    names.by_account.get(&self.peer).map_or((0, 0, 0), |name| {
+                        (
+                            name.manifest_generation,
+                            name.profile_revision,
+                            name.invite.map_or(0, |invite| invite.sealed_at_ms),
+                        )
                     })
                 });
             let wanted = RoomScopedWantedCards::new(vec![RoomScopedWantedCard {
                 account_id: self.peer,
                 held_manifest_generation,
                 held_revision,
-                held_invite_sealed_at_ms: 0,
+                held_invite_sealed_at_ms,
             }]);
             if let Ok(wanted) = wanted {
                 frames.push(profile_frame(RoomScopedFrameKind::MemberCardsRequest {
@@ -706,6 +713,7 @@ impl SessionMemberProfiles {
         }
         let profiles = self.app.scoped_room_runtime.member_profiles();
         let now = Instant::now();
+        let invite_now = presence_now_ms();
         let mut space: Option<Option<Arc<GovernanceState>>> = None;
         let mut stored = Vec::new();
         let mut forward = Vec::new();
@@ -713,6 +721,15 @@ impl SessionMemberProfiles {
         for card in cards {
             let unsigned = &card.unsigned;
             if unsigned.room_id != self.room_id || unsigned.account_id == self.local_account_id {
+                continue;
+            }
+            // #150: a card whose invite is sealed further ahead than the
+            // allowed clock skew is neither stored nor forwarded.
+            if unsigned.ext.invite.is_some_and(|invite| {
+                invite_now.is_none_or(|now_ms| {
+                    invite.sealed_at_ms > now_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS)
+                })
+            }) {
                 continue;
             }
             let state_of_space =
@@ -751,6 +768,11 @@ impl SessionMemberProfiles {
                     if !profiles.was_asked(self.room_id, unsigned.account_id, now) {
                         forward.push(card);
                     }
+                }
+                // #150: a newer invite on the same revision is kept for the
+                // pull and the next greeting, never re-broadcast to a Space.
+                Ok(RoomScopedMemberProfilePut::StoredInviteOnly) => {
+                    profiles.note_stored(unsigned);
                 }
                 Ok(RoomScopedMemberProfilePut::Unchanged) => {}
                 Err(error) => {
@@ -810,8 +832,15 @@ impl SessionMemberProfiles {
                             .by_account
                             .get(&wanted.account_id)
                             .is_some_and(|name| {
-                                (name.manifest_generation, name.profile_revision)
-                                    > (wanted.held_manifest_generation, wanted.held_revision)
+                                (
+                                    name.manifest_generation,
+                                    name.profile_revision,
+                                    name.invite.map_or(0, |invite| invite.sealed_at_ms),
+                                ) > (
+                                    wanted.held_manifest_generation,
+                                    wanted.held_revision,
+                                    wanted.held_invite_sealed_at_ms,
+                                )
                             })
                 })
                 .map(|wanted| wanted.account_id)
@@ -833,9 +862,14 @@ impl SessionMemberProfiles {
             && (
                 card.unsigned.manifest_generation,
                 card.unsigned.profile_revision,
+                card.unsigned
+                    .ext
+                    .invite
+                    .map_or(0, |invite| invite.sealed_at_ms),
             ) > (
                 own_wanted.held_manifest_generation,
                 own_wanted.held_revision,
+                own_wanted.held_invite_sealed_at_ms,
             )
         {
             cards.push(card);
@@ -1034,7 +1068,11 @@ impl ScopedRoomUseCases {
                         .by_account
                         .get(account_id)
                         .map_or(0, |name| name.profile_revision),
-                    held_invite_sealed_at_ms: 0,
+                    held_invite_sealed_at_ms: names
+                        .by_account
+                        .get(account_id)
+                        .and_then(|name| name.invite)
+                        .map_or(0, |invite| invite.sealed_at_ms),
                 })
                 .collect()
         });
@@ -1600,7 +1638,7 @@ pub(super) fn clear(app: &HubApp, room_id: RoomId) {
 /// card"); `None` without a profile, a clock or an authority, or when the
 /// profile's name makes no valid card. A photo that is no small avatar -- a
 /// sibling device's of another build, say -- is left out, not the card.
-fn local_card(
+pub(super) fn local_card(
     app: &Arc<HubApp>,
     room_id: RoomId,
     device: &DeviceKeyBundle,
@@ -1638,6 +1676,14 @@ fn local_card(
         issued_at_ms: now_ms,
         ext: MemberCardExt {
             photo,
+            // Owner decision 2026-11-14 (#150): when the account takes no
+            // friend requests from members of its Spaces, the card carries no
+            // code at all rather than showing the setting.
+            invite: app
+                .friend_request_sources()
+                .from_spaces
+                .then(|| app.short_codes().current_member_invite().ok().flatten())
+                .flatten(),
             ..MemberCardExt::default()
         },
     });
@@ -1760,6 +1806,7 @@ mod tests {
             profile_revision: 1,
             display_name: "name".to_owned(),
             photo,
+            invite: None,
         };
         names.insert(row(account(1), Some(photo)));
         names.insert(row(account(2), Some(photo)));
@@ -1783,6 +1830,7 @@ mod tests {
             profile_revision: 1,
             display_name: name.to_owned(),
             photo: None,
+            invite: None,
         };
         names.insert(row(1, "Caner MacBook"));
         names.insert(row(2, "Mac Mac"));
@@ -1832,6 +1880,7 @@ mod tests {
                 profile_revision: 1,
                 display_name: "Caner".to_owned(),
                 photo: None,
+                invite: None,
             });
             names.search("can", None, 10, 40);
             assert!(names.by_word.is_some(), "the search built the index");
@@ -1873,6 +1922,7 @@ mod tests {
             profile_revision: 1,
             display_name: "Aydın İlker".into(),
             photo: None,
+            invite: None,
         });
         assert_eq!(names.search("AYDIN", None, 1, 4).accounts, vec![account(1)]);
         assert_eq!(names.search("İLK", None, 1, 4).accounts, vec![account(1)]);
