@@ -298,19 +298,138 @@ impl Store {
         Ok(())
     }
 
-    /// #182: writes `row` and its share-decision log entry in one commit.
-    pub fn put_dm_history_share_incoming_with_decision(
+    /// #182: adopts `grant` as the row this device serves, in one write that refuses a row
+    /// already declined, stopped or served for this grant. A row of another request is
+    /// replaced by a fresh one, never by copying its days or receipt.
+    pub fn begin_dm_history_share_serving(
+        &self,
+        account_id: AccountId,
+        grant: &SignedDmHistoryShareGrant,
+        now_ms: u64,
+    ) -> Result<(), crate::MessageArchiveStoreError> {
+        let unsigned = &grant.unsigned;
+        let write = crate::durable_write(&self.database())?;
+        let key = share_key(account_id, unsigned.requester_account_id);
+        let mut table = write.open_table(schema::DM_HISTORY_SHARE_INCOMING)?;
+        let existing = table
+            .get(key.as_slice())?
+            .map(|value| decode_incoming(account_id, unsigned.requester_account_id, value.value()))
+            .transpose()?;
+        let mut row = match existing {
+            Some(row) if row.request_id == unsigned.grant_id => {
+                if matches!(
+                    row.state,
+                    IncomingShareState::Declined
+                        | IncomingShareState::Stopped
+                        | IncomingShareState::Served
+                ) {
+                    return Err(crate::MessageArchiveStoreError::ChangeRefused);
+                }
+                row
+            }
+            _ => IncomingShare {
+                account_id,
+                peer_account_id: unsigned.requester_account_id,
+                request_id: unsigned.grant_id,
+                days: 0,
+                requester_device_id: unsigned.requester_device_id,
+                requester_device_generation: unsigned.requester_device_generation,
+                received_at_ms: now_ms,
+                state: IncomingShareState::Serving,
+                decided_at_ms: None,
+                grant_expires_at_ms: Some(unsigned.expires_at_ms),
+            },
+        };
+        row.request_id = unsigned.grant_id;
+        row.requester_device_id = unsigned.requester_device_id;
+        row.requester_device_generation = unsigned.requester_device_generation;
+        row.state = IncomingShareState::Serving;
+        row.grant_expires_at_ms = Some(unsigned.expires_at_ms);
+        table.insert(key.as_slice(), encode_incoming(&row)?.as_slice())?;
+        drop(table);
+        write.commit()?;
+        Ok(())
+    }
+
+    /// #182: marks this grant served only from its own `Serving` row, in the same write that
+    /// reads it. Any other row, grant or state is left unchanged.
+    pub fn mark_dm_history_share_served(
+        &self,
+        account_id: AccountId,
+        peer_account_id: AccountId,
+        grant_id: [u8; 16],
+    ) -> Result<bool, crate::MessageArchiveStoreError> {
+        let write = crate::durable_write(&self.database())?;
+        let key = share_key(account_id, peer_account_id);
+        let mut table = write.open_table(schema::DM_HISTORY_SHARE_INCOMING)?;
+        let Some(mut row) = table
+            .get(key.as_slice())?
+            .map(|value| decode_incoming(account_id, peer_account_id, value.value()))
+            .transpose()?
+        else {
+            return Ok(false);
+        };
+        if row.request_id != grant_id || row.state != IncomingShareState::Serving {
+            return Ok(false);
+        }
+        row.state = IncomingShareState::Served;
+        table.insert(key.as_slice(), encode_incoming(&row)?.as_slice())?;
+        drop(table);
+        write.commit()?;
+        Ok(true)
+    }
+
+    /// #182: declines a request that is still `Pending`, writing the row and its share-decision
+    /// log entry in the same commit that makes the check.
+    pub fn decline_dm_history_share_request(
         &self,
         row: &IncomingShare,
         decision: &DmHistoryShareDecision,
     ) -> Result<(), crate::MessageArchiveStoreError> {
+        self.write_incoming_with_decision(row, decision, |stored| {
+            stored.state == IncomingShareState::Pending
+        })
+    }
+
+    /// #182: stops a request that is `Approved` or `Serving`, writing the row and its
+    /// share-decision log entry in the same commit that makes the check.
+    pub fn stop_dm_history_share_request(
+        &self,
+        row: &IncomingShare,
+        decision: &DmHistoryShareDecision,
+    ) -> Result<(), crate::MessageArchiveStoreError> {
+        self.write_incoming_with_decision(row, decision, |stored| {
+            matches!(
+                stored.state,
+                IncomingShareState::Approved | IncomingShareState::Serving
+            )
+        })
+    }
+
+    fn write_incoming_with_decision(
+        &self,
+        row: &IncomingShare,
+        decision: &DmHistoryShareDecision,
+        allowed: impl FnOnce(&IncomingShare) -> bool,
+    ) -> Result<(), crate::MessageArchiveStoreError> {
+        if row.request_id != decision.request_id {
+            return Err(crate::MessageArchiveStoreError::ChangeRefused);
+        }
         let write = crate::durable_write(&self.database())?;
-        write
-            .open_table(schema::DM_HISTORY_SHARE_INCOMING)?
-            .insert(
-                share_key(row.account_id, row.peer_account_id).as_slice(),
-                encode_incoming(row)?.as_slice(),
-            )?;
+        let key = share_key(row.account_id, row.peer_account_id);
+        let mut table = write.open_table(schema::DM_HISTORY_SHARE_INCOMING)?;
+        let stored = table
+            .get(key.as_slice())?
+            .map(|value| decode_incoming(row.account_id, row.peer_account_id, value.value()))
+            .transpose()?;
+        let Some(stored) = stored.filter(|stored| stored.request_id == row.request_id) else {
+            return Err(crate::MessageArchiveStoreError::ChangeRefused);
+        };
+        if !allowed(&stored) {
+            return Err(crate::MessageArchiveStoreError::ChangeRefused);
+        }
+        table.insert(key.as_slice(), encode_incoming(row)?.as_slice())?;
+        drop(table);
         crate::message_archive::append_dm_history_share_decision_in_write(
             &write,
             row.account_id,
@@ -1121,6 +1240,173 @@ mod tests {
                 finished
             );
         }
+    }
+
+    fn signed_grant() -> SignedDmHistoryShareGrant {
+        outgoing().grant.unwrap()
+    }
+
+    #[test]
+    fn begin_serving_refuses_a_grant_that_is_declined_stopped_or_served() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        for state in [
+            IncomingShareState::Declined,
+            IncomingShareState::Stopped,
+            IncomingShareState::Served,
+        ] {
+            let mut row = incoming();
+            row.state = state;
+            row.decided_at_ms = Some(50);
+            store.put_dm_history_share_incoming(&row).unwrap();
+            assert!(matches!(
+                store.begin_dm_history_share_serving(account(1), &signed_grant(), 500),
+                Err(crate::MessageArchiveStoreError::ChangeRefused)
+            ));
+            assert_eq!(
+                store
+                    .dm_history_share_incoming(account(1), account(2))
+                    .unwrap()
+                    .unwrap()
+                    .state,
+                state
+            );
+        }
+    }
+
+    #[test]
+    fn begin_serving_keeps_its_decision_and_replaces_another_requests_row() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let mut row = incoming();
+        row.received_at_ms = 1_000;
+        row.decided_at_ms = Some(200);
+        store.put_dm_history_share_incoming(&row).unwrap();
+        store
+            .begin_dm_history_share_serving(account(1), &signed_grant(), 500)
+            .unwrap();
+        let stored = store
+            .dm_history_share_incoming(account(1), account(2))
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.state, IncomingShareState::Serving);
+        assert_eq!(stored.days, row.days);
+        assert_eq!(stored.received_at_ms, row.received_at_ms);
+        assert_eq!(stored.decided_at_ms, row.decided_at_ms);
+
+        let mut other = incoming();
+        other.request_id = [9; 16];
+        other.received_at_ms = 1_000;
+        other.decided_at_ms = Some(200);
+        store.put_dm_history_share_incoming(&other).unwrap();
+        store
+            .begin_dm_history_share_serving(account(1), &signed_grant(), 700)
+            .unwrap();
+        let stored = store
+            .dm_history_share_incoming(account(1), account(2))
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.request_id, signed_grant().unsigned.grant_id);
+        assert_eq!(stored.days, 0);
+        assert_eq!(stored.received_at_ms, 700);
+        assert_eq!(stored.decided_at_ms, None);
+        assert_eq!(stored.state, IncomingShareState::Serving);
+    }
+
+    #[test]
+    fn mark_served_only_changes_this_grants_serving_row() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let mut row = incoming();
+        store.put_dm_history_share_incoming(&row).unwrap();
+        assert!(
+            !store
+                .mark_dm_history_share_served(account(1), account(2), [3; 16])
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .dm_history_share_incoming(account(1), account(2))
+                .unwrap()
+                .unwrap()
+                .state,
+            IncomingShareState::Pending
+        );
+
+        row.request_id = [9; 16];
+        row.state = IncomingShareState::Serving;
+        store.put_dm_history_share_incoming(&row).unwrap();
+        assert!(
+            !store
+                .mark_dm_history_share_served(account(1), account(2), [3; 16])
+                .unwrap()
+        );
+
+        row.request_id = [3; 16];
+        store.put_dm_history_share_incoming(&row).unwrap();
+        assert!(
+            store
+                .mark_dm_history_share_served(account(1), account(2), [3; 16])
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .dm_history_share_incoming(account(1), account(2))
+                .unwrap()
+                .unwrap()
+                .state,
+            IncomingShareState::Served
+        );
+    }
+
+    #[test]
+    fn decline_checks_the_pending_row_in_its_write() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        store.put_dm_history_share_incoming(&incoming()).unwrap();
+        let mut row = incoming();
+        row.state = IncomingShareState::Declined;
+        let declined = decision([3; 16], DmHistoryShareDecisionCode::DECLINED, 300);
+        store
+            .decline_dm_history_share_request(&row, &declined)
+            .unwrap();
+        assert!(matches!(
+            store.decline_dm_history_share_request(&row, &declined),
+            Err(crate::MessageArchiveStoreError::ChangeRefused)
+        ));
+        let mut approved = incoming();
+        approved.state = IncomingShareState::Approved;
+        store.put_dm_history_share_incoming(&approved).unwrap();
+        assert!(matches!(
+            store.decline_dm_history_share_request(&row, &declined),
+            Err(crate::MessageArchiveStoreError::ChangeRefused)
+        ));
+    }
+
+    #[test]
+    fn stop_checks_an_approved_or_serving_row_in_its_write() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        store.put_dm_history_share_incoming(&incoming()).unwrap();
+        let mut row = incoming();
+        row.state = IncomingShareState::Stopped;
+        let stopped = decision([3; 16], DmHistoryShareDecisionCode::STOPPED, 300);
+        assert!(matches!(
+            store.stop_dm_history_share_request(&row, &stopped),
+            Err(crate::MessageArchiveStoreError::ChangeRefused)
+        ));
+        let mut approved = incoming();
+        approved.state = IncomingShareState::Approved;
+        store.put_dm_history_share_incoming(&approved).unwrap();
+        store.stop_dm_history_share_request(&row, &stopped).unwrap();
+        assert_eq!(
+            store
+                .dm_history_share_incoming(account(1), account(2))
+                .unwrap()
+                .unwrap()
+                .state,
+            IncomingShareState::Stopped
+        );
     }
 
     #[test]

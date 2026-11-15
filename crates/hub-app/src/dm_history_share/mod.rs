@@ -373,7 +373,7 @@ pub fn decline(
     let mut row = pending_row(app, local_account, peer_account, request_id)?;
     row.state = IncomingShareState::Declined;
     row.decided_at_ms = Some(now_ms);
-    app.store().put_dm_history_share_incoming_with_decision(
+    app.store().decline_dm_history_share_request(
         &row,
         &DmHistoryShareDecision {
             request_id,
@@ -405,7 +405,7 @@ pub fn stop(
     }
     row.state = IncomingShareState::Stopped;
     row.decided_at_ms = Some(now_ms);
-    app.store().put_dm_history_share_incoming_with_decision(
+    app.store().stop_dm_history_share_request(
         &row,
         &DmHistoryShareDecision {
             request_id: row.request_id,

@@ -21,7 +21,7 @@ use hub_core::{
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_net::{HubConnection, HubProtocolHandler, ProtocolAcceptError, read_frame, write_frame};
-use hub_store::{IncomingShare, IncomingShareState, LocalIdentity};
+use hub_store::{IncomingShareState, LocalIdentity};
 use tokio::time::timeout;
 
 use crate::{HubApp, responder_work::ResponderProtocol};
@@ -446,66 +446,29 @@ fn authorize(
     Ok(())
 }
 
-/// Adopts the row as this grant's once `authorize` passed. An older row of another request is
-/// replaced by a fresh row: this grant is the one this device is serving now, and the old ask's
-/// days and receipt belong to a request this one never saw.
+/// Adopts the row as this grant's once `authorize` passed, in one write whose own check keeps a
+/// stop or decline that arrived meanwhile.
 fn begin_serving(
     app: &HubApp,
     account_id: AccountId,
     grant: &SignedDmHistoryShareGrant,
     now_ms: u64,
-) -> Result<IncomingShare, DmHistoryShareServeError> {
-    let unsigned = &grant.unsigned;
-    let existing = app
-        .store()
-        .dm_history_share_incoming(account_id, unsigned.requester_account_id)?;
-    let mut row = match existing {
-        Some(row) if row.request_id == unsigned.grant_id => row,
-        _ => IncomingShare {
-            account_id,
-            peer_account_id: unsigned.requester_account_id,
-            request_id: unsigned.grant_id,
-            days: 0,
-            requester_device_id: unsigned.requester_device_id,
-            requester_device_generation: unsigned.requester_device_generation,
-            received_at_ms: now_ms,
-            state: IncomingShareState::Serving,
-            decided_at_ms: None,
-            grant_expires_at_ms: Some(unsigned.expires_at_ms),
-        },
-    };
-    row.request_id = unsigned.grant_id;
-    row.requester_device_id = unsigned.requester_device_id;
-    row.requester_device_generation = unsigned.requester_device_generation;
-    row.state = IncomingShareState::Serving;
-    row.grant_expires_at_ms = Some(unsigned.expires_at_ms);
-    app.store().put_dm_history_share_incoming(&row)?;
-    Ok(row)
+) -> Result<(), DmHistoryShareServeError> {
+    app.store()
+        .begin_dm_history_share_serving(account_id, grant, now_ms)?;
+    Ok(())
 }
 
-/// Re-reads the row before writing: a sibling decision or a Stop that arrived meanwhile stays.
+/// Marks the grant served from its own `Serving` row in one write; a sibling decision or stop
+/// that arrived meanwhile stays.
 fn mark_served(
     app: &HubApp,
     account_id: AccountId,
     peer_account_id: AccountId,
     grant_id: [u8; 16],
 ) -> Result<(), DmHistoryShareServeError> {
-    let Some(mut row) = app
-        .store()
-        .dm_history_share_incoming(account_id, peer_account_id)?
-    else {
-        return Ok(());
-    };
-    if row.request_id != grant_id
-        || matches!(
-            row.state,
-            IncomingShareState::Stopped | IncomingShareState::Served
-        )
-    {
-        return Ok(());
-    }
-    row.state = IncomingShareState::Served;
-    app.store().put_dm_history_share_incoming(&row)?;
+    app.store()
+        .mark_dm_history_share_served(account_id, peer_account_id, grant_id)?;
     Ok(())
 }
 
