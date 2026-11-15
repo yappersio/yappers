@@ -721,7 +721,18 @@ fn reconcile(
                     path = %directory.display(),
                     "the active account slot is not a real directory; dropping it"
                 );
+                let next = registry
+                    .accounts
+                    .iter()
+                    .position(|entry| entry.slot == active);
                 registry.accounts.retain(|entry| entry.slot != active);
+                if let Some(next) = next
+                    && !registry.accounts.is_empty()
+                {
+                    registry.active = registry.accounts[next % registry.accounts.len()]
+                        .slot
+                        .clone();
+                }
                 changed = true;
             }
             Err(source) if source.kind() == io::ErrorKind::NotFound => {
@@ -1169,30 +1180,32 @@ mod tests {
     }
 
     /// M-3: a file where the active slot should be must not stop every start:
-    /// the entry is dropped, the next account starts, and the file stays.
+    /// the entry is dropped, the entry after it becomes active, and the file stays.
     #[test]
     fn an_active_slot_path_that_is_a_file_is_dropped_and_the_next_account_starts() {
         let root = tempfile::tempdir().unwrap();
         let accounts = root.path().join(ACCOUNTS_DIRECTORY);
-        fs::create_dir_all(accounts.join("1011121314151617")).unwrap();
-        fs::write(accounts.join("0001020304050607"), b"not a slot").unwrap();
+        fs::create_dir_all(accounts.join("0001020304050607")).unwrap();
+        fs::write(accounts.join("1011121314151617"), b"not a slot").unwrap();
+        fs::create_dir_all(accounts.join("4041424344454647")).unwrap();
         write_settings_file(
             &root.path().join(ACCOUNTS_FILE),
             &registry(
-                "0001020304050607",
+                "1011121314151617",
                 vec![
                     entry("0001020304050607", "2021222324252627"),
                     entry("1011121314151617", "3031323334353637"),
+                    entry("4041424344454647", "5051525354555657"),
                 ],
             ),
         )
         .unwrap();
 
         let slots = AccountSlots::open(root.path(), 0).unwrap();
-        assert_eq!(slots.active().slot, "1011121314151617");
-        assert_eq!(slots.accounts().len(), 1);
+        assert_eq!(slots.active().slot, "4041424344454647");
+        assert_eq!(slots.accounts().len(), 2);
         assert_eq!(
-            fs::read(accounts.join("0001020304050607")).unwrap(),
+            fs::read(accounts.join("1011121314151617")).unwrap(),
             b"not a slot"
         );
     }
