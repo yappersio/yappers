@@ -872,6 +872,7 @@ impl ConversationMessageSnapshot {
                 pinned: false,
                 pinned_at_ms: None,
                 pinned_by_me: None,
+                friend_copy: message.friend_copy,
                 attachments: Vec::new(),
             };
         }
@@ -999,10 +1000,12 @@ mod tests {
                 },
                 &DmAttachmentTransfers::default(),
                 AccountId::from_bytes([8; 32]),
+                false,
             )
         };
         let page = ConversationPageResponse {
             revision: 1,
+            locked: false,
             messages: vec![
                 ConversationMessageSnapshot::new(
                     ConversationMessage {
@@ -1012,6 +1015,7 @@ mod tests {
                     },
                     &DmAttachmentTransfers::default(),
                     AccountId::from_bytes([8; 32]),
+                    false,
                 ),
                 row(false),
             ],
