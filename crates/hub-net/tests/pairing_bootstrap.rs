@@ -31,6 +31,7 @@ use hub_core::{
     },
     pairing::{
         PairingApproverChallenge, PairingAuthorizationProposal, PairingAuthorizationRequest,
+        PairingComparisonCommit, PairingComparisonConfirm, PairingComparisonReveal,
         PairingDirectAddresses, PairingPreAuthorizationTranscript, PairingRelayUrls,
         PairingSessionOffer, PairingSessionSecret, derive_pairing_transcript_digest,
     },
@@ -48,8 +49,8 @@ use hub_crypto::{
 use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder,
     PairingBootstrapDelivery, PairingBootstrapService, PairingClient, PairingClientError,
-    PairingGovernanceProvider, PairingHandler, PairingResponseDelivery, PairingService,
-    PairingServiceError, PreparedPairingBootstrap, PreparedPairingResponse,
+    PairingComparisonAnswer, PairingGovernanceProvider, PairingHandler, PairingResponseDelivery,
+    PairingService, PairingServiceError, PreparedPairingBootstrap, PreparedPairingResponse,
 };
 use iroh::SecretKey;
 use tokio::sync::Mutex;
@@ -95,6 +96,7 @@ impl fmt::Debug for BootstrapService {
 impl PairingService for BootstrapService {
     type Pending = ();
     type PreAuthorizationAdmission = ();
+    type ComparisonPending = ();
 
     async fn admit_pre_authorization(
         &self,
@@ -135,6 +137,43 @@ impl PairingService for BootstrapService {
     }
 
     fn device_limit_reached(&self, _peer: AuthenticatedTransportPeer) {}
+
+    async fn comparison_transcript(
+        &self,
+        _peer: AuthenticatedTransportPeer,
+        _session_id: PairingSessionId,
+    ) -> Result<PairingPreAuthorizationTranscript, PairingServiceError> {
+        Err(PairingServiceError::Rejected)
+    }
+
+    async fn begin_comparison(
+        &self,
+        _peer: AuthenticatedTransportPeer,
+        _commit: PairingComparisonCommit,
+        _exporter: PairingExporterSecret,
+    ) -> Result<(PairingComparisonReveal, Self::ComparisonPending), PairingServiceError> {
+        Err(PairingServiceError::Rejected)
+    }
+
+    fn finish_comparison(
+        &self,
+        (): Self::ComparisonPending,
+        _approver_reveal: PairingComparisonReveal,
+    ) -> Result<(), PairingServiceError> {
+        Ok(())
+    }
+
+    fn abort_comparison(&self, (): Self::ComparisonPending) {}
+
+    async fn confirm_comparison(
+        &self,
+        _peer: AuthenticatedTransportPeer,
+        _confirm: PairingComparisonConfirm,
+    ) -> Result<PairingComparisonAnswer, PairingServiceError> {
+        Err(PairingServiceError::Rejected)
+    }
+
+    fn comparison_ended_by_peer(&self, _peer: AuthenticatedTransportPeer) {}
 }
 
 impl PairingBootstrapService for BootstrapService {

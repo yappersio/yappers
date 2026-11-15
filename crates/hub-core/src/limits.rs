@@ -1601,6 +1601,13 @@ pub const PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES: usize =
 pub const PAIRING_CONFIRMATION_BYTES: usize = 96 + crate::limits::SMALL_EXTENSION_BYTES;
 pub const PAIRING_COMPLETION_BYTES: usize = 64 + crate::limits::SMALL_EXTENSION_BYTES;
 pub const PAIRING_AUTHORIZATION_REQUEST_BYTES: usize = 64 + crate::limits::SMALL_EXTENSION_BYTES;
+/// T49 comparison bodies, each with the exact canonical body ceiling the codec pins.
+pub const PAIRING_COMPARISON_COMMIT_BYTES: usize = 84 + PROFILE_CARD_BYTES + SMALL_EXTENSION_BYTES;
+pub const PAIRING_COMPARISON_REVEAL_BYTES: usize = 84 + SMALL_EXTENSION_BYTES;
+pub const PAIRING_COMPARISON_CONFIRM_BYTES: usize = 84 + SMALL_EXTENSION_BYTES;
+pub const PAIRING_COMPARISON_PENDING_BYTES: usize = 52 + SMALL_EXTENSION_BYTES;
+pub const PAIRING_COMPARISON_TTL_MS: u64 = 120_000;
+pub const PAIRING_COMPARISON_POLL_WAIT_MS: u64 = 10_000;
 /// Existing bounded proposal core, excluding its final E1024 extension region.
 pub const PAIRING_AUTHORIZATION_PROPOSAL_CORE_BYTES: usize =
     8_192 + crate::limits::SMALL_EXTENSION_BYTES;

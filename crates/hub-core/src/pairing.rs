@@ -1,7 +1,12 @@
 //! Bounded pairing offer, QR payload, approver challenge, and public transcript bodies.
 
+mod comparison;
 mod proposal;
 mod targets;
+pub use comparison::{
+    PairingComparisonCommit, PairingComparisonConfirm, PairingComparisonPending,
+    PairingComparisonReveal,
+};
 pub use proposal::{
     PAIRING_PROPOSAL_MAX_BYTES, PairingAuthorizationProposal, PairingProposalExtensions,
     PairingSlotProposals,
@@ -668,6 +673,10 @@ pub enum PairingShapeError {
     ZeroConfirmationDigest,
     #[error("pairing transcript digest must not be zero")]
     ZeroTranscriptDigest,
+    #[error("pairing comparison commitment must not be zero")]
+    ZeroComparisonCommitment,
+    #[error("pairing comparison tag must not be zero")]
+    ZeroComparisonTag,
     #[error("pairing stable-device possession proof is invalid")]
     InvalidStableDeviceProof,
     #[error("pairing authorization initial route is invalid")]

@@ -477,7 +477,9 @@ await check("OWN-01", "a handover is seen by everyone after restarts", async () 
     for (const app of [A2, B2, C2]) {
       const value = await invoke(app, "scoped_list_spaces");
       const item = value.spaces.find((candidate) => candidate.spaceId === space.spaceId);
-      if (!item || !item.isOwner) return false;
+      // Every device names Bob as the owner; only Bob's own device reports `isOwner`.
+      if (!item || item.ownerAccountId !== bob.account.accountId) return false;
+      if (item.isOwner !== (app === B2)) return false;
     }
     return true;
   }, "not every device shows the new owner", 120_000);  return `owner is ${bob.account.accountId.slice(0, 6)}`;
@@ -588,10 +590,27 @@ await check("DEV-03", "pairing code misuse is refused and the joiner can start a
     pairingCode: first.pairingCode ?? first.pairing_code,
   });
   assert.equal(cancelled.ok, false, "a cancelled code was approved");
+  // T49: both people compare the same four words, then each device answers its own session.
+  const comparison = async (approverApp, joinerApp, code) => {
+    const approval = tryInvoke(approverApp, "approve_pairing", { pairingCode: code });
+    const joining = await wait(async () => {
+      const pairing = (await snapshot(joinerApp)).account.pairing;
+      return pairing?.state === "comparing" ? pairing : null;
+    }, "the joiner did not show comparison words", 120_000);
+    const approving = await wait(async () => {
+      const account = (await snapshot(approverApp)).account;
+      return account.pairingApproval ?? null;
+    }, "the approver did not show comparison words", 120_000);
+    return { approval, joining, approving };
+  };
   const second = await startJoiner(A2);
-  await invoke(A1, "approve_pairing", {
-    pairingCode: second.pairingCode ?? second.pairing_code,
-  });
+  const matching = await comparison(A1, A2, second.pairingCode ?? second.pairing_code);
+  assert.deepEqual(matching.joining.words, matching.approving.words,
+    "the two devices showed different words for one pairing");
+  await invoke(A2, "answer_pairing_words", { sessionId: matching.joining.session_id, matches: true });
+  await invoke(A1, "answer_pairing_words", { sessionId: matching.approving.sessionId, matches: true });
+  const paired = await matching.approval;
+  assert.equal(paired.ok, true, `the matching pairing failed: ${paired.code}`);
   await wait(async () => (await snapshot(A2)).account.state === "ready",
     "the second pairing did not finish", 120_000);
   const twice = await tryInvoke(A1, "approve_pairing", {
@@ -599,9 +618,10 @@ await check("DEV-03", "pairing code misuse is refused and the joiner can start a
   });
   const before = await snapshot(B);
   const third = await startJoiner(A3);
-  const stranger = await tryInvoke(B, "approve_pairing", {
-    pairingCode: third.pairingCode ?? third.pairing_code,
-  });
+  // DEV-03 (d): B holds the code but A3's person says the words differ, so no device is added.
+  const unrelated = await comparison(B, A3, third.pairingCode ?? third.pairing_code);
+  await invoke(A3, "answer_pairing_words", { sessionId: unrelated.joining.session_id, matches: false });
+  const stranger = await unrelated.approval;
   const after = await snapshot(B);
   const joinerState = (await snapshot(A3)).account.state;
   const problems = [];
@@ -610,6 +630,11 @@ await check("DEV-03", "pairing code misuse is refused and the joiner can start a
       `an unrelated account approved the code (devices ${before.account.devices.items.length}` +
       `->${after.account.devices.items.length}, joiner ${joinerState})`,
     );
+  } else if (!["pairing_words_rejected", "pairing_words_timed_out"].includes(stranger.code)) {
+    problems.push(`the unrelated approver failed as ${stranger.code}, not a words refusal`);
+  }
+  if (after.account.devices.items.length !== before.account.devices.items.length) {
+    problems.push("the unrelated approval added a device to B");
   }
   if (twice.ok) problems.push("one code was approved twice");
   assert.equal(problems.length, 0, problems.join("; "));

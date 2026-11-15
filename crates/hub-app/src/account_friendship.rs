@@ -113,6 +113,7 @@ impl AccountNetworkSupervisor {
             let local_invite_prepared = schedule(&app, identity, &device);
             let delivery = send_friend_request_on_endpoint(
                 &app,
+                identity,
                 &endpoint,
                 std::sync::Arc::clone(&device),
                 peer.imported().card(),
@@ -168,6 +169,7 @@ impl AccountNetworkSupervisor {
             let local_invite_prepared = schedule(&app, identity, &device);
             let delivery = send_friend_request_on_endpoint(
                 &app,
+                identity,
                 &endpoint,
                 std::sync::Arc::clone(&device),
                 peer.imported().card(),

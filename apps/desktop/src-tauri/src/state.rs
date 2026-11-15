@@ -16,8 +16,9 @@ use hub_app::{
     AccountPairingApprovalError, AccountProjectionError, BACKUP_VERIFICATION_POSITIONS,
     BACKUP_VERIFICATION_WORDS, ContentPinReconciliationError, ContentPinReconciliationReport,
     ContentResourceSignals, FriendPrivateDecisionError, HubApp, LocalAccountActivationError,
-    LocalDeviceUnlockError, ProfileAuthoringError, RelationshipPublicationRuntimeSnapshot,
-    StateInvalidation, collect_content_gc_pass, recover_content_gc_claims,
+    LocalDeviceUnlockError, PairingComparisonGate, ProfileAuthoringError,
+    RelationshipPublicationRuntimeSnapshot, StateInvalidation, collect_content_gc_pass,
+    recover_content_gc_claims,
 };
 use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId},
@@ -396,12 +397,72 @@ pub use short_codes::{
     SpaceShortCodesResponse,
 };
 
+pub(crate) struct ApproverComparison {
+    pub(crate) session_id: hub_core::ids::PairingSessionId,
+    pub(crate) prompt: hub_app::PairingComparisonPrompt,
+    pub(crate) expires_at_ms: u64,
+    pub(crate) confirmed: bool,
+    pub(crate) answer: Option<tokio::sync::oneshot::Sender<hub_app::PairingComparisonDecision>>,
+}
+
+/// Fills the approver comparison snapshot and hands `answer_pairing_words` the decision.
+pub(crate) struct DesktopComparisonGate {
+    comparison: Arc<Mutex<Option<ApproverComparison>>>,
+    revision: Arc<AtomicU64>,
+    app: Arc<HubApp>,
+    account_id: hub_core::ids::AccountId,
+}
+
+impl hub_app::PairingComparisonGate for DesktopComparisonGate {
+    fn decide(&self, prompt: hub_app::PairingComparisonPrompt) -> hub_app::PairingComparisonFuture {
+        let (answer, decision) = tokio::sync::oneshot::channel();
+        let expires_at_ms = now_ms()
+            .unwrap_or(prompt.expires_in.as_millis() as u64)
+            .saturating_add(prompt.expires_in.as_millis() as u64);
+        *self
+            .comparison
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ApproverComparison {
+            session_id: prompt.session_id,
+            prompt,
+            expires_at_ms,
+            confirmed: false,
+            answer: Some(answer),
+        });
+        self.revision.fetch_add(1, Ordering::AcqRel);
+        self.app.notify_account_state_changed(self.account_id);
+        Box::pin(async move {
+            decision
+                .await
+                .unwrap_or(hub_app::PairingComparisonDecision::Mismatch)
+        })
+    }
+}
+
+fn parse_pairing_session_id(
+    value: &str,
+) -> Result<hub_core::ids::PairingSessionId, DesktopStateError> {
+    if value.len() != 32 {
+        return Err(DesktopStateError::PairingNotActive);
+    }
+    let bytes = data_encoding::HEXLOWER
+        .decode(value.as_bytes())
+        .map_err(|_| DesktopStateError::PairingNotActive)?;
+    let bytes: [u8; 16] = bytes
+        .try_into()
+        .map_err(|_| DesktopStateError::PairingNotActive)?;
+    if bytes == [0; 16] {
+        return Err(DesktopStateError::PairingNotActive);
+    }
+    Ok(hub_core::ids::PairingSessionId::from_bytes(bytes))
+}
+
 pub struct DesktopState {
     #[cfg(target_os = "ios")]
     pub(crate) backup_exclusion_failed: bool,
     app: Arc<HubApp>,
     session_id: u64,
-    revision: AtomicU64,
+    revision: Arc<AtomicU64>,
     schema_version: u64,
     account: Mutex<StartupAccount>,
     restore_backup_selections: Mutex<restore_backup_selection::RestoreBackupSelections>,
@@ -412,6 +473,9 @@ pub struct DesktopState {
     operations: tokio::sync::RwLock<()>,
     joiner_pairing: Mutex<JoinerPairingState>,
     joiner_pairing_task: Mutex<Option<joiner_pairing::JoinerPairingTaskSlot>>,
+    /// T49 approver-side comparison while `approve_pairing` waits for its person and the
+    /// joining person, with neither network lock held.
+    approver_comparison: Arc<Mutex<Option<ApproverComparison>>>,
     next_pairing_attempt: AtomicU64,
     account_lifecycle: Mutex<AccountLifecycleState>,
     network: AsyncMutex<DesktopNetwork>,
@@ -818,6 +882,15 @@ pub enum DesktopStateError {
     PairingCodeTooLong,
     PairingUnavailable,
     PairingApproval,
+    /// T49: this device's person chose "They don't match".
+    PairingWordsMismatch,
+    /// T49: the other device ended the comparison, or a proof was invalid.
+    PairingWordsRejected,
+    /// T49: the words were not confirmed within their 120 second life.
+    PairingWordsTimedOut,
+    /// The pairing code was consumed by an earlier approval on this device. The joiner
+    /// finishes through pairing recovery; the code is never accepted twice.
+    PairingCodeUsed,
     /// P-DEVICE-CAP: the account already has its most devices; the joiner
     /// was told so and stops.
     PairingDeviceLimit,
@@ -1903,13 +1976,14 @@ impl DesktopState {
             backup_exclusion_failed: false,
             app,
             session_id,
-            revision: AtomicU64::new(0),
+            revision: Arc::new(AtomicU64::new(0)),
             schema_version,
             account: Mutex::new(account),
             restore_backup_selections: Mutex::default(),
             operations: tokio::sync::RwLock::new(()),
             joiner_pairing: Mutex::new(joiner_pairing),
             joiner_pairing_task: Mutex::new(None),
+            approver_comparison: Arc::new(Mutex::new(None)),
             next_pairing_attempt: AtomicU64::new(0),
             account_lifecycle: Mutex::new(AccountLifecycleState::Idle),
             network: AsyncMutex::new(DesktopNetwork::new(network_config, session_id)),
@@ -3275,6 +3349,47 @@ impl DesktopState {
             .await
     }
 
+    /// T49: answers the words on whichever side this session belongs to. It takes no
+    /// `network`, `network_owner_transition` or `operations` lock: `approve_pairing` waits for
+    /// this answer with neither network lock held.
+    pub fn answer_pairing_words(
+        &self,
+        session_id: String,
+        matches: bool,
+    ) -> Result<AppSnapshot, DesktopStateError> {
+        let session_id = parse_pairing_session_id(&session_id)?;
+        let decision = if matches {
+            hub_app::PairingComparisonDecision::Match
+        } else {
+            hub_app::PairingComparisonDecision::Mismatch
+        };
+        if self.answer_joiner_pairing_words(session_id, decision)? {
+            self.revision.fetch_add(1, Ordering::AcqRel);
+            return self.snapshot();
+        }
+        {
+            let mut comparison = self
+                .approver_comparison
+                .lock()
+                .map_err(|_| DesktopStateError::StateUnavailable)?;
+            let Some(active) = comparison.as_mut() else {
+                return Err(DesktopStateError::PairingNotActive);
+            };
+            if active.session_id != session_id {
+                return Err(DesktopStateError::PairingNotActive);
+            }
+            active.confirmed = matches;
+            if let Some(answer) = active.answer.take() {
+                let _ = answer.send(decision);
+            }
+        }
+        self.revision.fetch_add(1, Ordering::AcqRel);
+        if let Some(account_id) = self.event_account_id() {
+            self.app.notify_account_state_changed(account_id);
+        }
+        self.snapshot()
+    }
+
     fn pairing_context_unavailable(&self, phase: &'static str) -> DesktopStateError {
         tracing::warn!(phase, "pairing approval context unavailable");
         DesktopStateError::PairingUnavailable
@@ -3315,7 +3430,7 @@ impl DesktopState {
                 approving_at_ms,
             );
         }
-        let (result, configured, running, failure) = {
+        let (begin_result, configured, running, failure) = {
             let _network_owner = self.network_owner_transition.lock().await;
             #[cfg(test)]
             enter_network_operation_gate(&self.pairing_approval_gates, |gates| {
@@ -3350,7 +3465,93 @@ impl DesktopState {
                 );
                 return Err(self.pairing_context_unavailable("before_transport"));
             }
-            let result = network.approve_pairing(Arc::clone(&self.app), &qr).await;
+            let result = network
+                .begin_pairing_approval(Arc::clone(&self.app), &qr)
+                .await;
+            // A live comparison behind a transport the approval no longer owns would leave the
+            // joiner waiting: end it before refusing.
+            let result = match result {
+                Ok(begun) if network.running_identity() != Some(context.identity) => {
+                    begun.abandon().await;
+                    return Err(self.pairing_context_unavailable("after_transport_identity"));
+                }
+                result => result,
+            };
+            let failure = pairing_network_failure(result.as_ref().err());
+            (
+                result,
+                network.is_configured(),
+                network.is_running(),
+                failure,
+            )
+        };
+        let begun = match begin_result {
+            Ok(begun) => begun,
+            Err(error) => {
+                self.clear_approver_comparison();
+                return self
+                    .commit_pairing_approval(context, Err(error), configured, running, failure)
+                    .await;
+            }
+        };
+        // D2: the words wait outside `network` and `network_owner_transition`, so another
+        // network command can run while the person reads.
+        let decision = {
+            let comparison_gate = DesktopComparisonGate {
+                comparison: Arc::clone(&self.approver_comparison),
+                revision: Arc::clone(&self.revision),
+                app: Arc::clone(&self.app),
+                account_id: context.identity.account_id(),
+            };
+            tokio::time::timeout_at(
+                begun.deadline(),
+                comparison_gate.decide(begun.prompt().clone()),
+            )
+            .await
+            .ok()
+        };
+        // D2: polling X2 until the joining person answers also runs outside both locks. A
+        // mismatch, timeout or rejected re-check ends the joiner with close code 3 there. The
+        // snapshot keeps the words with `confirmed` set until this wait ends, so the dialog
+        // shows "Waiting for the new device…" instead of falling back to "Connecting".
+        let finished = begun.finish_comparison(decision).await;
+        self.clear_approver_comparison();
+        let confirmed = match finished {
+            Ok(confirmed) => confirmed,
+            Err(error) => {
+                return self
+                    .commit_pairing_approval(
+                        context,
+                        Err(error.into()),
+                        configured,
+                        running,
+                        failure,
+                    )
+                    .await;
+            }
+        };
+        let (result, configured, running, failure) = {
+            let _network_owner = self.network_owner_transition.lock().await;
+            let mut network = self.network.lock().await;
+            // The wait released the locks: the code and authority are re-checked in the
+            // approval, and the transport binding must still be the one the words were for.
+            let current = NetworkOperationContext {
+                network_generation: self.network_generation_value.load(Ordering::Acquire),
+                ..context
+            };
+            if self.network_operation_is_current(current) && self.require_app_unlocked().is_ok() {
+                context = current;
+            }
+            if !self.network_operation_is_current(context)
+                || self.require_app_unlocked().is_err()
+                || network
+                    .running_identity()
+                    .is_some_and(|identity| identity != context.identity)
+            {
+                confirmed.abandon().await;
+                return Err(self.pairing_context_unavailable("after_wait"));
+            }
+            let result = network.finish_pairing_approval(confirmed).await;
             let failure = pairing_network_failure(result.as_ref().err());
             if result.is_ok() && network.running_identity() != Some(context.identity) {
                 return Err(self.pairing_context_unavailable("after_transport_identity"));
@@ -3362,6 +3563,26 @@ impl DesktopState {
                 failure,
             )
         };
+        self.commit_pairing_approval(context, result, configured, running, failure)
+            .await
+    }
+
+    fn clear_approver_comparison(&self) {
+        *self
+            .approver_comparison
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    /// Publishes a finished approval attempt once, under `operations`, and never a stale one.
+    async fn commit_pairing_approval(
+        &self,
+        context: NetworkOperationContext,
+        result: Result<hub_app::AccountPairingApprovalReport, DesktopPairingNetworkError>,
+        configured: bool,
+        running: bool,
+        failure: Option<AccountNetworkFailureClass>,
+    ) -> Result<ApprovedPairingResponse, DesktopStateError> {
         #[cfg(test)]
         enter_network_operation_gate(&self.pairing_approval_gates, |gates| {
             gates.before_commit.clone()
@@ -3388,6 +3609,11 @@ impl DesktopState {
                 DesktopPairingNetworkError::Approval(
                     AccountPairingApprovalError::NetworkNotReady(_),
                 ) => DesktopStateError::PairingNetworkNotReady,
+                DesktopPairingNetworkError::Approval(AccountPairingApprovalError::Approval(
+                    error,
+                )) if matches!(*error, hub_app::PairingApprovalError::CodeAlreadyUsed) => {
+                    DesktopStateError::PairingCodeUsed
+                }
                 DesktopPairingNetworkError::Approval(AccountPairingApprovalError::RootUnlock(
                     error,
                 )) => device::map_root_unlock_error(error),
@@ -3402,6 +3628,17 @@ impl DesktopState {
                 {
                     DesktopStateError::PairingDeviceLimit
                 }
+                DesktopPairingNetworkError::Approval(AccountPairingApprovalError::Comparison(
+                    error,
+                )) => match error {
+                    hub_app::PairingComparisonError::Mismatch => {
+                        DesktopStateError::PairingWordsMismatch
+                    }
+                    hub_app::PairingComparisonError::TimedOut => {
+                        DesktopStateError::PairingWordsTimedOut
+                    }
+                    _ => DesktopStateError::PairingWordsRejected,
+                },
                 _ => DesktopStateError::PairingApproval,
             }
         })?;

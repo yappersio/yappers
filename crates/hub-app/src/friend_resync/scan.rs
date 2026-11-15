@@ -86,6 +86,81 @@ pub(super) fn unanswered_request(
     Ok(Some((request_id, requested, history)))
 }
 
+/// DEV-03/REL-07: the peer's request that crossed with an outgoing pending request of this
+/// account. A request to someone who already requested you is an acceptance, so both sides
+/// accept the other's request and the pair settles as one friendship.
+#[allow(clippy::type_complexity)]
+pub(super) fn crossed_request(
+    app: &HubApp,
+    checkpoint: &AccountViewCheckpoint,
+    local: AccountId,
+    peer: AccountId,
+) -> Result<Option<(FriendRequestId, RequestPlain)>, ResyncError> {
+    let contacts = checkpoint.snapshot.id_body.contacts.as_slice();
+    if !contacts
+        .binary_search_by_key(&peer, |contact| contact.peer_account)
+        .ok()
+        .and_then(|index| contacts.get(index))
+        .is_some_and(|contact| {
+            contact.state == ContactState::PENDING && contact.is_pending_inbound()
+        })
+    {
+        return Ok(None);
+    }
+    let body = RelationshipDocumentIdBody {
+        version: WireVersion::new(),
+        owner_account: local,
+        peer_account: peer,
+        generation: 1,
+    };
+    let descriptor = hub_store::RelationshipDocumentDescriptor::new(body.clone())?;
+    let Some(snapshot) = app.store().documents().get_relationship(&descriptor)? else {
+        return Ok(None);
+    };
+    let authorized =
+        crate::account_view_publication::requested_parents(app.store(), local, peer, checkpoint)?
+            .into_iter()
+            .flatten()
+            .collect::<BTreeSet<_>>();
+    let mut document = hub_viewbase::RelationshipDocument::load(body, &snapshot.bytes)?;
+    let mut incoming = Vec::new();
+    let mut outgoing = BTreeSet::new();
+    let mut answered = BTreeSet::new();
+    for record in document.records()? {
+        if record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST {
+            let Ok(request) = decode_canonical_body::<RequestPlain>(record.value.as_slice()) else {
+                continue;
+            };
+            if !record.event_id.is_some_and(|id| authorized.contains(&id)) {
+                continue;
+            }
+            if request.sender == peer && request.recipient == local {
+                incoming.push((FriendRequestId::from_bytes(request.request_id), request));
+            } else if request.sender == local && request.recipient == peer {
+                outgoing.insert(FriendRequestId::from_bytes(request.request_id));
+            }
+            continue;
+        }
+        if record.record_kind != RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
+            continue;
+        }
+        let event = decode_canonical_body::<SignedRelationshipEvent>(record.value.as_slice())?;
+        if let Some(request) = request_id_of(&event.unsigned.id_body)? {
+            answered.insert(request);
+        }
+    }
+    if outgoing.is_empty() || outgoing.iter().all(|id| answered.contains(id)) {
+        return Ok(None);
+    }
+    let now_ms = hub_core::time::unix_now_ms_saturating();
+    let cutoff = now_ms.saturating_sub(RESYNC_WINDOW_MS);
+    Ok(incoming
+        .into_iter()
+        .filter(|(id, _)| !answered.contains(id))
+        .filter(|(_, request)| request.created_at >= cutoff)
+        .max_by_key(|(_, request)| request.created_at))
+}
+
 /// The newest of `requests` that is not the contact's accepted one, not answered, and not
 /// older than [`RESYNC_WINDOW_MS`] at `now_ms`.
 pub(super) fn newest_unanswered(

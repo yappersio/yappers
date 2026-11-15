@@ -4,7 +4,43 @@
 // admin flow, revoke, activity filters and details) once it rebuilds these
 // screens.
 
+const pairDevice = { kind: "click", role: "button", nameKey: "devices.pairDevice" };
+const enterPairingCode = { kind: "click", role: "button", nameKey: "devices.pairingEnterCode" };
+const fillPairingCode = { kind: "fill", selector: '[data-scope="dialog"] textarea', value: "hubpair:7f3k9qrtxmqp" };
+
 export const DEVICES_ACTIVITY_SCENARIOS = [
+  {
+    id: "devices-pairing-approval",
+    world: "default",
+    route: "/devices",
+    pairingApproval: "waiting",
+    steps: [pairDevice, fillPairingCode,
+      { kind: "wait-for", selector: '[data-part="comparison"][data-state="waiting"]' }],
+  },
+  {
+    id: "devices-pairing-approval-confirmed",
+    world: "default",
+    route: "/devices",
+    pairingApproval: "confirmed",
+    steps: [pairDevice, fillPairingCode,
+      { kind: "wait-for", selector: '[data-part="comparison"][data-state="confirmed"]' }],
+  },
+  {
+    id: "devices-pairing-approval-mobile",
+    world: "default",
+    route: "/devices",
+    pairingApproval: "waiting",
+    steps: [pairDevice, enterPairingCode, fillPairingCode,
+      { kind: "wait-for", selector: '[data-part="comparison"][data-state="waiting"]' }],
+  },
+  {
+    id: "devices-pairing-approval-mobile-confirmed",
+    world: "default",
+    route: "/devices",
+    pairingApproval: "confirmed",
+    steps: [pairDevice, enterPairingCode, fillPairingCode,
+      { kind: "wait-for", selector: '[data-part="comparison"][data-state="confirmed"]' }],
+  },
   { id: "mobile-pair-device", world: "default", route: "/devices", steps: [
     { kind: "click", role: "button", nameKey: "devices.pairDevice" },
     { kind: "wait-for", selector: '[data-pairing-sheet]' },

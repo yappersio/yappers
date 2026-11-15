@@ -375,8 +375,14 @@ async fn pair_listen(mode: EndpointMode) -> Result<(), DeviceCommandError> {
             .map_err(|error| DeviceCommandError::Joiner(Box::new(error)))?;
     println!("pairing_code={}", pending.pairing_code());
     io::stdout().flush()?;
+    let comparison = pending.comparison();
     let report = pending
-        .complete()
+        .complete_until(std::future::pending(), move |progress| {
+            if let hub_app::DevicePairingProgress::ComparingWords(prompt) = progress {
+                print_comparison(&prompt);
+                let _ = comparison.answer(read_comparison_answer());
+            }
+        })
         .await
         .map_err(|error| DeviceCommandError::Joiner(Box::new(error)))?;
     println!("paired=true");
@@ -396,14 +402,57 @@ async fn pair_listen(mode: EndpointMode) -> Result<(), DeviceCommandError> {
     Ok(())
 }
 
+fn print_comparison(prompt: &hub_app::PairingComparisonPrompt) {
+    println!("comparison_words={}", prompt.words.join(" "));
+    println!(
+        "approver_account={}",
+        encode_id(prompt.account_id.as_bytes())
+    );
+    println!(
+        "approver_name={}",
+        prompt
+            .display_name
+            .as_ref()
+            .map_or("No name set", |name| name.as_str())
+    );
+    println!("do_the_words_match_y_n=");
+    io::stdout().flush().ok();
+}
+
+fn read_comparison_answer() -> hub_app::PairingComparisonDecision {
+    let mut line = String::new();
+    if io::stdin().read_line(&mut line).is_ok() && line.trim().eq_ignore_ascii_case("y") {
+        hub_app::PairingComparisonDecision::Match
+    } else {
+        hub_app::PairingComparisonDecision::Mismatch
+    }
+}
+
+struct CliComparisonGate;
+
+impl hub_app::PairingComparisonGate for CliComparisonGate {
+    fn decide(&self, prompt: hub_app::PairingComparisonPrompt) -> hub_app::PairingComparisonFuture {
+        Box::pin(async move {
+            print_comparison(&prompt);
+            read_comparison_answer()
+        })
+    }
+}
+
 async fn pair_approve(mode: EndpointMode) -> Result<(), DeviceCommandError> {
     let code = read_pairing_code()?;
     let qr = decode_pairing_qr(code.trim())?;
     drop(code);
     let app = Arc::new(HubApp::open(None)?);
-    let server = PairingApproverServer::approve(app, &qr, mode, &hub_net::RelayChoice::Default)
-        .await
-        .map_err(|error| DeviceCommandError::Approver(Box::new(error)))?;
+    let server = PairingApproverServer::approve(
+        app,
+        &qr,
+        mode,
+        &hub_net::RelayChoice::Default,
+        &CliComparisonGate,
+    )
+    .await
+    .map_err(|error| DeviceCommandError::Approver(Box::new(error)))?;
     drop(qr);
     let report = server.report();
     println!("authorized=true");

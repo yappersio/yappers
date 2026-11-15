@@ -451,6 +451,71 @@ impl Exec {
     }
 
     /// Runs one action with its retries and records it.
+    /// T49: watches both bots while an approval waits, compares the two word lists and answers
+    /// each device with its own session id.
+    fn spawn_pairing_words_answerer(
+        &self,
+        joiner: &str,
+        approver: &str,
+    ) -> tokio::task::JoinHandle<()> {
+        let fleet = Arc::clone(&self.fleet);
+        let joiner = joiner.to_owned();
+        let approver = approver.to_owned();
+        tokio::spawn(async move {
+            for _ in 0..1_200 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let (Some(joiner_slot), Some(approver_slot)) =
+                    (fleet.slot(&joiner), fleet.slot(&approver))
+                else {
+                    continue;
+                };
+                let Ok(joiner_info) = fleet
+                    .call(&joiner_slot, "info", json!({}), Duration::from_secs(5))
+                    .await
+                else {
+                    continue;
+                };
+                let Ok(approver_info) = fleet
+                    .call(&approver_slot, "info", json!({}), Duration::from_secs(5))
+                    .await
+                else {
+                    continue;
+                };
+                let joiner_pairing = &joiner_info.result["pairing"];
+                let approval = &approver_info.result["account"]["pairingApproval"];
+                if joiner_pairing["state"] != "comparing" || approval.is_null() {
+                    continue;
+                }
+                if joiner_pairing["words"] != approval["words"] {
+                    continue;
+                }
+                let Some(joiner_session) = joiner_pairing["sessionId"].as_str() else {
+                    continue;
+                };
+                let Some(approver_session) = approval["sessionId"].as_str() else {
+                    continue;
+                };
+                let _ = fleet
+                    .call(
+                        &joiner_slot,
+                        "answer_pairing_words",
+                        json!({ "sessionId": joiner_session, "matches": true }),
+                        Duration::from_secs(5),
+                    )
+                    .await;
+                let _ = fleet
+                    .call(
+                        &approver_slot,
+                        "answer_pairing_words",
+                        json!({ "sessionId": approver_session, "matches": true }),
+                        Duration::from_secs(5),
+                    )
+                    .await;
+                return;
+            }
+        })
+    }
+
     pub async fn act(&self, act: Act<'_>) -> Result<Done, Failed> {
         let started_at = now_ms();
         let mut budget = Self::secs(self.config.timeouts.action_retry_s);
@@ -763,6 +828,7 @@ impl Exec {
                     continue;
                 }
             };
+            let words_task = self.spawn_pairing_words_answerer(joiner, primary);
             let approved = self
                 .act(Act {
                     kind: "approve_pairing",
@@ -780,6 +846,7 @@ impl Exec {
                     },
                 })
                 .await;
+            words_task.abort();
             approval_retried |= approved
                 .as_ref()
                 .map_or_else(|failed| failed.attempts, |done| done.attempts)

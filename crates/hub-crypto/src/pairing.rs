@@ -1,6 +1,11 @@
 //! QR pairing confirmation bound to the public transcript and live Iroh connection.
 
+mod comparison;
 mod proposals;
+pub use comparison::{
+    PAIRING_COMPARISON_WORDS, PairingComparisonSecret, derive_pairing_comparison,
+    pairing_comparison_commitment,
+};
 pub use proposals::{
     create_pairing_authorization_proposal,
     create_pairing_authorization_proposal_with_slot_proposals,

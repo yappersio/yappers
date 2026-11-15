@@ -76,6 +76,29 @@ pub(super) fn run_check(
                 .map(|pair| (pair.peer_account, document.revision))
         })
         .collect::<BTreeMap<_, _>>();
+    if only.is_none() {
+        let pending = checkpoint
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .filter(|contact| {
+                contact.state == ContactState::PENDING
+                    && contact.is_pending_inbound()
+                    && after.is_none_or(|after| contact.peer_account > after)
+            })
+            .map(|contact| contact.peer_account)
+            .collect::<Vec<_>>();
+        for peer in pending {
+            if cancel.is_cancelled() {
+                return;
+            }
+            if let Err(error) = settle_crossed_request(app, device, checkpoint, local, peer) {
+                tracing::warn!(%error, "friend re-sync: a crossed request stays open");
+            }
+        }
+    }
     let seen = app
         .friend_resync
         .seen_documents
@@ -112,6 +135,9 @@ pub(super) fn run_check(
         if cancel.is_cancelled() {
             break;
         }
+        if let Err(error) = settle_crossed_request(app, device, checkpoint, local, peer) {
+            tracing::warn!(%error, "friend re-sync: a crossed request stays open");
+        }
         match answer_peer(app, device, endpoint, cancel, checkpoint, local, peer) {
             Err(error) => {
                 tracing::warn!(%error, "friend re-sync: an accepted friend's request stays unanswered")
@@ -132,6 +158,39 @@ pub(super) fn run_check(
             }
         }
     }
+}
+
+/// REL-07: a request from `peer` that crossed with this account's own pending request is an
+/// acceptance. Authoring it here settles both sides as one friendship.
+fn settle_crossed_request(
+    app: &Arc<HubApp>,
+    device: &DeviceKeyBundle,
+    checkpoint: &AccountViewCheckpoint,
+    local: AccountId,
+    peer: AccountId,
+) -> Result<(), ResyncError> {
+    let Some((request_id, requested)) = crossed_request(app, checkpoint, local, peer)? else {
+        return Ok(());
+    };
+    let now_ms = hub_core::time::unix_now_ms_saturating();
+    let card = app
+        .prepared_local_hub_card(now_ms)?
+        .ok_or("the local hub card is unavailable")?;
+    let authority = app.current_manifest_authority(local)?;
+    app.friend_authoring().accept_resync(
+        device,
+        authority,
+        card.card(),
+        peer,
+        request_id,
+        requested,
+        None,
+        now_ms,
+        &mut hub_crypto::OsEntropy,
+    )?;
+    tracing::info!("friend re-sync: crossed requests settled as one friendship");
+    app.signal_delivery_retry(local, peer);
+    Ok(())
 }
 
 fn answer_peer(

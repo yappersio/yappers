@@ -15,6 +15,7 @@ function render(pairing: JoinerPairingSnapshot, pending = false): string {
         onCancel={() => {}}
         onRetry={() => {}}
         onResume={() => {}}
+        onAnswerWords={() => {}}
       />
     </I18nProvider>,
   );

@@ -12,8 +12,10 @@ use crate::{
     manifest_authority::ManifestAuthorityPage,
     message::MessageType,
     pairing::{
-        PairingAuthorizationProposal, PairingAuthorizationRequest, PairingCompletion,
-        PairingConfirmation, PairingPreAuthorizationTranscript, derive_pairing_transcript_digest,
+        PairingAuthorizationProposal, PairingAuthorizationRequest, PairingComparisonCommit,
+        PairingComparisonConfirm, PairingComparisonPending, PairingComparisonReveal,
+        PairingCompletion, PairingConfirmation, PairingPreAuthorizationTranscript,
+        derive_pairing_transcript_digest,
     },
     pairing_bootstrap::{
         PairingBootstrapBundle, PairingBootstrapConfirmation, PairingBootstrapEnvelope,
@@ -22,7 +24,7 @@ use crate::{
     pairing_recovery::{
         PairingRecoveryBootstrap, PairingRecoveryInstalled, PairingRecoveryRequest,
     },
-    wire::{PairingCarrierKind, WireVersion},
+    wire::{PairingCarrierKind, PairingConfirmationRole, WireVersion},
 };
 
 pub type ControlPayload = BoundedBytes<CONTROL_PAYLOAD_BYTES>;
@@ -239,6 +241,133 @@ impl PairingBody {
             .validate_for_transcript(transcript)
             .map_err(|_| PairingControlError::InvalidPayload)?;
         Ok(proposal)
+    }
+
+    pub fn from_comparison_commit(
+        transcript: &PairingPreAuthorizationTranscript,
+        commit: &PairingComparisonCommit,
+    ) -> Result<Self, PairingControlError> {
+        commit
+            .validate_shape()
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        Self::from_payload(PairingCarrierKind::COMPARISON_COMMIT, transcript, commit)
+    }
+
+    /// The joiner decodes the commit before it has a transcript: only the kind and shape are
+    /// checked here, the service compares its session and digest with the handoff.
+    pub fn decode_comparison_commit(&self) -> Result<PairingComparisonCommit, PairingControlError> {
+        if self.control_kind != PairingCarrierKind::COMPARISON_COMMIT {
+            return Err(PairingControlError::UnexpectedKind);
+        }
+        let commit = decode_canonical_body::<PairingComparisonCommit>(self.payload.as_slice())
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        commit
+            .validate_shape()
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        Ok(commit)
+    }
+
+    pub fn from_comparison_reveal(
+        transcript: &PairingPreAuthorizationTranscript,
+        reveal: &PairingComparisonReveal,
+    ) -> Result<Self, PairingControlError> {
+        reveal
+            .validate_shape()
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        Self::from_payload(PairingCarrierKind::COMPARISON_REVEAL, transcript, reveal)
+    }
+
+    pub fn decode_comparison_reveal_for(
+        &self,
+        transcript: &PairingPreAuthorizationTranscript,
+        expected_role: PairingConfirmationRole,
+    ) -> Result<PairingComparisonReveal, PairingControlError> {
+        if self.control_kind != PairingCarrierKind::COMPARISON_REVEAL {
+            return Err(PairingControlError::UnexpectedKind);
+        }
+        self.validate_transcript_envelope(transcript)?;
+        let reveal = decode_canonical_body::<PairingComparisonReveal>(self.payload.as_slice())
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        reveal
+            .validate_shape()
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        if reveal.session_id != transcript.offer.session_id
+            || reveal.transcript_digest
+                != derive_pairing_transcript_digest(transcript)
+                    .map_err(|_| PairingControlError::InvalidPayload)?
+            || reveal.role != expected_role
+        {
+            return Err(PairingControlError::InvalidPayload);
+        }
+        Ok(reveal)
+    }
+
+    pub fn from_comparison_confirm(
+        transcript: &PairingPreAuthorizationTranscript,
+        confirm: &PairingComparisonConfirm,
+    ) -> Result<Self, PairingControlError> {
+        confirm
+            .validate_shape()
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        Self::from_payload(PairingCarrierKind::COMPARISON_CONFIRM, transcript, confirm)
+    }
+
+    pub fn decode_comparison_confirm_for(
+        &self,
+        transcript: &PairingPreAuthorizationTranscript,
+        expected_role: PairingConfirmationRole,
+    ) -> Result<PairingComparisonConfirm, PairingControlError> {
+        if self.control_kind != PairingCarrierKind::COMPARISON_CONFIRM {
+            return Err(PairingControlError::UnexpectedKind);
+        }
+        self.validate_transcript_envelope(transcript)?;
+        let confirm = decode_canonical_body::<PairingComparisonConfirm>(self.payload.as_slice())
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        confirm
+            .validate_shape()
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        if confirm.session_id != transcript.offer.session_id
+            || confirm.transcript_digest
+                != derive_pairing_transcript_digest(transcript)
+                    .map_err(|_| PairingControlError::InvalidPayload)?
+            || confirm.role != expected_role
+        {
+            return Err(PairingControlError::InvalidPayload);
+        }
+        Ok(confirm)
+    }
+
+    pub fn from_comparison_pending(
+        transcript: &PairingPreAuthorizationTranscript,
+        pending: &PairingComparisonPending,
+    ) -> Result<Self, PairingControlError> {
+        pending
+            .validate_shape()
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        Self::from_payload(PairingCarrierKind::COMPARISON_PENDING, transcript, pending)
+    }
+
+    pub fn decode_comparison_pending_for(
+        &self,
+        transcript: &PairingPreAuthorizationTranscript,
+    ) -> Result<PairingComparisonPending, PairingControlError> {
+        if self.control_kind != PairingCarrierKind::COMPARISON_PENDING {
+            return Err(PairingControlError::UnexpectedKind);
+        }
+        self.validate_transcript_envelope(transcript)?;
+        let pending = decode_canonical_body::<PairingComparisonPending>(self.payload.as_slice())
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        pending
+            .validate_shape()
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        if pending.session_id != transcript.offer.session_id
+            || pending.transcript_digest
+                != derive_pairing_transcript_digest(transcript)
+                    .map_err(|_| PairingControlError::InvalidPayload)?
+        {
+            return Err(PairingControlError::InvalidPayload);
+        }
+        Ok(pending)
     }
 
     pub fn from_bootstrap_envelope(

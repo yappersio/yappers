@@ -718,7 +718,10 @@ async fn paired_contact_pair_approve_phase(
         qr,
         a1_device,
     } = *prepared;
-    let joiner_task = tokio::spawn(Box::pin((*pending).complete()));
+    let joiner_task = tokio::spawn(Box::pin((*pending).complete_with_match_for_test()));
+    let gate = crate::pairing_comparison::testing::RecordingGate::new(vec![
+        crate::PairingComparisonDecision::Match,
+    ]);
     let pairing_server = match tokio::time::timeout(
         Duration::from_secs(30),
         PairingApproverServer::approve(
@@ -726,6 +729,7 @@ async fn paired_contact_pair_approve_phase(
             qr.as_ref(),
             EndpointMode::LocalOnly,
             &hub_net::RelayChoice::Default,
+            &gate,
         ),
     )
     .await

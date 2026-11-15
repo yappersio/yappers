@@ -10,9 +10,10 @@ use hub_net::{
 };
 
 use crate::{
-    DeviceCatalogError, DeviceCatalogIngress, HubApp, LocalAccountActivationError,
-    LocalDeviceBindError, LocalDeviceUnlockError, LocalRootUnlockError, PairingApprovalError,
-    PairingBootstrapReport, PairingRuntimeError, PeerGovernanceError, PeerGovernanceIngress,
+    AuthorizedPairingDevice, DeviceCatalogError, DeviceCatalogIngress, HubApp,
+    LocalAccountActivationError, LocalDeviceBindError, LocalDeviceUnlockError,
+    LocalRootUnlockError, PairingApprovalError, PairingBootstrapReport, PairingRuntimeError,
+    PeerGovernanceError, PeerGovernanceIngress,
     sync::{DeviceSyncHandler, DeviceSyncRuntimeConfig},
 };
 
@@ -27,6 +28,7 @@ impl PairingApproverServer {
         qr: &PairingQrPayload,
         mode: EndpointMode,
         relays: &RelayChoice,
+        gate: &dyn crate::PairingComparisonGate,
     ) -> Result<Self, PairingApproverError> {
         let node = app
             .unlock_local_device_platform_user()
@@ -34,6 +36,13 @@ impl PairingApproverServer {
             // Attended, with no fallback task: the default relays stand beside custom ones.
             .bind_with_local_port(mode, &relays.with_default_relays(), None)
             .await?;
+        if app
+            .pairing_approval()
+            .offer_was_approved(node.identity().account_id(), &qr.offer)?
+        {
+            node.shutdown().await;
+            return Err(PairingApprovalError::CodeAlreadyUsed.into());
+        }
         // #12: every failure from the bind on shuts the node down; it has no Drop that would.
         let mut entropy = OsEntropy;
         let authorizing = async {
@@ -75,6 +84,8 @@ impl PairingApproverServer {
             .await
             .map_err(|_| PairingApproverError::BlockingTask)??;
             let transcript = prepared.transcript().clone();
+            #[cfg(test)]
+            let session_id = transcript.offer.session_id;
             let destination = prepared.destination();
 
             PairingClient::new()
@@ -88,33 +99,113 @@ impl PairingApproverServer {
                     &mut entropy,
                 )
                 .await?;
-            let received = app
+            let comparison = crate::pairing_comparison::compare_and_confirm(
+                Arc::clone(&app),
+                node.endpoint(),
+                destination.clone(),
+                &transcript,
+                node.shared_signing_device(),
+                wall_time_ms()?,
+                gate,
+            )
+            .await?;
+            let received = match app
                 .pairing_approval()
-                .request_authorization(node.endpoint(), destination.clone(), transcript)
-                .await?;
-            let prepared_authorization = app
+                .request_authorization(
+                    comparison,
+                    node.endpoint(),
+                    destination.clone(),
+                    transcript.clone(),
+                )
+                .await
+            {
+                Ok(received) => received,
+                Err(error) => {
+                    crate::account_pairing_approval::end_joiner_comparison(
+                        node.endpoint(),
+                        destination.clone(),
+                        &transcript,
+                    )
+                    .await;
+                    return Err(error.into());
+                }
+            };
+            let prepared_authorization = match app
                 .pairing_approval()
-                .prepare_root_authorization(received)?;
-            let root = app.unlock_local_root_platform_user().await?;
+                .prepare_root_authorization(received)
+            {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    if matches!(
+                        error,
+                        PairingApprovalError::Authorization(
+                            crate::pairing_authorization::PairingRootAuthorizationError::DeviceLimitReached { .. }
+                        )
+                    ) {
+                        // P-DEVICE-CAP: the joiner learns the refusal instead of waiting.
+                        let _ = PairingClient::new()
+                            .refuse_for_device_limit(
+                                node.endpoint(),
+                                destination.clone(),
+                                &transcript,
+                            )
+                            .await;
+                    } else {
+                        crate::account_pairing_approval::end_joiner_comparison(
+                            node.endpoint(),
+                            destination.clone(),
+                            &transcript,
+                        )
+                        .await;
+                    }
+                    return Err(error.into());
+                }
+            };
+            #[cfg(test)]
+            crate::pairing_comparison::record_root_unlock_for_test(session_id);
+            let root = match app.unlock_local_root_platform_user().await {
+                Ok(root) => root,
+                Err(error) => {
+                    crate::account_pairing_approval::end_joiner_comparison(
+                        node.endpoint(),
+                        destination.clone(),
+                        &transcript,
+                    )
+                    .await;
+                    return Err(error.into());
+                }
+            };
             let authorizing_app = Arc::clone(&app);
-            let approver_device = node.shared_signing_device();
-            let (authorized, prepared_bootstrap) = tokio::task::spawn_blocking(move || {
+            let (authorized, root) = tokio::task::spawn_blocking(move || {
                 let approval = authorizing_app.pairing_approval();
-                let authorized = approval.authorize_with_root(root, prepared_authorization)?;
+                let (authorized, root) =
+                    approval.authorize_with_root(root, prepared_authorization)?;
                 authorizing_app
                     .activate_local_account()?
                     .ok_or(PairingApproverError::AccountNotInitialized)?;
-                let prepared_bootstrap =
-                    approval.prepare_bootstrap(approver_device, &authorized)?;
-                Ok::<_, PairingApproverError>((authorized, prepared_bootstrap))
+                Ok::<_, PairingApproverError>((authorized, root))
             })
             .await
             .map_err(|_| PairingApproverError::BlockingTask)??;
-            Ok::<_, PairingApproverError>((destination, authorized, prepared_bootstrap))
+            Ok::<_, PairingApproverError>((destination, authorized, root))
         };
-        let (destination, authorized, prepared_bootstrap) = match authorizing.await {
+        let (destination, authorized, root) = match authorizing.await {
             Ok(authorized) => authorized,
             Err(error) => {
+                node.shutdown().await;
+                return Err(error);
+            }
+        };
+
+        let approver_device = node.shared_signing_device();
+        let prepared_bootstrap = match app
+            .pairing_approval()
+            .prepare_bootstrap(approver_device, &authorized)
+        {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                let error =
+                    withdraw_after_pairing_error(&app, root, &authorized, error.into()).await;
                 node.shutdown().await;
                 return Err(error);
             }
@@ -183,10 +274,12 @@ impl PairingApproverServer {
         let report = match report_result {
             Ok(report) => report,
             Err(error) => {
+                let error = withdraw_after_pairing_error(&app, root, &authorized, error).await;
                 let _ = router.shutdown().await;
                 return Err(error);
             }
         };
+        root.lock();
         Ok(Self { router, report })
     }
 
@@ -215,6 +308,25 @@ impl fmt::Debug for PairingApproverServer {
             .field("report", &self.report)
             .field("endpoint_id", &self.router.endpoint().id())
             .finish()
+    }
+}
+
+async fn withdraw_after_pairing_error(
+    app: &HubApp,
+    root: hub_crypto::RootVaultSession,
+    authorized: &AuthorizedPairingDevice,
+    pairing: PairingApproverError,
+) -> PairingApproverError {
+    match app
+        .pairing_approval()
+        .withdraw_abandoned_pairing(root, authorized)
+        .await
+    {
+        Ok(()) => pairing,
+        Err(withdrawal) => PairingApproverError::PairingAndWithdrawal {
+            pairing: Box::new(pairing),
+            withdrawal: Box::new(withdrawal),
+        },
     }
 }
 
@@ -248,13 +360,15 @@ pub enum PairingApproverError {
     #[error(transparent)]
     RootUnlock(#[from] LocalRootUnlockError),
     #[error(transparent)]
+    Comparison(#[from] crate::PairingComparisonError),
+    #[error(transparent)]
     Activation(#[from] LocalAccountActivationError),
     #[error(transparent)]
     PairingRuntime(#[from] PairingRuntimeError),
     #[error(transparent)]
     ManifestAuthority(#[from] crate::ManifestAuthorityError),
     #[error(transparent)]
-    PairingClient(#[from] PairingClientError),
+    PairingClient(PairingClientError),
     #[error(transparent)]
     Approval(Box<PairingApprovalError>),
     #[error(transparent)]
@@ -265,10 +379,28 @@ pub enum PairingApproverError {
     RouterBuild(#[from] HubRouterBuildError),
     #[error(transparent)]
     Crypto(#[from] CryptoError),
+    #[error(
+        "pairing failed ({pairing}) and its abandoned device could not be withdrawn ({withdrawal})"
+    )]
+    PairingAndWithdrawal {
+        pairing: Box<PairingApproverError>,
+        withdrawal: Box<PairingApprovalError>,
+    },
 }
 
 impl From<PairingApprovalError> for PairingApproverError {
     fn from(error: PairingApprovalError) -> Self {
         Self::Approval(Box::new(error))
+    }
+}
+
+impl From<PairingClientError> for PairingApproverError {
+    fn from(error: PairingClientError) -> Self {
+        match error {
+            PairingClientError::SessionFinished => {
+                Self::Approval(Box::new(PairingApprovalError::CodeAlreadyUsed))
+            }
+            error => Self::PairingClient(error),
+        }
     }
 }

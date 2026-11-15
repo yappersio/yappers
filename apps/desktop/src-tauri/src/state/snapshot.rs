@@ -106,6 +106,7 @@ pub(super) fn account_snapshot(
     friend_invite: Option<String>,
     pairing: Option<JoinerPairingSnapshot>,
     device_book: &DeviceBook,
+    pairing_approval: Option<crate::projection::ApproverComparisonSnapshot>,
 ) -> Result<AccountSnapshot, DesktopStateError> {
     Ok(match account {
         StartupAccount::Uninitialized => AccountSnapshot::Uninitialized { pairing },
@@ -116,6 +117,7 @@ pub(super) fn account_snapshot(
             now_ms,
             friend_invite,
             device_book,
+            pairing_approval,
         )?),
         StartupAccount::Recovering(identity) => recovery_required_snapshot(app, Some(identity))?,
         StartupAccount::RecoveryRequired(identity) => recovery_required_snapshot(app, identity)?,
@@ -233,8 +235,32 @@ impl DesktopState {
                     self.friend_invite.lock_unpoisoned().clone(),
                     self.joiner_pairing_snapshot()?,
                     &self.device_book,
+                    self.approver_comparison_snapshot(),
                 )?
             },
         })
+    }
+
+    pub(super) fn approver_comparison_snapshot(
+        &self,
+    ) -> Option<crate::projection::ApproverComparisonSnapshot> {
+        let comparison = self
+            .approver_comparison
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        comparison
+            .as_ref()
+            .map(|comparison| crate::projection::ApproverComparisonSnapshot {
+                session_id: encode_id(comparison.session_id.as_bytes()),
+                words: comparison.prompt.words.map(str::to_owned),
+                account_id: encode_id(comparison.prompt.account_id.as_bytes()),
+                display_name: comparison
+                    .prompt
+                    .display_name
+                    .as_ref()
+                    .map(|name| name.as_str().to_owned()),
+                expires_at_ms: comparison.expires_at_ms,
+                confirmed: comparison.confirmed,
+            })
     }
 }

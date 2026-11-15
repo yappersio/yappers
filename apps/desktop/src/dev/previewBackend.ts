@@ -155,6 +155,7 @@ export function installPreview(root: HTMLElement): boolean {
     crowd: entry.crowd,
     voiceIdle: entry.voiceIdle,
     salvage: entry.salvage,
+    pairingApproval: entry.pairingApproval,
   });
   const installed = window.__HUB_PREVIEW__;
   if (installed !== undefined) {
