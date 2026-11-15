@@ -23,6 +23,8 @@ pub(crate) use mailbox_source::current_history_source;
 pub(crate) mod keys;
 mod model;
 mod pending_cleanup;
+pub(crate) mod pins;
+pub use pins::{ArchivedPin, DmPinCursor, DmPinnedPage, PinOutcome};
 // Inactive until complete pending/history and audit/repair wiring is reviewed.
 #[allow(dead_code)]
 pub(crate) mod reactions;

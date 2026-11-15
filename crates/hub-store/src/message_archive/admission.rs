@@ -17,8 +17,9 @@ use hub_core::{
     direct_message::{
         DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_CONTENT_TYPE,
         DIRECT_MESSAGE_DELETE_CONTENT_TYPE, DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
-        DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessage, DirectMessageAttachments,
-        DirectMessageDelete, DirectMessageEdit, DirectMessageReaction,
+        DIRECT_MESSAGE_PIN_CONTENT_TYPE, DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessage,
+        DirectMessageAttachments, DirectMessageDelete, DirectMessageEdit, DirectMessagePin,
+        DirectMessageReaction,
     },
     ids::{AccountId, DeliveryId, PacketId},
     packet::PacketEnvelope,
@@ -86,9 +87,22 @@ impl ArchiveIdentity {
 /// edits or deletes one (P-MULTI-DEVICE-DM, D4).
 pub(crate) enum PreparedDirectMessage {
     Reaction(super::reactions::PreparedReaction),
+    Pin(PreparedPin),
     Message(Box<PreparedMessageArchiveInsert>),
     Edit(PreparedEdit),
     Delete(DeleteChange),
+}
+
+/// #142: one pin packet, clamped to the receiver's clock and ready to apply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PreparedPin {
+    pub account: AccountId,
+    pub peer: AccountId,
+    pub actor: AccountId,
+    pub target: DeliveryId,
+    pub pin_delivery_id: DeliveryId,
+    pub pinned: bool,
+    pub changed_at_ms: u64,
 }
 
 impl PreparedDirectMessage {
@@ -144,6 +158,23 @@ impl PreparedDirectMessage {
                     reaction: super::reactions::archived_reaction(&key, raw.value())?,
                 })
             }
+            Self::Pin(pin) => {
+                let key = super::pins::key(pin.account, pin.peer, pin.target);
+                let table = write.open_table(crate::schema::MESSAGE_ARCHIVE_DM_PINS)?;
+                let raw = table
+                    .get(key.as_slice())?
+                    .ok_or(MessageArchiveStoreError::PreparedStateChanged)?;
+                let stored = super::pins::decode(&key, raw.value())?;
+                Ok(MessageArchiveHistoryEntry::Pin {
+                    history_seq,
+                    peer_account_id: pin.peer,
+                    target: stored.target,
+                    pin_delivery_id: stored.pin_delivery_id,
+                    actor: stored.actor,
+                    pinned: stored.pinned,
+                    changed_at_ms: stored.changed_at_ms,
+                })
+            }
         }
     }
     /// The history log subject whose row the change appends: the DM, its edit, its delete or
@@ -151,6 +182,11 @@ impl PreparedDirectMessage {
     pub(super) fn log_subject(&self) -> Result<LogSubject, MessageArchiveStoreError> {
         match self {
             Self::Reaction(row) => row.log_subject(),
+            Self::Pin(pin) => Ok(LogSubject::Pin {
+                account_id: pin.account,
+                peer_account_id: pin.peer,
+                target: pin.target,
+            }),
             Self::Message(prepared) => {
                 let message = prepared
                     .existing_record()
@@ -187,6 +223,30 @@ pub(crate) fn prepare_direct_message(
     entropy: &mut impl EntropySource,
 ) -> Result<PreparedDirectMessage, MessageArchiveStoreError> {
     let content_type = envelope.content_type.as_str();
+    if content_type == DIRECT_MESSAGE_PIN_CONTENT_TYPE {
+        let peer_account_id =
+            validate_envelope(device, account_id, direction, envelope, admitted_at_ms)?;
+        let author_account_id = match direction {
+            LocalMessageDirection::Outgoing => account_id,
+            LocalMessageDirection::Incoming => peer_account_id,
+        };
+        let body = decode_canonical_body::<DirectMessagePin>(plaintext)
+            .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
+        if body.target == envelope.delivery_id {
+            return Err(MessageArchiveStoreError::InvalidPlaintext);
+        }
+        return Ok(PreparedDirectMessage::Pin(PreparedPin {
+            account: account_id,
+            peer: peer_account_id,
+            actor: author_account_id,
+            target: body.target,
+            pin_delivery_id: envelope.delivery_id,
+            pinned: body.pinned,
+            changed_at_ms: envelope
+                .created_at_ms
+                .min(admitted_at_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS)),
+        }));
+    }
     if content_type != DIRECT_MESSAGE_EDIT_CONTENT_TYPE
         && content_type != DIRECT_MESSAGE_DELETE_CONTENT_TYPE
         && content_type != DIRECT_MESSAGE_REACTION_CONTENT_TYPE
@@ -270,6 +330,25 @@ pub(crate) fn apply_prepared_direct_message_in_write(
         PreparedDirectMessage::Reaction(row) => {
             super::reactions::apply_packet_reaction_in_write(write, row)
         }
+        PreparedDirectMessage::Pin(pin) => Ok(
+            match super::pins::apply_pin_in_write(
+                write,
+                pin.account,
+                pin.peer,
+                super::pins::ArchivedPin {
+                    target: pin.target,
+                    pinned: pin.pinned,
+                    changed_at_ms: pin.changed_at_ms,
+                    pin_delivery_id: pin.pin_delivery_id,
+                    actor: pin.actor,
+                },
+            )? {
+                super::pins::PinOutcome::Applied => ChangeOutcome::Applied,
+                super::pins::PinOutcome::Older | super::pins::PinOutcome::MissingTarget => {
+                    ChangeOutcome::Dropped
+                }
+            },
+        ),
         PreparedDirectMessage::Message(prepared) => {
             Ok(match apply_prepared_in_write_default(write, prepared)? {
                 MessageArchiveInsertOutcome::Deleted => ChangeOutcome::Dropped,

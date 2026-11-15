@@ -120,6 +120,7 @@ pub(super) fn remove_record_in_write(
     record: &RecordMetadata,
 ) -> Result<(), MessageArchiveStoreError> {
     super::local_clear::record_removed(write, record)?;
+    super::pins::record_removed(write, record)?;
     if record.direction == LocalMessageDirection::Incoming {
         super::sibling_changes::invalidate_incoming_tip_in_write(
             write,

@@ -185,6 +185,7 @@ impl MessageArchiveRepository<'_> {
         write
             .open_table(schema::MESSAGE_ARCHIVE_INCOMING_TIPS)?
             .remove(key.as_slice())?;
+        super::pins::remove_conversation_in_write(&write, account, peer)?;
         {
             let mut usage = write.open_table(schema::MESSAGE_ARCHIVE_USAGE)?;
             let revision = usage

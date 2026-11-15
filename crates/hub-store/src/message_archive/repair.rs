@@ -1049,6 +1049,14 @@ fn subject_held(
                 || super::sibling_changes::copied_tombstone_in_write(write, account_id, target)?
                     .is_some_and(|tombstone| tombstone.peer_account_id == peer_account_id)
         }
+        LogSubject::Pin {
+            account_id,
+            peer_account_id,
+            target,
+        } => write
+            .open_table(schema::MESSAGE_ARCHIVE_DM_PINS)?
+            .get(super::pins::key(account_id, peer_account_id, target).as_slice())?
+            .is_some(),
         LogSubject::Read {
             account_id,
             peer_account_id,
