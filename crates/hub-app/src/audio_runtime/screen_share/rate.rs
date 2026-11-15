@@ -27,9 +27,10 @@ use tokio::time::Instant;
 use super::EncoderTargets;
 
 /// Conservative advisory upload budget for a device that has not measured
-/// its link yet. A share never starts at it: every encoding starts at half
-/// its target and climbs on measured delivery (G-11).
-pub(crate) const DEFAULT_UPLOAD_ESTIMATE_BPS: u64 = 6_000_000;
+/// its link yet. It seeds admission only; no encoding starts at it: every
+/// encoding starts at half its target and climbs on measured delivery
+/// (G-11, MD-01).
+pub(crate) const ADVISORY_UPLOAD_ESTIMATE_BPS: u64 = 6_000_000;
 /// The camera's low encoding target: 320x180 at 15 fps, for small tiles and
 /// relayed viewers.
 pub(crate) const CAMERA_LOW_BITRATE_BPS: u32 = 150_000;

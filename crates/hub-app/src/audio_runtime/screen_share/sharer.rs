@@ -1065,11 +1065,13 @@ impl ShareHub {
         max_temporal: u8,
         paused: bool,
     ) {
-        let Some((changed, generation, placement, feeds)) =
+        let Some((changed, old, generation, placement, feeds)) =
             self.published.get(&track).map(|sharer| {
-                let changed = sharer.encoding.get(&viewer).copied() != Some(encoding);
+                let old = sharer.encoding.get(&viewer).copied().unwrap_or(0);
+                let changed = old != encoding;
                 (
                     changed,
+                    old,
                     sharer.generation,
                     sharer.tree.placement(viewer),
                     !sharer.tree.children_of(Some(viewer)).is_empty(),
@@ -1094,9 +1096,10 @@ impl ShareHub {
             };
             if placement.parent.is_none() {
                 self.start_lane(viewer, LaneKey::own(track, encoding), paused);
-            } else {
-                self.stop_lane(viewer, LaneKey::own(track, encoding));
             }
+            // The old encoding stops here; the new lane starts at a keyframe,
+            // which the request below brings.
+            self.stop_lane(viewer, LaneKey::own(track, old));
             self.send_to(
                 viewer,
                 StreamControl::Serving {

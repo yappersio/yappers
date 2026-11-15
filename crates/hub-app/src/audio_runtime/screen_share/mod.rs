@@ -392,7 +392,7 @@ impl Default for RelaySettings {
         Self {
             help_relay: true,
             privacy_mode: false,
-            upload_estimate_bps: rate::DEFAULT_UPLOAD_ESTIMATE_BPS,
+            upload_estimate_bps: rate::ADVISORY_UPLOAD_ESTIMATE_BPS,
         }
     }
 }
