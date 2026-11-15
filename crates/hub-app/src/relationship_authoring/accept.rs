@@ -1,5 +1,10 @@
 //! Accept decisions through the existing signed relationship owner.
 use super::*;
+
+/// Attempts one acceptance makes while another local write changes the view it prepared
+/// from. Each refused attempt committed nothing; the last refusal stands.
+const ACCEPT_PREPARATION_ATTEMPTS: usize = 8;
+
 impl FriendRequestAuthoring<'_> {
     /// Accepts the currently pending exact request with fresh authority and atomic reply capability.
     #[allow(clippy::too_many_arguments)]
@@ -70,37 +75,38 @@ impl FriendRequestAuthoring<'_> {
         created_at_ms: u64,
         entropy: &mut E,
     ) -> Result<AcceptedFriendRequest, AcceptFriendRequestError> {
-        let mut result = self.accept_requested_once(
-            device,
-            local_manifest_authority.clone(),
-            local_hub_card,
-            peer_account,
-            request_id,
-            resync.clone(),
-            created_at_ms,
-            entropy,
-        );
-        let changed = result
-            .as_ref()
-            .is_err_and(|error| error.preparation_changed());
-        // A refused writer committed nothing. Reload consent and authority once.
-        if changed {
-            let account = local_hub_card.unsigned.account_id;
-            self.app.behind_relationship_publications(account, || {
-                self.app.rebuild_account_view(account)
-            })?;
-            result = self.accept_requested_once(
+        let account = local_hub_card.unsigned.account_id;
+        let mut attempt = 0;
+        loop {
+            let result = self.accept_requested_once(
                 device,
-                local_manifest_authority,
+                local_manifest_authority.clone(),
                 local_hub_card,
                 peer_account,
                 request_id,
-                resync,
+                resync.clone(),
                 created_at_ms,
                 entropy,
             );
+            let changed = result
+                .as_ref()
+                .is_err_and(|error| error.acceptance_preparation_changed());
+            if !changed || attempt == ACCEPT_PREPARATION_ATTEMPTS - 1 {
+                return result;
+            }
+            attempt += 1;
+            // A refused writer committed nothing. Reload consent and authority, and let the
+            // writer that won this attempt finish before retrying: many accepts of one account
+            // meet here while each publishes its own view. A rebuild that loses the same race
+            // is no refusal: the next attempt reads the view again.
+            if let Err(error) = self.app.behind_relationship_publications(account, || {
+                self.app.rebuild_account_view(account)
+            }) && !crate::account_view_publication::lost_view_publication(&error)
+            {
+                return Err(error.into());
+            }
+            std::thread::yield_now();
         }
-        result
     }
 
     /// `resync` names the request when the contact is already accepted; else the pending

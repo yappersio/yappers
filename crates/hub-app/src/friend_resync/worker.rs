@@ -355,24 +355,14 @@ fn refresh_requester(
         tokio::select! {
             biased;
             () = cancel.cancelled() => Err("friend re-sync stopped".into()),
-            result = tokio::time::timeout(crate::mailbox::fetch::MAX_FETCH_TIME, async {
-                let mut attempt = 0;
-                loop {
-                    let result = Box::pin(crate::friend_code_resolution::import_friend_invite_on_endpoint(
-                        app, endpoint, local, &invite)).await;
-                    let busy = matches!(&result,
-                        Err(crate::FriendCodeResolutionError::Authority(error))
-                            if matches!(error.as_ref(),
-                                crate::mailbox::discovery::DiscoveryImportError::Acquisition(error)
-                                    if matches!(error.as_ref(),
-                                        crate::mailbox::acquisition::AcquisitionError::Busy)));
-                    if !busy || attempt == 7 {
-                        return result.map(|_| ()).map_err(Into::into);
-                    }
-                    tokio::time::sleep(Duration::from_millis(250_u64 << attempt.min(3))).await;
-                    attempt += 1;
-                }
-            }) => result.unwrap_or_else(|_| Err("friend re-sync authority deadline".into())),
+            result = tokio::time::timeout(
+                crate::mailbox::fetch::MAX_FETCH_TIME,
+                crate::friend_code_resolution::import_friend_invite_on_endpoint(
+                    app, endpoint, local, &invite,
+                ),
+            ) => result
+                .map_err(|_| "friend re-sync authority deadline".into())
+                .and_then(|imported| imported.map(|_| ()).map_err(Into::into)),
         }
     })
 }
