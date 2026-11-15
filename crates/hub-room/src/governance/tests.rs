@@ -7765,6 +7765,101 @@ fn checkpoint_chain_fixture() -> (Vec<GovernanceInput>, Vec<RoomOperationId>) {
     (inputs, checkpoints)
 }
 
+/// Six Space checkpoints 256 invites apart in one chain, each naming the one
+/// before it, and the frontier each held when its insert finished: the
+/// derivations the frontier trim later drops all but four of.
+fn six_checkpoint_fixture() -> (
+    Vec<GovernanceInput>,
+    Vec<(RoomOperationId, crate::Frontier)>,
+) {
+    let cast = cast();
+    let mut story = SignedPermissionStory::new(&cast, 93, member_bits());
+    let mut last = story.story.genesis;
+    let mut previous = None;
+    let mut checkpoints = Vec::with_capacity(6);
+    for round in 0..6_u32 {
+        for index in 0..256_u32 {
+            let mut target = [0xd1; 32];
+            target[..4].copy_from_slice(&(round * 256 + index).to_be_bytes());
+            let action = RoomTargetInviteAction {
+                version: WireVersion::new(),
+                target_account_id: AccountId::from_bytes(target),
+                invite_nonce: story.story.builder.nonce(),
+                expires_at_ms: default_room_target_invite_expiry(story.story.builder.clock())
+                    .unwrap(),
+                ext: Default::default(),
+            };
+            let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
+            story.parents = Some(vec![last]);
+            last = story.control(0, None, control);
+        }
+        let mut heads = vec![last];
+        heads.extend(previous);
+        let digest = story
+            .evaluator
+            .checkpoint_digest_at(story.story.space(), &heads)
+            .unwrap();
+        story.parents = Some(heads);
+        let checkpoint = story.control(0, None, checkpoint_control(&digest, previous));
+        let frontier = story
+            .evaluator
+            .derive_checkpoint_frontier(checkpoint)
+            .expect("a judged checkpoint");
+        checkpoints.push((checkpoint, frontier));
+        previous = Some(checkpoint);
+    }
+    let inputs = story
+        .story
+        .history()
+        .iter()
+        .cloned()
+        .map(|operation| GovernanceInput::from_operation(Arc::new(operation)).unwrap())
+        .collect();
+    (inputs, checkpoints)
+}
+
+/// Store the frontier of every checkpoint a batch digested, even when the
+/// trim dropped all but the four deepest before the rows were written: the
+/// stored `GovFrontiers` row is the restored boundary (SC2).
+#[test]
+fn every_digested_checkpoint_writes_its_frontier_rows_after_the_trim() {
+    let (inputs, checkpoints) = six_checkpoint_fixture();
+    let sequences: BTreeMap<RoomOperationId, u64> = inputs
+        .iter()
+        .map(|input| {
+            (
+                input.operation.unsigned.operation_id,
+                input.operation.unsigned.id_body.author_seq,
+            )
+        })
+        .collect();
+    let evaluator = evaluate(&inputs);
+    for (checkpoint, frontier) in &checkpoints {
+        assert_eq!(
+            verdict(&evaluator, *checkpoint),
+            GovernanceVerdict::Effective
+        );
+        let rows = evaluator.frontier_rows(*checkpoint);
+        assert!(
+            !rows.is_empty(),
+            "checkpoint {checkpoint:?} lost the frontier rows its batch derived"
+        );
+        let expected: Vec<_> = frontier
+            .chains()
+            .map(|(chain, maxima)| {
+                let highest = maxima
+                    .iter()
+                    .filter_map(|id| sequences.get(id))
+                    .copied()
+                    .max()
+                    .unwrap_or(0);
+                (*chain, highest, maxima.to_vec())
+            })
+            .collect();
+        assert_eq!(rows, expected, "checkpoint {checkpoint:?}");
+    }
+}
+
 /// A blake3 over every stored record's operation id and verdict, in verdict
 /// order: what a change that moves one verdict changes.
 fn verdict_fingerprint(inputs: &[GovernanceInput]) -> String {
