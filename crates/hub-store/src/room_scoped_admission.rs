@@ -1365,9 +1365,11 @@ impl Store {
         let read = self.database().begin_read()?;
         let table = read.open_table(schema::ROOM_SCOPED_ADMISSION_SCOPES)?;
         let mut rooms = Vec::new();
-        let mut past: Option<[u8; 64]> = None;
+        let mut past: Option<Vec<u8>> = None;
         loop {
-            let next_room = {
+            // One row: its key, and the room it names when the key is the
+            // `room_id ++ scope_id` shape the registry writes.
+            let next_row = {
                 let lower = match &past {
                     Some(last_key) => Bound::Excluded(last_key.as_slice()),
                     None => Bound::Unbounded,
@@ -1379,23 +1381,46 @@ impl Store {
                         let (key, _value) = entry?;
                         #[cfg(test)]
                         KNOWN_ROOMS_ROWS_READ.with(|rows| rows.set(rows.get() + 1));
-                        let bytes = key.value();
-                        if bytes.len() != 64 {
-                            return Err(corrupt().into());
-                        }
-                        let room_id_bytes: [u8; 32] =
-                            bytes[..32].try_into().map_err(|_| corrupt())?;
-                        Some(room_id_bytes)
+                        let bytes = key.value().to_vec();
+                        let room = (bytes.len() == 64)
+                            .then(|| {
+                                bytes
+                                    .get(..32)
+                                    .and_then(|prefix| <[u8; 32]>::try_from(prefix).ok())
+                                    .map(RoomId::from_bytes)
+                            })
+                            .flatten();
+                        Some((bytes, room))
                     }
                 }
             };
-            let Some(room_id_bytes) = next_room else {
+            let Some((key, room)) = next_row else {
                 break;
             };
-            rooms.push(RoomId::from_bytes(room_id_bytes));
-            let mut last_key = [u8::MAX; 64];
-            last_key[..32].copy_from_slice(&room_id_bytes);
-            past = Some(last_key);
+            match room {
+                Some(room_id) if key.len() == 64 => {
+                    // A malformed key the scan stepped over may leave a valid
+                    // one of the same room behind it; the skip scan normally
+                    // passes a room whole, so only that case repeats one.
+                    if rooms.last() != Some(&room_id) {
+                        rooms.push(room_id);
+                    }
+                    let mut last_key = [u8::MAX; 64];
+                    last_key[..32].copy_from_slice(room_id.as_bytes());
+                    past = Some(last_key.to_vec());
+                }
+                _ => {
+                    // One bad row must not hide every Space: leave it out,
+                    // say so once, and carry on after it. A key that at least
+                    // starts with a room id still names that room.
+                    tracing::warn!(
+                        room = ?room,
+                        key_len = key.len(),
+                        "skipping a malformed known-rooms registry key"
+                    );
+                    past = Some(key);
+                }
+            }
         }
         Ok(rooms)
     }
@@ -3187,6 +3212,19 @@ mod tests {
         write.commit().unwrap();
     }
 
+    /// Writes one raw `ROOM_SCOPED_ADMISSION_SCOPES` key of any length, for
+    /// the rows a corrupt registry may hold.
+    fn seed_raw_scope_registry_key(store: &Store, key: &[u8]) {
+        let write = store.database().begin_write().unwrap();
+        {
+            let mut table = write
+                .open_table(schema::ROOM_SCOPED_ADMISSION_SCOPES)
+                .unwrap();
+            table.insert(key, [1_u8].as_slice()).unwrap();
+        }
+        write.commit().unwrap();
+    }
+
     /// The pre-R-SPACE-5 read: every registry row, deduplicated by room.
     fn known_rooms_by_full_scan(store: &Store) -> Vec<RoomId> {
         let read = store.database().begin_read().unwrap();
@@ -3242,6 +3280,32 @@ mod tests {
         assert_eq!(take_known_rooms_rows_read(), 5, "one row per room");
         assert_eq!(rooms, vec![lowest, single, busy, left, highest]);
         assert_eq!(rooms, known_rooms_by_full_scan(&store));
+    }
+
+    /// SC-13: one malformed registry key hides no Space. The bad row is left
+    /// out and the scan carries on with the rooms after it.
+    #[test]
+    fn known_rooms_skips_a_malformed_registry_key_and_lists_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let first = RoomId::from_bytes([0x11; 32]);
+        let last = RoomId::from_bytes([0x33; 32]);
+        seed_scope_registry_rows(&store, &[(first, scope_bytes(1)), (last, scope_bytes(1))]);
+        // A room id with a truncated scope id: forty bytes, not sixty-four.
+        seed_raw_scope_registry_key(&store, &[0x22; 40]);
+        // A key shorter than a room id at all.
+        seed_raw_scope_registry_key(&store, &[0x44; 17]);
+
+        assert_eq!(
+            store.room_scoped_known_rooms().unwrap(),
+            vec![first, last],
+            "the two good rooms survive the bad keys"
+        );
+        assert_eq!(
+            store.room_scoped_known_rooms().unwrap(),
+            vec![first, last],
+            "the bad keys stay skipped on every read"
+        );
     }
 
     /// Plan P-SPACE-SCALE R-SPACE-5: rows read per call follow the room count;

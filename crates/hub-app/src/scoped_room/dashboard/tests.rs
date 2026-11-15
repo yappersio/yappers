@@ -295,6 +295,10 @@ fn pruning_retained_content_removes_its_dashboard_activity() {
             .create_space(device, "pruned dashboard", 1000)
             .unwrap()
             .room_id;
+        let keeper = rooms
+            .create_space(device, "unrelated dashboard", 5000)
+            .unwrap()
+            .room_id;
         let channel = rooms.create_channel(device, room, "general", 1100).unwrap();
         let mut sent = None;
         for n in 0..256u64 {
@@ -317,12 +321,10 @@ fn pruning_retained_content_removes_its_dashboard_activity() {
         rooms
             .prune_content(device, room, Some(&[channel]), at + 1, false, at + 2)
             .unwrap();
-        assert!(matches!(
-            rooms.spaces_dashboard_for(device, &[room]),
-            Err(ScopedProjectionError::Room(
-                super::super::ScopedRoomError::Pending { .. }
-            ))
-        ));
+        // SC-13: the Space still settling is left out, the other one is not.
+        let listed = rooms.spaces_dashboard_for(device, &[room, keeper]).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].room_id, keeper);
         let key = hub_store::decrypt_queue_key(
             room,
             10,
@@ -340,8 +342,9 @@ fn pruning_retained_content_removes_its_dashboard_activity() {
         );
         for _ in 0..100 {
             rooms.run_decrypt_chunk(device, room).unwrap();
-            if let Ok(dashboard) = rooms.spaces_dashboard_for(device, &[room]) {
-                assert_eq!(dashboard[0].last_activity_ms, None);
+            let dashboard = rooms.spaces_dashboard_for(device, &[room, keeper]).unwrap();
+            if let Some(dashboard) = dashboard.iter().find(|space| space.room_id == room) {
+                assert_eq!(dashboard.last_activity_ms, None);
                 return;
             }
         }
