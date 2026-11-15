@@ -160,10 +160,7 @@ pub async fn find_dm(bot: &Bot, peer: &str, wanted: &str) -> Result<Value, CmdEr
 /// How many messages in the conversation with `peer` carry `wanted`, so a probe can tell one
 /// delivery from a duplicate.
 pub async fn count_dm(bot: &Bot, peer: &str, wanted: &str) -> Result<Value, CmdError> {
-    let (messages, complete) = conversation_pages(bot, peer, 1_000, |batch| {
-        batch.iter().any(|message| carries(message, wanted))
-    })
-    .await?;
+    let (messages, complete) = conversation_pages(bot, peer, 1_000, |_| false).await?;
     let count = messages
         .iter()
         .filter(|message| carries(message, wanted))

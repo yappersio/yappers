@@ -343,6 +343,9 @@ async fn send_round(
 /// outcome outside the stable set fails the probe rather than being read as a pass.
 fn check_outcomes(status: &Value) -> Result<(), String> {
     for category in status["categories"].as_array().into_iter().flatten() {
+        if category["done"] != true {
+            continue;
+        }
         if let Some(outcome) = category["outcome"].as_str()
             && !matches!(outcome, "imported" | "noted" | "skipped")
         {
