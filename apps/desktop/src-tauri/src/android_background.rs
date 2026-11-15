@@ -5,8 +5,9 @@
 //! dropped. The biometric calls wait for the user's answer, also on the blocking pool. The data
 //! key of a biometric unlock moves only between Rust and that native side, never the webview.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
+use hub_app::HubApp;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tauri::{
@@ -178,6 +179,50 @@ pub(crate) fn call_ended(call_id: String) {
 /// Mirrors the Lock setting the call screen reads when a ring starts (Rust holds the truth).
 pub(crate) fn mirror_calls_require_unlock(enabled: bool) {
     send("lockCalls", json!({ "requireUnlock": enabled }));
+}
+
+// -- The background file transfer --
+
+/// Installs the `dataSync` foreground-service hook; called when the desktop state opens on
+/// Android. It is the same transfer assertion the iOS background task uses.
+pub(crate) fn install_transfer_assertion(app: &Arc<HubApp>) {
+    app.set_attachment_transfer_assertion(|running, count| {
+        let notice = crate::background_notify::transfer_notice(count);
+        let (channel, title, body) = notice.map_or_else(
+            || (String::new(), String::new(), String::new()),
+            |notice| (notice.channel, notice.title, notice.body),
+        );
+        send(
+            "transfers",
+            TransferArgs {
+                active: running,
+                title: &title,
+                body: &body,
+                channel: &channel,
+            },
+        );
+    });
+}
+
+#[derive(Serialize)]
+struct TransferArgs<'a> {
+    active: bool,
+    title: &'a str,
+    body: &'a str,
+    channel: &'a str,
+}
+
+/// The app is leaving: no transfer needs the service.
+pub(crate) fn stop_transfer_service() {
+    send(
+        "transfers",
+        TransferArgs {
+            active: false,
+            title: "",
+            body: "",
+            channel: "",
+        },
+    );
 }
 
 // -- The biometric unlock --

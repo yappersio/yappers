@@ -68,6 +68,11 @@ pub(crate) struct NoticeCopy {
     call_body: String,
     locked_title: String,
     locked_body: String,
+    /// The Android `dataSync` notice while files cross in the background.
+    transfer_channel: String,
+    transfer_title: String,
+    /// `{count}` transfers running.
+    transfer_body: String,
 }
 
 /// What the device knows of a Space or a group: its name, its channels' names, whether it is a
@@ -274,6 +279,27 @@ pub(crate) fn wake_interests(policy: &Policy) -> WakeInterests {
 
 fn policy() -> Option<Arc<Policy>> {
     POLICY.lock_unpoisoned().clone()
+}
+
+/// The words of Android's `dataSync` notice for `count` running transfers.
+pub(crate) struct TransferNotice {
+    pub channel: String,
+    pub title: String,
+    pub body: String,
+}
+
+/// The Android transfer notice's wording; none until the webview pushed its policy.
+pub(crate) fn transfer_notice(count: usize) -> Option<TransferNotice> {
+    Some(transfer_notice_for(policy()?.as_ref(), count))
+}
+
+fn transfer_notice_for(policy: &Policy, count: usize) -> TransferNotice {
+    let copy = &policy.copy;
+    TransferNotice {
+        channel: copy.transfer_channel.clone(),
+        title: copy.transfer_title.clone(),
+        body: render(&copy.transfer_body, &[("count", &count.to_string())]),
+    }
 }
 
 /// The caller's name a call notice or call screen may show: only while the user's setting

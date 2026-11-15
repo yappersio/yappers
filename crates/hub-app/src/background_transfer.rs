@@ -9,9 +9,9 @@
 //! [`HubApp::resume_attachment_transfers`] makes every wait due at once, so the
 //! resume path picks it up from its verified prefix.
 //!
-//! Android has no equivalent without a `dataSync` foreground-service type,
-//! which is an owner and store-review decision; this state stays platform
-//! neutral and the Android host installs no assertion.
+//! The Android host installs the same hook on its `dataSync` foreground
+//! service ([`crate::HubApp::set_attachment_transfer_assertion`]); the count
+//! lets its quiet notification name how many transfers run.
 
 use std::sync::{
     Arc, Mutex, PoisonError,
@@ -20,9 +20,10 @@ use std::sync::{
 
 use tokio::sync::Notify;
 
-/// A platform's background-task assertion: `true` begins or renews it, `false`
-/// ends it. The desktop host installs it on iOS only.
-pub type TransferAssertion = Arc<dyn Fn(bool) + Send + Sync>;
+/// A platform's background window: `true` begins or renews it, `false` ends
+/// it, and the count is how many transfers run right now. iOS begins one
+/// background task; Android starts one `dataSync` service.
+pub type TransferAssertion = Arc<dyn Fn(bool, usize) + Send + Sync>;
 
 #[derive(Default)]
 pub(crate) struct BackgroundTransfers {
@@ -33,8 +34,8 @@ pub(crate) struct BackgroundTransfers {
 }
 
 impl BackgroundTransfers {
-    /// Installs the platform assertion. A transfer already running while the
-    /// app is in front keeps none, so this begins only for a later one.
+    /// Installs the platform assertion. A transfer already running when the
+    /// host installs it signals on its next start, end or resume.
     pub(crate) fn set_assertion(&self, assertion: TransferAssertion) {
         *self
             .assertion
@@ -44,7 +45,8 @@ impl BackgroundTransfers {
 
     /// Counts one transfer running until the guard drops.
     pub(crate) fn begin(&self) -> BackgroundTransfer<'_> {
-        if self.active.fetch_add(1, Ordering::AcqRel) == 0 && !self.is_paused() {
+        self.active.fetch_add(1, Ordering::AcqRel);
+        if !self.is_paused() {
             self.assert_running(true);
         }
         BackgroundTransfer { transfers: self }
@@ -96,13 +98,15 @@ impl BackgroundTransfers {
     }
 
     fn assert_running(&self, running: bool) {
+        let running = running && !self.is_paused();
+        let count = self.active.load(Ordering::Acquire);
         if let Some(assertion) = self
             .assertion
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
         {
-            assertion(running);
+            assertion(running, count);
         }
     }
 }
@@ -116,6 +120,8 @@ impl Drop for BackgroundTransfer<'_> {
     fn drop(&mut self) {
         if self.transfers.active.fetch_sub(1, Ordering::AcqRel) == 1 {
             self.transfers.assert_running(false);
+        } else if !self.transfers.is_paused() {
+            self.transfers.assert_running(true);
         }
     }
 }
@@ -125,39 +131,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn one_assertion_spans_every_transfer_and_the_last_end_releases_it() {
+    fn every_transfer_updates_the_platform_count_and_the_last_end_releases_it() {
         let transfers = BackgroundTransfers::default();
         let calls = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&calls);
-        transfers.set_assertion(Arc::new(move |running| {
-            recorded.lock().unwrap().push(running);
+        transfers.set_assertion(Arc::new(move |running, count| {
+            recorded.lock().unwrap().push((running, count));
         }));
         let first = transfers.begin();
         let second = transfers.begin();
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![(true, 1), (true, 2)],
+            "each running transfer is counted"
+        );
         drop(first);
-        assert_eq!(*calls.lock().unwrap(), vec![true], "still one transfer");
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![(true, 1), (true, 2), (true, 1)],
+            "the window stays for the one still running"
+        );
         drop(second);
         assert_eq!(
             *calls.lock().unwrap(),
-            vec![true, false],
+            vec![(true, 1), (true, 2), (true, 1), (false, 0)],
             "the last transfer releases the window"
         );
     }
 
     #[test]
-    fn a_pause_releases_the_window_and_a_resume_reclaims_it_for_running_work() {
+    fn a_service_timeout_releases_the_window_and_a_resume_reclaims_it_for_running_work() {
         let transfers = BackgroundTransfers::default();
         let calls = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&calls);
-        transfers.set_assertion(Arc::new(move |running| {
-            recorded.lock().unwrap().push(running);
+        transfers.set_assertion(Arc::new(move |running, count| {
+            recorded.lock().unwrap().push((running, count));
         }));
         let _transfer = transfers.begin();
         transfers.pause();
         assert!(transfers.is_paused());
         transfers.resume();
         assert!(!transfers.is_paused());
-        assert_eq!(*calls.lock().unwrap(), vec![true, false, true]);
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![(true, 1), (false, 1), (true, 1)]
+        );
     }
 
     #[tokio::test(start_paused = true)]

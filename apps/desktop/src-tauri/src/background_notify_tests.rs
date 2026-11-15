@@ -17,6 +17,9 @@ fn copy() -> NoticeCopy {
         call_body: "Tap to answer".into(),
         locked_title: "Yappers".into(),
         locked_body: "You have new activity.".into(),
+        transfer_channel: "File transfers".into(),
+        transfer_title: "Transferring files".into(),
+        transfer_body: "{count} transfers in progress".into(),
     }
 }
 
@@ -77,6 +80,14 @@ fn templates_take_each_value_once_and_never_read_a_value_as_a_template() {
     );
     assert_eq!(render("{unknown} {", &[("text", "x")]), "{unknown} {");
     assert_eq!(render("plain", &[]), "plain");
+}
+
+#[test]
+fn the_transfer_notice_uses_the_catalog_wording_and_the_running_count() {
+    let notice = transfer_notice_for(&policy(), 3);
+    assert_eq!(notice.channel, "File transfers");
+    assert_eq!(notice.title, "Transferring files");
+    assert_eq!(notice.body, "3 transfers in progress");
 }
 
 #[test]

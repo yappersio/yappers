@@ -64,6 +64,9 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
         }
     }
     if matches!(event, RunEvent::Exit) {
+        // FT-08: the transfer service never outlives the app that owns the transfers.
+        #[cfg(target_os = "android")]
+        crate::android_background::stop_transfer_service();
         let Some(state) = app.try_state::<DesktopState>() else {
             return;
         };
