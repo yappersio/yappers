@@ -1807,8 +1807,8 @@ mod tests {
         control::{ControlPayload, PairingBody, PairingControlError},
         governance::GovernanceRefs,
         ids::{
-            AccountId, DeviceId, GovernanceOpId, ManifestAuthorityBindingId, ManifestId, PacketId,
-            PairingSessionId,
+            AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestAuthorityBindingId,
+            ManifestId, PacketId, PairingSessionId,
         },
         limits::PAIRING_QR_VISIBLE_CHARS,
         limits::PAIRING_SESSION_CONTROL_TTL_MS,
