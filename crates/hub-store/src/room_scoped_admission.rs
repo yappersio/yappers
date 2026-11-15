@@ -98,8 +98,9 @@ use hub_core::{
     },
     limits::{DOCUMENT_SYNC_HEADS, ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES},
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
-    room_scoped_operation::SignedRoomScopedOperation,
 };
+#[cfg(any(test, feature = "test-support", feature = "swarm-hooks"))]
+use hub_core::room_scoped_operation::SignedRoomScopedOperation;
 use hub_room::{MAX_SCOPED_LOG_ACTIONS, VerifiedRoomScopedOperation};
 use redb::{ReadableDatabase, ReadableTable};
 use serde::{Deserialize, Serialize};
