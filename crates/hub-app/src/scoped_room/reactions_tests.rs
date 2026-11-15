@@ -2301,6 +2301,78 @@ fn a_role_mention_raises_the_channels_mention_flag_without_a_mention_row() {
     );
 }
 
+/// PF-3: the fold path raises the role mention's flag too: the member holds
+/// the channel key (it sent a message), so the admission folds the owner's
+/// "@Moderators" create, leaves no queue row, files no `Mentions` row and
+/// publishes the channel with its mention invalidation.
+#[test]
+fn a_folded_role_mention_raises_the_channels_mention_flag_without_a_mention_row() {
+    let owner = TestAccount::create("pf3-role-owner");
+    let member = TestAccount::create("pf3-role-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
+    catch_up(&owner, &member, room_id, channel_id);
+    // Sending opens the channel's key on the member's device, so the
+    // admission below can fold the owner's create instead of queueing it.
+    send(&member, room_id, channel_id, "hello", 1_100);
+    let moderators = owner
+        .app
+        .scoped_rooms()
+        .define_role(
+            owner.device(),
+            room_id,
+            "Moderators",
+            hub_core::room_permissions::RoomPermissions::KICK,
+            Default::default(),
+            1_200,
+        )
+        .expect("define the role");
+    owner
+        .app
+        .scoped_rooms()
+        .assign_role(
+            owner.device(),
+            room_id,
+            moderators,
+            member.account_id(),
+            1_210,
+        )
+        .expect("assign the role");
+    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+    let mut invalidations = member.app.subscribe_state_invalidations();
+    send(&owner, room_id, channel_id, "@Moderators please", 1_300);
+    import_scope(
+        &owner,
+        &member,
+        room_id,
+        lane_of(&owner, room_id, channel_id, owner.account_id()),
+    );
+    assert!(
+        queue_states(&member, room_id).is_empty(),
+        "the admission folded it"
+    );
+    let mut flagged = false;
+    while let Ok(invalidation) = invalidations.try_recv() {
+        flagged |= invalidation.scopes.as_slice().contains(
+            &crate::StateInvalidationScope::SpaceChannelMention {
+                room_id,
+                channel_id,
+            },
+        );
+    }
+    assert!(
+        flagged,
+        "the admission's invalidation names the role mention"
+    );
+    assert_eq!(
+        worker_rows(&member)
+            .keys()
+            .filter(|(table, _)| *table == RoomScopedIndexTable::Mentions)
+            .count(),
+        0,
+        "a role mention files no row"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // #51: latest-state reaction records (`super::reaction_states`).
 // ---------------------------------------------------------------------------
