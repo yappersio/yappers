@@ -13,6 +13,9 @@ const MAX_ROOMS: usize = 4_096;
 const ORDINARY_BUDGET: usize = 24;
 pub(super) const PROTECTED_SESSION_CEILING: usize = 48;
 const MIRROR_TARGET: usize = super::viewing::MIRROR_OUTBOUND_TARGET;
+/// Session slots a phone keeps while its app is suspended with "Stay connected" on: enough for
+/// the Spaces the person set to every message, and no more.
+const BACKGROUND_BUDGET: usize = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NotificationPriority {
@@ -40,6 +43,9 @@ pub(crate) struct RoomPriorityInput {
     pub mirrored: bool,
     pub notification: NotificationPriority,
     pub last_activity: Option<Instant>,
+    /// A group call is in progress here: the reduced profile keeps its session even when the
+    /// Space is not set to every message.
+    pub call_active: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +53,8 @@ pub(super) struct BudgetContext {
     pub told: bool,
     pub on_screen: Option<RoomId>,
     pub full_outbound_target: usize,
+    /// A phone app is suspended: no Space is on screen and only the reduced profile applies.
+    pub background: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +70,9 @@ pub(crate) struct RoomAllocation {
 pub(super) struct BudgetPlan {
     pub headless: bool,
     pub off_screen_limit: usize,
+    /// Whether Spaces outside the plan may be visited. The reduced phone profile says no:
+    /// push covers mentions until the app comes back.
+    pub allow_visits: bool,
     /// Active off-screen allocations and the exempt on-screen room only.
     pub rooms: BTreeMap<RoomId, RoomAllocation>,
 }
@@ -181,17 +192,22 @@ impl SessionPriorityBook {
 
     pub fn plan(&self, context: BudgetContext) -> Result<BudgetPlan, BudgetError> {
         if context.full_outbound_target == 0
-            || (!context.told && context.on_screen.is_some())
-            || context
-                .on_screen
-                .is_some_and(|room| !self.rooms.contains_key(&room))
+            || (!context.background && !context.told && context.on_screen.is_some())
+            || (!context.background
+                && context
+                    .on_screen
+                    .is_some_and(|room| !self.rooms.contains_key(&room)))
         {
             return Err(BudgetError::InvalidContext);
+        }
+        if context.background {
+            return Ok(self.background_plan());
         }
         if !context.told {
             return Ok(BudgetPlan {
                 headless: true,
                 off_screen_limit: 0,
+                allow_visits: false,
                 rooms: BTreeMap::new(),
             });
         }
@@ -319,8 +335,47 @@ impl SessionPriorityBook {
         Ok(BudgetPlan {
             headless: false,
             off_screen_limit: limit,
+            allow_visits: true,
             rooms: allocations,
         })
+    }
+
+    /// The suspended-phone profile: one session for each Space set to every message, plus any
+    /// Space with a call in progress, within [`BACKGROUND_BUDGET`]. No Space is on screen and
+    /// nothing outside the plan is visited.
+    fn background_plan(&self) -> BudgetPlan {
+        let mut remaining = BACKGROUND_BUDGET;
+        let mut allocations = BTreeMap::new();
+        for key in &self.priorities {
+            if remaining == 0 {
+                break;
+            }
+            let Some((input, _)) = self.rooms.get(&key.room) else {
+                continue;
+            };
+            if input.notification != NotificationPriority::All && !input.call_active {
+                continue;
+            }
+            remaining -= 1;
+            allocations.insert(
+                key.room,
+                RoomAllocation {
+                    outbound_target: 1,
+                    total_persistent_limit: 1,
+                    priority_rank: 0,
+                    visit_only: false,
+                },
+            );
+        }
+        for (rank, allocation) in allocations.values_mut().enumerate() {
+            allocation.priority_rank = rank;
+        }
+        BudgetPlan {
+            headless: false,
+            off_screen_limit: BACKGROUND_BUDGET,
+            allow_visits: false,
+            rooms: allocations,
+        }
     }
 
     pub fn allocation_for(
@@ -372,6 +427,7 @@ mod tests {
             mirrored: false,
             notification: NotificationPriority::Mentions,
             last_activity: None,
+            call_active: false,
         }
     }
     fn context() -> BudgetContext {
@@ -379,6 +435,7 @@ mod tests {
             told: true,
             on_screen: None,
             full_outbound_target: 5,
+            background: false,
         }
     }
 
@@ -544,6 +601,78 @@ mod tests {
         assert_eq!(allocation.outbound_target, 5);
         assert_eq!(allocation.total_persistent_limit, usize::MAX);
         assert!(!allocation.visit_only);
+    }
+
+    #[test]
+    fn a_background_plan_keeps_only_every_message_spaces_and_calls_without_visits() {
+        let mut book = SessionPriorityBook::default();
+        for value in 0..10 {
+            let mut entry = input(value);
+            entry.notification = if value < 4 {
+                NotificationPriority::All
+            } else {
+                NotificationPriority::Mentions
+            };
+            entry.call_active = value == 5;
+            book.upsert(entry).unwrap();
+        }
+        let mut background = context();
+        background.background = true;
+        background.on_screen = Some(room(9));
+        let plan = book.plan(background).unwrap();
+        assert_eq!(plan.off_screen_limit, BACKGROUND_BUDGET);
+        assert!(!plan.allow_visits);
+        assert!(plan.rooms.contains_key(&room(5)), "a call keeps its link");
+        for value in [0, 1, 2, 3, 5] {
+            assert_eq!(plan.rooms[&room(value)].total_persistent_limit, 1);
+            assert_eq!(plan.rooms[&room(value)].outbound_target, 1);
+        }
+        assert_eq!(
+            plan.rooms
+                .values()
+                .map(|allocation| allocation.total_persistent_limit)
+                .sum::<usize>(),
+            5
+        );
+        assert!(
+            !plan.rooms.contains_key(&room(9)),
+            "a Space on screen before the app went away is not exempt"
+        );
+        assert!(
+            book.allocation_for(room(9), &plan, background)
+                .unwrap()
+                .visit_only
+        );
+        let mut untold = background;
+        untold.told = false;
+        let plan = book.plan(untold).unwrap();
+        assert!(
+            !plan.headless && plan.rooms.len() == 5,
+            "a phone that never told the runtime its screen still gets the reduced profile"
+        );
+    }
+
+    #[test]
+    fn a_background_plan_spends_the_reduced_budget_on_six_every_message_spaces() {
+        let mut book = SessionPriorityBook::default();
+        for value in 0..10 {
+            let mut entry = input(value);
+            entry.notification = NotificationPriority::All;
+            book.upsert(entry).unwrap();
+        }
+        let mut background = context();
+        background.background = true;
+        let plan = book.plan(background).unwrap();
+        assert_eq!(plan.off_screen_limit, BACKGROUND_BUDGET);
+        assert_eq!(plan.rooms.len(), BACKGROUND_BUDGET);
+        assert_eq!(
+            plan.rooms
+                .values()
+                .map(|allocation| allocation.total_persistent_limit)
+                .sum::<usize>(),
+            BACKGROUND_BUDGET
+        );
+        assert!(!plan.allow_visits);
     }
 
     #[test]

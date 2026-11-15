@@ -643,6 +643,9 @@ pub struct HubApp {
     mailbox_acquisition: mailbox::acquisition::AcquisitionCoordinator,
     mailbox_control: mailbox::requests::ControlCoordinator,
     mailbox_foreground: std::sync::atomic::AtomicBool,
+    /// A phone app is suspended: the Space session runtime keeps the reduced background
+    /// profile until it resumes.
+    mobile_background: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     request_admission_preparations: std::sync::atomic::AtomicUsize,
     mailbox_request_sender: mailbox::requests::RequestSendCoordinator,
@@ -1006,6 +1009,7 @@ impl HubApp {
             mailbox_catalog: Mutex::new(Default::default()),
             mailbox_resources,
             mailbox_foreground: std::sync::atomic::AtomicBool::new(true),
+            mobile_background: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             request_admission_preparations: std::sync::atomic::AtomicUsize::new(0),
             mailbox_control: mailbox::requests::ControlCoordinator::new(
@@ -1923,6 +1927,27 @@ impl HubApp {
     #[must_use]
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    /// A phone app's window went away or came back. While it is away the Space session
+    /// runtime keeps the reduced profile (NM-12/P-12): no Space on screen, a small session
+    /// budget, no visits and the slowest round interval. Calls and transfers keep their
+    /// sessions.
+    pub fn set_mobile_background(&self, background: bool) {
+        if self
+            .mobile_background
+            .swap(background, std::sync::atomic::Ordering::AcqRel)
+            != background
+        {
+            self.scoped_room_runtime.mobile_background_changed();
+        }
+    }
+
+    /// Whether a phone app is suspended (see [`Self::set_mobile_background`]).
+    #[must_use]
+    pub fn mobile_background(&self) -> bool {
+        self.mobile_background
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// What a suspended app must not lose: writes the diagnostics held and puts every

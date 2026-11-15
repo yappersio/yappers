@@ -136,6 +136,8 @@ pub(super) struct PriorityRuntime {
     unread_available: BTreeSet<RoomId>,
     visitable_rooms: BTreeSet<RoomId>,
     first_plan_at: Option<Instant>,
+    /// The phone app is suspended: no Space is on screen and the reduced profile applies.
+    mobile_background: bool,
     maintenance: MaintenanceRounds,
     maintenance_dirty: BTreeSet<RoomId>,
     covered_activity_revisions: BTreeMap<RoomId, u64>,
@@ -161,14 +163,38 @@ impl PriorityRuntime {
             ..Self::default()
         }
     }
+    /// Switches the budget profile with the phone's foreground state; the next
+    /// [`Self::record_plan`] lays out the new plan.
+    pub(super) fn set_mobile_background(&mut self, background: bool) {
+        self.mobile_background = background;
+    }
+
+    pub(super) const fn is_mobile_background(&self) -> bool {
+        self.mobile_background
+    }
+
+    /// What the budget sees on screen: nothing while the phone app is suspended.
+    pub(super) fn on_screen(&self, app: &HubApp) -> Option<RoomId> {
+        if self.mobile_background {
+            None
+        } else {
+            app.scoped_room_runtime.viewing().planning_state().1
+        }
+    }
+
+    fn budget_context(&self, app: &HubApp) -> BudgetContext {
+        let (told, _) = app.scoped_room_runtime.viewing().planning_state();
+        BudgetContext {
+            told,
+            on_screen: self.on_screen(app),
+            full_outbound_target: self.full_target,
+            background: self.mobile_background,
+        }
+    }
+
     pub(super) fn record_plan(&mut self, app: &Arc<HubApp>) {
         let before = self.requested_order.clone();
-        let (told, on_screen) = app.scoped_room_runtime.viewing().planning_state();
-        let context = BudgetContext {
-            told,
-            on_screen,
-            full_outbound_target: self.full_target,
-        };
+        let context = self.budget_context(app);
         if context.told {
             self.first_plan_at.get_or_insert_with(Instant::now);
         }
@@ -237,6 +263,13 @@ impl PriorityRuntime {
         selected: &mut BTreeMap<SessionSlot, SessionEntry>,
         serving: &ServingSessions,
     ) {
+        if self
+            .requested
+            .as_ref()
+            .is_none_or(|plan| plan.headless || !plan.allow_visits)
+        {
+            return;
+        }
         let wanted: Vec<_> = self
             .requested_order
             .iter()
@@ -302,20 +335,15 @@ impl PriorityRuntime {
         app: &Arc<HubApp>,
         room: RoomId,
     ) -> Option<super::super::session_budget::RoomAllocation> {
-        let (told, on_screen) = app.scoped_room_runtime.viewing().planning_state();
         self.requested.as_ref().and_then(|plan| {
-            self.book.allocation_for(
-                room,
-                plan,
-                BudgetContext {
-                    told,
-                    on_screen,
-                    full_outbound_target: self.full_target,
-                },
-            )
+            self.book
+                .allocation_for(room, plan, self.budget_context(app))
         })
     }
     fn visit_period(&self, room: RoomId) -> Duration {
+        if self.mobile_background {
+            return MAX_VISIT_PERIOD;
+        }
         if self
             .inputs
             .get(&room)
@@ -337,7 +365,11 @@ impl PriorityRuntime {
         let _timer = crate::scoped_room::metrics::Timer::start(
             crate::scoped_room::metrics::Phase::SessionReconcile,
         );
-        if self.requested.as_ref().is_none_or(|plan| plan.headless) {
+        if self
+            .requested
+            .as_ref()
+            .is_none_or(|plan| plan.headless || !plan.allow_visits)
+        {
             return Vec::new();
         }
         let start = self.visit_cursor.unwrap_or(RoomId::from_bytes([0; 32]));
@@ -402,7 +434,7 @@ impl PriorityRuntime {
         let protected_reserve = usize::from(self.inputs.len() > plan.rooms.len()) * 2;
         let reserve =
             protected_reserve.max(usize::from(base <= 24 && self.maintenance.needs_reserve()) * 2);
-        let on_screen = app.scoped_room_runtime.viewing().planning_state().1;
+        let on_screen = self.on_screen(app);
         let now = Instant::now();
         let mut keys: Vec<_> = self
             .budget_slots
@@ -481,6 +513,12 @@ impl PriorityRuntime {
                         )
                     })
             });
+            // A device of the local account is not a Space session: the reduced
+            // profile keeps every sibling link, outside its budget.
+            if self.mobile_background && slot.1.is_sibling() {
+                sessions.get_mut(&slot).unwrap().visit = false;
+                continue;
+            }
             if maintenance && !private_needed {
                 // A redundant visitor stays temporary; content service
                 // pins still protect its retirement in the visit loop.
@@ -523,20 +561,24 @@ impl PriorityRuntime {
                 if pinned && kept > 48 {
                     self.pinned_overflow = true;
                 }
-            } else if entry.outbound
+            } else if !self.mobile_background
+                && entry.outbound
                 && self
                     .allocation(app, slot.0)
                     .is_some_and(|allocation| allocation.visit_only)
             {
                 sessions.get_mut(&slot).unwrap().visit = true;
-            } else if now.duration_since(entry.established) >= Duration::from_secs(30) {
+            } else if self.mobile_background
+                || now.duration_since(entry.established) >= Duration::from_secs(30)
+            {
                 victims.push(slot);
                 if protected {
                     self.protected_rotating = true;
                 }
             }
         }
-        if rotate_cover
+        if !self.mobile_background
+            && rotate_cover
             && let Some(slot) = protected_keys
                 .iter()
                 .filter(|slot| !promoted_keys.contains(slot))
@@ -562,7 +604,8 @@ impl PriorityRuntime {
                     continue;
                 }
                 let status = entry.handle.exchange_status();
-                if status == sync::OpeningStatus::Complete
+                if (self.mobile_background && !self.maintenance.is_active(slot_key(slot)))
+                    || status == sync::OpeningStatus::Complete
                     || status == sync::OpeningStatus::Invalid
                     || (matches!(
                         status,
@@ -626,7 +669,7 @@ impl PriorityRuntime {
         let Some(plan) = self.requested.as_ref().filter(|plan| !plan.headless) else {
             return targets;
         };
-        let on_screen = app.scoped_room_runtime.viewing().planning_state().1;
+        let on_screen = self.on_screen(app);
         let base = plan.off_screen_limit.min(48);
         let protected_reserve = usize::from(self.inputs.len() > plan.rooms.len()) * 2;
         let reserve =
@@ -723,7 +766,8 @@ impl PriorityRuntime {
                         .get(&key.0)
                         .is_none_or(|at| at.elapsed() >= Duration::from_secs(10))
             } else if allocation.visit_only {
-                retry_ready
+                plan.allow_visits
+                    && retry_ready
                     && visits < 2
                     && *count == 0
                     && total < 48
@@ -922,9 +966,10 @@ impl PriorityRuntime {
         } else {
             self.unread_available.remove(&room);
         }
+        let call_active = app.scoped_room_runtime.group_calls().active(room);
         let input = RoomPriorityInput {
             room_id: room,
-            pending_mention: app.scoped_room_runtime.group_calls().active(room)
+            pending_mention: call_active
                 || (notification != NotificationPriority::Nothing
                     && signal
                         .pending_until
@@ -938,6 +983,7 @@ impl PriorityRuntime {
             mirrored: app.scoped_rooms().is_mirrored(room) || signal.mirrored,
             notification,
             last_activity: signal.activity,
+            call_active,
         };
         if self.book.upsert(input).is_err() {
             self.failed = true;
@@ -1082,7 +1128,7 @@ impl PriorityRuntime {
         );
     }
     fn computed(&self, context: BudgetContext) -> Result<BudgetPlan, SessionBudgetFallback> {
-        if !context.told {
+        if !context.told && !context.background {
             return Err(SessionBudgetFallback::HeadlessCompatibility);
         }
         if self.failed {
@@ -1103,7 +1149,7 @@ impl PriorityRuntime {
         in_flight: &HashMap<tokio::task::Id, SessionKey>,
         probe: Option<RoomId>,
     ) -> SessionBudgetSnapshot {
-        let (_, on_screen) = app.scoped_room_runtime.viewing().planning_state();
+        let on_screen = self.on_screen(app);
         debug_assert_eq!(self.full_target, fanout);
         self.record_plan(app);
         let raw_plan = self.requested.as_ref();
@@ -1387,7 +1433,7 @@ impl PriorityRuntime {
         retiring: &BTreeSet<SessionKey>,
         now: Instant,
     ) {
-        let on_screen = app.scoped_room_runtime.viewing().planning_state().1;
+        let on_screen = self.on_screen(app);
         for key in self.maintenance.active_keys() {
             if let Ok(state) = governance::state(app, key.0)
                 && self.maintenance.invalidate_changed(key.0, &state)
@@ -1451,7 +1497,7 @@ impl PriorityRuntime {
             };
             if allocation.visit_only
                 || allocation.total_persistent_limit == usize::MAX
-                || Some(*room) == app.scoped_room_runtime.viewing().planning_state().1
+                || Some(*room) == self.on_screen(app)
                 || self.uncatalogued_rooms.contains(room)
                 || !self.maintenance_due(*room, now)
             {
@@ -1540,6 +1586,7 @@ mod maintenance_accounting_tests {
             mirrored: false,
             notification: NotificationPriority::All,
             last_activity: Some(now),
+            call_active: false,
         };
         priority.inputs.insert(room, input);
         priority.book.upsert(input).unwrap();
@@ -1550,6 +1597,7 @@ mod maintenance_accounting_tests {
                     told: true,
                     on_screen: None,
                     full_outbound_target: 5,
+                    background: false,
                 })
                 .unwrap(),
         );
@@ -1980,6 +2028,7 @@ mod maintenance_accounting_tests {
                 mirrored: false,
                 notification: NotificationPriority::All,
                 last_activity: None,
+                call_active: false,
             })
             .unwrap();
         }
@@ -1988,6 +2037,7 @@ mod maintenance_accounting_tests {
                 told: true,
                 on_screen: None,
                 full_outbound_target: 5,
+                background: false,
             })
             .unwrap();
         assert_eq!(plan.rooms.len(), 20);
