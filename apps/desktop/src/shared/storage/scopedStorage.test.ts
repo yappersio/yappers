@@ -143,6 +143,7 @@ describe("the foreign slot sweep", () => {
     local.setItem(`a.${SLOT_B}.hub.appearance.v3`, "b");
     local.setItem("hub.locale.v1", "tr");
     local.setItem("hub.mobile.haptics.v1", "false");
+    local.setItem("hub.voice.pushToTalkShortcut.v1", "{}");
     session.setItem(`a.${SLOT_A}.restore`, "a");
     session.setItem(`a.${SLOT_B}.restore`, "b");
     const deleted = fakeIndexedDb([
@@ -159,6 +160,7 @@ describe("the foreign slot sweep", () => {
     expect(session.getItem(`a.${SLOT_A}.restore`)).toBe("a");
     expect(local.getItem("hub.locale.v1")).toBe("tr");
     expect(local.getItem("hub.mobile.haptics.v1")).toBe("false");
+    expect(local.getItem("hub.voice.pushToTalkShortcut.v1")).toBe("{}");
     expect(local.getItem(ACTIVE_SLOT_KEY)).toBe(SLOT_A);
     expect(deleted.sort()).toEqual([`hub-art-cache@${SLOT_B}`, `yappers-device-inbox@${SLOT_B}`]);
   });
@@ -174,6 +176,19 @@ describe("the foreign slot sweep", () => {
       `hub-managed-backgrounds-v1@${SLOT_B}`,
       `yappers-device-inbox@${SLOT_B}`,
     ]);
+  });
+});
+
+describe("device storage", () => {
+  it("keeps the device's keys unprefixed, the same under every account", async () => {
+    const local = useSlot(SLOT_A);
+    const a = await load();
+    a.deviceStorage.setItem(a.VOICE_SHORTCUT_KEY, "KeyV");
+    expect(local.getItem("hub.voice.pushToTalkShortcut.v1")).toBe("KeyV");
+    useSlot(SLOT_B, local);
+    const b = await load();
+    expect(b.deviceStorage.getItem(b.VOICE_SHORTCUT_KEY)).toBe("KeyV");
+    expect(b.accountStorage.getItem("hub.voice.pushToTalkShortcut.v1")).toBeNull();
   });
 });
 

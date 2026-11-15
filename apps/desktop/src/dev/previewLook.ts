@@ -162,7 +162,7 @@ export function seedPreviewDock(accountId: string, dock: DockLayout): void {
  * lazily, at account activation (`useScopedVoiceOwner.ts`'s `start`, called
  * once `DesktopShell` mounts for the account) -- like `uiLayoutStore` above,
  * well after any preview entry runs, so there is no live singleton to
- * mutate ahead of it; a plain, synchronous `accountStorage` write through the
+ * mutate ahead of it; a plain, synchronous `deviceStorage` write through the
  * module's own writer is picked up the same way a real previous session's
  * own save would be.
  */

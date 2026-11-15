@@ -3,13 +3,13 @@
 // how a key event matches it; the accelerator string the global-shortcut
 // plugin registers for it; and its persistence.
 //
-// The binding and whether it also works system-wide persist in the open
-// account's storage on this machine, beside the backend's own
-// `voice-settings.json` that keeps the devices and whether push-to-talk is
-// on. Every storage access is guarded, like `i18n/localePreference.ts`: a
+// The binding and whether it also works system-wide persist in the
+// device's own storage keys, beside the backend's own `voice-settings.json`
+// that keeps the devices and whether push-to-talk is on: both name this
+// machine's keyboard and devices rather than the account. Every storage access is guarded, like `i18n/localePreference.ts`: a
 // missing or throwing storage reads back the defaults.
 
-import { accountStorage } from "../../shared/storage/scopedStorage";
+import { deviceStorage, VOICE_SHORTCUT_KEY, type DeviceStorage } from "../../shared/storage/scopedStorage";
 
 export interface ScopedVoiceKeyBinding {
   /** `KeyboardEvent.code` of the main key, never a modifier. */
@@ -160,7 +160,6 @@ export function scopedVoiceKeyCap(code: string): string {
   return KEY_SYMBOLS[code] ?? code;
 }
 
-const STORAGE_KEY = "hub.voice.pushToTalkShortcut.v1";
 
 function parseBinding(value: unknown): ScopedVoiceKeyBinding | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
@@ -187,10 +186,10 @@ function parseBinding(value: unknown): ScopedVoiceKeyBinding | null {
 
 /** The persisted binding and global choice; the defaults when nothing valid is stored or storage throws. */
 export function readScopedVoiceShortcutPreference(
-  getStorage: () => Storage = () => accountStorage,
+  getStorage: () => DeviceStorage = () => deviceStorage,
 ): ScopedVoiceShortcutPreference {
   try {
-    const stored = getStorage().getItem(STORAGE_KEY);
+    const stored = getStorage().getItem(VOICE_SHORTCUT_KEY);
     if (stored === null) return DEFAULT_SCOPED_VOICE_SHORTCUT_PREFERENCE;
     const parsed: unknown = JSON.parse(stored);
     if (typeof parsed !== "object" || parsed === null) {
@@ -210,10 +209,10 @@ export function readScopedVoiceShortcutPreference(
 /** Persists the binding and global choice; losing them to a throwing storage is acceptable, throwing out of here is not. */
 export function writeScopedVoiceShortcutPreference(
   preference: ScopedVoiceShortcutPreference,
-  getStorage: () => Storage = () => accountStorage,
+  getStorage: () => DeviceStorage = () => deviceStorage,
 ): void {
   try {
-    getStorage().setItem(STORAGE_KEY, JSON.stringify(preference));
+    getStorage().setItem(VOICE_SHORTCUT_KEY, JSON.stringify(preference));
   } catch {
     // Storage unavailable: the choice still applies for this session.
   }

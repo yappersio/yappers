@@ -19,8 +19,13 @@ export const LOCALE_KEY = "hub.locale.v1";
 /** The device's mobile haptic choice. */
 export const MOBILE_HAPTICS_KEY = "hub.mobile.haptics.v1";
 
+/** The device's push-to-talk key: it names this machine's keyboard. */
+export const VOICE_SHORTCUT_KEY = "hub.voice.pushToTalkShortcut.v1";
+
 /** The keys that belong to the device rather than to an account. */
-export const DEVICE_KEYS = [LOCALE_KEY, MOBILE_HAPTICS_KEY, ACTIVE_SLOT_KEY, LOOK_SEED_KEY] as const;
+export const DEVICE_KEYS = [
+  LOCALE_KEY, MOBILE_HAPTICS_KEY, VOICE_SHORTCUT_KEY, ACTIVE_SLOT_KEY, LOOK_SEED_KEY,
+] as const;
 
 /** One of the device keys. */
 export type DeviceKey = (typeof DEVICE_KEYS)[number];

@@ -72,7 +72,7 @@ describe("seedMockupLocalState", () => {
 
   it("seeds night's own push-to-talk key V, and no other experience's", () => {
     seedMockupLocalState("mockup-night");
-    const stored = storage.getItem(`${PREFIX}hub.voice.pushToTalkShortcut.v1`);
+    const stored = storage.getItem("hub.voice.pushToTalkShortcut.v1");
     expect(JSON.parse(stored ?? "null")).toEqual({
       binding: { code: "KeyV", ctrl: false, alt: false, shift: false, meta: false },
       global: false,
@@ -81,6 +81,6 @@ describe("seedMockupLocalState", () => {
 
   it("leaves the push-to-talk key unset for a mockup with no bound key", () => {
     seedMockupLocalState("mockup-sky");
-    expect(storage.getItem(`${PREFIX}hub.voice.pushToTalkShortcut.v1`)).toBeNull();
+    expect(storage.getItem("hub.voice.pushToTalkShortcut.v1")).toBeNull();
   });
 });
