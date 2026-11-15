@@ -14,6 +14,7 @@ import type {
 } from "../../bridge/backend";
 
 import { conversationKey, createConversationStore } from "./conversationStore";
+import { CONVERSATION_MAX_RETAINED_BYTES } from "./conversationWindow";
 import { ConversationQueryAdapter, type ConversationBridge } from "./ConversationQueryAdapter";
 
 const ACCOUNT = "account";
@@ -234,7 +235,7 @@ describe("FE-01 (DMs): older loaded DMs see later edits and deletions", () => {
 });
 
 describe("the conversation window stays bounded by bytes too", () => {
-  it("a conversation of long DMs keeps under 2 MiB of text however far it pages", async () => {
+  it("a conversation of long DMs keeps under the byte bound however far it pages", async () => {
     const long = (seq: number) => `${seq} `.padEnd(16_000, "x");
     const conversation = fakeConversation(1_000, long);
     const store = createConversationStore();
@@ -246,7 +247,9 @@ describe("the conversation window stays bounded by bytes too", () => {
       const rows = store.getState().entries[KEY]?.messages ?? [];
       most = Math.max(most, rows.reduce((sum, row) => sum + 2 * row.text.length, 0));
     }
-    expect(most).toBeLessThanOrEqual(2 * 1024 * 1024);
+    // The pages read hold well over the bound, so it is the bound that keeps the window small.
+    expect(12 * PAGE * 2 * 16_000).toBeGreaterThan(2 * CONVERSATION_MAX_RETAINED_BYTES);
+    expect(most).toBeLessThanOrEqual(CONVERSATION_MAX_RETAINED_BYTES);
     // A page of them still shows.
     expect(store.getState().entries[KEY]?.messages.length).toBeGreaterThanOrEqual(PAGE);
   });

@@ -356,13 +356,15 @@ describe("a later read wins (audit FE-01, DMs)", () => {
 describe("the conversation window's byte bound", () => {
   it("keeps long DMs under the byte bound, a page at least, at either end", () => {
     const long = (sequence: number) => ({ ...message(sequence), text: "x".repeat(16_000) });
-    const tail = replaceConversationWindow(
-      page(Array.from({ length: 200 }, (_, index) => long(200 - index)), "1"),
-    );
     const bound = CONVERSATION_MAX_RETAINED_BYTES;
+    // Twice what the bound holds, whatever the bound is, so the bound is what trims it.
+    const count = Math.max(200, 2 * Math.ceil(bound / retainedConversationBytes([long(1)])));
+    const tail = replaceConversationWindow(
+      page(Array.from({ length: count }, (_, index) => long(count - index)), "1"),
+    );
     expect(retainedConversationBytes(tail.messages)).toBeLessThanOrEqual(bound);
     expect(tail.messages.length).toBeGreaterThanOrEqual(CONVERSATION_MIN_RETAINED_MESSAGES);
-    expect(tail.messages[0]?.archiveSeq).toBe("200");
+    expect(tail.messages[0]?.archiveSeq).toBe(String(count));
     // The cursor left is the one below the new oldest row.
     expect(tail.nextBeforeSeq).toBe(tail.messages.at(-1)?.pageCursor);
     let older = tail;
