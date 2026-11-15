@@ -46,8 +46,19 @@ async function comparingWords(app, side, timeoutMs = 90_000) {
     return prompt && Array.isArray(prompt.words) ? prompt.words : null;
   }, `${side} did not show comparison words`, timeoutMs);
 }
+async function startJoinerPairing(joiner) {
+  await wait(async () => {
+    try {
+      await invoke(joiner, "start_device_pairing");
+      return true;
+    } catch (error) {
+      if (error.code === "pairing_in_progress") return false;
+      throw error;
+    }
+  }, "the joiner could not start a pairing", 30_000);
+}
 async function startForwardPairing(owner, joiner) {
-  await invoke(joiner, "start_device_pairing");
+  await startJoinerPairing(joiner);
   return wait(async () => {
     const value = await snapshot(joiner);
     return value.account.state === "uninitialized" &&
@@ -176,7 +187,7 @@ await check("T49", "T49 a word mismatch is refused", async () => {
   assert.equal((await snapshot(A1)).account.devices.items.length, devicesBefore,
     "a mismatch added a device on the approver");
 
-  await invoke(A2, "start_device_pairing");
+  await startJoinerPairing(A2);
   await wait(async () => (await snapshot(A2)).account.pairing?.state === "waiting",
     "the joiner could not start again");
   await invoke(A2, "cancel_device_pairing", {
