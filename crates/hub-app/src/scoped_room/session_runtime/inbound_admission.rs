@@ -14,7 +14,7 @@ use hub_core::{
 use hub_net::{KnownPeerEndpoints, KnownPeerGroup, ScopedLink};
 use hub_store::RoomAccountAuthorityStamp;
 
-use crate::HubApp;
+use crate::{HubApp, StateInvalidationScope};
 
 use super::super::session::{PendingScopedLink, SCOPED_SESSION_ACCEPT_DEADLINE};
 use super::{
@@ -281,6 +281,7 @@ fn set_account(
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
 struct CachedAccountEndpoints {
     endpoints: Vec<IrohEndpointId>,
     stamp: RoomAccountAuthorityStamp,
@@ -410,10 +411,28 @@ impl KnownInboundEndpoints {
             }
             load(self);
             self.dirty = false;
-            self.scan_all_rooms = false;
-            self.dirty_rooms.clear();
-            self.all_authorities_dirty = false;
-            self.changed_authorities.clear();
+        }
+    }
+
+    /// Maps state invalidation scopes to the book's own marks. A named member
+    /// or Space diffs that room alone; a Space-list change rebuilds the book.
+    pub(super) fn note_scopes(&mut self, scopes: &[StateInvalidationScope]) {
+        let mut whole_book = false;
+        for scope in scopes {
+            match scope {
+                StateInvalidationScope::SpaceMember {
+                    room_id,
+                    account_id,
+                } => {
+                    self.invalidate_member(*room_id, *account_id);
+                }
+                StateInvalidationScope::Space { room_id } => self.invalidate_room(*room_id),
+                StateInvalidationScope::SpaceList => whole_book = true,
+                _ => {}
+            }
+        }
+        if whole_book {
+            self.invalidate();
         }
     }
 
@@ -484,6 +503,9 @@ impl KnownInboundEndpoints {
             match app.store().room_scoped_known_rooms() {
                 Ok(known) => rooms.extend(known),
                 Err(_) => {
+                    // The registry did not read: drop the book now and keep the
+                    // full scan due, so the next invalidation of any kind reads
+                    // it again.
                     let gone: Vec<AccountId> = self.accounts.keys().copied().collect();
                     for account in gone {
                         set_account(&mut self.accounts, &mut self.index, account, None);
@@ -493,6 +515,10 @@ impl KnownInboundEndpoints {
                     return;
                 }
             }
+            // The scan covers every room it enumerated, every dirty room
+            // included. A room whose read fails below is put back.
+            self.scan_all_rooms = false;
+            self.dirty_rooms.clear();
             rooms
         } else {
             std::mem::take(&mut self.dirty_rooms)
@@ -519,9 +545,13 @@ impl KnownInboundEndpoints {
                         .collect::<BTreeSet<_>>()
                 }
                 Ok(_) => BTreeSet::new(),
-                // A room that does not read keeps what the book has of it, as
-                // the whole-book scan kept it.
-                Err(_) => continue,
+                // A room that does not read drops what the book has of it now
+                // and stays due, so the next invalidation of any kind reads it
+                // again rather than keeping stale members until a full scan.
+                Err(_) => {
+                    self.dirty_rooms.insert(room);
+                    BTreeSet::new()
+                }
             };
             let previous = self.room_members.remove(&room).unwrap_or_default();
             for account in previous.difference(&members) {
@@ -543,7 +573,8 @@ impl KnownInboundEndpoints {
                 self.room_members.insert(room, members);
             }
         }
-        if self.all_authorities_dirty {
+        let all_authorities_dirty = std::mem::take(&mut self.all_authorities_dirty);
+        if all_authorities_dirty {
             changed_accounts.extend(self.account_rooms.keys().copied());
         } else {
             changed_accounts.extend(std::mem::take(&mut self.changed_authorities));
@@ -564,6 +595,7 @@ impl KnownInboundEndpoints {
         };
         let Ok(before) = account_stamp(app, local_account, account) else {
             set_account(&mut self.accounts, &mut self.index, account, None);
+            self.changed_authorities.insert(account);
             return;
         };
         let mut endpoints = Vec::new();
@@ -581,15 +613,171 @@ impl KnownInboundEndpoints {
                 endpoints,
                 stamp: before,
             });
+        if entry.is_none() {
+            self.changed_authorities.insert(account);
+        }
         set_account(&mut self.accounts, &mut self.index, account, entry);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use hub_core::room_scope::RoomScopeIdBody;
+    use hub_crypto::{DeviceKeyBundle, VaultPassword};
     use hub_net::{MemoryNetwork, ScopedDialer, ScopedListener, endpoint_addr_from_id};
+    use hub_store::LocalIdentity;
 
     use super::*;
+    use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
+
+    struct TestAccount {
+        _dir: tempfile::TempDir,
+        app: Arc<HubApp>,
+        identity: LocalIdentity,
+        unlocked: UnlockedLocalDevice,
+    }
+
+    impl TestAccount {
+        fn create(password: &str) -> Self {
+            let dir = tempfile::tempdir().expect("create test data directory");
+            let app = Arc::new(HubApp::open(Some(dir.path())).expect("open app"));
+            let vault_password = VaultPassword::new(password);
+            let outcome = app
+                .create_account(InitialVaultProtector::Password(&vault_password))
+                .expect("create account");
+            let identity = outcome.account().identity();
+            let unlocked = app
+                .unlock_local_device_password(&vault_password, 1)
+                .expect("unlock device");
+            Self {
+                _dir: dir,
+                app,
+                identity,
+                unlocked,
+            }
+        }
+
+        fn device(&self) -> &DeviceKeyBundle {
+            self.unlocked.signing_device()
+        }
+
+        fn account_id(&self) -> AccountId {
+            self.identity.account_id()
+        }
+    }
+
+    fn admit(
+        from: &TestAccount,
+        to: &TestAccount,
+        room_id: RoomId,
+        operations: Vec<hub_core::room_scoped_operation::SignedRoomScopedOperation>,
+    ) {
+        let report = to
+            .app
+            .scoped_rooms()
+            .admit_batch(room_id, operations, Vec::new())
+            .expect("admit the batch");
+        assert!(report.rejected.is_empty(), "{report:?}");
+        let _ = from;
+    }
+
+    fn import_scope(from: &TestAccount, to: &TestAccount, room_id: RoomId, scope: RoomScopeIdBody) {
+        let operations =
+            crate::scoped_room::authoring::fetch_scope_operations(from.app.store(), scope)
+                .expect("read the source scope's operations");
+        admit(from, to, room_id, operations);
+    }
+
+    fn import_space(from: &TestAccount, to: &TestAccount, room_id: RoomId) {
+        import_scope(
+            from,
+            to,
+            room_id,
+            crate::scoped_room::authoring::space_scope(room_id),
+        );
+    }
+
+    fn new_space(owner: &TestAccount, accounts: &[&TestAccount], at_ms: u64) -> RoomId {
+        let room_id = owner
+            .app
+            .scoped_rooms()
+            .create_space(owner.device(), "Space", at_ms)
+            .expect("create space")
+            .room_id;
+        let mut everyone: Vec<&TestAccount> = vec![owner];
+        everyone.extend(accounts.iter().copied());
+        for a in &everyone {
+            for b in &everyone {
+                if a.account_id() != b.account_id() {
+                    a.app.scoped_rooms().register_account_authority(
+                        b.app
+                            .scoped_rooms()
+                            .local_account_authority(room_id)
+                            .expect("peer local authority"),
+                    );
+                }
+            }
+        }
+        room_id
+    }
+
+    fn join(owner: &TestAccount, member: &TestAccount, room_id: RoomId, at_ms: u64) {
+        let owner_rooms = owner.app.scoped_rooms();
+        let member_rooms = member.app.scoped_rooms();
+        let ticket = owner_rooms
+            .invite(owner.device(), room_id, member.account_id(), at_ms)
+            .expect("invite member");
+        import_space(owner, member, room_id);
+        let request = member_rooms
+            .request_join(member.device(), &ticket, at_ms + 10)
+            .expect("build join request");
+        let acceptance = member_rooms
+            .accept_join(member.device(), &ticket, request, at_ms + 20)
+            .expect("member accepts the invite");
+        let acceptance_id = acceptance.unsigned.operation_id;
+        let report = owner_rooms
+            .admit_batch(room_id, vec![acceptance], Vec::new())
+            .expect("admit the acceptance");
+        assert!(report.admitted.contains(&acceptance_id), "{report:?}");
+        import_space(owner, member, room_id);
+    }
+
+    /// Feed the book the scopes of every invalidation the app published for
+    /// its local account, as the session runtime does.
+    fn note_published_scopes(
+        receiver: &mut tokio::sync::broadcast::Receiver<crate::StateInvalidation>,
+        book: &mut KnownInboundEndpoints,
+        local: AccountId,
+    ) {
+        while let Ok(event) = receiver.try_recv() {
+            if event.account_id == local {
+                book.note_scopes(event.scopes.as_slice());
+            }
+        }
+    }
+
+    fn assert_equals_full_rebuild(
+        book: &KnownInboundEndpoints,
+        app: &Arc<HubApp>,
+        local: AccountId,
+        directory: &SharedDirectory,
+    ) {
+        let mut full = KnownInboundEndpoints::default();
+        full.refresh(app, local, directory);
+        assert_eq!(book.accounts, full.accounts, "accounts differ");
+        assert_eq!(
+            book.index.accounts, full.index.accounts,
+            "endpoint index differs"
+        );
+        assert_eq!(
+            book.room_members, full.room_members,
+            "room membership differs"
+        );
+        assert_eq!(
+            book.account_rooms, full.account_rooms,
+            "account rooms differ"
+        );
+    }
 
     fn endpoint(marker: u8) -> IrohEndpointId {
         IrohEndpointId::from_bytes(
