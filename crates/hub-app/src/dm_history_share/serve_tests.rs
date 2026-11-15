@@ -1398,7 +1398,23 @@ async fn blocking_or_unfriending_mid_transfer_ends_the_next_page_gone() {
         };
         assert!(!page.done);
         let cursor = page.next.expect("a first page has a cursor");
-
+        friend
+            .app
+            .store()
+            .put_dm_history_share_outgoing(&OutgoingShare {
+                account_id: friend.account,
+                peer_account_id: requester.account,
+                request_id: [0x8c; 16],
+                days: 7,
+                asked_at_ms: now,
+                state: OutgoingShareState::Asked,
+                grant: None,
+                server_device_id: None,
+                cursor: None,
+                imported: 0,
+                estimate: None,
+            })
+            .unwrap();
         if unfriend {
             friend
                 .app
@@ -1419,6 +1435,22 @@ async fn blocking_or_unfriending_mid_transfer_ends_the_next_page_gone() {
             client.read_close().await.code,
             hub_core::dm_history_share::DmHistoryShareCloseCode::GONE,
             "unfriend = {unfriend}"
+        );
+        assert!(
+            friend
+                .app
+                .store()
+                .dm_history_share_incoming(friend.account, requester.account)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            friend
+                .app
+                .store()
+                .dm_history_share_outgoing(friend.account, requester.account)
+                .unwrap()
+                .is_none()
         );
         drop(client);
         server.shutdown().await;

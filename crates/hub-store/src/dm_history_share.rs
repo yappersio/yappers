@@ -276,6 +276,37 @@ impl Store {
         Ok(())
     }
 
+    /// #182: deletes the share rows and every first-seen row of one contact, as blocking or
+    /// unfriending it does.
+    pub fn remove_dm_history_share_contact(
+        &self,
+        account_id: AccountId,
+        peer_account_id: AccountId,
+    ) -> Result<(), StoreError> {
+        let write = crate::durable_write(&self.database())?;
+        let prefix = share_key(account_id, peer_account_id);
+        write
+            .open_table(schema::DM_HISTORY_SHARE_INCOMING)?
+            .remove(prefix.as_slice())?;
+        write
+            .open_table(schema::DM_HISTORY_SHARE_OUTGOING)?
+            .remove(prefix.as_slice())?;
+        let mut first_seen = write.open_table(schema::PEER_DEVICE_FIRST_SEEN)?;
+        let keys = first_seen
+            .iter()?
+            .map(|row| row.map(|(key, _)| key.value().to_vec()))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|key| key.starts_with(&prefix))
+            .collect::<Vec<_>>();
+        for key in keys {
+            first_seen.remove(key.as_slice())?;
+        }
+        drop(first_seen);
+        write.commit()?;
+        Ok(())
+    }
+
     /// When this device first saw `device_id` in `peer_account`'s manifest.
     pub fn dm_history_share_first_seen(
         &self,
@@ -1061,6 +1092,59 @@ mod tests {
             assert_eq!(stored.state, IncomingShareState::Declined);
             assert_eq!(stored.decided_at_ms, Some(1_000_000_000));
         }
+    }
+
+    #[test]
+    fn removing_a_contact_removes_both_rows_and_its_first_seen_rows() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let mut incoming = incoming();
+        incoming.state = IncomingShareState::Pending;
+        store.put_dm_history_share_incoming(&incoming).unwrap();
+        store.put_dm_history_share_outgoing(&outgoing()).unwrap();
+        let device = DeviceId::from_bytes([4; 32]);
+        let write = crate::durable_write(&store.database()).unwrap();
+        write
+            .open_table(schema::PEER_DEVICE_FIRST_SEEN)
+            .unwrap()
+            .insert(
+                first_seen_key(account(1), account(2), device, 2).as_slice(),
+                encode_first_seen(FirstSeenDevice {
+                    first_seen_ms: 1_000,
+                    baseline: false,
+                })
+                .as_slice(),
+            )
+            .unwrap();
+        write.commit().unwrap();
+        assert!(
+            store
+                .dm_history_share_first_seen(account(1), account(2), device, 2)
+                .unwrap()
+                .is_some()
+        );
+
+        store
+            .remove_dm_history_share_contact(account(1), account(2))
+            .unwrap();
+        assert!(
+            store
+                .dm_history_share_incoming(account(1), account(2))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .dm_history_share_outgoing(account(1), account(2))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .dm_history_share_first_seen(account(1), account(2), device, 2)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

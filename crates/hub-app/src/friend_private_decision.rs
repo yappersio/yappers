@@ -195,6 +195,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         self.retire_peer_ticket(device, peer_account)?;
         self.revoke_peer_grants(device, peer_account);
         self.retire_ended_best_effort(device, peer_account, created_at_ms);
+        self.clear_share_rows(peer_account)?;
         Ok(outcome)
     }
 
@@ -229,6 +230,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         self.retire_peer_ticket(device, peer_account)?;
         self.revoke_peer_grants(device, peer_account);
         self.retire_ended_best_effort(device, peer_account, created_at_ms);
+        self.clear_share_rows(peer_account)?;
         Ok(FriendBlockOutcome { decision, ended })
     }
 
@@ -254,7 +256,22 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             return Err(FriendPrivateDecisionError::NotFriends);
         }
         self.retire_ended_best_effort(device, peer_account, created_at_ms);
+        self.clear_share_rows(peer_account)?;
         Ok(ended)
+    }
+
+    /// #182: a former contact keeps no share row or first-seen row here.
+    fn clear_share_rows(&self, peer_account: AccountId) -> Result<(), FriendPrivateDecisionError> {
+        let account_id = self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?
+            .account_id();
+        self.app
+            .store()
+            .remove_dm_history_share_contact(account_id, peer_account)?;
+        Ok(())
     }
 
     /// MC-3: revokes the contact write grant `peer` holds in each of this account's mailbox
