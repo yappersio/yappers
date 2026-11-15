@@ -4,6 +4,7 @@ import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import { trCatalog } from "../../i18n/catalogs/tr";
 import { scopedMembersKey } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
 import { TOAST_LIMIT, TOAST_WINDOW_MS } from "./notificationEngine";
+import { notificationLevelsStore } from "./notificationLevels";
 import { NOW, LOCAL_NAME, channelScope, createHarness, type Harness } from "./notificationHarness";
 import {
   ALICE,
@@ -223,6 +224,27 @@ describe("a message in a Space channel", () => {
     await arrive(harness, [first]);
     await arrive(harness, [fresh({ text: "ahoy @skipper" }), first]);
     expect(harness.sounds.play).toHaveBeenLastCalledWith("mention");
+  });
+
+  it("reads a role mention at the mentions level only when the flag names the channel", async () => {
+    notificationLevelsStore.setState({ levels: { [SPACE]: "mentions" } });
+    try {
+      const harness = createHarness();
+      await harness.start();
+      unfocused(harness);
+      const role = fresh({ text: "for @Moderators", roleMention: true });
+      harness.world.pages.set(KEY(), [role]);
+      await harness.emit([channelScope()]);
+      expect(harness.notifier.show).not.toHaveBeenCalled();
+      await harness.emit([{ ...channelScope(), mentionsReader: true }]);
+      expect(harness.notifier.show).toHaveBeenCalledExactlyOnceWith({
+        title: "Atlas \u{203a} #general",
+        body: "Alice mentioned you: for @Moderators",
+      });
+      expect(harness.sounds.play).toHaveBeenLastCalledWith("mention");
+    } finally {
+      notificationLevelsStore.setState({ levels: {}, totals: {} });
+    }
   });
 
   it("names the sender from the Space's member list when they are not a friend", async () => {

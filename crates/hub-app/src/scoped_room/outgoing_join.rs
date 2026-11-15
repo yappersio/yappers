@@ -382,6 +382,7 @@ fn finish_ask(
             Asked::Declined => {
                 let declined = RoomScopedOutgoingJoin {
                     declined: true,
+                    waiting_for_member: false,
                     ..captured.clone()
                 };
                 if let Err(error) = app.store().put_outgoing_join(room, &declined) {
@@ -460,17 +461,26 @@ async fn ask_again(client: &ScopedRoomSessionClient, join: &RoomScopedOutgoingJo
         Ok(ScopedJoinLinkRedemption::Joined(_)) => Asked::Joined,
         Ok(ScopedJoinLinkRedemption::RequestPending(_))
         | Ok(ScopedJoinLinkRedemption::Queued(_)) => Asked::AwaitingApproval,
-        Err(ScopedJoinLinkRedemptionError::JoinRefused(ScopedJoinError::LinkRefused(code)))
-            if code == RoomScopedJoinLinkRefusal::POLICY_CLOSED
-                || code == RoomScopedJoinLinkRefusal::NOT_PERMITTED =>
-        {
+        Err(ScopedJoinLinkRedemptionError::JoinRefused(ScopedJoinError::LinkRefused(code))) => {
             tracing::info!(room = ?room_id, code = code.code(), "scoped join: a pending request was refused");
-            Asked::Declined
+            asked_for_refusal(code)
         }
         Err(error) => {
             tracing::debug!(room = ?room_id, ?error, "scoped join: asking about a pending request failed");
             Asked::Unchanged
         }
+    }
+}
+
+/// What a link device's typed refusal means for the waiting row. Every
+/// refusal ends the wait except a full request book, which a member's
+/// request leaving frees: a revoked, expired or used-up link answers
+/// `POLICY_CLOSED`, and asking again never undoes a denial.
+fn asked_for_refusal(code: RoomScopedJoinLinkRefusal) -> Asked {
+    if code == RoomScopedJoinLinkRefusal::REQUEST_BOOK_FULL {
+        Asked::Unchanged
+    } else {
+        Asked::Declined
     }
 }
 
@@ -527,6 +537,37 @@ mod tests {
         let held = app.store().outgoing_join(room(1)).unwrap().unwrap();
         assert!(!held.waiting_for_member);
         assert!(!held.declined);
+    }
+
+    /// PM-4: a revoked, expired or used-up link answers `POLICY_CLOSED`;
+    /// ending its wait turns a waiting row declined, and its full request
+    /// book stays the one transient refusal.
+    #[test]
+    fn p2_a_revoked_links_refusal_declines_a_waiting_join() {
+        let (_dir, app) = fixture();
+        let queued = RoomScopedOutgoingJoin {
+            waiting_for_member: true,
+            ..row(1, 10)
+        };
+        app.store().put_outgoing_join(room(1), &queued).unwrap();
+        let asked = asked_for_refusal(RoomScopedJoinLinkRefusal::POLICY_CLOSED);
+        assert_eq!(asked, Asked::Declined);
+        assert_eq!(
+            finish_ask(&app, room(1), &queued, asked),
+            Some(Asked::Declined)
+        );
+        let held = app.store().outgoing_join(room(1)).unwrap().unwrap();
+        assert!(held.declined);
+        assert!(!held.waiting_for_member);
+        assert_eq!(
+            asked_for_refusal(RoomScopedJoinLinkRefusal::REQUEST_BOOK_FULL),
+            Asked::Unchanged,
+            "a full request book frees"
+        );
+        assert_eq!(
+            asked_for_refusal(RoomScopedJoinLinkRefusal::ALREADY_MEMBER),
+            Asked::Declined
+        );
     }
     #[tokio::test]
     async fn p8_four_asks_fill_available_slots_and_a_fast_issuer_is_not_blocked() {
