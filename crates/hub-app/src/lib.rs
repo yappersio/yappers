@@ -333,8 +333,9 @@ pub use content_resource_policy::{
 pub use content_serve::ContentServePolicyRuntime;
 pub use deadhand::{
     DEADHAND_INACTIVITY_DAYS, DeadhandError, DeadhandRecoveryProof, DeadhandSettings,
-    DeadhandStart, MAX_PANIC_SHORTCUT_BYTES, deadhand_start, is_moved_aside_name,
-    remove_old_mobile_store, wipe_closed_data_dir, wipe_pending,
+    DeadhandStart, MAX_PANIC_SHORTCUT_BYTES, STAGED_WEBVIEW_PROFILE, WEBVIEW_PROFILE_PENDING_FILE,
+    deadhand_start, deadhand_wipe_pending, is_moved_aside_name, remove_old_mobile_store,
+    retry_pending_webview_profile, stage_webview_profile, wipe_closed_data_dir, wipe_pending,
 };
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
 pub(crate) use delivery_retry::ExactDeliveryRetryOutcome;
