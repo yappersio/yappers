@@ -13,9 +13,11 @@ use hub_core::{
     direct_message::{DIRECT_MESSAGE_CONTENT_TYPE, DirectMessage, DirectMessageText},
     dm_history::{DmHistoryEdit, DmHistoryEditExt, DmHistoryReaction},
     dm_history_share::{
-        DmHistoryShareFrame, DmHistoryShareGrantUnsigned, DmHistoryShareHello, DmHistoryShareKind,
-        DmHistorySharePayload, DmHistoryShareWant, SignedDmHistoryShareGrant,
+        DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE, DmHistoryShareFrame, DmHistoryShareGrantUnsigned,
+        DmHistoryShareHello, DmHistoryShareKind, DmHistorySharePayload, DmHistoryShareRequest,
+        DmHistoryShareWant, SignedDmHistoryShareGrant,
     },
+    friend::FriendPacketBody,
     governance::GovernanceRefs,
     hub_card::{HubCard, HubCardUnsigned},
     ids::{AccountId, DeliveryId, IrohEndpointId, PacketId},
@@ -26,7 +28,7 @@ use hub_core::{
         RelayUrls,
     },
     message::MessageType,
-    wire::{ActivityDirection, WireVersion},
+    wire::{ActivityDirection, ContentType, Ed25519Signature, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
@@ -38,6 +40,7 @@ use hub_net::{
 };
 use hub_store::{
     CopiedArchiveMessage, IncomingShare, IncomingShareState, InitialIdentity, LocalIdentity,
+    OutboxDelivery,
 };
 use hub_viewbase::validate_complete_governance;
 
@@ -48,6 +51,8 @@ const REQUESTER_WORDS: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const FRIEND_WORDS: &str =
     "legal winner thank year wave sausage worth useful legal winner thank yellow";
+const STRANGER_WORDS: &str =
+    "letter advice cage absurd amount doctor acoustic avoid letter advice cage above";
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 const GRANT_ID: [u8; 16] = [0x71; 16];
 
@@ -433,6 +438,81 @@ fn archive_edit_and_reactions(
                 .unwrap()
         );
     }
+}
+
+/// `from` queues one history request to `to`, as its outbox holds it.
+fn queue_share_request(
+    from: &TestDevice,
+    to: &TestDevice,
+    request_id: [u8; 16],
+    days: u32,
+    at_ms: u64,
+    entropy: u8,
+) -> OutboxDelivery {
+    let plaintext = encode_canonical_body(&DmHistoryShareRequest {
+        version: WireVersion::new(),
+        request_id,
+        days,
+        ext: Default::default(),
+    })
+    .unwrap();
+    from.app
+        .friend_packet_authoring()
+        .enqueue(
+            Arc::clone(&from.device),
+            from.authority(),
+            to.account,
+            ContentType::new(DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE.to_owned()).unwrap(),
+            &plaintext,
+            at_ms,
+            &mut PatternEntropy(entropy),
+        )
+        .unwrap()
+}
+
+/// Hands `delivery` from `from` to `to`'s packet ingress as a direct packet.
+fn deliver_share_request(
+    from: &TestDevice,
+    to: &TestDevice,
+    delivery: &OutboxDelivery,
+    now_ms: u64,
+) -> Result<hub_net::PreparedFriendReceipt, crate::FriendPacketIngressError> {
+    deliver_share_request_with(from, to, delivery, now_ms, |_| {})
+}
+
+/// [`deliver_share_request`] with a last change to the packet, after its authority proof was
+/// prepared: a forged signature still has valid sender authority.
+fn deliver_share_request_with(
+    from: &TestDevice,
+    to: &TestDevice,
+    delivery: &OutboxDelivery,
+    now_ms: u64,
+    change: impl FnOnce(&mut FriendPacketBody),
+) -> Result<hub_net::PreparedFriendReceipt, crate::FriendPacketIngressError> {
+    let authority = from
+        .app
+        .prepare_packet_authority(&delivery.envelope, &from.device)
+        .unwrap();
+    let mut body = FriendPacketBody {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        authority: authority.carrier,
+        packet: delivery.envelope.clone(),
+    };
+    change(&mut body);
+    let finalized = finalize(&body.authority, &authority.page_plan);
+    let ingress = crate::FriendPacketIngress::new_with_authority(
+        Arc::clone(&to.app),
+        Arc::clone(&to.device),
+        to.authority(),
+    )
+    .unwrap();
+    ingress.receive_at_with_finalized_authority_for_test(
+        hub_net::AuthenticatedTransportPeer::from_endpoint_id(from.endpoint_id()),
+        body,
+        &finalized,
+        now_ms,
+    )
 }
 
 fn signed_grant_range(
@@ -1342,6 +1422,90 @@ async fn blocking_or_unfriending_mid_transfer_ends_the_next_page_gone() {
         drop(client);
         server.shutdown().await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_flood_guard_runs_only_after_the_gates() {
+    let sender = account(STRANGER_WORDS, &[51]).await.pop().unwrap();
+    let recipient = account(FRIEND_WORDS, &[52]).await.pop().unwrap();
+    befriend(&sender, &recipient);
+    let now = now_ms();
+
+    let delivery = queue_share_request(&sender, &recipient, [0x11; 16], 7, now, 51);
+    assert!(
+        deliver_share_request_with(&sender, &recipient, &delivery, now, |body| {
+            body.packet.device_signature = Ed25519Signature::from_bytes([0; 64]);
+        })
+        .is_err(),
+        "a bad signature is refused"
+    );
+    assert!(
+        !recipient
+            .app
+            .dm_history_share_rate
+            .is_spent_for_test(recipient.account, sender.account),
+        "the signature gate runs before the guard"
+    );
+
+    let delivery = queue_share_request(&sender, &recipient, [0x12; 16], 7, now + 1, 52);
+    recipient
+        .app
+        .friend_private_decisions()
+        .remove_friend(&recipient.device, sender.account, now + 1)
+        .unwrap();
+    recipient
+        .app
+        .rebuild_account_view(recipient.account)
+        .unwrap();
+    assert!(
+        deliver_share_request(&sender, &recipient, &delivery, now + 1).is_err(),
+        "a non-contact is refused at the contact gate"
+    );
+    assert!(
+        !recipient
+            .app
+            .dm_history_share_rate
+            .is_spent_for_test(recipient.account, sender.account),
+        "the contact gate runs before the guard"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn twenty_requests_in_a_minute_leave_one_row_and_one_prompt() {
+    let requester = account(REQUESTER_WORDS, &[53]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[54]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let now = now_ms();
+    for index in 0..20 {
+        let marker = u8::try_from(index + 1).unwrap();
+        let delivery = queue_share_request(
+            &requester,
+            &friend,
+            [marker; 16],
+            7,
+            now + u64::from(marker),
+            60 + marker,
+        );
+        deliver_share_request(&requester, &friend, &delivery, now + u64::from(marker)).unwrap();
+    }
+    let row = friend
+        .app
+        .store()
+        .dm_history_share_incoming(friend.account, requester.account)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        row.request_id, [1; 16],
+        "the first request owns the one row"
+    );
+    assert_eq!(row.state, IncomingShareState::Pending);
+    assert!(super::prompt_is_live(&row, now + 1_000));
+    assert!(
+        friend
+            .app
+            .dm_history_share_rate
+            .is_spent_for_test(friend.account, requester.account)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

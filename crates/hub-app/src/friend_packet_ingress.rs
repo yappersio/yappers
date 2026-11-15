@@ -237,15 +237,6 @@ impl FriendPacketIngress {
             envelope.schema_version,
             envelope.payload_class,
         )?;
-        // #182: a contact's history requests are paced before any share row is written. The
-        // packet is still receipted below, so the sender cannot tell a dropped request from a
-        // stored one.
-        let share_request_admitted = content != SupportedFriendPacketContent::DmHistoryShareRequest
-            || self.app.dm_history_share_rate.admit(
-                envelope.to_account,
-                envelope.from_account,
-                tokio::time::Instant::now(),
-            );
         let prepared_authority = match authenticated_sender {
             Some(endpoint) => self
                 .app
@@ -520,17 +511,30 @@ impl FriendPacketIngress {
         // #182: the receipt is durable; apply the friend-side prompt or the requester's grant.
         if outcome.kind == InboxReceiveKind::NewDelivery && !dropped {
             match content {
-                SupportedFriendPacketContent::DmHistoryShareRequest if share_request_admitted => {
-                    if let Err(error) = crate::dm_history_share::receive_request(
-                        &self.app,
+                SupportedFriendPacketContent::DmHistoryShareRequest => {
+                    // The gates and the signature passed: pace the verified request before its row
+                    // or prompt. The packet is already receipted, so a drop looks like a store.
+                    if self.app.dm_history_share_rate.admit(
                         envelope.to_account,
                         envelope.from_account,
-                        envelope.from_device,
-                        envelope.from_device_generation,
-                        verified_packet.plaintext(),
-                        now_ms,
+                        tokio::time::Instant::now(),
                     ) {
-                        tracing::info!(%error, "DM history share: a request was refused");
+                        if let Err(error) = crate::dm_history_share::receive_request(
+                            &self.app,
+                            envelope.to_account,
+                            envelope.from_account,
+                            envelope.from_device,
+                            envelope.from_device_generation,
+                            verified_packet.plaintext(),
+                            now_ms,
+                        ) {
+                            tracing::info!(%error, "DM history share: a request was refused");
+                        }
+                    } else {
+                        tracing::info!(
+                            peer = %crate::latency_trace::Short(envelope.from_account.as_bytes()),
+                            "DM history share: a request was dropped at the flood guard"
+                        );
                     }
                 }
                 SupportedFriendPacketContent::DmHistoryShareGrant => {

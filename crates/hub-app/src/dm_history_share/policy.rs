@@ -37,6 +37,15 @@ impl DmHistoryShareRate {
         buckets.insert((local, contact), next);
         true
     }
+
+    /// Test-only: whether this contact has ever spent a token on this instance.
+    #[cfg(test)]
+    pub(crate) fn is_spent_for_test(&self, local: AccountId, contact: AccountId) -> bool {
+        self.full_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&(local, contact))
+    }
 }
 
 #[cfg(test)]
