@@ -201,7 +201,7 @@ impl AccountNetworkSupervisor {
         let session_secret = clone_pairing_session_secret(qr);
         let prepared = match tokio::task::spawn_blocking(move || {
             preparing_qr
-                .validate_shape()
+                .validate_offer_shape()
                 .map_err(PairingRuntimeError::from)?;
             // A pairing code is single-use. A joiner whose approval already exists -- completed,
             // still pending after a crash, or rolled back as abandoned -- finishes through
