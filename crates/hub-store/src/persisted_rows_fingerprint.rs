@@ -201,6 +201,9 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "space_private_report_rates",
     "space_private_report_statuses",
     "space_private_reports",
+    "dm_history_share_incoming",
+    "dm_history_share_outgoing",
+    "peer_device_first_seen",
 ];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PersistedRowsFingerprint {
@@ -313,7 +316,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            205 + crate::mailbox::schema::TABLES.len()
+            208 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();

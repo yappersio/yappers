@@ -43,10 +43,15 @@ mod account_backup_friends;
 mod contact_last_known_names;
 pub use account_backup_friends::PendingBackupFriend;
 mod canonical_value;
+pub mod dm_history_share;
 pub mod reporting;
 pub use account_backup_adoption::{
     AccountBackupAdoptionError, AccountBackupAdoptionRepository, AccountBackupOffer,
     PendingAccountBackupAdoption,
+};
+pub use dm_history_share::{
+    DmHistoryShareApproval, FirstSeenDevice, IncomingShare, IncomingShareState, OutgoingShare,
+    OutgoingShareState, incoming_share_blocks,
 };
 mod account_backup_buddies;
 pub use account_backup_buddies::{

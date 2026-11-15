@@ -5,6 +5,7 @@ use std::fmt;
 use hub_core::{
     audio_session::{AudioSessionProof, AudioSessionProofUnsigned},
     codec::{CanonicalBody, CanonicalBytes, decode_canonical_body},
+    dm_history_share::{DmHistoryShareGrantUnsigned, SignedDmHistoryShareGrant},
     domains::{SignatureDomain, signature_preimage},
     friend_request_control::{
         FriendCancellationUnsigned, FriendRejectionUnsigned, FriendRequestUnsigned,
@@ -809,6 +810,23 @@ impl DeviceKeyBundle {
     ) -> Result<HubCardGovernanceBootstrapPage, CryptoError> {
         if unsigned.responder_device_id != self.device_id
             || unsigned.responder_device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign(&self.signing_key.0, unsigned)
+    }
+
+    /// #182: signs one DM-history share grant for this device. The unsigned body names the
+    /// signing device and generation, which must be this one.
+    pub fn sign_dm_history_share_grant(
+        &self,
+        unsigned: DmHistoryShareGrantUnsigned,
+    ) -> Result<SignedDmHistoryShareGrant, CryptoError> {
+        unsigned
+            .validate_shape()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if unsigned.signer_device_id != self.device_id
+            || unsigned.signer_device_generation != self.generation
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }

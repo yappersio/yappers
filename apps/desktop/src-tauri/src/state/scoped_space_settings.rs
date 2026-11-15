@@ -1318,6 +1318,7 @@ impl DesktopState {
         let choice = match history.as_str() {
             "last_7_days" => RoomScopedHistoryChoice::Last7Days,
             "last_30_days" => RoomScopedHistoryChoice::Last30Days,
+            "last_90_days" => RoomScopedHistoryChoice::Last90Days,
             "all" => RoomScopedHistoryChoice::All,
             _ => return Err(scoped_invalid_input()),
         };

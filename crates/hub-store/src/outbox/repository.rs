@@ -167,6 +167,7 @@ impl<'store> OutboxRepository<'store> {
                 follow_up: None,
                 acceptance: None,
                 mailbox: None,
+                dm_history_share_approval: None,
                 archive: Some(MessageArchiveHook {
                     own_history: None,
                     local_device,
@@ -664,6 +665,11 @@ impl<'store> OutboxRepository<'store> {
         }
         if let Some(publication) = effects.and_then(|effects| effects.profile_publication) {
             crate::profile_card_publication::record_in_write(&write, to_account, publication)?;
+        }
+        if let Some(approval) =
+            effects.and_then(|effects| effects.dm_history_share_approval.as_ref())
+        {
+            crate::dm_history_share::put_approval_in_write(&write, approval)?;
         }
         write.commit()?;
         Ok(delivery)

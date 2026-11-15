@@ -34,6 +34,44 @@ pub const DM_HISTORY_PAGE_ENTRIES: usize = 64;
 pub const DM_HISTORY_PAGE_BODY_BYTES: usize = ABSOLUTE_FRAME_BODY_BYTES;
 /// V1 byte + 16-byte log id + maximum u64 varint + the extension region.
 pub const DM_HISTORY_HELLO_BODY_BYTES: usize = 27 + FRAME_EXTENSION_BYTES;
+/// #182: one explicit DM-history request body: V1 (3) + request id (16) + days (5) + the
+/// extension region.
+pub const DM_HISTORY_SHARE_REQUEST_BYTES: usize = 3 + 16 + 5 + SMALL_EXTENSION_BYTES;
+/// #182: the unsigned grant body: V1 (3) + grant id (16) + two account ids (32 each) + two
+/// device ids ([`crate::ids::DeviceId::BYTE_LEN`] each) + two generations (5 each) + four u64
+/// times (10 each) + the extension region.
+pub const DM_HISTORY_SHARE_GRANT_UNSIGNED_BYTES: usize =
+    3 + 16 + 2 * 32 + 2 * crate::ids::DeviceId::BYTE_LEN + 2 * 5 + 4 * 10 + SMALL_EXTENSION_BYTES;
+/// #182: the signed grant: V1 (3) + the device signature (64) + the unsigned body.
+pub const DM_HISTORY_SHARE_GRANT_BYTES: usize = 3 + 64 + DM_HISTORY_SHARE_GRANT_UNSIGNED_BYTES;
+/// #182: the grant packet body: V1 (3) + the signed grant + the estimate (5) + the extension
+/// region.
+pub const DM_HISTORY_SHARE_GRANT_PACKET_BYTES: usize =
+    3 + DM_HISTORY_SHARE_GRANT_BYTES + 5 + SMALL_EXTENSION_BYTES;
+/// #182: one share payload's bound. The frame's own fields and its extension region stay
+/// under the difference from [`ABSOLUTE_FRAME_BODY_BYTES`].
+pub const DM_HISTORY_SHARE_PAYLOAD_BYTES: usize = ABSOLUTE_FRAME_BODY_BYTES - 2_048;
+/// #182: one DM-history-share frame body is one whole frame body.
+pub const DM_HISTORY_SHARE_FRAME_BYTES: usize = ABSOLUTE_FRAME_BODY_BYTES;
+/// #182: the HELLO payload: V1 (3) + the signed grant + the extension region.
+pub const DM_HISTORY_SHARE_HELLO_BYTES: usize =
+    3 + DM_HISTORY_SHARE_GRANT_BYTES + SMALL_EXTENSION_BYTES;
+/// #182: the WANT payload: the optional cursor (1 + 20) + the entry count (3) + the extension
+/// region.
+pub const DM_HISTORY_SHARE_WANT_BYTES: usize =
+    1 + DM_HISTORY_SHARE_CURSOR_BYTES + 3 + SMALL_EXTENSION_BYTES;
+/// #182: the PAGE payload: up to 64 entries and the frame's bounded payload.
+pub const DM_HISTORY_SHARE_PAGE_BYTES: usize = DM_HISTORY_SHARE_PAYLOAD_BYTES;
+/// #182: the CLOSE payload: the close code (3) + the extension region.
+pub const DM_HISTORY_SHARE_CLOSE_BYTES: usize = 3 + SMALL_EXTENSION_BYTES;
+/// #182: one cursor: a creation time and an archive sequence, each a `u64` encoded as a varint
+/// of up to 10 bytes.
+pub const DM_HISTORY_SHARE_CURSOR_BYTES: usize = 20;
+/// #182: a SHARE_DECISION entry payload: the request id (16) + the decision (3) + the time (10)
+/// + the extension region.
+pub const DM_HISTORY_SHARE_DECISION_BYTES: usize = 16 + 3 + 10 + SMALL_EXTENSION_BYTES;
+/// #182: one grant lives seven days from its issue time.
+pub const DM_HISTORY_SHARE_GRANT_LIFETIME_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 /// V1 byte + 16-byte log id + maximum u64 varint + one-byte entry count (at most 64) + the
 /// extension region.
 pub const DM_HISTORY_WANT_BODY_BYTES: usize = 28 + FRAME_EXTENSION_BYTES;
@@ -1751,6 +1789,7 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::DmHistoryHello => DM_HISTORY_HELLO_BODY_BYTES,
         MessageType::DmHistoryWant => DM_HISTORY_WANT_BODY_BYTES,
         MessageType::DmHistoryPage => DM_HISTORY_PAGE_BODY_BYTES,
+        MessageType::DmHistoryShare => DM_HISTORY_SHARE_FRAME_BYTES,
         MessageType::ProfilePhotoRequest => crate::profile_photo::PROFILE_PHOTO_REQUEST_BODY_BYTES,
         MessageType::DmTyping => crate::dm_typing::DM_TYPING_BODY_BYTES,
         MessageType::BackupBuddyRequest | MessageType::BackupBuddyResponse => {
