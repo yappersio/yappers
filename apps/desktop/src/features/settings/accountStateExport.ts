@@ -17,6 +17,7 @@ import { isLocale } from "../../i18n/locale";
 import { writeLocalePreference, type LocalePreference } from "../../i18n/localePreference";
 import { commandErrorCode, type BackupMergeResult } from "../../bridge/backend";
 import { openViaAndroidPicker, saveViaAndroidPicker } from "../../mobile/androidAttachmentActions";
+import { accountStorage } from "../../shared/storage/scopedStorage";
 
 export interface CapturedAccountPreferences {
   accountId: string;
@@ -43,7 +44,7 @@ export function captureAccountPreferences(accountId: string, language: LocalePre
   const levels = notificationLevelsStore.getState().levels;
   // This owner has no saveFailed flag. Refuse a failed read/write instead of
   // exporting the empty/default map that its tolerant reader can expose.
-  const storedLevels = window.localStorage.getItem(NOTIFICATION_LEVELS_STORAGE_KEY);
+  const storedLevels = accountStorage.getItem(NOTIFICATION_LEVELS_STORAGE_KEY);
   if (storedLevels !== null && new TextEncoder().encode(storedLevels).byteLength > 65_536) {
     throw { code: "account_export_preferences_unavailable" };
   }
@@ -70,7 +71,7 @@ export function captureAccountPreferences(accountId: string, language: LocalePre
     ["go-live", "hub.screenShare.goLive.v1"],
     ["ui-layout", storageKey(accountId)],
   ] as const) {
-    const value = window.localStorage.getItem(storage);
+    const value = accountStorage.getItem(storage);
     documents.push({ key, value: value === null ? "null" : JSON.stringify(JSON.parse(value)) });
   }
   for (const document of documents) {
@@ -203,10 +204,9 @@ function storedDocuments(accountId: string, documents: PreferenceDocuments, stor
  * set, and keeps the language. Returns how many it wrote.
  */
 function installImportedPreferences(accountId: string, preferences: NonNullable<ImportResponse["preferences"]>, fillOnly = false): number {
-  const storage = window.localStorage;
-  const documents = storedDocuments(accountId, preferences.documents, storage)
-    .filter((document) => !fillOnly || storage.getItem(document.storageKey) === null);
-  for (const { storageKey: key, value } of documents) storage.setItem(key, JSON.stringify(value));
+  const documents = storedDocuments(accountId, preferences.documents, accountStorage)
+    .filter((document) => !fillOnly || accountStorage.getItem(document.storageKey) === null);
+  for (const { storageKey: key, value } of documents) accountStorage.setItem(key, JSON.stringify(value));
   let written = documents.length;
   if (!fillOnly && (preferences.language === "system" || isLocale(preferences.language))) {
     writeLocalePreference(preferences.language);
@@ -218,8 +218,8 @@ function installImportedPreferences(accountId: string, preferences: NonNullable<
 /** How many of a friend's copy's settings documents this device has not set: what a merge fills. */
 export function unsetPreferenceDocuments(accountId: string, documents: PreferenceDocuments): number {
   try {
-    const storage = window.localStorage;
-    return storedDocuments(accountId, documents, storage).filter((document) => storage.getItem(document.storageKey) === null).length;
+    return storedDocuments(accountId, documents, accountStorage)
+      .filter((document) => accountStorage.getItem(document.storageKey) === null).length;
   } catch {
     return 0;
   }
