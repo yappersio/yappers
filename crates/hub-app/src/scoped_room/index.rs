@@ -9825,6 +9825,25 @@ impl ScopedRoomUseCases {
         Ok(counted.saturating_add(late).min(cap))
     }
 
+    /// Whether `operation_id`'s create in `channel_id` mentions the reader, from the same
+    /// `Mentions` row the dashboard's `mention_count` counts. Kept for a locked page, whose
+    /// content the reader cannot see: a plain `@name` must still count as a mention.
+    pub fn message_mentions_reader(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        created_at_ms: u64,
+        operation_id: RoomOperationId,
+    ) -> Result<bool, ScopedRoomError> {
+        let topic = channel_topic(room_id, channel_id)?;
+        let key = mentions_key(topic, created_at_ms, operation_id);
+        Ok(self
+            .app
+            .store()
+            .room_scoped_index_get(Table::Mentions, &key)?
+            .is_some())
+    }
+
     /// P2.1 (ADR 0057 D10): how many of `channel_id`'s unread messages mention
     /// `local_account_id`, as this device's decrypt worker found them once
     /// (`super::derived`): those newer than the read marker and within

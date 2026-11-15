@@ -781,8 +781,9 @@ pub(super) fn scoped_message_dto(view: ScopedMessageView) -> ScopedMessageDto {
 /// #173: the row of a locked group while the Locked chats session is closed: ids, author,
 /// times, delivery state and the host-computed mention stay; text, files, reactions, reply and
 /// review do not.
-fn scoped_message_locked_dto(view: ScopedMessageView) -> ScopedMessageDto {
-    let mentions_me = view.role_mention
+fn scoped_message_locked_dto(view: ScopedMessageView, plain_mention: bool) -> ScopedMessageDto {
+    let mentions_me = plain_mention
+        || view.role_mention
         || view.reply_to.as_ref().is_some_and(|reply| {
             matches!(
                 &reply.state,
@@ -1721,7 +1722,17 @@ impl DesktopState {
                 .into_iter()
                 .map(|message| {
                     if locked {
-                        scoped_message_locked_dto(message)
+                        let plain_mention = self
+                            .app
+                            .scoped_rooms()
+                            .message_mentions_reader(
+                                room_id,
+                                channel_id,
+                                message.created_at_ms,
+                                message.create_operation_id,
+                            )
+                            .unwrap_or(false);
+                        scoped_message_locked_dto(message, plain_mention)
                     } else {
                         scoped_message_dto(message)
                     }
@@ -1772,7 +1783,17 @@ impl DesktopState {
                 .into_iter()
                 .map(|message| {
                     if locked {
-                        scoped_message_locked_dto(message)
+                        let plain_mention = self
+                            .app
+                            .scoped_rooms()
+                            .message_mentions_reader(
+                                room_id,
+                                channel_id,
+                                message.created_at_ms,
+                                message.create_operation_id,
+                            )
+                            .unwrap_or(false);
+                        scoped_message_locked_dto(message, plain_mention)
                     } else {
                         scoped_message_dto(message)
                     }
@@ -3374,7 +3395,7 @@ mod tests {
             role_mention: false,
             references: Vec::new(),
         };
-        let json = serde_json::to_value(scoped_message_locked_dto(view.clone())).unwrap();
+        let json = serde_json::to_value(scoped_message_locked_dto(view.clone(), false)).unwrap();
         assert_eq!(json["content"]["kind"], "locked");
         assert_eq!(json["mentionsMe"], true);
         assert_eq!(json["edited"], true);
