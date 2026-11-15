@@ -135,8 +135,13 @@ fn stage(
             .store()
             .message_archive()
             .carrier_entry_at(intent, now_ms);
-        if matches!(&entry, Ok(None))
-            && now_ms.saturating_sub(intent.created_at_ms) < MAX_UNFROZEN_AGE_MS
+        // A read marker past this carrier clock is served clamped to it (DH-3); the
+        // unclamped row decides when the marker can go out whole.
+        if now_ms.saturating_sub(intent.created_at_ms) < MAX_UNFROZEN_AGE_MS
+            && matches!(
+                &entry,
+                Ok(Some(hub_store::MessageArchiveHistoryEntry::Read { .. }))
+            )
             && let Some(hub_store::MessageArchiveHistoryEntry::Read {
                 through_created_at_ms,
                 ..
@@ -144,6 +149,8 @@ fn stage(
                 .store()
                 .message_archive()
                 .carrier_entry_at(intent, u64::MAX)?
+            && through_created_at_ms
+                > now_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS)
         {
             next = earlier(
                 next,
