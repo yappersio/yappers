@@ -530,10 +530,10 @@ impl ShareHub {
         let sharer = viewer.sharer;
         let track = viewer.track;
         let encoding = viewer.encoding;
-        let children: Vec<StreamPeer> = viewer.children.iter().copied().collect();
+        let children = std::mem::take(&mut viewer.children);
         let (mut relayed, mut dropped, mut skips) = (0_u64, 0_u64, 0_u64);
-        for child in children {
-            let Some(link) = self.link_of(child) else {
+        for child in &children {
+            let Some(link) = self.link_of(*child) else {
                 continue;
             };
             let Some(mux) = &link.mux else {
@@ -566,6 +566,7 @@ impl ShareHub {
         let Some(viewer) = self.focus.as_mut() else {
             return;
         };
+        viewer.children = children;
         let now = Instant::now();
         viewer.received_frames = viewer.received_frames.saturating_add(1);
         let bytes = u32::try_from(frame.len()).unwrap_or(u32::MAX);
@@ -612,11 +613,14 @@ impl ShareHub {
         }
         let sharer = viewer.sharer;
         let lane = viewer.lane();
-        let children: Vec<StreamPeer> = viewer.children.iter().copied().collect();
-        for child in children {
-            if let Some(mux) = self.link_of(child).and_then(|link| link.mux.as_ref()) {
+        let children = std::mem::take(&mut viewer.children);
+        for child in &children {
+            if let Some(mux) = self.link_of(*child).and_then(|link| link.mux.as_ref()) {
                 mux.push_audio(lane, frame);
             }
+        }
+        if let Some(viewer) = self.focus.as_mut() {
+            viewer.children = children;
         }
         self.stream_audio.push(hub, sharer, generation, frame);
     }
