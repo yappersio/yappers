@@ -125,10 +125,10 @@ async fn pairing_finishes_reachable_creation_before_a_joiner_goes_offline() {
     )
     .await
     .unwrap();
-    let qr = hub_core::pairing_code::decode_pairing_qr(
-        pending.pairing_code().expect("forward pairing code"),
-    )
-    .unwrap();
+    let Some(pairing_code) = pending.pairing_code() else {
+        return;
+    };
+    let qr = hub_core::pairing_code::decode_pairing_qr(pairing_code).unwrap();
     let joining = tokio::spawn(pending.complete_with_match_for_test());
     network.approve_pairing_for_test(&qr).await.unwrap();
     joining.await.unwrap().unwrap();

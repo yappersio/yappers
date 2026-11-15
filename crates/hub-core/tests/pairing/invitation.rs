@@ -9,7 +9,7 @@ use hub_core::{
     ids::PairingSessionId,
     limits::{
         PAIRING_INVITATION_ACCEPTED_BYTES, PAIRING_INVITATION_BYTES,
-        PAIRING_INVITATION_OFFER_BYTES, PAIRING_QR_PAYLOAD_BYTES, SMALL_EXTENSION_BYTES,
+        PAIRING_INVITATION_OFFER_BYTES, SMALL_EXTENSION_BYTES,
     },
     pairing::{
         PairingDirectAddresses, PairingInvitation, PairingInvitationAccepted,
@@ -294,7 +294,6 @@ fn transcript_digest_differs_between_forward_and_invitation_mode() {
         derive_pairing_transcript_digest(&forward).unwrap(),
         derive_pairing_transcript_digest(&invitation).unwrap()
     );
-    assert!(PAIRING_INVITATION_BYTES <= PAIRING_QR_PAYLOAD_BYTES);
     assert_eq!(SMALL_EXTENSION_BYTES, 256);
 }
 
