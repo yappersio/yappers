@@ -12,10 +12,12 @@
 use std::{
     collections::BTreeSet,
     sync::{
-        Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
     },
+    time::Duration,
 };
+use tokio::time::Instant;
 
 use hub_app::{ChatLockError, HubApp};
 use hub_core::ids::{AccountId, RoomId};
@@ -85,7 +87,7 @@ struct State {
     wrong_codes: u32,
     last_wrong_ms: u64,
     blocked_until_ms: u64,
-    last_activity_ms: u64,
+    last_activity: Instant,
 }
 
 impl State {
@@ -98,15 +100,22 @@ impl State {
             wrong_codes: 0,
             last_wrong_ms: 0,
             blocked_until_ms: 0,
-            last_activity_ms: 0,
+            last_activity: Instant::now(),
         }
     }
+}
+
+/// Whether the open session has gone the idle limit without input.
+fn idle_expired(state: &State) -> bool {
+    state.session_open && state.last_activity.elapsed() >= Duration::from_millis(CHAT_LOCK_IDLE_MS)
 }
 
 /// The process's chat-lock state.
 pub(super) struct DesktopChatLock {
     state: Mutex<State>,
     seq: AtomicU64,
+    /// The one task that closes an idle session, so a touch replaces it instead of adding one.
+    idle_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl DesktopChatLock {
@@ -115,6 +124,7 @@ impl DesktopChatLock {
         Self {
             state: Mutex::new(State::empty()),
             seq: AtomicU64::new(0),
+            idle_task: Mutex::new(None),
         }
     }
 
@@ -158,7 +168,7 @@ impl DesktopChatLock {
                     wrong_codes: 0,
                     last_wrong_ms: 0,
                     blocked_until_ms: 0,
-                    last_activity_ms: 0,
+                    last_activity: Instant::now(),
                 };
             }
             None => *state = State::empty(),
@@ -178,30 +188,77 @@ impl DesktopChatLock {
     }
 
     /// Whether the Locked chats session is open; an idle session closes here.
-    pub(crate) fn is_open(&self, app: &HubApp, now_ms: u64) -> bool {
+    pub(crate) fn is_open(&self, app: &HubApp) -> bool {
         self.sync(app);
+        self.close_if_idle();
+        self.state().session_open
+    }
+
+    /// Closes a session that has gone the idle limit without input, and says whether it did.
+    /// The armed task calls this at the limit; the lazy check in [`Self::is_open`] stays as the
+    /// guard's own safety.
+    pub(crate) fn close_if_idle(&self) -> bool {
         let mut state = self.state();
-        if state.session_open && now_ms.saturating_sub(state.last_activity_ms) > CHAT_LOCK_IDLE_MS {
-            state.session_open = false;
-            self.bump();
+        if !idle_expired(&state) {
+            return false;
         }
-        state.session_open
+        state.session_open = false;
+        drop(state);
+        self.bump();
+        true
     }
 
     /// Records input while the session is open, so the idle limit counts from it. An already
-    /// expired session closes here instead of being revived.
-    pub(crate) fn note_activity(&self, now_ms: u64) {
+    /// expired session closes here instead of being revived. Returns whether it stayed open.
+    pub(crate) fn note_activity(&self) -> bool {
         let mut state = self.state();
         if !state.session_open {
-            return;
+            return false;
         }
-        if now_ms.saturating_sub(state.last_activity_ms) > CHAT_LOCK_IDLE_MS {
+        if idle_expired(&state) {
             state.session_open = false;
             drop(state);
             self.bump();
-            return;
+            return false;
         }
-        state.last_activity_ms = now_ms;
+        state.last_activity = Instant::now();
+        true
+    }
+
+    /// The one idle-close task: aborts the previous one and, while the session is open, sleeps
+    /// until the limit and closes it. `on_closed` runs once, only when a session really closed.
+    pub(crate) fn arm_idle_close(self: &Arc<Self>, on_closed: impl FnOnce() + Send + 'static) {
+        self.disarm_idle_close();
+        let deadline = {
+            let state = self.state();
+            if !state.session_open {
+                return;
+            }
+            state.last_activity + Duration::from_millis(CHAT_LOCK_IDLE_MS)
+        };
+        let lock = Arc::clone(self);
+        let handle = tokio::spawn(async move {
+            tokio::time::sleep_until(deadline).await;
+            if lock.close_if_idle() {
+                on_closed();
+            }
+        });
+        *self
+            .idle_task
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
+    }
+
+    /// Stops the idle-close task; a closed session needs none.
+    pub(crate) fn disarm_idle_close(&self) {
+        if let Some(previous) = self
+            .idle_task
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            previous.abort();
+        }
     }
 
     /// Test-only: open or close the session without the gate.
@@ -209,7 +266,7 @@ impl DesktopChatLock {
     pub(crate) fn set_session_for_test(&self, open: bool) {
         let mut state = self.state();
         state.session_open = open;
-        state.last_activity_ms = if open { u64::MAX } else { 0 };
+        state.last_activity = Instant::now();
         drop(state);
         self.bump();
     }
@@ -222,8 +279,7 @@ impl DesktopChatLock {
     ) -> (ChatLockStatus, BTreeSet<ChatLockTarget>) {
         self.sync(app);
         let mut state = self.state();
-        let now = hub_core::time::unix_now_ms_saturating();
-        if state.session_open && now.saturating_sub(state.last_activity_ms) > CHAT_LOCK_IDLE_MS {
+        if idle_expired(&state) {
             state.session_open = false;
             self.bump();
         }
@@ -258,12 +314,12 @@ impl DesktopChatLock {
         now_ms: u64,
     ) -> Result<(), CommandError> {
         self.sync(app);
-        if self.is_open(app, now_ms) {
-            self.note_activity(now_ms);
+        if self.is_open(app) {
+            self.note_activity();
             return Ok(());
         }
         self.authorize_gate(app, gate, now_ms).await?;
-        self.begin_session(now_ms);
+        self.begin_session();
         Ok(())
     }
 
@@ -333,7 +389,7 @@ impl DesktopChatLock {
             state.wrong_codes = 0;
             state.blocked_until_ms = 0;
             state.session_open = true;
-            state.last_activity_ms = now_ms;
+            state.last_activity = Instant::now();
             drop(state);
             self.bump();
             return Ok(());
@@ -346,10 +402,10 @@ impl DesktopChatLock {
         Err(CommandError::from_code("chat_lock_no_match"))
     }
 
-    fn begin_session(&self, now_ms: u64) {
+    fn begin_session(&self) {
         let mut state = self.state();
         state.session_open = true;
-        state.last_activity_ms = now_ms;
+        state.last_activity = Instant::now();
         drop(state);
         self.bump();
     }
@@ -425,7 +481,7 @@ impl DesktopChatLock {
         if locked {
             // Locking is not opening: a lock from a closed session passes the gate and keeps the
             // session closed, so the chat leaves the list at once.
-            if !self.is_open(app, now_ms) {
+            if !self.is_open(app) {
                 self.authorize_gate(app, gate, now_ms).await?;
             }
             let account = self
@@ -435,12 +491,12 @@ impl DesktopChatLock {
                 .map_err(chat_lock_error)?;
             let mut state = self.state();
             state.targets.insert(target);
-            state.last_activity_ms = now_ms;
+            state.last_activity = Instant::now();
             drop(state);
             self.bump();
             return Ok(());
         }
-        if !self.is_open(app, now_ms) {
+        if !self.is_open(app) {
             return Err(CommandError::from_code("chat_locked"));
         }
         let account = self
@@ -450,21 +506,16 @@ impl DesktopChatLock {
             .map_err(chat_lock_error)?;
         let mut state = self.state();
         state.targets.remove(&target);
-        state.last_activity_ms = now_ms;
+        state.last_activity = Instant::now();
         drop(state);
         self.bump();
         Ok(())
     }
 
     /// Sets or removes the secret code; `None` also clears the hidden entry.
-    pub(crate) fn set_code(
-        &self,
-        app: &HubApp,
-        code: Option<&str>,
-        now_ms: u64,
-    ) -> Result<(), CommandError> {
+    pub(crate) fn set_code(&self, app: &HubApp, code: Option<&str>) -> Result<(), CommandError> {
         self.sync(app);
-        if !self.is_open(app, now_ms) {
+        if !self.is_open(app) {
             return Err(CommandError::from_code("chat_locked"));
         }
         let account = self
@@ -486,21 +537,16 @@ impl DesktopChatLock {
             .map_err(chat_lock_error)?;
         let mut state = self.state();
         state.settings = settings;
-        state.last_activity_ms = now_ms;
+        state.last_activity = Instant::now();
         drop(state);
         self.bump();
         Ok(())
     }
 
     /// Shows or hides the Locked chats entry; hiding needs a set code.
-    pub(crate) fn set_entry_hidden(
-        &self,
-        app: &HubApp,
-        hidden: bool,
-        now_ms: u64,
-    ) -> Result<(), CommandError> {
+    pub(crate) fn set_entry_hidden(&self, app: &HubApp, hidden: bool) -> Result<(), CommandError> {
         self.sync(app);
-        if !self.is_open(app, now_ms) {
+        if !self.is_open(app) {
             return Err(CommandError::from_code("chat_locked"));
         }
         let account = self
@@ -515,7 +561,7 @@ impl DesktopChatLock {
         app.chat_lock_write_settings(account, settings)
             .map_err(chat_lock_error)?;
         state.settings = settings;
-        state.last_activity_ms = now_ms;
+        state.last_activity = Instant::now();
         drop(state);
         self.bump();
         Ok(())
@@ -543,7 +589,7 @@ impl DesktopChatLock {
         app.chat_lock_write_settings(account, settings)
             .map_err(chat_lock_error)?;
         state.settings = settings;
-        state.last_activity_ms = now_ms;
+        state.last_activity = Instant::now();
         drop(state);
         self.bump();
         Ok(())
@@ -717,8 +763,7 @@ impl DesktopState {
         &self,
         code: Option<&str>,
     ) -> Result<ChatLockSession, CommandError> {
-        self.chat_lock
-            .set_code(&self.app, code, now_ms().map_err(CommandError::from)?)?;
+        self.chat_lock.set_code(&self.app, code)?;
         self.chat_lock_session()
             .await?
             .ok_or_else(|| CommandError::from_code("state_unavailable"))
@@ -729,11 +774,7 @@ impl DesktopState {
         &self,
         hidden: bool,
     ) -> Result<ChatLockSession, CommandError> {
-        self.chat_lock.set_entry_hidden(
-            &self.app,
-            hidden,
-            now_ms().map_err(CommandError::from)?,
-        )?;
+        self.chat_lock.set_entry_hidden(&self.app, hidden)?;
         self.chat_lock_session()
             .await?
             .ok_or_else(|| CommandError::from_code("state_unavailable"))
@@ -751,11 +792,20 @@ impl DesktopState {
     }
 
     /// Records real input while the Locked view is open (the host's idle close). The webview
-    /// sends it from the app lock's input events, at most once a minute.
-    pub(crate) fn chat_lock_touch(&self) {
-        if let Ok(now) = now_ms() {
-            self.chat_lock.note_activity(now);
-        }
+    /// sends it from the app lock's input events, at most once a minute. Returns whether the
+    /// session stayed open; the caller re-arms the idle task on `true`.
+    pub(crate) fn chat_lock_touch(&self) -> bool {
+        self.chat_lock.note_activity()
+    }
+
+    /// Arms the one task that closes an idle session and calls `on_closed` once when it did.
+    pub(crate) fn arm_chat_lock_idle_close(&self, on_closed: impl FnOnce() + Send + 'static) {
+        self.chat_lock.arm_idle_close(on_closed);
+    }
+
+    /// Stops the idle-close task after an explicit close.
+    pub(crate) fn disarm_chat_lock_idle_close(&self) {
+        self.chat_lock.disarm_idle_close();
     }
 
     /// Test-only: put the session in the state a test needs without a platform prompt.
@@ -767,8 +817,7 @@ impl DesktopState {
 
     /// Whether the Locked chats session is open now, without a device probe.
     pub(crate) fn chat_lock_session_open(&self) -> bool {
-        self.chat_lock
-            .is_open(&self.app, now_ms().unwrap_or_default())
+        self.chat_lock.is_open(&self.app)
     }
 
     /// Whether `target` is locked, whatever the session's state: a notice is content-free also
@@ -779,11 +828,7 @@ impl DesktopState {
 
     /// Whether `target` is locked and the session is closed: the guard's question.
     pub(crate) fn chat_lock_blocks(&self, target: ChatLockTarget) -> bool {
-        let Ok(now) = now_ms() else {
-            // A broken clock fails closed: no content leaves while the session's state is unknown.
-            return self.chat_lock.is_locked(&self.app, target);
-        };
-        self.chat_lock.is_locked(&self.app, target) && !self.chat_lock.is_open(&self.app, now)
+        self.chat_lock.is_locked(&self.app, target) && !self.chat_lock.is_open(&self.app)
     }
 
     /// Whether the Locked chats entry is hidden, for a notification's click target.
@@ -872,16 +917,63 @@ mod tests {
     async fn background_commands_do_not_keep_the_session_alive() {
         let (_directory, state) = ready_state(Some("gate-pass")).await;
         state.chat_lock_open(gate("gate-pass")).await.unwrap();
-        let start = now_ms().unwrap();
-        assert!(state.chat_lock.is_open(&state.app, start));
+        assert!(state.chat_lock.is_open(&state.app));
         // A status read is a background command; it must not move the last touch.
         let _ = state.chat_lock_status().await.unwrap();
-        assert!(
-            !state
-                .chat_lock
-                .is_open(&state.app, start + CHAT_LOCK_IDLE_MS + 1)
+        assert!(state.chat_lock.is_open(&state.app));
+    }
+
+    /// #173 C-1: the armed task closes an untouched session at the limit and announces it once.
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_session_closes_by_itself_and_is_announced_once() {
+        let (_directory, state) = ready_state(Some("gate-pass")).await;
+        let state = Arc::new(state);
+        state.chat_lock_open(gate("gate-pass")).await.unwrap();
+        let (announced, mut announcements) = tokio::sync::mpsc::unbounded_channel();
+        let reader = Arc::clone(&state);
+        state.arm_chat_lock_idle_close(move || {
+            let (status, _) = reader.chat_lock.status(&reader.app, false);
+            let _ = announced.send(status.session_open);
+        });
+
+        tokio::time::advance(Duration::from_millis(CHAT_LOCK_IDLE_MS + 1)).await;
+        tokio::task::yield_now().await;
+
+        assert_eq!(
+            announcements.try_recv(),
+            Ok(false),
+            "the close is announced with the session closed"
         );
-        assert!(!state.chat_lock_status().await.unwrap().session_open);
+        assert!(announcements.try_recv().is_err(), "one announcement");
+        assert!(!state.chat_lock_session_open());
+    }
+
+    /// #173 C-1: a touch at four minutes moves the close five minutes after it.
+    #[tokio::test(start_paused = true)]
+    async fn a_touch_moves_the_idle_close() {
+        let (_directory, state) = ready_state(Some("gate-pass")).await;
+        let state = Arc::new(state);
+        state.chat_lock_open(gate("gate-pass")).await.unwrap();
+        state.arm_chat_lock_idle_close(|| {});
+
+        tokio::time::advance(Duration::from_secs(4 * 60)).await;
+        assert!(state.chat_lock_touch(), "the session is still open");
+        let reader = Arc::clone(&state);
+        let (announced, mut announcements) = tokio::sync::mpsc::unbounded_channel();
+        state.arm_chat_lock_idle_close(move || {
+            let (status, _) = reader.chat_lock.status(&reader.app, false);
+            let _ = announced.send(status.session_open);
+        });
+
+        tokio::time::advance(Duration::from_millis(60_001)).await;
+        tokio::task::yield_now().await;
+        assert!(state.chat_lock_session_open(), "the old deadline passed");
+        assert!(announcements.try_recv().is_err());
+
+        tokio::time::advance(Duration::from_millis(CHAT_LOCK_IDLE_MS)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(announcements.try_recv(), Ok(false));
+        assert!(!state.chat_lock_session_open());
     }
 
     /// #173 S3: a status read drops a row whose chat no longer exists.
@@ -982,7 +1074,7 @@ mod tests {
             .open_with_code(&state.app, "kilit-1234", 32_001)
             .await
             .expect("a right code opens after the 30 s pause");
-        assert!(state.chat_lock.is_open(&state.app, 32_002));
+        assert!(state.chat_lock.is_open(&state.app));
     }
 
     /// #173 test 8: hiding needs a code, and a reset keeps the chats while bringing the entry back.

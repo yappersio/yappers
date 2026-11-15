@@ -544,7 +544,7 @@ pub struct DesktopState {
     /// The app password's lock (test round 1, T30; see `state/app_lock.rs`).
     app_lock: DesktopAppLock,
     /// #173: the locked chats and their open session (see `state/chat_lock.rs`).
-    chat_lock: DesktopChatLock,
+    chat_lock: Arc<DesktopChatLock>,
     /// The deadhand's wipe and timer (test round 1, T44; see
     /// `state/deadhand.rs`).
     deadhand: DesktopDeadhand,
@@ -2001,7 +2001,7 @@ impl DesktopState {
             space_relay_trust,
             device_book,
             app_lock,
-            chat_lock: DesktopChatLock::open(),
+            chat_lock: Arc::new(DesktopChatLock::open()),
             deadhand: DesktopDeadhand::new(false),
             screen_share,
         };

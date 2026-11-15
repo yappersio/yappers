@@ -41,8 +41,10 @@ pub async fn chat_lock_status(
 /// Real input while the Locked view is open: the webview sends it from the app lock's input
 /// events, at most once a minute. It carries no setting and no duration: the host owns the limit.
 #[tauri::command]
-pub fn chat_lock_touch(state: State<'_, DesktopState>) {
-    state.chat_lock_touch();
+pub fn chat_lock_touch(app: AppHandle, state: State<'_, DesktopState>) {
+    if state.chat_lock_touch() {
+        arm_idle_close(&app, &state);
+    }
 }
 
 #[tauri::command]
@@ -59,6 +61,7 @@ pub async fn chat_lock_open(
             reason: copy.reason().to_owned(),
         })
         .await?;
+    arm_idle_close(&app, &state);
     emit(&app, &session.status);
     Ok(session)
 }
@@ -73,6 +76,7 @@ pub async fn chat_lock_open_with_code(
         return Err(CommandError::from_code("chat_lock_no_match"));
     }
     let session = state.chat_lock_open_with_code(&code).await?;
+    arm_idle_close(&app, &state);
     emit(&app, &session.status);
     Ok(session)
 }
@@ -83,6 +87,7 @@ pub async fn chat_lock_close(
     state: State<'_, DesktopState>,
 ) -> Result<ChatLockStatus, CommandError> {
     state.chat_lock_close();
+    state.disarm_chat_lock_idle_close();
     let status = state.chat_lock_status().await?;
     emit(&app, &status);
     Ok(status)
@@ -108,6 +113,7 @@ pub async fn chat_lock_set(
             },
         )
         .await?;
+    arm_idle_close(&app, &state);
     emit(&app, &status);
     Ok(status)
 }
@@ -119,6 +125,7 @@ pub async fn chat_lock_set_code(
     state: State<'_, DesktopState>,
 ) -> Result<ChatLockSession, CommandError> {
     let session = state.chat_lock_set_code(code.as_deref()).await?;
+    arm_idle_close(&app, &state);
     emit(&app, &session.status);
     Ok(session)
 }
@@ -130,6 +137,7 @@ pub async fn chat_lock_set_entry_hidden(
     state: State<'_, DesktopState>,
 ) -> Result<ChatLockSession, CommandError> {
     let session = state.chat_lock_set_entry_hidden(hidden).await?;
+    arm_idle_close(&app, &state);
     emit(&app, &session.status);
     Ok(session)
 }
@@ -148,8 +156,16 @@ pub async fn chat_lock_reset_code(
             reason: copy.reason().to_owned(),
         })
         .await?;
+    arm_idle_close(&app, &state);
     emit(&app, &status);
     Ok(status)
+}
+
+/// Arms the host's one idle-close task after a command that recorded real activity; the task
+/// announces a close with the same event every other change uses.
+fn arm_idle_close(app: &AppHandle, state: &DesktopState) {
+    let app = app.clone();
+    state.arm_chat_lock_idle_close(move || emit_current(&app));
 }
 
 fn emit(app: &AppHandle, status: &ChatLockStatus) {
