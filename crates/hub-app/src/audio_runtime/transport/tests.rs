@@ -96,25 +96,206 @@ fn selected_rtt_conversion_is_bounded() {
     assert_eq!(selected_rtt_ms(Some(Duration::from_secs(70))), 10_000);
 }
 
+fn budget_info() -> StreamInfo {
+    StreamInfo {
+        generation: 1,
+        sound: false,
+        encodings: hub_core::bounded::BoundedVec::new(vec![hub_core::video_media::EncodingInfo {
+            id: 0,
+            codec: AudioCodecProfile::H264_ANNEXB,
+            width: 1_280,
+            height: 720,
+            fps: 30,
+            bitrate_kbps: 2_500,
+            temporal_layers: 0,
+            ext: Default::default(),
+        }])
+        .unwrap(),
+        ext: Default::default(),
+    }
+}
+
+fn budget_grant() -> SignedMediaKeyGrant {
+    let aad = hub_core::audio_media::MediaKeyGrantAad {
+        version: WireVersion::new(),
+        room_id: hub_core::ids::RoomId::from_bytes([1; 32]),
+        channel_id: hub_core::ids::RoomChannelId::from_bytes([2; 32]),
+        session_id: AudioSessionId::from_bytes([3; 16]),
+        sender_account_id: AccountId::from_bytes([4; 32]),
+        sender_device_id: DeviceId::from_bytes([5; 32]),
+        sender_device_generation: 1,
+        receiver_account_id: AccountId::from_bytes([6; 32]),
+        receiver_device_id: DeviceId::from_bytes([7; 32]),
+        receiver_device_generation: 1,
+        receiver_encryption_key_id: hub_core::ids::EncryptionKeyId::from_bytes([8; 32]),
+        key_epoch: 1,
+        grant_sequence: 1,
+        issued_at_ms: 1,
+        expires_at_ms: 2,
+    };
+    SignedMediaKeyGrant {
+        version: WireVersion::new(),
+        unsigned: hub_core::audio_media::MediaKeyGrantUnsigned {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            aad,
+            hpke_enc: hub_core::wire::HpkeEncapsulation::from_bytes([9; 32]),
+            wrapped_key: hub_core::wire::ContentKeyCiphertext::from_bytes([10; 48]),
+        },
+        device_signature: hub_core::wire::Ed25519Signature::from_bytes([11; 64]),
+    }
+}
+
+/// The controls a 1:1 call's first second sends on one link when both sides
+/// publish and watch camera and screen.
+fn first_second_burst() -> Vec<MediaControlMessage> {
+    let stream = |control| MediaControlMessage::Stream(control);
+    let info = || budget_info();
+    let subscribe = || StreamControl::Subscribe {
+        track: TrackKind::CAMERA,
+        request: hub_core::video_media::StreamSubscribe {
+            encoding: Some(0),
+            max_temporal: 0,
+            decoders: hub_core::video_media::VideoDecoders::H264_ANNEXB,
+            max_height: 0,
+            ext: Default::default(),
+        },
+    };
+    let serving = || StreamControl::Serving {
+        track: TrackKind::CAMERA,
+        serving: hub_core::video_media::StreamServing {
+            generation: 1,
+            encoding: Some(1),
+            reason: hub_core::video_media::StreamServing::RELAY_BUDGET,
+            ext: Default::default(),
+        },
+    };
+    let parent = || StreamControl::Parent {
+        track: TrackKind::CAMERA,
+        parent: hub_core::video_media::StreamParent {
+            generation: 1,
+            parent: None,
+            depth: 1,
+        },
+    };
+    let capacity = || StreamControl::Capacity {
+        track: TrackKind::SCREEN,
+        capacity: hub_core::video_media::StreamCapacity {
+            generation: 1,
+            children: 8,
+            relayed_children: 8,
+        },
+    };
+    let progress = || StreamControl::Progress {
+        track: TrackKind::SCREEN,
+        progress: hub_core::video_media::StreamProgress {
+            generation: 1,
+            encoding: 0,
+            sequence: 1,
+        },
+    };
+    let report = || {
+        MediaControlMessage::ReceiverReport(hub_core::audio_session::AudioReceiverReport {
+            version: WireVersion::new(),
+            session_id: AudioSessionId::from_bytes([1; 16]),
+            transport_epoch: 1,
+            report_sequence: 1,
+            highest_sequence: 1,
+            interval_ms: 500,
+            received_frames: 1,
+            lost_frames: 0,
+            late_frames: 0,
+            queue_depth_frames: 0,
+            jitter_us: 0,
+        })
+    };
+    vec![
+        stream(StreamControl::Info {
+            track: TrackKind::CAMERA,
+            info: info(),
+        }),
+        stream(StreamControl::Info {
+            track: TrackKind::SCREEN,
+            info: info(),
+        }),
+        stream(subscribe()),
+        stream(subscribe()),
+        stream(StreamControl::Info {
+            track: TrackKind::CAMERA,
+            info: info(),
+        }),
+        stream(serving()),
+        stream(parent()),
+        stream(StreamControl::Info {
+            track: TrackKind::SCREEN,
+            info: info(),
+        }),
+        stream(serving()),
+        stream(parent()),
+        MediaControlMessage::VideoKey(budget_grant()),
+        report(),
+        report(),
+        stream(capacity()),
+        stream(capacity()),
+        stream(progress()),
+        stream(progress()),
+    ]
+}
+
 #[tokio::test(start_paused = true)]
-async fn video_key_grants_share_the_stream_control_budget() {
+async fn the_control_budget_holds_a_dual_track_calls_first_second_and_limits_video_keys() {
     let now = tokio::time::Instant::now();
+    let mut reports = crate::audio_runtime::ForwardAdmission::with_burst(
+        now,
+        crate::audio_runtime::RECEIVER_REPORT_BURST,
+    );
     let mut streams = crate::audio_runtime::ForwardAdmission::with_burst(
         now,
         crate::audio_runtime::STREAM_CONTROL_BURST,
     );
-    for _ in 0..crate::audio_runtime::STREAM_CONTROL_BURST {
-        assert!(!stream_budget_spent(&mut streams));
+    let burst = first_second_burst();
+    assert_eq!(burst.len(), 17);
+    for control in &burst {
+        assert!(
+            control_budget_allows(control, &mut reports, &mut streams, now),
+            "{control:?} fits the first second's budget"
+        );
     }
-    assert!(stream_budget_spent(&mut streams), "the burst is spent");
+
+    // Video key grants share the stream-control budget.
+    let key = MediaControlMessage::VideoKey(budget_grant());
+    let mut reports = crate::audio_runtime::ForwardAdmission::with_burst(
+        now,
+        crate::audio_runtime::RECEIVER_REPORT_BURST,
+    );
+    let mut streams = crate::audio_runtime::ForwardAdmission::with_burst(
+        now,
+        crate::audio_runtime::STREAM_CONTROL_BURST,
+    );
+    for index in 0..65 {
+        assert_eq!(
+            control_budget_allows(&key, &mut reports, &mut streams, now),
+            index < crate::audio_runtime::STREAM_CONTROL_BURST,
+            "key {index}"
+        );
+    }
 
     // A normal rotation sends one key a minute and never reaches the burst.
+    let mut reports = crate::audio_runtime::ForwardAdmission::with_burst(
+        now,
+        crate::audio_runtime::RECEIVER_REPORT_BURST,
+    );
     let mut streams = crate::audio_runtime::ForwardAdmission::with_burst(
         now,
         crate::audio_runtime::STREAM_CONTROL_BURST,
     );
     for _ in 0..10 {
-        assert!(!stream_budget_spent(&mut streams));
+        assert!(control_budget_allows(
+            &key,
+            &mut reports,
+            &mut streams,
+            tokio::time::Instant::now()
+        ));
         tokio::time::advance(Duration::from_secs(60)).await;
     }
 }

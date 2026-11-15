@@ -580,39 +580,54 @@ async fn run_control_reader(
             // A newer peer's control is skipped and the call goes on; the
             // stream controls' budget bounds a flood of them.
             read if unreadable_control(&read) => {
-                if streams.admit(tokio::time::Instant::now()) {
+                let allowed = match &read {
+                    Ok(message) => control_budget_allows(
+                        message,
+                        &mut reports,
+                        &mut streams,
+                        tokio::time::Instant::now(),
+                    ),
+                    Err(_) => streams.admit(tokio::time::Instant::now()),
+                };
+                if allowed {
                     continue;
                 }
                 LinkEventKind::Failed(LiveAudioTransportError::ControlFlood)
             }
             // A flood of reports or stream controls ends only this link (code review P5 #6).
-            Ok(MediaControlMessage::ReceiverReport(_))
-                if !reports.admit(tokio::time::Instant::now()) =>
-            {
-                LinkEventKind::Failed(LiveAudioTransportError::ControlFlood)
-            }
-            Ok(MediaControlMessage::Stream(_)) if stream_budget_spent(&mut streams) => {
-                LinkEventKind::Failed(LiveAudioTransportError::ControlFlood)
-            }
-            Ok(MediaControlMessage::VideoKey(_)) if stream_budget_spent(&mut streams) => {
-                LinkEventKind::Failed(LiveAudioTransportError::ControlFlood)
-            }
-            Ok(MediaControlMessage::ReceiverReport(report)) => LinkEventKind::Report(report),
-            Ok(MediaControlMessage::MediaKeyGrant(grant)) => LinkEventKind::MediaKeyGrant(grant),
-            Ok(MediaControlMessage::VideoKey(grant)) => {
-                if let Some(inbox) = &stream_inbox {
-                    inbox.deliver_video_key(grant);
+            Ok(message) => {
+                if !control_budget_allows(
+                    &message,
+                    &mut reports,
+                    &mut streams,
+                    tokio::time::Instant::now(),
+                ) {
+                    LinkEventKind::Failed(LiveAudioTransportError::ControlFlood)
+                } else {
+                    match message {
+                        MediaControlMessage::ReceiverReport(report) => {
+                            LinkEventKind::Report(report)
+                        }
+                        MediaControlMessage::MediaKeyGrant(grant) => {
+                            LinkEventKind::MediaKeyGrant(grant)
+                        }
+                        MediaControlMessage::VideoKey(grant) => {
+                            if let Some(inbox) = &stream_inbox {
+                                inbox.deliver_video_key(grant);
+                            }
+                            continue;
+                        }
+                        MediaControlMessage::Stream(control) => {
+                            if let Some(inbox) = &stream_inbox {
+                                inbox.deliver(control);
+                            }
+                            continue;
+                        }
+                        // Taken by the first arm.
+                        MediaControlMessage::Unknown { .. } => continue,
+                    }
                 }
-                continue;
             }
-            Ok(MediaControlMessage::Stream(control)) => {
-                if let Some(inbox) = &stream_inbox {
-                    inbox.deliver(control);
-                }
-                continue;
-            }
-            // Taken by the first arm.
-            Ok(MediaControlMessage::Unknown { .. }) => continue,
             Err(error) => LinkEventKind::Failed(error.into()),
         };
         let failed = matches!(kind, LinkEventKind::Failed(_));
@@ -622,13 +637,24 @@ async fn run_control_reader(
     }
 }
 
-/// Whether the stream-control budget is spent. Video key grants share it
-/// with the stream controls (MD-3): each grant with a higher epoch costs the
-/// receiver one signature check and one key open, so a peer may not send
-/// them without limit, while a normal rotation of one a minute never comes
-/// near the burst.
-fn stream_budget_spent(streams: &mut super::ForwardAdmission) -> bool {
-    !streams.admit(tokio::time::Instant::now())
+/// Whether `message` fits the reader's per-link budget. Every control shares
+/// the stream-control budget, reports keep their own tighter one too, and a
+/// video key grant shares the stream budget (MD-3): each grant with a higher
+/// epoch costs the receiver one signature check and one key open. A normal
+/// rotation of one key a minute never comes near it.
+fn control_budget_allows(
+    message: &MediaControlMessage,
+    reports: &mut super::ForwardAdmission,
+    streams: &mut super::ForwardAdmission,
+    now: tokio::time::Instant,
+) -> bool {
+    match message {
+        MediaControlMessage::ReceiverReport(_) => reports.admit(now) && streams.admit(now),
+        MediaControlMessage::Stream(_)
+        | MediaControlMessage::VideoKey(_)
+        | MediaControlMessage::Unknown { .. } => streams.admit(now),
+        MediaControlMessage::MediaKeyGrant(_) => true,
+    }
 }
 
 /// Whether `read` is a control a newer peer sent that this build cannot
