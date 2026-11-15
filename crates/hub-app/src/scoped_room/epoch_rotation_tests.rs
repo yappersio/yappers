@@ -2269,7 +2269,7 @@ fn a_root_made_after_a_channel_left_the_audience_carries_no_link() {
     let root = carrier.audience_root.as_ref().unwrap();
     assert_eq!(root.previous_root_id, Some(before.root_id));
     assert!(
-        root.history_link.is_none(),
+        root.ext.history_link.is_none(),
         "a root made across a policy split carries no link"
     );
 }
@@ -2627,12 +2627,19 @@ fn a_rotated_root_carries_a_link_to_the_one_before() {
             .audience_root
             .as_ref()
             .unwrap()
+            .ext
             .history_link
             .is_some(),
         "the new root links to the one before"
     );
     assert!(
-        first.audience_root.as_ref().unwrap().history_link.is_none(),
+        first
+            .audience_root
+            .as_ref()
+            .unwrap()
+            .ext
+            .history_link
+            .is_none(),
         "the first root has nothing before it"
     );
 
@@ -2650,7 +2657,15 @@ fn a_rotated_root_carries_a_link_to_the_one_before() {
         third.audience_root.as_ref().unwrap().previous_root_id,
         Some(second.audience_root.as_ref().unwrap().root_id)
     );
-    assert!(third.audience_root.as_ref().unwrap().history_link.is_some());
+    assert!(
+        third
+            .audience_root
+            .as_ref()
+            .unwrap()
+            .ext
+            .history_link
+            .is_some()
+    );
 }
 
 #[test]

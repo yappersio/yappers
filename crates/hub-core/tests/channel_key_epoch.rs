@@ -10,7 +10,7 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     channel_epoch_key_grant::{CompactKeyGrantAad, CompactKeyGrantDevice, CompactKeyGrantGroup},
     channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
-    codec::decode_canonical_body,
+    codec::{CanonicalWireError, UnknownPart, decode_canonical_body},
     ids::{
         AccountId, ChannelKeyEpochId, DeviceId, EncryptionKeyId, ManifestId, RoomChannelId, RoomId,
         RoomOperationId,
@@ -589,7 +589,7 @@ fn root_carrier() -> ChannelKeyEpochAnnouncementAction {
             channel: BoundedVec::new(vec![]).unwrap(),
         },
         previous_root_id: None,
-        history_link: None,
+        ext: hub_core::audience_key::AudienceRootContextExtensions::default(),
     };
     let binding = AudienceChannelBinding {
         root_id,
@@ -611,6 +611,24 @@ fn root_carrier() -> ChannelKeyEpochAnnouncementAction {
             ..Default::default()
         },
     }
+}
+
+#[test]
+fn a_root_carrier_refuses_a_root_context_with_an_unknown_critical_field() {
+    let mut carrier = root_carrier();
+    let root = carrier.ext.audience_root.take().unwrap();
+    let plain = hub_core::codec::encode_canonical_body(&root).unwrap();
+    // The root's region ends its encoding: one unknown critical field 7, one value byte.
+    let critical = [plain.as_slice(), &[3, 7, 1, 0xa5]].concat();
+    let (unread, part) =
+        hub_core::codec::decode_canonical_body_preserving_unknown::<AudienceRootContext>(&critical)
+            .unwrap();
+    assert_eq!(part, Some(UnknownPart::CriticalField(7)));
+    carrier.ext.audience_root = Some(unread);
+    assert!(matches!(
+        hub_core::codec::encode_canonical_body(&carrier),
+        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(7)))
+    ));
 }
 
 /// A channel announcement bound to a root carrier by `operation`.
