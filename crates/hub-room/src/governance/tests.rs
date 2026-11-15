@@ -7380,14 +7380,13 @@ fn measure_five_hundred_member_fallbacks_and_frontier_memory() {
 /// N4/N5 measurement: a Space at the real member cap, with the owner's invites
 /// and every member's acceptance signed under the production-derived header
 /// (so subject clocks truncate exactly as they do in a client), then a channel
-/// member renames. 1,100 updates pass the 1,024-entry subject-clock cap without
-/// taking the 1,500-update fixture past the 10-minute measurement limit.
+/// member renames. 1,500 updates pass the 1,024-entry subject-clock cap.
 /// Ignored by default; prints the truncated-clock fallback count and the
 /// frontier memory the evaluator keeps.
 #[test]
-#[ignore = "opt-in measurement: signs a 5,000-member Space and 1,100 channel updates"]
+#[ignore = "opt-in measurement: signs a 5,000-member Space and 1,500 channel updates"]
 fn measure_five_thousand_member_fallbacks_and_frontier_memory() {
-    measure_member_space(hub_core::limits::MAX_SPACE_MEMBERS, 1_100, 100);
+    measure_member_space(hub_core::limits::MAX_SPACE_MEMBERS, 1_500, 100);
 }
 
 /// N6 measurement: checkpoints over a Space's life, each one judged by the
@@ -7438,11 +7437,17 @@ fn measure_checkpoint_scan_cost_over_a_space_life() {
             .copied()
             .unwrap_or_default();
         let pairs = (checkpoints * (checkpoints - 1) / 2) as u64;
+        let replay_micros = if measured.digest_replays == 0 {
+            0.0
+        } else {
+            measured.digest_replay_nanos as f64 / measured.digest_replays as f64 / 1_000.0
+        };
         eprintln!(
             "N6: {checkpoints} checkpoints judged in {elapsed:?}; {} checkpoint records scanned \
              ({} per checkpoint, {:.2}x the {pairs} pairs); coverage: {} full-past walks, {} \
-             visits; reaches from checkpoints_seen: {} visits; digest replays: {}; checkpoint \
-             frontier: {} records, {} entries, ~{} bytes; the fixture took {:?} in all",
+             visits; reaches from checkpoints_seen: {} visits; digest replays: {} ({replay_micros:.1} \
+             us each); checkpoint frontier: {} records, {} entries, ~{} bytes; the fixture took {:?} \
+             in all",
             measured.checkpoint_subject_scans,
             measured.checkpoint_subject_scans / checkpoints as u64,
             if pairs == 0 {

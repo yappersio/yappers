@@ -226,10 +226,18 @@ pub(super) fn of_record(graph: &Graph, node: NodeId) -> &CheckpointDigest {
         graph
             .digest_replays
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(test)]
+        let started = std::time::Instant::now();
         graph.checkpoint_frontier(node);
         let record = &graph.nodes[node];
         let (covered, stub_ids) = covered_with_stubs(graph, &[node], false);
-        digest(graph, record.body().scope, &covered, &stub_ids)
+        let digest = digest(graph, record.body().scope, &covered, &stub_ids);
+        #[cfg(test)]
+        graph.digest_replay_nanos.fetch_add(
+            started.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        digest
     })
 }
 

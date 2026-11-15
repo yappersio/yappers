@@ -330,6 +330,9 @@ pub(super) struct Graph {
     /// scale measurements.
     #[cfg(test)]
     pub(super) digest_replays: std::sync::atomic::AtomicU64,
+    /// The nanoseconds those replays took, for the scale measurements.
+    #[cfg(test)]
+    pub(super) digest_replay_nanos: std::sync::atomic::AtomicU64,
     pub(super) nodes: Vec<Node>,
     pub(super) by_id: BTreeMap<RoomOperationId, NodeId>,
     pub(super) chains: Vec<Chain>,

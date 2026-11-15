@@ -467,6 +467,7 @@ pub(crate) struct GovernanceMeasurement {
     pub(crate) coverage_walk_visits: u64,
     pub(crate) checkpoint_reaches_visits: u64,
     pub(crate) digest_replays: u64,
+    pub(crate) digest_replay_nanos: u64,
 }
 
 /// Test-only frontier memory a finished evaluation keeps (N5).
@@ -606,6 +607,7 @@ impl GovernanceEvaluator {
             coverage_walk_visits: self.graph.coverage_walk_visits.load(Relaxed),
             checkpoint_reaches_visits: self.graph.checkpoint_reaches_visits.load(Relaxed),
             digest_replays: self.graph.digest_replays.load(Relaxed),
+            digest_replay_nanos: self.graph.digest_replay_nanos.load(Relaxed),
         }
     }
 
