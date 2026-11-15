@@ -1507,6 +1507,28 @@ fn one_more_record_writes_its_own_rows_and_a_reload_rebuilds_the_same_state() {
     assert!(after.is_effective(route_id));
 }
 
+/// SC-16: a load decodes each stored record's body once, whatever the
+/// history, instead of once per check it runs.
+#[test]
+fn a_load_decodes_each_governance_record_once() {
+    let owner = TestAccount::create("s46m-load-decodes-owner");
+    let member = TestAccount::create("s46m-load-decodes-member");
+    let room_id = space_with_member(&owner, &member, 1_000);
+    let controls: Vec<RoomScopedControlAction> = (0..40).map(role).collect();
+    author(&owner, room_id, &controls, 1_100);
+    let stored = record_rows(&owner, room_id).len();
+    assert!(stored > controls.len(), "the fixture has a history");
+
+    governance::reload(&owner.app, room_id);
+    governance::reset_load_record_decodes();
+    let _ = space_state(&owner, room_id);
+    assert_eq!(
+        governance::load_record_decodes(),
+        stored as u64,
+        "one decode per stored record"
+    );
+}
+
 /// The admission clock (`governance::set_admission_clock`): a record dated
 /// more than `hub_room::FUTURE_DATED_MS` ahead of it waits in the pending
 /// buffer, not stored, and once the clock moves forward and the room's

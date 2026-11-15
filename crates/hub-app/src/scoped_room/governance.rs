@@ -78,7 +78,7 @@ use hub_core::{
         RoomScopedControlAction, RoomScopedControlKind, RoomScopedDenialKind,
         SpaceTitleRecordSigned, decode_room_scoped_control_action,
     },
-    room_scoped_governance::{GovernanceHeader, GovernanceRecord},
+    room_scoped_governance::{GovernanceHeader, GovernanceRecord, decode_governance_record},
     room_scoped_operation::{
         RoomScopedOperationIdBody, RoomScopedOperationUnsigned, SignedRoomScopedOperation,
         derive_room_scoped_operation_id,
@@ -824,11 +824,29 @@ fn stored_stubs_checked(
     Ok(stubs)
 }
 
+/// Test-only: how many governance record bodies [`load`] decoded, every room
+/// and load counted: one per stored record.
+#[cfg(test)]
+static LOAD_RECORD_DECODES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Test-only: [`LOAD_RECORD_DECODES`].
+#[cfg(test)]
+pub(super) fn load_record_decodes() -> u64 {
+    LOAD_RECORD_DECODES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Test-only: starts the [`LOAD_RECORD_DECODES`] count again.
+#[cfg(test)]
+pub(super) fn reset_load_record_decodes() {
+    LOAD_RECORD_DECODES.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// `room_id`'s evaluator rebuilt from its stored governance records in one
 /// insert, taking the frontiers and checkpoint digests the governance tables
 /// keep instead of deriving them again (P-SPACE-CHECKPOINTS slice SC2), and
 /// the stubs of the records pruned (slice SC4b). A stored record that no
-/// longer reads is left out, logged.
+/// longer reads is left out, logged. Each record body is decoded once, and
+/// each scope's operations are read in one read transaction.
 fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError> {
     #[cfg(any(test, feature = "swarm-hooks"))]
     let _timer = super::metrics::Timer::start(super::metrics::Phase::SpaceLoad);
@@ -853,6 +871,9 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
     let mut frontiers = BTreeMap::new();
     let mut scopes = BTreeSet::new();
     let mut checkpoint_records = BTreeSet::new();
+    // One read transaction per scope, not one per record.
+    let mut readers: BTreeMap<RoomScopeId, hub_store::RoomScopedDurableScopeReader> =
+        BTreeMap::new();
     for (key, value) in rows {
         if key.len() != 64 || value.len() < 73 {
             mirror_complete = false;
@@ -868,7 +889,13 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
         let operation_id = RoomOperationId::from_bytes(operation_id);
         let scope_id = RoomScopeId::from_bytes(scope_id);
         scopes.insert(scope_id);
-        let Some(operation) = store.room_scoped_durable_operation(scope_id, operation_id)? else {
+        let reader = match readers.entry(scope_id) {
+            std::collections::btree_map::Entry::Occupied(reader) => reader.into_mut(),
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(store.room_scoped_durable_scope_reader(scope_id)?)
+            }
+        };
+        let Some(operation) = reader.operation(operation_id)? else {
             mirror_complete = false;
             tracing::warn!(
                 room = ?room_id,
@@ -877,15 +904,31 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
             );
             continue;
         };
+        // Decode the record's body once: its header restores the input, and
+        // its action says what the frontier and checkpoint tables hold of it.
+        let record = match decode_governance_record(&operation) {
+            Ok(record) => record,
+            Err(refusal) => {
+                mirror_complete = false;
+                tracing::warn!(
+                    room = ?room_id,operation = ?operation_id,?refusal,
+                    "scoped governance: a stored record's header does not decode"
+                );
+                continue;
+            }
+        };
+        #[cfg(test)]
+        LOAD_RECORD_DECODES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let action = record.decode_action();
         if value.get(72) == Some(&0)
             && matches!(
-                decode_room_scoped_control_action(&operation),
+                action,
                 Ok(DecodedRoomScopedControlAction::GovernanceCheckpoint(_))
             )
         {
             checkpoint_records.insert(operation_id);
         }
-        let derives_frontier = decode_room_scoped_control_action(&operation).is_ok_and(|action| {
+        let derives_frontier = action.is_ok_and(|action| {
             has_frontier(&action)
                 || matches!(
                     action,
@@ -895,7 +938,7 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
         if derives_frontier && let Some(frontier) = stored_frontier(app, operation_id)? {
             frontiers.insert(operation_id, frontier);
         }
-        match GovernanceInput::from_operation(Arc::new(operation)) {
+        match GovernanceInput::from_record(Arc::new(operation), record) {
             Ok(input) => inputs.push(input),
             Err(refusal) => {
                 mirror_complete = false;
