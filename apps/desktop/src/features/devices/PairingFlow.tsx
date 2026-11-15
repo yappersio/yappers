@@ -130,20 +130,22 @@ export function PairDeviceStatus({
       busy={busy}
       footer={words !== null
         ? undefined
-        : approved || error !== null
-          ? <HubButton type="button" onClick={onClose}>{messages.common.close}</HubButton>
-          : <>
-            {!mobile && (
-              <div data-scope="dialog" data-part="footer-secondary"
-                className="hub-has-scope hub-scope-dialog hub-has-part hub-part-footer-secondary"
-              >
-                <HubButton type="button" variant="secondary" disabled>{messages.common.cancel}</HubButton>
-              </div>
-            )}
-            <HubButton type="button" variant="primary" busy icon={<Link2 aria-hidden="true" size={16} />}>
-              {messages.devices.pair}
-            </HubButton>
-          </>}
+        : reverse && !approved && error === null
+          ? <HubButton type="button" variant="secondary" onClick={onClose}>{messages.common.cancel}</HubButton>
+          : approved || error !== null
+            ? <HubButton type="button" onClick={onClose}>{messages.common.close}</HubButton>
+            : <>
+              {!mobile && (
+                <div data-scope="dialog" data-part="footer-secondary"
+                  className="hub-has-scope hub-scope-dialog hub-has-part hub-part-footer-secondary"
+                >
+                  <HubButton type="button" variant="secondary" disabled>{messages.common.cancel}</HubButton>
+                </div>
+              )}
+              <HubButton type="button" variant="primary" busy icon={<Link2 aria-hidden="true" size={16} />}>
+                {messages.devices.pair}
+              </HubButton>
+            </>}
     />
   );
 }
