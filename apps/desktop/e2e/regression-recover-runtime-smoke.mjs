@@ -4,7 +4,7 @@
 // a new device of the same account. Every restart uses the H1 harness exit.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { access, stat } from "node:fs/promises";
+import { access, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
@@ -56,7 +56,7 @@ async function openRoute(app, route) {
   await app.page.locator("body").waitFor();
   await app.page.waitForTimeout(250);
 }
-async function prepareBroken(f, { block = false, sibling = false } = {}) {
+async function prepareBroken(f, { block = false, sibling = false, readableDatabase = false } = {}) {
   const A = await f.start("a");
   const B = await f.start("b");
   const C = block ? await f.start("c") : null;
@@ -106,10 +106,18 @@ async function prepareBroken(f, { block = false, sibling = false } = {}) {
   const before = await snapshot(A);
   if (C) await f.stop("c");
   await f.stop("a");
+  // The import scenario needs a database the salvage can read. Keep the real
+  // bytes, show the failure screen with the truncated file, then put the real
+  // file back before Recover data moves the folder aside. The failure-screen
+  // blocks keep the truncated database.
+  const database = path.join(f.clients.find((client) => client.clientId === "a").dataDir,
+    "hub.redb");
+  const readableBytes = readableDatabase ? await readFile(database) : null;
   await corruptStore(f, "a", "half");
   const damaged = await f.start("a");
   const code = await wait(async () => await startupCode(damaged),
     "the damaged store did not report a startup code");
+  if (readableBytes !== null) await writeFile(database, readableBytes);
   return {
     f, A: damaged, B, C, D, alice, bob, carol, code,
     dmMarker, spaceName, channelMarker,
@@ -174,7 +182,7 @@ async function finishRecovery(f, setup) {
 {
   const f = await fixture(["a", "b", "c", "d"]);
   try {
-    const setup = await prepareBroken(f, { block: true, sibling: true });
+    const setup = await prepareBroken(f, { block: true, sibling: true, readableDatabase: true });
     let recovered = null;
     let scan = null;
     await check("REC", "REC Recover data restarts and offers the recovery", async () => {
@@ -190,6 +198,10 @@ async function finishRecovery(f, setup) {
       return `source=${String(status.source).split(/[\\/]/u).at(-1)}`;
     });
     await check("REC", "REC the scan lists each category with a state and counts", async () => {
+      // Run the UI's own Scan first, so the DOM and the host journal agree.
+      await recovered.page.getByRole("button", { name: /^Recover data$/iu }).last().click();
+      await wait(async () => /What we found|Choose what to bring back/iu.test(await screenText(recovered)),
+        "the scan did not show its result in the DOM");
       scan = await invoke(recovered, "salvage_scan");
       assert.ok(Array.isArray(scan.categories) && scan.categories.length > 0,
         "the scan listed no categories");
@@ -225,7 +237,12 @@ async function finishRecovery(f, setup) {
       // The fixture never set an app password, so the old root reads without one.
       assert.equal(scan.root_needs_password, false,
         "the fixture's old root unexpectedly needs a password");
-      await invoke(recovered, "salvage_import", { categories: available, password: null });
+      // The UI chooses every importable category and keeps the DOM in step with
+      // the journal while the import runs.
+      const importButton = recovered.page.getByRole("button", { name: /^Recover selected$/iu })
+        .first();
+      await importButton.waitFor();
+      await importButton.click();
       const completed = await wait(async () => {
         const value = await invoke(recovered, "salvage_status");
         if (value.state === "failed") {
@@ -238,6 +255,21 @@ async function finishRecovery(f, setup) {
         }
         return value.state === "completed" ? value : null;
       }, "salvage did not finish", 240_000);
+      const completedByKey = new Map(completed.categories.map((category) => [category.key, category]));
+      const requireImported = (key) => {
+        const category = completedByKey.get(key);
+        assert.ok(category, `the summary has no ${key} category`);
+        assert.equal(category.outcome, "imported", `${key} ended ${category.outcome}, not imported`);
+      };
+      const unreadable = new Set(scan.categories
+        .filter((category) => category.unreadable)
+        .map((category) => category.key));
+      for (const category of completed.categories) {
+        if (unreadable.has(category.key)) {
+          assert.ok(category.outcome === "unreadable" || category.outcome === "failed",
+            `${category.key} was unreadable at the scan but ended ${category.outcome}`);
+        }
+      }
       const account = await wait(async () => {
         const value = await snapshot(recovered).catch(() => null);
         return value?.account.state === "ready" ? value.account : null;
@@ -275,13 +307,31 @@ async function finishRecovery(f, setup) {
       const presence = await invoke(recovered, "get_presence_settings");
       assert.equal(presence.shareStatus, false, "the recovered settings did not come back");
       assert.equal(presence.typingIndicators, false, "the recovered settings did not come back");
-      for (const category of completed.categories) {
-        if (category.unreadable || category.not_found || category.another_version) {
-          assert.equal(category.done, false,
-            `${category.key} was called recovered although the scan could not read it`);
-        }
+      // Every category whose content this check just verified must say imported.
+      requireImported("friends");
+      requireImported("blocks");
+      requireImported("spaces");
+      requireImported("dm_history");
+      requireImported("settings");
+      const mailbox = completedByKey.get("mailbox");
+      assert.ok(mailbox, "the summary has no mailbox category");
+      assert.equal(mailbox.outcome, "noted", `the mailbox ended ${mailbox.outcome}`);
+      assert.equal(mailbox.note_code, "reissued_after_device_change",
+        `the mailbox note is ${mailbox.note_code}`);
+      // The DOM row must agree: only an imported row says Recovered.
+      const categoryRows = recovered.page.locator('[data-scope="salvage"][data-part="category"]');
+      await categoryRows.first().waitFor();
+      const rows = await categoryRows.evaluateAll((nodes) => nodes.map((node) => ({
+        outcome: node.getAttribute("data-outcome"),
+        text: node.textContent ?? "",
+      })));
+      assert.ok(rows.some((row) => row.outcome === "imported" && /Recovered/u.test(row.text)),
+        "no imported category row shows Recovered");
+      for (const row of rows.filter((candidate) => candidate.outcome !== "imported")) {
+        assert.doesNotMatch(row.text, /Recovered/u,
+          `a ${row.outcome} row shows Recovered: ${row.text}`);
       }
-      return `friend, DM, Space, block and settings back; ${available.length} categories imported`;
+      return `friend, DM, Space, block and settings imported; mailbox=${mailbox.outcome}/${mailbox.note_code}`;
     });
     await check("REC", "REC the recovered device is a new device of the same account", async () => {
       const value = await snapshot(recovered);
@@ -305,19 +355,36 @@ async function finishRecovery(f, setup) {
     });
     await check("REC", "REC a category that ends with a note has a stable outcome", async () => {
       const status = await invoke(recovered, "salvage_status");
-      const noted = status.categories.find((category) => category.note);
-      if (!noted) return harness.expectedPending("recover-data",
-        "no category carries a note in this fixture");
-      if (noted.outcome === undefined) {
-        return harness.expectedPending("recover-data",
-          "SalvageCategoryDto has no outcome code yet (pending-next-rounds host gap)");
+      assert.ok(Array.isArray(status.categories) && status.categories.length > 0,
+        "salvage_status listed no categories");
+      // The recover-outcome contract replaces the free-text note. Until that
+      // lane is in the build the first probe keeps this check pending.
+      if (status.categories[0].outcome === undefined) {
+        return harness.expectedPending("recover-outcome",
+          "SalvageCategoryDto has no outcome code yet");
       }
-      assert.ok(["imported", "noted", "skipped"].includes(noted.outcome),
-        `unexpected category outcome ${noted.outcome}`);
-      if (noted.outcome === "noted" || noted.outcome === "skipped") {
-        assert.equal(noted.done, false, "a noted category claims to be recovered");
+      const outcomes = new Set([
+        "imported", "noted", "skipped", "failed", "not_found", "another_version", "unreadable",
+      ]);
+      const noteCodes = new Set([
+        null, "account_already_restored", "database_unreadable", "file_index_unreadable",
+        "file_store_missing", "reissued_after_device_change",
+      ]);
+      for (const category of status.categories) {
+        assert.ok(outcomes.has(category.outcome),
+          `${category.key} has outcome ${category.outcome}`);
+        assert.ok(noteCodes.has(category.note_code ?? null),
+          `${category.key} has note_code ${category.note_code}`);
+        assert.equal(category.outcome === "noted", (category.note_code ?? null) !== null,
+          `${category.key} is ${category.outcome} with note_code ${category.note_code}`);
       }
-      return `${noted.key}=${noted.outcome}`;
+      const mailbox = status.categories.find((category) => category.key === "mailbox");
+      assert.ok(mailbox, "the summary has no mailbox category");
+      assert.equal(mailbox.outcome, "noted", `the mailbox ended ${mailbox.outcome}`);
+      assert.equal(mailbox.note_code, "reissued_after_device_change",
+        `the mailbox note is ${mailbox.note_code}`);
+      return `${status.categories.length} categories follow the outcome contract; ` +
+        `mailbox=${mailbox.outcome}/${mailbox.note_code}`;
     });
   } finally {
     await f.close();
