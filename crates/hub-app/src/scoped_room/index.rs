@@ -1844,7 +1844,10 @@ fn deferred_chain_losses(state: &GovernanceState, chain: &IndexChain) -> BTreeSe
     losses
 }
 
-const PERMISSION_PAIR_CHUNK: usize = 8;
+pub(super) const PERMISSION_PAIR_CHUNK: usize = 8;
+/// The Space-wide walk examines this many pairs, lanes and chains per chunk;
+/// it writes at most [`PERMISSION_PAIR_CHUNK`] recomputed chains.
+const PERMISSION_SCAN_CHUNK: usize = 256;
 /// The inline subject path may reconcile this many account x channel pairs
 /// before falling back to the Space-wide walk.
 const SUBJECT_PAIRS_INLINE: usize = 512;
@@ -5293,7 +5296,7 @@ impl<'a> IndexBatch<'a> {
             .map_or(start, |key| if in_pair { key.to_vec() } else { after(key) });
         let pairs = self
             .rows
-            .range(Table::Fingerprints, &from, &end, PERMISSION_PAIR_CHUNK)?;
+            .range(Table::Fingerprints, &from, &end, PERMISSION_SCAN_CHUNK)?;
         #[cfg(test)]
         self.app
             .scoped_room_runtime
@@ -5305,6 +5308,9 @@ impl<'a> IndexBatch<'a> {
         }
         let state = self.state()?;
         let (mut examined_lanes, mut examined_chains) = (0_usize, 0_usize);
+        let mut recomputed = 0_usize;
+        let mut last_completed: Option<Vec<u8>> = None;
+        let mut last_topic: Option<(RoomScopeId, RoomChannelId)> = None;
         for (pair_key, old_fingerprint) in pairs {
             let resuming = in_pair && pair_cursor.as_ref() == Some(&pair_key);
             let mut input = RowReader(&pair_key);
@@ -5330,18 +5336,25 @@ impl<'a> IndexBatch<'a> {
                 Table::Lanes,
                 &lane_from,
                 &last_lane,
-                PERMISSION_PAIR_CHUNK - examined_lanes,
+                PERMISSION_SCAN_CHUNK - examined_lanes,
             )?;
-            let actual_channel = self
-                .app
-                .store()
-                .room_scoped_known_scope(self.room_id, topic)?
-                .filter(|scope| {
-                    scope.kind == RoomScopeKind::CHANNEL_AUTHORITY
-                        && derive_room_scope_id(scope).ok() == Some(topic)
-                })
-                .and_then(|scope| scope.channel_id)
-                .ok_or_else(corrupt)?;
+            let actual_channel = match last_topic {
+                Some((known, channel)) if known == topic => channel,
+                _ => {
+                    let channel = self
+                        .app
+                        .store()
+                        .room_scoped_known_scope(self.room_id, topic)?
+                        .filter(|scope| {
+                            scope.kind == RoomScopeKind::CHANNEL_AUTHORITY
+                                && derive_room_scope_id(scope).ok() == Some(topic)
+                        })
+                        .and_then(|scope| scope.channel_id)
+                        .ok_or_else(corrupt)?;
+                    last_topic = Some((topic, channel));
+                    channel
+                }
+            };
             let fingerprint = content_fingerprint(&*state, actual_channel, account);
             for (lane_key, value) in lanes {
                 examined_lanes += 1;
@@ -5360,7 +5373,7 @@ impl<'a> IndexBatch<'a> {
                     Table::Chains,
                     &from_chain,
                     &last_chain,
-                    PERMISSION_PAIR_CHUNK - examined_chains,
+                    PERMISSION_SCAN_CHUNK - examined_chains,
                 )?;
                 #[cfg(test)]
                 self.app
@@ -5384,6 +5397,12 @@ impl<'a> IndexBatch<'a> {
                         || old_fingerprint.as_slice() != current.as_slice()
                     {
                         self.recompute_chain(chain, &old, old.clone(), &state)?;
+                        recomputed += 1;
+                        #[cfg(test)]
+                        self.app
+                            .scoped_room_runtime
+                            .index_knobs()
+                            .note_permission_recompute();
                         if revision == REPAIR_REVISION {
                             self.enqueue_chain(&chain, 0, u64::MAX, ALL_NEEDS)?;
                             self.counter_stale(actual_channel)?;
@@ -5409,7 +5428,18 @@ impl<'a> IndexBatch<'a> {
                             );
                         }
                     }
-                    if examined_chains == PERMISSION_PAIR_CHUNK {
+                    if recomputed == PERMISSION_PAIR_CHUNK {
+                        self.keep_permission_cursor(
+                            key,
+                            channel,
+                            revision,
+                            &pair_key,
+                            Some(&lane_key),
+                            Some(&chain_key),
+                        );
+                        return Ok(false);
+                    }
+                    if examined_chains == PERMISSION_SCAN_CHUNK {
                         self.keep_permission_cursor(
                             key,
                             channel,
@@ -5422,7 +5452,7 @@ impl<'a> IndexBatch<'a> {
                     }
                 }
                 chain_cursor = None;
-                if examined_lanes == PERMISSION_PAIR_CHUNK {
+                if examined_lanes == PERMISSION_SCAN_CHUNK {
                     self.keep_permission_cursor(
                         key,
                         channel,
@@ -5438,11 +5468,23 @@ impl<'a> IndexBatch<'a> {
             // fingerprint only here, so a paused pair never skips its suffix.
             self.rows
                 .put(Table::Fingerprints, &pair_key, fingerprint.to_vec());
-            self.keep_permission_cursor(key, channel, revision, &pair_key, None, None);
+            last_completed = Some(pair_key.clone());
             pair_cursor = Some(pair_key);
             in_pair = false;
             lane_cursor = None;
             chain_cursor = None;
+        }
+        if let Some(pair) = last_completed {
+            let next = after(&pair);
+            if self
+                .rows
+                .range(Table::Fingerprints, &next, &end, 1)?
+                .is_empty()
+            {
+                self.rows.delete(Table::Fallout, key);
+                return Ok(true);
+            }
+            self.keep_permission_cursor(key, channel, revision, &pair, None, None);
         }
         Ok(false)
     }
@@ -10184,6 +10226,7 @@ pub(super) struct IndexTestKnobs {
     upgrade_work: std::sync::atomic::AtomicUsize,
     permission_pairs: std::sync::atomic::AtomicUsize,
     permission_chains: std::sync::atomic::AtomicUsize,
+    permission_recomputes: std::sync::atomic::AtomicUsize,
     permission_rows: std::sync::atomic::AtomicUsize,
     /// Touch rows the index batches read (BE-09).
     touch_rows: std::sync::atomic::AtomicUsize,
@@ -10262,6 +10305,14 @@ impl IndexTestKnobs {
     fn note_permission_chains(&self, count: usize) {
         self.permission_chains
             .fetch_add(count, std::sync::atomic::Ordering::Relaxed);
+    }
+    fn note_permission_recompute(&self) {
+        self.permission_recomputes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    pub(super) fn take_permission_recomputes(&self) -> usize {
+        self.permission_recomputes
+            .swap(0, std::sync::atomic::Ordering::Relaxed)
     }
     pub(super) fn take_permission_pairs(&self) -> usize {
         self.permission_pairs

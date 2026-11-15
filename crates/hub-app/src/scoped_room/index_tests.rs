@@ -34,7 +34,7 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, OsEntropy, VaultPassword};
-use hub_room::{ScopedChannelHistory, ScopedRejectReason};
+use hub_room::{GovernanceView, ScopedChannelHistory, ScopedRejectReason};
 use hub_store::{LocalIdentity, RoomScopedAdmissionObject, RoomScopedIndexTable};
 
 use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
@@ -3681,6 +3681,124 @@ fn the_subject_path_leaves_the_rows_of_the_space_wide_walk() {
     let old_path = permission_rows(old_path_app.store());
     assert_eq!(new_path, old_path, "the subject path missed no row");
     drop(directory);
+}
+
+/// One hundred member lanes: the owner and four members each write once in
+/// each of twenty channels.
+fn seed_one_hundred_member_lanes(
+    owner: &TestAccount,
+    members: &[TestAccount],
+) -> (RoomId, Vec<RoomChannelId>) {
+    let refs: Vec<&TestAccount> = members.iter().collect();
+    let (room, channels) = space_with_members(owner, &refs, 20, 1_000);
+    let mut writers: Vec<&TestAccount> = vec![owner];
+    writers.extend(refs);
+    for writer in &writers {
+        for channel in &channels {
+            send(writer, room, *channel, "seed", 3_000);
+        }
+    }
+    for writer in &writers {
+        for channel in &channels {
+            import_lanes_of(writer, owner, room, *channel, writer.account_id());
+        }
+    }
+    settle_permissions(owner, room);
+    index::drain(&owner.app, room).expect("drain the ordinary fallout");
+    (room, channels)
+}
+
+/// SC-06/SP-07: the Space-wide walk examines many pairs per chunk, so an
+/// edit that changes no fingerprint finishes in very few chunks.
+#[test]
+fn an_unchanged_space_is_walked_in_few_chunks() {
+    let owner = TestAccount::create("sp07-unchanged-owner");
+    let members: Vec<TestAccount> = (0..4)
+        .map(|index| TestAccount::create(&format!("sp07-unchanged-{index}")))
+        .collect();
+    let (room, _channels) = seed_one_hundred_member_lanes(&owner, &members);
+    let current = governance::state(&owner.app, room)
+        .unwrap()
+        .everyone_permissions()
+        .standing;
+    owner
+        .app
+        .scoped_rooms()
+        .set_everyone_permissions(owner.device(), room, current, 5_000)
+        .expect("write the same Everyone permissions");
+    let knobs = owner.app.scoped_room_runtime.index_knobs();
+    knobs.take_permission_pairs();
+    knobs.take_permission_chains();
+    knobs.take_permission_recomputes();
+    let room_owner = owner.app.scoped_rooms().room_owner(room).unwrap();
+    let _guard = room_owner.lock().unwrap();
+    let mut chunks = 0;
+    loop {
+        let chunk = index::reconcile_permission_chunk(&owner.app, room).unwrap();
+        chunks += 1;
+        let _ = knobs.take_permission_pairs();
+        let _ = knobs.take_permission_chains();
+        assert!(
+            chunks <= 2,
+            "an unchanged 100-lane Space took {chunks} chunks"
+        );
+        assert_eq!(
+            owner
+                .app
+                .scoped_room_runtime
+                .index_knobs()
+                .take_permission_recomputes(),
+            0,
+            "an unchanged Space recomputes no chain"
+        );
+        if !chunk.pending {
+            break;
+        }
+    }
+}
+
+/// SC-06/SP-07: a Space-wide walk writes at most one pair chunk of
+/// recomputed chains per chunk, however many pairs it examines.
+#[test]
+fn a_changed_space_writes_a_bounded_chunk() {
+    use hub_core::room_permissions::RoomPermissions;
+
+    let owner = TestAccount::create("sp07-changed-owner");
+    let members: Vec<TestAccount> = (0..4)
+        .map(|index| TestAccount::create(&format!("sp07-changed-{index}")))
+        .collect();
+    let (room, _channels) = seed_one_hundred_member_lanes(&owner, &members);
+    let current = governance::state(&owner.app, room)
+        .unwrap()
+        .everyone_permissions()
+        .standing;
+    owner
+        .app
+        .scoped_rooms()
+        .set_everyone_permissions(
+            owner.device(),
+            room,
+            current.union(RoomPermissions::MANAGE_CHANNELS),
+            5_000,
+        )
+        .expect("change the Everyone permissions");
+    let knobs = owner.app.scoped_room_runtime.index_knobs();
+    knobs.take_permission_recomputes();
+    let room_owner = owner.app.scoped_rooms().room_owner(room).unwrap();
+    let _guard = room_owner.lock().unwrap();
+    loop {
+        let chunk = index::reconcile_permission_chunk(&owner.app, room).unwrap();
+        assert!(
+            knobs.take_permission_recomputes() <= index::PERMISSION_PAIR_CHUNK,
+            "one chunk recomputed more than a pair chunk of chains"
+        );
+        if !chunk.pending {
+            break;
+        }
+    }
+    drop(_guard);
+    index::drain(&owner.app, room).expect("drain the ordinary fallout");
+    assert_index_rebuilds(&owner, room, "a bounded Space-wide walk");
 }
 
 #[test]
