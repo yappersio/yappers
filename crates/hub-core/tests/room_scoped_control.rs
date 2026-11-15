@@ -3194,6 +3194,22 @@ fn a_reader_without_the_chat_field_refuses_the_update_as_unknown() {
     let mut set = vec![1];
     set.extend([2; 32]);
     assert_eq!(entries[0].1, set.as_slice());
+    // The rule a reader applies to that region: the lowest unknown odd field
+    // is the critical one, so a reader that does not know field 1 refuses.
+    assert_eq!(
+        hub_core::codec::ExtensionRegion::unknown_critical(&old.ext),
+        Some(1)
+    );
+    // End to end: a second unknown odd field (3, empty) after the known one
+    // makes the whole update unknown to this build, not just to the test type.
+    let mut tampered = encoded;
+    assert_eq!(tampered[4], 0x23, "the chat vector's region length");
+    tampered[4] = 0x25;
+    tampered.extend([0x03, 0x00]);
+    assert!(matches!(
+        decode_canonical_body::<RoomChannelUpdatedAction>(&tampered),
+        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(3)))
+    ));
 }
 
 #[test]
