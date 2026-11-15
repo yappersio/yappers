@@ -555,8 +555,22 @@ impl Store {
         account_id: AccountId,
         peer_account_id: AccountId,
     ) -> Result<(), StoreError> {
+        self.remove_dm_history_share_contacts(account_id, &[peer_account_id])
+    }
+
+    /// [`Self::remove_dm_history_share_contact`] for a whole pass, in one write.
+    pub fn remove_dm_history_share_contacts(
+        &self,
+        account_id: AccountId,
+        peer_account_ids: &[AccountId],
+    ) -> Result<(), StoreError> {
+        if peer_account_ids.is_empty() {
+            return Ok(());
+        }
         let write = crate::durable_write(&self.database())?;
-        remove_dm_history_share_contact_in_write(&write, account_id, peer_account_id)?;
+        for peer_account_id in peer_account_ids {
+            remove_dm_history_share_contact_in_write(&write, account_id, *peer_account_id)?;
+        }
         write.commit()?;
         Ok(())
     }
