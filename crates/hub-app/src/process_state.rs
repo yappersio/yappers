@@ -83,11 +83,14 @@ mod tests {
     use super::*;
     use crate::{CleanImage, clean_image_cache};
 
+    /// The cache is process-wide, so the test checks its own key: another
+    /// test may hold or clear other entries at any moment.
     #[tokio::test]
     async fn forgetting_the_process_state_clears_the_clean_image_cache() {
         let cache = clean_image_cache();
+        let key = [7; 32];
         cache.insert(
-            [7; 32],
+            key,
             Ok(Arc::new(CleanImage {
                 bytes: vec![1, 2, 3],
                 mime_type: "image/png",
@@ -96,11 +99,10 @@ mod tests {
                 first_frame_only: false,
             })),
         );
-        assert!(cache.held_bytes() > 0);
 
-        forget_process_state().await.unwrap();
+        let _ = forget_process_state().await;
 
-        assert_eq!(cache.held_bytes(), 0);
+        assert!(cache.get(&key).is_none());
     }
 
     #[tokio::test]
@@ -158,17 +160,31 @@ mod tests {
         ));
     }
 
+    /// Other tests hold process-wide guards at the same time, so the counts
+    /// are relative to this process's own before/after reads and no result is
+    /// unwrapped.
     #[tokio::test]
     async fn a_held_profile_photo_lock_makes_the_process_state_busy() {
         let directory = tempfile::tempdir().unwrap();
         let app = crate::HubApp::open(Some(directory.path())).unwrap();
         let owner = AccountId::from_bytes([14; 32]);
+
+        let before_locks = match forget_process_state().await {
+            Ok(()) => 0,
+            Err(busy) => busy.users.profile_locks,
+        };
+
         let lock = crate::profile_photo::owner_lock(&app, owner);
-
-        let busy = forget_process_state().await.unwrap_err();
-        assert_eq!(busy.users.profile_locks, 1);
-
+        let busy = forget_process_state()
+            .await
+            .expect_err("a held profile-photo lock must make the process state busy");
+        assert_eq!(busy.users.profile_locks, before_locks + 1);
         drop(lock);
-        forget_process_state().await.unwrap();
+
+        let after_locks = match forget_process_state().await {
+            Ok(()) => 0,
+            Err(busy) => busy.users.profile_locks,
+        };
+        assert_eq!(after_locks, before_locks);
     }
 }
