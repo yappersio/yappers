@@ -1089,7 +1089,7 @@ pub(super) fn plan_revision(
             created_at_ms,
             mention == Mention::Named,
         )?;
-        if mention != Mention::None {
+        if mention == Mention::Role {
             planned.flag_mention();
         }
     }
