@@ -81,11 +81,13 @@ export function PairDeviceStatus({
           confirmed={words.confirmed}
           primary={messages.devices.comparisonMatch}
           secondary={messages.devices.comparisonMismatch}
-          tip={<p>{messages.devices.comparisonWhyBody}</p>}
           onAnswer={(matches) => onAnswerWords?.(words.sessionId, matches)}
         />
       ) : undefined}
-      tip={approved ? undefined : words !== null ? undefined : {
+      tip={approved ? undefined : words !== null ? {
+        label: messages.devices.comparisonWhy,
+        children: <p>{messages.devices.comparisonWhyBody}</p>,
+      } : {
         label: messages.common.details,
         children: messages.devices.pairingAuthorityExplanation,
       }}

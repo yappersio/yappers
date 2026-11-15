@@ -121,6 +121,7 @@ export const deviceMessages = {
   comparisonMatch: "They match",
   comparisonMismatch: "They don't match",
   comparisonApproverConfirmed: "Waiting for the new device…",
+  comparisonWhy: "Why words?",
   comparisonWhyBody:
     "Matching words mean your two devices are talking to each other, not to someone who copied your code. No words on the other device? Choose \"They don't match\".",
   pairingAuthorityExplanation:

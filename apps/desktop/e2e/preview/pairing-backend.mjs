@@ -141,6 +141,8 @@ export function createPairingBackend() {
 
   return {
     handles(command) {
+      // The approver's words have no joiner session here: let the shared mock answer them.
+      if (command === "answer_pairing_words" && session === null) return false;
       return Object.hasOwn(commands, command);
     },
     async invoke(command, args) {

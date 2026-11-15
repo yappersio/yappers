@@ -120,6 +120,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
   comparisonMatch: "Aynı",
   comparisonMismatch: "Farklı",
   comparisonApproverConfirmed: "Yeni cihaz bekleniyor…",
+  comparisonWhy: "Kelimeler neden var?",
   comparisonWhyBody:
     "Kelimeler aynıysa iki cihazın birbiriyle konuşuyor; kodunu kopyalayan biri araya giremez. Diğer cihazda kelime yoksa \"Farklı\"yı seç.",
   pairingAuthorityExplanation:
