@@ -387,6 +387,30 @@ impl DesktopChatLock {
         targets.len()
     }
 
+    /// Drops stored rows whose chat no longer exists; the read that knows the current chats
+    /// supplies `keep`.
+    pub(crate) fn retain(
+        &self,
+        app: &HubApp,
+        keep: &BTreeSet<ChatLockTarget>,
+    ) -> Result<(), CommandError> {
+        self.sync(app);
+        let Some(account) = self.state().account else {
+            return Ok(());
+        };
+        app.chat_lock_retain(account, keep)
+            .map_err(chat_lock_error)?;
+        let mut state = self.state();
+        let before = state.targets.len();
+        state.targets.retain(|target| keep.contains(target));
+        let changed = state.targets.len() != before;
+        drop(state);
+        if changed {
+            self.bump();
+        }
+        Ok(())
+    }
+
     /// Locks or unlocks `target`. A lock asks the gate unless the session is open; an unlock
     /// needs the open session.
     pub(crate) async fn set(
@@ -589,9 +613,37 @@ impl DesktopState {
         Ok(status)
     }
 
+    /// Drops lock rows whose chat is gone: the accepted contacts and the current groups are
+    /// known here, so no other lane's flow has to remember to clean up.
+    async fn prune_stale_chat_locks(&self) -> Result<(), CommandError> {
+        if self.app.store().local_identity().ok().flatten().is_none() {
+            return Ok(());
+        }
+        let snapshot = self.snapshot().map_err(CommandError::from)?;
+        let super::AccountSnapshot::Ready(ready) = snapshot.account else {
+            return Ok(());
+        };
+        let Ok(groups) = self.app.scoped_rooms().list_groups() else {
+            return Ok(());
+        };
+        let mut keep = BTreeSet::new();
+        for peer in ready.accepted_contact_ids() {
+            if let Some(target) = parse_chat_key(&format!("dm:{peer}")) {
+                keep.insert(target);
+            }
+        }
+        for group in groups {
+            keep.insert(ChatLockTarget::room(group.room_id));
+        }
+        self.chat_lock.retain(&self.app, &keep)
+    }
+
     async fn chat_lock_status_with_targets(
         &self,
     ) -> Result<(ChatLockStatus, BTreeSet<ChatLockTarget>), CommandError> {
+        if let Err(error) = self.prune_stale_chat_locks().await {
+            tracing::warn!(?error, "chat-lock stale rows were not pruned");
+        }
         let device_auth = presence::available().await;
         let (mut status, targets) = self.chat_lock.status(&self.app, device_auth);
         if status.entry_visible {
@@ -828,6 +880,31 @@ mod tests {
                 .is_open(&state.app, start + CHAT_LOCK_IDLE_MS + 1)
         );
         assert!(!state.chat_lock_status().await.unwrap().session_open);
+    }
+
+    /// #173 S3: a status read drops a row whose chat no longer exists.
+    #[tokio::test]
+    async fn a_status_read_drops_a_lock_for_a_chat_that_is_gone() {
+        let (_directory, state) = ready_state(None).await;
+        state.chat_lock_set_session_for_test(true);
+        state
+            .chat_lock_set(
+                &chat_key(dm()),
+                true,
+                ChatLockGate {
+                    password: None,
+                    use_password: true,
+                    reason: String::new(),
+                },
+            )
+            .await
+            .unwrap();
+        state.chat_lock_set_session_for_test(false);
+        assert_eq!(
+            state.chat_lock_status().await.unwrap().locked,
+            Vec::<String>::new()
+        );
+        assert!(!state.chat_lock.is_locked(&state.app, dm()));
     }
 
     /// #173 test 7: a process starts with the session closed, and the app lock closes it.

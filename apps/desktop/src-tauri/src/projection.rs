@@ -25,6 +25,16 @@ pub struct ReadyAccountSnapshot {
     pub mailbox_recovery: Option<MailboxRecoverySnapshot>,
 }
 
+impl ReadyAccountSnapshot {
+    /// The hex ids of accepted contacts, for the chat-lock list's stale-row read.
+    pub(crate) fn accepted_contact_ids(&self) -> impl Iterator<Item = &str> {
+        self.contacts
+            .iter()
+            .filter(|contact| matches!(contact.state, ContactSnapshotState::Accepted))
+            .map(|contact| contact.account_id.as_str())
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MailboxRecoverySnapshot {
