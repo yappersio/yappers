@@ -199,6 +199,7 @@ function ApproverWordPick({
             <li key={word}>
               <HubButton
                 type="button"
+                size="compact"
                 variant={chosen ? "primary" : "secondary"}
                 data-selected={chosen ? "" : undefined}
                 onClick={() => setSelected((current) => current.includes(word)

@@ -230,6 +230,7 @@ function readySnapshot({
       isAdmin: true,
       backupPending: false,
       pairingApproval: null,
+      pairingInvitation: null,
       ...mailboxRecoveryFields,
     },
   };

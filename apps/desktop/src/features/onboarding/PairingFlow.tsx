@@ -49,6 +49,7 @@ export function PairingFlow({
 }) {
   const { messages } = useI18n();
   const copy = messages.onboarding;
+  const [whyOpen, setWhyOpen] = useState(false);
   const noticed = useRef<string | null>(null);
   useEffect(() => {
     if (pairing.state === "waiting" && pairing.replaced_previous_session && noticed.current !== pairing.session_id) {
@@ -100,10 +101,13 @@ export function PairingFlow({
             primary={copy.comparisonMatch}
             secondary={copy.comparisonMismatch}
             tip={
-              <details>
-                <summary>{copy.comparisonWhy}</summary>
+              <HubDisclosure
+                open={whyOpen}
+                onOpenChange={setWhyOpen}
+                trigger={copy.comparisonWhy}
+              >
                 <p>{copy.comparisonWhyBody}</p>
-              </details>
+              </HubDisclosure>
             }
             onAnswer={(matches) => onAnswerWords(pairing.session_id, matches)}
           />
