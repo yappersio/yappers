@@ -388,11 +388,14 @@ fn evict_oldest(
 
 /// What `card` does to `held` (see the module doc): #150 orders cards by
 /// `(manifest_generation, profile_revision, invite.sealed_at_ms)`, an absent
-/// invite counting as 0. A card newer on generation or revision is `Stored`;
-/// one newer only on the invite seal is `StoredInviteOnly`. At an equal
-/// triple the names row that sorts after the held one's wins, the total order
-/// that settles concurrent profile edits, and a card naming the same as the
-/// held one (a re-greeting) never replaces it.
+/// invite counting as 0, compared lexicographically. A card of a lower
+/// manifest generation never replaces its member's card, whatever its
+/// revision or invite seal. A card newer on generation, or within one on
+/// revision, is `Stored`; one newer only on the invite seal is
+/// `StoredInviteOnly`. At an equal triple the names row that sorts after the
+/// held one's wins, the total order that settles concurrent profile edits,
+/// and a card naming the same as the held one (a re-greeting) never replaces
+/// it.
 fn classify(
     card: &RoomMemberProfileCardUnsigned,
     held: &RoomMemberProfileCardUnsigned,
@@ -405,16 +408,17 @@ fn classify(
         card.profile_revision.cmp(&held.profile_revision),
         sealed(card).cmp(&sealed(held)),
     ) {
-        (std::cmp::Ordering::Greater, _, _) | (_, std::cmp::Ordering::Greater, _) => {
+        (std::cmp::Ordering::Less, _, _)
+        | (std::cmp::Ordering::Equal, std::cmp::Ordering::Less, _)
+        | (std::cmp::Ordering::Equal, std::cmp::Ordering::Equal, std::cmp::Ordering::Less) => {
+            RoomScopedMemberProfilePut::Unchanged
+        }
+        (std::cmp::Ordering::Greater, _, _)
+        | (std::cmp::Ordering::Equal, std::cmp::Ordering::Greater, _) => {
             RoomScopedMemberProfilePut::Stored
         }
         (std::cmp::Ordering::Equal, std::cmp::Ordering::Equal, std::cmp::Ordering::Greater) => {
             RoomScopedMemberProfilePut::StoredInviteOnly
-        }
-        (std::cmp::Ordering::Less, _, _)
-        | (_, std::cmp::Ordering::Less, _)
-        | (std::cmp::Ordering::Equal, std::cmp::Ordering::Equal, std::cmp::Ordering::Less) => {
-            RoomScopedMemberProfilePut::Unchanged
         }
         (std::cmp::Ordering::Equal, std::cmp::Ordering::Equal, std::cmp::Ordering::Equal) => {
             if encode_name(&RoomScopedMemberName::of(card))
@@ -798,6 +802,39 @@ mod tests {
                 .unwrap(),
             vec![proposed]
         );
+    }
+
+    /// A card of an older manifest generation never replaces the held one,
+    /// even when it carries a higher revision and a newer invite seal: both
+    /// arrival orders end on the card of the newer generation.
+    #[test]
+    fn a_member_card_under_an_older_manifest_generation_never_replaces() {
+        let account = AccountId::from_bytes([3; 32]);
+        let room = RoomId::from_bytes([1; 32]);
+        let mut older = card_with_invite(1, 3, MAX_JS_SAFE_INTEGER, 900);
+        older.unsigned.manifest_generation = 1;
+        let mut newer = card_with_invite(1, 3, 1, 100);
+        newer.unsigned.manifest_generation = 2;
+
+        for (first, second, second_outcome) in [
+            (&older, &newer, RoomScopedMemberProfilePut::Stored),
+            (&newer, &older, RoomScopedMemberProfilePut::Unchanged),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let store = Store::open(Some(temp.path())).unwrap();
+            assert_eq!(
+                store.put_room_scoped_member_profile(first).unwrap(),
+                RoomScopedMemberProfilePut::Stored
+            );
+            assert_eq!(
+                store.put_room_scoped_member_profile(second).unwrap(),
+                second_outcome
+            );
+            assert_eq!(
+                store.room_scoped_member_cards(room, &[account]).unwrap(),
+                vec![newer.clone()]
+            );
+        }
     }
 
     #[test]
