@@ -163,7 +163,15 @@ impl DesktopChatLock {
                 // paths keep in place, so no store table is read on a guard check.
             }
             Some(account) => {
-                let targets = app.store().chat_locks().targets(account);
+                // A failed first read leaves the account unloaded, so the next check retries it;
+                // it must never mark the account loaded with an empty set.
+                let targets = match app.store().chat_locks().try_targets(account) {
+                    Ok(targets) => targets,
+                    Err(error) => {
+                        tracing::warn!(?error, "chat-lock rows read failed");
+                        return;
+                    }
+                };
                 let settings = app.chat_lock_settings(account);
                 *state = State {
                     account: Some(account),
@@ -447,17 +455,25 @@ impl DesktopChatLock {
             return 0;
         };
         let targets: Vec<ChatLockTarget> = self.state().targets.iter().copied().collect();
+        let mut unlocked = BTreeSet::new();
         for target in &targets {
-            if app.chat_lock_unlock(account, *target).is_err() {
-                continue;
+            match app.chat_lock_unlock(account, *target) {
+                Ok(()) => {
+                    unlocked.insert(*target);
+                }
+                Err(error) => {
+                    tracing::warn!(?error, chat = ?target, "chat-lock row was not unlocked");
+                }
             }
         }
         let mut state = self.state();
-        state.targets.clear();
+        // A row whose write failed stays locked in memory too: the guarded read keeps refusing it
+        // until a later attempt removes it.
+        state.targets.retain(|target| !unlocked.contains(target));
         state.session_open = false;
         drop(state);
         self.bump();
-        targets.len()
+        unlocked.len()
     }
 
     /// Drops stored rows whose chat no longer exists; the read that knows the current chats
@@ -708,8 +724,18 @@ impl DesktopState {
         let AccountSnapshot::Ready(ready) = snapshot.account else {
             return Ok(());
         };
-        let Ok(groups) = self.app.scoped_rooms().list_groups() else {
-            return Ok(());
+        // Every room the store knows: the group list below this omits a room whose state cannot
+        // be read and one the owner archived, and its absence must never unlock it. An
+        // unreadable room registry skips the whole sweep.
+        let known_rooms = match self.app.store().room_scoped_known_rooms() {
+            Ok(rooms) => rooms,
+            Err(error) => {
+                tracing::warn!(
+                    ?error,
+                    "chat-lock stale sweep skipped: the room list is unreadable"
+                );
+                return Ok(());
+            }
         };
         let mut keep = BTreeSet::new();
         for peer in ready.accepted_contact_ids() {
@@ -717,8 +743,8 @@ impl DesktopState {
                 keep.insert(target);
             }
         }
-        for group in groups {
-            keep.insert(ChatLockTarget::room(group.room_id));
+        for room in known_rooms {
+            keep.insert(ChatLockTarget::room(room));
         }
         self.chat_lock.retain(&self.app, &keep)
     }
@@ -1041,6 +1067,55 @@ mod tests {
         tokio::task::yield_now().await;
         assert_eq!(announcements.try_recv(), Ok(false));
         assert!(!state.chat_lock_session_open());
+    }
+
+    /// #173 R4-2: a locked group the group list omits (an archived group here, an unreadable
+    /// one in the field) is still locked, in memory and in the store, after a status read.
+    #[tokio::test]
+    async fn a_locked_group_the_group_list_omits_keeps_its_lock() {
+        let (_directory, state) = ready_state(None).await;
+        state.chat_lock_set_session_for_test(true);
+        let created = state
+            .scoped_create_group("Friends".into(), vec![])
+            .await
+            .unwrap();
+        let group_id = created.group.group_id;
+        let key = format!("group:{group_id}");
+        state.chat_lock_set(&key, true, gate("")).await.unwrap();
+        let target = parse_chat_key(&key).unwrap();
+        state.scoped_delete_space(group_id.clone()).await.unwrap();
+        assert!(
+            state
+                .scoped_list_groups()
+                .await
+                .unwrap()
+                .iter()
+                .all(|group| group.group_id != group_id),
+            "the group list omits the archived group"
+        );
+
+        state.chat_lock_set_session_for_test(false);
+        let status = state.chat_lock_status(false).await.unwrap();
+
+        assert!(status.locked.contains(&key));
+        assert!(state.chat_lock_is_locked(target));
+        let account = state
+            .app
+            .store()
+            .local_identity()
+            .unwrap()
+            .unwrap()
+            .account_id();
+        assert!(
+            state
+                .app
+                .store()
+                .chat_locks()
+                .list(account)
+                .iter()
+                .any(|(row, _)| *row == target),
+            "the store row is still there"
+        );
     }
 
     /// #173 R4-1: arming from a thread outside Tokio must not panic and must leave the task

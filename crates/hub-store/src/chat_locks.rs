@@ -136,12 +136,23 @@ impl ChatLockRepository<'_> {
         self.try_list(account_id).unwrap_or_default()
     }
 
-    /// The locked targets of `account_id` as a set. An unreadable table reads as nothing locked.
+    /// The locked targets of `account_id` as a set. An unreadable table reads as nothing locked;
+    /// callers that must not mistake a failed read for an empty set use [`Self::try_targets`].
     pub fn targets(&self, account_id: AccountId) -> BTreeSet<ChatLockTarget> {
-        self.list(account_id)
+        self.try_targets(account_id).unwrap_or_default()
+    }
+
+    /// The locked targets of `account_id` as a set, with an unreadable table reported as an
+    /// error so a loaded set is never replaced by a failed read.
+    pub fn try_targets(
+        &self,
+        account_id: AccountId,
+    ) -> Result<BTreeSet<ChatLockTarget>, StoreError> {
+        Ok(self
+            .try_list(account_id)?
             .into_iter()
             .map(|(target, _)| target)
-            .collect()
+            .collect())
     }
 
     /// Whether `target` is locked for `account_id`; `false` when the row cannot be read.
@@ -409,6 +420,10 @@ mod tests {
         write.commit().unwrap();
 
         assert!(store.chat_locks().list(me).is_empty());
+        assert!(
+            store.chat_locks().try_targets(me).is_err(),
+            "a caller that must not unlock on a failed read sees the error"
+        );
         assert!(
             !store
                 .chat_locks()
