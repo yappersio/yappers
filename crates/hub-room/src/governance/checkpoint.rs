@@ -763,3 +763,57 @@ impl GovernanceEvaluator {
         self.graph.seeded_digests.extend(digests);
     }
 }
+
+#[cfg(test)]
+impl GovernanceEvaluator {
+    /// The records and frontier memory of the nested evaluator a kept digest
+    /// would hold for `operation_id`, built and dropped: the N6 memory check.
+    pub(crate) fn digest_kept_measurement(
+        &self,
+        operation_id: RoomOperationId,
+    ) -> Option<(usize, super::FrontierMeasurement)> {
+        let node = self.graph.get(operation_id)?;
+        match &self.graph.nodes[node].action {
+            Action::GovernanceCheckpoint(_) => {}
+            _ => return None,
+        }
+        let scope = self.graph.nodes[node].body().scope;
+        let (covered, stubs) = covered_with_stubs(&self.graph, &[node], false);
+        let (judged, judged_stubs) = judged_from(&self.graph, &covered, &stubs);
+        let mut evaluator = GovernanceEvaluator::new(scope.room_id, u64::MAX);
+        evaluator.graph.nested = true;
+        evaluator.seed_stubs(
+            judged_stubs
+                .iter()
+                .filter_map(|id| Some((*id, stored_stub(&self.graph, *id)?)))
+                .collect(),
+        );
+        evaluator.seed(
+            judged
+                .iter()
+                .filter_map(|node| {
+                    let record = &self.graph.nodes[*node];
+                    let frontier = record
+                        .frontier
+                        .as_ref()
+                        .or_else(|| record.checkpoint_frontier.get())?;
+                    Some((record.id(), frontier.public.clone()))
+                })
+                .collect(),
+            BTreeMap::new(),
+        );
+        evaluator.insert(
+            judged
+                .iter()
+                .map(|node| {
+                    let record = &self.graph.nodes[*node];
+                    GovernanceInput {
+                        operation: Arc::clone(&record.operation),
+                        header: record.header.clone(),
+                    }
+                })
+                .collect(),
+        );
+        Some((evaluator.len(), evaluator.frontier_measurement()))
+    }
+}

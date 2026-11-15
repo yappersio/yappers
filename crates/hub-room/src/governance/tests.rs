@@ -7540,6 +7540,9 @@ fn measure_checkpoint_scan_cost_over_a_space_life() {
             .get("GovernanceCheckpoint")
             .copied()
             .unwrap_or_default();
+        let kept = ids
+            .last()
+            .and_then(|checkpoint| evaluator.digest_kept_measurement(*checkpoint));
         let pairs = (checkpoints * (checkpoints - 1) / 2) as u64;
         let replay_micros = if measured.digest_replays == 0 {
             0.0
@@ -7568,6 +7571,24 @@ fn measure_checkpoint_scan_cost_over_a_space_life() {
             checkpoint_frontier.2,
             fixture_started.elapsed()
         );
+        match kept {
+            Some((kept_nodes, kept_frontier)) => eprintln!(
+                "N6 memory: live {} records and {} frontier bytes; a kept digest evaluator would \
+                 hold {} records and {} frontier bytes ({:.1}% of the live records, {:.1}% of its \
+                 frontier bytes)",
+                evaluator.len(),
+                frontier.bytes,
+                kept_nodes,
+                kept_frontier.bytes,
+                100.0 * kept_nodes as f64 / evaluator.len() as f64,
+                if frontier.bytes == 0 {
+                    0.0
+                } else {
+                    100.0 * kept_frontier.bytes as f64 / frontier.bytes as f64
+                }
+            ),
+            None => eprintln!("N6 memory: no checkpoint for the kept digest measurement"),
+        }
     }
 }
 
