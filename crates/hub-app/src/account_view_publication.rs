@@ -163,6 +163,8 @@ pub(crate) struct PreparedAccountViewPublication {
     pub(crate) sources: Vec<SourceReduction>,
     pub(crate) document_catalog: DocumentCatalog,
     pub(crate) applied_checkpoint: Option<AppliedAccountCheckpoint>,
+    /// The reducer's checkpoint diagnostics, so a rotation can stop on an unreadable one.
+    pub(crate) rotation_diagnostics: Vec<hub_viewbase::checkpoint::RotationDiagnostic>,
     #[cfg(test)]
     pub(crate) used_cached_authority: bool,
 }
@@ -848,13 +850,14 @@ fn prepare_account_view_from_evidence(
         |catalog| catalog,
     );
     let anchor_generation = evidence.anchor_generation();
-    let (applied_checkpoint, source_reductions, account_documents) = reduce_local_account_evidence(
-        account_id,
-        local_governance,
-        local_manifests,
-        &evidence,
-        anchor_generation,
-    )?;
+    let (applied_checkpoint, source_reductions, account_documents, rotation_diagnostics) =
+        reduce_local_account_evidence(
+            account_id,
+            local_governance,
+            local_manifests,
+            &evidence,
+            anchor_generation,
+        )?;
     let document_catalog = DocumentCatalog::new(account_id, &account_documents)?;
     let input = AccountReducerInput {
         account_id,
@@ -902,6 +905,7 @@ fn prepare_account_view_from_evidence(
         relationships,
         sources: source_reductions,
         applied_checkpoint,
+        rotation_diagnostics,
         #[cfg(test)]
         used_cached_authority,
     })
@@ -922,6 +926,7 @@ fn reduce_local_account_evidence(
         Option<AppliedAccountCheckpoint>,
         Vec<SourceReduction>,
         Vec<hub_core::governance::DocumentIdBody>,
+        Vec<hub_viewbase::checkpoint::RotationDiagnostic>,
     ),
     AccountViewPublicationError,
 > {
@@ -994,29 +999,37 @@ fn reduce_local_account_evidence(
         &rotations,
         anchor_generation,
     );
-    for diagnostic in reduced.rotation_diagnostics() {
-        if matches!(
-            diagnostic,
-            hub_viewbase::checkpoint::RotationDiagnostic::GenerationBeyondAnchorWindow { .. }
-        ) {
-            tracing::warn!(
+    let rotation_diagnostics = reduced.rotation_diagnostics().to_vec();
+    for diagnostic in &rotation_diagnostics {
+        match diagnostic {
+            hub_viewbase::checkpoint::RotationDiagnostic::GenerationBeyondAnchorWindow {
+                ..
+            } => {
+                tracing::warn!(
+                    ?diagnostic,
+                    code = "account_core_generation_window_exceeded",
+                    "account view: this device is beyond its account-core anchor window; pair it again"
+                );
+            }
+            hub_viewbase::checkpoint::RotationDiagnostic::UnknownToThisBuild { checkpoint } => {
+                tracing::warn!(
+                    ?checkpoint,
+                    code = crate::account_checkpoint::AccountCheckpointDiagnostic::CheckpointUnknownToThisBuild.code(),
+                    "account view: a checkpoint carries an extension field this build does not know; update this build"
+                );
+            }
+            _ => tracing::debug!(
                 ?diagnostic,
-                code = "account_core_generation_window_exceeded",
-                "account view: this device is beyond its account-core anchor window; pair it again"
-            );
-            continue;
+                "account view: rotating checkpoint not applied as is"
+            ),
         }
-        tracing::debug!(
-            ?diagnostic,
-            "account view: rotating checkpoint not applied as is"
-        );
     }
     let (applied, by_selector) = reduced.into_parts();
     let mut reductions = Vec::with_capacity(by_selector.len());
     for reduction in by_selector.into_values() {
         reductions.push(reduction?);
     }
-    Ok((applied, reductions, descriptors))
+    Ok((applied, reductions, descriptors, rotation_diagnostics))
 }
 
 struct PeerContext {

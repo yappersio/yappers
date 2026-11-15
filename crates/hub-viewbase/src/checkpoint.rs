@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     bounded::BoundedVec,
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalWireError, UnknownPart, decode_canonical_body, encode_canonical_body},
     domain::{
         AccountCheckpoint, AccountCheckpointCoveredHead, AccountCheckpointProofOnlyHeads,
         AccountOperationPayload, derive_account_checkpoint_current_digest,
@@ -146,6 +146,11 @@ pub enum RotationDiagnostic {
     /// Rule G (AP-5): a checkpoint opens beyond the device's anchor window; it must be paired
     /// again before newer checkpoints apply.
     GenerationBeyondAnchorWindow {
+        checkpoint: OperationId,
+    },
+    /// Forward compatibility: a checkpoint carries a critical extension field this build does not
+    /// know, so it cannot judge it. Rotation stops until this build is updated.
+    UnknownToThisBuild {
         checkpoint: OperationId,
     },
     RecomputedCurrentSetMismatch {
@@ -821,7 +826,7 @@ fn reduce_account_sources_inner(
 ) -> AccountSourceReductions {
     let mut diagnostics = Vec::new();
     let mut candidates = documents.map_or_else(Vec::new, |documents| {
-        checkpoint_candidates(account_id, chains, documents)
+        checkpoint_candidates(account_id, chains, documents, &mut diagnostics)
     });
     // Rule M (AP-5): judge candidates in ascending rank, keeping the one that applies so far. A
     // higher candidate never lowers what the candidate below it covers, so B is exactly what
@@ -982,6 +987,7 @@ fn checkpoint_candidates(
     account_id: AccountId,
     chains: &BTreeMap<SourceSelectorKey, Vec<SignedOp>>,
     documents: &DocumentCatalog,
+    diagnostics: &mut Vec<RotationDiagnostic>,
 ) -> Vec<Candidate> {
     let mut candidates = BTreeMap::new();
     for (selector, operations) in chains {
@@ -994,19 +1000,34 @@ fn checkpoint_candidates(
             {
                 continue;
             }
-            let Ok(payload) =
-                decode_canonical_body::<AccountOperationPayload>(body.payload.as_slice())
-            else {
-                continue;
-            };
+            let payload =
+                match decode_canonical_body::<AccountOperationPayload>(body.payload.as_slice()) {
+                    Ok(payload) => payload,
+                    Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(_)))
+                        if payload_names_account_checkpoint(body.payload.as_slice()) =>
+                    {
+                        diagnostics.push(RotationDiagnostic::UnknownToThisBuild {
+                            checkpoint: operation.unsigned.operation_id,
+                        });
+                        continue;
+                    }
+                    Err(_) => continue,
+                };
             if payload.operation_kind != AccountOperationKind::ACCOUNT_CHECKPOINT {
                 continue;
             }
-            let Ok(checkpoint) =
-                decode_canonical_body::<AccountCheckpoint>(payload.operation_body.as_slice())
-            else {
-                continue;
-            };
+            let checkpoint =
+                match decode_canonical_body::<AccountCheckpoint>(payload.operation_body.as_slice())
+                {
+                    Ok(checkpoint) => checkpoint,
+                    Err(CanonicalWireError::Unknown(_)) => {
+                        diagnostics.push(RotationDiagnostic::UnknownToThisBuild {
+                            checkpoint: operation.unsigned.operation_id,
+                        });
+                        continue;
+                    }
+                    Err(_) => continue,
+                };
             let Some(descriptor) = documents.descriptor(body.document_id) else {
                 continue;
             };
@@ -1031,6 +1052,19 @@ fn checkpoint_candidates(
         }
     }
     candidates.into_values().collect()
+}
+
+/// Whether a canonical account operation payload names `ACCOUNT_CHECKPOINT`, read from its
+/// version and kind prefix before the rest is validated. A checkpoint whose body this build cannot
+/// read still names itself, so the reducer reports it instead of skipping it.
+fn payload_names_account_checkpoint(bytes: &[u8]) -> bool {
+    let Ok((version, rest)) = postcard::take_from_bytes::<WireVersion>(bytes) else {
+        return false;
+    };
+    let Ok((kind, _)) = postcard::take_from_bytes::<AccountOperationKind>(rest) else {
+        return false;
+    };
+    version == WireVersion::new() && kind == AccountOperationKind::ACCOUNT_CHECKPOINT
 }
 
 /// Rule G (AP-5): a checkpoint's generation lineage. A checkpoint that names a previous

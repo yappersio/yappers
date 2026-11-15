@@ -50,6 +50,17 @@ const PATIENT: RotationPolicy = RotationPolicy {
 
 const NOW: u64 = 1_000;
 
+/// The canonical account-operation payload of a checkpoint body, assembled without this build's
+/// selected-body validation so a critical field it does not know can be tested.
+fn checkpoint_payload(body: Vec<u8>) -> Vec<u8> {
+    let mut payload = postcard::to_allocvec(&WireVersion::new()).unwrap();
+    payload.extend(postcard::to_allocvec(&AccountOperationKind::ACCOUNT_CHECKPOINT).unwrap());
+    payload
+        .extend(postcard::to_allocvec(&OperationCausalParents::new(Vec::new()).unwrap()).unwrap());
+    payload.extend(postcard::to_allocvec(&AccountOperationBody::new(body).unwrap()).unwrap());
+    payload
+}
+
 struct Fixture {
     directory: tempfile::TempDir,
     password: VaultPassword,
@@ -333,6 +344,38 @@ impl Fixture {
             sibling.head,
             kind,
             body,
+            NOW,
+        )
+        .unwrap();
+        sibling.head = Some(SourceHead {
+            source_seq: operation.unsigned.id_body.source_seq,
+            operation_id: operation.unsigned.operation_id,
+        });
+        operation
+    }
+
+    /// Signs the sibling's next operation with raw account-operation payload bytes.
+    fn sibling_payload_operation(
+        &self,
+        sibling: &mut Sibling,
+        generation: u32,
+        payload: Vec<u8>,
+    ) -> SignedOp {
+        let manifest = self
+            .app()
+            .current_manifest_authority(self.account_id)
+            .unwrap()
+            .manifest()
+            .manifest_id;
+        let descriptor =
+            AccountDocumentDescriptor::account_core_generation(self.account_id, generation)
+                .unwrap();
+        let operation = build_operation_with_payload(
+            &sibling.key,
+            manifest,
+            &descriptor,
+            sibling.head,
+            payload,
             NOW,
         )
         .unwrap();
@@ -634,6 +677,69 @@ fn rotation_skips_a_held_container_and_stays_inside_the_window() {
             .core_generation(),
         4,
         "generations two and three are held, so four is the first free one"
+    );
+}
+
+/// Forward compatibility: a sibling checkpoint carrying a critical extension field this build
+/// cannot read is a loud diagnostic that blocks rotation, and the checkpoint below stays applied.
+#[test]
+fn a_device_does_not_rotate_past_a_checkpoint_it_cannot_read() {
+    let fixture = Fixture::new("al6-unreadable-checkpoint");
+    let mut sibling = fixture.authorize_sibling();
+    fixture.declare_sibling(&mut sibling);
+    let unlocked = fixture.unlock();
+    let device = unlocked.signing_device();
+    fixture.edit(device, "one");
+    fixture.edit(device, "two");
+    fixture.edit(device, "three");
+    let applied = fixture
+        .maintain(device)
+        .rotated
+        .expect("the first rotation is due");
+
+    let prepared = fixture.prepared();
+    let (mut unreadable, _) = prepare_rotating_account_checkpoint(
+        prepared.applied_checkpoint.as_ref(),
+        &prepared.sources,
+        &prepared.base.profile().heads,
+    )
+    .unwrap();
+    unreadable.ext = Default::default();
+    let mut body = encode_canonical_body(&unreadable).unwrap();
+    body.extend([0x02, 0x03, 0x00]);
+    let unreadable = fixture.sibling_payload_operation(&mut sibling, 3, checkpoint_payload(body));
+    fixture.deliver(3, std::slice::from_ref(&unreadable));
+
+    let prepared = fixture.prepared();
+    assert!(
+        prepared
+            .rotation_diagnostics
+            .iter()
+            .any(|diagnostic| matches!(
+                diagnostic,
+                RotationDiagnostic::UnknownToThisBuild { checkpoint }
+                    if *checkpoint == unreadable.unsigned.operation_id
+            ))
+    );
+    let report = fixture.maintain(device);
+    assert_eq!(report.rotated, None);
+    assert_eq!(
+        report.diagnostic,
+        Some(AccountCheckpointDiagnostic::CheckpointUnknownToThisBuild)
+    );
+    assert_eq!(
+        fixture
+            .prepared()
+            .applied_checkpoint
+            .as_ref()
+            .unwrap()
+            .operation_id(),
+        applied
+    );
+    assert_eq!(
+        fixture.core_generations(),
+        vec![1, 2, 3],
+        "no generation opens past the unreadable checkpoint"
     );
 }
 

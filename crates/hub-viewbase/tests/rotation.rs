@@ -152,6 +152,25 @@ impl World {
             causal_parents: OperationCausalParents::new(causal_parents.to_vec()).unwrap(),
             operation_body: AccountOperationBody::new(body).unwrap(),
         };
+        self.sign_payload(
+            device,
+            source_seq,
+            previous,
+            encode_canonical_body(&payload).unwrap(),
+            generation,
+        )
+    }
+
+    /// Signs an operation whose account-operation payload bytes this build may not be able to
+    /// encode itself, such as a checkpoint carrying a critical field it does not know.
+    fn sign_payload(
+        &self,
+        device: usize,
+        source_seq: u64,
+        previous: Option<OperationId>,
+        payload: Vec<u8>,
+        generation: u32,
+    ) -> SignedOp {
         let descriptor = self.core(generation);
         let id_body = OperationIdBody {
             ext: Default::default(),
@@ -173,7 +192,7 @@ impl World {
             created_at_ms: source_seq * 1_000,
             carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
             schema_version: 1,
-            payload: DomainOperationPayload::new(encode_canonical_body(&payload).unwrap()).unwrap(),
+            payload: DomainOperationPayload::new(payload).unwrap(),
         };
         self.keys[device]
             .sign_operation(SignedOpUnsigned {
@@ -380,6 +399,26 @@ impl Device {
             kind,
             causal_parents,
             body,
+            generation,
+        );
+        self.head = Some((source_seq, operation.unsigned.operation_id));
+        self.store(generation, operation.clone());
+        operation
+    }
+
+    /// Authors one operation with raw account-operation payload bytes into `generation`.
+    fn author_payload_into(
+        &mut self,
+        world: &World,
+        generation: u32,
+        payload: Vec<u8>,
+    ) -> SignedOp {
+        let source_seq = self.head.map_or(1, |(seq, _)| seq + 1);
+        let operation = world.sign_payload(
+            self.index,
+            source_seq,
+            self.head.map(|(_, id)| id),
+            payload,
             generation,
         );
         self.head = Some((source_seq, operation.unsigned.operation_id));
@@ -857,6 +896,64 @@ fn a_checkpoint_naming_a_head_nobody_signed_is_refused() {
     assert_eq!(accepted.profile_name(), "bob later");
     let settled = settle(&world, &mut devices, &[(0, 1)]);
     assert_eq!(settled.profile_name(), "bob later");
+}
+
+/// The canonical account-operation payload of a checkpoint body, assembled without this build's
+/// selected-body validation so a critical field it does not know can be tested.
+fn checkpoint_payload(body: Vec<u8>) -> Vec<u8> {
+    let mut payload = postcard::to_allocvec(&WireVersion::new()).unwrap();
+    payload.extend(postcard::to_allocvec(&AccountOperationKind::ACCOUNT_CHECKPOINT).unwrap());
+    payload
+        .extend(postcard::to_allocvec(&OperationCausalParents::new(Vec::new()).unwrap()).unwrap());
+    payload.extend(postcard::to_allocvec(&AccountOperationBody::new(body).unwrap()).unwrap());
+    payload
+}
+
+/// Forward compatibility: a checkpoint carrying a critical extension field this build does not
+/// know is reported, not silently skipped, and the checkpoint below it stays applied with the same
+/// reductions.
+#[test]
+fn a_checkpoint_this_build_cannot_read_is_reported_not_skipped() {
+    let world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    devices[0].edit_profile(&world, "alice");
+    settle(&world, &mut devices, &[(0, 1)]);
+    let lower = devices[0].rotate(&world);
+    let before = devices[0].view(&world);
+    assert_eq!(
+        before.applied.as_ref().unwrap().operation_id(),
+        lower.unsigned.operation_id
+    );
+
+    let heads = before.reduction.profile().heads.clone();
+    let (mut unreadable, _) =
+        prepare_rotating_account_checkpoint(before.applied.as_ref(), &before.sources, &heads)
+            .unwrap();
+    unreadable.ext = Default::default();
+    let mut body = encode_canonical_body(&unreadable).unwrap();
+    // Region: one zero-length critical field 3, which this build reserves and cannot read.
+    body.extend([0x02, 0x03, 0x00]);
+    let unreadable = devices[0].author_payload_into(&world, 3, checkpoint_payload(body));
+
+    let after = devices[0].view(&world);
+    assert_eq!(
+        after
+            .applied
+            .as_ref()
+            .map(AppliedAccountCheckpoint::operation_id),
+        Some(lower.unsigned.operation_id),
+        "the readable checkpoint below stays applied"
+    );
+    assert!(after.diagnostics.iter().any(|diagnostic| matches!(
+        diagnostic,
+        RotationDiagnostic::UnknownToThisBuild { checkpoint }
+            if *checkpoint == unreadable.unsigned.operation_id
+    )));
+    assert_eq!(after.profile_name(), before.profile_name());
+    assert_eq!(
+        after.reduction.profile().heads,
+        before.reduction.profile().heads
+    );
 }
 
 /// Rule H (AP-5): a superseded profile edit at a selector's head is carried as proof only, is not
