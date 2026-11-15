@@ -15,7 +15,7 @@ use hub_core::{
     direct_message::{
         DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_CONTENT_TYPE,
         DIRECT_MESSAGE_DELETE_CONTENT_TYPE, DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
-        DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
+        DIRECT_MESSAGE_PIN_CONTENT_TYPE, DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
     },
     friend::RETIRED_FRIEND_CONTENT_TYPES,
     profile_card::{PROFILE_CARD_CONTENT_TYPE, PROFILE_CARD_REQUEST_CONTENT_TYPE},
@@ -72,6 +72,8 @@ pub(crate) enum SupportedFriendPacketContent {
     /// applied from slice MD6 on.
     DirectMessageDelete,
     DirectMessageReaction,
+    /// #142: a pin or unpin of one DM, shared by both people.
+    DirectMessagePin,
     ProfileCard,
     /// A friend asking for this account's profile card (#58): receipted, kept nowhere, and
     /// answered with the card.
@@ -138,6 +140,7 @@ impl SupportedFriendPacketContent {
             DIRECT_MESSAGE_EDIT_CONTENT_TYPE => Self::DirectMessageEdit,
             DIRECT_MESSAGE_DELETE_CONTENT_TYPE => Self::DirectMessageDelete,
             DIRECT_MESSAGE_REACTION_CONTENT_TYPE => Self::DirectMessageReaction,
+            DIRECT_MESSAGE_PIN_CONTENT_TYPE => Self::DirectMessagePin,
             PROFILE_CARD_CONTENT_TYPE => Self::ProfileCard,
             PROFILE_CARD_REQUEST_CONTENT_TYPE => Self::ProfileCardRequest,
             RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE => Self::RestoreRendezvousGrant,
@@ -159,6 +162,7 @@ impl SupportedFriendPacketContent {
             Self::DirectMessageEdit
             | Self::DirectMessageDelete
             | Self::DirectMessageReaction
+            | Self::DirectMessagePin
             | Self::ProfileCard
             | Self::ProfileCardRequest
             | Self::RestoreRendezvousGrant
@@ -180,6 +184,7 @@ impl SupportedFriendPacketContent {
             | Self::DirectMessageEdit
             | Self::DirectMessageDelete
             | Self::DirectMessageReaction
+            | Self::DirectMessagePin
             | Self::ProfileCard
             | Self::ProfileCardRequest
             | Self::RestoreRendezvousGrant

@@ -168,8 +168,20 @@ pub(super) async fn apply_entry(
             read.through_created_at_ms,
             now,
         )?,
-        // #142's pin row is applied by the pin slice.
-        DecodedDmHistoryEntry::Pin(_) => false,
+        DecodedDmHistoryEntry::Pin(pin) => {
+            if pin.actor != identity.account_id() {
+                return Err(DmHistoryError::InvalidPage("pin by an outsider"));
+            }
+            archive.apply_pin(
+                identity.account_id(),
+                entry.peer,
+                pin.target,
+                pin.pinned,
+                pin.changed_at_ms,
+                pin.pin_delivery_id,
+                pin.actor,
+            )? == hub_store::PinOutcome::Applied
+        }
     };
     Ok(changed)
 }

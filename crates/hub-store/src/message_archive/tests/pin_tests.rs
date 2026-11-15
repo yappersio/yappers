@@ -1,0 +1,238 @@
+//! #142: the pin register's order, deletion hooks and paging.
+
+use super::super::{
+    changes::{Tombstone, write_tombstone_in_write},
+    pins::{ArchivedPin, PinOutcome},
+};
+use super::*;
+use hub_core::ids::DeliveryId;
+
+fn fixture(
+    count: u8,
+) -> (
+    tempfile::TempDir,
+    Store,
+    AccountId,
+    AccountId,
+    Vec<DeliveryId>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let device = test_device(1);
+    let account = test_account(1);
+    let peer = test_account(2);
+    let mut targets = Vec::new();
+    for marker in 1..=count {
+        let packet = envelope(
+            &device,
+            account,
+            peer,
+            LocalMessageDirection::Outgoing,
+            marker,
+        );
+        insert(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Outgoing,
+            &packet,
+            &text_body("target"),
+            1_000 + u64::from(marker),
+        )
+        .unwrap();
+        targets.push(packet.delivery_id);
+    }
+    (dir, store, account, peer, targets)
+}
+
+fn apply(
+    store: &Store,
+    account: AccountId,
+    peer: AccountId,
+    target: DeliveryId,
+    pinned: bool,
+    changed_at_ms: u64,
+    delivery: u8,
+) -> PinOutcome {
+    store
+        .message_archive()
+        .apply_pin(
+            account,
+            peer,
+            target,
+            pinned,
+            changed_at_ms,
+            DeliveryId::from_bytes([delivery; 16]),
+            account,
+        )
+        .unwrap()
+}
+
+fn row(store: &Store, account: AccountId, peer: AccountId, target: DeliveryId) -> Option<bool> {
+    store
+        .message_archive()
+        .pin(account, peer, target)
+        .unwrap()
+        .map(|pin| pin.pinned)
+}
+
+/// The later `(changed_at_ms, pin_delivery_id)` wins whatever order the
+/// records arrive in.
+#[test]
+fn the_later_pin_record_wins_whatever_order_they_arrive_in() {
+    for (first, second) in [(false, true), (true, false)] {
+        let (_dir, store, account, peer, targets) = fixture(1);
+        let target = targets[0];
+        assert_eq!(
+            apply(&store, account, peer, target, first, 1_000, 10),
+            PinOutcome::Applied
+        );
+        assert_eq!(
+            apply(&store, account, peer, target, second, 2_000, 11),
+            PinOutcome::Applied
+        );
+        assert_eq!(row(&store, account, peer, target), Some(second));
+        // Applying the older one again changes nothing.
+        assert_eq!(
+            apply(&store, account, peer, target, first, 1_000, 10),
+            PinOutcome::Older
+        );
+        assert_eq!(row(&store, account, peer, target), Some(second));
+    }
+}
+
+/// A concurrent pin and unpin settle the same from either order: the later
+/// time wins, and an equal time is broken by the delivery id.
+#[test]
+fn a_concurrent_pin_and_unpin_end_the_same_on_both_sides() {
+    for (first, second) in [(true, false), (false, true)] {
+        let (_dir, store, account, peer, targets) = fixture(1);
+        let target = targets[0];
+        let _ = apply(&store, account, peer, target, first, 5_000, 20);
+        let _ = apply(&store, account, peer, target, second, 5_000, 21);
+        assert_eq!(row(&store, account, peer, target), Some(second));
+    }
+}
+
+#[test]
+fn equal_times_are_broken_by_the_delivery_id() {
+    let (_dir, store, account, peer, targets) = fixture(1);
+    let target = targets[0];
+    assert_eq!(
+        apply(&store, account, peer, target, true, 7_000, 30),
+        PinOutcome::Applied
+    );
+    assert_eq!(
+        apply(&store, account, peer, target, false, 7_000, 31),
+        PinOutcome::Applied
+    );
+    assert_eq!(row(&store, account, peer, target), Some(false));
+    assert_eq!(
+        apply(&store, account, peer, target, true, 7_000, 30),
+        PinOutcome::Older
+    );
+    assert_eq!(row(&store, account, peer, target), Some(false));
+}
+
+#[test]
+fn an_unpin_is_kept_so_an_older_pin_cannot_return() {
+    let (_dir, store, account, peer, targets) = fixture(1);
+    let target = targets[0];
+    apply(&store, account, peer, target, true, 2_000, 40);
+    apply(&store, account, peer, target, false, 3_000, 41);
+    assert_eq!(
+        apply(&store, account, peer, target, true, 2_500, 42),
+        PinOutcome::Older
+    );
+    assert_eq!(row(&store, account, peer, target), Some(false));
+}
+
+#[test]
+fn deleting_a_message_removes_its_pin() {
+    let (_dir, store, account, peer, targets) = fixture(1);
+    let target = targets[0];
+    apply(&store, account, peer, target, true, 2_000, 50);
+    let write = store.database().begin_write().unwrap();
+    write_tombstone_in_write(
+        &write,
+        account,
+        target,
+        Tombstone {
+            peer_account_id: peer,
+            author_account_id: account,
+            deleted_at_ms: 3_000,
+        },
+    )
+    .unwrap();
+    write.commit().unwrap();
+    assert_eq!(row(&store, account, peer, target), None);
+}
+
+#[test]
+fn clearing_a_conversation_removes_its_pins() {
+    let (_dir, store, account, peer, targets) = fixture(2);
+    for (index, target) in targets.iter().enumerate() {
+        apply(
+            &store,
+            account,
+            peer,
+            *target,
+            true,
+            2_000 + index as u64,
+            60 + index as u8,
+        );
+    }
+    store
+        .message_archive()
+        .clear_conversation_with_outcome_at(account, peer, 5_000)
+        .unwrap();
+    for target in targets {
+        assert_eq!(row(&store, account, peer, target), None);
+    }
+}
+
+#[test]
+fn the_pinned_page_is_newest_first_and_pages_by_cursor() {
+    let (_dir, store, account, peer, targets) = fixture(3);
+    for (index, target) in targets.iter().enumerate() {
+        apply(
+            &store,
+            account,
+            peer,
+            *target,
+            true,
+            1_000 + index as u64,
+            70 + index as u8,
+        );
+    }
+    let first = store
+        .message_archive()
+        .pinned_page(account, peer, None, 2)
+        .unwrap();
+    assert_eq!(first.pins.len(), 2);
+    assert_eq!(first.pins[0].0, targets[2]);
+    assert_eq!(first.pins[1].0, targets[1]);
+    let cursor = first.next.expect("another page");
+    let second = store
+        .message_archive()
+        .pinned_page(account, peer, Some(cursor), 2)
+        .unwrap();
+    assert_eq!(second.pins.len(), 1);
+    assert_eq!(second.pins[0].0, targets[0]);
+    assert_eq!(second.next, None);
+}
+
+#[test]
+fn a_pin_dated_ahead_is_clamped() {
+    let (_dir, store, account, peer, targets) = fixture(1);
+    let target = targets[0];
+    // The receive clamp is the caller's, as for a reaction; a later record
+    // still orders above the clamped one.
+    apply(&store, account, peer, target, true, 1_000, 80);
+    let held: ArchivedPin = store
+        .message_archive()
+        .pin(account, peer, target)
+        .unwrap()
+        .unwrap();
+    assert_eq!(held.changed_at_ms, 1_000);
+}

@@ -100,6 +100,7 @@ fn matches_subject(source: &crate::MessageArchiveHistoryEntry, semantic: Deliver
         // Conversation markers have no delivery subject. Their exact current
         // log sequence is the source binding; do not invent a message identity.
         MessageArchiveHistoryEntry::Read { .. } => true,
+        MessageArchiveHistoryEntry::Pin { target, .. } => *target == semantic,
     }
 }
 

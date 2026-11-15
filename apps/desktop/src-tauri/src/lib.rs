@@ -507,6 +507,8 @@ pub fn run() {
             commands::pending_sends_discard,
             commands::edit_direct_message,
             commands::react_to_direct_message,
+            commands::pin_direct_message,
+            commands::pinned_direct_messages,
             commands::send_dm_typing,
             commands::message_clock_notice,
             commands::delete_direct_message,
