@@ -13,7 +13,7 @@ import { stagePastedPiece } from "./composer-attachments.mjs";
 import { createDeadhandBackend, readDeadhandParams } from "./deadhand-backend.mjs";
 import { applyRestoreParams, createRestoreBackend, readRestoreParams } from "./restore-backend.mjs";
 import { createDirectMessageBackend } from "./dm-backend.mjs";
-import { BASE_TIME_MS } from "./ids.mjs";
+import { BASE_TIME_MS, previewAccountKey } from "./ids.mjs";
 import { createPairingBackend } from "./pairing-backend.mjs";
 import { createPendingSendsBackend } from "./pending-sends-backend.mjs";
 import { buildPreviewWorld } from "./scenarios.mjs";
@@ -107,7 +107,7 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
   const pendingSends = createPendingSendsBackend();
   const salvage = createSalvageBackend(world);
   if (world.salvage?.autoOffer === true) {
-    window.localStorage.setItem("hub.recovery.offer.v1", "pending");
+    window.localStorage.setItem(previewAccountKey("hub.recovery.offer.v1"), "pending");
   }
   // The device's app password and lock (test round 1, T30); `?lock=` picks where it starts.
   const appLock = createAppLockBackend({

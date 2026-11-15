@@ -7,7 +7,7 @@ import { accountId, categoryId, channelId, roleId, spaceId } from "./ids.mjs";
 
 export { createDirectMessageBackend } from "./dm-backend.mjs";
 export { MOCKUP_EXPERIENCES, MOCKUP_EXPERIENCE_KEYS } from "./fixtures/mockups.mjs";
-export { BASE_TIME_MS } from "./ids.mjs";
+export { BASE_TIME_MS, PREVIEW_SLOT, previewAccountKey } from "./ids.mjs";
 export { installPreviewBackend } from "./install-preview.mjs";
 export { createPairingBackend, PAIRING_SCRIPT_NAMES } from "./pairing-backend.mjs";
 export {

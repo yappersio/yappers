@@ -73,6 +73,10 @@ export function resolvePreviewScenario(name: string | null): PreviewScenarioName
 
 /** The fixtures' "now", where the preview's anchored clock starts. */
 export const BASE_TIME_MS: number;
+/** The preview world's one account slot. */
+export const PREVIEW_SLOT: string;
+/** `key` in the preview account's part of browser storage (`a.<slot>.<key>`). */
+export function previewAccountKey(key: string): string;
 
 /** What the preview backends start from for one scenario (opaque past these fields). */
 export interface PreviewWorld {

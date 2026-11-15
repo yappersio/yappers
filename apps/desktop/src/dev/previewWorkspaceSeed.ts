@@ -2,6 +2,7 @@ import { previewIds } from "../../e2e/preview/index.mjs";
 import { createWorkspaceDocument, workspaceStorageKey } from "../features/workspaces/state/persistence";
 import { applyPreset, chain } from "../features/workspaces/model/tree";
 import type { ConversationSource, WorkspaceSource } from "../features/workspaces/model/types";
+import { accountStorage } from "../shared/storage/scopedStorage";
 
 /** Explicit fixture routes only. Normal app sessions never import this module. */
 export function seedWorkspacePreview(scenario: string | null, locale: "en" | "tr") {
@@ -25,5 +26,5 @@ export function seedWorkspacePreview(scenario: string | null, locale: "en" | "tr
   workspace.focusedId = "window-1";
   workspace.root = chain(Object.keys(workspace.windows), "x");
   document.workspaces[workspace.id] = applyPreset(workspace, scenario === "workspaces-three" ? "master" : "balanced");
-  window.localStorage.setItem(workspaceStorageKey(previewIds.localAccountId), JSON.stringify(document));
+  accountStorage.setItem(workspaceStorageKey(previewIds.localAccountId), JSON.stringify(document));
 }
