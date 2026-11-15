@@ -4,6 +4,7 @@ use hub_core::{
     codec::CanonicalWireError,
     dm_history::{DecodedDmHistoryEntry, DmHistoryEntry},
     ids::DeviceId,
+    limits::ALLOWED_CLOCK_SKEW_MS,
     wire::ActivityDirection,
 };
 use hub_crypto::{DeviceKeyBundle, LocalMessageDirection, OsEntropy};
@@ -177,7 +178,8 @@ pub(super) async fn apply_entry(
                 entry.peer,
                 pin.target,
                 pin.pinned,
-                pin.changed_at_ms,
+                pin.changed_at_ms
+                    .min(now.saturating_add(ALLOWED_CLOCK_SKEW_MS)),
                 pin.pin_delivery_id,
                 pin.actor,
             )? == hub_store::PinOutcome::Applied

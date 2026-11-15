@@ -173,6 +173,30 @@ async fn a_new_action_is_stamped_after_the_row_it_replaces() {
 }
 
 #[tokio::test]
+async fn a_peer_s_pin_dated_ahead_is_clamped_to_the_allowed_skew() {
+    let fixture = Fixture::new().await;
+    fixture.receive_incoming("incoming", 80, 2_000).await;
+    let target = incoming_target(&fixture);
+    let sent_at = hub_core::time::unix_now_ms_saturating()
+        + hub_core::limits::ALLOWED_CLOCK_SKEW_MS
+        + 3_600_000;
+    peer_pin(&fixture, target, true, 110, sent_at).await;
+    let pin = fixture
+        .app
+        .store()
+        .message_archive()
+        .pin(
+            fixture.local_account_id(),
+            fixture.peer_account_id(),
+            target,
+        )
+        .unwrap()
+        .expect("the pin is stored with the clamped time");
+    assert!(pin.pinned);
+    assert!(pin.changed_at_ms < sent_at);
+}
+
+#[tokio::test]
 async fn a_pin_that_arrives_before_its_message_shows_once_the_message_does() {
     let fixture = Fixture::new().await;
     let target = DeliveryId::from_bytes([120; 16]);

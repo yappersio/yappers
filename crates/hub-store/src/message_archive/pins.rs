@@ -230,15 +230,17 @@ pub(super) fn remove_conversation_in_write(
     let targets: Vec<DeliveryId> = {
         let table = write.open_table(schema::MESSAGE_ARCHIVE_DM_PINS)?;
         let mut targets = Vec::new();
-        for row in table.iter()? {
+        for row in table.range(prefix.as_slice()..)? {
             let (key, _) = row?;
-            if key.value().starts_with(&prefix) {
-                targets.push(DeliveryId::from_bytes(
-                    key.value()[prefix.len()..]
-                        .try_into()
-                        .map_err(|_| MessageArchiveStoreError::Corrupt("DM pin key is invalid"))?,
-                ));
+            let key = key.value();
+            if !key.starts_with(&prefix) {
+                break;
             }
+            targets.push(DeliveryId::from_bytes(
+                key[prefix.len()..]
+                    .try_into()
+                    .map_err(|_| MessageArchiveStoreError::Corrupt("DM pin key is invalid"))?,
+            ));
         }
         targets
     };
@@ -249,7 +251,8 @@ pub(super) fn remove_conversation_in_write(
 }
 
 /// The newest-first page of pins in `(account, peer)`, by
-/// `(changed_at_ms, pin_delivery_id)` descending.
+/// `(changed_at_ms, pin_delivery_id)` descending. Walks the index backwards
+/// from the cursor, so a page reads only its own rows.
 pub fn pinned_page(
     store: &Store,
     account: AccountId,
@@ -264,12 +267,21 @@ pub fn pinned_page(
     let table = read.open_table(schema::MESSAGE_ARCHIVE_DM_PINNED_BY_TIME)?;
     let rows = read.open_table(schema::MESSAGE_ARCHIVE_DM_PINS)?;
     let prefix = conversation_prefix(account, peer);
+    let upper = match before {
+        Some(before) => index_key(account, peer, before.changed_at_ms, before.pin_delivery_id),
+        None => index_key(
+            account,
+            peer,
+            u64::MAX,
+            DeliveryId::from_bytes([u8::MAX; 16]),
+        ),
+    };
     let mut pins = Vec::with_capacity(limit);
     let mut next = None;
-    for row in table.iter()? {
+    for row in table.range(prefix.as_slice()..upper.as_slice())?.rev() {
         let (index, value) = row?;
         let index = index.value();
-        if !index.starts_with(&prefix) || index.len() != prefix.len() + 8 + 16 {
+        if index.len() != prefix.len() + 8 + 16 {
             continue;
         }
         let changed_at_ms = u64::from_be_bytes(
@@ -282,11 +294,6 @@ pub fn pinned_page(
                 .try_into()
                 .map_err(|_| MessageArchiveStoreError::Corrupt("DM pin index is invalid"))?,
         );
-        if before.is_some_and(|before| {
-            (changed_at_ms, pin_delivery_id) >= (before.changed_at_ms, before.pin_delivery_id)
-        }) {
-            continue;
-        }
         let target = DeliveryId::from_bytes(
             value
                 .value()
@@ -310,16 +317,16 @@ pub fn pinned_page(
             ));
         }
         pins.push((target, changed_at_ms, pin_delivery_id, pin.actor));
-    }
-    pins.sort_unstable_by(|left, right| (right.1, right.2).cmp(&(left.1, left.2)));
-    if pins.len() > limit {
-        pins.truncate(limit);
-        next = pins
-            .last()
-            .map(|(_, changed_at_ms, pin_delivery_id, _)| DmPinCursor {
-                changed_at_ms: *changed_at_ms,
-                pin_delivery_id: *pin_delivery_id,
-            });
+        if pins.len() == limit + 1 {
+            pins.truncate(limit);
+            next = pins
+                .last()
+                .map(|(_, changed_at_ms, pin_delivery_id, _)| DmPinCursor {
+                    changed_at_ms: *changed_at_ms,
+                    pin_delivery_id: *pin_delivery_id,
+                });
+            break;
+        }
     }
     Ok(DmPinnedPage { pins, next })
 }

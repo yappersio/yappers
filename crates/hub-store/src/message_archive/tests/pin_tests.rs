@@ -182,6 +182,9 @@ fn clearing_a_conversation_removes_its_pins() {
             60 + index as u8,
         );
     }
+    let other_peer = test_account(3);
+    let other_target = DeliveryId::from_bytes([90; 16]);
+    apply(&store, account, other_peer, other_target, true, 9_000, 90);
     store
         .message_archive()
         .clear_conversation_with_outcome_at(account, peer, 5_000)
@@ -189,6 +192,7 @@ fn clearing_a_conversation_removes_its_pins() {
     for target in targets {
         assert_eq!(row(&store, account, peer, target), None);
     }
+    assert_eq!(row(&store, account, other_peer, other_target), Some(true));
 }
 
 #[test]
@@ -203,6 +207,18 @@ fn the_pinned_page_is_newest_first_and_pages_by_cursor() {
             true,
             1_000 + index as u64,
             70 + index as u8,
+        );
+    }
+    let other_peer = test_account(3);
+    for index in 0_u8..3 {
+        apply(
+            &store,
+            account,
+            other_peer,
+            DeliveryId::from_bytes([90 + index; 16]),
+            true,
+            9_000 + u64::from(index),
+            90 + index,
         );
     }
     let first = store
