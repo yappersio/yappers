@@ -390,7 +390,7 @@
   color: var(--hub-text-tertiary);
 }
 
-/* Compatibility (guards/deprecations.ts, removed in P1B-z): a raw input,
+/* Compatibility (removed in P1B-z): a raw input,
    textarea or select passed straight into HubField gets the text-field look,
    so unmigrated forms keep working. */
 .hub-scope-field.hub-part-control > :is(input, textarea, select):not(.hub-has-part) {
@@ -1259,7 +1259,7 @@
   block-size: var(--hub-control-md);
   border-radius: var(--hub-radius-avatar);
 }
-/* Legacy (guards/deprecations.ts): the old panel reserved three controls. */
+/* Legacy: the old panel reserved three controls. */
 .hub-scope-skeleton.hub-part-item[data-legacy-shape="panel"] {
   min-block-size: calc(var(--hub-control-md) * 3);
 }
@@ -1664,7 +1664,7 @@
 .hub-scope-avatar.hub-part-root[data-size="2xl"] { inline-size: 56px; block-size: 56px; }
 .hub-scope-avatar.hub-part-root[data-size="3xl"] { inline-size: 80px; block-size: 80px; }
 .hub-scope-avatar.hub-part-root[data-size="stage"] { inline-size: 120px; block-size: 120px; }
-/* Legacy sizes (guards/deprecations.ts) keep their pre-rebuild boxes. */
+/* Legacy sizes keep their pre-rebuild boxes. */
 .hub-scope-avatar.hub-part-root[data-legacy-size="compact"] { inline-size: 36px; block-size: 36px; }
 .hub-scope-avatar.hub-part-root[data-legacy-size="default"] { inline-size: 44px; block-size: 44px; }
 .hub-scope-avatar.hub-part-root[data-legacy-size="large"] { inline-size: 48px; block-size: 48px; }

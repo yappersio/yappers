@@ -493,7 +493,7 @@ function FieldsSection({ copy, messages }: { copy: Copy; messages: Messages }) {
         </HubField>
       </Cell>
       <Cell title={copy.compatibility} wide>
-        {/* Pre-rebuild call shapes (guards/deprecations.ts): raw native children. */}
+        {/* Pre-rebuild call shapes: raw native children. */}
         <HubFieldGroup>
           <HubField label={copy.legacyName} hint={copy.legacyNameHint}>
             <input value={legacyName} onChange={(event) => setLegacyName(event.target.value)} data-testid="legacy-input" />
