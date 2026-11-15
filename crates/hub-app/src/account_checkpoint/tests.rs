@@ -709,6 +709,10 @@ fn a_device_does_not_rotate_past_a_checkpoint_it_cannot_read() {
     body.extend([0x02, 0x03, 0x00]);
     let unreadable = fixture.sibling_payload_operation(&mut sibling, 3, checkpoint_payload(body));
     fixture.deliver(3, std::slice::from_ref(&unreadable));
+    // A rotation would be due without the unreadable checkpoint: two events supersede the applied
+    // one even for the manifest's second-ranked device.
+    fixture.edit(device, "four");
+    fixture.edit(device, "five");
 
     let prepared = fixture.prepared();
     assert!(
