@@ -7883,10 +7883,11 @@ fn the_bounded_past_walk_answers_as_the_full_walk() {
     assert_bounded_past_agrees(&ownership, |_| {});
 }
 
-/// A chain whose sixth update is pruned to a stub: a fork at the fifth
-/// sequence, naming a deep record on a member's chain, has a depth far above
-/// the seventh update's. The full walk puts the fork in the seventh update's
-/// past through the stub, while the old depth-bounded walk answered false.
+/// An owner chain whose third update (its sequence 6) is pruned to a stub: a
+/// fork at sequence 5, naming a deep record on a member's chain, has a depth
+/// far above the fourth update's (sequence 7). The full walk puts the fork in
+/// the fourth update's past through the stub, while the old depth-bounded walk
+/// answered false.
 fn fork_below_stub_fixture() -> (
     Vec<GovernanceInput>,
     BTreeMap<RoomOperationId, crate::GovernanceStub>,
@@ -7919,7 +7920,7 @@ fn fork_below_stub_fixture() -> (
         previous = update;
     }
     // A deep record on another member's chain: the fork names it, so its
-    // depth is far above the owner chain's fifth update without naming a
+    // depth is far above the owner chain's fourth update without naming a
     // record ahead of its own chain position.
     let mut deep = member;
     for index in 0..10_u32 {
