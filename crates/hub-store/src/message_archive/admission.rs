@@ -936,6 +936,10 @@ fn require_same_message(
 }
 
 /// Seals `body` with this device's key as the record taking the archive's next sequence.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one sealed record binds its device, account, identity, body, usage, time and origin"
+)]
 fn seal_new_record(
     device: &DeviceKeyBundle,
     account_id: AccountId,

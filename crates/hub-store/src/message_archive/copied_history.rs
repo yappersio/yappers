@@ -130,7 +130,7 @@ fn prepare_copied_history_with(
                     source.account,
                     copied,
                     source.admitted_at_ms,
-                    message_origin(&message),
+                    message_origin(message),
                     entropy,
                 )?,
                 None => admission::prepare_copied_message(
@@ -139,7 +139,7 @@ fn prepare_copied_history_with(
                     source.account,
                     copied,
                     source.admitted_at_ms,
-                    message_origin(&message),
+                    message_origin(message),
                     entropy,
                 )?,
             };
