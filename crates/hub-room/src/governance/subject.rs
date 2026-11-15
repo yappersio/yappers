@@ -424,6 +424,9 @@ pub(crate) fn implied_subject_keys<'a>(
             if update.icon.is_some() {
                 writes.push(field_of(ChannelField::Icon)?);
             }
+            if update.ext.chat.is_some() {
+                writes.push(field_of(ChannelField::Chat)?);
+            }
             writes
         }
         Action::ChannelArchived(_) => vec![SubjectKey::ChannelArchived(channel?)],
@@ -765,7 +768,16 @@ fn holds_dot(graph: &Graph, node: NodeId, subject: SubjectId, other: NodeId) -> 
     };
     let other_record = &graph.nodes[other];
     let chain = graph.chains[other_record.chain].chain_ref;
-    holds(clock, chain, other_record.seq()).unwrap_or_else(|| graph.in_past(node, other))
+    match holds(clock, chain, other_record.seq()) {
+        Some(held) => held,
+        None => {
+            #[cfg(test)]
+            graph
+                .causal_fallbacks
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            graph.in_past(node, other)
+        }
+    }
 }
 
 /// Whether `clock` holds the dot `(chain, seq)`: `None` when a truncated

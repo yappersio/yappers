@@ -13,6 +13,7 @@ pub use channel_epoch_key_grant::{open_compact_key_grant, seal_compact_key_grant
 pub mod channel_key_epoch;
 pub mod channel_object;
 pub mod channel_object_grant;
+pub mod chat_lock_code;
 pub use channel_object_grant::{open_channel_object_key_grant, seal_channel_object_key_grant};
 pub use signing::verify_channel_object_key_grant_signature;
 mod canonical;
@@ -185,7 +186,8 @@ pub use signing::{
     verify_account_governance_request_signature, verify_audio_session_proof_signature,
     verify_catalog_page_signature, verify_catalog_request_signature,
     verify_checkpoint_attestation_signature, verify_current_carriage_proof_signature,
-    verify_device_operation, verify_device_route_signature, verify_friend_cancellation_signature,
+    verify_device_operation, verify_device_route_signature,
+    verify_dm_history_share_grant_signature, verify_friend_cancellation_signature,
     verify_friend_rejection_signature, verify_friend_request_signature,
     verify_hub_card_governance_bootstrap_anchor_signature,
     verify_hub_card_governance_bootstrap_page_signature, verify_hub_card_signature,

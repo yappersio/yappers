@@ -382,6 +382,151 @@ fn a_channel_is_created_with_an_icon_that_updates_set_and_clear() {
     assert_eq!(icon_of(lounge).as_deref(), Some("lute"));
 }
 
+/// #214: a voice chat must name a live voice channel and a live text channel
+/// of the Space; anything else is refused before anything is signed.
+#[test]
+fn setting_a_voice_chat_to_a_voice_or_missing_channel_is_refused_locally() {
+    let owner = TestAccount::create("wire3-voice-chat-owner");
+    let rooms = owner.app.scoped_rooms();
+    let device = owner.device();
+    let room_id = rooms
+        .create_space(device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    let everyone = [(
+        RoomChannelAccessGrantee::Everyone,
+        RoomChannelAccessMode::READ_WRITE,
+    )];
+    let voice = rooms
+        .create_channel_of_type(
+            device,
+            room_id,
+            "lounge",
+            RoomChannelType::VOICE,
+            None,
+            &everyone,
+            1_010,
+        )
+        .expect("create the voice channel");
+    let other_voice = rooms
+        .create_channel_of_type(
+            device,
+            room_id,
+            "studio",
+            RoomChannelType::VOICE,
+            None,
+            &everyone,
+            1_020,
+        )
+        .expect("create another voice channel");
+    let text = rooms
+        .create_channel_of_type(
+            device,
+            room_id,
+            "chat",
+            RoomChannelType::TEXT,
+            None,
+            &everyone,
+            1_030,
+        )
+        .expect("create the text channel");
+
+    rooms
+        .set_voice_channel_chat(device, room_id, voice, Some(text), 1_040)
+        .expect("pair the voice channel");
+    assert_eq!(
+        listed_channel(&owner, room_id, voice)
+            .expect("listed")
+            .chat_channel_id,
+        Some(text)
+    );
+    rooms
+        .set_voice_channel_chat(device, room_id, voice, None, 1_050)
+        .expect("clear the pairing");
+    assert_eq!(
+        listed_channel(&owner, room_id, voice)
+            .expect("listed")
+            .chat_channel_id,
+        None
+    );
+    for (channel, chat) in [
+        (voice, Some(other_voice)),
+        (voice, Some(RoomChannelId::from_bytes([0x55; 32]))),
+        (text, Some(text)),
+    ] {
+        assert!(
+            matches!(
+                rooms.set_voice_channel_chat(device, room_id, channel, chat, 1_060),
+                Err(ScopedRoomError::InvalidVoiceChatTarget)
+            ),
+            "{channel:?} {chat:?}"
+        );
+    }
+}
+
+/// #214: the channel list carries the effective chat on the voice channel
+/// and nothing on a text channel or once the named text channel is archived.
+#[test]
+fn the_channel_summary_names_the_effective_chat() {
+    let owner = TestAccount::create("wire3-voice-chat-summary");
+    let rooms = owner.app.scoped_rooms();
+    let device = owner.device();
+    let room_id = rooms
+        .create_space(device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    let everyone = [(
+        RoomChannelAccessGrantee::Everyone,
+        RoomChannelAccessMode::READ_WRITE,
+    )];
+    let voice = rooms
+        .create_channel_of_type(
+            device,
+            room_id,
+            "lounge",
+            RoomChannelType::VOICE,
+            None,
+            &everyone,
+            1_010,
+        )
+        .expect("create the voice channel");
+    let text = rooms
+        .create_channel_of_type(
+            device,
+            room_id,
+            "chat",
+            RoomChannelType::TEXT,
+            None,
+            &everyone,
+            1_020,
+        )
+        .expect("create the text channel");
+    assert_eq!(
+        listed_channel(&owner, room_id, text)
+            .expect("listed")
+            .chat_channel_id,
+        None
+    );
+    rooms
+        .set_voice_channel_chat(device, room_id, voice, Some(text), 1_030)
+        .expect("pair the voice channel");
+    assert_eq!(
+        listed_channel(&owner, room_id, voice)
+            .expect("listed")
+            .chat_channel_id,
+        Some(text)
+    );
+    rooms
+        .archive_channel(device, room_id, text, 1_040)
+        .expect("archive the text channel");
+    assert_eq!(
+        listed_channel(&owner, room_id, voice)
+            .expect("the voice channel stays listed")
+            .chat_channel_id,
+        None
+    );
+}
+
 #[test]
 fn a_member_without_the_permissions_neither_changes_nor_deletes_a_channel_or_the_space() {
     let owner = TestAccount::create("s41c-refused-owner");

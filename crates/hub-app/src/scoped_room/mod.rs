@@ -1110,6 +1110,10 @@ pub enum ScopedRoomError {
     /// -- checked before anything is signed.
     #[error(transparent)]
     ControlShape(#[from] hub_core::room_scoped_control::RoomScopedControlShapeError),
+    /// #214: a voice chat names no live voice channel and live text channel
+    /// of the Space, so there is nothing to pair.
+    #[error("a voice chat must name a live voice channel and a live text channel of its Space")]
+    InvalidVoiceChatTarget,
     /// ADR 0055 plan slice S42c: a reaction's emoji is not one grapheme
     /// cluster free of whitespace and control characters
     /// (`hub_core::channel_reaction::validate_reaction_emoji`).
@@ -3606,6 +3610,20 @@ impl ScopedRoomUseCases {
         self.author_text(device, room_id, channel_id, text, &[], None, None, now_ms)
     }
 
+    /// #220: [`Self::send_text`] with the text's references, byte ranges of
+    /// `text`.
+    pub fn send_text_with_refs(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        text: &str,
+        refs: &[TextRef],
+        now_ms: u64,
+    ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        self.author_text(device, room_id, channel_id, text, refs, None, None, now_ms)
+    }
+
     /// [`Self::send_text`] for a message answering the message
     /// `target_operation_id` creates in the same channel (test round 1,
     /// T20): the reference rides in the encrypted body after the payload.
@@ -3629,6 +3647,30 @@ impl ScopedRoomUseCases {
             text,
             &[],
             reply_to,
+            None,
+            now_ms,
+        )
+    }
+
+    /// #220: [`Self::send_reply`] with the text's references.
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_reply_with_refs(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        text: &str,
+        refs: &[TextRef],
+        target_operation_id: RoomOperationId,
+        now_ms: u64,
+    ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        self.author_text(
+            device,
+            room_id,
+            channel_id,
+            text,
+            refs,
+            Some(target_operation_id),
             None,
             now_ms,
         )

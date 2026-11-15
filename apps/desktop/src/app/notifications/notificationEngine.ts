@@ -65,7 +65,9 @@ export function createNotificationEngine(deps: NotificationEngineDeps): Notifica
       attention,
       deliver(delivery: Delivery | null, notice: Notice | null, event) {
         if (!active()) return;
-        if (event && deps.emit) {
+        // #173: a locked chat's news never enters the bell, but its content-free OS notice and
+        // sound still arrive. The host rewrites the notice again and drops a hidden entry's click.
+        if (event && deps.emit && notice?.locked !== true) {
           deps.emit(event, delivery, notice);
           return;
         }

@@ -224,6 +224,7 @@ mod export_context_tests {
                     Some("file".into()),
                     None,
                     Vec::new(),
+                    None,
                     selection,
                 )
                 .await

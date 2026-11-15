@@ -73,7 +73,8 @@ export type ScopedMessageContent =
   | { kind: "keyPending" }
   | { kind: "contentPending" }
   | { kind: "deleted" }
-  | { kind: "malformed" };
+  | { kind: "malformed" }
+  | { kind: "locked" };
 
 /**
  * `ScopedMessageDeliveryDto` (ADR 0055 plan slices M07e1 and M07e2, owner
@@ -184,6 +185,19 @@ export interface ScopedMessage {
   newcomer?: boolean;
   /** Set on backend projections; optimistic own-send rows may omit it. */
   roleMention?: boolean;
+  /** #173: the host says this message mentions the local account; kept on a locked page. */
+  mentionsMe?: boolean;
+  /** #220: stable references, spans in UTF-16 units of the shown text; absent when none. */
+  references?: ScopedMessageReference[];
+}
+
+export interface ScopedMessageReference {
+  start: number;
+  end: number;
+  kind: "channel" | "unknownChannel" | "member" | "role" | "unknownRole";
+  id?: string;
+  channelType?: "text" | "voice";
+  named?: boolean;
 }
 
 export function parseScopedMessageAttachment(value: unknown): ScopedMessageAttachment {
@@ -247,6 +261,7 @@ const SCOPED_MESSAGE_CONTENT_KINDS = [
   "contentPending",
   "deleted",
   "malformed",
+  "locked",
 ] as const;
 
 function parseScopedMessageContent(value: unknown): ScopedMessageContent {
@@ -377,6 +392,7 @@ function parseScopedMessageReview(value: unknown): ScopedMessageReview {
 export function parseScopedMessage(value: unknown): ScopedMessage {
   const message = record(value, "Scoped message");
   const received = Object.prototype.hasOwnProperty.call(message, "receivedAtMs");
+  const mentions = Object.prototype.hasOwnProperty.call(message, "mentionsMe");
   exactKeys(
     message,
     [
@@ -396,6 +412,8 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
       "review",
       "newcomer",
       "roleMention",
+      ...(mentions ? ["mentionsMe"] : []),
+      ...(Object.prototype.hasOwnProperty.call(message, "references") ? ["references"] : []),
     ],
     "Scoped message",
   );
@@ -417,6 +435,10 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
   assertBoolean(message.blockedAuthor, "blockedAuthor");
   assertBoolean(message.newcomer, "newcomer");
   assertBoolean(message.roleMention, "roleMention");
+  if (mentions) assertBoolean(message.mentionsMe, "mentionsMe");
+  const references = message.references === undefined
+    ? []
+    : array(message.references, "Scoped message references").map(parseScopedMessageReference);
   const replyTo = message.replyTo === null ? null : parseScopedMessageReply(message.replyTo);
   const review = message.review === null ? null : parseScopedMessageReview(message.review);
   return {
@@ -437,7 +459,38 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
     review,
     newcomer: message.newcomer,
     roleMention: message.roleMention,
+    ...(mentions ? { mentionsMe: message.mentionsMe === true } : {}),
+    ...(references.length > 0 ? { references } : {}),
   };
+}
+
+function parseScopedMessageReference(value: unknown): ScopedMessageReference {
+  const reference = record(value, "Scoped message reference");
+  exactKeys(
+    reference,
+    [
+      "start",
+      "end",
+      "kind",
+      ...("id" in reference ? ["id"] : []),
+      ...("channelType" in reference ? ["channelType"] : []),
+      ...("named" in reference ? ["named"] : []),
+    ],
+    "Scoped message reference",
+  );
+  assertSafeCount(reference.start, "Reference start");
+  assertSafeCount(reference.end, "Reference end");
+  assertClosedValue(
+    reference.kind,
+    ["channel", "unknownChannel", "member", "role", "unknownRole"],
+    "Reference kind",
+  );
+  if (reference.id !== undefined) assertNonEmptyString(reference.id, "Reference id");
+  if (reference.channelType !== undefined) {
+    assertClosedValue(reference.channelType, ["text", "voice"], "Reference channel type");
+  }
+  if (reference.named !== undefined) assertBoolean(reference.named, "Reference named");
+  return reference as unknown as ScopedMessageReference;
 }
 
 export function parseScopedMessageArray(value: unknown, field: string): ScopedMessage[] {

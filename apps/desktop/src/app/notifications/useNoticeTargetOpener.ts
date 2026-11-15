@@ -1,4 +1,6 @@
 import { groupInfo } from "../../bridge/groupsBridge";
+import { openChatLock } from "../../bridge/chatLockBridge";
+import { chatLockIsLocked, chatLockStore } from "../../features/chatLock/chatLockStore";
 import { groupDataSnapshot } from "../../features/groups/groupData";
 import { setChatMode } from "../../features/groups/chatPreferences";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
@@ -48,6 +50,25 @@ export function useNoticeTargetOpener(
         accountId,
         locked.current,
       );
+      // #173: a locked chat's click raises the host gate first; hidden entries arrive without a
+      // target from the host, so this is the visible-entry path.
+      const lockedKey = target.kind === "direct"
+        ? `dm:${target.peerAccountId}` as const
+        : target.kind === "channel"
+          ? `group:${target.spaceId}` as const
+          : null;
+      if (lockedKey !== null && chatLockIsLocked(lockedKey)) {
+        const openRoute = () => {
+          if (target.kind === "direct") latest.current.travelToPeer({ peerAccountId: target.peerAccountId });
+          else if (target.kind === "channel") latest.current.travelToSpace({ spaceId: target.spaceId, channelId: target.channelId });
+        };
+        void openChatLock({ reason: latest.current.messages.chatLock.nativeReason, usePassword: false })
+          .then((session) => {
+            chatLockStore.getState().applySession(session);
+            openRoute();
+          }, openRoute);
+        return "opened";
+      }
       if (target.kind === "channel" && !facts.locked && (groupDataSnapshot().groups.some(g => g.groupId === target.spaceId && g.textChannelId === target.channelId && !g.archived) || !facts.spaces?.some(s => s.spaceId === target.spaceId))) {
         const captured = currentSessions.getSnapshot();
         void groupInfo(target.spaceId).then(group => {

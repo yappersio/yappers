@@ -471,14 +471,17 @@ pub type RoomScopedObjectHaves = BoundedVec<ContentId, ROOM_SCOPED_SESSION_OBJEC
 
 /// P-PRESENCE-SCALE section 3: one account whose card a
 /// [`RoomScopedFrameKind::MemberCardsRequest`] asks for, the manifest
-/// generation of the card the asker holds (0 for none), and its profile
-/// revision.
+/// generation of the card the asker holds (0 for none), its profile revision
+/// and, since #150, the seal time of the invite on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RoomScopedWantedCard {
     pub account_id: AccountId,
     /// The manifest generation of the card the asker holds, 0 for none.
     pub held_manifest_generation: u32,
     pub held_revision: u64,
+    /// #150: the `sealed_at_ms` of the invite on the card the asker holds, 0
+    /// for none.
+    pub held_invite_sealed_at_ms: u64,
 }
 
 /// P-PRESENCE-SCALE section 3: the cards one

@@ -62,6 +62,7 @@ impl JoinerPairingState {
                     expires_at_ms: active.expires_at_ms,
                     replaced_previous_session: active.replaced_previous_session,
                 },
+                ActivePairingStage::Connecting => JoinerPairingSnapshot::Connecting { session_id },
                 ActivePairingStage::Comparing => {
                     let comparing = active
                         .comparing
@@ -130,6 +131,9 @@ pub(crate) enum JoinerPairingSnapshot {
         /// UI notice only; this is never part of signed pairing authority.
         replaced_previous_session: bool,
     },
+    Connecting {
+        session_id: String,
+    },
     Comparing {
         session_id: String,
         words: [String; 4],
@@ -178,6 +182,7 @@ impl fmt::Debug for JoinerPairingSnapshot {
                 .field("words", &"[REDACTED]")
                 .field("confirmed", confirmed)
                 .finish(),
+            Self::Connecting { .. } => formatter.write_str("Connecting"),
             Self::CatchingUp { .. } => formatter.write_str("CatchingUp"),
             Self::Installing { .. } => formatter.write_str("Installing"),
             Self::Cancelling { .. } => formatter.write_str("Cancelling"),
@@ -218,6 +223,9 @@ pub(crate) enum PairingFailureSnapshot {
     WordsMismatch,
     WordsRejected,
     WordsTimedOut,
+    InvitationEnded,
+    InvitationExpired,
+    InvitationUnreachable,
     Interrupted,
     /// 0.0.1 test #80: a device refused part of the catch-up; resuming retries it.
     SyncRefused,

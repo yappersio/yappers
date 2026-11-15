@@ -128,10 +128,10 @@ pub(super) struct Node {
     /// A checkpoint's recomputation at its causal frontier, once a judgment
     /// asked for it (P-SPACE-CHECKPOINTS): fixed, since its past is.
     pub(super) digest: OnceLock<CheckpointDigest>,
-    /// How many records and bytes a checkpoint's own causal past covers,
+    /// What a checkpoint's own causal past covers and the checkpoints in it,
     /// measured by its judgment even when it has no effect: what a later
-    /// checkpoint's due check subtracts.
-    pub(super) covered: OnceLock<(u64, u64)>,
+    /// checkpoint's due check subtracts and its "had seen" answers read.
+    pub(super) coverage: OnceLock<super::checkpoint::Coverage>,
 }
 
 impl Node {
@@ -300,6 +300,39 @@ pub(super) struct Graph {
     /// ([`super::subject::dominates`]), for the same tests.
     #[cfg(test)]
     pub(super) causal_tests: std::sync::atomic::AtomicU64,
+    /// Every truncated-clock test that had to walk the causal past instead
+    /// ([`Self::in_past`]), for the scale measurements.
+    #[cfg(test)]
+    pub(super) causal_fallbacks: std::sync::atomic::AtomicU64,
+    /// Every checkpoint this evaluator's latest-checkpoint rule looked at
+    /// across all checkpoint judgments, for the scale measurements.
+    #[cfg(test)]
+    pub(super) checkpoint_subject_scans: std::sync::atomic::AtomicU64,
+    /// Every subject clock this evaluator's drafted headers wrote truncated,
+    /// for the scale measurements.
+    #[cfg(test)]
+    pub(super) truncated_clocks: std::sync::atomic::AtomicU64,
+    /// The largest subject clock this evaluator's drafted headers wrote, for
+    /// the scale measurements.
+    #[cfg(test)]
+    pub(super) max_clock_entries: std::sync::atomic::AtomicU64,
+    /// Every full past `coverage_of` walked, for the scale measurements.
+    #[cfg(test)]
+    pub(super) coverage_walks: std::sync::atomic::AtomicU64,
+    /// Every record and stub those walks visited, for the scale measurements.
+    #[cfg(test)]
+    pub(super) coverage_walk_visits: std::sync::atomic::AtomicU64,
+    /// Every causal-past visit `reaches` made from `checkpoints_seen`, for
+    /// the scale measurements.
+    #[cfg(test)]
+    pub(super) checkpoint_reaches_visits: std::sync::atomic::AtomicU64,
+    /// Every checkpoint digest replay (`of_record` initialised), for the
+    /// scale measurements.
+    #[cfg(test)]
+    pub(super) digest_replays: std::sync::atomic::AtomicU64,
+    /// The nanoseconds those replays took, for the scale measurements.
+    #[cfg(test)]
+    pub(super) digest_replay_nanos: std::sync::atomic::AtomicU64,
     pub(super) nodes: Vec<Node>,
     pub(super) by_id: BTreeMap<RoomOperationId, NodeId>,
     pub(super) chains: Vec<Chain>,
@@ -516,7 +549,7 @@ impl Graph {
             verdict: GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new())),
             removed: false,
             digest: seeded_digest.map_or_else(OnceLock::new, OnceLock::from),
-            covered: OnceLock::new(),
+            coverage: OnceLock::new(),
         });
         self.by_id.insert(operation_id, node);
         let offered_link = match &self.nodes[node].action {
@@ -659,12 +692,30 @@ impl Graph {
         closure
     }
 
-    /// Takes `node` out of every index -- its id, its chain, its buckets, the
-    /// records it names and waits for -- as if it never arrived. Its slot
-    /// stays, reached by nothing. Every record naming it must go with it
+    /// Takes `nodes` out of every index -- their ids, chains, buckets, the
+    /// records they name and wait for -- as if they never arrived, sweeping
+    /// the waiting map once for the batch. Their slots stay, reached by
+    /// nothing. Every record naming one must go with it
     /// ([`Graph::namer_closure`]): no frontier, jump table or presence of a
     /// record staying reads it.
-    pub(super) fn remove(&mut self, node: NodeId) {
+    pub(super) fn remove(&mut self, nodes: &[NodeId]) {
+        let mut removed = BTreeSet::new();
+        let mut operation_ids = Vec::with_capacity(nodes.len());
+        for node in nodes {
+            operation_ids.push(self.remove_one(*node));
+            removed.insert(*node);
+        }
+        self.waiting.retain(|_, waiters| {
+            waiters.retain(|waiter| !removed.contains(waiter));
+            !waiters.is_empty()
+        });
+        for operation_id in operation_ids {
+            self.waiting.remove(&operation_id);
+        }
+    }
+
+    /// One node's part of [`Graph::remove`], returning its operation id.
+    fn remove_one(&mut self, node: NodeId) -> RoomOperationId {
         let operation_id = self.nodes[node].id();
         let offered_link = match &self.nodes[node].action {
             DecodedRoomScopedControlAction::OwnershipOffered(_) => self.nodes[node]
@@ -742,11 +793,6 @@ impl Graph {
                 }
             }
         }
-        self.waiting.retain(|_, waiters| {
-            waiters.retain(|waiter| *waiter != node);
-            !waiters.is_empty()
-        });
-        self.waiting.remove(&operation_id);
         for id in self.references(node) {
             if let Some(namers) = self.namers.get_mut(&id) {
                 namers.retain(|namer| *namer != node);
@@ -762,11 +808,13 @@ impl Graph {
         record.up = Vec::new();
         record.frontier = None;
         record.checkpoint_frontier = OnceLock::new();
+        record.coverage = OnceLock::new();
         record.restored_checkpoint_frontier = false;
         record.newest_losses = Vec::new();
         record.self_leaves_seen = Vec::new();
         record.self_denials_seen = Vec::new();
         record.verdict = GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new()));
+        operation_id
     }
 
     /// How many slots removed records hold ([`Graph::remove`]).
@@ -1527,14 +1575,42 @@ impl Graph {
 
     /// Whether `other` lies in `node`'s causal past in its own scope: the
     /// fallback for a truncated clock that omits `other`'s chain (erratum
-    /// E10), which walks until it meets `other` or runs out.
+    /// E10), walking only records deeper than `other`: one no deeper never
+    /// rests on it.
     pub(super) fn in_past(&self, node: NodeId, other: NodeId) -> bool {
+        let floor = self.nodes[other].depth;
+        if node == other || self.nodes[node].depth <= floor {
+            return false;
+        }
         let mut visited = BTreeSet::new();
         let mut stack = vec![node];
         while let Some(current) = stack.pop() {
             #[cfg(test)]
             self.ancestry_walk_visits
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if current == other && current != node {
+                return true;
+            }
+            if visited.insert(current) && (current == node || self.nodes[current].depth > floor) {
+                if self
+                    .stub_edges(current)
+                    .any(|stub| self.stub_holds(stub, other))
+                {
+                    return true;
+                }
+                stack.extend(self.walk_edges(current));
+            }
+        }
+        false
+    }
+
+    /// Test oracle for [`Graph::in_past`]: the full causal-past walk it ran
+    /// before the depth bound.
+    #[cfg(test)]
+    pub(super) fn in_past_oracle(&self, node: NodeId, other: NodeId) -> bool {
+        let mut visited = BTreeSet::new();
+        let mut stack = vec![node];
+        while let Some(current) = stack.pop() {
             if current == other && current != node {
                 return true;
             }

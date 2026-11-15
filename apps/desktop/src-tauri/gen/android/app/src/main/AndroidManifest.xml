@@ -12,6 +12,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- #3: the background connection keeps the node receiving messages and calls. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
+    <!-- FT-08: a running file transfer keeps the process alive in the background. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- #3: an incoming call rings full screen over the lock screen. -->
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
@@ -33,6 +35,9 @@
             android:foregroundServiceType="microphone|mediaPlayback" />
         <service android:name=".AndroidConnectionService" android:exported="false"
             android:foregroundServiceType="remoteMessaging" />
+        <!-- FT-08: a running upload or download while the app is in the background. -->
+        <service android:name=".AndroidTransferService" android:exported="false"
+            android:foregroundServiceType="dataSync" />
         <activity
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|fontScale|smallestScreenSize|screenLayout|uiMode"
             android:launchMode="singleTask"

@@ -1098,6 +1098,17 @@ impl Book {
             Some(Action::ChannelUpdated(update)) => update.icon.clone().flatten(),
             _ => creation.icon.clone(),
         };
+        // #214: the latest update that carries the chat decides it, set or
+        // cleared; the creation names none.
+        let chat = current(
+            ctx,
+            field(ChannelField::Chat),
+            |action| matches!(action, Action::ChannelUpdated(update) if update.ext.chat.is_some()),
+        )
+        .and_then(|node| match &graph.nodes[node].action {
+            Action::ChannelUpdated(update) => update.ext.chat.flatten(),
+            _ => None,
+        });
         let placement = current(ctx, field(ChannelField::Placement), |_| true).and_then(
             |placement| match &graph.nodes[placement].action {
                 Action::ChannelPlacementSet(set) => Some(ScopedChannelPlacement {
@@ -1118,6 +1129,7 @@ impl Book {
                 name,
                 topic,
                 icon,
+                chat,
                 channel_type: creation.channel_type,
                 archived,
             }),

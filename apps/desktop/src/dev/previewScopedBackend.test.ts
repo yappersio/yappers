@@ -220,7 +220,7 @@ describe("preview scoped backend reads", () => {
   });
   it('accepts a joining account history choice before membership exists',async()=>{
     installScenario('empty');
-    for(const history of ['last_7_days','last_30_days','all'] as const) {
+    for(const history of ['last_7_days','last_30_days','last_90_days','all'] as const) {
       await expect(scopedChooseJoinHistory(TOKYO,history)).resolves.toBeUndefined();
     }
   });

@@ -1,11 +1,16 @@
 //! Bounded pairing offer, QR payload, approver challenge, and public transcript bodies.
 
 mod comparison;
+mod invitation;
 mod proposal;
 mod targets;
 pub use comparison::{
     PairingComparisonCommit, PairingComparisonConfirm, PairingComparisonPending,
     PairingComparisonReveal,
+};
+pub use invitation::{
+    PairingInvitation, PairingInvitationAccepted, PairingInvitationOffer,
+    derive_pairing_offer_digest,
 };
 pub use proposal::{
     PAIRING_PROPOSAL_MAX_BYTES, PairingAuthorizationProposal, PairingProposalExtensions,
@@ -47,7 +52,7 @@ pub type PairingDirectAddresses =
     BoundedVec<BoundedString<DIRECT_ADDRESS_STRING_BYTES>, PAIRING_DIRECT_ADDRESSES>;
 pub type PairingRelayUrls = BoundedVec<BoundedString<RELAY_URL_BYTES>, PAIRING_RELAY_URLS>;
 
-#[derive(PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct PairingSessionSecret([u8; PAIRING_SESSION_SECRET_BYTES]);
 
 impl PairingSessionSecret {
@@ -84,7 +89,7 @@ pub struct PairingSessionOffer {
     pub initiator_nonce: PairingNonce,
 }
 
-#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairingQrPayload {
     pub version: WireVersion,
     pub offer: PairingSessionOffer,
@@ -228,7 +233,7 @@ impl std::fmt::Debug for PairingConfirmation {
 
 impl PairingSessionOffer {
     pub fn validate_shape(&self) -> Result<(), PairingShapeError> {
-        if self.mode != PairingMode::QR {
+        if !matches!(self.mode, PairingMode::QR | PairingMode::INVITATION) {
             return Err(PairingShapeError::UnknownMode(self.mode.code()));
         }
         if all_zero(self.session_id.as_bytes()) {
@@ -261,9 +266,28 @@ impl PairingSessionOffer {
 
 impl PairingQrPayload {
     pub fn validate_shape(&self) -> Result<(), PairingShapeError> {
+        self.validate_offer_shape()?;
+        if self.offer.mode != PairingMode::QR {
+            return Err(PairingShapeError::UnknownMode(self.offer.mode.code()));
+        }
+        Ok(())
+    }
+
+    /// The same payload carried in memory for either pairing mode (a `hubjoin:` invitation
+    /// never becomes `hubpair:` text).
+    pub fn validate_offer_shape(&self) -> Result<(), PairingShapeError> {
         self.offer.validate_shape()?;
         if all_zero(self.session_secret.as_bytes()) {
             return Err(PairingShapeError::ZeroSessionSecret);
+        }
+        Ok(())
+    }
+
+    /// Whether this in-memory payload belongs to `mode`.
+    pub fn validate_for_mode(&self, mode: PairingMode) -> Result<(), PairingShapeError> {
+        self.validate_offer_shape()?;
+        if self.offer.mode != mode {
+            return Err(PairingShapeError::UnknownMode(self.offer.mode.code()));
         }
         Ok(())
     }
@@ -345,7 +369,7 @@ impl PairingApproverChallenge {
     fn validate_shape_without_authority(&self) -> Result<(), PairingShapeError> {
         self.known_slot_targets()
             .map_err(|_| PairingShapeError::AuthorizationTranscriptMismatch)?;
-        if self.mode != PairingMode::QR {
+        if !matches!(self.mode, PairingMode::QR | PairingMode::INVITATION) {
             return Err(PairingShapeError::UnknownMode(self.mode.code()));
         }
         if all_zero(self.session_id.as_bytes()) {
@@ -681,6 +705,8 @@ pub enum PairingShapeError {
     InvalidStableDeviceProof,
     #[error("pairing authorization initial route is invalid")]
     InvalidInitialRoute,
+    #[error("pairing invitation acknowledgement does not match its offer")]
+    InvitationAckMismatch,
     #[error("pairing authorization proposal does not match the transcript")]
     AuthorizationTranscriptMismatch,
     #[error("pairing offer must contain at least one route")]

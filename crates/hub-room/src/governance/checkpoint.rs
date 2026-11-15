@@ -222,10 +222,22 @@ pub(super) fn unresolved_stub(graph: &Graph, node: NodeId) -> Option<RoomOperati
 /// The checkpoint record `node`'s digest: its causal past in its scope.
 pub(super) fn of_record(graph: &Graph, node: NodeId) -> &CheckpointDigest {
     graph.nodes[node].digest.get_or_init(|| {
+        #[cfg(test)]
+        graph
+            .digest_replays
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(test)]
+        let started = std::time::Instant::now();
         graph.checkpoint_frontier(node);
         let record = &graph.nodes[node];
         let (covered, stub_ids) = covered_with_stubs(graph, &[node], false);
-        digest(graph, record.body().scope, &covered, &stub_ids)
+        let digest = digest(graph, record.body().scope, &covered, &stub_ids);
+        #[cfg(test)]
+        graph.digest_replay_nanos.fetch_add(
+            started.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        digest
     })
 }
 
@@ -310,43 +322,82 @@ fn coverage(
     (records, covered_bytes, chains, root)
 }
 
-/// What a checkpoint's own causal past covers.
+/// What a checkpoint's own causal past covers, measured once and kept.
+#[derive(Clone, Debug)]
 pub(super) struct Coverage {
-    records: u64,
-    bytes: u64,
-    chains: u32,
-    root: [u8; 32],
+    pub(super) records: u64,
+    pub(super) bytes: u64,
+    pub(super) chains: u32,
+    pub(super) root: [u8; 32],
+    /// The checkpoints of this record's scope in its own causal past, by id,
+    /// ascending; `None` when the walk met a stub or the counts came from a
+    /// restored boundary: then the pairwise walk decides.
+    pub(super) seen: Option<Vec<RoomOperationId>>,
 }
 
-/// Measures `node`'s own causal past, taking a restored boundary's counts
-/// when this device verified it before.
-pub(super) fn coverage_of(
-    graph: &Graph,
-    node: NodeId,
-    action: &RoomGovernanceCheckpointAction,
-) -> Coverage {
-    let (records, bytes, chains, root) = if restored_boundary_matches(graph, node, action) {
-        let digest = graph.nodes[node]
-            .digest
-            .get()
-            .expect("verified restored boundary");
-        (
-            digest.covered_records,
-            digest.covered_bytes,
-            digest.covered_chains,
-            digest.covered_root,
-        )
-    } else {
-        let (covered, stubs) = covered_with_stubs(graph, &[node], false);
-        coverage(graph, &covered, &stubs)
-    };
-    let _ = graph.nodes[node].covered.set((records, bytes));
+/// Measures `node`'s own causal past and the checkpoints in it.
+fn measure_coverage(graph: &Graph, node: NodeId) -> Coverage {
+    #[cfg(test)]
+    graph
+        .coverage_walks
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let (covered, stubs) = covered_with_stubs(graph, &[node], false);
+    #[cfg(test)]
+    graph.coverage_walk_visits.fetch_add(
+        (covered.len() as u64).saturating_add(stubs.len() as u64),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    let (records, bytes, chains, root) = coverage(graph, &covered, &stubs);
+    let seen = stubs.is_empty().then(|| {
+        let scope = graph.nodes[node].body().scope;
+        let mut seen: Vec<RoomOperationId> = covered
+            .iter()
+            .filter_map(|member| {
+                let record = &graph.nodes[*member];
+                (matches!(record.action, Action::GovernanceCheckpoint(_))
+                    && record.body().scope == scope)
+                    .then(|| record.id())
+            })
+            .collect();
+        seen.sort_unstable();
+        seen
+    });
     Coverage {
         records,
         bytes,
         chains,
         root,
+        seen,
     }
+}
+
+/// Measures `node`'s own causal past, taking a restored boundary's counts
+/// when this device verified it before; kept once measured.
+pub(super) fn coverage_of(
+    graph: &Graph,
+    node: NodeId,
+    action: &RoomGovernanceCheckpointAction,
+) -> Coverage {
+    if let Some(coverage) = graph.nodes[node].coverage.get() {
+        return coverage.clone();
+    }
+    let coverage = if restored_boundary_matches(graph, node, action) {
+        let digest = graph.nodes[node]
+            .digest
+            .get()
+            .expect("verified restored boundary");
+        Coverage {
+            records: digest.covered_records,
+            bytes: digest.covered_bytes,
+            chains: digest.covered_chains,
+            root: digest.covered_root,
+            seen: None,
+        }
+    } else {
+        measure_coverage(graph, node)
+    };
+    let _ = graph.nodes[node].coverage.set(coverage.clone());
+    coverage
 }
 
 /// Whether `coverage` lies a due number of records or bytes above `base`.
@@ -395,16 +446,16 @@ pub(super) fn due_bases(
 /// How many records and bytes `node`'s own causal past covers, from its
 /// judgment, its digest, or measured now without replaying its governance.
 pub(super) fn covered_counts(graph: &Graph, node: NodeId) -> (u64, u64) {
-    if let Some(counts) = graph.nodes[node].covered.get() {
-        return *counts;
+    if let Some(coverage) = graph.nodes[node].coverage.get() {
+        return (coverage.records, coverage.bytes);
     }
     if let Some(digest) = graph.nodes[node].digest.get() {
         return (digest.covered_records, digest.covered_bytes);
     }
-    let (covered, stubs) = covered_with_stubs(graph, &[node], false);
-    let (records, bytes, _, _) = coverage(graph, &covered, &stubs);
-    let _ = graph.nodes[node].covered.set((records, bytes));
-    (records, bytes)
+    let coverage = measure_coverage(graph, node);
+    let counts = (coverage.records, coverage.bytes);
+    let _ = graph.nodes[node].coverage.set(coverage);
+    counts
 }
 
 /// How many checkpoint digests a graph keeps by covered root.

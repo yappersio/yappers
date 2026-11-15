@@ -29,6 +29,10 @@ pub(crate) fn install() {
     });
 }
 
+/// The longest panic payload a record keeps: a payload is free text, and a
+/// panic that formats a whole buffer must not fill the log.
+const MAX_PANIC_PAYLOAD_CHARS: usize = 512;
+
 /// Spawns `work` on the async runtime and writes a panic it ends with to the
 /// log. A task nobody joins must not die silently.
 pub(crate) fn spawn_logged<F, T>(work: F)
@@ -40,8 +44,8 @@ where
         if let Err(error) = tokio::spawn(work).await {
             if error.is_panic() {
                 let payload = error.into_panic();
-                let message = panic_message(payload.as_ref());
-                tracing::error!("a background task panicked: {}", redact_secrets(message));
+                let message = redact_secrets(panic_message(payload.as_ref()));
+                tracing::error!("a background task panicked: {}", truncate_payload(&message));
             } else {
                 tracing::warn!("a background task ended without finishing");
             }
@@ -60,8 +64,8 @@ where
         if let Err(error) = tokio::task::spawn_blocking(work).await {
             if error.is_panic() {
                 let payload = error.into_panic();
-                let message = panic_message(payload.as_ref());
-                tracing::error!("a background task panicked: {}", redact_secrets(message));
+                let message = redact_secrets(panic_message(payload.as_ref()));
+                tracing::error!("a background task panicked: {}", truncate_payload(&message));
             } else {
                 tracing::warn!("a background task ended without finishing");
             }
@@ -87,11 +91,16 @@ fn record(info: &PanicHookInfo<'_>) {
     );
     let record = format!(
         "panic at {location}: {}\nbacktrace:\n{}",
-        panic_message(info.payload()),
+        truncate_payload(&redact_secrets(panic_message(info.payload()))),
         Backtrace::force_capture()
     );
     tracing::error!("{}", redact_secrets(&record));
     IN_HOOK.with(|in_hook| in_hook.set(false));
+}
+
+/// `text` cut to [`MAX_PANIC_PAYLOAD_CHARS`], on a character boundary.
+fn truncate_payload(text: &str) -> String {
+    text.chars().take(MAX_PANIC_PAYLOAD_CHARS).collect()
 }
 
 /// A panic payload's message; a payload that is not a string says so.
@@ -108,7 +117,9 @@ mod tests {
     use super::*;
 
     /// N7: an ordinary panic writes its message, location and backtrace, with
-    /// a secret-shaped payload value redacted.
+    /// a secret-shaped payload value redacted, and a payload of free text is
+    /// cut to 512 characters after redaction while the location and backtrace
+    /// stay.
     #[test]
     fn the_panic_hook_writes_a_redacted_record() {
         crate::log_capture::install();
@@ -117,11 +128,23 @@ mod tests {
         let panic = std::panic::catch_unwind(|| panic!("probe password=SuperSecret123"));
         assert!(panic.is_err());
 
+        let long = "é".repeat(5_000);
+        let panic = std::panic::catch_unwind(|| panic!("{long}"));
+        assert!(panic.is_err());
+
         let logs = crate::log_capture::recent_logs();
         assert!(logs.contains("panic at"), "{logs}");
         assert!(logs.contains("crash_capture.rs"), "{logs}");
         assert!(logs.contains("backtrace:"), "{logs}");
         assert!(logs.contains("password=[redacted]"), "{logs}");
         assert!(!logs.contains("SuperSecret123"), "{logs}");
+        assert!(
+            logs.contains(&"é".repeat(MAX_PANIC_PAYLOAD_CHARS)),
+            "{logs}"
+        );
+        assert!(
+            !logs.contains(&"é".repeat(MAX_PANIC_PAYLOAD_CHARS + 1)),
+            "the payload was not cut to {MAX_PANIC_PAYLOAD_CHARS} characters"
+        );
     }
 }

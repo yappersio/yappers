@@ -427,6 +427,7 @@ fn build_vectors() -> GoldenVectors {
                 account_id: AccountId::from_bytes(id(3)),
                 held_manifest_generation: 1,
                 held_revision: 7,
+                held_invite_sealed_at_ms: 0,
             }])
             .unwrap(),
         },

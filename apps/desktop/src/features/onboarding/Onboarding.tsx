@@ -15,11 +15,18 @@ import {
   commandErrorCode,
   resumeDevicePairing,
   startDevicePairing,
+  startDevicePairingFromCode,
   type AppSnapshot,
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
+import { HubField } from "../../shared/ui/primitive/HubField";
+import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
+import { MobileQrScanButton } from "../../mobile/MobileQrScanButton";
+import { IOSQrScanButton } from "../../shared/platform/IOSQrScanButton";
+import { canScanQr } from "../../shared/platform/canScanQr";
+import { classifyScannedQr } from "../../mobile/qrScanModel";
 import { ImportFlow } from "./import/ImportFlow";
 import type { UninitializedOnboardingStage } from "./model/deriveStage";
 import { OnboardingCard, setOnboardingPath } from "./OnboardingCard";
@@ -49,6 +56,8 @@ export function Onboarding({
   const copy = messages.onboarding;
   const [pending, setPending] = useState<Pending>(null);
   const [error, setError] = useState<string | null>(null);
+  const [reverse, setReverse] = useState<"scan" | "manual" | null>(null);
+  const [otherCode, setOtherCode] = useState("");
   const createTitleId = useId();
   const existingTitleId = useId();
   const mounted = useRef(true);
@@ -103,6 +112,41 @@ export function Onboarding({
     }
   }
 
+  function choosePairing() {
+    if (canScanQr()) {
+      setOnboardingPath("pair");
+      setError(null);
+      setReverse("scan");
+      return;
+    }
+    void startPairing();
+  }
+
+  async function startPairingFromCode(code: string) {
+    setOnboardingPath("pair");
+    const token = requestToken.current + 1;
+    requestToken.current = token;
+    setPending("pair");
+    setError(null);
+    try {
+      const snapshot = await startDevicePairingFromCode(code);
+      if (mounted.current && token === requestToken.current) {
+        setReverse(null);
+        setOtherCode("");
+        onImported(snapshot);
+        onReturnToEntry();
+      }
+    } catch (cause) {
+      if (mounted.current && token === requestToken.current) {
+        setError(copy.error(commandErrorCode(cause)));
+      }
+    } finally {
+      if (mounted.current && token === requestToken.current) {
+        setPending(null);
+      }
+    }
+  }
+
   /** Runs a command on the current pairing session; its answer counts only for that session. */
   async function onSession(
     command: (session: string) => Promise<AppSnapshot>,
@@ -129,6 +173,76 @@ export function Onboarding({
     }
   }
 
+  if (reverse !== null) {
+    const busy = pending !== null;
+    return (
+      <OnboardingCard
+        step="account"
+        path="pair"
+        title={copy.pairDeviceHeading}
+        lead={<p>{copy.scanCodeStep}</p>}
+        back={{
+          label: copy.backToExperience,
+          onBack: () => {
+            setReverse(null);
+            setOtherCode("");
+          },
+          disabled: busy,
+        }}
+        feedback={
+          error !== null ? (
+            <HubCallout tone="danger" title={copy.entryFailed} role="alert">
+              {error}
+            </HubCallout>
+          ) : undefined
+        }
+        feedbackLines={3}
+      >
+        <MobileQrScanButton
+          autoStart
+          primary
+          kind="join"
+          targetKey="onboarding-join"
+          disabled={busy}
+          onValue={(value) => void startPairingFromCode(value)}
+        />
+        <IOSQrScanButton
+          autoStart
+          primary
+          kind="join"
+          targetKey="onboarding-join"
+          disabled={busy}
+          onValue={(value) => void startPairingFromCode(value)}
+        />
+        {reverse === "manual" || !canScanQr() ? (
+          <HubField label={copy.enterOtherCode}>
+            <HubTextArea
+              value={otherCode}
+              readOnly={busy}
+              rowsMin={2}
+              rowsMax={4}
+              autoCapitalize="none"
+              onChange={(event) => {
+                const next = event.target.value;
+                setOtherCode(next);
+                if (classifyScannedQr(next, "join") !== null) {
+                  void startPairingFromCode(next.trim());
+                }
+              }}
+            />
+          </HubField>
+        ) : (
+          <HubButton type="button" disabled={busy} onClick={() => setReverse("manual")}>
+            {copy.enterOtherCode}
+          </HubButton>
+        )}
+        <HubButton type="button" disabled={busy} onClick={() => { setReverse(null); void startPairing(); }}>
+          {copy.showCodeInstead}
+        </HubButton>
+      </OnboardingCard>
+    );
+  }
+
   if (isPairingStage(stage)) {
     return (
       <PairingFlow
@@ -143,6 +257,7 @@ export function Onboarding({
             .then(onImported)
             .catch((cause: unknown) => setError(copy.error(commandErrorCode(cause))));
         }}
+        onStartFromCode={(code) => void startPairingFromCode(code)}
       />
     );
   }
@@ -251,7 +366,7 @@ export function Onboarding({
               icon={<Link2 aria-hidden="true" size={18} />}
               busy={pending === "pair"}
               disabled={busy}
-              onClick={() => void startPairing()}
+              onClick={choosePairing}
             >
               {copy.pairThisDevice}
             </HubButton>

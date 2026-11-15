@@ -113,6 +113,38 @@ export const MESSAGES_SCENARIOS = [
     { kind: "wait-for", selector: '.mobile-emoji-sheet [data-scope="emoji-picker"][data-state="ready"]' },
     { kind: "click", role: "button", nameKey: "composer.emojiRecent" },
   ] },
+  // #173: the Locked chats toggle (a locked Aiko has moved out of the list), the gate's password
+  // dialog, the Locked view and its settings, in every look.
+  { id: "chat-lock-list", world: "default", route: "/messages", steps: [{ kind: "wait", ms: 900 }] },
+  { id: "chat-lock-gate", world: "default", route: "/messages", steps: [
+    { kind: "wait", ms: 900 },
+    { kind: "click-target", selector: "[data-chat-lock-toggle]" },
+    { kind: "wait-for", selector: 'input[autocomplete="current-password"]' },
+  ] },
+  { id: "chat-lock-view", world: "default", route: "/messages", steps: [
+    { kind: "wait", ms: 900 },
+    { kind: "click-target", selector: "[data-chat-lock-toggle]" },
+    { kind: "wait-for", selector: "[data-chat-lock-close]" },
+    { kind: "wait", ms: 400 },
+  ] },
+  { id: "chat-lock-settings", world: "default", route: "/messages", steps: [
+    { kind: "wait", ms: 900 },
+    { kind: "click-target", selector: "[data-chat-lock-toggle]" },
+    { kind: "wait-for", selector: "[data-chat-lock-settings]" },
+    { kind: "click-target", selector: "[data-chat-lock-settings]" },
+    { kind: "wait-for", selector: ".chat-lock-settings" },
+  ] },
+  // #173 B4: a locked chat's own route, with the session closed, raises the gate surface.
+  { id: "chat-lock-chat-gate", world: "default", route: aiko, steps: [{ kind: "wait", ms: 900 }] },
+  { id: "chat-lock-hidden", world: "default", route: "/messages", steps: [
+    { kind: "wait", ms: 900 },
+    // Desktop has the field in the list; the phone opens it from the search icon first.
+    { kind: "click-target", selector: '[data-mobile-action="search"], input[type="search"]' },
+    { kind: "wait-for", selector: 'input[type="search"]' },
+    { kind: "fill", selector: 'input[type="search"]', value: "kilit-1234" },
+    { kind: "key", key: "Enter" },
+    { kind: "wait-for", selector: "[data-chat-lock-close]" },
+  ] },
   { id: "messages-chooser", world: "default", route: "/messages" },
   { id: "messages-no-friends", world: "empty", route: "/messages" },
   { id: "messages-classic", world: "default", route: aiko },

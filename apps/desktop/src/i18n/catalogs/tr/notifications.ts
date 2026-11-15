@@ -28,6 +28,10 @@ export const notificationsMessages: MessageCatalog["notifications"] = {
   mobileOpenSystemSettings: "Android ayarlarını aç",
 
   mobileCallChannelName: "Gelen aramalar",
+  mobileTransferChannel: "Dosya aktarımları",
+  mobileTransferTitle: "Dosyalar aktarılıyor",
+  mobileTransferBody: (count: string): string =>
+    count === "1" ? "1 aktarım sürüyor" : `${count} aktarım sürüyor`,
   backgroundConnection: "Arka planda bağlı kal",
   backgroundConnectionDescription: "Yappers arka plandayken mesajlar daha hızlı gelir. Sürekli bir bildirim gösterir ve daha fazla pil kullanır.",
   batteryOptimized: "Android, pil tasarrufu için Yappers'ı arka planda durdurabilir.",

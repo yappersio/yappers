@@ -570,6 +570,7 @@ pub(super) fn write_tombstone_in_write(
             target,
         },
     )?;
+    super::pins::remove_target_in_write(write, account_id, tombstone.peer_account_id, target)?;
     super::pending_cleanup::enqueue_in_write(write, account_id, target)?;
     Ok(())
 }

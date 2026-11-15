@@ -28,6 +28,17 @@ fn hex(value: &str) -> Vec<u8> {
         .collect()
 }
 
+fn pin_vector(name: &str) -> Vec<u8> {
+    let value = include_str!("../../../testdata/wire-v1/dm-pin-vectors.txt")
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix(name)
+                .and_then(|rest| rest.strip_prefix('='))
+        })
+        .unwrap();
+    hex(value)
+}
+
 fn hello(head_seq: u64) -> DmHistoryHello {
     DmHistoryHello {
         version: WireVersion::new(),
@@ -181,6 +192,44 @@ fn read(seq: u64) -> DmHistoryEntry {
     )
 }
 
+/// #142: prints the pin friend-packet and history vectors.
+#[test]
+#[ignore = "manual golden fixture regeneration"]
+fn print_dm_pin_vectors() {
+    use hub_core::direct_message::DirectMessagePin;
+
+    let hex = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    for (name, pinned) in [("pin.pinned", true), ("pin.unpinned", false)] {
+        let pin = DirectMessagePin {
+            version: WireVersion::new(),
+            target: DeliveryId::from_bytes([0x05; 16]),
+            pinned,
+            ext: Default::default(),
+        };
+        println!("{name}={}", hex(&encode_canonical_body(&pin).unwrap()));
+    }
+    let pin = DmHistoryPin {
+        target: DeliveryId::from_bytes([0x05; 16]),
+        pin_delivery_id: DeliveryId::from_bytes([0x06; 16]),
+        actor: peer(),
+        pinned: true,
+        changed_at_ms: 1_700_000_000_000,
+        ext: Default::default(),
+    };
+    println!("history.pin={}", hex(&encode_canonical_body(&pin).unwrap()));
+    let entry = entry(8, DecodedDmHistoryEntry::Pin(pin));
+    assert_eq!(entry.kind, DmHistoryEntryKind::PIN);
+    println!(
+        "history.entry_pin={}",
+        hex(&postcard::to_allocvec(&entry).unwrap())
+    );
+}
+
 fn every_entry() -> Vec<DmHistoryEntry> {
     vec![
         message(1, 5),
@@ -217,6 +266,45 @@ fn every_entry() -> Vec<DmHistoryEntry> {
             }),
         ),
     ]
+}
+
+/// #142: a history pin is even kind 10; an older sibling of a kind it does
+/// not know keeps the row as received and its page cursor moves past it.
+#[test]
+fn a_history_pin_entry_is_kind_ten_and_a_reader_without_it_moves_past() {
+    assert_eq!(DmHistoryEntryKind::PIN.code(), 10);
+    assert_eq!(DmHistoryEntryKind::PIN.code() % 2, 0);
+    let pin = DmHistoryPin {
+        target: DeliveryId::from_bytes([0x05; 16]),
+        pin_delivery_id: DeliveryId::from_bytes([0x06; 16]),
+        actor: peer(),
+        pinned: true,
+        changed_at_ms: 1_700_000_000_000,
+        ext: Default::default(),
+    };
+    assert_eq!(
+        encode_canonical_body(&pin).unwrap(),
+        pin_vector("history.pin")
+    );
+    let row = entry(8, DecodedDmHistoryEntry::Pin(pin.clone()));
+    assert_eq!(row.kind, DmHistoryEntryKind::PIN);
+    assert_eq!(
+        postcard::to_allocvec(&row).unwrap(),
+        pin_vector("history.entry_pin")
+    );
+    assert_eq!(row.decode().unwrap(), DecodedDmHistoryEntry::Pin(pin));
+    row.validate_shape().unwrap();
+
+    // A kind this build does not know, even as 10 is, keeps its bytes and
+    // still pages the cursor past it.
+    let unknown_kind = postcard::from_bytes::<DmHistoryEntryKind>(&[12]).unwrap();
+    let elsewhere = raw_entry(9, peer(), unknown_kind, vec![1, 2, 3]);
+    assert!(matches!(
+        elsewhere.decode(),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(12)))
+    ));
+    elsewhere.validate_shape().unwrap();
+    page(vec![row, elsewhere], 9, 9).validate_shape().unwrap();
 }
 
 /// Frame header: magic, wire version 1, the message type, no flags, the body

@@ -43,6 +43,8 @@ export type { ScopedOperationResponse, ScopedOperationsResponse };
 export interface ScopedMessagePageResponse {
   messages: ScopedMessage[];
   nextCursor: string | null;
+  /** #173: the group is locked and the Locked chats session is closed. */
+  locked?: boolean;
   /**
    * B5/P2: the cursor a following `scopedChannelMessagesAfter` starts from: the newest message
    * shown plus the channel's change counter at this read. Absent on an older page.
@@ -60,6 +62,8 @@ export interface ScopedMessagesAroundResponse {
   messages: ScopedMessage[];
   nextCursor: string | null;
   hasNewer: boolean;
+  /** #173: the group is locked and the Locked chats session is closed. */
+  locked?: boolean;
 }
 
 export interface ScopedMessageSentResponse {
@@ -105,11 +109,13 @@ function parseScopedMessagePageResponse(value: unknown): ScopedMessagePageRespon
     [
       "messages",
       "nextCursor",
+      "locked",
       ...(hasAfterCursor ? ["afterCursor"] : []),
       ...(hasGap ? ["gap"] : []),
     ],
     "Scoped message page response",
   );
+  assertBoolean(response.locked, "Scoped message page locked");
   const messages = parseScopedMessageArray(response.messages, "Scoped message page messages");
   if (response.nextCursor !== null) {
     assertScopedCursor(response.nextCursor, "nextCursor");
@@ -122,13 +128,19 @@ function parseScopedMessagePageResponse(value: unknown): ScopedMessagePageRespon
   return {
     messages,
     nextCursor: response.nextCursor as string | null,
+    locked: response.locked === true,
     ...(afterCursor === null ? {} : { afterCursor }),
   };
 }
 
 function parseScopedMessagesAroundResponse(value: unknown): ScopedMessagesAroundResponse {
   const response = record(value, "Scoped messages around response");
-  exactKeys(response, ["messages", "nextCursor", "hasNewer"], "Scoped messages around response");
+  exactKeys(
+    response,
+    ["messages", "nextCursor", "hasNewer", "locked"],
+    "Scoped messages around response",
+  );
+  assertBoolean(response.locked, "Scoped messages around locked");
   const messages = parseScopedMessageArray(response.messages, "Scoped messages around messages");
   if (response.nextCursor !== null) {
     assertScopedCursor(response.nextCursor, "nextCursor");
@@ -138,6 +150,7 @@ function parseScopedMessagesAroundResponse(value: unknown): ScopedMessagesAround
     messages,
     nextCursor: response.nextCursor as string | null,
     hasNewer: response.hasNewer,
+    locked: response.locked === true,
   };
 }
 
@@ -238,6 +251,7 @@ export async function scopedChannelMessagesAfter(
     [
       "messages",
       "nextCursor",
+      "locked",
       ...(hasAfterCursor ? ["afterCursor"] : []),
       ...(gap ? ["gap"] : []),
     ],
@@ -290,6 +304,7 @@ export async function scopedSendMessage(
   text: string,
   replyTo: string | null = null,
   mentions: readonly string[] = [],
+  references: readonly import("../state/sendIntents").SpaceReference[] = [],
   requestId: string | null = null,
 ): Promise<ScopedMessageSentResponse> {
   assertScopedId(spaceId, "spaceId");
@@ -305,6 +320,7 @@ export async function scopedSendMessage(
     text,
     replyTo,
     ...(mentions.length === 0 ? {} : { mentions: [...mentions] }),
+    ...(references.length === 0 ? {} : { references: [...references] }),
     // FE-02: the kept send request this message commits; a request sent already answers with it.
     ...(requestId === null ? {} : { requestId }),
   }).then(parseScopedMessageSentResponse);
@@ -315,6 +331,7 @@ export async function scopedEditMessage(
   channelId: string,
   createOperationId: string,
   text: string,
+  references: readonly import("../state/sendIntents").SpaceReference[] = [],
 ): Promise<ScopedMessageSentResponse> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(channelId, "channelId");
@@ -324,6 +341,7 @@ export async function scopedEditMessage(
     channelId,
     createOperationId,
     text,
+    ...(references.length === 0 ? {} : { references: [...references] }),
   }).then(parseScopedMessageSentResponse);
 }
 

@@ -964,6 +964,116 @@ async fn unblock_lifts_every_block_that_stands() {
     assert!(!blocked_accounts_for_tests(app).contains(&peer));
 }
 
+fn share_decision_entries(app: &HubApp, account: AccountId) -> usize {
+    app.store()
+        .message_archive()
+        .history_page(account, 0, 64, 1 << 20)
+        .unwrap()
+        .entries
+        .iter()
+        .filter(|entry| {
+            matches!(
+                entry,
+                hub_store::MessageArchiveHistoryEntry::ShareDecision { .. }
+            )
+        })
+        .count()
+}
+
+/// #182: a block another device of this account published ends the pair's share handshake
+/// here too, when the blocked peer's owed friendships are processed.
+#[test]
+fn a_siblings_block_removes_every_share_row_here() {
+    let fixture = AcceptedFixture::new();
+    let (local, peer) = (fixture.local.account_id(), fixture.peer.account_id());
+    let app = &fixture.app;
+    let request_id = [0x62; 16];
+    let incoming = |state| hub_store::IncomingShare {
+        account_id: local,
+        peer_account_id: peer,
+        request_id,
+        days: 7,
+        requester_device_id: fixture.peer.devices[0].device_id(),
+        requester_device_generation: fixture.peer.devices[0].generation(),
+        received_at_ms: 2_900,
+        state,
+        decided_at_ms: None,
+        grant_expires_at_ms: None,
+    };
+    app.store()
+        .put_dm_history_share_incoming(&incoming(hub_store::IncomingShareState::Pending))
+        .unwrap();
+    app.store()
+        .put_dm_history_share_outgoing(&hub_store::OutgoingShare {
+            account_id: local,
+            peer_account_id: peer,
+            request_id,
+            days: 7,
+            asked_at_ms: 2_900,
+            state: hub_store::OutgoingShareState::Asked,
+            grant: None,
+            server_device_id: None,
+            cursor: None,
+            imported: 0,
+            estimate: None,
+        })
+        .unwrap();
+    crate::dm_history_share::decline(app, local, peer, request_id, 3_000).unwrap();
+    app.store()
+        .put_dm_history_share_incoming(&incoming(hub_store::IncomingShareState::Pending))
+        .unwrap();
+    assert_eq!(share_decision_entries(app, local), 1);
+    assert_eq!(
+        app.store().dm_history_share_pending(local).unwrap().len(),
+        1
+    );
+
+    assert!(
+        crate::dm_history_share::contact_is_friend(app, local, peer).unwrap(),
+        "the accepted contact passes the share gate before the block"
+    );
+    let request = authored_friend_request(&fixture.peer, &fixture.local).node;
+    publish_concurrent_block(&fixture, request, 3_550);
+    assert_eq!(contact_state(app, local, peer), Some(ContactState::BLOCKED));
+    assert!(
+        !crate::dm_history_share::contact_is_friend(app, local, peer).unwrap(),
+        "a blocked peer fails the share gate that hides its rows"
+    );
+    app.install_local_hub_card(&fixture.local.card(), 2_502)
+        .unwrap();
+    let (view, _) = app.friend_view(local, crate::SettleWait::Wait).unwrap();
+    let heads = crate::relationship_authoring::relationship_heads_by_peer(view.checkpoint(), local);
+    app.friend_private_decisions()
+        .author_owed_friendships_in_view(
+            &fixture.local.device(0),
+            view.checkpoint(),
+            &heads,
+            &[peer],
+            3_600,
+        )
+        .unwrap();
+
+    assert!(
+        app.store()
+            .dm_history_share_incoming(local, peer)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        app.store()
+            .dm_history_share_outgoing(local, peer)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        app.store()
+            .dm_history_share_pending(local)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(share_decision_entries(app, local), 0);
+}
+
 /// Plan slice S40b (review m6): a block names every request event of the
 /// pair, including the peer's request and the local account's own later node,
 /// rather than only the contact's current requested node.

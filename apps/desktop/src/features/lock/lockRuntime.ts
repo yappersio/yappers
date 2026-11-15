@@ -14,12 +14,13 @@ import { toast } from "../../shared/ui/overlay/toast";
 import { requestConfirm } from "../../shared/ui/overlay/useConfirm";
 import { armedTriggers } from "../deadhand/deadhandModel";
 import { deadhandStore } from "../deadhand/deadhandStore";
+import { chatLockStore } from "../chatLock/chatLockStore";
 import { createAppPasswordFlow } from "./appPasswordFlow";
 import { startAppLockFollower, type AppLockFollower } from "./appLockFollower";
 import { appLockCovers, appLockStore } from "./appLockStore";
 import { createLockAction, createLockByHand } from "./lockAction";
 import { endOwnStream, liveNow } from "./lockCallRuntime";
-import { lockCopy } from "./lockCopy";
+import { chatLockCopy, lockCopy } from "./lockCopy";
 import { createUnlockController } from "./unlockController";
 
 let follower: AppLockFollower | null = null;
@@ -93,4 +94,10 @@ export const appPasswordFlow = createAppPasswordFlow({
   text: lockCopy,
   now: () => Date.now(),
   armedTriggers: () => armedTriggers(deadhandStore.getState().status),
+  chatLockWarning: () => {
+    const status = chatLockStore.getState().status;
+    return status !== null && !status.deviceAuth && status.locked.length > 0
+      ? chatLockCopy().removePasswordConfirm
+      : null;
+  },
 });

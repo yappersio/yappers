@@ -21,7 +21,10 @@ use hub_crypto::{
     RootSigningKey, VaultPassword, VaultRecord,
 };
 use hub_net::FriendControlBody;
-use hub_store::{InitialIdentity, OutboxDelivery};
+use hub_store::{
+    IncomingShare, IncomingShareState, InitialIdentity, MessageArchiveHistoryEntry, OutboxDelivery,
+    OutgoingShare, OutgoingShareState,
+};
 use hub_viewbase::validate_complete_governance;
 use tempfile::TempDir;
 
@@ -309,6 +312,121 @@ async fn blocking_a_friend_ends_the_friendship_on_both_sides() {
         contact_state(&bob, alice.account_id),
         Some(AccountContactState::Blocked)
     );
+}
+
+fn share_decision_entries(app: &HubApp, account: AccountId) -> usize {
+    app.store()
+        .message_archive()
+        .history_page(account, 0, 64, 1 << 20)
+        .unwrap()
+        .entries
+        .iter()
+        .filter(|entry| matches!(entry, MessageArchiveHistoryEntry::ShareDecision { .. }))
+        .count()
+}
+
+#[tokio::test]
+async fn a_peer_unfriending_removes_every_share_row_here() {
+    let Friends { alice, bob } = friends().await;
+    let request_id = [0x61; 16];
+    let incoming = |state| IncomingShare {
+        account_id: alice.account_id,
+        peer_account_id: bob.account_id,
+        request_id,
+        days: 7,
+        requester_device_id: bob.device.device_id(),
+        requester_device_generation: bob.device.generation(),
+        received_at_ms: 2_900,
+        state,
+        decided_at_ms: None,
+        grant_expires_at_ms: None,
+    };
+    alice
+        .app
+        .store()
+        .put_dm_history_share_incoming(&incoming(IncomingShareState::Pending))
+        .unwrap();
+    alice
+        .app
+        .store()
+        .put_dm_history_share_outgoing(&OutgoingShare {
+            account_id: alice.account_id,
+            peer_account_id: bob.account_id,
+            request_id,
+            days: 7,
+            asked_at_ms: 2_900,
+            state: OutgoingShareState::Asked,
+            grant: None,
+            server_device_id: None,
+            cursor: None,
+            imported: 0,
+            estimate: None,
+        })
+        .unwrap();
+    crate::dm_history_share::decline(
+        &alice.app,
+        alice.account_id,
+        bob.account_id,
+        request_id,
+        3_000,
+    )
+    .unwrap();
+    // The pending row returns, while its decision stays in the log as a sibling read would
+    // find it.
+    alice
+        .app
+        .store()
+        .put_dm_history_share_incoming(&incoming(IncomingShareState::Pending))
+        .unwrap();
+    assert_eq!(share_decision_entries(&alice.app, alice.account_id), 1);
+    assert_eq!(
+        alice
+            .app
+            .store()
+            .dm_history_share_pending(alice.account_id)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let mut ended = bob
+        .app
+        .friend_private_decisions()
+        .remove_friend(&bob.device, alice.account_id, 3_100)
+        .unwrap();
+    assert_eq!(ended.len(), 1);
+    deliver_removal(&alice, ended.remove(0));
+    alice
+        .app
+        .friend_private_decisions()
+        .retire_ended(&alice.device, bob.account_id, 3_200)
+        .unwrap();
+
+    assert!(
+        alice
+            .app
+            .store()
+            .dm_history_share_incoming(alice.account_id, bob.account_id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        alice
+            .app
+            .store()
+            .dm_history_share_outgoing(alice.account_id, bob.account_id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        alice
+            .app
+            .store()
+            .dm_history_share_pending(alice.account_id)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(share_decision_entries(&alice.app, alice.account_id), 0);
 }
 
 #[tokio::test]

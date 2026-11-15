@@ -1093,13 +1093,13 @@ async fn the_freshest_friend_history_wins_the_grace_window() {
 }
 
 #[cfg(windows)]
-struct JoinedFriendRestoreFixture {
+pub(crate) struct JoinedFriendRestoreFixture {
     _dirs: [tempfile::TempDir; 3],
-    restored: std::sync::Arc<HubApp>,
-    runtime: crate::AccountRestoreRuntime,
+    pub(crate) restored: std::sync::Arc<HubApp>,
+    pub(crate) runtime: crate::AccountRestoreRuntime,
     holder: std::sync::Arc<HubApp>,
-    holder_node: crate::local_device::LocalDeviceNode,
-    holder_router: hub_net::HubRouter,
+    pub(crate) holder_node: crate::local_device::LocalDeviceNode,
+    pub(crate) holder_router: hub_net::HubRouter,
     holder_identity: hub_store::LocalIdentity,
     holder_addr: hub_net::IrohEndpointAddr,
     nonce: [u8; 32],
@@ -1109,7 +1109,7 @@ struct JoinedFriendRestoreFixture {
 }
 
 #[cfg(windows)]
-async fn joined_friend_restore_fixture() -> JoinedFriendRestoreFixture {
+pub(crate) async fn joined_friend_restore_fixture() -> JoinedFriendRestoreFixture {
     joined_friend_restore_fixture_with(None, false).await
 }
 

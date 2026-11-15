@@ -89,6 +89,7 @@ async fn a_space_send_for_a_kept_request_commits_once_and_drops_its_row() {
                 "hello".to_owned(),
                 None,
                 Vec::new(),
+                None,
                 Some(request('d')),
             )
             .await
@@ -104,6 +105,7 @@ async fn a_space_send_for_a_kept_request_commits_once_and_drops_its_row() {
                 "hello".to_owned(),
                 None,
                 Vec::new(),
+                None,
                 Some(request('d')),
             )
             .await
@@ -154,6 +156,7 @@ async fn a_committed_space_request_answers_its_retry_before_its_lane_is_opened()
             "kept".to_owned(),
             None,
             Vec::new(),
+            None,
             Some(request('f')),
         )
     };

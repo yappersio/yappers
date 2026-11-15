@@ -1,9 +1,21 @@
-import { Archive, BellOff, LayoutGrid, MessageCirclePlus, MoreHorizontal, Pin, Plus, UserPlus } from "lucide-react";
+import { Archive, BellOff, LayoutGrid, Lock, LockKeyhole, MessageCirclePlus, MoreHorizontal, Pin, Plus, Settings, UserPlus } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Link, useNavigate } from "react-router";
 import type { ContactSnapshot } from "../../bridge/backend";
-import { productLocationState } from "../../app/router/routeDescriptors";
+import { commandErrorCode } from "../../bridge/commandErrors";
+import {
+  closeChatLock,
+  getChatLockStatus,
+  openChatLock,
+  openChatLockWithCode,
+  setChatLock,
+  setChatLockCode,
+  setChatLockEntryHidden,
+  type ChatLockStatus,
+} from "../../bridge/chatLockBridge";
+import { commandErrorMessage } from "../../i18n/commandErrors";
+import { productLocationState, buildSettingsRoute } from "../../app/router/routeDescriptors";
 import { usePeerTravel } from "../../app/shell/spaceTravel";
 import { useI18n } from "../../i18n/I18nProvider";
 import { chatMuteEntries, chatMuted } from "../../app/notifications/muteMenu";
@@ -16,6 +28,15 @@ import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { HubMenu, HubContextMenu, type HubContextMenuTargetProps, type HubMenuEntry } from "../../shared/ui/primitive/HubMenu";
+import { HubInfoTip } from "../../shared/ui/primitive/HubInfoTip";
+import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
+import { HubField } from "../../shared/ui/primitive/HubField";
+import { HubSecretField } from "../../shared/ui/primitive/HubSecretField";
+import { HubStatusDialog } from "../../shared/ui/overlay/HubStatusDialog";
+import { useConfirm } from "../../shared/ui/overlay/useConfirm";
+import { toast } from "../../shared/ui/overlay/toast";
+import { chatLockStore, useChatLockState } from "../chatLock/chatLockStore";
+import { purgeChatLockTraces } from "../chatLock/chatLockPurge";
 import { useGroupSearch } from "./useGroupSearch";
 import { useChatRows } from "./useChatRows";
 import { useDmSummaryVisibility } from "../messages/useDmSummaries";
@@ -39,7 +60,13 @@ import "./groups.css";
  * group are the same two-line row: the avatar (a group's photo or its member stack), the name with
  * the time, then a status or preview line with the row's marks. The archive toggle swaps the list in
  * the same box with a short fade. The Messages drawer and the phone's Chats tab both show it.
+ *
+ * #173 adds the Locked chats toggle beside Archive and a Locked view in the same box: the session
+ * opens only through the host gate (a platform prompt or the app password), and with a secret code
+ * set the search's Enter opens it too. Locked rows leave this list while the view is closed.
  */
+type GateRequest = { kind: "open" } | { kind: "lock"; row: ChatRow };
+
 export function ChatList({ accountId, contacts, active = null }: {
   accountId: string; contacts: readonly ContactSnapshot[]; active?: ChatKey | null;
 }) {
@@ -56,12 +83,44 @@ export function ChatList({ accountId, contacts, active = null }: {
   const notices = useNotificationPreferences(state => state.preferences);
   const prefs = useChatPreferences(accountId), data = useGroups(accountId), rows = useChatRows(accountId, contacts);
   const [query, setQuery] = useState(""), [archived, setArchived] = useState(false), [create, setCreate] = useState(false), [codeOpen, setCodeOpen] = useState(false);
+  const chatLock = useChatLockState(), lockCopy = messages.chatLock, session = chatLock.session;
+  const lockedKeys = useMemo(
+    () => new Set<ChatKey>((chatLock.status?.locked ?? []).map(key => key as ChatKey)),
+    [chatLock.status?.locked],
+  );
+  const lockedView = chatLock.lockedView;
+  const setLockedView = chatLockStore.getState().setLockedView;
+  const [gate, setGate] = useState<GateRequest | null>(null);
+  const [password, setPassword] = useState(""), [gateError, setGateError] = useState<string | null>(null), [gateBusy, setGateBusy] = useState(false);
+  const [noMethod, setNoMethod] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  // The platform can gain or lose its prompt while the app runs (Windows Hello enrolment); the
+  // settings page asks the host to look again.
+  const openLockSettings = () => {
+    setSettingsOpen(true);
+    void getChatLockStatus(true).then(
+      status => chatLockStore.getState().applyStatus(status),
+      () => undefined,
+    );
+  };
+  const [codeDialog, setCodeDialog] = useState(false), [code, setCode] = useState(""), [codeRepeat, setCodeRepeat] = useState(""), [codeError, setCodeError] = useState<string | null>(null);
+  const confirm = useConfirm();
+  const lockReason = lockCopy.nativeReason;
+  useEffect(() => {
+    if (chatLock.status !== null && !chatLock.status.sessionOpen) setLockedView(false);
+  }, [chatLock.status, setLockedView]);
   const hits = useGroupSearch(accountId, data.groups, query);
   const archivedRows = archivedChats(rows, prefs);
   // Unarchiving or deleting the last archived chat leaves the archive for the main list.
-  if (archived && archivedRows.length === 0) setArchived(false);
-  const shown = useMemo(() => orderedChats(rows.map(row => row.key.startsWith("group:") && hits[row.key.slice(6)]
-    ? { ...row, preview: hits[row.key.slice(6)] } : row), prefs, query, archived), [rows, prefs, query, archived, hits]);
+  if (archived && !lockedView && archivedRows.length === 0) setArchived(false);
+  // Before the first status arrives the rows could still flash: draw none of them.
+  const shown = useMemo(() => chatLock.status === null ? [] : orderedChats(
+    (lockedView ? rows.filter(row => lockedKeys.has(row.key)) : rows)
+      .map(row => row.key.startsWith("group:") && hits[row.key.slice(6)]
+        ? { ...row, preview: hits[row.key.slice(6)] } : row),
+    prefs, query, lockedView ? false : archived,
+    { lockedOnly: lockedView, lockedKeys },
+  ), [rows, prefs, query, archived, hits, lockedView, lockedKeys, chatLock.status]);
   const root = useRef<HTMLDivElement>(null), body = useRef<HTMLUListElement>(null), scroll = useRef<HTMLElement | null>(null);
   const [origin, setOrigin] = useState(0), [, rebind] = useState(0);
   const virtual = shown.length > 60;
@@ -81,21 +140,168 @@ export function ChatList({ accountId, contacts, active = null }: {
   }, [virtual, archived]);
   const archivedBadge = badgeLabel({ count: archivedRows.reduce((n, r) => n + (r.unread ?? 0), 0),
     partial: archivedRows.some(r => r.partial || r.unread === null) }, localeTag);
+
+  function showGateFailure(error: unknown, request: GateRequest) {
+    const code = commandErrorCode(error);
+    if (code === "chat_lock_cancelled") {
+      setGate(request);
+      setGateError(null);
+      return;
+    }
+    if (code === "chat_lock_unavailable") {
+      setGate(null);
+      setNoMethod(true);
+      return;
+    }
+    const message = commandErrorMessage(locale, code);
+    if (request.kind === "open" || gate !== null) {
+      setGate(request);
+      setGateError(message);
+    } else {
+      toast.show({ tone: "danger", title: lockCopy.gateTitle, description: message });
+    }
+  }
+
+  async function runGate(request: GateRequest, usePassword: boolean) {
+    setGateBusy(true);
+    setGateError(null);
+    try {
+      if (request.kind === "open") {
+        const opened = await openChatLock({ reason: lockReason, usePassword }, password === "" ? null : password);
+        chatLockStore.getState().applySession(opened);
+        setLockedView(true);
+        setGate(null);
+        setPassword("");
+      } else {
+        const status = await setChatLock(request.row.key, true, { reason: lockReason, usePassword }, password === "" ? null : password);
+        chatLockStore.getState().applyStatus(status);
+        purgeChatLockTraces(accountId, new Set([request.row.key]));
+        setLockedView(false);
+        setGate(null);
+        setPassword("");
+        toast.show({ tone: "positive", title: lockCopy.toastLocked });
+      }
+    } catch (error) {
+      showGateFailure(error, request);
+    } finally {
+      setGateBusy(false);
+    }
+  }
+
+  async function closeLockedChats() {
+    setSettingsOpen(false);
+    try {
+      const status = await closeChatLock();
+      chatLockStore.getState().applyStatus(status);
+    } catch { /* the next status read closes the view too */ }
+    setLockedView(false);
+  }
+
+  async function lockChat(row: ChatRow) {
+    const explained = (() => { try { return globalThis.localStorage?.getItem(`hub.chat-lock.explained.v1:${accountId}`) === "1"; } catch { return false; } })();
+    if (!explained) {
+      const answer = await confirm({ title: lockCopy.firstLockTitle, description: lockCopy.firstLockText, confirmLabel: lockCopy.firstLockAction });
+      if (answer.status !== "confirmed") return;
+      try { globalThis.localStorage?.setItem(`hub.chat-lock.explained.v1:${accountId}`, "1"); } catch { /* the one-time note may show again */ }
+    }
+    await runGate({ kind: "lock", row }, false);
+  }
+
+  async function unlockChat(row: ChatRow) {
+    const answer = await confirm({ title: lockCopy.unlockTitle, description: lockCopy.unlockText, confirmLabel: lockCopy.unlockAction });
+    if (answer.status !== "confirmed") return;
+    try {
+      const status = await setChatLock(row.key, false, { reason: lockReason, usePassword: true });
+      chatLockStore.getState().applyStatus(status);
+      const session = chatLockStore.getState().session;
+      if (session !== null) {
+        chatLockStore.getState().applySession({
+          ...session, status, chats: status.locked,
+        });
+      }
+      toast.show({ tone: "positive", title: lockCopy.toastUnlocked });
+    } catch (error) {
+      toast.show({ tone: "danger", title: lockCopy.viewTitle, description: commandErrorMessage(locale, commandErrorCode(error)) });
+    }
+  }
+
+  async function submitLockedSearch(value: string) {
+    if (lockedView || chatLock.status?.codeSet !== true || value.trim() === "") return;
+    try {
+      const opened = await openChatLockWithCode(value);
+      chatLockStore.getState().applySession(opened);
+      setLockedView(true);
+      setQuery("");
+    } catch { /* a miss changes nothing */ }
+  }
+
+  async function saveCode() {
+    const normalised = code.normalize("NFC").trim();
+    const repeated = codeRepeat.normalize("NFC").trim();
+    if (Array.from(normalised).length < 4) { setCodeError(lockCopy.codeTooShort); return; }
+    if (normalised !== repeated) { setCodeError(lockCopy.codeMismatch); return; }
+    setGateBusy(true);
+    try {
+      const opened = await setChatLockCode(normalised);
+      chatLockStore.getState().applySession(opened);
+      setCodeDialog(false);
+      setCode(""); setCodeRepeat(""); setCodeError(null);
+    } catch (error) {
+      setCodeError(commandErrorMessage(locale, commandErrorCode(error)));
+    } finally {
+      setGateBusy(false);
+    }
+  }
+
+  async function removeCode() {
+    const answer = await confirm({ title: lockCopy.settingCode, description: lockCopy.codeRemoveAsk, confirmLabel: lockCopy.codeRemove });
+    if (answer.status !== "confirmed") return;
+    try {
+      const opened = await setChatLockCode(null);
+      chatLockStore.getState().applySession(opened);
+    } catch (error) {
+      toast.show({ tone: "danger", title: lockCopy.settingCode, description: commandErrorMessage(locale, commandErrorCode(error)) });
+    }
+  }
+
+  async function toggleEntryHidden(hidden: boolean) {
+    try {
+      const opened = await setChatLockEntryHidden(hidden);
+      chatLockStore.getState().applySession(opened);
+    } catch (error) {
+      toast.show({ tone: "danger", title: lockCopy.settingHide, description: commandErrorMessage(locale, commandErrorCode(error)) });
+    }
+  }
+
   const startChat = () => void navigate("/people", { state: productLocationState(accountId) });
   const newItems = [{ id: "direct", label: copy.newChat, onSelect: startChat }, { id: "group", label: copy.create, onSelect: () => setCreate(true) },
     { id: "person", label: messages.people.addFriend, onSelect: () => addPerson() },
     ...(mobile ? [{ id: "code", label: messages.shortCodes.friendCodeTitle, onSelect: () => setCodeOpen(true) }] : [])];
   const time = new Intl.DateTimeFormat(localeTag, { hour: "2-digit", minute: "2-digit" }), count = new Intl.NumberFormat(localeTag);
   // No chat at all is the start of one (0.0.1 mobile m8), never a faint caption.
-  const firstChat = !archived && !data.loading && query === "" && shown.length === 0;
+  const firstChat = chatLock.status !== null && !lockedView && !archived && !data.loading && query === "" && shown.length === 0;
   const iconSize = tabBar ? 24 : 16;
-  const actions = <>
-    {archivedRows.length > 0 && <HubIconButton size={tabBar ? "default" : "compact"} label={copy.archived} pressed={archived}
+  const lockUnread = rows.filter(row => lockedKeys.has(row.key)).reduce((count, row) => count + (row.unread ?? 0), 0);
+  const lockBadgeCount = Math.max(lockUnread, chatLock.status?.entryUnread ?? 0);
+  const lockBadge = chatLock.status?.entryVisible === true && lockBadgeCount > 0
+    ? <HubBadge kind="count" tone="accent" emphasis="solid" value={lockBadgeCount > 99 ? "99+" : count.format(lockBadgeCount)} />
+    : undefined;
+  const lockToggle = !lockedView && chatLock.status?.entryVisible === true && <HubIconButton size={tabBar ? "lg" : "default"}
+    data-chat-lock-toggle="" label={lockCopy.viewTitle} pressed={lockedView} icon={<Lock aria-hidden="true" size={iconSize} />} badge={lockBadge}
+    onClick={() => void runGate({ kind: "open" }, false)} />;
+  const actions = lockedView ? <>
+    <HubIconButton size={tabBar ? "default" : "compact"} data-chat-lock-close="" label={lockCopy.viewLock} icon={<Lock aria-hidden="true" size={iconSize} />}
+      onClick={() => void closeLockedChats()} />
+    <HubIconButton size={tabBar ? "default" : "compact"} data-chat-lock-settings="" label={lockCopy.settingsTitle} icon={<Settings aria-hidden="true" size={iconSize} />}
+      onClick={openLockSettings} />
+  </> : <>
+    {lockToggle}
+    {archivedRows.length > 0 && <HubIconButton size={tabBar ? "lg" : "default"} label={copy.archived} pressed={archived}
       icon={<Archive aria-hidden="true" size={iconSize} />} onClick={() => setArchived(!archived)}
       badge={!archived && archivedBadge !== null ? <HubBadge kind="count" tone="neutral" value={archivedBadge} /> : undefined} />}
     <HubMenu label={copy.newChat} trigger={{ kind: "icon", icon: <Plus aria-hidden="true" size={iconSize} />, size: tabBar ? "default" : "compact" }} items={newItems} />
   </>;
-  const title = <h2 id="chat-list-title" data-type="section-label" className="chat-list-title">{archived ? copy.archived : copy.chats}</h2>;
+  const title = <h2 id="chat-list-title" data-type="section-label" className="chat-list-title">{lockedView ? lockCopy.viewTitle : archived ? copy.archived : copy.chats}</h2>;
 
   function openPerson(event: MouseEvent<HTMLAnchorElement>, peerAccountId: string) {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -106,9 +312,16 @@ export function ChatList({ accountId, contacts, active = null }: {
 
   function entriesOf(row: ChatRow, pinned: boolean): HubMenuEntry[] {
     const peer = row.key.startsWith("dm:") ? row.key.slice(3) : null;
+    const locked = lockedView || lockedKeys.has(row.key);
+    const lockEntry: HubMenuEntry = locked
+      ? { id: "unlock", label: lockCopy.menuUnlock, icon: <LockKeyhole size={16} aria-hidden="true" />,
+        onSelect: () => unlockChat(row) }
+      : { id: "lock", label: lockCopy.menuLock, description: lockCopy.lockTip,
+        icon: <Lock size={16} aria-hidden="true" />, onSelect: () => lockChat(row) };
     return [{ id: "pin", label: pinned ? copy.unpin : copy.pin, onSelect: () => toggleChatFlag(accountId, "pinned", row.key) },
-      { id: "archive", label: archived ? copy.restore : copy.archive, onSelect: () => toggleChatFlag(accountId, "archived", row.key) },
-      ...(peer !== null && !mobile ? [{ id: "open-workspace", label: openWorkspaceLabel(locale), icon: <LayoutGrid size={16} aria-hidden="true" />,
+      ...(lockedView ? [] : [{ id: "archive", label: archived ? copy.restore : copy.archive, onSelect: () => toggleChatFlag(accountId, "archived", row.key) }]),
+      lockEntry,
+      ...(peer !== null && !mobile && !lockedView ? [{ id: "open-workspace", label: openWorkspaceLabel(locale), icon: <LayoutGrid size={16} aria-hidden="true" />,
         onSelect: () => { openWorkspaceSource({ accountId, source: { kind: "dm", peerId: peer }, title: row.name, locale, navigate }); } }] : []),
       ...chatMuteEntries(accountId, row.key, { ...messages.notifications.mute, mute: messages.notifications.mute.muteChat,
         unmute: messages.notifications.mute.unmuteChat }, notices, prefs.muted)];
@@ -126,10 +339,11 @@ export function ChatList({ accountId, contacts, active = null }: {
     const avatar = info ? <GroupAvatar info={info} name={row.name} local={local} nameOf={memberName} size={mobile ? "xl" : "lg"} />
       : <HubAvatar seed={id} name={row.name} size={mobile ? "xl" : "lg"} standalone={false} presence={presence?.dot ?? null} />;
     const flags = <>
+      {(lockedView || lockedKeys.has(row.key)) && <Lock size={12} aria-label={lockCopy.lockedRow} />}
       {pinned && <Pin size={12} aria-label={copy.pin} />}
       {mute && <BellOff size={12} aria-label={copy.muted} />}
     </>;
-    const hasFlags = pinned || mute, hasMeta = hasFlags || row.updatedAt !== null;
+    const hasFlags = pinned || mute || lockedView || lockedKeys.has(row.key), hasMeta = hasFlags || row.updatedAt !== null;
     const badge = unread > 0 ? <HubBadge kind="count" tone={mute ? "neutral" : "accent"} emphasis="solid"
       value={unread > 99 ? "99+" : `${count.format(unread)}${row.partial ? "+" : ""}`} />
       : row.partial ? <HubBadge kind="dot" tone="neutral" /> : null;
@@ -175,21 +389,31 @@ export function ChatList({ accountId, contacts, active = null }: {
   }
 
   const items = virtual ? list.getVirtualItems().map(item => ({ row: shown[item.index]!, item })) : shown.map(row => ({ row, item: null }));
+  const search = {
+    label: lockedView ? lockCopy.search : copy.search,
+    clearLabel: copy.close, value: query, onValueChange: setQuery,
+    ...(!lockedView && chatLock.status?.codeSet === true
+      ? { onSubmit: (value: string) => void submitLockedSearch(value), submitMode: "enter" as const }
+      : {}),
+  };
   return <div ref={root} data-scope={mobile ? undefined : "messages-nav"} data-part={mobile ? undefined : "root"}
     className={mobile ? "group-chat-list" : "hub-has-scope hub-scope-messages-nav hub-has-part hub-part-root"}>
-    {tabBar ? <MobileTabHeader tab="messages" search={{ label: copy.search, clearLabel: copy.close, value: query, onValueChange: setQuery }} action={actions} />
+    {tabBar ? <MobileTabHeader tab="messages" search={search} />
       : <>
         <div className="group-list-toolbar">{title}{actions}</div>
-        <HubSearchField label={copy.search} placeholder={copy.search} clearLabel={copy.close} value={query} onValueChange={setQuery} />
+        <HubSearchField {...search} placeholder={search.label} />
       </>}
     {data.errorCode && <p role="alert" className="group-list-empty" data-type="caption">{copy.failed}</p>}
-    <section key={archived ? "archived" : "chats"} className="chat-list-view" aria-labelledby={tabBar ? undefined : "chat-list-title"}
-      aria-label={tabBar ? (archived ? copy.archived : copy.chats) : undefined}>
-      {tabBar && archived && <div className="group-list-toolbar">{title}</div>}
+    <section key={lockedView ? "locked" : archived ? "archived" : "chats"} className="chat-list-view" aria-labelledby={tabBar ? undefined : "chat-list-title"}
+      aria-label={tabBar ? (lockedView ? lockCopy.viewTitle : archived ? copy.archived : copy.chats) : undefined}>
+      {tabBar && <div className="group-list-toolbar">
+        {lockedView || archived ? title : <span className="chat-list-title" aria-hidden="true" />}{actions}
+      </div>}
       {firstChat ? <HubEmptyState className="group-chat-empty" kind="no-messages-dm" size={tabBar ? "page" : "panel"} title={copy.emptyTitle} description={copy.emptyLine}
         actions={<><HubButton variant="primary" icon={<MessageCirclePlus aria-hidden="true" size={16} />} onClick={startChat}>{copy.startChat}</HubButton>
           <HubButton variant="secondary" icon={<UserPlus aria-hidden="true" size={16} />} onClick={() => addPerson()}>{messages.people.addFriend}</HubButton></>} />
-        : !data.loading && shown.length === 0 && <p className="group-list-empty" data-type="caption">{copy.noMatch}</p>}
+        : lockedView && shown.length === 0 ? <p className="group-list-empty" data-type="caption">{query === "" ? lockCopy.empty : lockCopy.noMatch}</p>
+        : chatLock.status !== null && !data.loading && shown.length === 0 && <p className="group-list-empty" data-type="caption">{copy.noMatch}</p>}
       {shown.length > 0 && <ul ref={body} className={mobile ? "group-chat-rows" : "group-chat-rows hub-has-scope hub-scope-messages-nav hub-has-part hub-part-list"}
         data-scope={mobile ? undefined : "messages-nav"} data-part={mobile ? undefined : "list"} style={virtual ? { position: "relative", height: list.getTotalSize() } : undefined}>
         {items.map(({ row, item }) => <li key={row.key} className="group-chat-row" data-chat-key={row.key} data-index={item?.index}
@@ -201,5 +425,55 @@ export function ChatList({ accountId, contacts, active = null }: {
     </section>
     {create && <CreateGroupSheet accountId={accountId} contacts={contacts} onClose={() => setCreate(false)} />}
     {mobile && <MobileFriendCodeDialog accountId={accountId} open={codeOpen} onClose={() => setCodeOpen(false)} />}
+    <HubStatusDialog open={gate !== null} onClose={() => { setGate(null); setPassword(""); setGateError(null); }}
+      title={lockCopy.gateTitle} closeLabel={lockCopy.close} busy={gateBusy}
+      step={<>
+        <p>{lockCopy.passwordLine}</p>
+        <HubField label={lockCopy.passwordLabel} error={gateError} messageLines={2}>
+          <HubSecretField value={password} revealLabel={lockCopy.passwordShow} autoComplete="current-password" autoFocus
+            onChange={(event) => setPassword(event.target.value)}
+            onKeyDown={(event) => { if (event.key === "Enter" && gate !== null) void runGate(gate, true); }} />
+        </HubField>
+      </>}
+      footer={<HubButton variant="primary" busy={gateBusy} onClick={() => gate !== null && void runGate(gate, true)}>{lockCopy.passwordAction}</HubButton>} />
+    <HubStatusDialog open={noMethod} onClose={() => setNoMethod(false)} title={lockCopy.noMethodTitle}
+      closeLabel={lockCopy.close} step={<p>{lockCopy.noMethodText}</p>}
+      footer={<HubButton variant="primary" onClick={() => {
+        setNoMethod(false);
+        void navigate(buildSettingsRoute("privacy"), { state: productLocationState(accountId) });
+      }}>{lockCopy.noMethodAction}</HubButton>} />
+    <HubStatusDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} title={lockCopy.settingsTitle}
+      closeLabel={lockCopy.settingsClose} step="" result={
+        <div className="chat-lock-settings">
+          <div className="chat-lock-setting-row">
+            <span className="chat-lock-setting-copy">{lockCopy.settingCode}
+              <HubInfoTip label={lockCopy.settingCode}>{lockCopy.codeTip}</HubInfoTip></span>
+            <span className="chat-lock-setting-control">
+              {chatLock.status?.codeSet === true ? <>
+                <HubButton size="sm" variant="quiet" onClick={() => { setCode(""); setCodeRepeat(""); setCodeError(null); setCodeDialog(true); }}>{lockCopy.codeChange}</HubButton>
+                <HubButton size="sm" variant="quiet" data-tone="danger" onClick={() => void removeCode()}>{lockCopy.codeRemove}</HubButton>
+              </> : <HubButton size="sm" variant="secondary" onClick={() => { setCode(""); setCodeRepeat(""); setCodeError(null); setCodeDialog(true); }}>{lockCopy.codeSet}</HubButton>}
+            </span>
+          </div>
+          <div className="chat-lock-setting-row">
+            <span className="chat-lock-setting-copy">{lockCopy.settingHide}
+              <HubInfoTip label={lockCopy.settingHide}>{lockCopy.hideTip}</HubInfoTip></span>
+            <HubSwitch label={<span className="hub-visually-hidden">{lockCopy.settingHide}</span>} checked={session?.entryHidden === true}
+              disabled={chatLock.status?.codeSet !== true} onCheckedChange={(hidden) => void toggleEntryHidden(hidden)} />
+          </div>
+        </div>
+      }
+      footer={<HubButton onClick={() => setSettingsOpen(false)}>{lockCopy.settingsDone}</HubButton>} />
+    <HubStatusDialog open={codeDialog} onClose={() => { setCodeDialog(false); setCode(""); setCodeRepeat(""); setCodeError(null); }}
+      title={lockCopy.settingCode} closeLabel={lockCopy.close} busy={gateBusy} step={<>
+        <HubField label={lockCopy.codeField} error={codeError} messageLines={2}>
+          <HubSecretField value={code} revealLabel={lockCopy.passwordShow} autoComplete="new-password" autoFocus
+            onChange={(event) => { setCode(event.target.value); setCodeError(null); }} />
+        </HubField>
+        <HubField label={lockCopy.codeRepeat}>
+          <HubSecretField value={codeRepeat} revealLabel={lockCopy.passwordShow} autoComplete="new-password"
+            onChange={(event) => { setCodeRepeat(event.target.value); setCodeError(null); }} />
+        </HubField>
+      </>} footer={<HubButton variant="primary" busy={gateBusy} onClick={() => void saveCode()}>{lockCopy.codeSave}</HubButton>} />
   </div>;
 }

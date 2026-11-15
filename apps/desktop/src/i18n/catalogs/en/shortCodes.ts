@@ -15,6 +15,7 @@ export const shortCodesMessages = {
   scanFriendTitle: "Scan a friend QR code",
   scanSpaceTitle: "Scan a Space QR code",
   scanPairTitle: "Scan the new device's code",
+  scanJoinTitle: "Scan the code on your other device",
   scanHint: "Point the camera at the code. Check the field before confirming.",
   scanPermissionDenied: "Camera access is needed to scan. Allow it in Android app settings, or paste the code.",
   iosScanPermissionDenied: "Camera access is needed to scan. Allow it in iOS settings, or paste the code.",

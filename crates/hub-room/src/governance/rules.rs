@@ -4560,6 +4560,89 @@ impl<'a> Ctx<'a> {
             effective_base: (0, 0),
         };
         let mut past = Vec::new();
+        let checkpoints = self.subject(subject);
+        #[cfg(test)]
+        self.graph.checkpoint_subject_scans.fetch_add(
+            checkpoints.len() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        for other in checkpoints.iter().copied() {
+            let Action::GovernanceCheckpoint(earlier) = &self.record(other).action else {
+                continue;
+            };
+            if other == node || !self.checkpoint_had_seen(node, other) {
+                continue;
+            }
+            let verdict = self.verdict(other);
+            past.push(other);
+            if !verdict.is_admitted() {
+                continue;
+            }
+            if Some(other) == previous {
+                continue;
+            }
+            let repeated = self.record(other).author() == author && earlier.previous == previous_id;
+            let newer = verdict.is_effective()
+                && previous.is_none_or(|previous| self.checkpoint_had_seen(other, previous));
+            seen.not_latest |= repeated || newer;
+        }
+        (seen.own_base, seen.effective_base) = checkpoint::due_bases(self.graph, past, author);
+        seen
+    }
+
+    /// Whether `node` had seen `other`, a checkpoint of its scope: from its
+    /// kept coverage's checkpoint ids when it has them, else the pairwise
+    /// walk.
+    fn checkpoint_had_seen(&self, node: NodeId, other: NodeId) -> bool {
+        let kept = self.graph.nodes[node]
+            .coverage
+            .get()
+            .and_then(|coverage| coverage.seen.as_deref());
+        let Some(kept) = kept else {
+            let subject = SubjectId::of(&subject::checkpoint_subject(self.record(node).channel()));
+            #[cfg(test)]
+            let visits_before = self
+                .graph
+                .ancestry_walk_visits
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let seen = self.dominates(node, subject, other);
+            #[cfg(test)]
+            self.graph.checkpoint_reaches_visits.fetch_add(
+                self.graph
+                    .ancestry_walk_visits
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    .saturating_sub(visits_before),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            return seen;
+        };
+        let record = self.record(node);
+        let earlier = self.record(other);
+        if earlier.depth >= record.depth
+            || (earlier.chain == record.chain && earlier.seq() >= record.seq())
+        {
+            return false;
+        }
+        kept.binary_search(&earlier.id()).is_ok()
+    }
+
+    /// Test oracle: [`Self::checkpoints_seen`] before it kept each
+    /// checkpoint's coverage, walking every pair.
+    #[cfg(test)]
+    fn checkpoints_seen_pairwise(
+        &self,
+        node: NodeId,
+        previous_id: Option<RoomOperationId>,
+        previous: Option<NodeId>,
+    ) -> SeenCheckpoints {
+        let subject = SubjectId::of(&subject::checkpoint_subject(self.record(node).channel()));
+        let author = self.record(node).author();
+        let mut seen = SeenCheckpoints {
+            not_latest: false,
+            own_base: (0, 0),
+            effective_base: (0, 0),
+        };
+        let mut past = Vec::new();
         for other in self.subject(subject).iter().copied() {
             let Action::GovernanceCheckpoint(earlier) = &self.record(other).action else {
                 continue;
@@ -5439,5 +5522,43 @@ fn override_subject(
     match source {
         Some(category) => SubjectId::CategoryOverride(category, target),
         None => SubjectId::Override(channel, target),
+    }
+}
+
+/// The comparable part of a checkpoint-past answer.
+#[cfg(test)]
+type CheckpointPast = Option<(bool, (u64, u64), (u64, u64))>;
+
+/// Test-only access to the two checkpoint-past answers, for the equality
+/// test.
+#[cfg(test)]
+impl super::GovernanceEvaluator {
+    /// The kept checkpoint-past answer for `operation_id`, as
+    /// `(not_latest, own_base, effective_base)`.
+    pub(crate) fn checkpoint_seen_kept(&self, operation_id: RoomOperationId) -> CheckpointPast {
+        self.checkpoint_seen_by(operation_id, false)
+    }
+
+    /// The pairwise checkpoint-past answer for `operation_id`, as
+    /// `(not_latest, own_base, effective_base)`.
+    pub(crate) fn checkpoint_seen_pairwise(&self, operation_id: RoomOperationId) -> CheckpointPast {
+        self.checkpoint_seen_by(operation_id, true)
+    }
+
+    fn checkpoint_seen_by(&self, operation_id: RoomOperationId, pairwise: bool) -> CheckpointPast {
+        let node = self.graph.get(operation_id)?;
+        let Action::GovernanceCheckpoint(checkpoint) = &self.graph.nodes[node].action else {
+            return None;
+        };
+        let previous = checkpoint
+            .previous
+            .and_then(|previous| self.graph.get(previous));
+        let ctx = Ctx::new(&self.graph, &self.cuts, self.now_ms);
+        let seen = if pairwise {
+            ctx.checkpoints_seen_pairwise(node, checkpoint.previous, previous)
+        } else {
+            ctx.checkpoints_seen(node, checkpoint.previous, previous)
+        };
+        Some((seen.not_latest, seen.own_base, seen.effective_base))
     }
 }

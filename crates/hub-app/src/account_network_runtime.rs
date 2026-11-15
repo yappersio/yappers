@@ -796,28 +796,44 @@ impl AccountNetworkRuntime {
             }
             None => {}
         }
-        if backgrounds.restore_service.is_none() {
-            let mut route_publication = match RoutePublicationRuntime::spawn(
-                Arc::clone(&app),
-                server.endpoint().clone(),
-                identity,
-                Arc::clone(&device),
-            ) {
-                Ok(runtime) => runtime,
-                Err(error) => return Err(backgrounds.fail(error.into()).await),
-            };
-            if let Err(error) = route_publication.wait_startup().await {
-                if route_publication.shutdown().await.is_err() {
-                    return Err(backgrounds
-                        .fail(AccountNetworkRuntimeError::StartupCleanup {
-                            startup: Box::new(error.into()),
-                            child: AccountNetworkChildRuntime::RoutePublication,
-                        })
-                        .await);
-                }
-                return Err(backgrounds.fail(error.into()).await);
+        // A local handoff leaves the restore service retrying its mailbox part. The account is
+        // already usable, so it still publishes its own route: without it a sibling cannot
+        // reach this device and the account documents never sync back. While that service runs,
+        // a publication that cannot start is recorded and retried by `finish_restore_service`
+        // once the service is ready; without one it still fails the start.
+        let restoring = backgrounds.restore_service.is_some();
+        let publication = match RoutePublicationRuntime::spawn(
+            Arc::clone(&app),
+            server.endpoint().clone(),
+            identity,
+            Arc::clone(&device),
+        ) {
+            Ok(runtime) => Some(runtime),
+            Err(error) if restoring => {
+                degradations.note(AccountNetworkChildRuntime::RoutePublication, error, true);
+                None
             }
-            backgrounds.route_publication = Some(route_publication);
+            Err(error) => return Err(backgrounds.fail(error.into()).await),
+        };
+        if let Some(mut route_publication) = publication {
+            match route_publication.wait_startup().await {
+                Ok(_) => backgrounds.route_publication = Some(route_publication),
+                Err(error) if restoring => {
+                    let _ = route_publication.shutdown().await;
+                    degradations.note(AccountNetworkChildRuntime::RoutePublication, error, true);
+                }
+                Err(error) => {
+                    if route_publication.shutdown().await.is_err() {
+                        return Err(backgrounds
+                            .fail(AccountNetworkRuntimeError::StartupCleanup {
+                                startup: Box::new(error.into()),
+                                child: AccountNetworkChildRuntime::RoutePublication,
+                            })
+                            .await);
+                    }
+                    return Err(backgrounds.fail(error.into()).await);
+                }
+            }
         }
         Ok(backgrounds.into_backgrounds(
             authority_manifest_id,
@@ -841,6 +857,10 @@ impl AccountNetworkRuntime {
     #[must_use]
     pub fn endpoint(&self) -> &IrohEndpoint {
         self.server.endpoint()
+    }
+
+    pub(crate) fn invitation_registry(&self) -> Arc<crate::PairingInvitationRegistry> {
+        self.server.invitation_registry()
     }
 
     /// Queue a trusted local signal; each child coalesces it before granting a re-probe.

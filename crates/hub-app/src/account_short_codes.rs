@@ -15,7 +15,7 @@ use hub_core::{
     ids::{AccountId, RoomId},
     mailbox::request::FriendDiscovery,
 };
-use hub_crypto::{PermanentCode, ShortCode};
+use hub_crypto::{LOOKUP_TICKET_LIFETIME_MS, PermanentCode, ShortCode};
 use hub_net::short_code_registry::ShortCodeRegistry;
 
 use crate::{
@@ -330,6 +330,17 @@ impl AccountShortCodeClient {
         {
             return Err(AccountShortCodeError::NewcomerProbation);
         }
+        // #150 step 2: the member code on the member's stored card, while its
+        // sealed ticket can still be live.
+        if let Some(found) = self
+            .app
+            .member_invite_from_card(self.registry.as_ref(), room_id, account_id, now_ms)
+            .await?
+        {
+            return Ok(found);
+        }
+        // #150 step 3: the live ask, the only route to an account with no
+        // mailbox or a card without an invite.
         let card = self
             .sessions
             .request_member_invite(room_id, account_id)
@@ -347,6 +358,58 @@ impl AccountShortCodeClient {
             invite,
             request_work_bits: 0,
         })
+    }
+}
+
+impl HubApp {
+    /// #150 step 2: the friend invite a member's stored card names, through
+    /// its member code, while that code's sealed ticket can still be live.
+    /// `None` when the card has no invite, it lapsed, the registry does not
+    /// answer it, or it names another account -- the caller then uses the
+    /// live ask.
+    pub(crate) async fn member_invite_from_card(
+        &self,
+        registry: &dyn ShortCodeRegistry,
+        room_id: RoomId,
+        account_id: AccountId,
+        now_ms: u64,
+    ) -> Result<Option<MemberFriendInvite>, AccountShortCodeError> {
+        let Some(card_invite) = self
+            .store()
+            .room_scoped_member_invite(room_id, account_id)
+            .map_err(|_| ShortCodeUseError::Storage)?
+        else {
+            return Ok(None);
+        };
+        if card_invite
+            .sealed_at_ms
+            .saturating_add(LOOKUP_TICKET_LIFETIME_MS)
+            <= now_ms
+        {
+            return Ok(None);
+        }
+        let code = PermanentCode::from_fingerprint(card_invite.code);
+        let Ok(ResolvedShortCode::FriendInvite {
+            invite,
+            request_work_bits: _,
+            ..
+        }) = self
+            .short_codes()
+            .resolve(registry, &code.encode(), now_ms)
+            .await
+        else {
+            return Ok(None);
+        };
+        if !invite
+            .discovery()
+            .is_ok_and(|discovery| discovery.account_id == account_id)
+        {
+            return Ok(None);
+        }
+        Ok(Some(MemberFriendInvite {
+            invite,
+            request_work_bits: 0,
+        }))
     }
 }
 

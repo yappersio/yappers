@@ -157,6 +157,10 @@ export const onboardingMessages = {
   pairDeviceHeading: "Pair this device",
   pairDeviceDetail:
     "Scan with a device signed in to your account.",
+  scanCodeStep: "Scan the code on your other device. There: Settings, Devices, Pair device.",
+  enterOtherCode: "Enter a code from your other device",
+  showCodeInstead: "Show a code instead",
+  reachingOtherDevice: "Reaching your other device…",
   pairingQrCode: "Device pairing QR code",
   comparisonTitle: "Check the words",
   comparisonJoinerStep: "Your other device shows four words. Continue only if they are the same.",
@@ -219,6 +223,9 @@ export const onboardingMessages = {
       case "words_mismatch":
       case "words_rejected":
       case "words_timed_out":
+      case "invitation_ended":
+      case "invitation_expired":
+      case "invitation_unreachable":
         return "Pairing stopped";
       case "interrupted":
         return "Pairing was interrupted";

@@ -23,6 +23,9 @@ struct PairingSessionEntry {
     local_deadline_ms: u64,
     failed_attempts: u8,
     provisional_claim: Option<ProvisionalClaim>,
+    /// #79: the approver endpoint a code-based attempt may dial from. Forward sessions stay
+    /// unpinned.
+    pinned_approver: Option<IrohEndpointId>,
 }
 
 #[derive(Clone, Copy)]
@@ -78,9 +81,29 @@ impl PairingSessionRegistry {
         self.insert_validated(payload, now_wall_ms, now_monotonic_ms)
     }
 
+    /// #79: a joiner started from a `hubjoin:` code accepts its approver alone.
+    pub fn pin_approver(
+        &mut self,
+        session_id: PairingSessionId,
+        approver_endpoint_id: IrohEndpointId,
+    ) -> Result<(), PairingSessionRegistryError> {
+        let entry = self
+            .active
+            .get_mut(&session_id)
+            .ok_or(PairingSessionRegistryError::UnknownSession)?;
+        if entry
+            .pinned_approver
+            .is_some_and(|pinned| pinned != approver_endpoint_id)
+        {
+            return Err(PairingSessionRegistryError::WrongApprover);
+        }
+        entry.pinned_approver = Some(approver_endpoint_id);
+        Ok(())
+    }
+
     fn validate_payload(payload: &PairingQrPayload) -> Result<(), PairingSessionRegistryError> {
         payload
-            .validate_shape()
+            .validate_offer_shape()
             .map_err(|_| PairingSessionRegistryError::InvalidPayload)
     }
 
@@ -125,6 +148,7 @@ impl PairingSessionRegistry {
                 local_deadline_ms: now_monotonic_ms.saturating_add(PAIRING_SESSION_CONTROL_TTL_MS),
                 failed_attempts: 0,
                 provisional_claim: None,
+                pinned_approver: None,
             },
         );
         Ok(())
@@ -147,6 +171,14 @@ impl PairingSessionRegistry {
         self.prune(now_wall_ms, now_monotonic_ms);
         let missing = self.missing_error(session_id);
         let entry = self.active.get_mut(&session_id).ok_or(missing)?;
+        // #79: refuse a foreign approver before a claim or any HPKE work, so a stranger cannot
+        // spend this session's attempt budget.
+        if entry
+            .pinned_approver
+            .is_some_and(|pinned| pinned != approver_endpoint_id)
+        {
+            return Err(PairingSessionRegistryError::WrongApprover);
+        }
         if entry.provisional_claim.is_some() {
             return Ok(PairingClaimReservation::Busy);
         }
@@ -417,6 +449,15 @@ impl PairingSessionRegistry {
         expired.len()
     }
 
+    /// #79: the active session pinned to `approver`, for a close before its C1 handoff.
+    #[must_use]
+    pub fn pinned_session(&self, approver: IrohEndpointId) -> Option<PairingSessionId> {
+        self.active
+            .iter()
+            .find(|(_, entry)| entry.pinned_approver == Some(approver))
+            .map(|(session_id, _)| *session_id)
+    }
+
     #[must_use]
     pub fn active_count(&self) -> usize {
         self.active.len()
@@ -524,4 +565,85 @@ pub enum PairingSessionRegistryError {
     ClaimGenerationExhausted,
     #[error("pairing transcript does not contain the exact registered offer")]
     TranscriptOfferMismatch,
+    #[error("pairing session is pinned to another approver")]
+    WrongApprover,
+}
+
+#[cfg(test)]
+mod pinning_tests {
+    use super::*;
+    use hub_core::{
+        bounded::BoundedString,
+        ids::DeviceId,
+        pairing::{
+            PairingDirectAddresses, PairingRelayUrls, PairingSessionOffer, PairingSessionSecret,
+        },
+        wire::{Ed25519PublicKey, PairingMode, PairingNonce, WireVersion, X25519PublicKey},
+    };
+
+    fn payload(mode: PairingMode) -> PairingQrPayload {
+        PairingQrPayload {
+            version: WireVersion::new(),
+            offer: PairingSessionOffer {
+                version: WireVersion::new(),
+                mode,
+                session_id: PairingSessionId::from_bytes([1; 16]),
+                expires_at_ms: 300_001,
+                initiator_endpoint_id: IrohEndpointId::from_bytes([2; 32]),
+                initiator_device_id: DeviceId::from_bytes([3; 32]),
+                proposed_device_generation: 1,
+                signing_public_key: Ed25519PublicKey::from_bytes([4; 32]),
+                encryption_public_key: X25519PublicKey::from_bytes([5; 32]),
+                direct_addresses: PairingDirectAddresses::new(vec![
+                    BoundedString::new("127.0.0.1:4045".to_owned()).unwrap(),
+                ])
+                .unwrap(),
+                relay_urls: PairingRelayUrls::new(Vec::new()).unwrap(),
+                initiator_nonce: PairingNonce::from_bytes([6; 32]),
+            },
+            session_secret: PairingSessionSecret::from_bytes([7; 32]),
+            ext: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_pinned_session_refuses_another_approver_without_spending_the_attempt_budget() {
+        let mut registry = PairingSessionRegistry::new();
+        registry
+            .create_local(payload(PairingMode::INVITATION), 1_000, 0)
+            .unwrap();
+        let session_id = PairingSessionId::from_bytes([1; 16]);
+        registry
+            .pin_approver(session_id, IrohEndpointId::from_bytes([9; 32]))
+            .unwrap();
+        assert_eq!(
+            registry.reserve_claim(session_id, IrohEndpointId::from_bytes([8; 32]), 1_000, 0),
+            Err(PairingSessionRegistryError::WrongApprover)
+        );
+        assert!(matches!(
+            registry
+                .reserve_claim(session_id, IrohEndpointId::from_bytes([9; 32]), 1_000, 0)
+                .unwrap(),
+            PairingClaimReservation::Reserved(_)
+        ));
+    }
+
+    #[test]
+    fn forward_sessions_stay_unpinned() {
+        let mut registry = PairingSessionRegistry::new();
+        registry
+            .create_local(payload(PairingMode::QR), 1_000, 0)
+            .unwrap();
+        assert!(matches!(
+            registry
+                .reserve_claim(
+                    PairingSessionId::from_bytes([1; 16]),
+                    IrohEndpointId::from_bytes([8; 32]),
+                    1_000,
+                    0
+                )
+                .unwrap(),
+            PairingClaimReservation::Reserved(_)
+        ));
+    }
 }

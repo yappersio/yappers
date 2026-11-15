@@ -3,6 +3,8 @@ import { compareDecimalStrings } from "./messagesModel";
 
 export interface DmSummary {
   peerAccountId: string;
+  /** #173: the chat is locked and the Locked view is closed. */
+  locked: boolean;
   preview: string | null;
   updatedAt: number | null;
   unread: number;
@@ -17,7 +19,8 @@ export function acceptDmSummary(
   entries: Readonly<Record<string, DmSummary>>, peerAccountId: string, page: ConversationPageResponse,
 ): Readonly<Record<string, DmSummary>> {
   const held = entries[peerAccountId];
-  if (held && (held.revision > page.revision || (held.revision === page.revision && held.status === "ready"))) return entries;
+  const locked = page.locked === true;
+  if (held && held.locked === locked && (held.revision > page.revision || (held.revision === page.revision && held.status === "ready"))) return entries;
   return { ...entries, [peerAccountId]: dmSummaryOf(peerAccountId, page) };
 }
 
@@ -33,7 +36,8 @@ export function dmSummaryOf(peerAccountId: string, page: ConversationPageRespons
   const unread = page.messages.filter(message => message.direction === "incoming" &&
     (page.readThroughSeq === null || compareDecimalStrings(message.archiveSeq, page.readThroughSeq) > 0) &&
     (page.readThroughCreatedAtMs == null || message.createdAtMs > page.readThroughCreatedAtMs)).length;
-  return { peerAccountId, preview: newest ? compactPreview(newest.text.trim() || newest.attachments.map(file => file.fileName).join(", ")) : null,
+  return { peerAccountId, locked: page.locked === true,
+    preview: newest ? compactPreview(newest.text.trim() || newest.attachments.map(file => file.fileName).join(", ")) : null,
     updatedAt: newest?.createdAtMs ?? null, unread, unreadPartial: page.nextBeforeSeq !== null,
     hasHistory: newest !== undefined, status: "ready", errorCode: null, revision: page.revision };
 }

@@ -30,6 +30,9 @@ pub use salvage::{SalvageAccountBody, SalvageAccountError, build_account_body};
 mod account_friendship;
 mod action_limits;
 pub use action_limits::{FRIEND_SOFT_CAP, SPACE_SOFT_CAP};
+pub use chat_lock::{
+    CHAT_LOCK_CODE_MAX_CHARS, CHAT_LOCK_CODE_MIN_CHARS, ChatLockError, normalise_chat_lock_code,
+};
 mod account_initialization;
 mod recovery_words;
 pub use recovery_words::{HostConfirmation, RecoveryWords, RecoveryWordsError};
@@ -65,6 +68,7 @@ mod audio_runtime;
 mod background_transfer;
 mod backoff;
 mod biometric_unlock;
+mod chat_lock;
 mod clean_image;
 mod content_blocking;
 mod content_contact;
@@ -88,6 +92,8 @@ mod dm_attachment_maintenance_runtime;
 mod dm_attachments;
 mod dm_call;
 mod dm_history;
+/// #182: the friend-side and requester-side DM-history share policy.
+pub mod dm_history_share;
 mod dm_typing;
 pub mod downloads;
 #[cfg(test)]
@@ -129,6 +135,7 @@ pub mod mailbox;
 mod message_history;
 mod network_route_changes;
 mod pairing_activation;
+mod pairing_address;
 mod pairing_admission;
 mod pairing_approval;
 mod pairing_approver;
@@ -137,6 +144,7 @@ mod pairing_bootstrap_source;
 mod pairing_catch_up;
 mod pairing_comparison;
 mod pairing_confirmation;
+mod pairing_invitation;
 mod pairing_joiner;
 mod pairing_recovery_ingress;
 mod pairing_runtime;
@@ -462,6 +470,11 @@ pub use pairing_comparison::{
 pub use pairing_confirmation::{
     AuthenticatedPairingClaim, PairingConfirmationError, PreparedPairingClaim,
     abort_pairing_confirmation,
+};
+pub(crate) use pairing_invitation::PairingInvitationIngress;
+pub use pairing_invitation::{
+    ClaimedPairingInvitation, OpenPairingInvitation, PairingInvitationEnd, PairingInvitationError,
+    PairingInvitationHandle, PairingInvitationRegistry, PairingOrigin,
 };
 pub use pairing_joiner::{
     DevicePairingError, DevicePairingProgress, DevicePairingReport, PAIRING_RELAY_ONLY_WAIT,
@@ -792,6 +805,12 @@ pub struct HubApp {
     dm_calls: dm_call::DmCallRuntime,
     /// US-03: per-contact pacing of live DM ingress.
     live_dm_rate: live_dm_rate::LiveDmRate,
+    /// #182: a per-contact flood guard in front of friend history requests.
+    dm_history_share_rate: dm_history_share::DmHistoryShareRate,
+    /// #182: the share grants this device serves right now, one session each.
+    dm_history_share_sessions: Mutex<
+        std::collections::BTreeSet<(hub_core::ids::AccountId, hub_core::ids::AccountId, [u8; 16])>,
+    >,
     dm_history_sessions: dm_history::SessionAdmission,
     /// P-SIBLING-MAILBOX-CARRIER: per sibling, how far it holds this device's DM history log, as
     /// live sessions prove; the carrier slots a mailbox copy only to the siblings that lack a row.
@@ -1009,6 +1028,8 @@ impl HubApp {
             scoped_voice_links: scoped_room::ScopedVoiceLinks::default(),
             dm_calls: dm_call::DmCallRuntime::default(),
             live_dm_rate: live_dm_rate::LiveDmRate::default(),
+            dm_history_share_rate: dm_history_share::DmHistoryShareRate::default(),
+            dm_history_share_sessions: Mutex::default(),
             dm_history_sessions: dm_history::SessionAdmission::default(),
             dm_sibling_confirmations: dm_history::SiblingConfirmations::default(),
             account_sync_wakes: tokio::sync::watch::Sender::new(0),
@@ -1972,11 +1993,12 @@ impl HubApp {
         self.background_transfers.begin()
     }
 
-    /// Installs the platform's background-task assertion (iOS only; the desktop host calls
-    /// this). `true` begins the window, `false` ends it.
+    /// Installs the platform's background assertion: iOS's background task and Android's
+    /// `dataSync` foreground service both use it. `true` begins the window for the counted
+    /// transfers, `false` ends it.
     pub fn set_attachment_transfer_assertion(
         &self,
-        assertion: impl Fn(bool) + Send + Sync + 'static,
+        assertion: impl Fn(bool, usize) + Send + Sync + 'static,
     ) {
         self.background_transfers.set_assertion(Arc::new(assertion));
     }

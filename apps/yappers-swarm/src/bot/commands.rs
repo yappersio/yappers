@@ -172,6 +172,16 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "snapshot" => Ok(to_json(&bot.state.snapshot()?)?),
         "create_account" => create_account(bot, &a).await,
         "start_pairing" => start_pairing(bot).await,
+        "show_pairing_code" => {
+            let snapshot = to_json(&swarm_hooks::show_pairing_code(&bot.state).await?)?;
+            Ok(json!({ "pairingInvitation": snapshot["account"]["pairingInvitation"] }))
+        }
+        "start_device_pairing_from_code" => {
+            let code = a.str("code")?;
+            let snapshot =
+                to_json(&swarm_hooks::start_device_pairing_from_code(&bot.state, &code).await?)?;
+            Ok(json!({ "pairing": snapshot["account"]["pairing"] }))
+        }
         "wait_ready" => wait_ready(bot, &a).await,
         "approve_pairing" => approve_pairing(bot, &a).await,
         "answer_pairing_words" => answer_pairing_words(bot, &a).await,
@@ -1198,6 +1208,7 @@ async fn send_space(bot: &Bot, a: &Args<'_>) -> CmdResult {
                 a.str("text")?,
                 None,
                 a.strings("mentions"),
+                None,
                 a.opt_str("requestId"),
             )
             .await?,
@@ -1242,6 +1253,7 @@ async fn send_space_files(bot: &Bot, a: &Args<'_>) -> CmdResult {
                 Some(text),
                 None,
                 Vec::new(),
+                None,
                 selection,
             )
             .await;
@@ -1271,7 +1283,7 @@ async fn edit_space(bot: &Bot, a: &Args<'_>) -> CmdResult {
         .to_owned();
     to_json(
         &bot.state
-            .scoped_edit_message(space, channel, operation, a.str("text")?)
+            .scoped_edit_message(space, channel, operation, a.str("text")?, None)
             .await?,
     )
 }

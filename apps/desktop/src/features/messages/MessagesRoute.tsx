@@ -3,6 +3,7 @@ import { Users } from "lucide-react";
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -32,8 +33,14 @@ import { ConversationHeader } from "./ConversationHeader";
 import { ConversationPanel } from "./ConversationPanel";
 import { ConversationProfileDrawer } from "./ConversationProfileDrawer";
 import { MessagesNav } from "./MessagesNav";
+import { LockedChatGate } from "../chatLock/LockedChatGate";
+import { useChatLockHides } from "../chatLock/chatLockStore";
 import { DmSharedContent } from "./sharedContent/DmSharedContent";
 import { sharedPanelOpen, toggleSharedPanel } from "./sharedContextModel";
+import { ScopedPinnedPanel } from "../scopedSpaces/ScopedPinnedPanel";
+import { pinnedDirectMessages } from "../../bridge/backend";
+import { showDmMessage } from "./dmJump";
+import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import { conversationEligibility } from "./messagesModel";
 
 /**
@@ -42,7 +49,7 @@ import { conversationEligibility } from "./messagesModel";
  * (test round 1, T23). Chats here draw the look's own style; a chat's
  * appearance belongs to the Workspace windows (`CanvasChatSurface`).
  */
-type ContextView = { kind: "profile" } | { kind: "shared" };
+type ContextView = { kind: "profile" } | { kind: "shared" } | { kind: "pins" };
 
 const PROFILE: ContextView = { kind: "profile" };
 
@@ -64,6 +71,9 @@ export function MessagesRoute({
   const { peerAccountId } = useParams<{
     peerAccountId?: string;
   }>();
+  // #173: a locked DM's route raises the gate while the session is closed and redraws the chat
+  // the moment the gate passes.
+  const lockedDm = useChatLockHides(peerAccountId ? `dm:${peerAccountId}` : null);
   const document = useUiLayoutStore((state) => state.document);
   const setDestination = useUiLayoutStore(
     (state) => state.setMessagesDestination,
@@ -98,7 +108,8 @@ export function MessagesRoute({
     shared: context.kind === "shared",
     columnShown: contextColumn.shown,
   });
-  if (context.kind === "shared" && !sharedOpen) {
+  const pinsOpen = context.kind === "pins" && contextColumn.shown;
+  if ((context.kind === "shared" && !sharedOpen) || (context.kind === "pins" && !pinsOpen)) {
     setContext(PROFILE);
   }
   // The column's toggle always opens the profile (test 0.0.1 #72): hiding the column ends a panel
@@ -140,6 +151,11 @@ export function MessagesRoute({
     });
     setContext(next.shared ? { kind: "shared" } : PROFILE);
     if (next.reveal) columnRef.current.reveal();
+  }, []);
+  const togglePins = useCallback(() => {
+    const open = contextRef.current.kind !== "pins";
+    setContext(open ? { kind: "pins" } : PROFILE);
+    if (open) columnRef.current.reveal();
   }, []);
   // Back (or Escape) in the panel returns the column to the profile. The Back button leaves with
   // the panel, so focus that fell to the page returns to the header toggle.
@@ -226,6 +242,20 @@ export function MessagesRoute({
   }
 
   const contact = eligibility.contact;
+  if (lockedDm) {
+    return (
+      <>
+        <MessagesNav
+          accountId={accountId}
+          contacts={contacts}
+          active={{ type: "classic", peerAccountId: contact.accountId }}
+        />
+        <ViewSurface>
+          <LockedChatGate chat={`dm:${contact.accountId}`} name={friendName(contact, messages)} />
+        </ViewSurface>
+      </>
+    );
+  }
   return (
     <>
       <MessagesNav
@@ -239,6 +269,8 @@ export function MessagesRoute({
           contact={contact}
           headingRef={headingRef}
           sharedOpen={sharedOpen}
+          pinsOpen={pinsOpen}
+          onTogglePins={togglePins}
           onShowProfile={() => {
             setContext(PROFILE);
             if (isMobileRuntime()) contextColumn.reveal();
@@ -257,12 +289,81 @@ export function MessagesRoute({
           placement="stage"
         />
       </ViewSurface>
-      {context.kind === "shared" ? (
+      {context.kind === "pins" ? (
+        <PinnedContext accountId={accountId} contact={contact} onBack={() => setContext(PROFILE)} />
+      ) : context.kind === "shared" ? (
         <SharedContext accountId={accountId} contact={contact} onBack={backFromShared} />
       ) : (
         <ProfileContext accountId={accountId} contact={contact} onSnapshot={onSnapshot} />
       )}
     </>
+  );
+}
+
+/** #142: the conversation's shared pinned list in the context column. */
+function PinnedContext({
+  accountId,
+  contact,
+  onBack,
+}: {
+  accountId: string;
+  contact: ContactSnapshot;
+  onBack(): void;
+}) {
+  const { localeTag, messages } = useI18n();
+  const text = messages.messages;
+  const name = friendName(contact, messages);
+  const naming = useMemo(
+    () => ({
+      localAccountId: accountId,
+      localName: "",
+      youLabel: messages.voice.you,
+      contacts: [],
+      memberNames: new Map([[contact.accountId, name]]),
+    }),
+    [accountId, contact.accountId, messages.voice.you, name],
+  );
+  return (
+    <ScopedPinnedPanel
+      spaceId={accountId}
+      channelId={contact.accountId}
+      channelName={name}
+      pinnedCount={0}
+      naming={naming}
+      onClose={onBack}
+      onJump={async (deliveryId) => {
+        const outcome = await showDmMessage(accountId, contact.accountId, deliveryId);
+        return outcome === "shown" ? "loaded" : outcome;
+      }}
+      source={{
+        title: text.pinnedOpen,
+        listLabel: text.pinnedOpen,
+        empty: text.pinnedEmpty,
+        loading: text.pinnedLoading,
+        errorTitle: text.pinnedErrorTitle,
+        more: text.pinnedMore,
+        moreFailed: text.pinnedErrorTitle,
+        load: async (before) => {
+          const page = await pinnedDirectMessages(contact.accountId, before ?? null);
+          const messages: ScopedMessage[] = page.messages.map((message) => ({
+            messageId: message.deliveryId,
+            createOperationId: message.deliveryId,
+            authorAccountId:
+              message.direction === "incoming" ? contact.accountId : accountId,
+            authorDeviceId: "",
+            createdAtMs: message.createdAtMs,
+            edited: message.editedAtMs != null,
+            content: { kind: "available", text: message.text, attachments: [] },
+            delivery: null,
+            reactions: [],
+            pinned: true,
+            blockedAuthor: false,
+            replyTo: null,
+          }));
+          return { messages, nextCursor: page.nextCursor };
+        },
+      }}
+    />
   );
 }
 

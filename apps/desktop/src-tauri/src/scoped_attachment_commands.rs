@@ -21,12 +21,14 @@ use crate::state::{
 /// `mentions`, the account ids the mention picker picked, are told of the
 /// message as `scoped_send_message` tells them (FE-03).
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn scoped_send_attachments(
     space_id: String,
     channel_id: String,
     text: Option<String>,
     reply_to: Option<String>,
     mentions: Option<Vec<String>>,
+    references: Option<Vec<crate::state::ScopedTextReferenceInput>>,
     attachment_selection: ScopedAttachmentSelectionRef,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedSendAttachmentsResponse, CommandError> {
@@ -37,6 +39,7 @@ pub async fn scoped_send_attachments(
             text,
             reply_to,
             mentions.unwrap_or_default(),
+            references,
             attachment_selection,
         )
         .await
