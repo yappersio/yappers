@@ -48,8 +48,8 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
             || rank == 18
             || (index == 0 && rank == 31)
             || (index == 0 && rank == 32)
-            || (index == 0 && rank == 33)
-            || (index == 1 && matches!(rank, 1 | 2 | 4 | 5 | 6 | 7 | 8 | 11 | 13 | 17 | 23))
+            || (index == 0 && matches!(rank, 33 | 36))
+            || (index == 1 && matches!(rank, 1 | 2 | 4 | 5 | 6 | 7 | 8 | 11 | 13 | 17 | 23 | 36))
         {
             2
         } else {
@@ -145,7 +145,10 @@ pub(super) async fn setup(exec: &Arc<Exec>) -> Result<(), String> {
     for account in &exec.plan.accounts {
         online(exec, account, true).await?;
         let mut initial = account.clone();
-        if matches!(exec.plan.coverage[0], 4 | 8 | 17 | 19 | 23 | 31 | 32 | 33) {
+        if matches!(
+            exec.plan.coverage[0],
+            4 | 8 | 17 | 19 | 23 | 31 | 32 | 33 | 36
+        ) {
             initial.devices.truncate(1);
         }
         exec.account_setup(&initial).await;
@@ -187,6 +190,10 @@ pub(super) async fn setup(exec: &Arc<Exec>) -> Result<(), String> {
                 .ok_or("fixture account missing")?
                 .devices
             {
+                // T49 keeps both second slots unpaired until its cases use them.
+                if exec.plan.coverage == [36] && d.ends_with("-d2") {
+                    continue;
+                }
                 if exec.plan.coverage != [17] || d.ends_with("-d1") {
                     wait_contact(exec, d, &peer, "accepted").await?;
                 }
@@ -207,7 +214,7 @@ mod isolation_tests {
     fn ranks_have_disjoint_accounts_and_no_base_actions() {
         let base = crate::orch::plan::generate(&crate::config::Config::default());
         let mut devices = std::collections::BTreeSet::new();
-        for rank in (1..=13).chain(16..=27).chain([30, 31, 32, 33, 34, 35]) {
+        for rank in (1..=13).chain(16..=27).chain([30, 31, 32, 33, 34, 35, 36]) {
             let plan = fixture_plan(&base, rank);
             for device in &plan.devices {
                 assert!(devices.insert(device.id.clone()));
@@ -259,6 +266,19 @@ mod isolation_tests {
                 .all(|account| account.devices.len() == 1)
         );
         assert_eq!(recovery.friendships.len(), 10);
+    }
+
+    #[test]
+    fn pairing_fixture_has_a_spare_unpaired_slot_on_both_accounts() {
+        let base = crate::orch::plan::generate(&crate::config::Config::default());
+        let plan = fixture_plan(&base, 36);
+        assert_eq!(plan.accounts.len(), 2);
+        assert!(
+            plan.accounts
+                .iter()
+                .all(|account| account.devices.len() == 2)
+        );
+        assert_eq!(plan.friendships.len(), 1);
     }
 
     #[test]
