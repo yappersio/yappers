@@ -226,7 +226,7 @@ await check("MBX-02", "a second device of the receiver gets the offline burst", 
 
 
 await check("DEV-03", "pairing code misuse is refused and the joiner can start again", async () => {
-  const f = await fixture(["a", "b", "c", "d"]);
+  const f = await fixture(["a", "b", "c", "d", "e", "f"]);
   const A1 = await f.start("a");
   const A2 = await f.start("b");
   const B = await f.start("c");
@@ -293,6 +293,61 @@ await check("DEV-03", "pairing code misuse is refused and the joiner can start a
     problems.push("the unrelated approval added a device to B");
   }
   if (twice.ok) problems.push("one code was approved twice");
+
+  // DEV-03 (e): #79 two scanners present the same `hubjoin:` offer; the first keeps the
+  // pairing, the second is refused as a used code, and the first pairing completes.
+  const A4 = await f.start("e");
+  const A5 = await f.start("f");
+  const shownSnapshot = await invoke(A1, "show_pairing_code");
+  const shown = shownSnapshot.account.pairingInvitation;
+  if (shown?.state !== "shown" || typeof shown.pairingCode !== "string") {
+    problems.push(`the existing device showed no hubjoin: code (${JSON.stringify(shown)})`);
+  } else {
+    const firstJoin = await tryInvoke(A4, "start_device_pairing_from_code", {
+      pairingCode: shown.pairingCode,
+    });
+    const secondJoin = await tryInvoke(A5, "start_device_pairing_from_code", {
+      pairingCode: shown.pairingCode,
+    });
+    if (!firstJoin.ok || !secondJoin.ok) {
+      problems.push(
+        `a code-based join did not start: ${firstJoin.code ?? "-"} / ${secondJoin.code ?? "-"}`,
+      );
+    }
+    const winnerState = await wait(async () => {
+      const [four, five] = [await snapshot(A4), await snapshot(A5)];
+      if (four.account.pairing?.state === "comparing") return { app: A4, pairing: four.account.pairing };
+      if (five.account.pairing?.state === "comparing") return { app: A5, pairing: five.account.pairing };
+      return null;
+    }, "no reverse joiner showed the comparison words", 120_000);
+    const reverseApproval = await wait(async () => {
+      const account = (await snapshot(A1)).account;
+      return account.pairingApproval ?? null;
+    }, "the existing device did not show the reverse comparison words", 120_000);
+    await invoke(winnerState.app, "answer_pairing_words", {
+      sessionId: winnerState.pairing.session_id, matches: true,
+    });
+    await invoke(A1, "answer_pairing_words", {
+      sessionId: reverseApproval.sessionId, matches: true,
+    });
+    await wait(async () => (await snapshot(winnerState.app)).account.state === "ready",
+      "the first reverse pairing did not finish", 120_000);
+    const loser = winnerState.app === A4 ? A5 : A4;
+    const refused = await wait(async () => {
+      const pairing = (await snapshot(loser)).account.pairing;
+      return pairing?.state === "failed" ? pairing : null;
+    }, "the second scanner was not refused", 60_000);
+    if (refused.reason !== "invitation_ended") {
+      problems.push(`the second scanner failed as ${refused.reason}`);
+    }
+    const existing = await snapshot(A1);
+    if (existing.account.pairingInvitation?.state !== "approved") {
+      problems.push(
+        `the shown code did not finish approved (${existing.account.pairingInvitation?.state})`,
+      );
+    }
+  }
+
   assert.equal(problems.length, 0, problems.join("; "));
   return `cancelled=${cancelled.code}; twice=${twice.code}; stranger=${stranger.code}`;
 });

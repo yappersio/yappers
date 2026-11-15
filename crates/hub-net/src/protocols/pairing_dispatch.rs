@@ -8,9 +8,9 @@ use crate::{
 
 use super::{
     pairing::{
-        PairingBootstrapService, PairingServiceError, accept_pairing_stream,
-        account_governance_exchange_timeout, handle_pairing_from_first, pairing_exchange_timeout,
-        read_pairing_body,
+        PairingBootstrapService, PairingInvitationService, PairingServiceError,
+        accept_pairing_stream, account_governance_exchange_timeout, handle_invitation_offer,
+        handle_pairing_from_first, pairing_exchange_timeout, read_pairing_body,
     },
     pairing_recovery::{PairingRecoveryService, handle_recovery_from_first},
 };
@@ -19,13 +19,14 @@ use super::{
 enum PairingRoute {
     Existing,
     Recovery,
+    Invitation,
 }
 
 fn pairing_route(kind: PairingCarrierKind) -> PairingRoute {
-    if kind == PairingCarrierKind::RECOVERY_REQUEST {
-        PairingRoute::Recovery
-    } else {
-        PairingRoute::Existing
+    match kind {
+        PairingCarrierKind::RECOVERY_REQUEST => PairingRoute::Recovery,
+        PairingCarrierKind::INVITATION_OFFER => PairingRoute::Invitation,
+        _ => PairingRoute::Existing,
     }
 }
 
@@ -39,29 +40,39 @@ pub struct PairingCombinedHandler<P, R> {
     pre_authorization_resources: PairingPreAuthorizationResources,
 }
 
-/// Recovery-only `/hub/pairing/1` handler for an account runtime.
+/// `/hub/pairing/1` handler for an account runtime: recovery and invitation X0.
 ///
 /// Register this or [`PairingCombinedHandler`], never both, for the pairing
 /// ALPN.
 #[derive(Debug)]
-pub struct PairingRecoveryHandler<R> {
+pub struct PairingAccountHandler<R, I> {
     local_endpoint_id: IrohEndpointId,
     recovery_service: R,
+    invitation_service: I,
     limits: ProtocolLimits,
 }
 
-impl<R> PairingRecoveryHandler<R> {
+impl<R, I> PairingAccountHandler<R, I> {
     #[must_use]
-    pub fn new(local_endpoint_id: iroh::EndpointId, recovery_service: R) -> Self {
+    pub fn new(
+        local_endpoint_id: iroh::EndpointId,
+        recovery_service: R,
+        invitation_service: I,
+    ) -> Self {
         Self {
             local_endpoint_id: IrohEndpointId::from_bytes(*local_endpoint_id.as_bytes()),
             recovery_service,
+            invitation_service,
             limits: ProtocolLimits::for_protocol(HubProtocol::Pairing),
         }
     }
 }
 
-impl<R: PairingRecoveryService> HubProtocolHandler for PairingRecoveryHandler<R> {
+impl<R, I> HubProtocolHandler for PairingAccountHandler<R, I>
+where
+    R: PairingRecoveryService,
+    I: PairingInvitationService,
+{
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
         let peer = AuthenticatedTransportPeer::from_connection(&connection);
         let (stream, first) = tokio::time::timeout(self.limits.connection_timeout, async {
@@ -76,27 +87,52 @@ impl<R: PairingRecoveryService> HubProtocolHandler for PairingRecoveryHandler<R>
         })
         .await
         .map_err(|_| pairing_timeout_error())??;
-        if first.control_kind != PairingCarrierKind::RECOVERY_REQUEST {
-            return Err(AcceptError::from_err(std::io::Error::new(
+        match pairing_route(first.control_kind) {
+            PairingRoute::Recovery => tokio::time::timeout(
+                account_governance_exchange_timeout(),
+                handle_recovery_from_first(
+                    &connection,
+                    self.local_endpoint_id,
+                    peer,
+                    stream,
+                    first,
+                    &self.recovery_service,
+                    self.limits,
+                ),
+            )
+            .await
+            .map_err(|_| pairing_timeout_error())?
+            .map_err(AcceptError::from_err),
+            PairingRoute::Invitation => {
+                let result = tokio::time::timeout(
+                    pairing_exchange_timeout(&first, self.limits),
+                    handle_invitation_offer(
+                        peer,
+                        stream,
+                        first,
+                        &self.invitation_service,
+                        self.limits,
+                    ),
+                )
+                .await
+                .map_err(|_| pairing_timeout_error())?;
+                match result {
+                    Ok(()) => Ok(()),
+                    Err(PairingServiceError::InvitationEnded) => {
+                        connection.close(
+                            super::pairing::PAIRING_INVITATION_ENDED_CLOSE_CODE.into(),
+                            b"pairing invitation ended",
+                        );
+                        Ok(())
+                    }
+                    Err(error) => Err(AcceptError::from_err(error)),
+                }
+            }
+            PairingRoute::Existing => Err(AcceptError::from_err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
-                "pairing recovery requires recovery request",
-            )));
+                "the account pairing handler serves recovery and invitation offers only",
+            ))),
         }
-        tokio::time::timeout(
-            account_governance_exchange_timeout(),
-            handle_recovery_from_first(
-                &connection,
-                self.local_endpoint_id,
-                peer,
-                stream,
-                first,
-                &self.recovery_service,
-                self.limits,
-            ),
-        )
-        .await
-        .map_err(|_| pairing_timeout_error())?
-        .map_err(AcceptError::from_err)
     }
 }
 
@@ -220,10 +256,14 @@ mod tests {
     use super::{PairingRoute, pairing_route};
 
     #[test]
-    fn one_pairing_handler_routes_only_recovery_request_to_recovery() {
+    fn account_handler_routes_recovery_and_invitation_and_refuses_the_rest() {
         assert_eq!(
             pairing_route(PairingCarrierKind::RECOVERY_REQUEST),
             PairingRoute::Recovery
+        );
+        assert_eq!(
+            pairing_route(PairingCarrierKind::INVITATION_OFFER),
+            PairingRoute::Invitation
         );
         for kind in [
             PairingCarrierKind::PRE_AUTHORIZATION,
@@ -241,6 +281,7 @@ mod tests {
             PairingCarrierKind::COMPARISON_REVEAL,
             PairingCarrierKind::COMPARISON_CONFIRM,
             PairingCarrierKind::COMPARISON_PENDING,
+            PairingCarrierKind::INVITATION_ACCEPTED,
         ] {
             assert_eq!(pairing_route(kind), PairingRoute::Existing);
         }

@@ -4,7 +4,7 @@ mod comparison;
 mod proposals;
 pub use comparison::{
     PAIRING_COMPARISON_WORDS, PairingComparisonSecret, derive_pairing_comparison,
-    pairing_comparison_commitment,
+    pairing_comparison_commitment, pairing_comparison_decoys, pairing_comparison_word_list,
 };
 pub use proposals::{
     create_pairing_authorization_proposal,

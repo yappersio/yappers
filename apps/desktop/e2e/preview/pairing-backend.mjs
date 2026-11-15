@@ -40,6 +40,7 @@ function stepFields(step, startedAtMs) {
         expires_at_ms: startedAtMs + CODE_LIFETIME_MS,
         confirmed: step.confirmed === true,
       };
+    case "connecting":
     case "catching_up":
     case "installing":
       return { state: step.state };
@@ -110,6 +111,16 @@ export function createPairingBackend() {
         startedAtMs: Date.now(),
       };
       nextScript = "default";
+      return view();
+    },
+    start_device_pairing_from_code() {
+      ordinal += 1;
+      session = {
+        id: hexId(`pairing:session:${ordinal}`),
+        script: "connecting",
+        index: 0,
+        startedAtMs: Date.now(),
+      };
       return view();
     },
     resume_device_pairing(args) {

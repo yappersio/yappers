@@ -596,6 +596,109 @@ async fn joiner_refuses_a_second_approver_and_keeps_the_first_session() {
 
 #[tokio::test]
 #[cfg(windows)]
+async fn joiner_from_a_code_refuses_c1_from_an_unpinned_endpoint_without_spending_the_budget() {
+    let mut fixture = Fixture::new();
+    fixture.transcript.offer.mode = PairingMode::INVITATION;
+    fixture.transcript.challenge.mode = PairingMode::INVITATION;
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(Some(directory.path())).unwrap());
+    let service = PairingConfirmationService::with_bootstrap_store(
+        Arc::clone(&fixture.initiator),
+        IrohEndpointSecret::from_bytes(fixture.initiator_transport.to_bytes()),
+        PatternEntropy(80),
+        FixedClock::new(PairingNow::new(10, 0)),
+        store,
+    );
+    service.create_local(fixture.qr_payload()).unwrap();
+    service
+        .pin_approver(
+            fixture.session_id(),
+            IrohEndpointId::from_bytes(*fixture.approver_transport.public().as_bytes()),
+        )
+        .unwrap();
+
+    let stranger = live_authenticated_peer(SecretKey::from_bytes(&[43; 32])).await;
+    let confirmation =
+        fixture.approver_confirmation(&PairingExporterSecret::try_from_bytes([72; 32]).unwrap());
+    assert!(
+        matches!(
+            service.prepare_locked(
+                stranger.peer(),
+                fixture.transcript.clone(),
+                PairingExporterSecret::try_from_bytes([72; 32]).unwrap(),
+                confirmation.clone(),
+            ),
+            Err(PairingConfirmationServiceError::Registry(
+                PairingSessionRegistryError::WrongApprover
+            ))
+        ),
+        "a C1 from an endpoint the code did not name must be refused"
+    );
+    assert!(
+        service
+            .authenticated_claim(fixture.session_id())
+            .unwrap()
+            .is_none(),
+        "the stranger must not produce a handoff"
+    );
+
+    // The pinned approver's C1 still succeeds: the refusal spent none of the attempt budget.
+    let approver = live_authenticated_peer(fixture.approver_transport.clone()).await;
+    let (_, pending) = service
+        .prepare_locked(
+            approver.peer(),
+            fixture.transcript.clone(),
+            PairingExporterSecret::try_from_bytes([72; 32]).unwrap(),
+            confirmation,
+        )
+        .unwrap();
+    PairingService::finalize(&service, pending, PairingResponseDelivery::Acknowledged).unwrap();
+    assert_eq!(
+        take_eventually(&service, fixture.session_id())
+            .await
+            .approver()
+            .device()
+            .device_id,
+        fixture.approver.device_id()
+    );
+}
+
+#[tokio::test]
+#[cfg(windows)]
+async fn forward_joiner_stays_unpinned_and_still_refuses_a_second_approver_as_a_used_code() {
+    let fixture = Fixture::new();
+    let (service, _peer) = authenticated_service(&fixture).await;
+    let second = live_authenticated_peer(SecretKey::from_bytes(&[43; 32])).await;
+    let exporter = PairingExporterSecret::try_from_bytes([72; 32]).unwrap();
+    let confirmation = fixture.approver_confirmation(&exporter);
+    let second_prepare = service.prepare_locked(
+        second.peer(),
+        fixture.transcript.clone(),
+        exporter,
+        confirmation,
+    );
+    // A forward joiner cannot know its approver, so it stays unpinned. The second approver is
+    // not refused as a wrong endpoint; it is refused as the used code C1 already consumed.
+    assert!(
+        matches!(
+            second_prepare,
+            Err(PairingConfirmationServiceError::Registry(
+                PairingSessionRegistryError::TerminalReplay
+            ))
+        ),
+        "a forward joiner must refuse a second approver as a used code: {second_prepare:?}"
+    );
+    assert!(
+        service
+            .authenticated_claim(fixture.transcript.offer.session_id)
+            .unwrap()
+            .is_some(),
+        "the first approver's handoff must survive"
+    );
+}
+
+#[tokio::test]
+#[cfg(windows)]
 async fn joiner_keeps_the_session_when_the_same_approver_redials() {
     let fixture = Fixture::new();
     let (service, peer) = authenticated_service(&fixture).await;

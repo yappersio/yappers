@@ -117,6 +117,8 @@ pub async fn app_lock(
     // #173 D5: the Locked chats session closes with the app lock.
     state.chat_lock_close();
     state.screen_share_lock_stop().await;
+    // App lock ends a shown pairing code; restore the standing cover.
+    crate::commands::restore_pairing_code_capture(&app, &state);
     emit(&app, status);
     crate::chat_lock_commands::emit_current(&app);
     Ok(status)

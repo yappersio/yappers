@@ -23,6 +23,7 @@ export const CODE_LIFETIME_MS = 10 * 60_000;
  */
 export const PAIRING_SCRIPTS = {
   default: [{ state: "waiting" }, { state: "catching_up" }, { state: "installing" }, { state: "ready" }],
+  connecting: [{ state: "connecting" }],
   expired: [{ state: "waiting", expired: true }],
   failed: [{ state: "waiting" }, { state: "failed", reason: "timed_out" }],
   // The account already has its most devices: refused as the pairing starts.
@@ -94,5 +95,6 @@ export function pairedAccount() {
     isAdmin: false,
     backupPending: false,
     pairingApproval: null,
+    pairingInvitation: null,
   };
 }
