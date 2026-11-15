@@ -517,6 +517,47 @@ async fn edit_delete_and_read_reach_registered_sibling() {
 }
 
 #[tokio::test]
+async fn a_pin_reaches_a_sibling_through_the_history_log() {
+    let fixture = Fixture::new().await;
+    let target = fixture.message(0, 150, LocalMessageDirection::Outgoing);
+    fixture.message(1, 150, LocalMessageDirection::Outgoing);
+    fixture.apps[0]
+        .store()
+        .message_archive()
+        .apply_pin(
+            fixture.account,
+            fixture.peer,
+            target,
+            true,
+            2_500,
+            DeliveryId::from_bytes([151; 16]),
+            fixture.account,
+        )
+        .unwrap();
+    fixture.sync().await;
+    let pin = fixture.apps[1]
+        .store()
+        .message_archive()
+        .pin(fixture.account, fixture.peer, target)
+        .unwrap()
+        .expect("the pin reached the sibling through the history log");
+    assert!(pin.pinned);
+    assert_eq!(pin.changed_at_ms, 2_500);
+    let page = fixture.apps[1]
+        .message_history()
+        .page(&fixture.devices[1], fixture.account, fixture.peer, None, 10)
+        .unwrap();
+    assert!(
+        page.messages
+            .iter()
+            .find(|message| message.delivery_id == target)
+            .unwrap()
+            .pinned
+    );
+    fixture.router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_refused_entry_is_parked_and_the_page_advances_past_it() {
     let fixture = Fixture::new().await;
     let first = fixture.message(1, 110, LocalMessageDirection::Outgoing);

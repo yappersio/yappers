@@ -346,6 +346,18 @@ mod tests {
         assert!(!pin.starts_with(VISIBLE_UNKNOWN_PREFIX));
     }
 
+    /// #142: a pin is a silent state change, like an edit or a reaction.
+    #[test]
+    fn a_pin_wakes_nobody() {
+        assert_eq!(
+            mailbox_wake_class(
+                PacketKind::GENERIC,
+                hub_core::direct_message::DIRECT_MESSAGE_PIN_CONTENT_TYPE
+            ),
+            PushWakeClass::NONE
+        );
+    }
+
     /// R5: a new DM and a friend request wake as mail, a call offer rings, and every other packet
     /// (edits, reactions, call controls, friend decisions, profile cards) wakes nobody.
     #[test]

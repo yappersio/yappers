@@ -1657,6 +1657,68 @@ async fn the_running_carrier_freezes_deadlines_with_the_agreed_message_clock_off
     endpoint.close().await;
 }
 
+#[tokio::test]
+async fn a_pin_reaches_an_offline_sibling_through_the_own_mailbox_carrier() {
+    let fixture = AcceptedFixture::new();
+    let account = fixture.local.account_id();
+    let peer = fixture.peer.account_id();
+    let device = fixture.local.device(0);
+    let target = DeliveryId::from_bytes([41; 16]);
+    incoming(&fixture.app, &device, account, peer, 41);
+    let authority = fixture
+        .app
+        .current_manifest_authority(account)
+        .expect("the local authority");
+    assert!(
+        fixture
+            .app
+            .friend_packet_authoring()
+            .pin_direct_message(
+                &device,
+                authority,
+                peer,
+                target,
+                true,
+                4_000,
+                &mut Entropy(51),
+            )
+            .unwrap(),
+        "the pin was sent"
+    );
+    let queued = own_sends(&fixture.app, account);
+    assert_eq!(queued.len(), 1, "one own-history copy for the pin");
+    assert_eq!(
+        queued[0].kind,
+        hub_core::mailbox::copy::InnerKind::OWN_HISTORY
+    );
+    assert!(
+        fixture
+            .app
+            .store()
+            .message_archive()
+            .pin(account, peer, target)
+            .unwrap()
+            .is_some_and(|pin| pin.pinned)
+    );
+
+    // Without a live sibling session the carrier submits the copy to the mailbox.
+    let endpoint = bind(fixture.local.endpoint_secrets[0].clone()).await;
+    install_own_route(&fixture.app, &endpoint, &device);
+    tokio::time::pause();
+    let mailbox = Mailbox::default();
+    let worker = Worker::start(
+        &fixture.app,
+        &endpoint,
+        &device,
+        test_clock(),
+        mailbox.hook(),
+    );
+    mailbox.wait_for(1).await;
+    worker.stop().await;
+    assert_eq!(mailbox.count(), 1);
+    endpoint.close().await;
+}
+
 #[path = "carrier_tests/shutdown.rs"]
 mod shutdown;
 
