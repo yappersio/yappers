@@ -29,8 +29,6 @@ const ROOT_CATEGORIES: ReadonlySet<string> = new Set([
   "held_copies",
 ]);
 
-export type SalvageCategoryKey = (typeof SALVAGE_CATEGORY_ORDER)[number];
-
 /** The categories in display order that the host reported, identity left out. */
 export function visibleCategories(status: SalvageStatus): SalvageCategory[] {
   const byKey = new Map(status.categories.map((category) => [category.key, category]));

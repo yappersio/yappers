@@ -70,7 +70,7 @@ const MIN_MESSAGE_LINES = 1;
  * `children` is the one control element, wired with `id`,
  * `aria-labelledby`, `aria-describedby`, `aria-invalid` and `aria-required`.
  * A raw `input`, `textarea` or `select` child still gets the field look (a
- * compatibility rule in primitives.css, registered in guards/deprecations.ts).
+ * compatibility rule in primitives.css).
  */
 export function HubField({
   label,
