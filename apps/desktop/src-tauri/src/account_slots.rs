@@ -713,11 +713,16 @@ fn reconcile(
         match fs::symlink_metadata(&directory) {
             Ok(metadata) if is_real_directory(&metadata) => {}
             Ok(_) => {
-                return Err(io_error(
-                    "recreate the active account slot",
-                    &directory,
-                    io::Error::new(io::ErrorKind::InvalidInput, "not a real directory"),
-                ));
+                // A file, symlink or junction where the active slot should be
+                // must not stop every start. Leave it alone (nothing real is
+                // there to wipe), drop the entry, and start another account.
+                tracing::warn!(
+                    slot = %active,
+                    path = %directory.display(),
+                    "the active account slot is not a real directory; dropping it"
+                );
+                registry.accounts.retain(|entry| entry.slot != active);
+                changed = true;
             }
             Err(source) if source.kind() == io::ErrorKind::NotFound => {
                 fs::create_dir(&directory).map_err(|source| {
@@ -1161,6 +1166,141 @@ mod tests {
         assert!(accounts.join("0001020304050607").is_dir());
         assert!(!accounts.join("2021222324252627").exists());
         assert!(accounts.join("3031323334353637").is_dir());
+    }
+
+    /// M-3: a file where the active slot should be must not stop every start:
+    /// the entry is dropped, the next account starts, and the file stays.
+    #[test]
+    fn an_active_slot_path_that_is_a_file_is_dropped_and_the_next_account_starts() {
+        let root = tempfile::tempdir().unwrap();
+        let accounts = root.path().join(ACCOUNTS_DIRECTORY);
+        fs::create_dir_all(accounts.join("1011121314151617")).unwrap();
+        fs::write(accounts.join("0001020304050607"), b"not a slot").unwrap();
+        write_settings_file(
+            &root.path().join(ACCOUNTS_FILE),
+            &registry(
+                "0001020304050607",
+                vec![
+                    entry("0001020304050607", "2021222324252627"),
+                    entry("1011121314151617", "3031323334353637"),
+                ],
+            ),
+        )
+        .unwrap();
+
+        let slots = AccountSlots::open(root.path(), 0).unwrap();
+        assert_eq!(slots.active().slot, "1011121314151617");
+        assert_eq!(slots.accounts().len(), 1);
+        assert_eq!(
+            fs::read(accounts.join("0001020304050607")).unwrap(),
+            b"not a slot"
+        );
+    }
+
+    /// M-3: with no other entry left, a new slot takes the odd active path's
+    /// place in the registry; the odd file itself is not touched.
+    #[test]
+    fn the_only_active_slot_being_a_file_is_replaced_with_a_new_slot() {
+        let root = tempfile::tempdir().unwrap();
+        let accounts = root.path().join(ACCOUNTS_DIRECTORY);
+        fs::create_dir_all(&accounts).unwrap();
+        fs::write(accounts.join("0001020304050607"), b"not a slot").unwrap();
+        write_settings_file(
+            &root.path().join(ACCOUNTS_FILE),
+            &registry(
+                "0001020304050607",
+                vec![entry("0001020304050607", "2021222324252627")],
+            ),
+        )
+        .unwrap();
+
+        let slots = AccountSlots::open(root.path(), 0).unwrap();
+        assert_ne!(slots.active().slot, "0001020304050607");
+        assert_eq!(slots.accounts().len(), 1);
+        assert!(slots.slot_dir(&slot(&slots.active().slot)).is_dir());
+        assert_eq!(
+            fs::read(accounts.join("0001020304050607")).unwrap(),
+            b"not a slot"
+        );
+    }
+
+    /// M-3: a symlink at the active slot's path is dropped, the next account
+    /// starts, and the link and its target are left alone.
+    #[cfg(unix)]
+    #[test]
+    fn an_active_slot_symlink_is_dropped_and_the_next_account_starts() {
+        let root = tempfile::tempdir().unwrap();
+        let accounts = root.path().join(ACCOUNTS_DIRECTORY);
+        fs::create_dir_all(accounts.join("1011121314151617")).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("keep"), b"keep").unwrap();
+        std::os::unix::fs::symlink(outside.path(), accounts.join("0001020304050607")).unwrap();
+        write_settings_file(
+            &root.path().join(ACCOUNTS_FILE),
+            &registry(
+                "0001020304050607",
+                vec![
+                    entry("0001020304050607", "2021222324252627"),
+                    entry("1011121314151617", "3031323334353637"),
+                ],
+            ),
+        )
+        .unwrap();
+
+        let slots = AccountSlots::open(root.path(), 0).unwrap();
+        assert_eq!(slots.active().slot, "1011121314151617");
+        assert_eq!(slots.accounts().len(), 1);
+        assert!(
+            fs::symlink_metadata(accounts.join("0001020304050607"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read(outside.path().join("keep")).unwrap(), b"keep");
+    }
+
+    /// M-3: the same for a Windows junction.
+    #[cfg(windows)]
+    #[test]
+    fn an_active_slot_junction_is_dropped_and_the_next_account_starts() {
+        use std::os::windows::fs::FileTypeExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let accounts = root.path().join(ACCOUNTS_DIRECTORY);
+        fs::create_dir_all(accounts.join("1011121314151617")).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("keep"), b"keep").unwrap();
+        let junction = accounts.join("0001020304050607");
+        let created = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(outside.path())
+            .output()
+            .unwrap();
+        assert!(created.status.success());
+        write_settings_file(
+            &root.path().join(ACCOUNTS_FILE),
+            &registry(
+                "0001020304050607",
+                vec![
+                    entry("0001020304050607", "2021222324252627"),
+                    entry("1011121314151617", "3031323334353637"),
+                ],
+            ),
+        )
+        .unwrap();
+
+        let slots = AccountSlots::open(root.path(), 0).unwrap();
+        assert_eq!(slots.active().slot, "1011121314151617");
+        assert_eq!(slots.accounts().len(), 1);
+        assert!(
+            fs::symlink_metadata(&junction)
+                .unwrap()
+                .file_type()
+                .is_symlink_dir()
+        );
+        assert_eq!(fs::read(outside.path().join("keep")).unwrap(), b"keep");
+        fs::remove_dir(&junction).unwrap();
     }
 
     #[test]
