@@ -253,7 +253,7 @@ fn queue_follow(window: &WebviewWindow) {
         return;
     }
     let window = window.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::crash_capture::spawn_blocking_logged(move || {
         if let Some(state) = window.try_state::<WindowBounds>() {
             state.queued.store(false, Ordering::Release);
         }

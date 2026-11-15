@@ -5,7 +5,7 @@ import type { Locale } from "./locale";
 // One explicit IPC-code → EN/TR contract. Keep the rows together so a backend code cannot
 // acquire different meanings in different features. Group only codes with the same remedy.
 const rows: readonly (readonly [string, string, string])[] = [
-  ["mailbox_settings_in_use", "Open Mailbox > Advanced on your main device. Check the mailbox and type the confirmation before changing it.", "Ana cihaz?nda Posta kutusu > Geli?mi? b?l?m?n? a?. De?i?tirmeden ?nce posta kutusunu denetle ve onay ifadesini yaz."],
+  ["mailbox_settings_in_use", "Open Mailbox > Advanced on your main device. Check the mailbox and type the confirmation before changing it.", "Ana cihazında Posta kutusu > Gelişmiş bölümünü aç. Değiştirmeden önce posta kutusunu denetle ve onay ifadesini yaz."],
   ["state_unavailable", "Local state is unavailable. Restart Yappers and try again.", "Yerel veriler okunamıyor. Yappers'ı yeniden başlatıp tekrar dene."],
   ["history_share_not_friend", "Chat history can only be requested from an accepted friend.", "Sohbet geçmişi yalnızca kabul edilmiş bir arkadaştan istenebilir."],
   ["history_share_pending", "A history request to this friend is already waiting.", "Bu arkadaşa gönderilen bir geçmiş isteği zaten bekliyor."],
@@ -46,6 +46,10 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["pairing_device_limit", "This account has reached its device limit. Remove a device first.", "Bu hesap cihaz sınırına ulaştı. Önce bir cihaz kaldır."],
   ["pairing_in_progress", "A device pairing is already running. Finish or cancel it first.", "Zaten bir eşleştirme sürüyor. Önce onu bitir ya da iptal et."],
   ["pairing_not_active", "That pairing session is no longer active. Start a new one.", "Bu eşleştirme artık geçerli değil. Yenisini başlat."],
+  ["pairing_code_used", "This pairing code was already used. On the new device, choose Resume.", "Bu eşleştirme kodu daha önce kullanıldı. Yeni cihazda Devam et'i seç."],
+  ["pairing_words_mismatch", "The words didn't match, so pairing stopped. Nothing was added. Start again with a new code.", "Kelimeler uyuşmadı, eşleştirme durduruldu. Hiçbir şey eklenmedi. Yeni bir kodla baştan başla."],
+  ["pairing_words_rejected", "Pairing was stopped on the other device. Start again with a new code.", "Eşleştirme diğer cihazda durduruldu. Yeni bir kodla baştan başla."],
+  ["pairing_words_timed_out", "The words weren't confirmed in time. Start again with a new code.", "Kelimeler zamanında onaylanmadı. Yeni bir kodla baştan başla."],
   ["pairing_recovery_required", "Pairing needs recovery. Resume pairing from the recovery screen.", "Eşleştirme yarıda kaldı. Kurtarma ekranından devam et."],
   ["pairing_network_not_ready", "Waiting for the network. Try again in a moment.", "Ağ bekleniyor. Birazdan tekrar dene."],
   ["device_generation_unknown device_generation_not_active", "That device is no longer available in this view. Refresh Devices before trying again.", "Bu cihaz artık burada yok. Cihazlar'ı yenileyip tekrar dene."],

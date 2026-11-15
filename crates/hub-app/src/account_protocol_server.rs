@@ -714,6 +714,13 @@ pub(crate) fn clear_protocol_bind_hook(account_id: AccountId) {
 }
 
 #[cfg(test)]
+pub(crate) fn process_state_hooks() -> usize {
+    PROTOCOL_BIND_HOOKS.get().map_or(0, |hooks| {
+        hooks.lock().expect("protocol bind test hook lock").len()
+    })
+}
+
+#[cfg(test)]
 fn run_protocol_bind_hook(
     app: &HubApp,
     account_id: AccountId,

@@ -230,7 +230,6 @@ impl<'store> RelationshipDocumentRegistry<'store> {
                 persisted.revision,
                 expected_authority,
                 peer_frontier,
-                evidence.quarantine_frontier(),
                 reservation,
                 &usage_guard,
                 &mut candidate,
@@ -369,7 +368,6 @@ impl HubApp {
             snapshot.as_ref().map(|snapshot| snapshot.revision),
             &authority,
             peer_frontier,
-            evidence.quarantine_frontier(),
             reservation,
             &usage,
             &mut candidate,
@@ -385,7 +383,7 @@ impl HubApp {
 /// The records of `candidate` this device verifies before it commits them: each one `stored`
 /// does not hold byte for byte, and every record of a lane one of those adds to, as a lane
 /// reduces whole. The others passed this device's gate when they arrived and keep their
-/// verified rows, so evidence that moved since -- a frozen or quarantined author lane, a
+/// verified rows, so evidence that moved since -- a frozen or denied author lane, a
 /// contact's changed authority -- never refuses a commit that leaves their lane alone
 /// (0.0.1 test #80).
 fn records_to_verify(
@@ -505,7 +503,7 @@ mod tests {
 
     fn event(
         device: &DeviceKeyBundle,
-        lane_seq: u16,
+        lane_seq: u32,
         previous: Option<RelationshipEventId>,
     ) -> RelationshipDocumentRecord {
         let peer = AccountId::from_bytes([2; 32]);

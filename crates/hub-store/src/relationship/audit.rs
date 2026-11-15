@@ -29,8 +29,8 @@ use super::{
         MAX_RELATIONSHIP_EVENT_BYTES_PER_ACCOUNT, MAX_RELATIONSHIP_EVENT_BYTES_PER_DIRECTORY,
         MAX_RELATIONSHIP_EVENT_BYTES_PER_DOCUMENT, MAX_RELATIONSHIP_EVENTS_PER_ACCOUNT,
         MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY, MAX_RELATIONSHIP_EVENTS_PER_DOCUMENT,
-        MAX_RELATIONSHIP_LANE_SELECTORS_PER_DIRECTION, MAX_RELATIONSHIP_PEERS_PER_ACCOUNT,
-        MAX_RELATIONSHIP_PEERS_PER_DIRECTORY, relationship_document,
+        MAX_RELATIONSHIP_PEERS_PER_ACCOUNT, MAX_RELATIONSHIP_PEERS_PER_DIRECTORY,
+        relationship_document,
     },
     reservation::{self, RESERVATION_QUOTA_BYTES},
 };
@@ -83,32 +83,8 @@ pub(super) fn audit_error(error: RelationshipStoreError) -> StoreError {
         RelationshipStoreError::LocalAccountOutsideSelector => {
             "local account is outside the relationship selector"
         }
-        RelationshipStoreError::LaneOverflowRequiresQuarantine => {
-            "relationship lane overflow must enter quarantine"
-        }
-        RelationshipStoreError::SelectorOverflowRequiresQuarantine => {
-            "relationship selector overflow must enter quarantine"
-        }
-        RelationshipStoreError::MissingLaneOverflowWitness => {
-            "relationship lane reduction has no overflow witness"
-        }
-        RelationshipStoreError::MissingSelectorOverflowWitness => {
-            "relationship direction reduction has no overflow witness"
-        }
-        RelationshipStoreError::StaleOverflowReduction => {
-            "relationship overflow capability omits persisted evidence"
-        }
         RelationshipStoreError::MissingPeerReservation => {
-            "relationship quarantine requires an existing peer reservation"
-        }
-        RelationshipStoreError::LaneQuarantineQuotaExceeded => {
-            "relationship lane quarantine quota exceeded"
-        }
-        RelationshipStoreError::SelectorQuarantineQuotaExceeded => {
-            "relationship selector quarantine quota exceeded"
-        }
-        RelationshipStoreError::QuarantineFrontierRevisionExhausted => {
-            "relationship quarantine frontier revision exhausted"
+            "relationship requires an existing peer reservation"
         }
         RelationshipStoreError::PublicationGateOverflow => {
             "relationship publication gate count exhausted"
@@ -139,9 +115,6 @@ pub(super) fn audit_error(error: RelationshipStoreError) -> StoreError {
         RelationshipStoreError::PeerHeld => "relationship peer is held",
         RelationshipStoreError::InvalidPageRequest => {
             "relationship publication page request is invalid"
-        }
-        RelationshipStoreError::PublishedQuarantineUnavailable => {
-            "published relationship quarantine needs policy-publication validation"
         }
         RelationshipStoreError::StaleLaneReduction => {
             "relationship lane reduction omits or changes persisted evidence"
@@ -182,12 +155,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         || reservation_table.len()?
             > MAX_RELATIONSHIP_PEERS_PER_DIRECTORY
                 + super::retirement::MAX_RETIRED_RELATIONSHIP_PEERS as u64
-        || reduction_table.len()?
-            > (MAX_RELATIONSHIP_PEERS_PER_DIRECTORY
-                + super::retirement::MAX_RETIRED_RELATIONSHIP_PEERS as u64)
-                * 2
-                * u64::try_from(MAX_RELATIONSHIP_LANE_SELECTORS_PER_DIRECTION)
-                    .expect("selector limit fits u64")
+        || reduction_table.len()? > MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY
         || usage_table.len()?
             > MAX_RELATIONSHIP_PEERS_PER_DIRECTORY
                 + super::retirement::MAX_RETIRED_RELATIONSHIP_PEERS as u64
@@ -308,7 +276,6 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         BTreeMap<RelationshipEventId, SignedRelationshipEvent>,
     )> = None;
     let mut lane_count = 0_u64;
-    let mut direction_selectors = BTreeMap::<(AccountId, AccountId, AccountId), usize>::new();
     for entry in index_table.iter()? {
         let (key, marker) = entry?;
         if !marker.value().is_empty() {
@@ -347,17 +314,10 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
                 .checked_add(1)
                 .ok_or(RelationshipStoreError::EventCountQuotaExceeded)?;
         }
-        let lane = current_lane.get_or_insert_with(|| {
-            *direction_selectors
-                .entry((decoded.0, decoded.1.event_account, decoded.1.peer_account))
-                .or_default() += 1;
-            (decoded.0, decoded.1, BTreeMap::new())
-        });
-        if lane.2.insert(decoded.3, event).is_some()
-            || lane.2.len() > hub_core::limits::RELATIONSHIP_LANE_EVENTS
-        {
+        let lane = current_lane.get_or_insert_with(|| (decoded.0, decoded.1, BTreeMap::new()));
+        if lane.2.insert(decoded.3, event).is_some() {
             return Err(RelationshipStoreError::Corrupt(
-                "relationship lane is conflicting or exceeds event quota",
+                "relationship lane contains a duplicate event",
             ));
         }
     }
@@ -370,14 +330,6 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
     if reduction_table.len()? != lane_count {
         return Err(RelationshipStoreError::Corrupt(
             "relationship reduction count mismatches lanes",
-        ));
-    }
-    if direction_selectors
-        .values()
-        .any(|count| *count > MAX_RELATIONSHIP_LANE_SELECTORS_PER_DIRECTION)
-    {
-        return Err(RelationshipStoreError::Corrupt(
-            "relationship selector count exceeds normal lane capacity",
         ));
     }
 
@@ -643,14 +595,6 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
             .checked_add(usage.record_count)
             .ok_or(RelationshipStoreError::DocumentQuotaExceeded)
     })?;
-    expected_directory.reserved_lane_quarantine_slots = expected_directory
-        .peer_reservation_count
-        .checked_mul(64)
-        .ok_or(RelationshipStoreError::PeerQuotaExceeded)?;
-    expected_directory.reserved_selector_quarantine_slots = expected_directory
-        .peer_reservation_count
-        .checked_mul(2)
-        .ok_or(RelationshipStoreError::PeerQuotaExceeded)?;
     let publication_documents = super::publication::audit_publications(
         &read,
         &reservations,
@@ -699,12 +643,6 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
             "relationship reservation set mismatches event/publication/catalog documents",
         ));
     }
-    super::quarantine::audit_quarantine(
-        &read,
-        &reservation_keys,
-        &mut account_usage,
-        &mut expected_directory,
-    )?;
 
     let mut observed_usage = BTreeMap::new();
     for entry in usage_table.iter()? {
@@ -846,14 +784,6 @@ fn add_expected_reservation_usage(
     usage.peer_reservation_bytes = usage
         .peer_reservation_bytes
         .checked_add(RESERVATION_QUOTA_BYTES)
-        .ok_or(RelationshipStoreError::PeerQuotaExceeded)?;
-    usage.reserved_lane_quarantine_slots = usage
-        .reserved_lane_quarantine_slots
-        .checked_add(64)
-        .ok_or(RelationshipStoreError::PeerQuotaExceeded)?;
-    usage.reserved_selector_quarantine_slots = usage
-        .reserved_selector_quarantine_slots
-        .checked_add(2)
         .ok_or(RelationshipStoreError::PeerQuotaExceeded)?;
     Ok(())
 }

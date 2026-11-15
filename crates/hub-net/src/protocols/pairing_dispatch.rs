@@ -8,8 +8,9 @@ use crate::{
 
 use super::{
     pairing::{
-        PairingBootstrapService, accept_pairing_stream, account_governance_exchange_timeout,
-        handle_pairing_from_first, pairing_exchange_timeout, read_pairing_body,
+        PairingBootstrapService, PairingServiceError, accept_pairing_stream,
+        account_governance_exchange_timeout, handle_pairing_from_first, pairing_exchange_timeout,
+        read_pairing_body,
     },
     pairing_recovery::{PairingRecoveryService, handle_recovery_from_first},
 };
@@ -165,7 +166,7 @@ where
             .map_err(|_| pairing_timeout_error())?
             .map_err(AcceptError::from_err);
         }
-        tokio::time::timeout(
+        let result = tokio::time::timeout(
             pairing_exchange_timeout(&first, self.limits),
             handle_pairing_from_first(
                 &connection,
@@ -183,8 +184,25 @@ where
                 std::io::ErrorKind::TimedOut,
                 "pairing exchange deadline elapsed",
             ))
-        })?
-        .map_err(AcceptError::from_err)
+        })?;
+        match result {
+            Ok(()) => Ok(()),
+            Err(PairingServiceError::SessionFinished) => {
+                connection.close(
+                    super::pairing::PAIRING_SESSION_FINISHED_CLOSE_CODE.into(),
+                    b"pairing session already finished",
+                );
+                Ok(())
+            }
+            Err(PairingServiceError::ComparisonEnded) => {
+                connection.close(
+                    super::pairing::PAIRING_COMPARISON_ENDED_CLOSE_CODE.into(),
+                    b"pairing comparison ended",
+                );
+                Ok(())
+            }
+            Err(error) => Err(AcceptError::from_err(error)),
+        }
     }
 }
 
@@ -219,6 +237,10 @@ mod tests {
             PairingCarrierKind::BOOTSTRAP_CONFIRMATION,
             PairingCarrierKind::RECOVERY_BOOTSTRAP,
             PairingCarrierKind::RECOVERY_INSTALLED,
+            PairingCarrierKind::COMPARISON_COMMIT,
+            PairingCarrierKind::COMPARISON_REVEAL,
+            PairingCarrierKind::COMPARISON_CONFIRM,
+            PairingCarrierKind::COMPARISON_PENDING,
         ] {
             assert_eq!(pairing_route(kind), PairingRoute::Existing);
         }

@@ -1,3 +1,5 @@
+#[path = "pairing/comparison.rs"]
+mod comparison;
 #[path = "support/region_growth.rs"]
 mod region_growth;
 use region_growth::encode_canonical_body;

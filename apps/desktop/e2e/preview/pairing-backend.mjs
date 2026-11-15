@@ -31,6 +31,15 @@ function stepFields(step, startedAtMs) {
         replaced_previous_session: false,
         expires_at_ms: step.expired === true ? startedAtMs - 60_000 : startedAtMs + CODE_LIFETIME_MS,
       };
+    case "comparing":
+      return {
+        state: "comparing",
+        words: step.words,
+        approver_account_id: step.approverAccountId,
+        approver_display_name: step.approverDisplayName ?? null,
+        expires_at_ms: startedAtMs + CODE_LIFETIME_MS,
+        confirmed: step.confirmed === true,
+      };
     case "catching_up":
     case "installing":
       return { state: step.state };
@@ -109,6 +118,13 @@ export function createPairingBackend() {
       session.index = Math.min(session.index + 1, script.length - 1);
       return view();
     },
+    answer_pairing_words(args) {
+      if (session === null || session.id !== args.sessionId) refuse("pairing_not_active");
+      const step = PAIRING_SCRIPTS[session.script][session.index];
+      if (step.state !== "comparing") refuse("pairing_not_active");
+      step.confirmed = args.matches === true;
+      return view();
+    },
     cancel_device_pairing(args) {
       requireSession(args.sessionId);
       if (session.cancelling === true) {
@@ -125,6 +141,8 @@ export function createPairingBackend() {
 
   return {
     handles(command) {
+      // The approver's words have no joiner session here: let the shared mock answer them.
+      if (command === "answer_pairing_words" && session === null) return false;
       return Object.hasOwn(commands, command);
     },
     async invoke(command, args) {

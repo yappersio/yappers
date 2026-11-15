@@ -8,7 +8,8 @@ use hub_app::{
     AccountFriendInviteReport, AccountNetworkRefresh, AccountNetworkRuntimeConfig,
     AccountNetworkSupervisor, AccountNetworkSupervisorError, AccountPacketError,
     AccountPairingApprovalError, AccountPairingApprovalReport, AccountSyncRuntimeSnapshot,
-    CleanupDisposition, DeliveryRetryRuntimeReport, HubApp, RelationshipPublicationRuntime,
+    BegunAccountPairingApproval, CleanupDisposition, ConfirmedAccountPairingApproval,
+    DeliveryRetryRuntimeReport, HubApp, RelationshipPublicationRuntime,
     RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
     RelationshipPublicationRuntimeSnapshot, ScopedInviteRedemptionError,
 };
@@ -912,12 +913,14 @@ impl DesktopNetwork {
         Ok(true)
     }
 
-    pub async fn approve_pairing(
+    /// Prepares one pairing approval through C1 and the words. The caller drops the network and
+    /// transition locks before it waits for the person.
+    pub async fn begin_pairing_approval(
         &mut self,
         app: Arc<HubApp>,
         qr: &PairingQrPayload,
-    ) -> Result<AccountPairingApprovalReport, DesktopPairingNetworkError> {
-        if !self.ensure_running(app).await? {
+    ) -> Result<BegunAccountPairingApproval, DesktopPairingNetworkError> {
+        if !self.ensure_running(app).await? || self.full_supervisor().is_none() {
             return Err(DesktopPairingNetworkError::Unconfigured);
         }
         let guard = CleanupAttemptGuard::new(
@@ -926,15 +929,43 @@ impl DesktopNetwork {
                 network_generation: self.lifecycle_generation,
                 account_state: "ready",
                 owner_before: "full",
-                operation: "approve_pairing",
+                operation: "approve_pairing_begin",
             },
         );
-        let approval = Box::pin(
-            self.full_supervisor_mut()
-                .ok_or(DesktopPairingNetworkError::Unconfigured)?
-                .approve_pairing(qr),
+        let supervisor = self
+            .full_supervisor_mut()
+            .expect("pairing approval supervisor was checked above");
+        let begun = Box::pin(supervisor.begin_pairing_approval(qr)).await;
+        let disposition = begun
+            .as_ref()
+            .err()
+            .map_or(CleanupDisposition::ProvenClean, pairing_cleanup_disposition);
+        guard.complete(disposition);
+        begun.map_err(Into::into)
+    }
+
+    /// Commits a confirmed comparison: everything from `request_authorization` onward.
+    pub async fn finish_pairing_approval(
+        &mut self,
+        confirmed: ConfirmedAccountPairingApproval,
+    ) -> Result<AccountPairingApprovalReport, DesktopPairingNetworkError> {
+        if self.full_supervisor().is_none() {
+            confirmed.abandon().await;
+            return Err(DesktopPairingNetworkError::Unconfigured);
+        }
+        let guard = CleanupAttemptGuard::new(
+            &self.cleanup,
+            LifecycleAttempt {
+                network_generation: self.lifecycle_generation,
+                account_state: "ready",
+                owner_before: "full",
+                operation: "approve_pairing_finish",
+            },
         );
-        let result = approval.await;
+        let supervisor = self
+            .full_supervisor_mut()
+            .expect("pairing approval supervisor was checked above");
+        let result = Box::pin(supervisor.finish_pairing_approval(confirmed)).await;
         let disposition = result
             .as_ref()
             .err()
@@ -1341,6 +1372,7 @@ fn pairing_cleanup_disposition(error: &AccountPairingApprovalError) -> CleanupDi
         | AccountPairingApprovalError::LocalHubCard(_)
         | AccountPairingApprovalError::PairingClient(_)
         | AccountPairingApprovalError::Approval(_)
+        | AccountPairingApprovalError::Comparison(_)
         | AccountPairingApprovalError::Crypto(_) => CleanupDisposition::ProvenClean,
         AccountPairingApprovalError::BlockingTask {
             stage,
@@ -1360,9 +1392,8 @@ fn pairing_cleanup_disposition(error: &AccountPairingApprovalError) -> CleanupDi
                 CleanupDisposition::Ambiguous
             }
         }
-        AccountPairingApprovalError::BlockingTaskRefreshFailed { .. } => {
-            CleanupDisposition::Ambiguous
-        }
+        AccountPairingApprovalError::BlockingTaskRefreshFailed { .. }
+        | AccountPairingApprovalError::PairingAndWithdrawal { .. } => CleanupDisposition::Ambiguous,
     }
 }
 

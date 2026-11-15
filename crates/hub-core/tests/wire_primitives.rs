@@ -387,8 +387,6 @@ fn private_relationship_policy_registry_is_open_and_preserves_existing_codes() {
         (PrivateRelationshipPolicyCode::BLOCK, 2),
         (PrivateRelationshipPolicyCode::UNBLOCK, 3),
         (PrivateRelationshipPolicyCode::EXPIRE, 4),
-        (PrivateRelationshipPolicyCode::LANE_OVERFLOW, 5),
-        (PrivateRelationshipPolicyCode::SELECTOR_OVERFLOW, 6),
         (PrivateRelationshipPolicyCode::RETIRE, 7),
     ] {
         assert_eq!(kind.code(), code);

@@ -42,9 +42,9 @@ use hub_store::{
     LocalDiagnosticProtocol, RelationshipStagingDisposition,
 };
 use hub_viewbase::{
-    CompleteGovernance, ManifestCatalog, RelationshipLaneInput, RelationshipLaneQuarantine,
-    RelationshipLaneReduction, RelationshipLaneSelector, ValidatedArtifactGovernance,
-    ValidatedGovernanceClosure, reduce_relationship_lane, validate_complete_governance,
+    CompleteGovernance, ManifestCatalog, RelationshipLaneInput, RelationshipLaneReduction,
+    RelationshipLaneSelector, ValidatedArtifactGovernance, ValidatedGovernanceClosure,
+    reduce_relationship_lane, validate_complete_governance,
 };
 
 use crate::{
@@ -985,7 +985,6 @@ fn reduce_proof(
         events,
         freeze_openings: openings,
         manifests: catalog,
-        quarantine: RelationshipLaneQuarantine::default(),
     })?;
     if !reduction
         .accepted()

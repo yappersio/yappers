@@ -167,6 +167,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "add_dropped_space_attachments",
     "app_password_remove",
     "app_password_set",
+    "answer_pairing_words",
     "apply_server_link",
     "approve_pairing",
     "ask_friend_for_restore_backup",

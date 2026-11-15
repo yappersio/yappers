@@ -109,6 +109,8 @@ export function ModalAccountHost({
         key={modal.sessionId}
         sessionId={modal.sessionId}
         accountId={account.accountId}
+        accountDisplayName={account.profile?.displayName ?? null}
+        pairingApproval={account.pairingApproval ?? null}
         onSnapshot={onSnapshot}
         onClose={() => void closeModal(modal.sessionId, "user")}
       />

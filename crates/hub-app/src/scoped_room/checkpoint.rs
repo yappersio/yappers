@@ -134,7 +134,9 @@ impl ScopedRoomUseCases {
         }
         let mut wait: Option<Duration> = None;
         for (channel, first) in writable_scopes(&state, account_id) {
-            let Some(previous) = governance::checkpoint_due(&self.app, room_id, channel)? else {
+            let Some(previous) =
+                governance::checkpoint_due(&self.app, room_id, channel, account_id)?
+            else {
                 continue;
             };
             let Some(trigger) = previous.or(first) else {
@@ -178,7 +180,9 @@ impl ScopedRoomUseCases {
         authoring::require_space_member(&state, room_id, account_id)?;
         let mut written = Vec::new();
         for (channel, _) in writable_scopes(&state, account_id) {
-            let Some(previous) = governance::checkpoint_due(&self.app, room_id, channel)? else {
+            let Some(previous) =
+                governance::checkpoint_due(&self.app, room_id, channel, account_id)?
+            else {
                 continue;
             };
             let scope = match channel {
@@ -189,6 +193,7 @@ impl ScopedRoomUseCases {
             // causal past it gets there.
             let placeholder = RoomGovernanceCheckpointAction {
                 version: WireVersion::new(),
+                rules: hub_core::room_scoped_control::GOVERNANCE_RULES_VERSION,
                 previous,
                 covered_chains: 1,
                 covered_root: [0; 32],

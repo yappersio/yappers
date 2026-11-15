@@ -81,6 +81,12 @@
   .workspace-corner:hover,.workspace-corner:focus-visible { opacity:1; outline-offset:-2px; }
   .workspace-context-hud { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
   .workspace-sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  /* A resize catches the Canvas's and its neighbours' edges, halves and thirds (#153); this faint
+     line marks the guide it caught. */
+  .workspace-snap-guides { position:absolute; inset:0; z-index:var(--hub-layer-drag); pointer-events:none; }
+  .workspace-snap-guide { position:absolute; background:var(--hub-focus-ring); opacity:.5; }
+  .workspace-snap-guide.is-x { inset-block:0; inline-size:var(--hub-line-width,1px); }
+  .workspace-snap-guide.is-y { inset-inline:0; block-size:var(--hub-line-width,1px); }
   .workspace-nav-heading { display:flex; align-items:center; justify-content:space-between; min-width:0; gap:8px; }
   .workspace-nav-heading h2 { margin:0; color:var(--hub-text-tertiary); }
   .workspace-nav { display:flex; flex-direction:column; min-height:0; padding:var(--hub-space-2) var(--hub-space-2) var(--hub-space-4); gap:var(--hub-space-2); }
@@ -124,7 +130,7 @@
   .hub-exp-relay .workspace-material,.hub-exp-relay .workspace-window { --hub-cut-tl:var(--hub-cut-m); --hub-cut-tr:0px; --hub-cut-br:var(--hub-cut-m); --hub-cut-bl:0px; clip-path:var(--hub-cut-clip); border-radius:0; }
   @container(max-width:340px) { .workspace-window-subtitle { display:none; }.workspace-window-header { gap:5px; padding-inline:7px; }.workspace-window-actions { gap:0; }.workspace-window-actions button { width:22px; min-width:22px; } }
   @media(prefers-reduced-motion:reduce) { .workspace-route * { animation:none; transition:none; scroll-behavior:auto; } }
-  @media(forced-colors:active) { .workspace-material { background:Canvas; border:1px solid CanvasText; backdrop-filter:none; }.workspace-material.is-focused { border:2px solid Highlight; }.workspace-material::before { display:none; }.workspace-corner::after { border-color:Highlight; } }
+  @media(forced-colors:active) { .workspace-material { background:Canvas; border:1px solid CanvasText; backdrop-filter:none; }.workspace-material.is-focused { border:2px solid Highlight; }.workspace-material::before { display:none; }.workspace-corner::after { border-color:Highlight; }.workspace-snap-guide { background:Highlight; opacity:1; } }
 }
 
 /* This density is a Workspace presenter, not a replacement for any look's ordinary chat. */

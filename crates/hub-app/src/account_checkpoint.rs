@@ -40,6 +40,7 @@ use hub_core::{
         derive_operation_id,
     },
     ids::{DocumentId, ManifestId, OperationId},
+    limits::{ACCOUNT_CHECKPOINT_COVERED_HEADS, CORE_GENERATION_WINDOW},
     wire::{AccountOperationKind, DeviceOperationKind, DocumentKind, WireVersion},
 };
 use hub_crypto::{CryptoError, DeviceKeyBundle};
@@ -60,7 +61,7 @@ use hub_viewbase::{
 
 use crate::{
     AccountCoreRecoveryError, HubApp, ProfileAuthoringError, ProfileWrite, RebuildAccountViewError,
-    account_view_publication::PreparedAccountViewPublication,
+    account_view_publication::{AccountViewPublicationError, PreparedAccountViewPublication},
     sync::{
         AccountDocumentDescriptor, DocumentActor, DocumentError, DocumentLimits, PublicationError,
         SignedOpDocument,
@@ -115,6 +116,23 @@ impl RotationPolicy {
     }
 }
 
+/// A stable maintenance diagnostic the host can show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountCheckpointDiagnostic {
+    /// Rule G (AP-5): the next account-core generation lies beyond the device's anchor window, so
+    /// this device stops applying newer checkpoints until it is paired again.
+    CoreGenerationWindowExceeded,
+}
+
+impl AccountCheckpointDiagnostic {
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::CoreGenerationWindowExceeded => "account_core_generation_window_exceeded",
+        }
+    }
+}
+
 /// What one [`AccountCheckpointUseCases::maintain`] pass did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AccountCheckpointReport {
@@ -128,6 +146,8 @@ pub struct AccountCheckpointReport {
     pub pruned_rows: u64,
     /// Account-core documents detached.
     pub detached_documents: u64,
+    /// Rule G (AP-5): why a due rotation could not open a generation.
+    pub diagnostic: Option<AccountCheckpointDiagnostic>,
 }
 
 /// One authoring attempt against one prepared view.
@@ -136,6 +156,8 @@ enum Step {
     Wrote(OperationId),
     /// The local source head moved: prepare the view again and retry.
     Conflict,
+    /// Rule G (AP-5): the next generation is beyond the anchor window.
+    WindowExceeded,
 }
 
 pub struct AccountCheckpointUseCases<'app> {
@@ -371,8 +393,13 @@ impl<'app> AccountCheckpointUseCases<'app> {
         }
         // A rotation that cannot be written (F5: a carried set past the document limit) must not
         // hold back the detach and prune below, which bound the store without it.
+        let mut diagnostic = None;
         report.rotated = match self.retry(&mut prepared, |prepared| {
-            self.rotate_if_due(selector, device, created_at_ms, policy, prepared)
+            let step = self.rotate_if_due(selector, device, created_at_ms, policy, prepared)?;
+            if matches!(step, Step::WindowExceeded) {
+                diagnostic = Some(AccountCheckpointDiagnostic::CoreGenerationWindowExceeded);
+            }
+            Ok(step)
         }) {
             Ok(rotated) => rotated,
             Err(error) => {
@@ -383,6 +410,7 @@ impl<'app> AccountCheckpointUseCases<'app> {
                 None
             }
         };
+        report.diagnostic = diagnostic;
         if let Some(applied) = prepared.applied_checkpoint.clone() {
             let actor = DocumentActor::new(device.device_id(), device.generation())?;
             let retention = rotation_retention(
@@ -457,7 +485,7 @@ impl<'app> AccountCheckpointUseCases<'app> {
         let account_id = prepared.evidence.account_id();
         for _ in 0..MAX_SOURCE_HEAD_RETRIES {
             match step(prepared)? {
-                Step::Idle => return Ok(None),
+                Step::Idle | Step::WindowExceeded => return Ok(None),
                 Step::Wrote(operation_id) => {
                     *prepared = self.app.prepare_rebuilt_account_view(account_id)?;
                     return Ok(Some(operation_id));
@@ -666,15 +694,40 @@ impl<'app> AccountCheckpointUseCases<'app> {
         if own_head(&prepared.sources, selector) != expected_head {
             return Ok(Step::Conflict);
         }
-        let Some(checkpoint) =
+        let Some((checkpoint, head_ids)) =
             prepare_rotating_account_checkpoint(applied, &prepared.sources, heads)
         else {
+            tracing::warn!(
+                selectors = prepared.sources.len(),
+                limit = ACCOUNT_CHECKPOINT_COVERED_HEADS,
+                "account core rotation has no checkpoint to write: no head, too many selectors, \
+                 or a result that would not cover the applied checkpoint"
+            );
             return Ok(Step::Idle);
         };
-        let generation = catalog
-            .newest_core_generation()
-            .checked_add(1)
-            .ok_or(AccountCheckpointError::CoreGenerationExhausted)?;
+        // Rule G (AP-5): open the smallest generation above max(anchor, applied) that no held
+        // account core occupies, never beyond the anchor window.
+        let anchor = prepared.evidence.anchor_generation();
+        let held: BTreeSet<u32> = prepared
+            .evidence
+            .documents()
+            .iter()
+            .filter_map(|document| document.descriptor.account.as_ref())
+            .filter(|body| body.document_kind == DocumentKind::ACCOUNT_CORE && body.partition == 0)
+            .map(|body| body.generation)
+            .collect();
+        let Some(generation) = next_core_generation(
+            anchor,
+            applied.map(AppliedAccountCheckpoint::core_generation),
+            &held,
+        ) else {
+            tracing::warn!(
+                anchor,
+                window = CORE_GENERATION_WINDOW,
+                "account core rotation is beyond the anchor window; pair this device again"
+            );
+            return Ok(Step::WindowExceeded);
+        };
         let descriptor =
             AccountDocumentDescriptor::account_core_generation(account_id, generation)?;
         let manifest = &prepared.base.snapshot().id_body.manifest;
@@ -698,13 +751,33 @@ impl<'app> AccountCheckpointUseCases<'app> {
                 )
             })
             .collect();
-        let mut operations = Vec::with_capacity(current.len() + 1);
+        let mut operations = Vec::with_capacity(current.len() + head_ids.len() + 1);
         operations.push(operation.clone());
+        let mut carried_ids = BTreeSet::new();
         for operation_id in &current {
             let carried = accepted
                 .get(operation_id)
                 .ok_or(AccountCheckpointError::CurrentOperationMissing)?;
+            carried_ids.insert(*operation_id);
             operations.push((*carried).clone());
+        }
+        // Rule H (AP-5): every covered head is carried, also a superseded one. A head the sources
+        // no longer accept was frozen out, so its original comes from the applied container.
+        let applied_operations = prepared.applied_container_operations()?;
+        for operation_id in head_ids {
+            if !carried_ids.insert(operation_id) {
+                continue;
+            }
+            let head = accepted
+                .get(&operation_id)
+                .copied()
+                .or_else(|| {
+                    applied_operations
+                        .iter()
+                        .find(|operation| operation.unsigned.operation_id == operation_id)
+                })
+                .ok_or(AccountCheckpointError::CoveredHeadMissing)?;
+            operations.push(head.clone());
         }
         let mut container = SignedOpDocument::create_with_operations(
             descriptor.clone(),
@@ -938,6 +1011,20 @@ fn local_selector(identity: LocalIdentity) -> SourceSelector {
     }
 }
 
+/// Rule G (AP-5): the smallest account-core generation above `max(anchor, applied or 1)` that no
+/// held container occupies, or `None` when the next free generation lies beyond the anchor
+/// window (or the space is exhausted). Gaps stay legal.
+fn next_core_generation(anchor: u32, applied: Option<u32>, held: &BTreeSet<u32>) -> Option<u32> {
+    let mut generation = anchor.max(applied.unwrap_or(1));
+    loop {
+        generation = generation.checked_add(1)?;
+        if !held.contains(&generation) {
+            break;
+        }
+    }
+    (generation <= anchor.saturating_add(CORE_GENERATION_WINDOW)).then_some(generation)
+}
+
 /// The place of `selector` among the manifest's active devices, ordered by device and
 /// generation; `None` when it is not active.
 fn rank_in_manifest(
@@ -1096,10 +1183,10 @@ pub enum AccountCheckpointError {
     LocalDeviceMismatch,
     #[error("local source sequence is exhausted")]
     SourceSequenceExhausted,
-    #[error("account-core generation is exhausted")]
-    CoreGenerationExhausted,
     #[error("a current operation of the rotation is not held")]
     CurrentOperationMissing,
+    #[error("a covered head operation of the rotation is not held")]
+    CoveredHeadMissing,
     #[error("local source changed too often while writing the account checkpoint")]
     ConcurrentSourceUpdates,
     #[error(transparent)]
@@ -1124,6 +1211,8 @@ pub enum AccountCheckpointError {
     CoreAuthoring(#[from] crate::sync::AccountCoreAuthoringError),
     #[error(transparent)]
     Publication(Box<PublicationError>),
+    #[error(transparent)]
+    Evidence(#[from] AccountViewPublicationError),
     #[error(transparent)]
     Rebuild(#[from] RebuildAccountViewError),
     #[error("account-core recovery failed")]

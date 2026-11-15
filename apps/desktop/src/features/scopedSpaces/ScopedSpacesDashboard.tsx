@@ -296,12 +296,6 @@ function DashboardSpaceCard({ accountId, space, mirrored, contacts, localName, v
           </Link>
         )} />
       <div data-scope="spaces-dashboard" data-part="body" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-body">
-      <div data-scope="spaces-dashboard" data-part="facts" data-type="caption" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-facts">
-        <span>{space.memberCount === null ? text.dashboardUnknown :
-          text.dashboardMembers(space.memberCount,numbers.format(space.memberCount))}</span>
-        <span>{space.onlineCount === null ? text.dashboardOnlineUnknown :
-          text.dashboardOnline(numbers.format(space.onlineCount))}</span>
-      </div>
       <p data-scope="spaces-dashboard" data-part="activity" data-type="caption" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-activity">
         {space.channels === null ? text.dashboardUnknown : when === null ? text.dashboardNoActivity :
           <time dateTime={at!.toISOString()}>{text.dashboardActivity(when)}</time>}
@@ -340,6 +334,13 @@ function DashboardSpaceCard({ accountId, space, mirrored, contacts, localName, v
         </DashboardMoreLink>}
       </section>}
       </div>
+      {/* The facts stay on the tile's bottom edge: a short tile's free space grows above them (#55). */}
+      <footer data-scope="spaces-dashboard" data-part="facts" data-type="caption" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-facts">
+        <span>{space.memberCount === null ? text.dashboardUnknown :
+          text.dashboardMembers(space.memberCount,numbers.format(space.memberCount))}</span>
+        <span>{space.onlineCount === null ? text.dashboardOnlineUnknown :
+          text.dashboardOnline(numbers.format(space.onlineCount))}</span>
+      </footer>
     </article>
   </li>;
 }

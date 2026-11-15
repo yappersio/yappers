@@ -765,9 +765,7 @@ mod tests {
             SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
         },
         hub_card::HubCardUnsigned,
-        ids::{
-            AccountId, DeviceId, FriendRequestId, IrohEndpointId, ManifestId, RelationshipEventId,
-        },
+        ids::{AccountId, FriendRequestId, IrohEndpointId, ManifestId, RelationshipEventId},
         manifest::{
             ActiveDevices, DeviceManifest, DeviceRouteDirectAddresses, DeviceRouteHintMode,
             DeviceRouteUnsigned, GovernanceProofOperations, ManifestGovernanceProof,
@@ -777,13 +775,7 @@ mod tests {
             RelationshipCausalParents, RelationshipContactRemoved, RelationshipEventIdBody,
             RelationshipEventUnsigned, SignedRelationshipEvent, derive_relationship_event_id,
         },
-        relationship_policy::RelationshipLaneOverflowWitnessHash,
         relationship_publication::RelationshipDocumentRecord,
-        relationship_store::{
-            RelationshipLaneQuarantineState, RelationshipQuarantineEntry,
-            RelationshipQuarantineFrontier, RelationshipQuarantineSetHashBody,
-            StoredRelationshipLaneQuarantine, derive_relationship_quarantine_set_hash,
-        },
         view::{
             ContactView, RelationshipEventProvenance, RelationshipFreezeGovernanceIds,
             RelationshipGovernanceHeads,
@@ -796,8 +788,8 @@ mod tests {
         AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, verify_hub_card,
     };
     use hub_viewbase::{
-        ManifestCatalog, RelationshipDocument, RelationshipLaneInput, RelationshipLaneQuarantine,
-        RelationshipLaneSelector, reduce_relationship_lane, validate_complete_governance,
+        ManifestCatalog, RelationshipDocument, RelationshipLaneInput, RelationshipLaneSelector,
+        reduce_relationship_lane, validate_complete_governance,
     };
 
     const PEER_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -1759,82 +1751,6 @@ mod tests {
     }
 
     #[test]
-    fn quarantine_frontier_advance_before_prepare_denies_accepted_contact_adoption() {
-        let temp = tempfile::tempdir().unwrap();
-        let local = AccountId::from_bytes([5; 32]);
-        let peer = PeerFixture::new();
-        let store = Store::open(Some(temp.path())).unwrap();
-        install_checkpoint(
-            &store,
-            local,
-            &peer,
-            peer.account,
-            peer.manifest.manifest_id(),
-            ContactState::ACCEPTED,
-        );
-        advance_quarantine_frontier(&store, local, peer.account);
-
-        assert!(matches!(
-            store.adopt_accepted_contact_manifest(
-                local,
-                peer.account,
-                &peer.governance,
-                &peer.manifest,
-                &peer.card,
-                2,
-            ),
-            Err(AcceptedContactManifestAdoptionError::AccountViewUnavailable)
-        ));
-        assert!(
-            store
-                .peer_governance()
-                .snapshot(local, peer.account)
-                .unwrap()
-                .is_none()
-        );
-        assert!(store.hub_cards().current(peer.account).unwrap().is_none());
-    }
-
-    #[test]
-    fn quarantine_frontier_advance_after_prepare_aborts_without_peer_or_card_effects() {
-        let temp = tempfile::tempdir().unwrap();
-        let local = AccountId::from_bytes([6; 32]);
-        let peer = PeerFixture::new();
-        let store = Store::open(Some(temp.path())).unwrap();
-        install_checkpoint(
-            &store,
-            local,
-            &peer,
-            peer.account,
-            peer.manifest.manifest_id(),
-            ContactState::ACCEPTED,
-        );
-        let prepared = prepare_accepted_contact_adoption(
-            &store,
-            local,
-            peer.account,
-            &peer.governance,
-            &peer.manifest,
-            &peer.card,
-            2,
-        )
-        .unwrap();
-        advance_quarantine_frontier(&store, local, peer.account);
-        assert!(matches!(
-            apply_prepared_accepted_contact_adoption(&store, &prepared, false),
-            Err(AcceptedContactManifestAdoptionError::PreparedStateChanged)
-        ));
-        assert!(
-            store
-                .peer_governance()
-                .snapshot(local, peer.account)
-                .unwrap()
-                .is_none()
-        );
-        assert!(store.hub_cards().current(peer.account).unwrap().is_none());
-    }
-
-    #[test]
     fn source_frontier_advance_before_prepare_denies_accepted_contact_adoption() {
         let temp = tempfile::tempdir().unwrap();
         let local = AccountId::from_bytes([11; 32]);
@@ -2207,7 +2123,6 @@ mod tests {
             events: std::slice::from_ref(&event),
             freeze_openings: &[],
             manifests: &catalog,
-            quarantine: RelationshipLaneQuarantine::default(),
         })
         .unwrap();
         store
@@ -2276,7 +2191,6 @@ mod tests {
                 account_id: local,
                 governance_heads: AccountGovernanceHeads::new(local_frontier).unwrap(),
                 source_heads: BoundedVec::new(Vec::new()).unwrap(),
-                quarantine: RelationshipQuarantineFrontier::empty(local).unwrap(),
                 documents: AccountDocumentFrontiers::new(vec![AccountDocumentFrontier {
                     document_id,
                     descriptor,
@@ -2344,60 +2258,6 @@ mod tests {
                 id_body,
             })
             .unwrap()
-    }
-
-    fn advance_quarantine_frontier(store: &Store, local: AccountId, peer: AccountId) {
-        let device = DeviceId::from_bytes([91; 32]);
-        let record = StoredRelationshipLaneQuarantine::new(
-            local,
-            local,
-            peer,
-            device,
-            1,
-            RelationshipLaneOverflowWitnessHash::from_bytes([92; 32]),
-            RelationshipLaneQuarantineState::UNPUBLISHED,
-            None,
-        )
-        .unwrap();
-        let body = RelationshipQuarantineSetHashBody::from_entries(
-            local,
-            vec![RelationshipQuarantineEntry::lane(record.clone())],
-        )
-        .unwrap();
-        let frontier = RelationshipQuarantineFrontier::new(
-            local,
-            1,
-            derive_relationship_quarantine_set_hash(&body).unwrap(),
-            1,
-            0,
-            0,
-        )
-        .unwrap();
-        let mut lane_key = [0_u8; 132];
-        lane_key[..32].copy_from_slice(local.as_bytes());
-        lane_key[32..64].copy_from_slice(local.as_bytes());
-        lane_key[64..96].copy_from_slice(peer.as_bytes());
-        lane_key[96..128].copy_from_slice(device.as_bytes());
-        lane_key[128..].copy_from_slice(&1_u32.to_be_bytes());
-        let write = store.database().begin_write().unwrap();
-        write
-            .open_table(schema::RELATIONSHIP_LANE_QUARANTINE)
-            .unwrap()
-            .insert(
-                lane_key.as_slice(),
-                encode_canonical_body(&record).unwrap().as_slice(),
-            )
-            .unwrap();
-        write
-            .open_table(schema::RELATIONSHIP_QUARANTINE_FRONTIER)
-            .unwrap()
-            .insert(
-                local.as_bytes().as_slice(),
-                encode_canonical_body(&frontier).unwrap().as_slice(),
-            )
-            .unwrap();
-        crate::account_evidence::touch_in_write(&write, local).unwrap();
-        write.commit().unwrap();
     }
 
     fn advance_source_frontier(store: &Store, local: AccountId, peer: &PeerFixture) {

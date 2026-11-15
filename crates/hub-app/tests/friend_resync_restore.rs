@@ -6,6 +6,9 @@
 //! no sibling or backup, across restarts; the siblings' divergent documents converge, and the
 //! relationship audit stays clean after every step.
 
+#[path = "support/pairing_match.rs"]
+mod pairing_match;
+
 use std::{
     path::PathBuf,
     sync::Arc,
@@ -240,8 +243,12 @@ async fn pair(approver: &mut Device, joiner: &mut Device) {
     .await
     .unwrap();
     let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
-    let joining = tokio::spawn(pending.complete());
-    approver.network().approve_pairing(&qr).await.unwrap();
+    let joining = tokio::spawn(pairing_match::complete_matching(pending));
+    approver
+        .network()
+        .approve_pairing(&qr, &pairing_match::MatchGate)
+        .await
+        .unwrap();
     joining.await.unwrap().unwrap();
     joiner.start().await;
 }

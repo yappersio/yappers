@@ -187,6 +187,20 @@ impl TestAccount {
         self.identity.account_id()
     }
 
+    /// The account's root, unlocked with its password: the ceremony an ownership
+    /// offer or acceptance asks for (ADR 0063 F7).
+    fn root(&self) -> hub_crypto::RootVaultSession {
+        self.app
+            .store()
+            .vault()
+            .unlock_root_password(
+                hub_store::VaultKey::new(self.account_id(), hub_crypto::VaultRecordKind::Root),
+                &VaultPassword::new(&self.password),
+                1_000,
+            )
+            .expect("unlock the account root")
+    }
+
     /// The iroh endpoint this device's manifest entry names (TH-35).
     fn endpoint_id(&self) -> hub_core::ids::IrohEndpointId {
         self.identity.iroh_endpoint_id()
@@ -316,6 +330,61 @@ async fn dial_account_pair(
 fn space_ops(app: &Arc<HubApp>, room_id: RoomId) -> Vec<SignedRoomScopedOperation> {
     authoring::fetch_scope_operations(app.store(), authoring::space_scope(room_id))
         .expect("read space scope operations")
+}
+
+/// Every account in `accounts` registers the current account authority of every other, so a
+/// membership or title record it later imports verifies against a known manifest.
+fn register_all(accounts: &[&TestAccount], room_id: RoomId) {
+    for from in accounts {
+        let authority = from
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .expect("local account authority");
+        for to in accounts {
+            if from.account_id() != to.account_id() {
+                to.app
+                    .scoped_rooms()
+                    .register_account_authority(authority.clone());
+            }
+        }
+    }
+}
+
+/// Imports `from`'s whole Space scope into `to`.
+fn import_space(from: &TestAccount, to: &TestAccount, room_id: RoomId) {
+    let report = to
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, space_ops(&from.app, room_id), Vec::new())
+        .expect("import the Space scope");
+    assert!(report.rejected.is_empty(), "import rejected: {report:?}");
+}
+
+/// The Space's folded governance as `account` holds it.
+fn space_state(account: &TestAccount, room_id: RoomId) -> Arc<hub_room::GovernanceState> {
+    governance::state(&account.app, room_id).expect("read the Space governance")
+}
+
+/// `owner` offers the Space to `heir`, which accepts; both hold the handover.
+fn hand_over(owner: &TestAccount, heir: &TestAccount, room_id: RoomId, at: u64) {
+    let offer = owner
+        .app
+        .scoped_rooms()
+        .offer_ownership(
+            owner.device(),
+            owner.root().root(),
+            room_id,
+            heir.account_id(),
+            at,
+        )
+        .expect("the owner offers the Space");
+    import_space(owner, heir, room_id);
+    heir.app
+        .scoped_rooms()
+        .accept_ownership(heir.device(), heir.root().root(), room_id, offer, at + 5)
+        .expect("the heir accepts the Space");
+    import_space(heir, owner, room_id);
 }
 
 /// Creates a Space as `owner`, invites `member`, and admits exactly the
@@ -1128,6 +1197,71 @@ async fn member_catches_up_missing_history_on_connect() {
 
     let _ = owner_handle.stop().await;
     let _ = member_handle.stop().await;
+}
+
+/// OWN-01: a member that was offline for a handover fetches and applies the title records on
+/// catch-up, so it sees the new owner.
+#[tokio::test(start_paused = true)]
+async fn an_offline_member_learns_the_new_owner_on_catch_up() {
+    let owner = TestAccount::create("own01-owner").await;
+    let heir = TestAccount::create("own01-heir").await;
+    let member = TestAccount::create("own01-member").await;
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .expect("create the Space")
+        .room_id;
+    register_all(&[&owner, &heir, &member], room_id);
+    invite_and_join(&owner, &heir, room_id, 1_100);
+    invite_and_join(&owner, &member, room_id, 1_200);
+    hand_over(&owner, &heir, room_id, 2_000);
+
+    assert_eq!(
+        space_state(&member, room_id).owner_account_id(),
+        Some(owner.account_id()),
+        "the member starts with the old owner"
+    );
+    assert_eq!(
+        space_state(&heir, room_id).owner_account_id(),
+        Some(heir.account_id())
+    );
+
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, member.endpoint_id(), heir.endpoint_id()).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            dialer_link.clone(),
+            room_id,
+            member.device(),
+            4_000
+        ),
+        scoped_session_accept(&heir.app, acceptor_link.clone(), heir.device(), 4_000),
+    );
+    let member_handle = sync::spawn_scoped_sync(
+        Arc::clone(&member.app),
+        dialer_link,
+        init.expect("member initiates"),
+        member.device_arc(),
+    );
+    let heir_handle = sync::spawn_scoped_sync(
+        Arc::clone(&heir.app),
+        acceptor_link,
+        acc.expect("heir accepts"),
+        heir.device_arc(),
+    );
+
+    let converged = tokio::time::timeout(
+        Duration::from_secs(30),
+        wait_for(|| space_state(&member, room_id).owner_account_id() == Some(heir.account_id())),
+    )
+    .await;
+    converged.expect("the offline member applied the handover on catch-up");
+
+    let _ = member_handle.stop().await;
+    let _ = heir_handle.stop().await;
 }
 
 #[tokio::test(start_paused = true)]

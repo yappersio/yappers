@@ -82,6 +82,40 @@ fn parsing_normalizes_as_crockford_reads() {
     );
 }
 
+/// PM-3: the syntax check answers without the memory-hard record root, and
+/// a parsed code's root is kept for the next parse of the same text; another
+/// text pays once more. The codes are this test's own, so tests parsing other
+/// codes in parallel do not move its counts.
+#[test]
+fn code_syntax_checks_without_the_record_root_and_parses_are_cached() {
+    const CODE: &str = "7M3QD-K8VNT";
+    const OTHER: &str = "7M3QD-K8VNW";
+    forget_record_root_for_test(CODE);
+    forget_record_root_for_test(OTHER);
+    let before = record_root_computations_for_test(CODE);
+    let other_before = record_root_computations_for_test(OTHER);
+    assert!(ShortCode::is_code_text(CODE));
+    assert!(ShortCode::is_code_text(" 7m3qd k8vnt "));
+    for bad in ["", "7K2P-9QXM", "4XH2K9MQ7U", "4XH2K_9MQ7R"] {
+        assert!(!ShortCode::is_code_text(bad), "{bad}");
+    }
+    assert_eq!(
+        record_root_computations_for_test(CODE),
+        before,
+        "the syntax check computes no record root"
+    );
+    let first = ShortCode::parse(CODE).unwrap();
+    assert_eq!(record_root_computations_for_test(CODE), before + 1);
+    assert_eq!(ShortCode::parse("7m3qd k8vnt").unwrap(), first);
+    assert_eq!(
+        record_root_computations_for_test(CODE),
+        before + 1,
+        "the same normalized text reuses its root"
+    );
+    ShortCode::parse(OTHER).unwrap();
+    assert_eq!(record_root_computations_for_test(OTHER), other_before + 1);
+}
+
 /// The code is the publisher key's fingerprint: the same key, secret and
 /// expiry day always make it, and it parses back; another key, secret or
 /// day makes another code.

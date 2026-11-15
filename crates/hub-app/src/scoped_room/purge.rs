@@ -52,7 +52,7 @@ use hub_core::{
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_room::{GovernanceState, ScopedRejectReason};
-use hub_store::{RoomScopedIndexDelta, RoomScopedIndexTable};
+use hub_store::{RoomScopedIndexDelta, RoomScopedIndexTable, Store};
 
 use super::{
     ScopedRoomError, ScopedRoomUseCases, authoring, channel_settings, governance, index, projection,
@@ -512,6 +512,19 @@ pub(super) fn continue_moderation_deletion(app: &HubApp, room_id: RoomId) {
     }
 }
 
+/// Clears `room_id`'s open-deletion marker only when it has one: a room with
+/// no purge or prune has none, and an empty durable commit after every
+/// admission would put every relayed record before it on disk.
+fn clear_moderation_deletion_if_open(
+    store: &Store,
+    room_id: RoomId,
+) -> Result<(), ScopedRoomError> {
+    if store.room_scoped_deletion_open(room_id)? {
+        store.clear_room_scoped_deletion_open(room_id)?;
+    }
+    Ok(())
+}
+
 /// [`continue_moderation_deletion`]: of every (record, channel) job still
 /// open, reads at most [`DELETION_PAGE`] creates in all, deletes the objects
 /// of those covered, and moves each job's cursor on. Once every job is done
@@ -526,7 +539,7 @@ fn moderation_deletion_page(app: &HubApp, room_id: RoomId) -> Result<(), ScopedR
         && !state.is_member(local)
     {
         // T4: a Space this account left is never visited again.
-        store.clear_room_scoped_deletion_open(room_id)?;
+        clear_moderation_deletion_if_open(store, room_id)?;
         return Ok(());
     }
     let moderation = state.moderation();
@@ -558,7 +571,7 @@ fn moderation_deletion_page(app: &HubApp, room_id: RoomId) -> Result<(), ScopedR
         }
     }
     if jobs.is_empty() {
-        store.clear_room_scoped_deletion_open(room_id)?;
+        clear_moderation_deletion_if_open(store, room_id)?;
         return Ok(());
     }
     let mut fingerprint = blake3::Hasher::new();
@@ -573,7 +586,7 @@ fn moderation_deletion_page(app: &HubApp, room_id: RoomId) -> Result<(), ScopedR
         .as_ref()
         == Some(&fingerprint)
     {
-        store.clear_room_scoped_deletion_open(room_id)?;
+        clear_moderation_deletion_if_open(store, room_id)?;
         return Ok(());
     }
     let mut budget = deletion_page();
@@ -621,7 +634,7 @@ fn moderation_deletion_page(app: &HubApp, room_id: RoomId) -> Result<(), ScopedR
     store.commit_room_scoped_index(&delta)?;
     if !open {
         // T4: every job is done; the maintenance pass no longer visits this room.
-        store.clear_room_scoped_deletion_open(room_id)?;
+        clear_moderation_deletion_if_open(store, room_id)?;
     }
     Ok(())
 }

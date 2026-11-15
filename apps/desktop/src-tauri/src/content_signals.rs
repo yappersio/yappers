@@ -50,7 +50,7 @@ enum Watch {
 /// Keeps the content server's conditions current for the app's lifetime.
 pub(crate) fn spawn(app: AppHandle) {
     let watch = platform::watch();
-    tauri::async_runtime::spawn(async move {
+    crate::crash_capture::spawn_logged(async move {
         let mut previously_connected = None;
         loop {
             if let Ok((signals, connected)) = tokio::task::spawn_blocking(|| {

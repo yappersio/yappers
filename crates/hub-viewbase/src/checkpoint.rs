@@ -21,11 +21,12 @@ use hub_core::{
     bounded::BoundedVec,
     codec::{decode_canonical_body, encode_canonical_body},
     domain::{
-        AccountCheckpoint, AccountCheckpointCoveredHead, AccountOperationPayload,
-        derive_account_checkpoint_current_digest,
+        AccountCheckpoint, AccountCheckpointCoveredHead, AccountCheckpointProofOnlyHeads,
+        AccountOperationPayload, derive_account_checkpoint_current_digest,
     },
     governance::SignedOp,
     ids::{AccountId, DeviceId, OperationId},
+    limits::CORE_GENERATION_WINDOW,
     wire::{AccountOperationKind, DeviceOperationKind, DocumentKind, WireVersion},
 };
 
@@ -126,6 +127,25 @@ impl RotatingCheckpointDocument {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RotationDiagnostic {
     MissingCarriedSet {
+        checkpoint: OperationId,
+    },
+    /// AP-5: the checkpoint's previous checkpoint is not held, or is not of a lower generation.
+    BrokenLineage {
+        checkpoint: OperationId,
+    },
+    /// Rule H (AP-5): a covered head's operation is not carried at that exact source position,
+    /// or its source reduction does not accept it or freeze it out.
+    UnprovenCoveredHead {
+        checkpoint: OperationId,
+    },
+    /// Rule M (AP-5): a candidate covers less than a checkpoint that already applies below it.
+    NotMonotone {
+        checkpoint: OperationId,
+        below: OperationId,
+    },
+    /// Rule G (AP-5): a checkpoint opens beyond the device's anchor window; it must be paired
+    /// again before newer checkpoints apply.
+    GenerationBeyondAnchorWindow {
         checkpoint: OperationId,
     },
     RecomputedCurrentSetMismatch {
@@ -250,12 +270,15 @@ impl AccountSourceReductions {
 
 /// The covered heads of the checkpoint a device holding `sources` under `applied` authors: every
 /// selector it holds is covered at its head. `None` when no selector has a head, or the selectors
-/// exceed what one checkpoint covers. The caller pins the rotation's current set.
+/// exceed what one checkpoint covers. The second value is the head operation of every covered
+/// selector, which the author carries into the new container (rule H). The caller pins the
+/// rotation's current set.
 fn prepare_account_checkpoint(
     applied: Option<&AppliedAccountCheckpoint>,
     sources: &[SourceReduction],
-) -> Option<AccountCheckpoint> {
+) -> Option<(AccountCheckpoint, Vec<OperationId>)> {
     let mut covered = Vec::new();
+    let mut heads = Vec::new();
     let mut current = BTreeSet::new();
     for reduction in sources {
         let accepted_head = reduction
@@ -278,6 +301,7 @@ fn prepare_account_checkpoint(
             source_seq,
             operation_id,
         });
+        heads.push(operation_id);
         current.extend(
             reduction
                 .accepted()
@@ -289,14 +313,19 @@ fn prepare_account_checkpoint(
         return None;
     }
     covered.sort_by_key(|head| (head.device_id, head.device_generation));
-    Some(AccountCheckpoint {
-        version: WireVersion::new(),
-        previous: applied.map(|applied| applied.operation_id),
-        covered: BoundedVec::new(covered).ok()?,
-        current_count: u64::try_from(current.len()).ok()?,
-        current_digest: derive_account_checkpoint_current_digest(&current),
-        ext: Default::default(),
-    })
+    heads.sort_unstable();
+    heads.dedup();
+    Some((
+        AccountCheckpoint {
+            version: WireVersion::new(),
+            previous: applied.map(|applied| applied.operation_id),
+            covered: BoundedVec::new(covered).ok()?,
+            current_count: u64::try_from(current.len()).ok()?,
+            current_digest: derive_account_checkpoint_current_digest(&current),
+            ext: Default::default(),
+        },
+        heads,
+    ))
 }
 
 /// AL6 current operations at the supplied covered heads. Policies, unknown kinds and
@@ -463,16 +492,42 @@ pub fn prepare_rotating_account_checkpoint(
     applied: Option<&AppliedAccountCheckpoint>,
     sources: &[SourceReduction],
     profile_heads: &[OperationId],
-) -> Option<AccountCheckpoint> {
-    let mut checkpoint = prepare_account_checkpoint(applied, sources)?;
+) -> Option<(AccountCheckpoint, Vec<OperationId>)> {
+    let (mut checkpoint, heads) = prepare_account_checkpoint(applied, sources)?;
     let current = rotating_current_set(
         sources,
         profile_heads,
         applied.map(AppliedAccountCheckpoint::operation_id),
     );
+    let mut proof_only = AccountCheckpointProofOnlyHeads::default();
+    for (index, head) in checkpoint.covered.as_slice().iter().enumerate() {
+        if !current.contains(&head.operation_id) && !proof_only.mark(index) {
+            return None;
+        }
+    }
+    checkpoint.ext.proof_only = (!proof_only.is_empty()).then_some(proof_only);
     checkpoint.current_count = u64::try_from(current.len()).ok()?;
     checkpoint.current_digest = derive_account_checkpoint_current_digest(&current);
-    Some(checkpoint)
+    if applied.is_some_and(|applied| !covers_at_least(&checkpoint, applied.checkpoint())) {
+        return None;
+    }
+    Some((checkpoint, heads))
+}
+
+/// Rule M (AP-5): whether `candidate` covers at least what `below` covers: every head of
+/// `below` has a head in `candidate` for the same selector at a greater source sequence, or at
+/// the same sequence with the same operation.
+#[must_use]
+pub fn covers_at_least(candidate: &AccountCheckpoint, below: &AccountCheckpoint) -> bool {
+    below.covered.as_slice().iter().all(|lower| {
+        candidate
+            .covered_head(lower.device_id, lower.device_generation)
+            .is_some_and(|head| {
+                head.source_seq > lower.source_seq
+                    || (head.source_seq == lower.source_seq
+                        && head.operation_id == lower.operation_id)
+            })
+    })
 }
 
 /// What a rotation would retire now (D4): the accepted account-core operations above the applied
@@ -652,6 +707,14 @@ struct Candidate {
     core_generation: u32,
 }
 
+/// Rule M (AP-5): the candidate that applies so far, with the reduction it was judged under and
+/// the current set its container pins.
+struct ApplicableCandidate {
+    candidate: Candidate,
+    reductions: BTreeMap<SourceSelectorKey, Result<SourceReduction, SourceReduceError>>,
+    current: BTreeSet<OperationId>,
+}
+
 impl Candidate {
     fn rank(&self) -> (u32, u128, OperationId) {
         let sum = self
@@ -685,6 +748,7 @@ pub fn reduce_verified_account_sources(
         SourceAdmission::VerifiedInput,
         None,
         &BTreeMap::new(),
+        1,
     )
 }
 
@@ -697,6 +761,7 @@ pub fn reduce_verified_account_sources_with_rotation(
     manifests: &ManifestCatalog,
     documents: &DocumentCatalog,
     rotations: &BTreeMap<u32, RotatingCheckpointDocument>,
+    anchor_generation: u32,
 ) -> AccountSourceReductions {
     reduce_account_sources_inner(
         account_id,
@@ -706,6 +771,7 @@ pub fn reduce_verified_account_sources_with_rotation(
         SourceAdmission::VerifiedInput,
         Some(documents),
         rotations,
+        anchor_generation,
     )
 }
 
@@ -714,6 +780,7 @@ pub fn reduce_verified_account_sources_with_rotation(
 /// `chains` can additionally contain untrusted replicated candidates. Only an exact
 /// journal copy skips verification, never another signature variant with the same ID.
 /// Integrity, manifests, governance, source links, freezes and checkpoints are checked.
+#[allow(clippy::too_many_arguments)]
 pub fn reduce_store_admitted_account_sources_with_rotation(
     account_id: AccountId,
     governance: &CompleteGovernance,
@@ -722,6 +789,7 @@ pub fn reduce_store_admitted_account_sources_with_rotation(
     manifests: &ManifestCatalog,
     documents: &DocumentCatalog,
     rotations: &BTreeMap<u32, RotatingCheckpointDocument>,
+    anchor_generation: u32,
 ) -> AccountSourceReductions {
     let admitted = store_admitted
         .values()
@@ -736,9 +804,11 @@ pub fn reduce_store_admitted_account_sources_with_rotation(
         SourceAdmission::StoreAdmitted(&admitted),
         Some(documents),
         rotations,
+        anchor_generation,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn reduce_account_sources_inner(
     account_id: AccountId,
     governance: &CompleteGovernance,
@@ -747,13 +817,34 @@ fn reduce_account_sources_inner(
     admission: SourceAdmission<'_>,
     documents: Option<&DocumentCatalog>,
     rotations: &BTreeMap<u32, RotatingCheckpointDocument>,
+    anchor_generation: u32,
 ) -> AccountSourceReductions {
     let mut diagnostics = Vec::new();
     let mut candidates = documents.map_or_else(Vec::new, |documents| {
         checkpoint_candidates(account_id, chains, documents)
     });
-    candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.rank()));
+    // Rule M (AP-5): judge candidates in ascending rank, keeping the one that applies so far. A
+    // higher candidate never lowers what the candidate below it covers, so B is exactly what
+    // would apply if C did not exist, and every device holding the same containers agrees.
+    candidates.sort_by_key(Candidate::rank);
+    let lineage: BTreeMap<OperationId, u32> = candidates
+        .iter()
+        .map(|candidate| (candidate.operation_id, candidate.core_generation))
+        .collect();
+    let mut best: Option<ApplicableCandidate> = None;
     for candidate in candidates {
+        if candidate.core_generation > anchor_generation.saturating_add(CORE_GENERATION_WINDOW) {
+            diagnostics.push(RotationDiagnostic::GenerationBeyondAnchorWindow {
+                checkpoint: candidate.operation_id,
+            });
+            continue;
+        }
+        if !lineage_holds(&candidate, &lineage, anchor_generation) {
+            diagnostics.push(RotationDiagnostic::BrokenLineage {
+                checkpoint: candidate.operation_id,
+            });
+            continue;
+        }
         let reductions = reduce_chains(
             account_id,
             governance,
@@ -774,86 +865,113 @@ fn reduce_account_sources_inner(
             });
             continue;
         };
-        if let Some(mut current) = candidate_holds(&candidate, &reductions, &rotation.carried) {
-            if let Some(documents) = documents {
-                let complete = candidate.checkpoint.covered.as_slice().iter().all(|head| {
-                    reductions
-                        .get(&(head.device_id, head.device_generation))
-                        .and_then(|reduction| reduction.as_ref().ok())
-                        .is_some_and(|reduction| {
-                            u64::try_from(
-                                reduction
-                                    .accepted()
-                                    .iter()
-                                    .filter(|accepted| {
-                                        accepted.operation().unsigned.id_body.source_seq
-                                            <= head.source_seq
-                                    })
-                                    .count(),
-                            )
-                            .ok()
-                                == Some(head.source_seq)
-                        })
-                });
-                if complete {
-                    let accepted: Vec<_> = reductions
-                        .values()
-                        .filter_map(|reduction| reduction.as_ref().ok())
-                        .flat_map(|reduction| reduction.accepted().iter())
-                        .filter(|accepted| {
-                            let body = &accepted.operation().unsigned.id_body;
-                            candidate
-                                .checkpoint
-                                .covered_head(body.author_device_id, body.author_device_generation)
-                                .is_some_and(|head| body.source_seq <= head.source_seq)
-                        })
-                        .collect();
-                    let decoded = crate::domain::decode_domain_operation_iter(
-                        account_id,
-                        accepted.iter().copied(),
-                        documents,
-                    );
-                    if let Ok(profile) = crate::profile::reduce_profile_with_causal(
-                        account_id,
-                        &decoded.decoded,
-                        &decoded.causal_nodes,
-                    ) {
-                        let recomputed = rotating_current_set_from_operations(
-                            accepted.iter().map(|accepted| accepted.operation()),
-                            &profile.heads,
-                            candidate.checkpoint.previous,
-                        );
-                        if recomputed != current {
-                            diagnostics.push(RotationDiagnostic::RecomputedCurrentSetMismatch {
-                                checkpoint: candidate.operation_id,
-                                carried_count: current.len(),
-                                recomputed_count: recomputed.len(),
-                            });
-                        }
-                    }
-                }
-            }
-            current.insert(candidate.operation_id);
-            return AccountSourceReductions {
-                checkpoint: Some(AppliedAccountCheckpoint {
-                    account_id,
-                    operation_id: candidate.operation_id,
-                    selector: candidate.selector,
-                    checkpoint: candidate.checkpoint,
-                    core_generation: candidate.core_generation,
-                    current,
-                }),
-                reductions,
-                diagnostics,
-            };
+        let Some(current) = candidate_holds(&candidate, &reductions, &rotation.carried) else {
+            diagnostics.push(RotationDiagnostic::MissingCarriedSet {
+                checkpoint: candidate.operation_id,
+            });
+            continue;
+        };
+        if !head_proofs_hold(&candidate.checkpoint, &reductions, rotation) {
+            diagnostics.push(RotationDiagnostic::UnprovenCoveredHead {
+                checkpoint: candidate.operation_id,
+            });
+            continue;
         }
-        diagnostics.push(RotationDiagnostic::MissingCarriedSet {
-            checkpoint: candidate.operation_id,
+        if let Some(below) = &best
+            && !covers_at_least(&candidate.checkpoint, &below.candidate.checkpoint)
+        {
+            diagnostics.push(RotationDiagnostic::NotMonotone {
+                checkpoint: candidate.operation_id,
+                below: below.candidate.operation_id,
+            });
+            continue;
+        }
+        best = Some(ApplicableCandidate {
+            candidate,
+            reductions,
+            current,
         });
     }
+    let Some(ApplicableCandidate {
+        candidate,
+        reductions,
+        mut current,
+    }) = best
+    else {
+        return AccountSourceReductions {
+            checkpoint: None,
+            reductions: reduce_chains(account_id, governance, chains, manifests, None, admission),
+            diagnostics,
+        };
+    };
+    if let Some(documents) = documents {
+        let complete = candidate.checkpoint.covered.as_slice().iter().all(|head| {
+            reductions
+                .get(&(head.device_id, head.device_generation))
+                .and_then(|reduction| reduction.as_ref().ok())
+                .is_some_and(|reduction| {
+                    u64::try_from(
+                        reduction
+                            .accepted()
+                            .iter()
+                            .filter(|accepted| {
+                                accepted.operation().unsigned.id_body.source_seq <= head.source_seq
+                            })
+                            .count(),
+                    )
+                    .ok()
+                        == Some(head.source_seq)
+                })
+        });
+        if complete {
+            let accepted: Vec<_> = reductions
+                .values()
+                .filter_map(|reduction| reduction.as_ref().ok())
+                .flat_map(|reduction| reduction.accepted().iter())
+                .filter(|accepted| {
+                    let body = &accepted.operation().unsigned.id_body;
+                    candidate
+                        .checkpoint
+                        .covered_head(body.author_device_id, body.author_device_generation)
+                        .is_some_and(|head| body.source_seq <= head.source_seq)
+                })
+                .collect();
+            let decoded = crate::domain::decode_domain_operation_iter(
+                account_id,
+                accepted.iter().copied(),
+                documents,
+            );
+            if let Ok(profile) = crate::profile::reduce_profile_with_causal(
+                account_id,
+                &decoded.decoded,
+                &decoded.causal_nodes,
+            ) {
+                let recomputed = rotating_current_set_from_operations(
+                    accepted.iter().map(|accepted| accepted.operation()),
+                    &profile.heads,
+                    candidate.checkpoint.previous,
+                );
+                if recomputed != current {
+                    diagnostics.push(RotationDiagnostic::RecomputedCurrentSetMismatch {
+                        checkpoint: candidate.operation_id,
+                        carried_count: current.len(),
+                        recomputed_count: recomputed.len(),
+                    });
+                }
+            }
+        }
+    }
+    current.insert(candidate.operation_id);
     AccountSourceReductions {
-        checkpoint: None,
-        reductions: reduce_chains(account_id, governance, chains, manifests, None, admission),
+        checkpoint: Some(AppliedAccountCheckpoint {
+            account_id,
+            operation_id: candidate.operation_id,
+            selector: candidate.selector,
+            checkpoint: candidate.checkpoint,
+            core_generation: candidate.core_generation,
+            current,
+        }),
+        reductions,
         diagnostics,
     }
 }
@@ -913,6 +1031,57 @@ fn checkpoint_candidates(
         }
     }
     candidates.into_values().collect()
+}
+
+/// Rule G (AP-5): a checkpoint's generation lineage. A checkpoint that names a previous
+/// checkpoint applies only when that previous one is held and of a lower generation: a rotation
+/// never goes back, and never rests on a checkpoint nobody holds. Every checkpoint, restart
+/// included, opens at most [`CORE_GENERATION_WINDOW`] generations above the device's sticky
+/// anchor. Gaps stay legal.
+///
+/// No local state other than the anchor is read, so a device holding only the newest container
+/// judges it like a device with full history.
+fn lineage_holds(
+    candidate: &Candidate,
+    lineage: &BTreeMap<OperationId, u32>,
+    anchor_generation: u32,
+) -> bool {
+    if candidate.core_generation > anchor_generation.saturating_add(CORE_GENERATION_WINDOW) {
+        return false;
+    }
+    candidate.checkpoint.previous.is_none_or(|previous| {
+        lineage
+            .get(&previous)
+            .is_some_and(|generation| *generation < candidate.core_generation)
+    })
+}
+
+/// Rule H (AP-5): every covered head is proven by the container itself. The container carries the
+/// head operation at exactly the covered selector and sequence, and the source reduction under the
+/// candidate accepts it or froze it out; no local state is read.
+fn head_proofs_hold(
+    checkpoint: &AccountCheckpoint,
+    reductions: &BTreeMap<SourceSelectorKey, Result<SourceReduction, SourceReduceError>>,
+    rotation: &RotatingCheckpointDocument,
+) -> bool {
+    checkpoint.covered.as_slice().iter().all(|head| {
+        let selector = (head.device_id, head.device_generation);
+        if rotation.carried.get(&head.operation_id) != Some(&(selector, head.source_seq)) {
+            return false;
+        }
+        reductions.get(&selector).is_some_and(|reduction| {
+            reduction.as_ref().is_ok_and(|reduction| {
+                reduction
+                    .accepted()
+                    .iter()
+                    .any(|accepted| accepted.operation().unsigned.operation_id == head.operation_id)
+                    || reduction.rejected().iter().any(|rejected| {
+                        rejected.operation_id == head.operation_id
+                            && rejected.reason == SourceRejectionReason::FreezeExcluded
+                    })
+            })
+        })
+    })
 }
 
 fn reduce_chains(
@@ -976,6 +1145,23 @@ fn candidate_holds(
     {
         return None;
     }
+    // Rule H (AP-5): every proof-only bit must name a covered head.
+    let covered_len = candidate.checkpoint.covered.as_slice().len();
+    let proof_only = candidate.checkpoint.ext.proof_only.unwrap_or_default();
+    if proof_only.validate_against(covered_len).is_err() {
+        return None;
+    }
+    let proof_ids: BTreeSet<_> = proof_only
+        .indexes(covered_len)
+        .filter_map(|index| {
+            candidate
+                .checkpoint
+                .covered
+                .as_slice()
+                .get(index)
+                .map(|head| head.operation_id)
+        })
+        .collect();
     let mut current = BTreeSet::new();
     for head in candidate.checkpoint.covered.as_slice() {
         let Some(Ok(reduction)) = reductions.get(&(head.device_id, head.device_generation)) else {
@@ -987,19 +1173,22 @@ fn candidate_holds(
                 .iter()
                 .map(|accepted| accepted.operation())
                 .filter(|operation| operation.unsigned.id_body.source_seq <= head.source_seq)
-                .map(|operation| operation.unsigned.operation_id),
+                .map(|operation| operation.unsigned.operation_id)
+                .filter(|operation_id| !proof_ids.contains(operation_id)),
         );
     }
     // The checkpoint pins exactly the operations its container carries at or below its covered
-    // heads. One that a revocation froze out of its source leaves the current set (D6); any
-    // other that its source does not accept makes the checkpoint wait.
+    // heads, except the proof-only heads, which prove a head and are never current. One that a
+    // revocation froze out of its source leaves the current set (D6); any other that its source
+    // does not accept makes the checkpoint wait.
     let pinned: BTreeSet<_> = carried
         .iter()
-        .filter(|(_, ((device, generation), seq))| {
-            candidate
-                .checkpoint
-                .covered_head(*device, *generation)
-                .is_some_and(|head| *seq <= head.source_seq)
+        .filter(|(id, ((device, generation), seq))| {
+            !proof_ids.contains(id)
+                && candidate
+                    .checkpoint
+                    .covered_head(*device, *generation)
+                    .is_some_and(|head| *seq <= head.source_seq)
         })
         .map(|(id, _)| *id)
         .collect();
@@ -1030,3 +1219,7 @@ fn candidate_holds(
     }
     Some(kept)
 }
+
+#[cfg(test)]
+#[path = "checkpoint/lineage_tests.rs"]
+mod lineage_tests;

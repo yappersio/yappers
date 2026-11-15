@@ -36,7 +36,7 @@ use hub_core::{
     sender_authority::{CurrentCarriageProof, CurrentCarriageProofUnsigned},
     wire::{Ed25519PublicKey, Ed25519Signature, X25519PublicKey, derive_encryption_key_id},
 };
-use zeroize::Zeroizing;
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::{
     CryptoError, EntropySource,
@@ -45,6 +45,15 @@ use crate::{
 };
 
 pub struct DeviceSigningKey(SigningSecret);
+
+// The only field is a signing secret that zeroizes on drop (see provider.rs).
+impl ZeroizeOnDrop for DeviceSigningKey {}
+
+// The real field type; provider.rs proves its own ed25519 key leaf.
+const _: fn() = || {
+    fn zeroizes_on_drop<T: ZeroizeOnDrop>() {}
+    zeroizes_on_drop::<SigningSecret>();
+};
 
 impl DeviceSigningKey {
     #[must_use]
@@ -124,6 +133,15 @@ impl fmt::Debug for DeviceSigningKey {
 
 pub struct DeviceEncryptionKey(HpkeRecipientSecret);
 
+// The only field is an HPKE recipient secret that zeroizes on drop (see provider.rs).
+impl ZeroizeOnDrop for DeviceEncryptionKey {}
+
+// The real field type; provider.rs proves its own Zeroizing buffer leaf.
+const _: fn() = || {
+    fn zeroizes_on_drop<T: ZeroizeOnDrop>() {}
+    zeroizes_on_drop::<HpkeRecipientSecret>();
+};
+
 impl DeviceEncryptionKey {
     #[must_use]
     pub fn public_key(&self) -> X25519PublicKey {
@@ -161,6 +179,16 @@ pub struct DeviceKeyBundle {
     signing_key: DeviceSigningKey,
     encryption_key: DeviceEncryptionKey,
 }
+
+// Both key fields zeroize on drop; the id and generation are public.
+impl ZeroizeOnDrop for DeviceKeyBundle {}
+
+// The real secret field types; the id and generation are not claimed.
+const _: fn() = || {
+    fn zeroizes_on_drop<T: ZeroizeOnDrop>() {}
+    zeroizes_on_drop::<DeviceSigningKey>();
+    zeroizes_on_drop::<DeviceEncryptionKey>();
+};
 
 impl DeviceKeyBundle {
     /// Signs a private report as this Space member device, with a separate domain.

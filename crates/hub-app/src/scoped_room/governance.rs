@@ -90,11 +90,11 @@ use hub_room::{
     AcceptedRoomAccountAuthority, CheckpointDigest, FUTURE_DATED_MS, Frontier, GovernanceDraft,
     GovernanceEvaluator, GovernanceInput, GovernanceReference, GovernanceRefusal,
     GovernanceRejectReason, GovernanceState, GovernanceStub, GovernanceVerdict, GovernanceWait,
-    MemberCountCache, ScopedRejectReason, governance_chain_ref, has_frontier,
+    ScopedRejectReason, governance_chain_ref, has_frontier,
 };
 use hub_store::{
     RoomScopedIndexDelta, RoomScopedIndexTable as Table, gov_checkpoints_key, gov_frontiers_key,
-    gov_member_counts_key, gov_positions_key, gov_records_key, gov_stubs_key,
+    gov_positions_key, gov_records_key, gov_stubs_key,
 };
 
 use super::{ScopedRoomError, authoring};
@@ -852,8 +852,6 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
     let mut inputs = Vec::with_capacity(rows.len());
     let mut frontiers = BTreeMap::new();
     let mut scopes = BTreeSet::new();
-    let mut retained = BTreeSet::new();
-    let mut space_checkpoints = BTreeSet::new();
     let mut checkpoint_records = BTreeSet::new();
     for (key, value) in rows {
         if key.len() != 64 || value.len() < 73 {
@@ -868,7 +866,6 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
             continue;
         };
         let operation_id = RoomOperationId::from_bytes(operation_id);
-        retained.insert(operation_id);
         let scope_id = RoomScopeId::from_bytes(scope_id);
         scopes.insert(scope_id);
         let Some(operation) = store.room_scoped_durable_operation(scope_id, operation_id)? else {
@@ -895,14 +892,6 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
                     DecodedRoomScopedControlAction::GovernanceCheckpoint(_)
                 )
         });
-        if operation.unsigned.id_body.scope.kind == RoomScopeKind::SPACE_GOVERNANCE
-            && matches!(
-                decode_room_scoped_control_action(&operation),
-                Ok(DecodedRoomScopedControlAction::GovernanceCheckpoint(_))
-            )
-        {
-            space_checkpoints.insert(operation_id);
-        }
         if derives_frontier && let Some(frontier) = stored_frontier(app, operation_id)? {
             frontiers.insert(operation_id, frontier);
         }
@@ -923,59 +912,8 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
     if !checkpoint_records.iter().all(|id| digests.contains_key(id)) {
         mirror_complete = false;
     }
-    let checkpoint_members = digests
-        .iter()
-        .filter(|(id, _)| space_checkpoints.contains(*id))
-        .filter_map(|(_, digest)| digest.validated_space_members())
-        .max()
-        .unwrap_or(0);
     evaluator.seed(frontiers, digests);
     let stubs = stored_stubs_checked(app, &scopes, &mut mirror_complete)?;
-    retained.extend(stubs.keys().copied());
-    let mut counts = BTreeMap::new();
-    let mut remaining = retained
-        .len()
-        .min(hub_store::GOV_MEMBER_COUNT_CACHE_MAX_ROWS);
-    let mut cursor = None;
-    while remaining > 0 {
-        let (rows, next, scanned) =
-            store.room_scoped_member_count_cache_page(room_id, cursor, remaining)?;
-        for (id, bytes) in rows {
-            if retained.contains(&id)
-                && let Some(candidate) = MemberCountCache::decode_candidate(
-                    room_id,
-                    id,
-                    &bytes,
-                    hub_core::limits::MAX_SPACE_MEMBERS as u32,
-                    u32::MAX,
-                )
-            {
-                counts.insert(id, candidate);
-            }
-        }
-        remaining = remaining.saturating_sub(scanned);
-        if next.is_none() || next == cursor || scanned == 0 {
-            break;
-        }
-        cursor = next;
-    }
-    // Summarized/pruned members need not have one retained record each. A counted
-    // checkpoint or checksummed prepared stub summary supplies that bound's base;
-    // the evaluator still validates causal dependencies before using any candidate.
-    let summarized_members = counts
-        .iter()
-        .filter(|(id, _)| stubs.contains_key(*id))
-        .map(|(_, candidate)| candidate.members)
-        .max()
-        .unwrap_or(0)
-        .max(checkpoint_members);
-    let member_bound = u32::try_from(retained.len())
-        .unwrap_or(u32::MAX)
-        .saturating_add(summarized_members);
-    counts.retain(|_, candidate| candidate.members <= member_bound);
-    // Only local cache candidates seed here; the graph verifies dependency fingerprints
-    // against its current causal branch before accepting a cached cardinality.
-    evaluator.seed_member_counts(counts);
     evaluator.seed_stubs(stubs);
     evaluator.insert(inputs);
     let mirror_after = store.mirror_governance_stamp(room_id).ok();
@@ -1040,19 +978,6 @@ fn current<'slot>(
 /// The 32 bytes of `bytes` at `at`, if it holds them.
 fn id_at(bytes: &[u8], at: usize) -> Option<[u8; 32]> {
     bytes.get(at..at + 32)?.try_into().ok()
-}
-
-#[cfg(test)]
-pub(super) fn member_count_metrics(
-    app: &HubApp,
-    room_id: RoomId,
-) -> Result<(u64, u64), ScopedRoomError> {
-    with(app, room_id, |governance| {
-        Ok((
-            governance.evaluator.member_count_walks(),
-            governance.evaluator.member_count_cache_hits(),
-        ))
-    })
 }
 
 /// `room_id`'s governance as [`state`] reads it, only when it is in memory and current: never a
@@ -1257,12 +1182,13 @@ pub(super) fn checkpoint_due(
     app: &HubApp,
     room_id: RoomId,
     channel: Option<RoomChannelId>,
+    author: AccountId,
 ) -> Result<Option<Option<RoomOperationId>>, ScopedRoomError> {
     with(app, room_id, |governance| {
         if !governance.evaluator.checkpoint_authoring_ready(channel) {
             return Ok(None);
         }
-        Ok(governance.evaluator.checkpoint_due(channel))
+        Ok(governance.evaluator.checkpoint_due(channel, author))
     })
 }
 
@@ -1691,6 +1617,7 @@ fn committed_checkpoint(
     Ok(RoomScopedControlAction::governance_checkpoint(
         &RoomGovernanceCheckpointAction {
             version: WireVersion::new(),
+            rules: hub_core::room_scoped_control::GOVERNANCE_RULES_VERSION,
             previous: placeholder.previous,
             covered_chains: digest.covered_chains,
             covered_root: digest.covered_root,
@@ -2452,13 +2379,6 @@ fn table_rows(
                 &value,
             );
         }
-    }
-    for (operation_id, cached) in evaluator.drain_member_count_records() {
-        delta.put(
-            Table::GovMemberCounts,
-            &gov_member_counts_key(room_id, operation_id),
-            &cached.to_bytes(room_id, operation_id),
-        );
     }
     Ok(delta)
 }

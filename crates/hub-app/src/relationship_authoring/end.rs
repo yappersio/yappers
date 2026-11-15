@@ -24,11 +24,60 @@ impl FriendRequestAuthoring<'_> {
         let local = validate_local_manifest_authority(local_manifest_authority.into())?;
         validate_local_device(&local, device)?;
         let local_account = local.manifest.id_body.account_id;
-        let verified_card = verify_hub_card(local_hub_card, &local)?;
+        let standing = standing_friendships(self.app, local_account, peer_account)?;
+        self.end_friendship_validated(
+            device,
+            &local,
+            local_hub_card,
+            peer_account,
+            created_at_ms,
+            standing,
+            entropy,
+        )
+    }
+
+    /// [`Self::end_friendship`] over a standing set already read for this pass: the caller
+    /// read the view once for every blocked or ignored peer.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn end_friendship_standing<E: EntropySource>(
+        &self,
+        device: &DeviceKeyBundle,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
+        local_hub_card: &HubCard,
+        peer_account: AccountId,
+        created_at_ms: u64,
+        standing: Vec<(RelationshipEventId, FriendRequestId)>,
+        entropy: &mut E,
+    ) -> Result<Vec<EndedFriendship>, AcceptFriendRequestError> {
+        let local = validate_local_manifest_authority(local_manifest_authority.into())?;
+        validate_local_device(&local, device)?;
+        self.end_friendship_validated(
+            device,
+            &local,
+            local_hub_card,
+            peer_account,
+            created_at_ms,
+            standing,
+            entropy,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn end_friendship_validated<E: EntropySource>(
+        &self,
+        device: &DeviceKeyBundle,
+        local: &ValidatedManifestAuthority,
+        local_hub_card: &HubCard,
+        peer_account: AccountId,
+        created_at_ms: u64,
+        standing: Vec<(RelationshipEventId, FriendRequestId)>,
+        entropy: &mut E,
+    ) -> Result<Vec<EndedFriendship>, AcceptFriendRequestError> {
+        let local_account = local.manifest.id_body.account_id;
+        let verified_card = verify_hub_card(local_hub_card, local)?;
         if verified_card.card().unsigned.account_id != local_account {
             return Err(AcceptFriendRequestError::LocalHubCardMismatch);
         }
-        let standing = standing_friendships(self.app, local_account, peer_account)?;
         if standing.is_empty() {
             return Ok(Vec::new());
         }
@@ -42,7 +91,7 @@ impl FriendRequestAuthoring<'_> {
         for (accepted_event_id, request_id) in standing {
             let (event, delivery) = self.enqueue_decision(
                 device,
-                &local,
+                local,
                 local_hub_card,
                 &peer_manifest,
                 DecisionDraft {

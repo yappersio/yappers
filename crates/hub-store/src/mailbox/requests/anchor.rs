@@ -13,6 +13,7 @@ use std::{
     collections::VecDeque,
     sync::{Mutex, OnceLock},
 };
+use zeroize::Zeroize;
 #[derive(Clone, PartialEq, Eq)]
 struct Key {
     account: AccountId,
@@ -41,15 +42,51 @@ impl Search {
         }
     }
 }
-struct Cached {
-    key: Key,
+struct CachedKeys {
     signing_key: [u8; 32],
     encryption_key: [u8; 32],
+}
+
+impl Drop for CachedKeys {
+    fn drop(&mut self) {
+        self.signing_key.zeroize();
+        self.encryption_key.zeroize();
+    }
+}
+
+struct Cached {
+    key: Key,
+    keys: CachedKeys,
     search: Search,
 }
 static CACHE: OnceLock<Mutex<VecDeque<Cached>>> = OnceLock::new();
+
+#[cfg(test)]
+fn cached_account_entries(account: AccountId) -> usize {
+    CACHE.get().map_or(0, |cache| {
+        cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|entry| entry.key.account == account)
+            .count()
+    })
+}
+
 const CACHE_ENTRIES: usize =
     2 * (hub_core::limits::MAX_RELATIONSHIP_PEERS + hub_core::limits::ACTIVE_DEVICES);
+
+/// Drops every cached request-anchor search and zeroizes the mailbox keys it
+/// held. An account switch calls this so nothing of the account that left
+/// stays in this process.
+pub fn forget_process_state() {
+    if let Some(cache) = CACHE.get() {
+        cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+}
 #[cfg(test)]
 thread_local! { static DERIVATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 fn checkout(
@@ -72,8 +109,8 @@ fn checkout(
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(index) = cache.iter().position(|entry| {
             entry.key == key
-                && entry.signing_key == certificate.signing_key
-                && entry.encryption_key == certificate.encryption_key
+                && entry.keys.signing_key == certificate.signing_key
+                && entry.keys.encryption_key == certificate.encryption_key
         }) && let Some(entry) = cache.remove(index)
         {
             let search = if derive {
@@ -116,8 +153,8 @@ fn retain(key: Key, certificate: &DeviceCertificate, mut search: Search) {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(index) = cache.iter().position(|entry| {
         entry.key == key
-            && entry.signing_key == certificate.signing_key
-            && entry.encryption_key == certificate.encryption_key
+            && entry.keys.signing_key == certificate.signing_key
+            && entry.keys.encryption_key == certificate.encryption_key
     }) && let Some(entry) = cache.remove(index)
     {
         let previous = entry.search.progress();
@@ -154,8 +191,10 @@ fn retain(key: Key, certificate: &DeviceCertificate, mut search: Search) {
     }
     cache.push_back(Cached {
         key,
-        signing_key: certificate.signing_key,
-        encryption_key: certificate.encryption_key,
+        keys: CachedKeys {
+            signing_key: certificate.signing_key,
+            encryption_key: certificate.encryption_key,
+        },
         search,
     });
 }

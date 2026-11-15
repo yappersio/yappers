@@ -75,6 +75,148 @@ async fn an_online_acceptance_applies_a_verified_direct_receipt() {
     service.shutdown().await;
 }
 
+/// REL-07: two requests that cross become one friendship, whichever side the other's
+/// request reaches first.
+#[tokio::test]
+async fn crossing_requests_settle_as_one_friendship_alice_first() {
+    crossing_requests(true).await;
+}
+
+#[tokio::test]
+async fn crossing_requests_settle_as_one_friendship_bob_first() {
+    crossing_requests(false).await;
+}
+
+#[tokio::test]
+async fn crossing_requests_sent_at_once_settle_as_one_friendship() {
+    let Pair {
+        service,
+        alice,
+        bob,
+        mut a,
+        mut b,
+        _alice_dir,
+        _bob_dir,
+    } = pair().await;
+    let alice_id = a.identity().unwrap().account_id();
+    let bob_id = b.identity().unwrap().account_id();
+    let alice_invite = a.prepare_friend_invite(now()).await.unwrap().friend_invite;
+    let bob_invite = b.prepare_friend_invite(now()).await.unwrap().friend_invite;
+    let (from_alice, from_bob) = tokio::join!(
+        a.request_friend_invite(
+            bob_invite,
+            FriendDisplayName::new("Alice".into()).unwrap(),
+            None,
+            now(),
+        ),
+        b.request_friend_invite(
+            alice_invite,
+            FriendDisplayName::new("Bob".into()).unwrap(),
+            None,
+            now(),
+        ),
+    );
+    from_alice.unwrap();
+    from_bob.unwrap();
+    publish(&alice, &a).await;
+    publish(&bob, &b).await;
+    wait_contact(&alice, &mut a, bob_id, ContactState::ACCEPTED).await;
+    wait_contact(&bob, &mut b, alice_id, ContactState::ACCEPTED).await;
+    for (app, local, peer) in [(&alice, alice_id, bob_id), (&bob, bob_id, alice_id)] {
+        let view = app.rebuild_account_view(local).unwrap();
+        let rows = view
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .filter(|contact| contact.peer_account == peer)
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 1, "one friendship row each");
+        assert_eq!(rows[0].state, ContactState::ACCEPTED);
+        assert!(!rows[0].is_pending_inbound());
+    }
+    a.shutdown().await.unwrap();
+    b.shutdown().await.unwrap();
+    service.shutdown().await;
+}
+
+async fn crossing_requests(alice_first: bool) {
+    let Pair {
+        service,
+        alice,
+        bob,
+        mut a,
+        mut b,
+        _alice_dir,
+        _bob_dir,
+    } = pair().await;
+    let alice_id = a.identity().unwrap().account_id();
+    let bob_id = b.identity().unwrap().account_id();
+    let alice_invite = a.prepare_friend_invite(now()).await.unwrap().friend_invite;
+    let bob_invite = b.prepare_friend_invite(now()).await.unwrap().friend_invite;
+    // Hold one side's send until the other's request has been admitted and shown pending.
+    if alice_first {
+        let sent = a
+            .request_friend_invite(
+                bob_invite,
+                FriendDisplayName::new("Alice".into()).unwrap(),
+                None,
+                now(),
+            )
+            .await
+            .unwrap();
+        publish(&alice, &a).await;
+        wait_contact(&bob, &mut b, alice_id, ContactState::PENDING).await;
+        b.request_friend_invite(
+            alice_invite,
+            FriendDisplayName::new("Bob".into()).unwrap(),
+            None,
+            now(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sent.delivery.path, FriendDeliveryPath::DirectDelivered);
+    } else {
+        b.request_friend_invite(
+            alice_invite,
+            FriendDisplayName::new("Bob".into()).unwrap(),
+            None,
+            now(),
+        )
+        .await
+        .unwrap();
+        publish(&bob, &b).await;
+        wait_contact(&alice, &mut a, bob_id, ContactState::PENDING).await;
+        a.request_friend_invite(
+            bob_invite,
+            FriendDisplayName::new("Alice".into()).unwrap(),
+            None,
+            now(),
+        )
+        .await
+        .unwrap();
+    }
+    publish(&alice, &a).await;
+    publish(&bob, &b).await;
+    wait_contact(&alice, &mut a, bob_id, ContactState::ACCEPTED).await;
+    wait_contact(&bob, &mut b, alice_id, ContactState::ACCEPTED).await;
+    for (app, local, peer) in [(&alice, alice_id, bob_id), (&bob, bob_id, alice_id)] {
+        let view = app.rebuild_account_view(local).unwrap();
+        let contacts = view.snapshot.id_body.contacts.as_slice();
+        let rows = contacts
+            .iter()
+            .filter(|contact| contact.peer_account == peer)
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 1, "one friendship row each");
+        assert_eq!(rows[0].state, ContactState::ACCEPTED);
+        assert!(!rows[0].is_pending_inbound());
+    }
+    a.shutdown().await.unwrap();
+    b.shutdown().await.unwrap();
+    service.shutdown().await;
+}
+
 #[tokio::test]
 async fn offline_request_and_acceptance_return_deferred_within_one_direct_window() {
     offline_request_and_acceptance(Duration::ZERO).await;

@@ -93,11 +93,53 @@ export interface PreviewWorld {
   readonly snapshot: AppSnapshot;
   /** The profile photos the world holds (test round 1, T9): PNG bytes as base64 and the profile revision they came with, by account id. */
   readonly photos: Readonly<Record<string, { revision: number; base64: string }>>;
+  /** The recovery job's starting state, or `null` when the world has no old data. */
+  readonly salvage: SalvageWorld | null;
+}
+
+/** The recovery job's fixture (`salvage-backend.mjs`): every field is a screen state. */
+export interface SalvageWorld {
+  /** Sets the one-start recovery offer flag before the app mounts. */
+  readonly autoOffer?: boolean;
+  readonly state?:
+    | "unavailable"
+    | "available"
+    | "scanned"
+    | "importing"
+    | "completed"
+    | "skipped"
+    | "cancelled"
+    | "failed";
+  readonly rootReadable?: boolean;
+  readonly rootNeedsPassword?: boolean;
+  readonly deviceReadable?: boolean;
+  readonly accountReadable?: boolean;
+  readonly error?: string | null;
+  readonly reminderAtMs?: number | null;
+  readonly importStepMs?: number;
+  readonly scanDelayMs?: number;
+  readonly failCode?: string | null;
+  /** The one accepted old app password; absent accepts any non-empty one. */
+  readonly password?: string | null;
+  readonly categories?: Readonly<Record<string, Record<string, unknown>>>;
+  readonly oldData?: readonly {
+    readonly name: string;
+    readonly path: string;
+    readonly bytes: number;
+    readonly modifiedMs: number;
+    readonly hasDatabase: boolean;
+    readonly hasVault: boolean;
+  }[];
 }
 
 export function buildPreviewWorld(
   scenario: PreviewScenarioName,
-  options?: { delayMs?: number; crowd?: boolean; voiceIdle?: boolean },
+  options?: {
+    delayMs?: number;
+    crowd?: boolean;
+    voiceIdle?: boolean;
+    salvage?: SalvageWorld;
+  },
 ): PreviewWorld;
 
 /** What the shared mock hands a fallback backend, plus `schedule` in a browser. */
@@ -125,6 +167,9 @@ export interface ScopedPreviewBackend extends PreviewCommandBackend {
 }
 
 export function createScopedBackend(world: PreviewWorld, host: PreviewHost): ScopedPreviewBackend;
+
+/** The recovery job over one mutable journal (`salvage-backend.mjs`). */
+export function createSalvageBackend(world: PreviewWorld): PreviewCommandBackend;
 
 /**
  * The direct-message backend's own delivery-tick control surface --
@@ -159,6 +204,10 @@ export interface PreviewInstallOptions {
   crowd?: boolean;
   /** A mockup world's own "not joined voice yet" moment (`ScenarioCatalogueEntry`'s own field); defaults to `false`. */
   voiceIdle?: boolean;
+  /** The recovery world this entry starts from; absent means no old data. */
+  salvage?: SalvageWorld;
+  /** The approver's T49 comparison state the fixture starts its next approval in. */
+  pairingApproval?: "waiting" | "confirmed";
 }
 
 /** Installs the mocked backend in the page; answers the scenario's default route. */
@@ -177,6 +226,10 @@ export interface ScenarioCatalogueEntry {
   readonly crowd?: boolean;
   /** A mockup world's own "not joined voice yet" moment (`buildPreviewWorld`'s `voiceIdle` option): the local device stays out of its voice channel, which shows its `MockupExperience`'s own `idleVoiceRoster` instead of the usual connected one. */
   readonly voiceIdle?: boolean;
+  /** The recovery world this entry starts from (`salvage-backend.mjs`); absent means no old data. */
+  readonly salvage?: SalvageWorld;
+  /** The approver's T49 comparison state the fixture starts its next approval in. */
+  readonly pairingApproval?: "waiting" | "confirmed";
   /** The steps `run()` performs by default, unless `?run=` names one of `runs` instead. */
   readonly steps?: readonly PreviewStep[];
   readonly runs?: Readonly<Record<string, readonly PreviewStep[]>>;

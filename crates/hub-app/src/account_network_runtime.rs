@@ -678,12 +678,22 @@ impl AccountNetworkRuntime {
         // and prune; a failure leaves the work for the next start or account sync.
         match now_ms() {
             Ok(now) => {
-                if let Err(error) = crate::run_store_work(|| {
+                match crate::run_store_work(|| {
                     let checkpoints = app.account_checkpoints();
                     checkpoints.declare_device(&device, now)?;
                     checkpoints.maintain(&device, now)
                 }) {
-                    tracing::warn!(?error, "account checkpoint maintenance failed");
+                    Ok(report) => {
+                        if let Some(diagnostic) = report.diagnostic {
+                            tracing::warn!(
+                                diagnostic = diagnostic.code(),
+                                "account core rotation needs this device to be paired again"
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(?error, "account checkpoint maintenance failed");
+                    }
                 }
             }
             Err(error) => tracing::warn!(?error, "account checkpoint maintenance has no clock"),
@@ -1378,6 +1388,50 @@ impl AccountNetworkRuntime {
         }
         self.route_reconcile = route_reconcile;
         self.route_report = routes.report;
+        // AP-1: once the device binds (and on every full re-plan), every blocked or ignored peer
+        // still holding a standing friendship gets its owed removal, so a missed one heals.
+        if let Ok((view, _)) = self
+            .app
+            .friend_view(identity.account_id(), crate::SettleWait::Wait)
+        {
+            let owing = view
+                .checkpoint()
+                .snapshot
+                .id_body
+                .contacts
+                .as_slice()
+                .iter()
+                .filter(|contact| {
+                    contact.state == ContactState::BLOCKED || contact.state == ContactState::IGNORED
+                })
+                .map(|contact| contact.peer_account)
+                .collect::<Vec<_>>();
+            let heads = crate::relationship_authoring::relationship_heads_by_peer(
+                view.checkpoint(),
+                identity.account_id(),
+            );
+            let now = now_ms()?;
+            match self
+                .app
+                .friend_private_decisions()
+                .author_owed_friendships_in_view(
+                    &self.server.signing_device(),
+                    view.checkpoint(),
+                    &heads,
+                    &owing,
+                    now,
+                ) {
+                Ok(0) => {}
+                Ok(written) => tracing::info!(
+                    written,
+                    "account network: ended friendships a block or an ignore owed"
+                ),
+                Err(error) => tracing::warn!(
+                    %error,
+                    "account network: owed friendship removals wait for the next pass"
+                ),
+            }
+        }
         self.delivery_peers = routes.delivery_peers;
         self.manifest_routes = routes.manifest_refresh;
         Ok(AccountNetworkReconcileReport {
