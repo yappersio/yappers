@@ -1000,6 +1000,22 @@ fn reduce_local_account_evidence(
         anchor_generation,
     );
     let rotation_diagnostics = reduced.rotation_diagnostics().to_vec();
+    let unknown_to_this_build = rotation_diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            matches!(
+                diagnostic,
+                hub_viewbase::checkpoint::RotationDiagnostic::UnknownToThisBuild { .. }
+            )
+        })
+        .count();
+    if unknown_to_this_build > 0 {
+        tracing::warn!(
+            code = crate::account_checkpoint::AccountCheckpointDiagnostic::CheckpointUnknownToThisBuild.code(),
+            count = unknown_to_this_build,
+            "account view: a checkpoint carries an extension field this build does not know; update this build"
+        );
+    }
     for diagnostic in &rotation_diagnostics {
         match diagnostic {
             hub_viewbase::checkpoint::RotationDiagnostic::GenerationBeyondAnchorWindow {
@@ -1011,13 +1027,7 @@ fn reduce_local_account_evidence(
                     "account view: this device is beyond its account-core anchor window; pair it again"
                 );
             }
-            hub_viewbase::checkpoint::RotationDiagnostic::UnknownToThisBuild { checkpoint } => {
-                tracing::warn!(
-                    ?checkpoint,
-                    code = crate::account_checkpoint::AccountCheckpointDiagnostic::CheckpointUnknownToThisBuild.code(),
-                    "account view: a checkpoint carries an extension field this build does not know; update this build"
-                );
-            }
+            hub_viewbase::checkpoint::RotationDiagnostic::UnknownToThisBuild { .. } => {}
             _ => tracing::debug!(
                 ?diagnostic,
                 "account view: rotating checkpoint not applied as is"

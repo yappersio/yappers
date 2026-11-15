@@ -666,14 +666,17 @@ impl<'app> AccountCheckpointUseCases<'app> {
         prepared: &PreparedAccountViewPublication,
     ) -> Result<Step, AccountCheckpointError> {
         let account_id = selector.account_id;
-        if let Some(RotationDiagnostic::UnknownToThisBuild { checkpoint }) = prepared
+        let unknown_to_this_build = prepared
             .rotation_diagnostics
             .iter()
-            .find(|diagnostic| matches!(diagnostic, RotationDiagnostic::UnknownToThisBuild { .. }))
-        {
+            .filter(|diagnostic| {
+                matches!(diagnostic, RotationDiagnostic::UnknownToThisBuild { .. })
+            })
+            .count();
+        if unknown_to_this_build > 0 {
             tracing::warn!(
-                ?checkpoint,
                 code = AccountCheckpointDiagnostic::CheckpointUnknownToThisBuild.code(),
+                count = unknown_to_this_build,
                 "account core rotation is blocked by a checkpoint this build cannot read; update this build"
             );
             return Ok(Step::UnknownToThisBuild);
