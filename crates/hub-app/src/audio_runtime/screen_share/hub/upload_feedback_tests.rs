@@ -1,7 +1,9 @@
 //! Component integration through actual ShareHub authoring/assignment/control paths.
 //! No transport delivery/capacity proof is inferred from these control-only carriers.
+use super::super::SharerEvent;
 use super::super::carrier::{CarrierError, CarrierFuture, FrameLane};
 use super::super::frame::ShareFrame;
+use super::super::sender::LaneKey;
 use super::*;
 use hub_core::{
     ids::{AudioSessionId, RoomChannelId, RoomId},
@@ -893,6 +895,308 @@ async fn refused_camera_watch_tells_the_sharer_it_stopped() {
             track: hub_core::video_media::TrackKind::CAMERA
         }
     )));
+}
+
+#[tokio::test(start_paused = true)]
+async fn camera_budget_order_is_main_then_low_then_tree_then_full() {
+    use super::super::{
+        ShareFrameRate, ShareQuality, ShareResolution, ShareSettings, StreamSettings,
+    };
+    use hub_core::video_media::StreamCapacity;
+    let mut hub = hub();
+    let peers: Vec<_> = (2..=18).map(ControlsOnly::new).collect();
+    for (index, peer) in peers.iter().enumerate() {
+        hub.link_up(index as u64 + 2, peer.clone(), false);
+    }
+    let (events, _events) = mpsc::channel(64);
+    hub.start_share(
+        ShareSettings {
+            quality: ShareQuality {
+                resolution: ShareResolution::P1080,
+                frame_rate: ShareFrameRate::Fps30,
+            },
+            stream: StreamSettings {
+                codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
+                width: 1280,
+                height: 720,
+                fps: 30,
+                audio: false,
+                source: TrackKind::CAMERA,
+            },
+        },
+        events,
+    )
+    .unwrap();
+    let watching = StreamSubscribe {
+        encoding: Some(0),
+        max_temporal: 0,
+        decoders: VideoDecoders::H264_ANNEXB,
+        max_height: 0,
+        ext: Default::default(),
+    };
+    // Two main lanes fit the upload; the next six land at the root lowered
+    // to low.
+    for peer in &peers[..8] {
+        hub.sharer_watch(peer.peer.peer, TrackKind::CAMERA, watching.clone());
+    }
+    // A low viewer offers eight relay places; the next eight go into the
+    // camera's tree.
+    let generation = hub.published.get(&TrackKind::CAMERA).unwrap().generation;
+    hub.publication_capacity(
+        peers[2].peer.peer,
+        TrackKind::CAMERA,
+        StreamCapacity {
+            generation,
+            children: 8,
+            relayed_children: 8,
+        },
+    );
+    for peer in &peers[8..16] {
+        hub.sharer_watch(peer.peer.peer, TrackKind::CAMERA, watching.clone());
+    }
+    assert_eq!(
+        hub.published
+            .get(&TrackKind::CAMERA)
+            .unwrap()
+            .tree
+            .viewers()
+            .len(),
+        16
+    );
+    // The seventeenth has no place at the root or in the tree: it waits and
+    // is refused FULL.
+    hub.sharer_watch(peers[16].peer.peer, TrackKind::CAMERA, watching);
+    tokio::time::advance(Duration::from_secs(11)).await;
+    hub.publications_tick();
+    settle().await;
+
+    let serving = |peer: &Arc<ControlsOnly>| {
+        peer.received
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|control| match control {
+                StreamControl::Serving { serving, .. } => Some(serving.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for peer in &peers[..2] {
+        assert!(
+            serving(peer)
+                .iter()
+                .any(|serving| serving.encoding == Some(0)
+                    && serving.reason == StreamServing::UPLOAD),
+            "a main lane comes first"
+        );
+    }
+    for peer in &peers[2..8] {
+        assert!(
+            serving(peer)
+                .iter()
+                .any(|serving| serving.encoding == Some(1)
+                    && serving.reason == StreamServing::UPLOAD),
+            "the low encoding comes next"
+        );
+    }
+    for peer in &peers[8..16] {
+        assert!(
+            serving(peer).iter().any(|serving| {
+                serving.encoding == Some(1) && serving.reason == StreamServing::RELAY_BUDGET
+            }),
+            "a viewer past the root is placed in the camera's tree"
+        );
+    }
+    assert!(
+        peers[16]
+            .received
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|control| matches!(
+                control,
+                StreamControl::Refused {
+                    reason: StreamRefusal::FULL,
+                    ..
+                }
+            )),
+        "the last viewer is refused FULL"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_serving_control_moves_the_viewer_to_the_new_encoding() {
+    let mut hub = hub();
+    let root = ControlsOnly::new(2);
+    hub.link_up(2, root.clone(), false);
+    let _events = watch(&mut hub, &root);
+    hub.focus_on((root.peer.peer, TRACK), |hub| {
+        hub.viewer_serving(StreamServing {
+            generation: 7,
+            encoding: Some(1),
+            reason: StreamServing::UPLOAD,
+            ext: Default::default(),
+        });
+        Ok(())
+    });
+    let viewer = hub.subscriptions.get(&(root.peer.peer, TRACK)).unwrap();
+    assert_eq!(viewer.encoding, 1, "the viewer follows the publisher");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_joining_viewer_of_a_large_audience_waits_for_the_next_keyframe() {
+    use super::super::{
+        ShareFrameRate, ShareQuality, ShareResolution, ShareSettings, StreamSettings,
+    };
+    fn camera() -> ShareSettings {
+        ShareSettings {
+            quality: ShareQuality {
+                resolution: ShareResolution::P1080,
+                frame_rate: ShareFrameRate::Fps30,
+            },
+            stream: StreamSettings {
+                codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
+                width: 1280,
+                height: 720,
+                fps: 30,
+                audio: false,
+                source: TrackKind::CAMERA,
+            },
+        }
+    }
+    let watching = StreamSubscribe {
+        encoding: Some(0),
+        max_temporal: 0,
+        decoders: VideoDecoders::H264_ANNEXB,
+        max_height: 0,
+        ext: Default::default(),
+    };
+    let mut hub = hub();
+    let peers: Vec<_> = (2..=7).map(ControlsOnly::new).collect();
+    for (index, peer) in peers.iter().enumerate() {
+        hub.link_up(index as u64 + 2, peer.clone(), false);
+    }
+    let (events, mut wanted) = mpsc::channel(64);
+    hub.start_share(camera(), events).unwrap();
+    for peer in &peers[..4] {
+        hub.sharer_watch(peer.peer.peer, TrackKind::CAMERA, watching.clone());
+    }
+    while wanted.try_recv().is_ok() {}
+    // The fifth and sixth viewers join a large audience: no forced keyframe,
+    // so they wait for the encoder's next regular one.
+    for peer in &peers[4..] {
+        hub.sharer_watch(peer.peer.peer, TrackKind::CAMERA, watching.clone());
+    }
+    while let Ok(event) = wanted.try_recv() {
+        assert!(
+            !matches!(event, SharerEvent::KeyframeWanted),
+            "a large audience is not asked for a keyframe per joiner"
+        );
+    }
+
+    // The first viewer of a small audience gets one at once.
+    let mut small = self::hub();
+    let peer = ControlsOnly::new(2);
+    small.link_up(2, peer.clone(), false);
+    let (events, mut wanted) = mpsc::channel(8);
+    small.start_share(camera(), events).unwrap();
+    while wanted.try_recv().is_ok() {}
+    small.sharer_watch(peer.peer.peer, TrackKind::CAMERA, watching);
+    let mut asked = false;
+    while let Ok(event) = wanted.try_recv() {
+        asked |= matches!(event, SharerEvent::KeyframeWanted);
+    }
+    assert!(
+        asked,
+        "the first viewer of a small audience gets a keyframe"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_encoding_switch_starts_at_a_keyframe_and_stops_the_old_encoding() {
+    use super::super::{
+        ShareFrameRate, ShareQuality, ShareResolution, ShareSettings, StreamSettings,
+    };
+    let mut hub = hub();
+    let peer = ControlsOnly::new(2);
+    hub.link_up(2, peer.clone(), false);
+    let (events, _events) = mpsc::channel(64);
+    hub.start_share(
+        ShareSettings {
+            quality: ShareQuality {
+                resolution: ShareResolution::P1080,
+                frame_rate: ShareFrameRate::Fps30,
+            },
+            stream: StreamSettings {
+                codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
+                width: 1280,
+                height: 720,
+                fps: 30,
+                audio: false,
+                source: TrackKind::CAMERA,
+            },
+        },
+        events,
+    )
+    .unwrap();
+    let subscribe = |encoding: u8| StreamSubscribe {
+        encoding: Some(encoding),
+        max_temporal: 0,
+        decoders: VideoDecoders::H264_ANNEXB,
+        max_height: 0,
+        ext: Default::default(),
+    };
+    hub.sharer_watch(peer.peer.peer, TrackKind::CAMERA, subscribe(0));
+    let main = LaneKey::own(TrackKind::CAMERA, 0);
+    let low = LaneKey::own(TrackKind::CAMERA, 1);
+    fn mux(hub: &ShareHub) -> &super::super::sender::LinkMux {
+        hub.links
+            .get(&2)
+            .and_then(|link| link.mux.as_ref())
+            .expect("the viewer's lane")
+    }
+    assert!(mux(&hub).has_lane(main));
+
+    let frame = |encoding: u8, keyframe: bool, timestamp: u64| EncodedVideoFrame {
+        track: TrackKind::CAMERA,
+        encoding,
+        temporal: 0,
+        keyframe,
+        capture_timestamp_us: timestamp,
+        codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
+        payload: vec![0x42; 16],
+    };
+    hub.push_local(frame(0, true, 1));
+    assert_eq!(mux(&hub).video_waiting(main), [0], "a main frame goes out");
+
+    // The viewer asks for low: the old main lane stops here, and the low
+    // lane waits for a keyframe.
+    hub.sharer_watch(peer.peer.peer, TrackKind::CAMERA, subscribe(1));
+    settle().await;
+    assert!(!mux(&hub).has_lane(main), "the old encoding's lane is gone");
+    assert!(mux(&hub).has_lane(low));
+    assert!(
+        peer.received.lock().unwrap().iter().any(|control| matches!(
+            control,
+            StreamControl::Serving { serving, .. }
+                if serving.encoding == Some(1) && serving.reason == StreamServing::UPLOAD
+        )),
+        "the viewer hears what it gets"
+    );
+
+    // A main frame after the switch reaches no lane.
+    hub.push_local(frame(0, false, 2));
+    assert!(mux(&hub).video_waiting(main).is_empty());
+    assert!(mux(&hub).video_waiting(low).is_empty());
+    // The low lane skips non-keyframes until the switch's keyframe.
+    hub.push_local(frame(1, false, 3));
+    assert!(mux(&hub).video_waiting(low).is_empty());
+    hub.push_local(frame(1, true, 4));
+    assert_eq!(
+        mux(&hub).video_waiting(low),
+        [0],
+        "the first low frame that goes out is a keyframe"
+    );
 }
 
 #[tokio::test(start_paused = true)]
