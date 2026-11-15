@@ -396,7 +396,9 @@ export function ChatList({ accountId, contacts, active = null }: {
     {data.errorCode && <p role="alert" className="group-list-empty" data-type="caption">{copy.failed}</p>}
     <section key={lockedView ? "locked" : archived ? "archived" : "chats"} className="chat-list-view" aria-labelledby={tabBar ? undefined : "chat-list-title"}
       aria-label={tabBar ? (lockedView ? lockCopy.viewTitle : archived ? copy.archived : copy.chats) : undefined}>
-      {tabBar && <div className="group-list-toolbar">{title}{actions}</div>}
+      {tabBar && <div className="group-list-toolbar">
+        {lockedView || archived ? title : <span className="chat-list-title" aria-hidden="true" />}{actions}
+      </div>}
       {firstChat ? <HubEmptyState className="group-chat-empty" kind="no-messages-dm" size={tabBar ? "page" : "panel"} title={copy.emptyTitle} description={copy.emptyLine}
         actions={<><HubButton variant="primary" icon={<MessageCirclePlus aria-hidden="true" size={16} />} onClick={startChat}>{copy.startChat}</HubButton>
           <HubButton variant="secondary" icon={<UserPlus aria-hidden="true" size={16} />} onClick={() => addPerson()}>{messages.people.addFriend}</HubButton></>} />

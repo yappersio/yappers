@@ -259,13 +259,23 @@ describe("friend notices", () => {
 
 describe("a locked chat's notice", () => {
   it("keeps no sender or text and marks itself locked in both catalogs", () => {
-    for (const copy of [en, tr]) {
-      const notice = chatLockedNotice(copy, { kind: "direct", peerAccountId: "p".repeat(64) });
+    const words = [
+      { one: en.newMessage, many: en.newMessages("{count}"), copy: en },
+      { one: trCatalog.chatLock.noticeOne, many: trCatalog.chatLock.noticeMany, copy: tr },
+    ];
+    for (const { one, many, copy } of words) {
+      const notice = chatLockedNotice(
+        copy,
+        { kind: "direct", peerAccountId: "p".repeat(64) },
+        { noticeOne: one, noticeMany: many },
+      );
       expect(notice.title).toBe(copy.lockedTitle);
-      expect(notice.body).toBe(copy.lockedBody);
+      expect(notice.body).toBe(one);
+      expect(notice.chatLockCopy).toEqual({ noticeOne: one, noticeMany: many });
       expect(notice.locked).toBe(true);
       expect(notice.target).toEqual({ kind: "direct", peerAccountId: "p".repeat(64) });
       expect(JSON.stringify(notice)).not.toContain("MARKER");
     }
+    expect(trCatalog.chatLock.noticeOne).toBe("Yeni mesaj");
   });
 });
