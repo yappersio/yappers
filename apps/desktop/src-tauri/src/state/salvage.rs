@@ -98,20 +98,6 @@ pub enum SalvageOutcome {
     Unreadable,
 }
 
-impl SalvageOutcome {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Imported => "imported",
-            Self::Noted => "noted",
-            Self::Skipped => "skipped",
-            Self::Failed => "failed",
-            Self::NotFound => "not_found",
-            Self::AnotherVersion => "another_version",
-            Self::Unreadable => "unreadable",
-        }
-    }
-}
-
 /// Why a category finished without importing: a stable code the UI words itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -223,9 +209,8 @@ pub struct SalvageCategoryDto {
     pub another_version: bool,
     pub unreadable: bool,
     pub not_found: bool,
-    /// What this category actually did: `imported`, `noted`, `skipped`, `failed`, `not_found`,
-    /// `another_version`, or `unreadable`.
-    pub outcome: String,
+    /// What this category actually did; serialised as its snake_case name.
+    pub outcome: SalvageOutcome,
     /// Why a `noted` category imported nothing; the UI words this code itself.
     pub note_code: Option<SalvageNoteCode>,
 }
@@ -425,7 +410,7 @@ fn category_dto(category: SalvageCategory, journal: &SalvageJournal) -> SalvageC
         another_version,
         unreadable: report.is_some_and(|report| report.unreadable),
         not_found: report.is_some_and(|report| report.not_found),
-        outcome: outcome.as_str().to_owned(),
+        outcome,
         note_code: done.and_then(|done| done.note_code),
     }
 }
@@ -482,7 +467,7 @@ fn status_from_source(source: Option<PathBuf>) -> SalvageStatusDto {
                 another_version: false,
                 unreadable: false,
                 not_found: false,
-                outcome: SalvageOutcome::Skipped.as_str().to_owned(),
+                outcome: SalvageOutcome::Skipped,
                 note_code: None,
             })
             .collect(),
@@ -1805,43 +1790,49 @@ mod tests {
 
         assert_eq!(
             category_dto(SalvageCategory::Profile, &journal).outcome,
-            "imported"
+            SalvageOutcome::Imported
         );
         let mailbox = category_dto(SalvageCategory::Mailbox, &journal);
-        assert_eq!(mailbox.outcome, "noted");
+        assert_eq!(mailbox.outcome, SalvageOutcome::Noted);
         assert_eq!(
             mailbox.note_code,
             Some(SalvageNoteCode::ReissuedAfterDeviceChange)
         );
         assert_eq!(
             category_dto(SalvageCategory::Friends, &journal).outcome,
-            "failed"
+            SalvageOutcome::Failed
         );
         assert_eq!(
             category_dto(SalvageCategory::Blocks, &journal).outcome,
-            "another_version"
+            SalvageOutcome::AnotherVersion
         );
         assert_eq!(
             category_dto(SalvageCategory::Spaces, &journal).outcome,
-            "unreadable"
+            SalvageOutcome::Unreadable
         );
         assert_eq!(
             category_dto(SalvageCategory::HeldCopies, &journal).outcome,
-            "not_found"
+            SalvageOutcome::NotFound
         );
         // Rows were found even though one table is missing: the category is still importable.
         assert_eq!(
             category_dto(SalvageCategory::BackupBuddies, &journal).outcome,
-            "skipped"
+            SalvageOutcome::Skipped
         );
         assert_eq!(
             category_dto(SalvageCategory::Settings, &journal).outcome,
-            "skipped"
+            SalvageOutcome::Skipped
+        );
+        // The page's bridge parses this JSON field as a closed set, so pin its two-word name.
+        assert_eq!(
+            serde_json::to_value(category_dto(SalvageCategory::Blocks, &journal))
+                .expect("category row")["outcome"],
+            serde_json::json!("another_version")
         );
     }
 
     #[test]
-    fn every_noted_path_carries_its_code() {
+    fn note_codes_serialize_as_their_snake_case_names() {
         for (code, serialized) in [
             (
                 SalvageNoteCode::AccountAlreadyRestored,
@@ -1858,9 +1849,6 @@ mod tests {
                 "reissued_after_device_change",
             ),
         ] {
-            let row = SalvageCategoryDone::noted(code);
-            assert_eq!(row.outcome, SalvageOutcome::Noted);
-            assert_eq!(row.note_code, Some(code));
             assert_eq!(serde_json::to_value(code).unwrap(), serialized);
         }
     }
@@ -1989,6 +1977,52 @@ mod tests {
         let done = import_files(&state, source.path(), &work).await.unwrap();
 
         assert_eq!(done.outcome, SalvageOutcome::Skipped);
+    }
+
+    #[tokio::test]
+    async fn sent_files_without_the_old_blob_folder_finish_noted() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let work = directory.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+
+        // One outgoing content pin that is ours: the old store knows a blob worth importing,
+        // but the old folder has no content-blobs directory to read it from.
+        let record = pin(7, Some(hub_store::ContentPinReason::OutgoingTransfer));
+        let old_store = hub_store::Store::open(Some(&work)).unwrap();
+        old_store
+            .content_pins()
+            .add_reference(
+                record.content_id,
+                record.hash,
+                record.ciphertext_bytes,
+                record.references[0].clone(),
+                record.references[0].created_at_ms,
+            )
+            .unwrap();
+        drop(old_store);
+
+        let done = import_files(&state, source.path(), &work).await.unwrap();
+
+        assert_eq!(done.outcome, SalvageOutcome::Noted);
+        assert_eq!(done.note_code, Some(SalvageNoteCode::FileStoreMissing));
+        assert_eq!(done.skipped, 1);
+    }
+
+    #[tokio::test]
+    async fn sent_files_with_a_garbage_database_finish_noted() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let work = directory.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+        fs::write(work.join("hub.redb"), b"not a database").unwrap();
+
+        let done = import_files(&state, source.path(), &work).await.unwrap();
+
+        assert_eq!(done.outcome, SalvageOutcome::Noted);
+        assert_eq!(done.note_code, Some(SalvageNoteCode::DatabaseUnreadable));
     }
 
     #[test]
