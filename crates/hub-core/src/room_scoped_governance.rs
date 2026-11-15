@@ -175,7 +175,7 @@ open_field!(
     Checkpoint = 4,
     SlowMode = 5,
     PermissionSync = 7,
-    Chat = 8,
+    Chat = 9,
 );
 
 /// The body of a subject this build does not know, kept byte for byte so a
