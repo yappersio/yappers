@@ -670,7 +670,6 @@ impl DesktopChatLock {
 
 fn chat_lock_error(error: ChatLockError) -> CommandError {
     match error {
-        ChatLockError::AccountNotInitialized => CommandError::from_code("account_not_initialized"),
         ChatLockError::CodeInvalid => CommandError::from_code("chat_lock_code_invalid"),
         ChatLockError::CodeNoMatch => CommandError::from_code("chat_lock_no_match"),
         ChatLockError::Entropy | ChatLockError::CodeHash | ChatLockError::Store(_) => {

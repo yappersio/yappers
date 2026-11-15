@@ -20,8 +20,6 @@ pub const CHAT_LOCK_CODE_MAX_CHARS: usize = 64;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ChatLockError {
-    #[error("local account is not initialized")]
-    AccountNotInitialized,
     #[error("the secret code is not 4 to 64 characters")]
     CodeInvalid,
     #[error("the secret code does not match")]
