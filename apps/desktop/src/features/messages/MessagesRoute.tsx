@@ -32,6 +32,8 @@ import { ConversationHeader } from "./ConversationHeader";
 import { ConversationPanel } from "./ConversationPanel";
 import { ConversationProfileDrawer } from "./ConversationProfileDrawer";
 import { MessagesNav } from "./MessagesNav";
+import { LockedChatGate } from "../chatLock/LockedChatGate";
+import { chatLockHidesKey } from "../chatLock/chatLockStore";
 import { DmSharedContent } from "./sharedContent/DmSharedContent";
 import { sharedPanelOpen, toggleSharedPanel } from "./sharedContextModel";
 import { conversationEligibility } from "./messagesModel";
@@ -226,6 +228,21 @@ export function MessagesRoute({
   }
 
   const contact = eligibility.contact;
+  const locked = chatLockHidesKey(`dm:${contact.accountId}`);
+  if (locked) {
+    return (
+      <>
+        <MessagesNav
+          accountId={accountId}
+          contacts={contacts}
+          active={{ type: "classic", peerAccountId: contact.accountId }}
+        />
+        <ViewSurface>
+          <LockedChatGate chat={`dm:${contact.accountId}`} name={friendName(contact, messages)} />
+        </ViewSurface>
+      </>
+    );
+  }
   return (
     <>
       <MessagesNav

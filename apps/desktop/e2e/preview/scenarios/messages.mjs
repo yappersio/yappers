@@ -134,9 +134,13 @@ export const MESSAGES_SCENARIOS = [
     { kind: "click-target", selector: "[data-chat-lock-settings]" },
     { kind: "wait-for", selector: ".chat-lock-settings" },
   ] },
+  // #173 B4: a locked chat's own route, with the session closed, raises the gate surface.
+  { id: "chat-lock-chat-gate", world: "default", route: aiko, steps: [{ kind: "wait", ms: 900 }] },
   { id: "chat-lock-hidden", world: "default", route: "/messages", steps: [
     { kind: "wait", ms: 900 },
-    { kind: "click-target", selector: 'input[type="search"]' },
+    // Desktop has the field in the list; the phone opens it from the search icon first.
+    { kind: "click-target", selector: '[data-mobile-action="search"], input[type="search"]' },
+    { kind: "wait-for", selector: 'input[type="search"]' },
     { kind: "fill", selector: 'input[type="search"]', value: "kilit-1234" },
     { kind: "key", key: "Enter" },
     { kind: "wait-for", selector: "[data-chat-lock-close]" },

@@ -12,6 +12,7 @@ import { accountId } from "./ids.mjs";
 
 const COMMANDS = [
   "chat_lock_status",
+  "chat_lock_touch",
   "chat_lock_open",
   "chat_lock_open_with_code",
   "chat_lock_close",
@@ -50,6 +51,7 @@ export function createChatLockBackend({ emit, scenario = "chat-lock", now = () =
       entryVisible,
       entryUnread: state.entryHidden ? null : state.targets.size,
       codeSet: state.code !== null,
+      locked: [...state.targets],
       sessionOpen: state.session,
       seq: state.seq,
     };
@@ -79,6 +81,7 @@ export function createChatLockBackend({ emit, scenario = "chat-lock", now = () =
 
   const commands = {
     chat_lock_status: () => status(),
+    chat_lock_touch: () => undefined,
     chat_lock_open(args) {
       if (!state.session) {
         if (!args.copy?.usePassword && deviceAuth) state.session = true;

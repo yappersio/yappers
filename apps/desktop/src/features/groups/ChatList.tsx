@@ -276,7 +276,7 @@ export function ChatList({ accountId, contacts, active = null }: {
   const lockBadge = chatLock.status?.entryVisible === true && lockBadgeCount > 0
     ? <HubBadge kind="count" tone="accent" emphasis="solid" value={lockBadgeCount > 99 ? "99+" : count.format(lockBadgeCount)} />
     : undefined;
-  const lockToggle = !lockedView && chatLock.status?.entryVisible === true && <HubIconButton size={tabBar ? "default" : "compact"}
+  const lockToggle = !lockedView && chatLock.status?.entryVisible === true && <HubIconButton size={tabBar ? "lg" : "default"}
     data-chat-lock-toggle="" label={lockCopy.viewTitle} pressed={lockedView} icon={<Lock aria-hidden="true" size={iconSize} />} badge={lockBadge}
     onClick={() => void runGate({ kind: "open" }, false)} />;
   const actions = lockedView ? <>
@@ -286,7 +286,7 @@ export function ChatList({ accountId, contacts, active = null }: {
       onClick={() => setSettingsOpen(true)} />
   </> : <>
     {lockToggle}
-    {archivedRows.length > 0 && <HubIconButton size={tabBar ? "default" : "compact"} label={copy.archived} pressed={archived}
+    {archivedRows.length > 0 && <HubIconButton size={tabBar ? "lg" : "default"} label={copy.archived} pressed={archived}
       icon={<Archive aria-hidden="true" size={iconSize} />} onClick={() => setArchived(!archived)}
       badge={!archived && archivedBadge !== null ? <HubBadge kind="count" tone="neutral" value={archivedBadge} /> : undefined} />}
     <HubMenu label={copy.newChat} trigger={{ kind: "icon", icon: <Plus aria-hidden="true" size={iconSize} />, size: tabBar ? "default" : "compact" }} items={newItems} />

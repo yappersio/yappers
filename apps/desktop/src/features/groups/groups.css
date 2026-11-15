@@ -13,7 +13,14 @@
      the search, then the rows. In the Messages drawer the rows are nav items under the drawer's own
      insets; on the phone they are its list rows. */
   .group-chat-list { display: grid; gap: var(--hub-space-2); padding: var(--hub-space-2) var(--hub-space-2) var(--hub-space-4); min-inline-size: 0; }
-  .group-list-toolbar { display: flex; align-items: center; gap: var(--hub-space-1); min-block-size: var(--hub-control-sm); padding-inline: var(--hub-space-2); }
+  /* #173: a header action with an unread badge keeps its glyph readable; the badge sits outside
+   the button's corner instead of over the icon. */
+.group-list-toolbar .hub-scope-icon-button > .hub-part-badge {
+  inset-block-start: calc(-1 * var(--hub-space-2));
+  inset-inline-end: calc(-1 * var(--hub-space-2));
+}
+
+.group-list-toolbar { display: flex; align-items: center; gap: var(--hub-space-1); min-block-size: var(--hub-control-sm); padding-inline: var(--hub-space-2); }
   .chat-list-title { flex: 1; min-inline-size: 0; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--hub-text-tertiary); }
   /* The archive toggle swaps the list in this same box: the new view fades in on the compositor
      (instant when motion is reduced, the tokens being 0 then). */
