@@ -803,16 +803,24 @@ try {
       const value = await invoke(B, "scoped_list_spaces");
       return value.spaces.some((space) => space.spaceId === queued.spaceId) ? value : null;
     }, "the joined Space did not open", 120_000);
-    const channels = await invoke(B, "scoped_space_channels", { spaceId: queued.spaceId });
+    const channels = await wait(async () => {
+      const value = await invoke(B, "scoped_space_channels", { spaceId: queued.spaceId });
+      return value.channels.some((channel) => channel.channelId === queued.channelId) ? value : null;
+    }, "the joined Space has no channels", 120_000);
     assert.ok(channels.channels.some((channel) => channel.channelId === queued.channelId),
       "the joined Space has no channels");
-    const messages = await invoke(B, "scoped_channel_messages", {
-      spaceId: queued.spaceId,
-      channelId: queued.channelId,
-      before: null,
-      after: null,
-      limit: 100,
-    });
+    const messages = await wait(async () => {
+      const value = await invoke(B, "scoped_channel_messages", {
+        spaceId: queued.spaceId,
+        channelId: queued.channelId,
+        before: null,
+        after: null,
+        limit: 100,
+      });
+      return value.messages.some((message) => message.text === "queued history marker")
+        ? value
+        : null;
+    }, "the history the join policy grants is missing", 120_000);
     assert.ok(messages.messages.some((message) => message.text === "queued history marker"),
       "the history the join policy grants is missing");
     const bAccountId = (await snapshot(B)).account.accountId;
@@ -865,6 +873,13 @@ try {
     const queued = await offlineSpace(A, "Queued via member");
     await invoke(A, "scoped_set_join_policy", { spaceId: queued.spaceId, policy: "open" });
     await inviteMember(A, C, queued.spaceId);
+    // The second member must hold the Space's channel before a message can reach
+    // it, or there is nothing for it to serve to the guest.
+    await wait(async () => {
+      const value = await invoke(C, "scoped_space_channels", { spaceId: queued.spaceId })
+        .catch(() => ({ channels: [] }));
+      return value.channels.some((channel) => channel.channelId === queued.channelId);
+    }, "the second member did not get the Space channels", 120_000);
     await invoke(A, "scoped_send_message", {
       spaceId: queued.spaceId,
       channelId: queued.channelId,
