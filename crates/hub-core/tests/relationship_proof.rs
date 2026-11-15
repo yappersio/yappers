@@ -4,7 +4,7 @@ use region_growth::encode_canonical_body;
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::{CanonicalBody, CanonicalWireError, decode_canonical_body},
+    codec::{CanonicalBody, CanonicalWireError, UnknownPart, decode_canonical_body},
     ids::{AccountId, DeviceId, FriendRequestId, GovernanceOpId, ManifestId, RelationshipEventId},
     limits::{RELATIONSHIP_LANE_PROOF_BYTES, RELATIONSHIP_LANE_PROOF_CARRIER_BYTES},
     relationship::{
@@ -220,7 +220,34 @@ fn nested_shape_and_oversized_body_fail_closed() {
     ));
     assert_eq!(RelationshipLaneProofKind::ACTIVE.code(), 1);
     assert_eq!(RelationshipLaneProofKind::FROZEN.code(), 2);
-    assert!(RelationshipLaneProofKind::from_code(3).is_err());
+    let unknown = RelationshipLaneProofKind::from_code(3).unwrap();
+    assert!(!unknown.is_known());
+    assert_eq!(unknown.code(), 3);
+}
+
+/// WF-5: a proof kind a later build adds is unknown, never malformed.
+#[test]
+fn an_unknown_proof_kind_is_unknown_not_malformed() {
+    let unknown = RelationshipLaneProofKind::from_code(3).unwrap();
+    let carrier = RelationshipLaneProofCarrier {
+        version: WireVersion::new(),
+        proof_kind: unknown,
+        active: Some(active_proof()),
+        frozen: None,
+    };
+    assert!(matches!(
+        encode_canonical_body(&carrier),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(3)))
+    ));
+
+    let mut bytes =
+        encode_canonical_body(&RelationshipLaneProofCarrier::active(active_proof())).unwrap();
+    assert_eq!(bytes[1], 1);
+    bytes[1] = 3;
+    assert!(matches!(
+        decode_canonical_body::<RelationshipLaneProofCarrier>(&bytes),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(3)))
+    ));
 }
 
 #[test]

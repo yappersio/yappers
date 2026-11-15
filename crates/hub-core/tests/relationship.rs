@@ -84,7 +84,7 @@ fn signed_event(
     author: DeviceId,
     generation: u32,
     author_manifest: ManifestId,
-    lane_seq: u16,
+    lane_seq: u32,
     previous_event_id: Option<RelationshipEventId>,
     causal_parents: Vec<RelationshipEventId>,
     event_kind: RelationshipEventKind,

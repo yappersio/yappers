@@ -33,10 +33,13 @@ pub async fn app_password_status(app: AppHandle) -> Result<AppLockStatusResponse
 }
 
 /// 0.0.1 test #171: the content-free facts the lock screen may show while the
-/// app is locked (counts and the connection mode only).
+/// app is locked (counts and the connection mode only). The store read runs on
+/// a worker, never the UI thread.
 #[tauri::command]
-pub fn lock_indicators(state: State<'_, DesktopState>) -> LockIndicatorsResponse {
-    state.lock_indicators()
+pub async fn lock_indicators(
+    state: State<'_, DesktopState>,
+) -> Result<LockIndicatorsResponse, CommandError> {
+    Ok(hub_app::run_store_work(|| state.lock_indicators()))
 }
 
 #[tauri::command]

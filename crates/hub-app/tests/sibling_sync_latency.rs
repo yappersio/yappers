@@ -9,6 +9,9 @@
 //! pairs through the first, which leaves the second behind the account's manifest; before the
 //! wakes, every change reached the second device only after its five-minute quiet resync.
 
+#[path = "support/pairing_match.rs"]
+mod pairing_match;
+
 use std::{
     sync::Arc,
     time::{Duration, Instant, SystemTime},
@@ -232,8 +235,12 @@ async fn pair(approver: &mut Device, joiner: &mut Device) {
     .await
     .unwrap();
     let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
-    let joining = tokio::spawn(pending.complete());
-    approver.network().approve_pairing(&qr).await.unwrap();
+    let joining = tokio::spawn(pairing_match::complete_matching(pending));
+    approver
+        .network()
+        .approve_pairing(&qr, &pairing_match::MatchGate)
+        .await
+        .unwrap();
     joining.await.unwrap().unwrap();
     joiner.start().await;
 }

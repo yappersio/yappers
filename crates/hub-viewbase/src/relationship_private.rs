@@ -4,8 +4,7 @@ use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body},
     ids::{AccountId, DeviceId, FriendRequestId, OperationId, RelationshipEventId},
     relationship_policy::{
-        ContactBlocked, ContactUnblocked, PrivateRelationshipPolicyPayload,
-        RelationshipLaneOverflowed, RelationshipRetired, RelationshipSelectorOverflowed,
+        ContactBlocked, ContactUnblocked, PrivateRelationshipPolicyPayload, RelationshipRetired,
         RequestExpired, RequestIgnored,
     },
     wire::{DeviceOperationKind, PrivateRelationshipPolicyCode},
@@ -35,14 +34,6 @@ pub enum PrivateRelationshipPolicyKind {
     Block,
     Unblock,
     Expire,
-    LaneOverflow,
-    SelectorOverflow,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PrivateRelationshipOverflowPolicy {
-    Lane(RelationshipLaneOverflowed),
-    Selector(RelationshipSelectorOverflowed),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,7 +45,6 @@ pub struct AcceptedPrivateRelationshipPolicy {
     pub request_id: Option<FriendRequestId>,
     pub relationship_reference: Option<RelationshipEventId>,
     pub operation_reference: Option<OperationId>,
-    pub overflow: Option<PrivateRelationshipOverflowPolicy>,
     pub operation_parents: Vec<OperationId>,
     pub relationship_parents: Vec<RelationshipEventId>,
     pub source_policy_parent_id: Option<OperationId>,
@@ -220,27 +210,17 @@ enum PolicyBody {
     Block(ContactBlocked),
     Unblock(ContactUnblocked),
     Expire(RequestExpired),
-    LaneOverflow(RelationshipLaneOverflowed),
-    SelectorOverflow(RelationshipSelectorOverflowed),
     Retire(RelationshipRetired),
 }
 
 impl PolicyBody {
-    fn concerns_pair(&self, local_account: AccountId, peer_account: AccountId) -> bool {
+    fn concerns_pair(&self, peer_account: AccountId) -> bool {
         match self {
             Self::Ignore(body) => body.peer_account == peer_account,
             Self::Block(body) => body.peer_account == peer_account,
             Self::Unblock(body) => body.peer_account == peer_account,
             Self::Expire(body) => body.peer_account == peer_account,
             Self::Retire(body) => body.peer_account == peer_account,
-            Self::LaneOverflow(body) => {
-                (body.event_account, body.peer_account) == (local_account, peer_account)
-                    || (body.event_account, body.peer_account) == (peer_account, local_account)
-            }
-            Self::SelectorOverflow(body) => {
-                (body.event_account, body.peer_account) == (local_account, peer_account)
-                    || (body.event_account, body.peer_account) == (peer_account, local_account)
-            }
         }
     }
 
@@ -252,12 +232,6 @@ impl PolicyBody {
             Self::Unblock(body) => body.peer_account,
             Self::Expire(body) => body.peer_account,
             Self::Retire(body) => body.peer_account,
-            Self::LaneOverflow(body) => {
-                other_account(local_account, body.event_account, body.peer_account)?
-            }
-            Self::SelectorOverflow(body) => {
-                other_account(local_account, body.event_account, body.peer_account)?
-            }
         };
         (peer != local_account).then_some(peer)
     }
@@ -270,19 +244,17 @@ impl PolicyBody {
         relationship_parents: &[RelationshipEventId],
         source_policy_parent_id: Option<OperationId>,
     ) -> Option<AcceptedPrivateRelationshipPolicy> {
-        let (kind, request_id, relationship_reference, operation_reference, overflow) = match self {
+        let (kind, request_id, relationship_reference, operation_reference) = match self {
             Self::Retire(_) => return None,
             Self::Ignore(body) => (
                 PrivateRelationshipPolicyKind::Ignore,
                 Some(body.request_id),
                 Some(body.requested_event_id),
                 None,
-                None,
             ),
             Self::Block(body) => (
                 PrivateRelationshipPolicyKind::Block,
                 body.request_id,
-                None,
                 None,
                 None,
             ),
@@ -291,28 +263,12 @@ impl PolicyBody {
                 None,
                 None,
                 Some(body.blocked_operation_id),
-                None,
             ),
             Self::Expire(body) => (
                 PrivateRelationshipPolicyKind::Expire,
                 Some(body.request_id),
                 Some(body.requested_event_id),
                 body.ignored_operation_id,
-                None,
-            ),
-            Self::LaneOverflow(body) => (
-                PrivateRelationshipPolicyKind::LaneOverflow,
-                None,
-                None,
-                None,
-                Some(PrivateRelationshipOverflowPolicy::Lane(body.clone())),
-            ),
-            Self::SelectorOverflow(body) => (
-                PrivateRelationshipPolicyKind::SelectorOverflow,
-                None,
-                None,
-                None,
-                Some(PrivateRelationshipOverflowPolicy::Selector(body.clone())),
             ),
         };
         Some(AcceptedPrivateRelationshipPolicy {
@@ -322,7 +278,6 @@ impl PolicyBody {
             request_id,
             relationship_reference,
             operation_reference,
-            overflow,
             operation_parents: operation_parents.to_vec(),
             relationship_parents: relationship_parents.to_vec(),
             source_policy_parent_id,
@@ -401,22 +356,6 @@ pub fn group_private_policies_by_peer<'a>(
         }
     }
     grouped
-}
-
-/// The account of the (`event_account`, `peer_account`) pair other than `local_account`, when the
-/// pair is one of `local_account`'s.
-fn other_account(
-    local_account: AccountId,
-    event_account: AccountId,
-    peer_account: AccountId,
-) -> Option<AccountId> {
-    if event_account == local_account {
-        Some(peer_account)
-    } else if peer_account == local_account {
-        Some(event_account)
-    } else {
-        None
-    }
 }
 
 pub fn reduce_private_relationship_policies(
@@ -586,11 +525,7 @@ fn collect_candidates(
             continue;
         };
         match decoded {
-            Ok(candidate)
-                if candidate
-                    .body
-                    .concerns_pair(input.local_account, input.peer_account) =>
-            {
+            Ok(candidate) if candidate.body.concerns_pair(input.peer_account) => {
                 insert_candidate(&mut candidates, candidate)?;
                 if candidates.len() > MAX_PRIVATE_RELATIONSHIP_POLICIES {
                     return Err(PrivateRelationshipPolicyReduceError::OperationLimit {
@@ -622,11 +557,7 @@ fn collect_candidates(
             continue;
         }
         let status = match decode_candidate(input.local_account, operation) {
-            Some(Ok(candidate))
-                if candidate
-                    .body
-                    .concerns_pair(input.local_account, input.peer_account) =>
-            {
+            Some(Ok(candidate)) if candidate.body.concerns_pair(input.peer_account) => {
                 Status::Rejected(
                     PrivateRelationshipPolicyRejectionReason::WrongOperationReference {
                         operation_id: parent_id,
@@ -738,14 +669,6 @@ fn decode_policy_body(
     } else if payload.policy_kind == PrivateRelationshipPolicyCode::EXPIRE {
         decode_canonical_body(bytes)
             .map(PolicyBody::Expire)
-            .map_err(invalid)
-    } else if payload.policy_kind == PrivateRelationshipPolicyCode::LANE_OVERFLOW {
-        decode_canonical_body(bytes)
-            .map(PolicyBody::LaneOverflow)
-            .map_err(invalid)
-    } else if payload.policy_kind == PrivateRelationshipPolicyCode::SELECTOR_OVERFLOW {
-        decode_canonical_body(bytes)
-            .map(PolicyBody::SelectorOverflow)
             .map_err(invalid)
     } else if payload.policy_kind == PrivateRelationshipPolicyCode::RETIRE {
         decode_canonical_body(bytes)
@@ -988,9 +911,7 @@ fn validate_selected_body(
                 },
             }
         }
-        PolicyBody::LaneOverflow(_) | PolicyBody::SelectorOverflow(_) | PolicyBody::Retire(_) => {
-            Status::Accepted
-        }
+        PolicyBody::Retire(_) => Status::Accepted,
     }
 }
 

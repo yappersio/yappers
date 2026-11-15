@@ -4,7 +4,7 @@ use hub_core::{
     device_catalog::CatalogEntry,
     document::RelationshipDocumentIdBody,
     ids::{AccountId, DocumentId},
-    relationship_store::{RelationshipPeerHold, RelationshipPeerSafetyGate},
+    relationship_store::RelationshipPeerHold,
     wire::WireVersion,
 };
 use redb::ReadableTable;
@@ -194,7 +194,6 @@ pub(crate) fn reserve_pairing_catalog_in_write(
             )?;
         }
     }
-    super::quarantine::ensure_empty_frontier(write, local_account)?;
     persist_usage(write, &account_usage, &directory_usage)
 }
 
@@ -261,7 +260,6 @@ pub(crate) fn reserve_sibling_catalog_in_write(
             (account_usage, directory_usage) = (account, directory);
         }
     }
-    super::quarantine::ensure_empty_frontier(write, local_account)?;
     persist_usage(write, &account_usage, &directory_usage)
 }
 
@@ -363,7 +361,6 @@ pub(crate) fn install_reserved_for_test(
             encode(&reservation).unwrap().as_slice(),
         )
         .unwrap();
-    super::quarantine::ensure_empty_frontier(write, local_account).unwrap();
     persist_usage(write, &account_usage, &directory_usage).unwrap();
 }
 
@@ -522,23 +519,6 @@ impl RelationshipPeerReservation {
         };
         self.validate()?;
         Ok(true)
-    }
-
-    pub(super) fn safety_gate(
-        &self,
-    ) -> Result<Option<RelationshipPeerSafetyGate>, RelationshipStoreError> {
-        if self.publication_gate_count == 0 && self.hold.is_none() {
-            return Ok(None);
-        }
-        RelationshipPeerSafetyGate::new(
-            self.local_account,
-            self.document_id,
-            self.descriptor.peer_account,
-            self.publication_gate_count,
-            self.hold.clone(),
-        )
-        .map(Some)
-        .map_err(|_| RelationshipStoreError::Corrupt("relationship peer safety gate is invalid"))
     }
 
     pub(super) fn install_relationship_capacity_hold(

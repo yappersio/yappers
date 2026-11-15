@@ -55,8 +55,8 @@
 //! queued as fallout, as is the content bound to an epoch whose standing
 //! moved. The admission's transaction applies the first
 //! [`FIRST_CHUNK_ROWS`] rows of fallout; [`drain`] applies the rest in
-//! transactions of at most [`DRAIN_CHUNK_ROWS`] rows each, from the durable
-//! queue, which a crash leaves in place for the next admission to finish.
+//! transactions of at most [`DRAIN_CHUNK_ROWS`] rows each, from the queue,
+//! which a crash leaves in place for the next admission to finish.
 //! A hold is a profile change alone: no content row is rewritten for it.
 //!
 //! # Store bound and snapshots
@@ -2002,6 +2002,9 @@ pub(super) struct IndexBatch<'a> {
     /// S46m), read once per batch: every governance record the batch stores
     /// is in it already.
     pub(super) state: Option<Arc<GovernanceState>>,
+    /// The local account's names and current role names, read once per batch:
+    /// what a derived message's mention flag is matched against.
+    mention_names: Option<Arc<derived::MentionNames>>,
     /// Only the owned deferred worker/rebuild may consume dirty derived rows.
     permission_reconciling: bool,
     /// Chain states read or computed, as last written.
@@ -2158,6 +2161,7 @@ impl<'a> IndexBatch<'a> {
             rows,
             judging: Judging::Admission,
             state: None,
+            mention_names: None,
             permission_reconciling: false,
             chains: BTreeMap::new(),
             forks: BTreeMap::new(),
@@ -2220,6 +2224,26 @@ impl<'a> IndexBatch<'a> {
         let state = governance::state(self.app, self.room_id)?;
         self.state = Some(Arc::clone(&state));
         Ok(state)
+    }
+
+    /// The local account's name and current role names, read once per batch
+    /// and matched against every derived message's text (`derived::plan_revision`).
+    pub(super) fn mention_names(&mut self) -> Result<Arc<derived::MentionNames>, ScopedRoomError> {
+        if let Some(names) = &self.mention_names {
+            return Ok(Arc::clone(names));
+        }
+        let state = self.state()?;
+        let local_account_id = self
+            .app
+            .scoped_room_runtime
+            .local_account_id(self.app.store())?;
+        let names = Arc::new(derived::MentionNames::read(
+            self.app,
+            &state,
+            local_account_id,
+        ));
+        self.mention_names = Some(Arc::clone(&names));
+        Ok(names)
     }
 
     fn stored_content(
@@ -6048,11 +6072,9 @@ impl<'a> IndexBatch<'a> {
             return Ok(None);
         };
         let body = ChannelMessageBody::decode(&plaintext).ok();
-        let app = self.app;
-        let room_id = self.room_id;
-        let planned = derived::plan_revision(app, room_id, self, &item, body.as_ref())?;
+        let planned = derived::plan_revision(self, &item, body.as_ref())?;
         #[cfg(test)]
-        if app.scoped_room_runtime.index_knobs().fold_fails() {
+        if self.app.scoped_room_runtime.index_knobs().fold_fails() {
             return Err(corrupt());
         }
         Ok(Some((item.channel_id, planned)))
@@ -7163,7 +7185,10 @@ fn snapshot_marker_key(
 /// Applies the room's queued fallout (design section 5.8) in transactions of at
 /// most [`DRAIN_CHUNK_ROWS`] rows each until the queue is empty. Run under
 /// the room lock after every admission and authored commit, and before
-/// them, which finishes a queue a crash left behind.
+/// them, which finishes a queue a crash left behind. Every row it writes is
+/// derived again from the queue it removes, so it does not wait for the
+/// disk: a durable commit here would also put a relayed admission before it
+/// on disk, which its sender never asked for.
 pub(super) fn drain(app: &HubApp, room_id: RoomId) -> Result<(), ScopedRoomError> {
     let mut own_read_candidates = BTreeSet::new();
     #[cfg(test)]
@@ -7191,7 +7216,7 @@ pub(super) fn drain(app: &HubApp, room_id: RoomId) -> Result<(), ScopedRoomError
             .index_knobs()
             .note_drain(delta.len());
         if !delta.is_empty() {
-            app.store().commit_room_scoped_index(&delta)?;
+            app.store().commit_room_scoped_index_deferred(&delta)?;
         }
         if emptied {
             reconcile_own_read_through(

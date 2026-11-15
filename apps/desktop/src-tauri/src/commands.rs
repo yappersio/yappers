@@ -184,6 +184,10 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::PairingCodeTooLong => "pairing_code_too_long",
             DesktopStateError::PairingUnavailable => "pairing_unavailable",
             DesktopStateError::PairingApproval => "pairing_approval_failed",
+            DesktopStateError::PairingWordsMismatch => "pairing_words_mismatch",
+            DesktopStateError::PairingWordsRejected => "pairing_words_rejected",
+            DesktopStateError::PairingWordsTimedOut => "pairing_words_timed_out",
+            DesktopStateError::PairingCodeUsed => "pairing_code_used",
             DesktopStateError::PairingDeviceLimit => "pairing_device_limit",
             DesktopStateError::PairingInProgress => "pairing_in_progress",
             DesktopStateError::PairingNotActive => "pairing_not_active",
@@ -1285,6 +1289,20 @@ pub async fn approve_pairing(
 }
 
 #[tauri::command]
+pub fn answer_pairing_words(
+    session_id: String,
+    matches: bool,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<AppSnapshot, CommandError> {
+    emit_snapshot_result(
+        &app,
+        &state,
+        state.answer_pairing_words(session_id, matches),
+    )
+}
+
+#[tauri::command]
 pub async fn prepare_friend_invite(
     app: AppHandle,
     state: State<'_, DesktopState>,
@@ -1450,23 +1468,36 @@ pub async fn get_dm_summary_pages(
     peer_account_ids: Vec<String>,
     state: State<'_, DesktopState>,
 ) -> Result<Vec<DmSummaryPageResponse>, CommandError> {
-    Ok(state
-        .dm_summary_pages(peer_account_ids)
-        .await
-        .into_iter()
-        .map(|(peer_account_id, page)| match page {
-            Ok(page) => DmSummaryPageResponse {
-                peer_account_id,
-                page: Some(page),
-                error_code: None,
-            },
-            Err(error) => DmSummaryPageResponse {
-                peer_account_id,
-                page: None,
-                error_code: Some(CommandError::from(error).code),
-            },
-        })
-        .collect())
+    match state.dm_summary_pages(peer_account_ids.clone()).await {
+        Ok(rows) => Ok(rows
+            .into_iter()
+            .map(|(peer_account_id, page)| match page {
+                Ok(page) => DmSummaryPageResponse {
+                    peer_account_id,
+                    page: Some(page),
+                    error_code: None,
+                },
+                Err(error) => DmSummaryPageResponse {
+                    peer_account_id,
+                    page: None,
+                    error_code: Some(CommandError::from(error).code),
+                },
+            })
+            .collect()),
+        // The list's one unlock failed: every row reads the same code, as each peer's own
+        // failed unlock did before the list unlocked once.
+        Err(error) => {
+            let code = CommandError::from(error).code;
+            Ok(peer_account_ids
+                .into_iter()
+                .map(|peer_account_id| DmSummaryPageResponse {
+                    peer_account_id,
+                    page: None,
+                    error_code: Some(code),
+                })
+                .collect())
+        }
+    }
 }
 
 /// P-FORWARD-COMPAT slice 3: the DMs of a conversation this build parked,
@@ -1818,7 +1849,7 @@ pub async fn remove_devices(
         Ok((response, follow_up)) => {
             emit_revision(&app, response.revision());
             let background = app.clone();
-            tauri::async_runtime::spawn(async move {
+            crate::crash_capture::spawn_logged(async move {
                 let state = background.state::<DesktopState>();
                 let revision = state.finish_device_removal(follow_up).await;
                 emit_revision(&background, revision);

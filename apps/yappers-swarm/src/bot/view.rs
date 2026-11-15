@@ -1,7 +1,7 @@
 //! Reading a device's view: whole conversations and channels page by page,
 //! and one item found again by its marker.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{Bot, CmdError, watcher::Location};
 use crate::nonce;
@@ -155,6 +155,17 @@ pub async fn find_dm(bot: &Bot, peer: &str, wanted: &str) -> Result<Value, CmdEr
         .ok_or_else(|| CmdError::new("nonce_not_found", format!("no DM carries {wanted}")))?;
     bot.watcher.note_dm(peer, &found);
     Ok(found)
+}
+
+/// How many messages in the conversation with `peer` carry `wanted`, so a probe can tell one
+/// delivery from a duplicate.
+pub async fn count_dm(bot: &Bot, peer: &str, wanted: &str) -> Result<Value, CmdError> {
+    let (messages, complete) = conversation_pages(bot, peer, 1_000, |_| false).await?;
+    let count = messages
+        .iter()
+        .filter(|message| carries(message, wanted))
+        .count();
+    Ok(json!({ "count": count, "complete": complete }))
 }
 
 /// The channel message carrying `wanted`, as this device shows it now.

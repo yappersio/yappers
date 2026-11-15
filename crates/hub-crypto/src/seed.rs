@@ -6,7 +6,7 @@ use bip39::{Language, Mnemonic};
 use hkdf::Hkdf;
 use hub_core::{ids::RecoveryTopicId, wire::RecoveryCapability};
 use sha2::Sha256;
-use zeroize::Zeroizing;
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::{CryptoError, EntropySource, RootSigningKey};
 
@@ -50,6 +50,15 @@ impl fmt::Debug for AccountRecoveryMaterial {
 
 pub struct AccountMnemonic(Mnemonic);
 
+// The bip39 feature "zeroize" gives Mnemonic a zeroizing Drop; it is the only field.
+impl ZeroizeOnDrop for AccountMnemonic {}
+
+// The real field type: if bip39's zeroize feature went away, this would not compile.
+const _: fn() = || {
+    fn zeroizes_on_drop<T: ZeroizeOnDrop>() {}
+    zeroizes_on_drop::<Mnemonic>();
+};
+
 impl AccountMnemonic {
     pub fn generate(entropy: &mut impl EntropySource) -> Result<Self, CryptoError> {
         let mut input = Zeroizing::new([0_u8; DEFAULT_ENTROPY_BYTES]);
@@ -62,13 +71,16 @@ impl AccountMnemonic {
     /// Reads recovery words as people type them: case, repeated spaces, tabs and surrounding
     /// newlines do not change the phrase. What counts as a word does not change.
     pub fn import(phrase: &str) -> Result<Self, CryptoError> {
-        let normalized = Zeroizing::new(
-            phrase
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .to_lowercase(),
-        );
+        // One wrapped buffer: every intermediate holding the phrase is wiped on drop.
+        let mut normalized = Zeroizing::new(String::with_capacity(phrase.len()));
+        for word in phrase.split_whitespace() {
+            if !normalized.is_empty() {
+                normalized.push(' ');
+            }
+            let start = normalized.len();
+            normalized.push_str(word);
+            normalized[start..].make_ascii_lowercase();
+        }
         let mnemonic = Mnemonic::parse_in(Language::English, normalized.as_str())
             .map_err(|_| CryptoError::InvalidMnemonic)?;
         validate_word_count(mnemonic.word_count())?;

@@ -164,6 +164,11 @@ use hub_core::{
 };
 use zeroize::Zeroizing;
 
+use std::{
+    collections::VecDeque,
+    sync::{Mutex, MutexGuard, OnceLock, PoisonError},
+};
+
 use crate::{
     EntropySource,
     provider::{SigningSecret, open_payload, seal_payload, verify_strict},
@@ -386,36 +391,24 @@ impl ShortCode {
         for (index, slot) in chars.iter_mut().enumerate() {
             *slot = ALPHABET[((value >> (59 - 5 * index)) & 0x1f) as usize];
         }
-        let record_root = record_root(&chars)?;
+        let record_root = cached_record_root(&chars)?;
         Ok(Self { chars, record_root })
+    }
+
+    /// Whether `input` reads as a short code, without computing its record
+    /// root: the syntax check [`Self::parse`] makes before the memory-hard
+    /// step.
+    #[must_use]
+    pub fn is_code_text(input: &str) -> bool {
+        normalized_chars(input).is_some()
     }
 
     /// Parses a code as a person typed it (see the module doc); refused
     /// [`ShortCodeError::Malformed`] unless it normalizes to 10 characters
     /// of the alphabet.
     pub fn parse(input: &str) -> Result<Self, ShortCodeError> {
-        if input.len() > SHORT_CODE_MAX_INPUT_CHARS {
-            return Err(ShortCodeError::Malformed);
-        }
-        let mut chars = [0_u8; SHORT_CODE_CHARS];
-        let mut len = 0;
-        for byte in input.bytes() {
-            let normalized = match byte.to_ascii_uppercase() {
-                b'-' | b' ' => continue,
-                b'I' | b'L' => b'1',
-                b'O' => b'0',
-                other => other,
-            };
-            if !ALPHABET.contains(&normalized) || len == SHORT_CODE_CHARS {
-                return Err(ShortCodeError::Malformed);
-            }
-            chars[len] = normalized;
-            len += 1;
-        }
-        if len != SHORT_CODE_CHARS {
-            return Err(ShortCodeError::Malformed);
-        }
-        let record_root = record_root(&chars)?;
+        let chars = normalized_chars(input).ok_or(ShortCodeError::Malformed)?;
+        let record_root = cached_record_root(&chars)?;
         Ok(Self { chars, record_root })
     }
 
@@ -899,9 +892,124 @@ fn label_is_valid(label: &str) -> bool {
     label.len() <= SHORT_CODE_LABEL_BYTES && !label.chars().any(char::is_control)
 }
 
+/// The normalized characters of a typed short code: uppercased, dashes and
+/// spaces dropped, `I` and `L` read as `1` and `O` as `0`; `None` unless
+/// exactly [`SHORT_CODE_CHARS`] of the alphabet remain.
+fn normalized_chars(input: &str) -> Option<[u8; SHORT_CODE_CHARS]> {
+    if input.len() > SHORT_CODE_MAX_INPUT_CHARS {
+        return None;
+    }
+    let mut chars = [0_u8; SHORT_CODE_CHARS];
+    let mut len = 0;
+    for byte in input.bytes() {
+        let normalized = match byte.to_ascii_uppercase() {
+            b'-' | b' ' => continue,
+            b'I' | b'L' => b'1',
+            b'O' => b'0',
+            other => other,
+        };
+        if !ALPHABET.contains(&normalized) || len == SHORT_CODE_CHARS {
+            return None;
+        }
+        chars[len] = normalized;
+        len += 1;
+    }
+    (len == SHORT_CODE_CHARS).then_some(chars)
+}
+
+/// The most derived record roots kept: a handful of codes typed around one
+/// moment, not a catalogue.
+const RECORD_ROOT_CACHE_ENTRIES: usize = 8;
+
+/// One cached record root, under the normalized code it was derived from.
+struct CachedRecordRoot {
+    chars: Zeroizing<[u8; SHORT_CODE_CHARS]>,
+    root: Zeroizing<[u8; 32]>,
+}
+
+fn record_root_cache() -> MutexGuard<'static, VecDeque<CachedRecordRoot>> {
+    static CACHE: OnceLock<Mutex<VecDeque<CachedRecordRoot>>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| Mutex::new(VecDeque::new()))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Test-only count of record roots computed, per normalized code text, so a
+/// test counts only its own codes while other tests parse theirs in parallel.
+#[cfg(any(test, feature = "internal-test-hooks"))]
+type RootCounts = Vec<([u8; SHORT_CODE_CHARS], u64)>;
+
+#[cfg(any(test, feature = "internal-test-hooks"))]
+fn record_roots_computed() -> MutexGuard<'static, RootCounts> {
+    static COUNTS: OnceLock<Mutex<RootCounts>> = OnceLock::new();
+    COUNTS
+        .get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The record root of a typed code, computed once per normalized text while
+/// it stays in the small process-local cache: a preview then the resolve it
+/// asks for pay the memory-hard step once.
+fn cached_record_root(
+    chars: &[u8; SHORT_CODE_CHARS],
+) -> Result<Zeroizing<[u8; 32]>, ShortCodeError> {
+    if let Some(root) = record_root_cache()
+        .iter()
+        .find(|entry| *entry.chars == *chars)
+        .map(|entry| entry.root.clone())
+    {
+        return Ok(root);
+    }
+    let root = record_root(chars)?;
+    let mut cache = record_root_cache();
+    cache.retain(|entry| *entry.chars != *chars);
+    if cache.len() >= RECORD_ROOT_CACHE_ENTRIES {
+        cache.pop_front();
+    }
+    cache.push_back(CachedRecordRoot {
+        chars: Zeroizing::new(*chars),
+        root: root.clone(),
+    });
+    Ok(root)
+}
+
+/// How many times the record root of `code` (as typed) was computed in this
+/// process; 0 for text that is not a code.
+#[cfg(any(test, feature = "internal-test-hooks"))]
+#[doc(hidden)]
+pub fn record_root_computations_for_test(code: &str) -> u64 {
+    let Some(chars) = normalized_chars(code) else {
+        return 0;
+    };
+    record_roots_computed()
+        .iter()
+        .find(|(counted, _)| *counted == chars)
+        .map_or(0, |(_, count)| *count)
+}
+
+/// Drops `code`'s cached record root only, so the next parse of it computes
+/// the root again without disturbing the codes other tests cached.
+#[cfg(any(test, feature = "internal-test-hooks"))]
+#[doc(hidden)]
+pub fn forget_record_root_for_test(code: &str) {
+    if let Some(chars) = normalized_chars(code) {
+        record_root_cache().retain(|entry| *entry.chars != chars);
+    }
+}
+
 /// The short code's record root (see the module doc): Argon2id over the
 /// normalized code text with a fixed domain salt.
 fn record_root(chars: &[u8; SHORT_CODE_CHARS]) -> Result<Zeroizing<[u8; 32]>, ShortCodeError> {
+    #[cfg(any(test, feature = "internal-test-hooks"))]
+    {
+        let mut counts = record_roots_computed();
+        match counts.iter_mut().find(|(counted, _)| counted == chars) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((*chars, 1)),
+        }
+    }
     let params = Params::new(
         SHORT_CODE_RECORD_MEMORY_KIB,
         SHORT_CODE_RECORD_PASSES,

@@ -1,7 +1,7 @@
 // The recovery job's commands (`src-tauri/src/salvage_commands.rs`, DTOs in
 // `src-tauri/src/state/salvage.rs`): the journal's status, a scan, the selected import, the skip,
 // and the Settings > Storage list and deletion. Every answer is checked before the screens read it;
-// category labels and notes come from the backend but the UI words them from its own catalogs.
+// category labels and note codes come from the backend but the UI words them from its own catalogs.
 
 import { invoke } from "@tauri-apps/api/core";
 
@@ -28,6 +28,28 @@ export const SALVAGE_STATES = [
 ] as const;
 export type SalvageState = (typeof SALVAGE_STATES)[number];
 
+/** Every stable result a salvage category can report, whatever its note code says. */
+export const SALVAGE_OUTCOMES = [
+  "imported",
+  "noted",
+  "skipped",
+  "failed",
+  "not_found",
+  "another_version",
+  "unreadable",
+] as const;
+export type SalvageOutcome = (typeof SALVAGE_OUTCOMES)[number];
+
+/** Every reason a `noted` category can carry; the UI words each one itself. */
+export const SALVAGE_NOTE_CODES = [
+  "account_already_restored",
+  "database_unreadable",
+  "file_index_unreadable",
+  "file_store_missing",
+  "reissued_after_device_change",
+] as const;
+export type SalvageNoteCode = (typeof SALVAGE_NOTE_CODES)[number];
+
 /** One category's result, as `SalvageCategoryDto` serializes it. */
 export interface SalvageCategory {
   key: string;
@@ -42,7 +64,9 @@ export interface SalvageCategory {
   anotherVersion: boolean;
   unreadable: boolean;
   notFound: boolean;
-  note: string | null;
+  /** What the category actually did; `noteCode` says why when this is `noted`. */
+  outcome: SalvageOutcome;
+  noteCode: SalvageNoteCode | null;
 }
 
 /** One moved-aside folder in Settings > Storage. */
@@ -102,7 +126,8 @@ export function parseSalvageCategory(value: unknown): SalvageCategory {
       "another_version",
       "unreadable",
       "not_found",
-      "note",
+      "outcome",
+      "note_code",
     ],
     "Salvage category",
   );
@@ -121,7 +146,17 @@ export function parseSalvageCategory(value: unknown): SalvageCategory {
   assertBoolean(category.another_version, "Salvage category another_version");
   assertBoolean(category.unreadable, "Salvage category unreadable");
   assertBoolean(category.not_found, "Salvage category not_found");
-  const note = optionalString(category.note, "Salvage category note");
+  assertClosedValue(
+    category.outcome,
+    SALVAGE_OUTCOMES,
+    "Salvage category outcome",
+  );
+  let noteCode: SalvageNoteCode | null = null;
+  if (category.note_code !== null) {
+    const value = category.note_code;
+    assertClosedValue(value, SALVAGE_NOTE_CODES, "Salvage category note_code");
+    noteCode = value;
+  }
   return {
     key: category.key,
     label: category.label,
@@ -134,7 +169,8 @@ export function parseSalvageCategory(value: unknown): SalvageCategory {
     anotherVersion: category.another_version,
     unreadable: category.unreadable,
     notFound: category.not_found,
-    note,
+    outcome: category.outcome,
+    noteCode,
   };
 }
 

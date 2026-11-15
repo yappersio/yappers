@@ -1,6 +1,9 @@
 //! Retry fixtures author on a real paired device with its own vault and document catch-up.
 #![deny(missing_docs, warnings)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "pairing_match.rs"]
+mod pairing_match;
+
 use hub_app::HubApp;
 use hub_app::{DeviceCatalogIngress, PeerGovernanceIngress, PendingDevicePairing};
 use hub_crypto::{DeviceKeyBundle, VaultPassword, VaultRecordKind};
@@ -29,7 +32,7 @@ pub(super) async fn join(
         .await
         .unwrap();
         let qr = hub_core::pairing_code::decode_pairing_qr(pending.pairing_code()).unwrap();
-        let joined = tokio::spawn(pending.complete());
+        let joined = tokio::spawn(pairing_match::complete_matching(pending));
         let now = hub_core::time::unix_now_ms_saturating();
         let node = owner
             .unlock_local_device_password(password, now)
@@ -70,7 +73,7 @@ pub(super) async fn join(
 }
 
 async fn authorize(
-    owner: &HubApp,
+    owner: &Arc<HubApp>,
     node: &hub_app::LocalDeviceNode,
     qr: &hub_core::pairing::PairingQrPayload,
     password: &VaultPassword,
@@ -97,11 +100,18 @@ async fn authorize(
         )
         .await
         .unwrap();
+    let received = hub_app::request_pairing_authorization(
+        owner,
+        node.endpoint(),
+        destination.clone(),
+        transcript,
+        Arc::clone(&approver),
+        now,
+        &pairing_match::MatchGate,
+    )
+    .await
+    .unwrap();
     let approval = owner.pairing_approval();
-    let received = approval
-        .request_authorization(node.endpoint(), destination.clone(), transcript)
-        .await
-        .unwrap();
     let prepared = approval.prepare_root_authorization(received).unwrap();
     let root = owner
         .store()
@@ -112,7 +122,7 @@ async fn authorize(
             now,
         )
         .unwrap();
-    let authorized = approval.authorize_with_root(root, prepared).unwrap();
+    let authorized = approval.authorize_with_root(root, prepared).unwrap().0;
     let bootstrap = approval
         .prepare_bootstrap(node.shared_signing_device(), &authorized)
         .unwrap();

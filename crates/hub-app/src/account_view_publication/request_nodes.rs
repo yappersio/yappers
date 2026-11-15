@@ -54,27 +54,11 @@ pub(super) fn reduce(
         } else {
             peers.get(&request.sender).map(|peer| &peer.governance)
         };
-        let certificate =
-            match hub_crypto::mailbox::verify_live_request_signature(&request, request.recipient) {
-                Ok(certificate) => certificate,
-                // Critical future certificate semantics remain retained, inert in the document.
-                Err(_) => continue,
-            };
-        let quarantine = evidence
-            .lane_quarantine()
-            .iter()
-            .find(|row| {
-                row.event_account == request.sender
-                    && row.peer_account == request.recipient
-                    && row.device_id == certificate.device_id
-                    && row.device_generation == certificate.device_generation
-            })
-            .map(|row| {
-                // SAFETY: these rows are from the audited exclusive-store evidence snapshot.
-                unsafe { RelationshipLaneQuarantine::restore_trusted_store_record(row) }
-            })
-            .transpose()?
-            .unwrap_or_default();
+        if hub_crypto::mailbox::verify_live_request_signature(&request, request.recipient).is_err()
+        {
+            // Critical future certificate semantics remain retained, inert in the document.
+            continue;
+        }
         let request_manifests = if local {
             &mut local_catalog
         } else {
@@ -97,7 +81,6 @@ pub(super) fn reduce(
                 request: &request,
                 governance,
                 manifests,
-                quarantine: quarantine.clone(),
             })
         };
         let mut node = reduce(request_manifests.as_ref());

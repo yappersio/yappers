@@ -63,12 +63,24 @@ pub(crate) struct PreparedPairingAuthorizationCeremony {
     snapshot: GovernanceSnapshot,
 }
 
-/// Loads durable governance before root unlock and checks the wire manifest capacity.
+/// Loads durable governance before root unlock, requires the authority the comparison captured,
+/// and checks the wire manifest capacity. Its commit is conditional on that same frontier.
 pub(crate) fn prepare_pairing_authorization(
     proposal: &VerifiedPairingAuthorizationProposal,
     store: &Store,
+    expected: &crate::pairing_comparison::CapturedPairingAuthority,
 ) -> Result<PreparedPairingAuthorizationCeremony, PairingRootAuthorizationError> {
-    let snapshot = load_current_governance(store, proposal.proposal().requested_account_id)?;
+    let mut snapshot = load_current_governance(store, proposal.proposal().requested_account_id)?;
+    if let Some(authority) = expected.captured() {
+        let manifest = snapshot.complete().authority_snapshot()?;
+        if snapshot.frontier.as_slice() != authority.governance_heads()
+            || manifest.manifest().manifest_id != authority.manifest_id()
+        {
+            return Err(PairingRootAuthorizationError::AuthorityChanged);
+        }
+        // Exactly what the person compared, so a change after this read fails the commit CAS.
+        snapshot.frontier = authority.governance_heads().to_vec();
+    }
     require_device_place(snapshot.complete().reduction(), proposal.proposal())?;
     Ok(PreparedPairingAuthorizationCeremony {
         proposal: proposal.clone(),
@@ -86,6 +98,7 @@ pub(crate) fn authorize_prepared_pairing_device(
 ) -> Result<QuarantinedDeviceAuthorization, PairingRootAuthorizationError> {
     Ok(
         authorize_prepared_pairing_device_with_outcome(vault, prepared, store, |_| None)?
+            .0
             .authorization,
     )
 }
@@ -95,12 +108,14 @@ pub(crate) struct PairingDeviceAuthorizationOutcome {
     pub(crate) changed: bool,
 }
 
+/// Consumes `vault` to sign one authorization and hands the still-unlocked session back, so
+/// the same approval call can withdraw a pending device under the root it already unlocked.
 pub(crate) fn authorize_prepared_pairing_device_with_outcome(
     vault: RootVaultSession,
     prepared: PreparedPairingAuthorizationCeremony,
     store: &Store,
     pins: impl Fn(hub_core::mailbox::ids::StoreId) -> Option<hub_core::wire::Ed25519PublicKey>,
-) -> Result<PairingDeviceAuthorizationOutcome, PairingRootAuthorizationError> {
+) -> Result<(PairingDeviceAuthorizationOutcome, RootVaultSession), PairingRootAuthorizationError> {
     authorize_prepared_with_ttl(vault, prepared, store, ROOT_AUTHORIZATION_SESSION_TTL, pins)
 }
 
@@ -110,7 +125,7 @@ fn authorize_prepared_with_ttl(
     store: &Store,
     ttl: Duration,
     pins: impl Fn(hub_core::mailbox::ids::StoreId) -> Option<hub_core::wire::Ed25519PublicKey>,
-) -> Result<PairingDeviceAuthorizationOutcome, PairingRootAuthorizationError> {
+) -> Result<(PairingDeviceAuthorizationOutcome, RootVaultSession), PairingRootAuthorizationError> {
     let root = RootLockGuard::new(vault);
     let result = (|| {
         let account_id = root.root().account_id();
@@ -158,7 +173,7 @@ fn authorize_prepared_with_ttl(
         }
         Ok((plan, credentials))
     })();
-    root.lock();
+    let vault = root.into_session();
     let (plan, credentials) = result?;
 
     let (output, changed) = match plan {
@@ -247,10 +262,13 @@ fn authorize_prepared_with_ttl(
             "pairing completed with pending store enrollment"
         );
     }
-    Ok(PairingDeviceAuthorizationOutcome {
-        authorization: output,
-        changed,
-    })
+    Ok((
+        PairingDeviceAuthorizationOutcome {
+            authorization: output,
+            changed,
+        },
+        vault,
+    ))
 }
 
 fn mailbox_error(error: hub_store::mailbox::MailboxError) -> PairingRootAuthorizationError {
@@ -283,8 +301,8 @@ impl RootLockGuard {
         self.0.unlocked_elapsed()
     }
 
-    fn lock(self) {
-        self.0.lock();
+    fn into_session(self) -> RootVaultSession {
+        self.0
     }
 }
 
@@ -506,18 +524,17 @@ pub(crate) fn selected_authorization_for_proposal(
     selected_active_device_authorization(reduction, payload, current_operations)
 }
 
-/// SW-17: an offer whose device the account already holds active, with the same generation,
-/// keys and endpoint, is an approval that already happened -- one that crashed after its commit
-/// and before the joiner held the device. Returns the current manifest and the selected
-/// authorization; any other overlap stays a reuse the transcript check refuses.
-pub(crate) fn approved_offer(
+/// Whether this account already consumed `offer`'s pairing code: its exact device generation
+/// was authorized, whether the joiner completed it, it is still pending, or an abandoned
+/// approval rolled it back. A pairing code is single-use, so any later use is refused.
+pub(crate) fn offer_was_approved(
     store: &Store,
     account_id: AccountId,
     offer: &hub_core::pairing::PairingSessionOffer,
-) -> Result<Option<(hub_core::ids::ManifestId, GovernanceOpId)>, PairingRootAuthorizationError> {
+) -> Result<bool, PairingRootAuthorizationError> {
     let governance = load_current_governance(store, account_id)?;
-    let complete = governance.complete();
-    let Some(generation) = complete
+    Ok(governance
+        .complete()
         .reduction()
         .devices
         .iter()
@@ -528,26 +545,12 @@ pub(crate) fn approved_offer(
                 .iter()
                 .find(|generation| generation.device_generation == offer.proposed_device_generation)
         })
-    else {
-        return Ok(None);
-    };
-    let (Some(payload), Some(operation_id)) = (
-        generation.authorization.as_ref(),
-        generation.selected_authorization_id,
-    ) else {
-        return Ok(None);
-    };
-    if !(generation.active || generation.pending)
-        || generation.conflicting_authorizations
-        || !generation.conflict_resolved
-        || payload.signing_public_key != offer.signing_public_key
-        || payload.encryption_public_key != offer.encryption_public_key
-        || payload.iroh_endpoint_id != offer.initiator_endpoint_id
-    {
-        return Ok(None);
-    }
-    let manifest_id = complete.authority_snapshot()?.manifest().manifest_id;
-    Ok(Some((manifest_id, operation_id)))
+        .and_then(|generation| generation.authorization.as_ref())
+        .is_some_and(|payload| {
+            payload.signing_public_key == offer.signing_public_key
+                && payload.encryption_public_key == offer.encryption_public_key
+                && payload.iroh_endpoint_id == offer.initiator_endpoint_id
+        }))
 }
 
 fn output(
@@ -680,6 +683,8 @@ pub enum PairingRootAuthorizationError {
     MissingMailbox,
     #[error("current durable governance is incomplete or inconsistent")]
     InvalidCurrentGovernance,
+    #[error("the account authority changed after the words were shown")]
+    AuthorityChanged,
     #[error("proposed device generation conflicts with current governance")]
     DeviceGenerationConflict,
     #[error("proposed device reuses an active key or EndpointId")]

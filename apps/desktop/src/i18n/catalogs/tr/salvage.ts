@@ -1,5 +1,6 @@
 // Kurtarma akışı ve Ayarlar > Depolama'daki eski veriler (tasarım: data-recovery-mode.md).
-// Sunucunun kategori etiketleri ve notları İngilizce veridir, gösterilmez; metinler buradan gelir.
+// Sunucunun kategori etiketleri İngilizce veridir, gösterilmez; metinler buradan gelir. Kategori
+// not kodu buradaki satırı seçer; sunucudan gelen metin gösterilmez.
 import type { MessageCatalog } from "../../types";
 
 export const salvageMessages: MessageCatalog["salvage"] = {
@@ -21,9 +22,16 @@ export const salvageMessages: MessageCatalog["salvage"] = {
   requiredLabel: "Gerekli",
   stateAvailable: "Kullanılabilir",
   stateRecovered: "Kurtarıldı",
+  stateNotImported: "Kurtarılmadı",
+  stateFailed: "Kurtarılamadı",
   stateAnotherVersion: "Başka bir sürümle yazılmış, okunamıyor",
   stateUnreadable: "Okunamadı",
   stateNotFound: "Eski verilerde yok",
+  noteAccountAlreadyRestored: "Zaten bu cihazda",
+  noteDatabaseUnreadable: "Eski veritabanı okunamadı",
+  noteFileIndexUnreadable: "Eski dosya listesi okunamadı",
+  noteFileStoreMissing: "Eski dosyalar eksik",
+  noteReissuedAfterDeviceChange: "Otomatik yeniden verildi",
   stateNeedsAccountKey: "Hesap anahtarı gerekiyor",
   stateNeedsOldDeviceKey: "Eski cihaz anahtarı gerekiyor",
   stateAfterAccountRestored: "Hesap geri yüklendikten sonra",

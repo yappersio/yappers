@@ -2,8 +2,7 @@
 //! peer governance. Missing historical anchors remain pending, never guessed.
 use super::*;
 use hub_viewbase::{
-    RelationshipLaneQuarantine, RelationshipRequestInput, RelationshipRequestStatus,
-    reduce_relationship_request,
+    RelationshipRequestInput, RelationshipRequestStatus, reduce_relationship_request,
 };
 
 pub(super) fn validate_node(
@@ -37,7 +36,6 @@ pub(super) fn validate_node(
         governance: Some(governance.complete_governance()),
         manifests: &manifests,
         // Durable lane/direction denials are checked again by the document writer.
-        quarantine: RelationshipLaneQuarantine::default(),
     });
     match reduction.status() {
         RelationshipRequestStatus::Accepted => Ok(()),

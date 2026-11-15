@@ -229,6 +229,7 @@ function readySnapshot({
             : devices,
       isAdmin: true,
       backupPending: false,
+      pairingApproval: null,
       ...mailboxRecoveryFields,
     },
   };

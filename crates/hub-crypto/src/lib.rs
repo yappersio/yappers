@@ -178,6 +178,8 @@ pub use short_code::{
     generate_code_secret, open_permanent_ticket, open_short_ticket, seal_permanent_ticket,
     seal_retirement, seal_short_ticket, short_ticket_chunk_count,
 };
+#[cfg(any(test, feature = "internal-test-hooks"))]
+pub use short_code::{forget_record_root_for_test, record_root_computations_for_test};
 pub use signing::{
     MediaAdmissionSigningKey, VerifiedReceipt, verify_account_governance_page_signature,
     verify_account_governance_request_signature, verify_audio_session_proof_signature,
@@ -208,7 +210,7 @@ pub use vault::{
     DeviceVaultSession, MAX_PASSWORD_VERIFIER_BYTES, OpenedDeviceVaultBinding, PasswordKdfParams,
     PasswordVerifier, PendingPlatformVaultRecord, PreparedPlatformVaultRecord, RootVaultSession,
     UnlockThrottle, VaultCapabilities, VaultError, VaultPassword, VaultProtectorKind, VaultRecord,
-    VaultRecordKind, vault_capabilities,
+    VaultRecordKind, purge_system_dek_cache, vault_capabilities,
 };
 pub use voice_link::{
     VOICE_LINK_EXPORTER_LABEL, VoiceLinkExporterSecret, sign_voice_link_proof,

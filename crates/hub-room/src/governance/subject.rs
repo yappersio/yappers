@@ -627,6 +627,11 @@ pub(super) fn check_clocks(
     let seq = record.seq();
     for write in record.header.writes.as_slice() {
         let subject = SubjectId::of(&write.subject);
+        if is_checkpoint_subject(subject, record.channel())
+            && write.clock.entries.as_slice() != [(own, seq)]
+        {
+            return Err(GovernanceRejectReason::InvalidClock);
+        }
         let Some(mut expected) = join(graph, write.supersedes.as_slice(), subject)? else {
             if write_clock_lacks_own(&write.clock, own, seq) {
                 return Err(GovernanceRejectReason::InvalidClock);
@@ -725,13 +730,32 @@ pub(super) fn clock_for(graph: &Graph, node: NodeId, subject: SubjectId) -> Opti
 /// chain at one position do, are concurrent. A truncated clock that omits a
 /// chain falls back to the causal past.
 pub(super) fn dominates(graph: &Graph, node: NodeId, subject: SubjectId, other: NodeId) -> bool {
+    if node == other {
+        return false;
+    }
+    if is_checkpoint_subject(subject, graph.nodes[node].channel()) {
+        let record = &graph.nodes[node];
+        let earlier = &graph.nodes[other];
+        // A checkpoint's clock is its own dot alone, so its causal past is
+        // the only answer. Only a record at a lower depth -- and sequence on
+        // its own chain -- can be in it; the walk stops at that depth rather
+        // than deriving and keeping a frontier per old checkpoint.
+        if earlier.depth >= record.depth
+            || (earlier.chain == record.chain && earlier.seq() >= record.seq())
+        {
+            return false;
+        }
+        #[cfg(test)]
+        graph
+            .causal_tests
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        return graph.reaches(node, other);
+    }
     #[cfg(test)]
     graph
         .causal_tests
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    node != other
-        && holds_dot(graph, node, subject, other)
-        && !holds_dot(graph, other, subject, node)
+    holds_dot(graph, node, subject, other) && !holds_dot(graph, other, subject, node)
 }
 
 /// Whether `node`'s clock for `subject` holds `other`'s dot.
@@ -741,7 +765,16 @@ fn holds_dot(graph: &Graph, node: NodeId, subject: SubjectId, other: NodeId) -> 
     };
     let other_record = &graph.nodes[other];
     let chain = graph.chains[other_record.chain].chain_ref;
-    holds(clock, chain, other_record.seq()).unwrap_or_else(|| graph.in_past(node, other))
+    match holds(clock, chain, other_record.seq()) {
+        Some(held) => held,
+        None => {
+            #[cfg(test)]
+            graph
+                .causal_fallbacks
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            graph.in_past(node, other)
+        }
+    }
 }
 
 /// Whether `clock` holds the dot `(chain, seq)`: `None` when a truncated
@@ -802,4 +835,9 @@ pub(super) fn checkpoint_subject(channel: Option<RoomChannelId>) -> SubjectKey {
         },
         None => SubjectKey::SpaceField(SpaceField::Checkpoint),
     }
+}
+
+/// Whether `subject` is the checkpoint subject of `channel`'s scope (the Space's for `None`).
+pub(super) fn is_checkpoint_subject(subject: SubjectId, channel: Option<RoomChannelId>) -> bool {
+    subject == SubjectId::of(&checkpoint_subject(channel))
 }

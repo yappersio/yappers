@@ -49,13 +49,13 @@ fn head(index: u32) -> RelationshipLaneHead {
         device_id: device(index),
         device_generation: 1,
         peer_account: account(2),
-        lane_seq: u16::try_from(index % 64 + 1).unwrap(),
+        lane_seq: index % 64 + 1,
         event_id: event_id(index),
     }
 }
 
 fn relationship_event(
-    lane_seq: u16,
+    lane_seq: u32,
     previous_event_id: Option<RelationshipEventId>,
     created_at_ms: u64,
 ) -> SignedRelationshipEvent {

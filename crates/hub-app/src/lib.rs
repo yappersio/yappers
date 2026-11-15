@@ -62,6 +62,7 @@ mod attachment_swarm;
 mod attachment_thumbnail;
 mod audio_control_authoring;
 mod audio_runtime;
+mod background_transfer;
 mod backoff;
 mod biometric_unlock;
 mod clean_image;
@@ -134,6 +135,7 @@ mod pairing_approver;
 mod pairing_authorization;
 mod pairing_bootstrap_source;
 mod pairing_catch_up;
+mod pairing_comparison;
 mod pairing_confirmation;
 mod pairing_joiner;
 mod pairing_recovery_ingress;
@@ -143,10 +145,12 @@ mod pairing_session;
 mod parked_replay;
 mod peer_governance;
 mod photo_metadata;
+mod process_state;
 mod profile_authoring;
 mod profile_avatar;
 mod profile_card_asks;
 mod profile_photo;
+pub use process_state::{ProcessStateBusy, ProcessStateUsers, forget_process_state};
 mod profile_publication;
 pub mod push_registration;
 mod queued_friend_control;
@@ -248,7 +252,8 @@ pub use account_network_supervisor::{
 };
 pub use account_packet::AccountPacketError;
 pub use account_pairing_approval::{
-    AccountPairingApprovalError, AccountPairingApprovalReport, PairingBlockingStage,
+    AccountPairingApprovalError, AccountPairingApprovalReport, BegunAccountPairingApproval,
+    ConfirmedAccountPairingApproval, PairingBlockingStage,
 };
 pub use account_projection::{
     AccountContact, AccountContactState, AccountPeerProfile, AccountProfile, AccountProjection,
@@ -329,8 +334,9 @@ pub use content_resource_policy::{
 pub use content_serve::ContentServePolicyRuntime;
 pub use deadhand::{
     DEADHAND_INACTIVITY_DAYS, DeadhandError, DeadhandRecoveryProof, DeadhandSettings,
-    DeadhandStart, MAX_PANIC_SHORTCUT_BYTES, deadhand_start, is_moved_aside_name,
-    remove_old_mobile_store,
+    DeadhandStart, MAX_PANIC_SHORTCUT_BYTES, STAGED_WEBVIEW_PROFILE, WEBVIEW_PROFILE_PENDING_FILE,
+    deadhand_start, deadhand_wipe_pending, is_moved_aside_name, remove_old_mobile_store,
+    retry_pending_webview_profile, stage_webview_profile, wipe_closed_data_dir, wipe_pending,
 };
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
 pub(crate) use delivery_retry::ExactDeliveryRetryOutcome;
@@ -441,6 +447,7 @@ pub use pairing_admission::{PairingApproverAdmissionError, VerifiedPairingApprov
 pub use pairing_approval::{
     AuthorizedPairingDevice, PairingApprovalError, PairingApprovalUseCases, PairingBootstrapReport,
     PreparedPairingAuthorization, PreparedPairingBootstrapDelivery, ReceivedPairingAuthorization,
+    request_pairing_authorization,
 };
 pub use pairing_approver::{PairingApproverError, PairingApproverServer};
 pub use pairing_authorization::PairingRootAuthorizationError;
@@ -448,20 +455,25 @@ pub use pairing_bootstrap_source::PairingBootstrapSourceError;
 pub use pairing_catch_up::{
     PairingCatchUpError, PairingCatchUpReport, PairingCatchUpUseCases, PairingDocumentSyncReport,
 };
+pub use pairing_comparison::{
+    ConfirmedPairingComparison, PairingComparisonDecision, PairingComparisonError,
+    PairingComparisonFuture, PairingComparisonGate, PairingComparisonPrompt,
+};
 pub use pairing_confirmation::{
     AuthenticatedPairingClaim, PairingConfirmationError, PreparedPairingClaim,
     abort_pairing_confirmation,
 };
 pub use pairing_joiner::{
     DevicePairingError, DevicePairingProgress, DevicePairingReport, PAIRING_RELAY_ONLY_WAIT,
-    PairingRecoveryError, PairingRecoveryKind, PairingRecoveryStatus, PendingDevicePairing,
-    PendingPairingRecovery,
+    PairingComparisonHandle, PairingRecoveryError, PairingRecoveryKind, PairingRecoveryStatus,
+    PendingDevicePairing, PendingPairingRecovery,
 };
 pub use pairing_recovery_ingress::{PairingRecoveryIngress, PendingRecoveryIngress};
 pub use pairing_runtime::{PairingRuntimeError, PreparedPairingTranscript};
 pub use pairing_service::{
-    PairingBootstrapInstalled, PairingClock, PairingConfirmationService,
-    PairingConfirmationServiceError, PairingNow, PendingPairingClaim, SystemPairingClock,
+    PairingBootstrapInstalled, PairingClock, PairingComparisonEndReason, PairingComparisonEvent,
+    PairingConfirmationService, PairingConfirmationServiceError, PairingNow, PendingPairingClaim,
+    SystemPairingClock,
 };
 pub use pairing_session::{
     MAX_ACTIVE_PAIRING_SESSIONS, MAX_PAIRING_ATTEMPTS, MAX_PAIRING_SESSION_RECORDS,
@@ -643,6 +655,11 @@ pub struct HubApp {
     mailbox_acquisition: mailbox::acquisition::AcquisitionCoordinator,
     mailbox_control: mailbox::requests::ControlCoordinator,
     mailbox_foreground: std::sync::atomic::AtomicBool,
+    /// A phone app is suspended: the Space session runtime keeps the reduced background
+    /// profile until it resumes.
+    mobile_background: std::sync::atomic::AtomicBool,
+    /// FT-08: the background window holding the phone's running file transfers.
+    background_transfers: Arc<background_transfer::BackgroundTransfers>,
     #[cfg(test)]
     request_admission_preparations: std::sync::atomic::AtomicUsize,
     mailbox_request_sender: mailbox::requests::RequestSendCoordinator,
@@ -658,6 +675,12 @@ pub struct HubApp {
     delivery_locks: Mutex<BTreeMap<hub_core::ids::DeliveryId, Weak<tokio::sync::Mutex<()>>>>,
     friend_request_locks: FriendRequestLocks,
     friend_request_admission_locks: friend_ingress::FriendRequestAdmissionLocks,
+    /// AP-1: one ending of standing friendships at a time, so the explicit block or unfriend and
+    /// the owed removal after an applied view never both author a removal of one friendship.
+    /// For a blocked peer whose evidence load found no standing friendship, the sorted head ids
+    /// it saw: the next pass skips its evidence load until a lane gains an event. Memory only.
+    friendship_endings:
+        Mutex<BTreeMap<hub_core::ids::AccountId, Vec<hub_core::ids::RelationshipEventId>>>,
     /// Backlog item 7h: who may send this account a friend request, and the work asked of
     /// strangers.
     friend_request_policy: friend_request_policy::FriendRequestPolicyState,
@@ -929,6 +952,7 @@ impl HubApp {
             delivery_locks: Mutex::new(BTreeMap::new()),
             friend_request_locks: Mutex::new(BTreeMap::new()),
             friend_request_admission_locks: friend_ingress::FriendRequestAdmissionLocks::default(),
+            friendship_endings: Mutex::new(BTreeMap::new()),
             friend_request_policy: friend_request_policy::FriendRequestPolicyState::default(),
             relationship_delivery: RelationshipDeliveryCoordinator::default(),
             relationship_publication_owners:
@@ -999,6 +1023,8 @@ impl HubApp {
             mailbox_catalog: Mutex::new(Default::default()),
             mailbox_resources,
             mailbox_foreground: std::sync::atomic::AtomicBool::new(true),
+            mobile_background: std::sync::atomic::AtomicBool::new(false),
+            background_transfers: Arc::new(background_transfer::BackgroundTransfers::default()),
             #[cfg(test)]
             request_admission_preparations: std::sync::atomic::AtomicUsize::new(0),
             mailbox_control: mailbox::requests::ControlCoordinator::new(
@@ -1918,9 +1944,69 @@ impl HubApp {
         &self.store
     }
 
-    /// What a suspended app must not lose and need not keep: writes the diagnostics held,
-    /// puts every commit on disk, and drops the closure cache. Blocking; call it off the
-    /// async workers.
+    /// A phone app's window went away or came back. While it is away the Space session
+    /// runtime keeps the reduced profile (NM-12/P-12): no Space on screen, a small session
+    /// budget, no visits and the slowest round interval. Calls and transfers keep their
+    /// sessions.
+    pub fn set_mobile_background(&self, background: bool) {
+        if self
+            .mobile_background
+            .swap(background, std::sync::atomic::Ordering::AcqRel)
+            != background
+        {
+            self.scoped_room_runtime.mobile_background_changed();
+        }
+    }
+
+    /// Whether a phone app is suspended (see [`Self::set_mobile_background`]).
+    #[must_use]
+    pub fn mobile_background(&self) -> bool {
+        self.mobile_background
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// FT-08: counts one file transfer running until the returned guard drops, holding the
+    /// platform's background window while it does.
+    #[must_use]
+    pub fn begin_attachment_transfer(&self) -> background_transfer::BackgroundTransfer<'_> {
+        self.background_transfers.begin()
+    }
+
+    /// Installs the platform's background-task assertion (iOS only; the desktop host calls
+    /// this). `true` begins the window, `false` ends it.
+    pub fn set_attachment_transfer_assertion(
+        &self,
+        assertion: impl Fn(bool) + Send + Sync + 'static,
+    ) {
+        self.background_transfers.set_assertion(Arc::new(assertion));
+    }
+
+    /// The system took the background window back: running transfers stop and keep their
+    /// verified bytes; their retries wait until [`Self::resume_attachment_transfers`].
+    pub fn pause_attachment_transfers(&self) {
+        self.background_transfers.pause();
+    }
+
+    /// The app is back: every transfer that was paused is due at once.
+    pub fn resume_attachment_transfers(&self) {
+        self.background_transfers.resume();
+        self.scoped_room_runtime
+            .attachment_retries()
+            .wake_where(tokio::time::Instant::now(), |_| true);
+    }
+
+    /// Whether a system expiry paused running transfers.
+    #[must_use]
+    pub fn attachment_transfers_paused(&self) -> bool {
+        self.background_transfers.is_paused()
+    }
+
+    pub(crate) fn background_transfers(&self) -> &Arc<background_transfer::BackgroundTransfers> {
+        &self.background_transfers
+    }
+
+    /// What a suspended app must not lose: writes the diagnostics held and puts every
+    /// commit on disk. Blocking; call it off the async workers.
     pub fn prepare_for_background(&self) {
         if let Err(error) = self.store.flush_local_diagnostics() {
             tracing::warn!(%error, "background: held diagnostics could not be written");
@@ -1928,7 +2014,6 @@ impl HubApp {
         if let Err(error) = self.store.flush_all_to_disk() {
             tracing::warn!(%error, "background: committed writes could not be put on disk");
         }
-        self.store.release_room_scoped_closure_cache();
     }
 
     /// #37: this device's clock against our servers' (`message_clock`).

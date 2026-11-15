@@ -107,12 +107,7 @@ fn directions(
         Vec::new()
     };
     let author = if withdraw { sender } else { receiver };
-    let lane = author.reduce(
-        std::slice::from_ref(event),
-        &[],
-        &author.governance,
-        RelationshipLaneQuarantine::default(),
-    );
+    let lane = author.reduce(std::slice::from_ref(event), &[], &author.governance);
     assert_eq!(lane.accepted().len(), 1);
     let lanes = vec![lane];
     let local = reduce_relationship_direction(RelationshipDirectionInput {
@@ -120,7 +115,6 @@ fn directions(
         peer_account: receiver.root.account_id(),
         lanes: if withdraw { &lanes } else { &[] },
         requests: &requests,
-        quarantine: RelationshipDirectionQuarantine::default(),
     })
     .unwrap();
     let peer = reduce_relationship_direction(RelationshipDirectionInput {
@@ -128,7 +122,6 @@ fn directions(
         peer_account: sender.root.account_id(),
         lanes: if withdraw { &[] } else { &lanes },
         requests: &[],
-        quarantine: RelationshipDirectionQuarantine::default(),
     })
     .unwrap();
     (local, peer)

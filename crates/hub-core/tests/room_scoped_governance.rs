@@ -111,6 +111,7 @@ fn header_minimal() -> GovernanceHeader {
         writes: BoundedVec::new(vec![write_small()]).unwrap(),
         reads: BoundedVec::new(vec![]).unwrap(),
         authority: BoundedVec::new(vec![RoomOperationId::from_bytes(fid(0xc1))]).unwrap(),
+        ext: Default::default(),
     }
 }
 
@@ -203,6 +204,30 @@ fn subject_write_and_read_match_vectors() {
     );
 }
 
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Regenerates the two vectors whose header now carries its own (empty)
+/// extension region.
+#[test]
+#[ignore = "manual golden fixture regeneration"]
+fn print_governance_header_and_record_vectors() {
+    let header = header_minimal();
+    println!(
+        "header.minimal={}",
+        hex(&encode_canonical_body(&header).unwrap())
+    );
+    let record = GovernanceRecord {
+        header,
+        action: action_space_archived(),
+    };
+    println!(
+        "record.minimal={}",
+        hex(&encode_canonical_body(&record).unwrap())
+    );
+}
+
 #[test]
 fn governance_header_matches_vector() {
     assert_eq!(
@@ -224,6 +249,8 @@ fn governance_record_matches_its_vector_header_then_action() {
         action: action_space_archived(),
     };
     let mut expected = vector("header.minimal");
+    // The header's own empty extension region, nested inside the record.
+    expected.push(0);
     expected.extend(vector("action.space_archived"));
     assert_eq!(vector("record.minimal"), expected);
     assert_eq!(
@@ -234,6 +261,44 @@ fn governance_record_matches_its_vector_header_then_action() {
         decode_canonical_body::<GovernanceRecord>(&vector("record.minimal")).unwrap(),
         record
     );
+}
+
+/// WF-12: the header's own region is the growth path for a later header
+/// field. An ignorable field round-trips through a record; a critical one is
+/// unknown, never malformed.
+#[test]
+fn a_later_header_field_is_a_region_field() {
+    let mut bytes = vector("header.minimal");
+    // Region length 2, field 2, empty value: ignorable.
+    bytes.extend([0x02, 0x02, 0x00]);
+    let header = decode_canonical_body::<GovernanceHeader>(&bytes).unwrap();
+    assert_eq!(header.ext.unknown.len(), 1);
+    assert_eq!(header.ext.unknown.critical(), None);
+    assert_eq!(encode_canonical_body(&header).unwrap(), bytes);
+
+    let record = GovernanceRecord {
+        header,
+        action: action_space_archived(),
+    };
+    let encoded = encode_canonical_body(&record).unwrap();
+    assert_eq!(
+        decode_canonical_body::<GovernanceRecord>(&encoded).unwrap(),
+        record
+    );
+
+    // Region length 2, field 1, empty value: critical.
+    let mut critical = vector("header.minimal");
+    critical.extend([0x02, 0x01, 0x00]);
+    assert!(matches!(
+        decode_canonical_body::<GovernanceHeader>(&critical),
+        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(1)))
+    ));
+    let mut record_bytes = critical;
+    record_bytes.extend(vector("action.space_archived"));
+    assert!(matches!(
+        decode_canonical_body::<GovernanceRecord>(&record_bytes),
+        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(1)))
+    ));
 }
 
 #[test]
@@ -313,6 +378,7 @@ fn governance_header_rejects_oversize() {
         writes: BoundedVec::new(vec![big_write(1), big_write(2)]).unwrap(),
         reads: BoundedVec::new(vec![]).unwrap(),
         authority: BoundedVec::new(vec![RoomOperationId::from_bytes(fid(9))]).unwrap(),
+        ext: Default::default(),
     };
     assert!(matches!(
         encode_canonical_body(&header),
@@ -421,6 +487,8 @@ fn a_record_this_build_cannot_apply_decodes_as_unknown() {
     // The version's one varint byte, then the kind's: 101 is odd, critical.
     action[1] = 101;
     let mut bytes = vector("header.minimal");
+    // The header's own empty extension region, nested inside the record.
+    bytes.push(0);
     bytes.extend(&action);
     let record = decode_canonical_body::<GovernanceRecord>(&bytes).unwrap();
     assert_eq!(encode_canonical_body(&record).unwrap(), bytes);
@@ -513,6 +581,7 @@ fn governance_header_with_no_writes_reads_or_authority_is_shape_valid() {
         writes: BoundedVec::new(vec![]).unwrap(),
         reads: BoundedVec::new(vec![]).unwrap(),
         authority: BoundedVec::new(vec![]).unwrap(),
+        ext: Default::default(),
     };
     header.validate_shape().unwrap();
     assert_eq!(encode_canonical_body(&header).unwrap(), vec![0, 0, 0]);
@@ -520,7 +589,7 @@ fn governance_header_with_no_writes_reads_or_authority_is_shape_valid() {
         header,
         action: action_space_archived(),
     };
-    let mut bytes = vec![0, 0, 0];
+    let mut bytes = vec![0, 0, 0, 0];
     bytes.extend(vector("action.space_archived"));
     assert_eq!(encode_canonical_body(&record).unwrap(), bytes);
     assert_eq!(
@@ -535,6 +604,7 @@ fn governance_header_rejects_duplicate_subject() {
         writes: BoundedVec::new(vec![write_small(), write_small()]).unwrap(),
         reads: BoundedVec::new(vec![]).unwrap(),
         authority: BoundedVec::new(vec![RoomOperationId::from_bytes(fid(1))]).unwrap(),
+        ext: Default::default(),
     };
     assert!(matches!(
         header.validate_shape(),
@@ -548,6 +618,7 @@ fn governance_header_rejects_zero_authority_id() {
         writes: BoundedVec::new(vec![write_small()]).unwrap(),
         reads: BoundedVec::new(vec![read_small()]).unwrap(),
         authority: BoundedVec::new(vec![RoomOperationId::from_bytes([0; 32])]).unwrap(),
+        ext: Default::default(),
     };
     assert!(matches!(
         header.validate_shape(),

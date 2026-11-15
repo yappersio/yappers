@@ -14,6 +14,51 @@ use super::{DesktopState, JoinerPairingAction, JoinerPairingAttemptError, Starte
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
+/// T49: the joiner snapshot carries the four words and the approving account.
+#[test]
+fn joiner_snapshot_shows_comparing_with_words_and_account() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    let session = PairingSessionId::from_bytes([7; 16]);
+    *state.joiner_pairing.lock().unwrap() =
+        super::JoinerPairingState::Active(super::ActivePairing {
+            replaced_previous_session: false,
+            attempt_id: 1,
+            session_id: session,
+            stage: super::ActivePairingStage::Comparing,
+            pairing_code: None,
+            expires_at_ms: 0,
+            cancel: None,
+            comparison: None,
+            comparing: Some(super::ComparingWords {
+                words: [
+                    "merge".into(),
+                    "live".into(),
+                    "lumber".into(),
+                    "hard".into(),
+                ],
+                approver_account_id: "aa".repeat(32),
+                approver_display_name: Some("Alice".into()),
+                expires_at_ms: 12_000,
+                confirmed: false,
+            }),
+        });
+    let snapshot = state.snapshot().unwrap();
+    let super::super::AccountSnapshot::Uninitialized {
+        pairing:
+            Some(crate::state::joiner_pairing::JoinerPairingSnapshot::Comparing {
+                words,
+                approver_display_name,
+                ..
+            }),
+    } = snapshot.account
+    else {
+        panic!("the comparing joiner snapshot was not projected");
+    };
+    assert_eq!(words, ["merge", "live", "lumber", "hard"]);
+    assert_eq!(approver_display_name.as_deref(), Some("Alice"));
+}
+
 #[tokio::test]
 async fn expired_unbound_pairing_completion_retires_the_fence_for_retry() {
     let directory = tempfile::tempdir().unwrap();
@@ -29,6 +74,8 @@ async fn expired_unbound_pairing_completion_retires_the_fence_for_retry() {
             pairing_code: Some(zeroize::Zeroizing::new("expired".to_owned())),
             expires_at_ms: 0,
             cancel: None,
+            comparison: None,
+            comparing: None,
         });
     state
         .finish_joiner_pairing(

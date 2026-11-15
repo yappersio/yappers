@@ -21,8 +21,11 @@ mod mailbox;
 mod mailbox_switch;
 mod messages;
 mod offline_signup;
+mod ownership;
+mod pairing;
 mod pressure;
 mod push;
+mod recover;
 mod relationships;
 mod relay;
 mod restore;
@@ -136,11 +139,13 @@ async fn poll(
     matches: impl Fn(&Value) -> bool,
 ) -> Result<Value, String> {
     let deadline = tokio::time::Instant::now()
-        + Duration::from_secs(if matches!(exec.plan.coverage.as_slice(), [22 | 31 | 32]) {
-            180
-        } else {
-            60
-        });
+        + Duration::from_secs(
+            if matches!(exec.plan.coverage.as_slice(), [22 | 31 | 32 | 34 | 35 | 36]) {
+                180
+            } else {
+                60
+            },
+        );
     loop {
         if let Ok(value) = call(exec, device, cmd, args.clone()).await
             && matches(&value)
@@ -312,51 +317,88 @@ pub async fn run(
     findings
 }
 
-async fn run_rank(
-    exec: &Arc<Exec>,
-    rank: u8,
-    gateway: Option<&crate::push::RecordingGateway>,
-    stores: Option<&mut crate::mailbox::coverage::Stores>,
-) -> Result<(), String> {
-    match rank {
-        1 => mailbox::mailbox(exec).await,
-        2 => mailbox::receipts(exec).await,
-        3 => relay::relay_trust(exec).await,
-        4 => friends::friends(exec).await,
-        5 => messages::reactions(exec).await,
-        6 => governance::governance(exec).await,
-        7 => calls::calls(exec).await,
-        8 => push::push(exec, gateway).await,
-        9 | 20 => restore::restore(exec).await,
-        10 => messages::file_safety(exec).await,
-        11 => groups::groups(exec).await,
-        12 => messages::logs(exec).await,
-        13 => messages::mentions(exec).await,
-        16 => enrollment::late_store(exec, stores.ok_or("local stores missing")?).await,
-        17 => enrollment::manifest_outage(exec, stores.ok_or("local stores missing")?).await,
-        18 => enrollment::pair_before_signup(exec, stores.ok_or("local stores missing")?).await,
-        19 => friends::expired_requests(exec, 0).await,
-        21 => {
-            let (a, b, aid, bid) = pair(exec)?;
-            friends::block_restart(exec, &a, &b, &aid, &bid).await
+/// Defines the one rank list the CLI validator and [`run_rank`] read. A rank cannot
+/// pass validation without a probe arm, and a probe arm cannot exist off the list.
+macro_rules! coverage_ranks {
+    ($exec:ident, $rank:ident, $gateway:ident, $stores:ident;
+     $( $number:literal => $handler:expr ),+ $(,)?) => {
+        /// Every rank `run_rank` implements, in order.
+        pub(crate) const COVERAGE_RANKS: &[u8] = &[$($number),+];
+
+        /// Whether `rank` has a probe. `--coverage` validation and the tests read this.
+        pub(crate) fn implements(rank: u8) -> bool {
+            matches!(rank, $($number)|+)
         }
-        22 => enrollment::custom_store(exec, stores.ok_or("local stores missing")?).await,
-        23 => push::sibling_wake(exec, gateway).await,
-        24 => enrollment::write_recovery(exec, stores.ok_or("local stores missing")?).await,
-        25 => call(
-            exec,
-            &exec.plan.accounts[0].devices[0],
-            "coverage_push_buckets",
-            json!({}),
-        )
-        .await
-        .map(|_| ()),
-        26 => pressure::known_contacts(exec).await,
-        27 => pressure::network_restart(exec).await,
-        30 => offline_signup::run(exec, stores.ok_or("local stores missing")?).await,
-        31 => mailbox_switch::run(exec, stores.ok_or("local stores missing")?).await,
-        32 => catch_up::stale_authority_issue_210(exec).await,
-        33 => relationships::block_across_devices(exec).await,
-        _ => Err("coverage rank not implemented".into()),
+
+        async fn run_rank(
+            $exec: &Arc<Exec>,
+            $rank: u8,
+            $gateway: Option<&crate::push::RecordingGateway>,
+            $stores: Option<&mut crate::mailbox::coverage::Stores>,
+        ) -> Result<(), String> {
+            match $rank {
+                $( $number => $handler, )+
+                _ => Err("coverage rank not implemented".into()),
+            }
+        }
+    };
+}
+
+coverage_ranks! {
+    exec, rank, gateway, stores;
+    1 => mailbox::mailbox(exec).await,
+    2 => mailbox::receipts(exec).await,
+    3 => relay::relay_trust(exec).await,
+    4 => friends::friends(exec).await,
+    5 => messages::reactions(exec).await,
+    6 => governance::governance(exec).await,
+    7 => calls::calls(exec).await,
+    8 => push::push(exec, gateway).await,
+    9 => restore::restore(exec).await,
+    10 => messages::file_safety(exec).await,
+    11 => groups::groups(exec).await,
+    12 => messages::logs(exec).await,
+    13 => messages::mentions(exec).await,
+    16 => enrollment::late_store(exec, stores.ok_or("local stores missing")?).await,
+    17 => enrollment::manifest_outage(exec, stores.ok_or("local stores missing")?).await,
+    18 => enrollment::pair_before_signup(exec, stores.ok_or("local stores missing")?).await,
+    19 => friends::expired_requests(exec, 0).await,
+    20 => restore::restore(exec).await,
+    21 => {
+        let (a, b, aid, bid) = pair(exec)?;
+        friends::block_restart(exec, &a, &b, &aid, &bid).await
+    },
+    22 => enrollment::custom_store(exec, stores.ok_or("local stores missing")?).await,
+    23 => push::sibling_wake(exec, gateway).await,
+    24 => enrollment::write_recovery(exec, stores.ok_or("local stores missing")?).await,
+    25 => call(
+        exec,
+        &exec.plan.accounts[0].devices[0],
+        "coverage_push_buckets",
+        json!({}),
+    )
+    .await
+    .map(|_| ()),
+    26 => pressure::known_contacts(exec).await,
+    27 => pressure::network_restart(exec).await,
+    30 => offline_signup::run(exec, stores.ok_or("local stores missing")?).await,
+    31 => mailbox_switch::run(exec, stores.ok_or("local stores missing")?).await,
+    32 => catch_up::stale_authority_issue_210(exec).await,
+    33 => relationships::block_across_devices(exec).await,
+    34 => ownership::offline_member_sees_handover(exec).await,
+    35 => recover::recover_under_traffic(exec).await,
+    36 => pairing::comparison_words(exec).await,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::COVERAGE_RANKS;
+
+    #[test]
+    fn the_rank_list_has_no_duplicates() {
+        let mut ranks = COVERAGE_RANKS.to_vec();
+        ranks.sort_unstable();
+        ranks.dedup();
+        assert_eq!(ranks.len(), COVERAGE_RANKS.len());
     }
 }

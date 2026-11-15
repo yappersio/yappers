@@ -62,7 +62,7 @@ pub(crate) fn start(app: &AppHandle) {
     );
     let app = app.clone();
     changed(&app);
-    tauri::async_runtime::spawn(async move {
+    crate::crash_capture::spawn_logged(async move {
         while calls.changed().await.is_ok() {
             changed(&app);
         }

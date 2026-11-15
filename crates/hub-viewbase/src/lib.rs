@@ -78,9 +78,8 @@ pub use reducer::{
     reduce_account,
 };
 pub use relationship_direction::{
-    AcceptedRelationshipEvent, RelationshipDirectionInput, RelationshipDirectionQuarantine,
-    RelationshipDirectionReduceError, RelationshipDirectionReduction,
-    reduce_relationship_direction,
+    AcceptedRelationshipEvent, RelationshipDirectionInput, RelationshipDirectionReduceError,
+    RelationshipDirectionReduction, reduce_relationship_direction,
 };
 pub use relationship_document::{
     MAX_RELATIONSHIP_DOCUMENT_BYTES, MAX_RELATIONSHIP_EVENT_BYTES, MAX_RELATIONSHIP_EVENTS,
@@ -91,10 +90,10 @@ pub use relationship_document::{
 };
 pub use relationship_lane::{
     BufferedRelationshipEvent, EffectiveRelationshipFreeze, RejectedRelationshipEvent,
-    RelationshipLaneBufferReason, RelationshipLaneInput, RelationshipLaneQuarantine,
-    RelationshipLaneReduceError, RelationshipLaneReduction, RelationshipLaneRejectionReason,
-    RelationshipLaneSelector, RelationshipRequestInput, RelationshipRequestReduction,
-    RelationshipRequestStatus, reduce_relationship_lane, reduce_relationship_request,
+    RelationshipLaneBufferReason, RelationshipLaneInput, RelationshipLaneReduceError,
+    RelationshipLaneReduction, RelationshipLaneRejectionReason, RelationshipLaneSelector,
+    RelationshipRequestInput, RelationshipRequestReduction, RelationshipRequestStatus,
+    reduce_relationship_lane, reduce_relationship_request,
 };
 pub use relationship_pair::{
     AcceptedPairRelationshipEvent, BufferedPairRelationshipEvent, PublicRelationshipEventKind,
@@ -106,15 +105,13 @@ pub use relationship_private::{
     AcceptedPrivateRelationshipPolicy, BlockInterval, BufferedPrivateRelationshipPolicy,
     MAX_PRIVATE_RELATIONSHIP_POLICIES, MAX_PRIVATE_RELATIONSHIP_POLICY_EDGES,
     MAX_PRIVATE_RELATIONSHIP_POLICY_TRAVERSAL_STEPS, MAX_UNSCOPED_PRIVATE_POLICY_REJECTIONS,
-    PrivateRelationshipOverflowPolicy, PrivateRelationshipPolicyBufferReason,
-    PrivateRelationshipPolicyInput, PrivateRelationshipPolicyKind,
-    PrivateRelationshipPolicyReduceError, PrivateRelationshipPolicyReduction,
-    PrivateRelationshipPolicyRejectionReason, PrivateRelationshipRetirement,
-    RejectedPrivateRelationshipPolicy, blocked_policy_peers, group_private_policies_by_peer,
-    reduce_private_relationship_policies,
+    PrivateRelationshipPolicyBufferReason, PrivateRelationshipPolicyInput,
+    PrivateRelationshipPolicyKind, PrivateRelationshipPolicyReduceError,
+    PrivateRelationshipPolicyReduction, PrivateRelationshipPolicyRejectionReason,
+    PrivateRelationshipRetirement, RejectedPrivateRelationshipPolicy, blocked_policy_peers,
+    group_private_policies_by_peer, reduce_private_relationship_policies,
 };
 pub use relationship_projection::{
-    DeniedRelationshipDirection, DeniedRelationshipLane,
     MAX_RELATIONSHIP_CONTACT_PROJECTION_TRAVERSAL_STEPS, RelationshipContactProjection,
     RelationshipContactProjectionError, RelationshipContactProjectionInput,
     project_relationship_contact,

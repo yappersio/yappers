@@ -30,8 +30,8 @@ use hub_crypto::{
     decrypt_verified_packet, encrypt_packet, verify_receipt_for_manifest,
 };
 use hub_viewbase::{
-    ManifestCatalog, RelationshipLaneInput, RelationshipLaneQuarantine, RelationshipLaneSelector,
-    reduce_relationship_lane, validate_complete_governance,
+    ManifestCatalog, RelationshipLaneInput, RelationshipLaneSelector, reduce_relationship_lane,
+    validate_complete_governance,
 };
 
 use super::DesktopState;
@@ -219,7 +219,6 @@ pub async fn stage_missing_peer_governance(
         events: std::slice::from_ref(&event),
         freeze_openings: &[],
         manifests: &catalog,
-        quarantine: RelationshipLaneQuarantine::default(),
     })
     .unwrap();
     let payload = FriendDecisionPayload {

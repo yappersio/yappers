@@ -31,7 +31,9 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
         1
     } else if rank == 4 {
         if base.activity_ms > 150_000 { 12 } else { 10 }
-    } else if rank == 32 {
+    } else if rank == 35 {
+        5
+    } else if matches!(rank, 32 | 34) {
         3
     } else if rank == 19 && base.activity_ms > 150_000 {
         4
@@ -46,8 +48,8 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
             || rank == 18
             || (index == 0 && rank == 31)
             || (index == 0 && rank == 32)
-            || (index == 0 && rank == 33)
-            || (index == 1 && matches!(rank, 1 | 2 | 4 | 5 | 6 | 7 | 8 | 11 | 13 | 17 | 23))
+            || (index == 0 && matches!(rank, 33 | 36))
+            || (index == 1 && matches!(rank, 1 | 2 | 4 | 5 | 6 | 7 | 8 | 11 | 13 | 17 | 23 | 36))
         {
             2
         } else {
@@ -91,6 +93,20 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
             at_ms: None,
         });
     }
+    if rank == 35 {
+        // The four peers chat among themselves while the fifth recovers.
+        for requester in 1..plan.accounts.len() {
+            for target in (requester + 1)..plan.accounts.len() {
+                plan.friendships.push(PlanFriendship {
+                    id: format!("cov35-f{requester}-{target}"),
+                    requester: plan.accounts[requester].id.clone(),
+                    target: plan.accounts[target].id.clone(),
+                    method: "invite".into(),
+                    at_ms: None,
+                });
+            }
+        }
+    }
     plan
 }
 
@@ -129,7 +145,10 @@ pub(super) async fn setup(exec: &Arc<Exec>) -> Result<(), String> {
     for account in &exec.plan.accounts {
         online(exec, account, true).await?;
         let mut initial = account.clone();
-        if matches!(exec.plan.coverage[0], 4 | 8 | 17 | 19 | 23 | 31 | 32 | 33) {
+        if matches!(
+            exec.plan.coverage[0],
+            4 | 8 | 17 | 19 | 23 | 31 | 32 | 33 | 36
+        ) {
             initial.devices.truncate(1);
         }
         exec.account_setup(&initial).await;
@@ -171,6 +190,10 @@ pub(super) async fn setup(exec: &Arc<Exec>) -> Result<(), String> {
                 .ok_or("fixture account missing")?
                 .devices
             {
+                // T49 keeps both second slots unpaired until its cases use them.
+                if exec.plan.coverage == [36] && d.ends_with("-d2") {
+                    continue;
+                }
                 if exec.plan.coverage != [17] || d.ends_with("-d1") {
                     wait_contact(exec, d, &peer, "accepted").await?;
                 }
@@ -191,7 +214,7 @@ mod isolation_tests {
     fn ranks_have_disjoint_accounts_and_no_base_actions() {
         let base = crate::orch::plan::generate(&crate::config::Config::default());
         let mut devices = std::collections::BTreeSet::new();
-        for rank in (1..=13).chain(16..=27).chain([30, 31, 32]) {
+        for rank in (1..=13).chain(16..=27).chain([30, 31, 32, 33, 34, 35, 36]) {
             let plan = fixture_plan(&base, rank);
             for device in &plan.devices {
                 assert!(devices.insert(device.id.clone()));
@@ -207,11 +230,11 @@ mod isolation_tests {
     #[test]
     fn round_two_cli_accepts_each_opt_in_rank() {
         use clap::Parser;
-        for rank in (16..=27).chain([30, 31, 32]) {
+        for rank in crate::orch::coverage::COVERAGE_RANKS {
             let args =
                 crate::orch::SwarmArgs::try_parse_from(["swarm", "--coverage", &rank.to_string()])
                     .unwrap();
-            assert_eq!(args.coverage, [rank]);
+            assert_eq!(args.coverage, [*rank]);
         }
     }
     #[test]
@@ -223,6 +246,41 @@ mod isolation_tests {
         let smoke = crate::orch::plan::generate(&crate::config::Config::smoke());
         assert_eq!(fixture_plan(&smoke, 19).accounts.len(), 2);
     }
+    #[test]
+    fn ownership_and_recovery_fixtures_have_the_accounts_their_probes_need() {
+        let full = crate::orch::plan::generate(&crate::config::Config::default());
+        let ownership = fixture_plan(&full, 34);
+        assert_eq!(ownership.accounts.len(), 3);
+        assert!(
+            ownership
+                .accounts
+                .iter()
+                .all(|account| account.devices.len() == 1)
+        );
+        let recovery = fixture_plan(&full, 35);
+        assert_eq!(recovery.accounts.len(), 5);
+        assert!(
+            recovery
+                .accounts
+                .iter()
+                .all(|account| account.devices.len() == 1)
+        );
+        assert_eq!(recovery.friendships.len(), 10);
+    }
+
+    #[test]
+    fn pairing_fixture_has_a_spare_unpaired_slot_on_both_accounts() {
+        let base = crate::orch::plan::generate(&crate::config::Config::default());
+        let plan = fixture_plan(&base, 36);
+        assert_eq!(plan.accounts.len(), 2);
+        assert!(
+            plan.accounts
+                .iter()
+                .all(|account| account.devices.len() == 2)
+        );
+        assert_eq!(plan.friendships.len(), 1);
+    }
+
     #[test]
     fn offline_signup_starts_two_single_devices_with_a_deferred_friendship() {
         let base = crate::orch::plan::generate(&crate::config::Config::default());

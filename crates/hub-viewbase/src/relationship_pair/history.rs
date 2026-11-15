@@ -159,7 +159,7 @@ struct Lane<'a> {
 
 impl Lane<'_> {
     /// The `(lane_seq, previous_event_id)` of a held lane event.
-    fn position(self, id: RelationshipEventId) -> Option<(u16, Option<RelationshipEventId>)> {
+    fn position(self, id: RelationshipEventId) -> Option<(u32, Option<RelationshipEventId>)> {
         self.events
             .get(&id)
             .and_then(|event| event.lane)

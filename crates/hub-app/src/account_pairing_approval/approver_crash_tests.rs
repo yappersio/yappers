@@ -83,7 +83,7 @@ async fn an_approver_crash_after_its_commit_ends_with_the_joiner_holding_the_one
         .await
         .unwrap();
         let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
-        let joiner_task = tokio::spawn(pending.complete());
+        let joiner_task = tokio::spawn(pending.complete_with_match_for_test());
 
         // The approval up to its durable commit of the new device, as `approve_pairing` runs it.
         let node = approver
@@ -111,6 +111,7 @@ async fn an_approver_crash_after_its_commit_ends_with_the_joiner_holding_the_one
             let approval = approver.pairing_approval();
             let received = approval
                 .request_authorization(
+                    crate::pairing_comparison::confirmed_for_test(),
                     node.endpoint(),
                     prepared.destination(),
                     prepared.transcript().clone(),
@@ -120,7 +121,8 @@ async fn an_approver_crash_after_its_commit_ends_with_the_joiner_holding_the_one
             let ceremony = approval.prepare_root_authorization(received).unwrap();
             let authorized = approval
                 .authorize_with_root(approver.unlock_local_root_windows().unwrap(), ceremony)
-                .unwrap();
+                .unwrap()
+                .0;
             approver.activate_local_account().unwrap().unwrap();
             let authority = approver.current_manifest_authority(account_id).unwrap();
             let operation_id = authority
@@ -210,13 +212,13 @@ async fn an_approver_crash_after_its_commit_ends_with_the_joiner_holding_the_one
                 .await
                 .unwrap();
 
-        // Approving the same code again is the same approval, not a reuse of an active device.
-        let again = supervisor
-            .approve_pairing(&qr)
-            .await
-            .expect("re-approving the same joiner keys after the crash");
-        assert_eq!(again.bootstrap.account_id, account_id);
-        assert_eq!(again.bootstrap.device_id, joined_device);
+        // The code was consumed by the durable approval: entering it again is refused, and the
+        // joiner finishes the same session through pairing recovery instead.
+        assert!(matches!(
+            supervisor.approve_pairing_for_test(&qr).await,
+            Err(crate::AccountPairingApprovalError::Approval(error))
+                if matches!(*error, crate::PairingApprovalError::CodeAlreadyUsed)
+        ));
 
         // The joiner finishes the same session and becomes that device.
         let joined = tokio::time::timeout(Duration::from_secs(60), joiner_task)

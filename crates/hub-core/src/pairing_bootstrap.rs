@@ -2,7 +2,9 @@
 
 mod current;
 pub use crate::mailbox::bootstrap::PairingBootstrapAccountRoute;
-pub use current::{PairingBootstrapBundle, derive_pairing_bootstrap_hash};
+pub use current::{
+    PairingBootstrapBundle, PairingBootstrapBundleExt, derive_pairing_bootstrap_hash,
+};
 
 use crate::codec::canonical_body;
 use serde::{Deserialize, Serialize};

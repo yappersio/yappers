@@ -14,8 +14,12 @@ fn the_actual_root_ceremony_persists_the_small_seed_before_releasing_authorizati
         )
         .unwrap();
     f.store.governance().apply_prepared(&delta).unwrap();
-    let prepared =
-        crate::pairing_authorization::prepare_pairing_authorization(&proposal, &f.store).unwrap();
+    let prepared = crate::pairing_authorization::prepare_pairing_authorization(
+        &proposal,
+        &f.store,
+        &crate::pairing_comparison::unchecked_authority(),
+    )
+    .unwrap();
     let password = hub_crypto::VaultPassword::new("root-pairing-mailbox-test");
     let record = hub_crypto::VaultRecord::seal_root_password(
         &f.local.mnemonic,
@@ -32,7 +36,8 @@ fn the_actual_root_ceremony_persists_the_small_seed_before_releasing_authorizati
         &f.store,
         |_| Some(owner_service().public_key()),
     )
-    .unwrap();
+    .unwrap()
+    .0;
     assert!(outcome.changed);
     let fragment = f
         .store
@@ -130,8 +135,12 @@ fn missing_service_pins_leave_slots_pending_without_blocking_root_pairing() {
         )
         .unwrap();
     f.store.governance().apply_prepared(&delta).unwrap();
-    let prepared =
-        crate::pairing_authorization::prepare_pairing_authorization(&proposal, &f.store).unwrap();
+    let prepared = crate::pairing_authorization::prepare_pairing_authorization(
+        &proposal,
+        &f.store,
+        &crate::pairing_comparison::unchecked_authority(),
+    )
+    .unwrap();
     let password = hub_crypto::VaultPassword::new("root-pairing-without-pins-test");
     let record = hub_crypto::VaultRecord::seal_root_password(
         &f.local.mnemonic,
@@ -148,7 +157,8 @@ fn missing_service_pins_leave_slots_pending_without_blocking_root_pairing() {
         &f.store,
         |_| None,
     )
-    .unwrap();
+    .unwrap()
+    .0;
     assert!(outcome.changed);
     let after = f
         .store

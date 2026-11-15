@@ -72,6 +72,52 @@ fn t2_an_accomplice_acceptance_disputes_the_handover_and_nobody_owns() {
     assert_eq!(evaluator.owner(), None);
 }
 
+/// T3: two heirs accept one link's offers without having seen each other,
+/// one of them dated ahead. At NOW only MEMBER's acceptance stands; once
+/// THIRD's falls due the two stand and neither had seen the other, so
+/// ownership is disputed: neither has effect, the Space has no owner, and
+/// the founder does not get it back. Both arrival orders and a fresh
+/// evaluator past that date reach the same verdicts.
+#[test]
+fn t3_a_future_acceptance_by_another_heir_once_due_disputes_in_every_order() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 6303, member_bits());
+    let (member, third) = join_both(&mut story);
+    let to_member = story.offer(0, MEMBER, member, vec![member, third]);
+    let to_third = story.offer(1, THIRD, third, vec![member, third]);
+    let by_member = story.accept_offer(2, to_member, vec![to_member]);
+    let due = NOW_MS + 10 * FUTURE_DATED_MS;
+    let by_third = story.accept_offer_at(4, to_third, vec![to_third], due);
+    let inputs = story.inputs();
+
+    let mut forward = evaluate(&inputs);
+    let mut reversed = inputs.clone();
+    reversed.reverse();
+    let mut backward = evaluate(&reversed);
+    for evaluator in [&forward, &backward] {
+        assert_eq!(
+            verdict(evaluator, by_third),
+            GovernanceVerdict::Pending(GovernanceWait::FutureDated)
+        );
+        effective(evaluator, by_member);
+        assert_eq!(evaluator.owner(), Some(MEMBER));
+    }
+    assert_eq!(verdicts(&forward), verdicts(&backward));
+
+    forward.set_now(due);
+    backward.set_now(due);
+    let mut fresh = GovernanceEvaluator::new(story.room(), due);
+    assert!(fresh.insert(inputs).refused.is_empty());
+    for evaluator in [&forward, &backward, &fresh] {
+        for acceptance in [by_member, by_third] {
+            without_effect(evaluator, acceptance, ScopedRejectReason::OwnershipDisputed);
+        }
+        assert_eq!(evaluator.owner(), None);
+    }
+    assert_eq!(verdicts(&forward), verdicts(&backward));
+    assert_eq!(verdicts(&forward), verdicts(&fresh));
+}
+
 /// T4: an heir that accepts a forged offer after it had seen the handover
 /// is late: its acceptance has no effect and MEMBER stays the owner.
 #[test]

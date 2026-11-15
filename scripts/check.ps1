@@ -6,6 +6,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# Harness builds (the workspace check and `swarm`) compile yappers-swarm's
+# swarm-hooks into hub-desktop; the desktop build guard requires this marker.
+$env:HUB_SWARM_HOOKS_BUILD = "1"
+
 Push-Location (Join-Path $PSScriptRoot "..")
 
 try {

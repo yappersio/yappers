@@ -20,6 +20,7 @@ const pairingCases: ReadonlyArray<{
   pairing: JoinerPairingSnapshot;
   kind:
     | "pairing_waiting"
+    | "pairing_comparing"
     | "pairing_catching_up"
     | "pairing_installing"
     | "pairing_cancelling"
@@ -35,6 +36,18 @@ const pairingCases: ReadonlyArray<{
       expires_at_ms: 4,
     },
     kind: "pairing_waiting",
+  },
+  {
+    pairing: {
+      session_id: "session-a",
+      state: "comparing",
+      words: ["merge", "live", "lumber", "hard"],
+      approver_account_id: "a".repeat(64),
+      approver_display_name: null,
+      expires_at_ms: 4,
+      confirmed: false,
+    },
+    kind: "pairing_comparing",
   },
   { pairing: { session_id: "session-a", state: "catching_up" }, kind: "pairing_catching_up" },
   { pairing: { session_id: "session-a", state: "installing" }, kind: "pairing_installing" },

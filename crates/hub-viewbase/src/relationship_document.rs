@@ -859,7 +859,7 @@ mod tests {
         }
     }
 
-    fn event(sequence: u16) -> SignedRelationshipEvent {
+    fn event(sequence: u32) -> SignedRelationshipEvent {
         event_with_parents(sequence, 0)
     }
 
@@ -892,12 +892,12 @@ mod tests {
         }
     }
 
-    fn event_with_parents(sequence: u16, parent_count: usize) -> SignedRelationshipEvent {
+    fn event_with_parents(sequence: u32, parent_count: usize) -> SignedRelationshipEvent {
         let descriptor = descriptor();
         let parents: Vec<_> = (0..parent_count.max(1))
             .map(|index| {
                 let mut bytes = [0_u8; 32];
-                bytes[..2].copy_from_slice(&sequence.to_be_bytes());
+                bytes[..2].copy_from_slice(&sequence.to_be_bytes()[2..]);
                 bytes[2..4].copy_from_slice(&(index as u16).to_be_bytes());
                 RelationshipEventId::from_bytes(bytes)
             })
@@ -936,11 +936,11 @@ mod tests {
         }
     }
 
-    fn record(sequence: u16) -> RelationshipDocumentRecord {
+    fn record(sequence: u32) -> RelationshipDocumentRecord {
         RelationshipDocumentRecord::relationship_event(&event(sequence)).unwrap()
     }
 
-    fn freeze_record(sequence: u16) -> RelationshipDocumentRecord {
+    fn freeze_record(sequence: u32) -> RelationshipDocumentRecord {
         let event = event(sequence);
         let body = &event.unsigned.id_body;
         let head = RelationshipLaneHead {
@@ -1212,7 +1212,7 @@ mod tests {
         let mut records = (0..MAX_RELATIONSHIP_EVENTS)
             .map(|sequence| {
                 RelationshipDocumentRecord::relationship_event(&event_with_parents(
-                    sequence as u16,
+                    u32::try_from(sequence).unwrap(),
                     parent_count,
                 ))
                 .unwrap()
@@ -1226,7 +1226,7 @@ mod tests {
         assert!(event_bytes >= MAX_RELATIONSHIP_EVENT_BYTES * 9 / 10);
 
         let mut freeze_bytes = 0_usize;
-        for sequence in 0..=u16::MAX {
+        for sequence in 0..=u32::MAX {
             let freeze = freeze_record(sequence);
             let next = freeze_bytes + freeze.value.as_slice().len();
             if next > MAX_RELATIONSHIP_FREEZE_BYTES {

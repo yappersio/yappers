@@ -1266,7 +1266,11 @@ impl<'app> ShortCodes<'app> {
                 .resolve_ticket(ShortCodeLookup::Permanent(&code), now_ms)
                 .await?
         } else {
-            let code = ShortCode::parse(input)?;
+            // The memory-hard record root runs off the async workers.
+            let text = Zeroizing::new(input.to_owned());
+            let code = tokio::task::spawn_blocking(move || ShortCode::parse(&text))
+                .await
+                .map_err(|_| ShortCodeUseError::BindingUnavailable)??;
             registry
                 .resolve_ticket(ShortCodeLookup::Short(&code), now_ms)
                 .await?

@@ -45,7 +45,12 @@ fn ceremony_uses_current_heads_height_and_mailbox_not_stale_pairing_proof() {
     let fixture = Fixture::new();
     let (_directory, store) = fixture.store();
 
-    let ceremony = prepare_pairing_authorization(&fixture.verified, &store).unwrap();
+    let ceremony = prepare_pairing_authorization(
+        &fixture.verified,
+        &store,
+        &crate::pairing_comparison::unchecked_authority(),
+    )
+    .unwrap();
     let prepared =
         authorize_prepared_pairing_device(unlock_root_session(), ceremony, &store).unwrap();
 
@@ -118,13 +123,23 @@ fn wrong_root_and_expired_session_fail_before_authorization() {
     let wrong_vault = wrong_record
         .unlock_root_password(&password, &mut UnlockThrottle::default(), 0)
         .unwrap();
-    let wrong_ceremony = prepare_pairing_authorization(&fixture.verified, &store).unwrap();
+    let wrong_ceremony = prepare_pairing_authorization(
+        &fixture.verified,
+        &store,
+        &crate::pairing_comparison::unchecked_authority(),
+    )
+    .unwrap();
     assert!(matches!(
         authorize_prepared_pairing_device(wrong_vault, wrong_ceremony, &store),
         Err(PairingRootAuthorizationError::WrongRootAccount)
     ));
 
-    let expired_ceremony = prepare_pairing_authorization(&fixture.verified, &store).unwrap();
+    let expired_ceremony = prepare_pairing_authorization(
+        &fixture.verified,
+        &store,
+        &crate::pairing_comparison::unchecked_authority(),
+    )
+    .unwrap();
     assert!(matches!(
         authorize_prepared_with_ttl(
             unlock_root_session(),
@@ -185,7 +200,12 @@ fn pairing_after_five_active_devices_is_authorized_pending() {
     let (_directory, store) = fixture.store();
     authorize_more_devices(&fixture, &store, 5, fixture.current_head, 2);
     assert_eq!(active_devices(&fixture, &store), 7);
-    let ceremony = prepare_pairing_authorization(&fixture.verified, &store).unwrap();
+    let ceremony = prepare_pairing_authorization(
+        &fixture.verified,
+        &store,
+        &crate::pairing_comparison::unchecked_authority(),
+    )
+    .unwrap();
     let pending =
         authorize_prepared_pairing_device(unlock_root_session(), ceremony, &store).unwrap();
     assert_eq!(pending.manifest().id_body.active_devices.len(), 7);
@@ -214,7 +234,11 @@ fn wire_capacity_is_refused_before_root_unlock_and_revocation_frees_a_slot() {
     );
     assert_eq!(active_devices(&fixture, &store), ACTIVE_DEVICES);
     assert!(matches!(
-        prepare_pairing_authorization(&fixture.verified, &store),
+        prepare_pairing_authorization(
+            &fixture.verified,
+            &store,
+            &crate::pairing_comparison::unchecked_authority()
+        ),
         Err(PairingRootAuthorizationError::DeviceLimitReached {
             active: ACTIVE_DEVICES,
             limit: ACTIVE_DEVICES
@@ -232,7 +256,12 @@ fn wire_capacity_is_refused_before_root_unlock_and_revocation_frees_a_slot() {
         )
         .unwrap();
     store.governance().append(&revoke, &[head]).unwrap();
-    let ceremony = prepare_pairing_authorization(&fixture.verified, &store).unwrap();
+    let ceremony = prepare_pairing_authorization(
+        &fixture.verified,
+        &store,
+        &crate::pairing_comparison::unchecked_authority(),
+    )
+    .unwrap();
     let pending =
         authorize_prepared_pairing_device(unlock_root_session(), ceremony, &store).unwrap();
     assert_eq!(
@@ -252,10 +281,20 @@ fn pending_reserves_wire_capacity_and_its_exact_replay_needs_no_extra_slot() {
         fixture.current_head,
         2,
     );
-    let ceremony = prepare_pairing_authorization(&fixture.verified, &store).unwrap();
+    let ceremony = prepare_pairing_authorization(
+        &fixture.verified,
+        &store,
+        &crate::pairing_comparison::unchecked_authority(),
+    )
+    .unwrap();
     let first = authorize_prepared_pairing_device(unlock_root_session(), ceremony, &store).unwrap();
     assert_eq!(active_devices(&fixture, &store), ACTIVE_DEVICES - 1);
-    let replay = prepare_pairing_authorization(&fixture.verified, &store).unwrap();
+    let replay = prepare_pairing_authorization(
+        &fixture.verified,
+        &store,
+        &crate::pairing_comparison::unchecked_authority(),
+    )
+    .unwrap();
     let replayed =
         authorize_prepared_pairing_device(unlock_root_session(), replay, &store).unwrap();
     assert_eq!(replayed.operation(), first.operation());
@@ -268,7 +307,11 @@ fn pending_reserves_wire_capacity_and_its_exact_replay_needs_no_extra_slot() {
     let proposal = create_pairing_authorization_proposal(&other, &transcript, None).unwrap();
     let verified = verify_pairing_authorization_proposal(&proposal, &transcript).unwrap();
     assert!(matches!(
-        prepare_pairing_authorization(&verified, &store),
+        prepare_pairing_authorization(
+            &verified,
+            &store,
+            &crate::pairing_comparison::unchecked_authority()
+        ),
         Err(PairingRootAuthorizationError::DeviceLimitReached {
             active: ACTIVE_DEVICES,
             limit: ACTIVE_DEVICES
@@ -286,7 +329,12 @@ fn current_active_identity_reuse_is_rejected() {
         create_pairing_authorization_proposal(&fixture.new_device, &transcript, None).unwrap();
     let verified = verify_pairing_authorization_proposal(&proposal, &transcript).unwrap();
 
-    let ceremony = prepare_pairing_authorization(&verified, &store).unwrap();
+    let ceremony = prepare_pairing_authorization(
+        &verified,
+        &store,
+        &crate::pairing_comparison::unchecked_authority(),
+    )
+    .unwrap();
     let result = authorize_prepared_pairing_device(unlock_root_session(), ceremony, &store);
     assert!(matches!(
         result,
@@ -298,7 +346,12 @@ fn current_active_identity_reuse_is_rejected() {
 fn exact_authorization_replay_is_idempotent() {
     let fixture = Fixture::new();
     let (_directory, store) = fixture.store();
-    let first_ceremony = prepare_pairing_authorization(&fixture.verified, &store).unwrap();
+    let first_ceremony = prepare_pairing_authorization(
+        &fixture.verified,
+        &store,
+        &crate::pairing_comparison::unchecked_authority(),
+    )
+    .unwrap();
     let first =
         authorize_prepared_pairing_device(unlock_root_session(), first_ceremony, &store).unwrap();
     let frontier = store
@@ -306,7 +359,12 @@ fn exact_authorization_replay_is_idempotent() {
         .frontier(fixture.root.account_id())
         .unwrap();
 
-    let replay_ceremony = prepare_pairing_authorization(&fixture.verified, &store).unwrap();
+    let replay_ceremony = prepare_pairing_authorization(
+        &fixture.verified,
+        &store,
+        &crate::pairing_comparison::unchecked_authority(),
+    )
+    .unwrap();
     let replay =
         authorize_prepared_pairing_device(unlock_root_session(), replay_ceremony, &store).unwrap();
 
@@ -325,9 +383,19 @@ fn exact_authorization_replay_is_idempotent() {
 fn durable_frontier_race_rejects_prepared_authorization() {
     let fixture = Fixture::new();
     let (_directory, store) = fixture.store();
-    let first_ceremony = prepare_pairing_authorization(&fixture.verified, &store).unwrap();
+    let first_ceremony = prepare_pairing_authorization(
+        &fixture.verified,
+        &store,
+        &crate::pairing_comparison::unchecked_authority(),
+    )
+    .unwrap();
     authorize_prepared_pairing_device(unlock_root_session(), first_ceremony, &store).unwrap();
-    let ceremony = prepare_pairing_authorization(&fixture.verified, &store).unwrap();
+    let ceremony = prepare_pairing_authorization(
+        &fixture.verified,
+        &store,
+        &crate::pairing_comparison::unchecked_authority(),
+    )
+    .unwrap();
     let frontier = store
         .governance()
         .frontier(fixture.root.account_id())
@@ -416,7 +484,12 @@ fn manifest_authority_mismatch_rolls_back_governance_append() {
 fn authorization_and_manifest_survive_restart_together() {
     let fixture = Fixture::new();
     let (directory, store) = fixture.store();
-    let ceremony = prepare_pairing_authorization(&fixture.verified, &store).unwrap();
+    let ceremony = prepare_pairing_authorization(
+        &fixture.verified,
+        &store,
+        &crate::pairing_comparison::unchecked_authority(),
+    )
+    .unwrap();
     let output =
         authorize_prepared_pairing_device(unlock_root_session(), ceremony, &store).unwrap();
     let operation_id = output.operation().unsigned.governance_op_id;
@@ -617,7 +690,12 @@ pub(crate) fn unlock_root_session() -> hub_crypto::RootVaultSession {
 fn pending_authorization_survives_reopen_and_never_grants_manifest_membership() {
     let fixture = Fixture::new();
     let (directory, store) = fixture.store();
-    let ceremony = prepare_pairing_authorization(&fixture.verified, &store).unwrap();
+    let ceremony = prepare_pairing_authorization(
+        &fixture.verified,
+        &store,
+        &crate::pairing_comparison::unchecked_authority(),
+    )
+    .unwrap();
     let output =
         authorize_prepared_pairing_device(unlock_root_session(), ceremony, &store).unwrap();
     let expected = output.manifest().clone();
@@ -663,7 +741,12 @@ fn activation_closure_is_sorted_before_commit_even_when_activation_id_is_not_las
     use hub_core::{governance::DeviceActivatedPayload, pairing_bootstrap::PairingBootstrapHash};
     let fixture = Fixture::new();
     let (_directory, store) = fixture.store();
-    let ceremony = prepare_pairing_authorization(&fixture.verified, &store).unwrap();
+    let ceremony = prepare_pairing_authorization(
+        &fixture.verified,
+        &store,
+        &crate::pairing_comparison::unchecked_authority(),
+    )
+    .unwrap();
     let pending =
         authorize_prepared_pairing_device(unlock_root_session(), ceremony, &store).unwrap();
     let largest_id = pending

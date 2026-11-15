@@ -4,11 +4,20 @@ use std::fmt;
 
 use ed25519_dalek::SigningKey;
 use hub_core::ids::IrohEndpointId;
-use zeroize::Zeroizing;
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::{EntropySource, error::EntropyError};
 
 pub struct IrohEndpointSecret(Zeroizing<[u8; 32]>);
+
+// The only field is a Zeroizing buffer, which wipes it on drop.
+impl ZeroizeOnDrop for IrohEndpointSecret {}
+
+// The real field type: zeroize's own Zeroizing buffer, which implements the marker.
+const _: fn() = || {
+    fn zeroizes_on_drop<T: ZeroizeOnDrop>() {}
+    zeroizes_on_drop::<Zeroizing<[u8; 32]>>();
+};
 
 impl IrohEndpointSecret {
     pub fn generate(entropy: &mut impl EntropySource) -> Result<Self, EntropyError> {

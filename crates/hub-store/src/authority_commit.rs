@@ -29,8 +29,8 @@ use crate::{
         prepare_governance_writer_manifest_transition_in_read,
     },
     relationship::{
-        apply_document_usage, keys, persist_usage, quarantine, read_account_usage,
-        read_directory_usage, reservation,
+        apply_document_usage, keys, persist_usage, read_account_usage, read_directory_usage,
+        reservation,
     },
     schema,
 };
@@ -111,8 +111,6 @@ impl Store {
         apply_checked_writer_manifest_transition_in_write(checked_writer)?;
 
         if !input.relationship_publications.is_empty() {
-            quarantine::ensure_empty_frontier(&write, account_id)?;
-            let quarantine_frontier = quarantine::validate_frontier_in_write(&write, account_id)?;
             let mut account_usage = read_account_usage(&write, account_id)?;
             let mut directory_usage = read_directory_usage(&write)?;
             let mut revisions = BTreeMap::new();
@@ -130,7 +128,6 @@ impl Store {
                 *offset += 1;
             }
             persist_usage(&write, &account_usage, &directory_usage)?;
-            quarantine::advance_frontier(&write, quarantine_frontier)?;
         }
         crate::account_evidence::touch_in_write(&write, account_id)?;
         write.commit()?;

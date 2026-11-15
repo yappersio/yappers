@@ -3,8 +3,7 @@
 use super::*;
 use crate::mailbox::test_support::TestAccount;
 use hub_core::{
-    account_view::*, bounded::BoundedVec, document::SyncDocumentDescriptor,
-    relationship_store::RelationshipQuarantineFrontier, wire::WireVersion,
+    account_view::*, bounded::BoundedVec, document::SyncDocumentDescriptor, wire::WireVersion,
 };
 use hub_viewbase::*;
 
@@ -59,7 +58,6 @@ fn view(count: usize) -> (ValidatedAccountViewCheckpoint, AccountId) {
             request: &request,
             governance: Some(closure.complete_governance()),
             manifests: closure.manifest_catalog(),
-            quarantine: RelationshipLaneQuarantine::default(),
         });
         assert!(matches!(node.status(), RelationshipRequestStatus::Accepted));
         let local_direction = reduce_relationship_direction(RelationshipDirectionInput {
@@ -67,7 +65,6 @@ fn view(count: usize) -> (ValidatedAccountViewCheckpoint, AccountId) {
             peer_account: peer.account(),
             requests: &[],
             lanes: &[],
-            quarantine: RelationshipDirectionQuarantine::default(),
         })
         .unwrap();
         let peer_direction = reduce_relationship_direction(RelationshipDirectionInput {
@@ -75,7 +72,6 @@ fn view(count: usize) -> (ValidatedAccountViewCheckpoint, AccountId) {
             peer_account: local,
             requests: &[node],
             lanes: &[],
-            quarantine: RelationshipDirectionQuarantine::default(),
         })
         .unwrap();
         let pair = reduce_relationship_pair(RelationshipPairInput {
@@ -141,7 +137,6 @@ fn view(count: usize) -> (ValidatedAccountViewCheckpoint, AccountId) {
             )
             .unwrap(),
             source_heads: base.snapshot().id_body.source_heads.clone(),
-            quarantine: RelationshipQuarantineFrontier::empty(local).unwrap(),
             documents: BoundedVec::new(document_frontiers).unwrap(),
             peer_governance: BoundedVec::new(peer_frontiers).unwrap(),
         },

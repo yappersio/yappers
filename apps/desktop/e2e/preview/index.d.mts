@@ -206,6 +206,8 @@ export interface PreviewInstallOptions {
   voiceIdle?: boolean;
   /** The recovery world this entry starts from; absent means no old data. */
   salvage?: SalvageWorld;
+  /** The approver's T49 comparison state the fixture starts its next approval in. */
+  pairingApproval?: "waiting" | "confirmed";
 }
 
 /** Installs the mocked backend in the page; answers the scenario's default route. */
@@ -226,6 +228,8 @@ export interface ScenarioCatalogueEntry {
   readonly voiceIdle?: boolean;
   /** The recovery world this entry starts from (`salvage-backend.mjs`); absent means no old data. */
   readonly salvage?: SalvageWorld;
+  /** The approver's T49 comparison state the fixture starts its next approval in. */
+  readonly pairingApproval?: "waiting" | "confirmed";
   /** The steps `run()` performs by default, unless `?run=` names one of `runs` instead. */
   readonly steps?: readonly PreviewStep[];
   readonly runs?: Readonly<Record<string, readonly PreviewStep[]>>;
