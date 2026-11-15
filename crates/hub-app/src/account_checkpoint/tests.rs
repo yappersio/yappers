@@ -8,7 +8,10 @@ use hub_core::{
     account_state_export::ExportPreferences,
     bounded::{BoundedString, BoundedVec},
     codec::decode_canonical_body,
-    domain::{ProfileSet, SpaceDirectoryJoined},
+    domain::{
+        AccountCheckpointCoveredHead, ProfileSet, SpaceDirectoryJoined,
+        derive_account_checkpoint_current_digest,
+    },
     governance::{GovernanceEnvelope, GovernanceRefs},
     ids::{AccountId, DeviceId, IrohEndpointId, RoomId, RoomOperationId},
 };
@@ -49,6 +52,17 @@ const PATIENT: RotationPolicy = RotationPolicy {
 };
 
 const NOW: u64 = 1_000;
+
+/// The canonical account-operation payload of a checkpoint body, assembled without this build's
+/// selected-body validation so a critical field it does not know can be tested.
+fn checkpoint_payload(body: Vec<u8>) -> Vec<u8> {
+    let mut payload = postcard::to_allocvec(&WireVersion::new()).unwrap();
+    payload.extend(postcard::to_allocvec(&AccountOperationKind::ACCOUNT_CHECKPOINT).unwrap());
+    payload
+        .extend(postcard::to_allocvec(&OperationCausalParents::new(Vec::new()).unwrap()).unwrap());
+    payload.extend(postcard::to_allocvec(&AccountOperationBody::new(body).unwrap()).unwrap());
+    payload
+}
 
 struct Fixture {
     directory: tempfile::TempDir,
@@ -343,6 +357,38 @@ impl Fixture {
         operation
     }
 
+    /// Signs the sibling's next operation with raw account-operation payload bytes.
+    fn sibling_payload_operation(
+        &self,
+        sibling: &mut Sibling,
+        generation: u32,
+        payload: Vec<u8>,
+    ) -> SignedOp {
+        let manifest = self
+            .app()
+            .current_manifest_authority(self.account_id)
+            .unwrap()
+            .manifest()
+            .manifest_id;
+        let descriptor =
+            AccountDocumentDescriptor::account_core_generation(self.account_id, generation)
+                .unwrap();
+        let operation = build_operation_with_payload(
+            &sibling.key,
+            manifest,
+            &descriptor,
+            sibling.head,
+            payload,
+            NOW,
+        )
+        .unwrap();
+        sibling.head = Some(SourceHead {
+            source_seq: operation.unsigned.id_body.source_seq,
+            operation_id: operation.unsigned.operation_id,
+        });
+        operation
+    }
+
     /// Delivers `operations` into account-core `generation`, as device sync would.
     fn deliver(&self, generation: u32, operations: &[SignedOp]) {
         let descriptor =
@@ -362,7 +408,7 @@ impl Fixture {
         assert_eq!(merge.refused, 0);
     }
 
-    fn declare_sibling(&self, sibling: &mut Sibling) {
+    fn declare_sibling(&self, sibling: &mut Sibling) -> SignedOp {
         let declaration = self.sibling_operation(
             sibling,
             1,
@@ -374,7 +420,8 @@ impl Fixture {
             })
             .unwrap(),
         );
-        self.deliver(1, &[declaration]);
+        self.deliver(1, std::slice::from_ref(&declaration));
+        declaration
     }
 
     /// The sibling's rotation of the account as this store holds it now: its checkpoint, the
@@ -634,6 +681,422 @@ fn rotation_skips_a_held_container_and_stays_inside_the_window() {
             .core_generation(),
         4,
         "generations two and three are held, so four is the first free one"
+    );
+}
+
+/// Forward compatibility: a sibling checkpoint carrying a critical extension field this build
+/// cannot read is a loud diagnostic that blocks rotation, and the checkpoint below stays applied.
+#[test]
+fn a_device_does_not_rotate_past_a_checkpoint_it_cannot_read() {
+    let fixture = Fixture::new("al6-unreadable-checkpoint");
+    let mut sibling = fixture.authorize_sibling();
+    fixture.declare_sibling(&mut sibling);
+    let unlocked = fixture.unlock();
+    let device = unlocked.signing_device();
+    fixture.edit(device, "one");
+    fixture.edit(device, "two");
+    fixture.edit(device, "three");
+    let applied = fixture
+        .maintain(device)
+        .rotated
+        .expect("the first rotation is due");
+
+    let prepared = fixture.prepared();
+    let (mut unreadable, _) = prepare_rotating_account_checkpoint(
+        prepared.applied_checkpoint.as_ref(),
+        &prepared.sources,
+        &prepared.base.profile().heads,
+    )
+    .unwrap();
+    unreadable.ext = Default::default();
+    let mut body = encode_canonical_body(&unreadable).unwrap();
+    body.extend([0x02, 0x03, 0x00]);
+    let unreadable = fixture.sibling_payload_operation(&mut sibling, 3, checkpoint_payload(body));
+    fixture.deliver(3, std::slice::from_ref(&unreadable));
+    // A rotation would be due without the unreadable checkpoint: two events supersede the applied
+    // one even for the manifest's second-ranked device.
+    fixture.edit(device, "four");
+    fixture.edit(device, "five");
+
+    let prepared = fixture.prepared();
+    assert!(
+        prepared
+            .rotation_diagnostics
+            .iter()
+            .any(|diagnostic| matches!(
+                diagnostic,
+                RotationDiagnostic::UnknownToThisBuild { checkpoint }
+                    if *checkpoint == unreadable.unsigned.operation_id
+            ))
+    );
+    let report = fixture.maintain(device);
+    assert_eq!(report.rotated, None);
+    assert_eq!(
+        report.diagnostic,
+        Some(AccountCheckpointDiagnostic::CheckpointUnknownToThisBuild)
+    );
+    assert_eq!(
+        fixture
+            .prepared()
+            .applied_checkpoint
+            .as_ref()
+            .unwrap()
+            .operation_id(),
+        applied
+    );
+    assert_eq!(
+        fixture.core_generations(),
+        vec![1, 2, 3],
+        "no generation opens past the unreadable checkpoint"
+    );
+
+    // Once the unreadable checkpoint's author leaves the current manifest, the diagnostic is gone
+    // and this device writes the next rotation past the held generation.
+    fixture.revoke(&sibling, &unreadable);
+    let prepared = fixture.prepared();
+    assert!(
+        !prepared
+            .rotation_diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, RotationDiagnostic::UnknownToThisBuild { .. })),
+        "a removed author's unreadable checkpoint is a silent skip"
+    );
+    assert_eq!(
+        prepared.applied_checkpoint.as_ref().unwrap().operation_id(),
+        applied,
+        "the lower checkpoint still applies"
+    );
+    assert!(
+        !fixture.core_generations().contains(&4),
+        "the held generation is still the newest one"
+    );
+
+    let report = fixture.maintain(device);
+    let rotated = report
+        .rotated
+        .expect("the next rotation is written after the author is removed");
+    assert_eq!(report.diagnostic, None);
+    let prepared = fixture.prepared();
+    assert_eq!(
+        prepared.applied_checkpoint.as_ref().unwrap().operation_id(),
+        rotated,
+        "the next rotation applies"
+    );
+    assert_eq!(
+        prepared
+            .applied_checkpoint
+            .as_ref()
+            .unwrap()
+            .core_generation(),
+        4,
+        "the held unreadable container makes four the next free generation"
+    );
+}
+
+/// AP-5 coverage lifetime: an unreadable checkpoint whose author a revocation froze out is a
+/// silent skip, so one compromised device cannot block its siblings' rotation.
+#[test]
+fn a_frozen_out_author_does_not_block_rotation_with_an_unreadable_checkpoint() {
+    let fixture = Fixture::new("al6-frozen-unreadable-checkpoint");
+    let mut sibling = fixture.authorize_sibling();
+    let declaration = fixture.declare_sibling(&mut sibling);
+    let unlocked = fixture.unlock();
+    let device = unlocked.signing_device();
+    fixture.edit(device, "one");
+    fixture.edit(device, "two");
+    fixture.edit(device, "three");
+    fixture
+        .maintain(device)
+        .rotated
+        .expect("the first rotation is due");
+
+    let prepared = fixture.prepared();
+    let (mut unreadable, _) = prepare_rotating_account_checkpoint(
+        prepared.applied_checkpoint.as_ref(),
+        &prepared.sources,
+        &prepared.base.profile().heads,
+    )
+    .unwrap();
+    unreadable.ext = Default::default();
+    let mut body = encode_canonical_body(&unreadable).unwrap();
+    body.extend([0x02, 0x03, 0x00]);
+    fixture.sibling_payload_operation(&mut sibling, 3, checkpoint_payload(body));
+
+    // Freeze the sibling at its declaration: the unreadable checkpoint above it is FreezeExcluded
+    // and the current manifest no longer lists the author.
+    fixture.revoke(&sibling, &declaration);
+    let prepared = fixture.prepared();
+    assert!(
+        !prepared
+            .rotation_diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, RotationDiagnostic::UnknownToThisBuild { .. })),
+        "a frozen-out author's unreadable checkpoint is a silent skip"
+    );
+    fixture.edit(device, "four");
+    fixture.edit(device, "five");
+    let report = fixture.maintain(device);
+    assert_eq!(report.diagnostic, None);
+    let rotated = report
+        .rotated
+        .expect("the frozen-out checkpoint does not block the next rotation");
+    assert_eq!(
+        fixture
+            .prepared()
+            .applied_checkpoint
+            .as_ref()
+            .unwrap()
+            .operation_id(),
+        rotated
+    );
+}
+
+/// AP-5 coverage lifetime: only an unknown critical field is loud. A truncated checkpoint body and
+/// a non-canonical encoding stay silent skips and do not stop the next rotation.
+#[test]
+fn a_malformed_checkpoint_body_does_not_stop_rotation() {
+    let fixture = Fixture::new("al6-malformed-checkpoint");
+    let mut sibling = fixture.authorize_sibling();
+    fixture.declare_sibling(&mut sibling);
+    let unlocked = fixture.unlock();
+    let device = unlocked.signing_device();
+    fixture.edit(device, "one");
+    fixture.edit(device, "two");
+    let head = fixture.edit(device, "three");
+    fixture
+        .maintain(device)
+        .rotated
+        .expect("the first rotation is due");
+
+    let prepared = fixture.prepared();
+    let (checkpoint, _) = prepare_rotating_account_checkpoint(
+        prepared.applied_checkpoint.as_ref(),
+        &prepared.sources,
+        &prepared.base.profile().heads,
+    )
+    .unwrap();
+    let mut truncated = encode_canonical_body(&checkpoint).unwrap();
+    truncated.pop();
+    let truncated =
+        fixture.sibling_payload_operation(&mut sibling, 3, checkpoint_payload(truncated));
+
+    let minimal = AccountCheckpoint {
+        version: WireVersion::new(),
+        previous: None,
+        covered: BoundedVec::new(vec![AccountCheckpointCoveredHead {
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            source_seq: 3,
+            operation_id: head,
+        }])
+        .unwrap(),
+        current_count: 0,
+        current_digest: derive_account_checkpoint_current_digest(&BTreeSet::new()),
+        ext: Default::default(),
+    };
+    let mut noncanonical = encode_canonical_body(&minimal).unwrap();
+    assert_eq!(noncanonical[2], 0x01, "the one-head length prefix");
+    noncanonical.splice(2..3, [0x81, 0x00]);
+    assert!(matches!(
+        decode_canonical_body::<AccountCheckpoint>(&noncanonical),
+        Err(hub_core::codec::CanonicalWireError::NonCanonical)
+    ));
+    let noncanonical =
+        fixture.sibling_payload_operation(&mut sibling, 3, checkpoint_payload(noncanonical));
+    fixture.deliver(3, &[truncated, noncanonical]);
+    fixture.edit(device, "seven");
+    fixture.edit(device, "eight");
+    fixture.edit(device, "nine");
+
+    let prepared = fixture.prepared();
+    assert!(
+        !prepared
+            .rotation_diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, RotationDiagnostic::UnknownToThisBuild { .. })),
+        "malformed checkpoint bodies are not unreadable checkpoints"
+    );
+    let report = fixture.maintain(device);
+    assert_eq!(report.diagnostic, None);
+    let rotated = report
+        .rotated
+        .expect("a malformed checkpoint body does not stop the next rotation");
+    assert_eq!(
+        fixture
+            .prepared()
+            .applied_checkpoint
+            .as_ref()
+            .unwrap()
+            .operation_id(),
+        rotated
+    );
+}
+
+/// Forward compatibility: a device holding only the rotation containers still reports an active
+/// sibling's unreadable checkpoint, even though its copy of the author's chain does not start at
+/// source sequence one. The lower checkpoint stays applied.
+#[test]
+fn a_device_holding_only_the_rotation_containers_reports_an_unreadable_checkpoint() {
+    let fixture = Fixture::new("al6-unreadable-rotation-only");
+    let mut sibling = fixture.authorize_sibling();
+    fixture.declare_sibling(&mut sibling);
+    let features = encode_canonical_body(&DeviceFeatures {
+        version: WireVersion::new(),
+        features: 0,
+        ext: Default::default(),
+    })
+    .unwrap();
+    for _ in 0..2 {
+        let operation = fixture.sibling_operation(
+            &mut sibling,
+            1,
+            AccountOperationKind::DEVICE_FEATURES,
+            features.clone(),
+        );
+        fixture.deliver(1, std::slice::from_ref(&operation));
+    }
+    let unlocked = fixture.unlock();
+    let device = unlocked.signing_device();
+    fixture.edit(device, "one");
+    fixture.edit(device, "two");
+    fixture.edit(device, "three");
+    let applied = fixture
+        .maintain(device)
+        .rotated
+        .expect("the first rotation is due");
+
+    let prepared = fixture.prepared();
+    let (mut unreadable, _) = prepare_rotating_account_checkpoint(
+        prepared.applied_checkpoint.as_ref(),
+        &prepared.sources,
+        &prepared.base.profile().heads,
+    )
+    .unwrap();
+    unreadable.ext = Default::default();
+    let mut body = encode_canonical_body(&unreadable).unwrap();
+    body.extend([0x02, 0x03, 0x00]);
+    let unreadable = fixture.sibling_payload_operation(&mut sibling, 3, checkpoint_payload(body));
+
+    // A second store seeded with the same identity receives only the two containers; the
+    // sibling's first two operations stay in the source store's generation one.
+    let recipient = fixture.empty_backup_recipient("al6-unreadable-rotation-only-recipient");
+    let generation_two =
+        AccountDocumentDescriptor::account_core_generation(fixture.account_id, 2).unwrap();
+    let bytes = fixture
+        .app()
+        .store()
+        .documents()
+        .get(fixture.account_id, generation_two.document_id)
+        .unwrap()
+        .unwrap()
+        .bytes;
+    let (extracted, _) =
+        SignedOpDocument::extract_saved(generation_two, &bytes, DocumentLimits::production())
+            .unwrap();
+    recipient.deliver(2, &extracted.operations);
+    recipient.deliver(3, std::slice::from_ref(&unreadable));
+    assert_eq!(
+        recipient.core_generations(),
+        vec![2, 3],
+        "the recipient holds only the rotation containers"
+    );
+
+    let prepared = recipient.prepared();
+    assert!(
+        prepared
+            .rotation_diagnostics
+            .iter()
+            .any(|diagnostic| matches!(
+                diagnostic,
+                RotationDiagnostic::UnknownToThisBuild { checkpoint }
+                    if *checkpoint == unreadable.unsigned.operation_id
+            )),
+        "the active sibling's unreadable checkpoint is reported from the containers alone"
+    );
+    assert_eq!(
+        prepared.applied_checkpoint.as_ref().unwrap().operation_id(),
+        applied,
+        "the lower checkpoint stays applied"
+    );
+}
+
+/// Forward compatibility: the acceptance half on its own. An unreadable checkpoint whose author
+/// stays active but whose final source does not accept the operation is a silent skip.
+#[test]
+fn an_active_authors_unaccepted_unreadable_checkpoint_is_silent() {
+    let fixture = Fixture::new("al6-unreadable-unaccepted");
+    let mut sibling = fixture.authorize_sibling();
+    fixture.declare_sibling(&mut sibling);
+    let unlocked = fixture.unlock();
+    let device = unlocked.signing_device();
+    fixture.edit(device, "one");
+    fixture.edit(device, "two");
+    fixture.edit(device, "three");
+    let applied = fixture
+        .maintain(device)
+        .rotated
+        .expect("the first rotation is due");
+
+    let prepared = fixture.prepared();
+    let (mut unreadable, _) = prepare_rotating_account_checkpoint(
+        prepared.applied_checkpoint.as_ref(),
+        &prepared.sources,
+        &prepared.base.profile().heads,
+    )
+    .unwrap();
+    unreadable.ext = Default::default();
+    let mut body = encode_canonical_body(&unreadable).unwrap();
+    body.extend([0x02, 0x03, 0x00]);
+    // A gap above the lower checkpoint's covered head: no checkpoint vouches for the missing
+    // predecessor, so the author's final source buffers the operation.
+    let descriptor =
+        AccountDocumentDescriptor::account_core_generation(fixture.account_id, 3).unwrap();
+    let manifest = fixture
+        .app()
+        .current_manifest_authority(fixture.account_id)
+        .unwrap()
+        .manifest()
+        .manifest_id;
+    let unreadable = build_operation_with_payload(
+        &sibling.key,
+        manifest,
+        &descriptor,
+        Some(SourceHead {
+            source_seq: 8,
+            operation_id: OperationId::from_bytes([0x99; 32]),
+        }),
+        checkpoint_payload(body),
+        NOW,
+    )
+    .unwrap();
+    fixture.deliver(3, std::slice::from_ref(&unreadable));
+
+    let prepared = fixture.prepared();
+    assert!(
+        !prepared
+            .rotation_diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, RotationDiagnostic::UnknownToThisBuild { .. })),
+        "an operation the author's final source does not accept is a silent skip"
+    );
+    assert_eq!(
+        prepared.applied_checkpoint.as_ref().unwrap().operation_id(),
+        applied,
+        "the lower checkpoint stays applied"
+    );
+    assert!(
+        fixture
+            .app()
+            .current_manifest_authority(fixture.account_id)
+            .unwrap()
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|entry| entry.device_id == sibling.key.device_id()
+                && entry.device_generation == sibling.key.generation()),
+        "the fixture keeps the author active"
     );
 }
 
