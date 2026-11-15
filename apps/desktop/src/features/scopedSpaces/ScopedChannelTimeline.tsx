@@ -117,7 +117,6 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   spaceId,
   channelId,
   channelName,
-  channels = [],
   onOpenChannel,
   localAccountId,
   localName,
@@ -332,7 +331,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   );
 
   return (
-    <ChannelMentionProvider channels={channels} onOpen={onOpenChannel}>
+    <ChannelMentionProvider onOpen={onOpenChannel}>
     <MentionEnvironmentProvider names={mentionNames} selfNames={mentionSelf}>
       <HubTimeline
         groups={groups}

@@ -16,6 +16,8 @@ import { useMemo, type ReactNode } from "react";
 import { mentionsAny } from "../../app/notifications/mentions";
 import { MessageMarkup } from "../../shared/ui/composite/messageMarkup/MessageMarkup";
 import { collectLinks, isOnlyAtom } from "../../shared/ui/composite/messageMarkup/markupText";
+import type { MessageTextReference } from "../../shared/ui/composite/messageMarkup/messageReferences";
+import { useI18n } from "../../i18n/I18nProvider";
 
 import { planEmbeds } from "./embedModel";
 import { LinkEmbed } from "./LinkEmbed";
@@ -41,11 +43,13 @@ export function useMessageBody(
   text: string | null,
   accountId: string,
   plain = false,
+  references: readonly MessageTextReference[] = [],
 ): MessageBodyParts {
   const openLink = useLinkOpener(accountId);
   const { directory, selfNames } = useMentionEnvironment();
   const channels = useChannelMentionEnvironment();
   const previews = usePreviewsEnabled();
+  const { messages } = useI18n();
   const document = useMemo(
     () => (text === null || plain ? [] : messageMarkup.parse(text)),
     [plain, text],
@@ -79,14 +83,16 @@ export function useMessageBody(
       <MessageMarkup
         document={document}
         mentions={mentions}
-        channels={channels.directory.longest === 0 ? null : channels.directory}
+        references={references}
+        unknownChannelLabel={messages.messageBody.unknownChannelChip}
+        unknownChannelAccessibleLabel={messages.messageBody.unknownChannelLabel}
         onOpenChannel={channels.open}
         onOpenLink={(link) => void openLink(link.href, link.text)}
         renderAtom={(atom) => <SpaceLinkChip atom={atom} />}
         trailing={trailing}
       />
     );
-  }, [alone, channels, directory, document, openLink, plain, text]);
+  }, [alone, channels, directory, document, messages.messageBody, openLink, plain, references, text]);
 
   const embeds = useMemo(
     () =>

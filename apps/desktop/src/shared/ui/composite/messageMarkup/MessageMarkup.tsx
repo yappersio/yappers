@@ -5,6 +5,9 @@
 // stays selectable (the row's body sets `data-selectable`), and a paragraph keeps its line breaks
 // (the body's `white-space`).
 //
+// #220: a `#channel`, `@person` or `@role` chip is drawn from the message's references, never by
+// matching a name at render time. The spans are UTF-16 units of this same shown text.
+//
 // An address is a real link (focusable, named by its own text) that never navigates by itself: a
 // press asks the owner (`onOpenLink`), which asks the reader first. What follows the last line of
 // text in the row (the edited marker, the inline delivery tick) is `trailing`, drawn inside the
@@ -20,16 +23,19 @@ import { MarkupCodeBlock } from "./MarkupCodeBlock";
 import { MarkupSpoiler } from "./MarkupSpoiler";
 import type { AtomNode, LinkNode } from "./markupText";
 import { findMentions, type MentionDirectory } from "./mentionMatch";
-import { findChannelMentions, type ChannelMentionDirectory } from "./channelMention";
+import { referencesIn, type MessageTextReference } from "./messageReferences";
 
 export interface MessageMarkupProps {
   document: MarkupDocument;
   /** The names a "@name" draws as a pill; without it every "@name" is text. */
   mentions?: MentionDirectory | null;
-  /** The channels a "#name" draws as a chip; without it every "#name" is text. */
-  channels?: ChannelMentionDirectory | null;
+  /** #220: the message's references, spans of its shown text. */
+  references?: readonly MessageTextReference[];
   /** Opens a channel chip. */
   onOpenChannel?(channelId: string): void;
+  /** The neutral chip's text and accessible name (copy). */
+  unknownChannelLabel?: string;
+  unknownChannelAccessibleLabel?: string;
   /** An address was pressed. */
   onOpenLink(link: LinkNode): void;
   /** How an atom draws; without it, as its text. */
@@ -40,29 +46,33 @@ export interface MessageMarkupProps {
 
 interface Environment {
   mentions: MentionDirectory | null;
-  channels: ChannelMentionDirectory | null;
+  references: readonly MessageTextReference[];
   onOpenChannel: ((channelId: string) => void) | undefined;
+  unknownChannelLabel: string;
+  unknownChannelAccessibleLabel: string;
   onOpenLink(link: LinkNode): void;
   renderAtom: ((atom: AtomNode) => ReactNode) | undefined;
 }
 
 type TextSpan =
   | { start: number; end: number; kind: "mention"; self: boolean }
-  | { start: number; end: number; kind: "channel"; channelId: string; name: string };
+  | { start: number; end: number; kind: "reference"; reference: MessageTextReference };
 
-/** The mentions and channel mentions in one text, in reading order, without overlaps. */
-function textSpans(text: string, environment: Environment): TextSpan[] {
+/** A width in UTF-16 code units, what a JS string index counts. */
+interface Offset {
+  value: number;
+}
+
+/** The mentions and references in one text, in reading order, without overlaps. */
+function textSpans(text: string, offset: Offset, environment: Environment): TextSpan[] {
   const found: TextSpan[] = [];
   if (environment.mentions !== null) {
     for (const span of findMentions(text, environment.mentions)) {
       found.push({ ...span, kind: "mention" });
     }
   }
-  if (environment.channels !== null) {
-    for (const span of findChannelMentions(text, environment.channels)) {
-      found.push({ start: span.start, end: span.end, kind: "channel",
-        channelId: span.target.channelId, name: span.target.name });
-    }
+  for (const reference of referencesIn(text, offset.value, environment.references)) {
+    found.push({ start: reference.start, end: reference.end, kind: "reference", reference });
   }
   found.sort((left, right) => left.start - right.start || right.end - left.end);
   const spans: TextSpan[] = [];
@@ -75,13 +85,93 @@ function textSpans(text: string, environment: Environment): TextSpan[] {
   return spans;
 }
 
-function renderText(text: string, environment: Environment, key: string): ReactNode {
-  const spans = text.includes("#") || text.includes("@") ? textSpans(text, environment) : [];
+function renderReference(
+  text: string,
+  span: Extract<TextSpan, { kind: "reference" }>,
+  environment: Environment,
+  key: string,
+): ReactNode {
+  const { reference } = span;
+  const written = text.slice(span.start, span.end);
+  if (reference.kind === "unknownChannel" || reference.kind === "unknownRole") {
+    return (
+      <span
+        key={key}
+        dir="auto"
+        data-scope="message-markup"
+        data-part="channel-mention"
+        data-user-text=""
+        aria-label={
+          reference.kind === "unknownChannel"
+            ? environment.unknownChannelAccessibleLabel
+            : undefined
+        }
+        className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-channel-mention"
+      >
+        {reference.kind === "unknownChannel" ? environment.unknownChannelLabel : written}
+      </span>
+    );
+  }
+  if (reference.kind === "channel") {
+    return (
+      <button
+        key={key}
+        type="button"
+        dir="auto"
+        data-scope="message-markup"
+        data-part="channel-mention"
+        data-channel-id={reference.id}
+        data-channel-type={reference.channelType}
+        onClick={(event) => {
+          event.preventDefault();
+          if (reference.id !== undefined) environment.onOpenChannel?.(reference.id);
+        }}
+        className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-channel-mention"
+      >
+        {written}
+      </button>
+    );
+  }
+  if (reference.kind === "member") {
+    return (
+      <span
+        key={key}
+        data-scope="message-markup"
+        data-part="mention"
+        className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-mention"
+      >
+        {reference.named === false ? written : written}
+      </span>
+    );
+  }
+  return (
+    <span
+      key={key}
+      data-scope="message-markup"
+      data-part="mention"
+      className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-mention"
+    >
+      {written}
+    </span>
+  );
+}
+
+function renderText(
+  text: string,
+  environment: Environment,
+  key: string,
+  offset: Offset,
+): ReactNode {
+  const spans = text.length === 0 ? [] : textSpans(text, offset, environment);
   if (spans.length === 0) return <EmojiText text={text} />;
   const parts: ReactNode[] = [];
   let cursor = 0;
   spans.forEach((span, index) => {
-    if (span.start > cursor) parts.push(<EmojiText key={`${key}:text:${index}`} text={text.slice(cursor, span.start)} />);
+    if (span.start > cursor) {
+      parts.push(
+        <EmojiText key={`${key}:text:${index}`} text={text.slice(cursor, span.start)} />,
+      );
+    }
     if (span.kind === "mention") {
       parts.push(
         <span
@@ -95,28 +185,13 @@ function renderText(text: string, environment: Environment, key: string): ReactN
         </span>,
       );
     } else {
-      parts.push(
-        <button
-          key={`${key}:${index}`}
-          type="button"
-          dir="auto"
-          data-scope="message-markup"
-          data-part="channel-mention"
-          data-channel-id={span.channelId}
-          data-user-text={span.name.length > 0 ? "" : undefined}
-          onClick={(event) => {
-            event.preventDefault();
-            environment.onOpenChannel?.(span.channelId);
-          }}
-          className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-channel-mention"
-        >
-          <span aria-hidden="true">#</span><EmojiText text={span.name} />
-        </button>,
-      );
+      parts.push(renderReference(text, span, environment, `${key}:${index}`));
     }
     cursor = span.end;
   });
-  if (cursor < text.length) parts.push(<EmojiText key={`${key}:text:last`} text={text.slice(cursor)} />);
+  if (cursor < text.length) {
+    parts.push(<EmojiText key={`${key}:text:last`} text={text.slice(cursor)} />);
+  }
   return parts;
 }
 
@@ -124,13 +199,18 @@ function renderInline(
   nodes: readonly InlineNode[],
   environment: Environment,
   prefix: string,
+  offset: Offset,
 ): ReactNode[] {
   return nodes.map((node, index) => {
     const key = `${prefix}.${index}`;
     switch (node.kind) {
-      case "text":
-        return <Fragment key={key}>{renderText(node.text, environment, key)}</Fragment>;
+      case "text": {
+        const at = offset.value;
+        offset.value += node.text.length;
+        return <Fragment key={key}>{renderText(node.text, environment, key, { value: at })}</Fragment>;
+      }
       case "code":
+        offset.value += node.text.length;
         return (
           <code key={key} data-scope="message-markup" data-part="code" dir="ltr"
             className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-code"
@@ -139,6 +219,7 @@ function renderInline(
           </code>
         );
       case "link":
+        offset.value += node.text.length;
         return (
           <a
             key={key}
@@ -159,9 +240,10 @@ function renderInline(
           </a>
         );
       case "atom":
+        offset.value += node.text.length;
         return <Fragment key={key}>{environment.renderAtom?.(node) ?? node.text}</Fragment>;
       case "styled": {
-        const children = renderInline(node.children, environment, key);
+        const children = renderInline(node.children, environment, key, offset);
         switch (node.style) {
           case "bold":
             return (
@@ -208,6 +290,7 @@ function renderBlock(
   environment: Environment,
   key: string,
   trailing: ReactNode,
+  offset: Offset,
 ): ReactNode {
   switch (block.kind) {
     case "paragraph":
@@ -219,7 +302,7 @@ function renderBlock(
             <span data-scope="message-markup" data-part="text" dir="auto"
               className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-text"
             >
-              {renderInline(block.children, environment, key)}
+              {renderInline(block.children, environment, key, offset)}
             </span>
           )}
           {trailing !== null && isMobileRuntime() && (
@@ -240,11 +323,12 @@ function renderBlock(
           className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-quote"
         >
           {block.children.map((child, index) =>
-            renderBlock(child, environment, `${key}.${index}`, null),
+            renderBlock(child, environment, `${key}.${index}`, null, offset),
           )}
         </blockquote>
       );
     case "code":
+      offset.value += block.text.length;
       return <MarkupCodeBlock key={key} code={block.text} language={block.language} />;
   }
 }
@@ -252,13 +336,24 @@ function renderBlock(
 export function MessageMarkup({
   document,
   mentions = null,
-  channels = null,
+  references = [],
   onOpenChannel,
+  unknownChannelLabel = "#unknown-channel",
+  unknownChannelAccessibleLabel = "A channel you can't see",
   onOpenLink,
   renderAtom,
   trailing = null,
 }: MessageMarkupProps) {
-  const environment: Environment = { mentions, channels, onOpenChannel, onOpenLink, renderAtom };
+  const environment: Environment = {
+    mentions,
+    references,
+    onOpenChannel,
+    unknownChannelLabel,
+    unknownChannelAccessibleLabel,
+    onOpenLink,
+    renderAtom,
+  };
+  const offset: Offset = { value: 0 };
   const lastIndex = document.length - 1;
   const joinsLastLine = document[lastIndex]?.kind === "paragraph";
   return (
@@ -269,6 +364,7 @@ export function MessageMarkup({
           environment,
           String(index),
           joinsLastLine && index === lastIndex ? trailing : null,
+          offset,
         ),
       )}
       {!joinsLastLine && trailing !== null && (
