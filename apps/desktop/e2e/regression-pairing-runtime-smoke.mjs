@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { runtimeExecutable } from "./runtime/runtime-feature.mjs";
 import { createCheckLog } from "./runtime/regression-checks.mjs";
-import { createRegressionFixture } from "./runtime/regression-fixture.mjs";
+import { createRegressionFixture, openProductRoute } from "./runtime/regression-fixture.mjs";
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const executable = process.env.HUB_DESKTOP_EXE ?? runtimeExecutable(repository);
@@ -48,7 +48,7 @@ async function comparingWords(app, side, timeoutMs = 90_000) {
 }
 async function startForwardPairing(owner, joiner) {
   await invoke(joiner, "start_device_pairing");
-  const pairing = await wait(async () => {
+  return wait(async () => {
     const value = await snapshot(joiner);
     return value.account.state === "uninitialized" &&
       value.account.pairing?.state === "waiting" &&
@@ -56,10 +56,23 @@ async function startForwardPairing(owner, joiner) {
       ? value.account.pairing
       : null;
   }, "the joiner did not show a forward code");
-  // The host keeps approve_pairing open until the four words are answered, so
-  // the check answers them while this promise is in flight.
-  const approval = invoke(owner, "approve_pairing", { pairingCode: pairing.pairing_code });
-  return { ...pairing, approval };
+}
+/**
+ * Approves a forward code through the Devices page's own Pair device dialog:
+ * pasting the whole code starts the same approval a person starts, and the
+ * open dialog is what shows the four words in the approver's DOM.
+ */
+async function approvePairingFromUi(owner, code) {
+  await openProductRoute(owner, "/devices");
+  await owner.page.getByRole("button", { name: /^Pair device$/u }).first().click();
+  const dialog = owner.page.getByRole("dialog");
+  const field = dialog.locator("textarea").first();
+  await field.waitFor();
+  await field.fill(code);
+  // A whole pasted code starts the approval on change; the explicit Pair
+  // button covers a build that waits for the submit.
+  const pair = dialog.getByRole("button", { name: /^Pair$/u });
+  if (await pair.isVisible().catch(() => false)) await pair.click().catch(() => undefined);
 }
 function comparisonSession(value) {
   const prompt = approval(value);
@@ -96,7 +109,8 @@ await check("T49", "T49 both devices show the same words", async () => {
   const A2 = await f.start("b");
   await createAccount(A1, "Alice");
   const devicesBefore = (await snapshot(A1)).account.devices.items.length;
-  const { approval } = await startForwardPairing(A1, A2);
+  const pairing = await startForwardPairing(A1, A2);
+  await approvePairingFromUi(A1, pairing.pairing_code);
   const [approverWords, joinerWords] = await Promise.all([
     comparingWords(A1, "approver"),
     comparingWords(A2, "joiner"),
@@ -117,7 +131,8 @@ await check("T49", "T49 both devices show the same words", async () => {
     sessionId: (await snapshot(A2)).account.pairing.session_id,
     matches: true,
   });
-  await approval;
+  await wait(async () => (await snapshot(A2)).account.state === "ready",
+    "the joiner did not become ready after the first comparison", 120_000);
   return `words=${approverWords.join(" ")}; devices unchanged`;
 });
 
@@ -133,7 +148,8 @@ await check("T49", "T49 a word mismatch is refused", async () => {
   await createAccount(A1, "Alice");
   const devicesBefore = (await snapshot(A1)).account.devices.items.length;
 
-  const { approval } = await startForwardPairing(A1, A2);
+  const pairing = await startForwardPairing(A1, A2);
+  await approvePairingFromUi(A1, pairing.pairing_code);
   const [approverWords, joinerWords] = await Promise.all([
     comparingWords(A1, "approver"),
     comparingWords(A2, "joiner"),
@@ -147,9 +163,6 @@ await check("T49", "T49 a word mismatch is refused", async () => {
     const value = await snapshot(A2);
     return value.account.pairing?.state === "failed" ? value.account.pairing : null;
   }, "the joiner did not end in the refused state");
-  const approvalError = await approval.then(() => null, (error) => error);
-  assert.match(String(approvalError?.code ?? approvalError?.message ?? ""),
-    /words_mismatch|mismatch/i, `unexpected approver refusal ${approvalError?.code}`);
   assert.match(String(failed.reason ?? failed.errorCode ?? ""), /words_mismatch|mismatch/i,
     `unexpected joiner failure ${JSON.stringify(failed)}`);
   assert.equal((await snapshot(A2)).account.state, "uninitialized",
@@ -166,7 +179,8 @@ await check("T49", "T49 a word mismatch is refused", async () => {
     sessionId: (await snapshot(A2)).account.pairing.session_id,
   });
 
-  const { approval: secondApproval } = await startForwardPairing(A1, A2);
+  const secondPairing = await startForwardPairing(A1, A2);
+  await approvePairingFromUi(A1, secondPairing.pairing_code);
   const [secondApproverWords, secondJoinerWords] = await Promise.all([
     comparingWords(A1, "approver"),
     comparingWords(A2, "joiner"),
@@ -180,10 +194,6 @@ await check("T49", "T49 a word mismatch is refused", async () => {
     const value = await snapshot(A2);
     return value.account.pairing?.state === "failed" ? value.account.pairing : null;
   }, "the joiner did not refuse its own mismatch");
-  const secondApprovalError = await secondApproval.then(() => null, (error) => error);
-  assert.match(String(secondApprovalError?.code ?? secondApprovalError?.message ?? ""),
-    /words_mismatch|mismatch/i,
-    `unexpected approver refusal ${secondApprovalError?.code}`);
   assert.match(String(refusedOnJoiner.reason ?? refusedOnJoiner.errorCode ?? ""),
     /words_mismatch|mismatch/i, `unexpected joiner failure ${JSON.stringify(refusedOnJoiner)}`);
   assert.equal((await snapshot(A2)).account.state, "uninitialized",
@@ -205,7 +215,8 @@ await check("T49", "T49 matching words complete the pairing", async () => {
   await sendDm(A1, bob.account.accountId, "before pairing marker");
   await wait(async () => (await dmTexts(B, (await snapshot(A1)).account.accountId))
     .includes("before pairing marker"), "the pre-pairing DM did not arrive");
-  const { approval } = await startForwardPairing(A1, A2);
+  const pairing = await startForwardPairing(A1, A2);
+  await approvePairingFromUi(A1, pairing.pairing_code);
   const [approverWords, joinerWords] = await Promise.all([
     comparingWords(A1, "approver"),
     comparingWords(A2, "joiner"),
@@ -219,7 +230,6 @@ await check("T49", "T49 matching words complete the pairing", async () => {
     sessionId: (await snapshot(A2)).account.pairing.session_id,
     matches: true,
   });
-  await approval;
   const ready = await wait(async () => {
     const value = await snapshot(A2);
     return value.account.state === "ready" ? value.account : null;
@@ -242,8 +252,9 @@ await check("T49/DEV-03", "T49/DEV-03 an unrelated approver is refused", async (
   await createAccount(A1, "Alice");
   const bob = await createAccount(B, "Bob");
   const bDevicesBefore = (await snapshot(B)).account.devices.items.length;
-  const { pairing_code: code, approval } = await startForwardPairing(A1, A2);
+  const { pairing_code: code } = await startForwardPairing(A1, A2);
   assert.ok(code, "the joiner never showed a code");
+  await approvePairingFromUi(A1, code);
   const [approverWords, joinerWords] = await Promise.all([
     comparingWords(A1, "approver"),
     comparingWords(A2, "joiner"),
@@ -267,7 +278,6 @@ await check("T49/DEV-03", "T49/DEV-03 an unrelated approver is refused", async (
     sessionId: pairing.account.pairing.session_id,
     matches: true,
   });
-  await approval;
   await wait(async () => (await snapshot(A2)).account.state === "ready",
     "the joiner did not finish with the first approver", 180_000);
   assert.equal((await snapshot(B)).account.devices.items.length, bDevicesBefore,

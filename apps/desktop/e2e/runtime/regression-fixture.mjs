@@ -566,6 +566,7 @@ const ROUTES = {
   "/messages": { label: "Messages", marker: '[data-scope="messages-nav"][data-part="root"]' },
   "/people": { label: "People", marker: '[data-scope="people-stage"][data-part="body"]' },
   "/spaces": { label: "Spaces", marker: 'section[data-scope="spaces-dashboard"][data-part="root"]' },
+  "/devices": { label: "Devices", marker: '[data-scope="devices-header"][data-part="root"]' },
 };
 
 /**
