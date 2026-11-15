@@ -271,8 +271,16 @@ fn finalize(
 /// `requester` asks `accepter` for friendship and takes the acceptance; both hold each other's
 /// cards, routes and governance and see an accepted contact.
 fn befriend(requester: &TestDevice, accepter: &TestDevice) {
-    crate::friend_test_support::know_peer(&requester.app, &accepter.app);
-    crate::friend_test_support::know_peer(&accepter.app, &requester.app);
+    befriend_all(requester, &[accepter]);
+}
+
+/// Every device of the accepting account takes the request and accepts it, so each knows the
+/// friendship; the requester takes the first decision.
+fn befriend_all(requester: &TestDevice, accepters: &[&TestDevice]) {
+    crate::friend_test_support::know_peer(&requester.app, &accepters[0].app);
+    for accepter in accepters {
+        crate::friend_test_support::know_peer(&accepter.app, &requester.app);
+    }
     let now = now_ms();
     let requested = requester
         .app
@@ -281,38 +289,43 @@ fn befriend(requester: &TestDevice, accepter: &TestDevice) {
             Arc::clone(&requester.device),
             requester.authority(),
             &requester.card(),
-            &accepter.card(),
+            &accepters[0].card(),
             hub_core::friend::FriendDisplayName::new("Peer".to_owned()).unwrap(),
             now,
             &mut OsEntropy,
         )
         .unwrap();
-    crate::friend_test_support::install_peer_card(
-        &accepter.app,
-        &requester.card(),
-        requester.authority().operations(),
-    );
-    crate::friend_test_support::admit_request(
-        &accepter.app,
-        &accepter.device,
-        &requested.request,
-        requester.authority().operations(),
-        now,
-    )
-    .unwrap();
-    let accepted = accepter
-        .app
-        .friend_authoring()
-        .accept(
-            Arc::clone(&accepter.device),
-            accepter.authority(),
-            &accepter.card(),
-            requester.account,
-            requested.request_id,
+    let mut decision = None;
+    for accepter in accepters {
+        crate::friend_test_support::install_peer_card(
+            &accepter.app,
+            &requester.card(),
+            requester.authority().operations(),
+        );
+        crate::friend_test_support::admit_request(
+            &accepter.app,
+            &accepter.device,
+            &requested.request,
+            requester.authority().operations(),
             now,
-            &mut OsEntropy,
         )
         .unwrap();
+        let accepted = accepter
+            .app
+            .friend_authoring()
+            .accept(
+                Arc::clone(&accepter.device),
+                accepter.authority(),
+                &accepter.card(),
+                requester.account,
+                requested.request_id,
+                now,
+                &mut OsEntropy,
+            )
+            .unwrap();
+        decision.get_or_insert((accepter.endpoint_id(), accepted));
+    }
+    let (accepter_endpoint, accepted) = decision.unwrap();
     crate::FriendRequestIngress::new_with_authority(
         Arc::clone(&requester.app),
         Arc::clone(&requester.device),
@@ -320,7 +333,7 @@ fn befriend(requester: &TestDevice, accepter: &TestDevice) {
     )
     .unwrap()
     .receive_with_finalized_authority(
-        hub_net::AuthenticatedTransportPeer::from_endpoint_id(accepter.endpoint_id()),
+        hub_net::AuthenticatedTransportPeer::from_endpoint_id(accepter_endpoint),
         hub_net::FriendControlBody::decision(accepted.decision.clone()),
         &finalize(&accepted.decision.authority, &accepted.authority_plan),
     )
@@ -422,29 +435,43 @@ fn archive_edit_and_reactions(
     }
 }
 
-fn signed_grant_until(
+fn signed_grant_range(
     friend: &TestDevice,
     requester: &TestDevice,
+    grant_id: [u8; 16],
+    since_ms: u64,
     until_ms: u64,
 ) -> SignedDmHistoryShareGrant {
     friend
         .device
         .sign_dm_history_share_grant(DmHistoryShareGrantUnsigned {
             version: WireVersion::new(),
-            grant_id: GRANT_ID,
+            grant_id,
             owner_account_id: friend.account,
             signer_device_id: friend.device.device_id(),
             signer_device_generation: friend.device.generation(),
             requester_account_id: requester.account,
             requester_device_id: requester.device.device_id(),
             requester_device_generation: requester.device.generation(),
-            since_ms: 0,
+            since_ms,
             until_ms,
             issued_at_ms: until_ms,
             expires_at_ms: until_ms.saturating_add(DM_HISTORY_SHARE_GRANT_LIFETIME_MS),
             ext: Default::default(),
         })
         .unwrap()
+}
+
+fn signed_grant_until(
+    friend: &TestDevice,
+    requester: &TestDevice,
+    until_ms: u64,
+) -> SignedDmHistoryShareGrant {
+    signed_grant_range(friend, requester, GRANT_ID, 0, until_ms)
+}
+
+fn resign(friend: &TestDevice, unsigned: DmHistoryShareGrantUnsigned) -> SignedDmHistoryShareGrant {
+    friend.device.sign_dm_history_share_grant(unsigned).unwrap()
 }
 
 fn signed_grant(
@@ -562,9 +589,25 @@ impl ShareClient {
 
 fn hello(grant: &SignedDmHistoryShareGrant) -> DmHistoryShareFrame {
     DmHistoryShareFrame::hello(
-        GRANT_ID,
+        grant.unsigned.grant_id,
         &DmHistoryShareHello {
             grant: grant.clone(),
+            ext: Default::default(),
+        },
+    )
+    .unwrap()
+}
+
+fn want_for(
+    grant_id: [u8; 16],
+    after: Option<hub_core::dm_history_share::DmHistoryShareCursor>,
+    max_entries: u16,
+) -> DmHistoryShareFrame {
+    DmHistoryShareFrame::want(
+        grant_id,
+        &DmHistoryShareWant {
+            after,
+            max_entries,
             ext: Default::default(),
         },
     )
@@ -575,19 +618,24 @@ fn want_with(
     after: Option<hub_core::dm_history_share::DmHistoryShareCursor>,
     max_entries: u16,
 ) -> DmHistoryShareFrame {
-    DmHistoryShareFrame::want(
-        GRANT_ID,
-        &DmHistoryShareWant {
-            after,
-            max_entries,
-            ext: Default::default(),
-        },
-    )
-    .unwrap()
+    want_for(GRANT_ID, after, max_entries)
 }
 
 fn want(after: Option<hub_core::dm_history_share::DmHistoryShareCursor>) -> DmHistoryShareFrame {
     want_with(after, 1)
+}
+
+async fn expect_gone(
+    friend: &TestDevice,
+    requester: &TestDevice,
+    grant: &SignedDmHistoryShareGrant,
+) {
+    let mut client = ShareClient::connect(requester, friend).await;
+    client.send(&hello(grant)).await;
+    assert_eq!(
+        client.read_close().await.code,
+        hub_core::dm_history_share::DmHistoryShareCloseCode::GONE
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1077,6 +1125,223 @@ async fn a_stop_during_a_transfer_ends_it_at_the_next_want_and_stays_stopped() {
     drop(client);
 
     server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_range_serves_only_its_window_newest_first() {
+    let requester = account(REQUESTER_WORDS, &[34]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[45]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let day = 86_400_000_u64;
+    let base = now_ms();
+    archive_message_at(&friend, requester.account, 1, base - 100 * day);
+    archive_message_at(&friend, requester.account, 2, base - 60 * day);
+    archive_message_at(&friend, requester.account, 3, base - 20 * day);
+    archive_message_at(&friend, requester.account, 4, base - 3 * day);
+    let server = FriendServer::start(&friend);
+
+    for (index, (days, expected)) in [
+        (7_u32, vec![4_u8]),
+        (30, vec![4, 3]),
+        (90, vec![4, 3, 2]),
+        (0, vec![4, 3, 2, 1]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let until = now_ms();
+        let since = super::grant_since_ms(days, until);
+        let grant_id = [0x60 + u8::try_from(index).unwrap(); 16];
+        let grant = signed_grant_range(&friend, &requester, grant_id, since, until);
+        let mut client = ShareClient::connect(&requester, &friend).await;
+        client.send(&hello(&grant)).await;
+        client.send(&want_for(grant_id, None, 64)).await;
+        let frame = client.read().await;
+        let DmHistorySharePayload::Page(page) = frame.payload().unwrap() else {
+            panic!("expected a page for {days} days");
+        };
+        assert!(page.done, "{days} days");
+        let delivery_ids = page
+            .entries
+            .as_slice()
+            .iter()
+            .filter_map(|entry| match entry.decode().unwrap() {
+                hub_core::dm_history::DecodedDmHistoryEntry::Message(message) => {
+                    Some(message.delivery_id)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            delivery_ids,
+            expected
+                .into_iter()
+                .map(|marker| DeliveryId::from_bytes([marker; 16]))
+                .collect::<Vec<_>>(),
+            "{days} days, newest first"
+        );
+        // A WANT after done marks the grant served before the next range's grant.
+        client.send(&want_for(grant_id, None, 64)).await;
+        assert_eq!(
+            client.read_close().await.code,
+            hub_core::dm_history_share::DmHistoryShareCloseCode::GONE
+        );
+        drop(client);
+    }
+
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_refused_grant_is_answered_gone() {
+    let requester = account(REQUESTER_WORDS, &[35]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[46]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let server = FriendServer::start(&friend);
+    let now = now_ms();
+    let base = signed_grant(&friend, &requester, now);
+
+    let mut wrong_device = base.clone();
+    wrong_device.unsigned.requester_device_id = hub_core::ids::DeviceId::from_bytes([0x77; 32]);
+    wrong_device.unsigned.requester_device_generation = 9;
+    expect_gone(&friend, &requester, &resign(&friend, wrong_device.unsigned)).await;
+
+    let mut wrong_account = base.clone();
+    wrong_account.unsigned.requester_account_id = AccountId::from_bytes([0x77; 32]);
+    expect_gone(
+        &friend,
+        &requester,
+        &resign(&friend, wrong_account.unsigned),
+    )
+    .await;
+
+    let expired = signed_grant_until(
+        &friend,
+        &requester,
+        now.saturating_sub(DM_HISTORY_SHARE_GRANT_LIFETIME_MS + 86_400_000),
+    );
+    expect_gone(&friend, &requester, &expired).await;
+
+    let mut bad_signature = base.clone();
+    bad_signature.device_signature = hub_core::wire::Ed25519Signature::from_bytes([0; 64]);
+    expect_gone(&friend, &requester, &bad_signature).await;
+
+    let outsider = DeviceKeyBundle::generate(1, &mut PatternEntropy(0x91)).unwrap();
+    let mut removed_signer = base.unsigned.clone();
+    removed_signer.signer_device_id = outsider.device_id();
+    removed_signer.signer_device_generation = outsider.generation();
+    let removed_signer = outsider
+        .sign_dm_history_share_grant(removed_signer)
+        .unwrap();
+    expect_gone(&friend, &requester, &removed_signer).await;
+
+    for state in [
+        IncomingShareState::Served,
+        IncomingShareState::Stopped,
+        IncomingShareState::Declined,
+    ] {
+        friend
+            .app
+            .store()
+            .put_dm_history_share_incoming(&IncomingShare {
+                account_id: friend.account,
+                peer_account_id: requester.account,
+                request_id: GRANT_ID,
+                days: 7,
+                requester_device_id: requester.device.device_id(),
+                requester_device_generation: requester.device.generation(),
+                received_at_ms: now,
+                state,
+                decided_at_ms: Some(now),
+                grant_expires_at_ms: Some(now + 1_000),
+            })
+            .unwrap();
+        expect_gone(&friend, &requester, &base).await;
+    }
+
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_friend_device_that_never_saw_the_request_serves() {
+    let requester = account(REQUESTER_WORDS, &[36]).await.pop().unwrap();
+    let friends = account(FRIEND_WORDS, &[47, 48]).await;
+    let first = &friends[0];
+    let second = &friends[1];
+    befriend_all(&requester, &[first, second]);
+    archive_message(second, requester.account, 1);
+    let server = FriendServer::start(second);
+    let now = now_ms();
+    let grant = signed_grant(second, &requester, now);
+
+    let mut client = ShareClient::connect(&requester, second).await;
+    client.send(&hello(&grant)).await;
+    client.send(&want(None)).await;
+    let frame = client.read().await;
+    let DmHistorySharePayload::Page(page) = frame.payload().unwrap() else {
+        panic!("expected a page from the second device");
+    };
+    assert_eq!(page.entries.len(), 1);
+    assert!(page.done);
+    assert!(
+        first
+            .app
+            .store()
+            .dm_history_share_incoming(first.account, requester.account)
+            .unwrap()
+            .is_none(),
+        "the first device never saw the request either"
+    );
+
+    drop(client);
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn blocking_or_unfriending_mid_transfer_ends_the_next_page_gone() {
+    for unfriend in [false, true] {
+        let requester = account(REQUESTER_WORDS, &[37]).await.pop().unwrap();
+        let friend = account(FRIEND_WORDS, &[49]).await.pop().unwrap();
+        befriend(&requester, &friend);
+        archive_message(&friend, requester.account, 1);
+        archive_message(&friend, requester.account, 2);
+        let server = FriendServer::start(&friend);
+        let now = now_ms();
+        let grant = signed_grant(&friend, &requester, now);
+        let mut client = ShareClient::connect(&requester, &friend).await;
+        client.send(&hello(&grant)).await;
+        client.send(&want(None)).await;
+        let frame = client.read().await;
+        let DmHistorySharePayload::Page(page) = frame.payload().unwrap() else {
+            panic!("expected a first page");
+        };
+        assert!(!page.done);
+        let cursor = page.next.expect("a first page has a cursor");
+
+        if unfriend {
+            friend
+                .app
+                .friend_private_decisions()
+                .remove_friend(&friend.device, requester.account, now)
+                .unwrap();
+        } else {
+            friend
+                .app
+                .friend_private_decisions()
+                .block(&friend.device, requester.account, now)
+                .unwrap();
+        }
+        friend.app.rebuild_account_view(friend.account).unwrap();
+
+        client.send(&want_with(Some(cursor), 64)).await;
+        assert_eq!(
+            client.read_close().await.code,
+            hub_core::dm_history_share::DmHistoryShareCloseCode::GONE,
+            "unfriend = {unfriend}"
+        );
+        drop(client);
+        server.shutdown().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
