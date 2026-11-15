@@ -654,13 +654,14 @@ async fn a_space_code_previews_as_its_link() {
 /// a parse that would compute the short code's record root.
 #[test]
 fn a_space_code_syntax_check_computes_no_record_root() {
-    hub_crypto::reset_record_root_cache_for_test();
-    assert!(is_space_code("4XH2K-9MQ7R"));
+    const CODE: &str = "9PZ4R-T2MWB";
+    let before = hub_crypto::record_root_computations_for_test(CODE);
+    assert!(is_space_code(CODE));
     assert!(is_space_code("YAPPERS:HRGRGG6PDDQHTBVMOZM3YAGDRI"));
     assert!(!is_space_code("not a code"));
     assert_eq!(
-        hub_crypto::record_root_computations_for_test(),
-        0,
+        hub_crypto::record_root_computations_for_test(CODE),
+        before,
         "is_space_code computes no record root"
     );
 }
@@ -687,19 +688,21 @@ async fn a_short_code_preview_parses_once_and_a_cached_answer_parses_none() {
     let network = MemoryNetwork::new();
     let dialer = network.dialer(endpoint_id_of(0x62));
     let cache = ScopedJoinPreviewCache::default();
-    hub_crypto::reset_record_root_cache_for_test();
+    // `bind` cached the root; forget only this code so the preview pays again.
+    hub_crypto::forget_record_root_for_test(&code);
+    let before = hub_crypto::record_root_computations_for_test(&code);
     let preview = preview_over(&invitee, &*dialer, Some(&registry), &cache, &code).await;
     assert_eq!(preview.status, ScopedJoinPreviewStatus::Invalid);
     assert_eq!(
-        hub_crypto::record_root_computations_for_test(),
-        1,
+        hub_crypto::record_root_computations_for_test(&code),
+        before + 1,
         "the preview's resolve pays the memory-hard step once"
     );
     let kept = preview_over(&invitee, &*dialer, Some(&registry), &cache, &code).await;
     assert_eq!(kept.status, preview.status, "the answer is kept");
     assert_eq!(
-        hub_crypto::record_root_computations_for_test(),
-        1,
+        hub_crypto::record_root_computations_for_test(&code),
+        before + 1,
         "a cached preview answer parses nothing"
     );
 }
