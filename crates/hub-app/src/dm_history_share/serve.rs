@@ -244,66 +244,68 @@ async fn run(
     let grant = &hello.grant;
     begin_serving(app, identity.account_id(), grant, now)?;
     let mut sent_done = false;
-    loop {
-        let frame = match read_frame(
+    // Every exit the loop takes is decided here; the caller performs it after the one place
+    // below that marks a finished grant served, so no exit after a done page stays `Serving`.
+    enum Exit {
+        Finished,
+        Close {
+            grant_id: [u8; 16],
+            code: DmHistoryShareCloseCode,
+        },
+        Failed(DmHistoryShareServeError),
+    }
+    let exit = loop {
+        let raw = match read_frame(
             recv.recv_mut(),
             &[MessageType::DmHistoryShare],
             FRAME_TIMEOUT,
         )
         .await
         {
-            Ok(raw) => match decode_share_frame(&raw)? {
-                DecodedFrame::Known(frame) => frame,
-                DecodedFrame::UnknownEven => continue,
-                DecodedFrame::UnknownOdd { grant_id } => {
-                    return close(send, grant_id, DmHistoryShareCloseCode::UNSUPPORTED).await;
-                }
-            },
-            Err(_) if sent_done => {
-                mark_served(
-                    app,
-                    identity.account_id(),
-                    grant.unsigned.requester_account_id,
-                    grant.unsigned.grant_id,
-                )?;
-                return Ok(());
+            Ok(raw) => raw,
+            Err(_) if sent_done => break Exit::Finished,
+            Err(error) => break Exit::Failed(error.into()),
+        };
+        let frame = match decode_share_frame(&raw) {
+            Ok(DecodedFrame::Known(frame)) => frame,
+            Ok(DecodedFrame::UnknownEven) => continue,
+            Ok(DecodedFrame::UnknownOdd { grant_id }) => {
+                break Exit::Close {
+                    grant_id,
+                    code: DmHistoryShareCloseCode::UNSUPPORTED,
+                };
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => break Exit::Failed(error),
         };
         if frame.grant_id != grant.unsigned.grant_id {
-            return Err(DmHistoryShareServeError::Gone);
+            break Exit::Failed(DmHistoryShareServeError::Gone);
         }
         if sent_done {
             // A WANT after a done page ends the grant: this device served its whole range.
-            mark_served(
-                app,
-                identity.account_id(),
-                grant.unsigned.requester_account_id,
-                grant.unsigned.grant_id,
-            )?;
-            return close(send, grant.unsigned.grant_id, DmHistoryShareCloseCode::GONE).await;
+            break Exit::Close {
+                grant_id: grant.unsigned.grant_id,
+                code: DmHistoryShareCloseCode::GONE,
+            };
         }
         let payload = match frame.payload() {
             Ok(payload) => payload,
             Err(hub_core::codec::CanonicalWireError::Unknown(part)) if !part.is_critical() => {
                 continue;
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => break Exit::Failed(error.into()),
         };
         let DmHistorySharePayload::Want(want) = payload else {
-            return Err(DmHistoryShareServeError::Gone);
+            break Exit::Failed(DmHistoryShareServeError::Gone);
         };
         let Some(work) = app
             .responder_work
             .admit(ResponderProtocol::DmHistoryShare)
             .await
         else {
-            return close(
-                send,
-                grant.unsigned.grant_id,
-                DmHistoryShareCloseCode::RETRY_LATER,
-            )
-            .await;
+            break Exit::Close {
+                grant_id: grant.unsigned.grant_id,
+                code: DmHistoryShareCloseCode::RETRY_LATER,
+            };
         };
         // Re-run the friend gate before every page: unfriending, blocking, a device removal or
         // the grant's expiry mid-transfer ends it.
@@ -321,6 +323,19 @@ async fn run(
         if done {
             sent_done = true;
         }
+    };
+    if sent_done {
+        mark_served(
+            app,
+            identity.account_id(),
+            grant.unsigned.requester_account_id,
+            grant.unsigned.grant_id,
+        )?;
+    }
+    match exit {
+        Exit::Finished => Ok(()),
+        Exit::Close { grant_id, code } => close(send, grant_id, code).await,
+        Exit::Failed(error) => Err(error),
     }
 }
 
