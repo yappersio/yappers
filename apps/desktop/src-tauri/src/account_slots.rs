@@ -680,8 +680,10 @@ fn slot_directories(accounts_dir: &Path) -> Result<Vec<String>, AccountSlotsErro
 
 /// Brings the registry in line with the directories: the active slot's missing
 /// directory is recreated empty, and an inactive slot whose directory is gone
-/// is dropped. Only a rebuild adopts directories the registry did not name; a
-/// valid registry ignores an extra one, so a removal crash cannot resurrect it.
+/// is dropped. Only a rebuild adopts directories the registry did not name,
+/// and never one whose removal wipe is pending: that stays unlisted for the
+/// start sweep. A valid registry ignores an extra one, so a removal crash
+/// cannot resurrect it.
 fn reconcile(
     registry: &mut AccountRegistry,
     accounts_dir: &Path,
@@ -731,6 +733,13 @@ fn reconcile(
     if adopt_unknown {
         for slot in directories {
             if registry.accounts.iter().any(|entry| &entry.slot == slot) {
+                continue;
+            }
+            if hub_app::wipe_pending(&accounts_dir.join(slot)) {
+                tracing::warn!(
+                    slot = %slot,
+                    "not adopting an account slot whose removal wipe is pending"
+                );
                 continue;
             }
             // A slot adopted from its directory has no known age: it keeps 0.
@@ -946,6 +955,30 @@ mod tests {
         assert_eq!(reopened.accounts().len(), 1);
         assert_eq!(reopened.active().slot, kept);
         assert_eq!(reopened.unlisted_slot_dirs().unwrap(), vec![left]);
+    }
+
+    /// M-1: a rebuild never adopts a slot a removal left between dropping its
+    /// registry entry and wiping it; it stays unlisted for the start sweep.
+    #[test]
+    fn a_rebuild_leaves_a_slot_with_a_pending_wipe_unlisted() {
+        for marker in ["deadhand.wipe", "deadhand.wipe-incomplete"] {
+            let root = tempfile::tempdir().unwrap();
+            let accounts = root.path().join(ACCOUNTS_DIRECTORY);
+            let kept = accounts.join("0001020304050607");
+            let pending = accounts.join("1011121314151617");
+            fs::create_dir_all(&kept).unwrap();
+            fs::create_dir_all(&pending).unwrap();
+            fs::write(pending.join(marker), b"HUBWIPE1").unwrap();
+
+            let slots = AccountSlots::open(root.path(), 0).unwrap();
+            assert_eq!(slots.accounts().len(), 1, "{marker}");
+            assert_eq!(slots.active().slot, "0001020304050607", "{marker}");
+            assert_eq!(
+                slots.unlisted_slot_dirs().unwrap(),
+                vec![pending.clone()],
+                "{marker}"
+            );
+        }
     }
 
     #[cfg(unix)]

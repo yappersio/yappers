@@ -659,6 +659,24 @@ pub async fn deadhand_start(
     Ok(DeadhandStart::InactivityWipe)
 }
 
+/// Whether a start must finish a wipe of `data_dir`: the wipe marker or the
+/// incomplete marker is present. A directory a removal left behind is never
+/// adopted as an account again; an unreadable marker counts as present.
+#[must_use]
+pub fn wipe_pending(data_dir: &Path) -> bool {
+    match (
+        wipe_marker_present(data_dir),
+        wipe_incomplete_present(data_dir),
+    ) {
+        (Ok(true), _) | (_, Ok(true)) => true,
+        (Err(error), _) | (_, Err(error)) => {
+            tracing::warn!(%error, "a wipe marker could not be read; treating the directory as pending a wipe");
+            true
+        }
+        (Ok(false), Ok(false)) => false,
+    }
+}
+
 /// Whether `password` is the duress password set in `data_dir`: derives the
 /// verifier when one is set, and nothing without one.
 pub(crate) fn duress_matches(data_dir: &Path, password: &VaultPassword) -> bool {
