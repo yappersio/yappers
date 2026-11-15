@@ -913,12 +913,38 @@ impl DesktopNetwork {
         Ok(true)
     }
 
+    /// #79: opens the one `hubjoin:` code on the running account endpoint.
+    pub async fn open_pairing_invitation(
+        &mut self,
+        app: Arc<HubApp>,
+    ) -> Result<hub_app::OpenPairingInvitation, DesktopPairingNetworkError> {
+        if !self.ensure_running(app).await? || self.full_supervisor().is_none() {
+            return Err(DesktopPairingNetworkError::Unconfigured);
+        }
+        let guard = CleanupAttemptGuard::new(
+            &self.cleanup,
+            LifecycleAttempt {
+                network_generation: self.lifecycle_generation,
+                account_state: "ready",
+                owner_before: "full",
+                operation: "show_pairing_code",
+            },
+        );
+        let supervisor = self
+            .full_supervisor_mut()
+            .expect("pairing invitation supervisor was checked above");
+        let opened = Box::pin(supervisor.open_pairing_invitation()).await;
+        guard.complete(CleanupDisposition::ProvenClean);
+        opened.map_err(Into::into)
+    }
+
     /// Prepares one pairing approval through C1 and the words. The caller drops the network and
     /// transition locks before it waits for the person.
     pub async fn begin_pairing_approval(
         &mut self,
         app: Arc<HubApp>,
         qr: &PairingQrPayload,
+        origin: hub_app::PairingOrigin,
     ) -> Result<BegunAccountPairingApproval, DesktopPairingNetworkError> {
         if !self.ensure_running(app).await? || self.full_supervisor().is_none() {
             return Err(DesktopPairingNetworkError::Unconfigured);
@@ -935,7 +961,7 @@ impl DesktopNetwork {
         let supervisor = self
             .full_supervisor_mut()
             .expect("pairing approval supervisor was checked above");
-        let begun = Box::pin(supervisor.begin_pairing_approval(qr)).await;
+        let begun = Box::pin(supervisor.begin_pairing_approval(qr, origin)).await;
         let disposition = begun
             .as_ref()
             .err()
@@ -1373,6 +1399,7 @@ fn pairing_cleanup_disposition(error: &AccountPairingApprovalError) -> CleanupDi
         | AccountPairingApprovalError::PairingClient(_)
         | AccountPairingApprovalError::Approval(_)
         | AccountPairingApprovalError::Comparison(_)
+        | AccountPairingApprovalError::Invitation(_)
         | AccountPairingApprovalError::Crypto(_) => CleanupDisposition::ProvenClean,
         AccountPairingApprovalError::BlockingTask {
             stage,
@@ -1522,6 +1549,8 @@ pub enum DesktopPairingNetworkError {
     Supervisor(#[from] AccountNetworkSupervisorError),
     #[error(transparent)]
     Approval(#[from] AccountPairingApprovalError),
+    #[error(transparent)]
+    Invitation(#[from] hub_app::PairingInvitationError),
 }
 
 #[derive(Debug, thiserror::Error)]

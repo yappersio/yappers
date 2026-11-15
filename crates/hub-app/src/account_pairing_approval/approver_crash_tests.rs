@@ -82,7 +82,7 @@ async fn an_approver_crash_after_its_commit_ends_with_the_joiner_holding_the_one
         )
         .await
         .unwrap();
-        let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
+        let qr = decode_pairing_qr(pending.pairing_code().expect("forward pairing code")).unwrap();
         let joiner_task = tokio::spawn(pending.complete_with_match_for_test());
 
         // The approval up to its durable commit of the new device, as `approve_pairing` runs it.

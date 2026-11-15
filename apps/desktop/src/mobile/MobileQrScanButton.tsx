@@ -40,7 +40,7 @@ export function MobileQrScanButton({ kind, targetKey, disabled = false, onValue,
     const owner = targetKey;
     const operationId = `qr-${Date.now()}-${++sequence}`;
     pending.current = operationId; setBusy(true); setError(null);
-    const title = kind === "friend" ? text.scanFriendTitle : kind === "space" ? text.scanSpaceTitle : text.scanPairTitle;
+    const title = kind === "friend" ? text.scanFriendTitle : kind === "space" ? text.scanSpaceTitle : kind === "join" ? text.scanJoinTitle : text.scanPairTitle;
     try {
       const palette = getComputedStyle(document.documentElement);
       const reply = await requestAndroidNative<ScanReply>("qr.scan", { operationId, title, hint: text.scanHint, cancel: messages.common.cancel,

@@ -396,6 +396,19 @@ impl<E, C> PairingConfirmationService<E, C> {
         self.comparison_events.subscribe()
     }
 
+    /// #79: a join from a `hubjoin:` code accepts C1..C3 only from the code's approver.
+    pub fn pin_approver(
+        &self,
+        session_id: PairingSessionId,
+        approver_endpoint_id: hub_core::ids::IrohEndpointId,
+    ) -> Result<(), PairingConfirmationServiceError> {
+        let mut state = self.lock_state()?;
+        state
+            .registry
+            .pin_approver(session_id, approver_endpoint_id)
+            .map_err(PairingConfirmationServiceError::Registry)
+    }
+
     pub fn create_local(
         &self,
         payload: PairingQrPayload,
@@ -1155,6 +1168,9 @@ where
         }
     }
 
+    /// Decision (2026-11-15): close code 3 may end a session after the authorization is
+    /// staged, but only from the session's authenticated approver endpoint; once the handoff
+    /// moved to bootstrap an installed bootstrap ignores it.
     fn comparison_ended_by_peer(&self, peer: AuthenticatedTransportPeer) {
         #[cfg(test)]
         peer_ends_for_test()
@@ -1170,7 +1186,8 @@ where
             .find(|(_, handoff)| {
                 handoff.claim.transcript().challenge.approver_endpoint_id == peer.endpoint_id()
             })
-            .map(|(session_id, _)| *session_id);
+            .map(|(session_id, _)| *session_id)
+            .or_else(|| state.registry.pinned_session(peer.endpoint_id()));
         drop(state);
         if let Some(session_id) = session {
             self.end_comparison(session_id, PairingComparisonEndReason::PeerRejected);

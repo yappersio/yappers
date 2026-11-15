@@ -17,19 +17,16 @@ import type { JoinerPairingSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubStatusStage } from "../../shared/ui/overlay/HubStatusDialog";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
-import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
-import { HubQrFrame } from "../../shared/ui/primitive/HubQrFrame";
+import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
+import { HubField } from "../../shared/ui/primitive/HubField";
+import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
+import { PairingCodeDisplay } from "../../shared/ui/pairing/PairingCodeDisplay";
+import { classifyScannedQr } from "../../mobile/qrScanModel";
 import { ComparisonWords } from "../../shared/ui/pairing/ComparisonWords";
 import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { OnboardingCard } from "./OnboardingCard";
 import { toast } from "../../shared/ui/overlay/toast";
-import {
-  formatPairingCountdown,
-  pairingExpiryAnnouncement,
-  pairingSecondsLeft,
-} from "./pairing/model";
 
-const QR_SIZE = 224;
 
 export function PairingFlow({
   pairing,
@@ -39,6 +36,7 @@ export function PairingFlow({
   onRetry,
   onResume,
   onAnswerWords,
+  onStartFromCode,
 }: {
   pairing: JoinerPairingSnapshot;
   pending: boolean;
@@ -47,9 +45,11 @@ export function PairingFlow({
   onRetry(): void;
   onResume(): void;
   onAnswerWords(sessionId: string, matches: boolean): void;
+  onStartFromCode(code: string): void;
 }) {
   const { messages } = useI18n();
   const copy = messages.onboarding;
+  const [whyOpen, setWhyOpen] = useState(false);
   const noticed = useRef<string | null>(null);
   useEffect(() => {
     if (pairing.state === "waiting" && pairing.replaced_previous_session && noticed.current !== pairing.session_id) {
@@ -75,6 +75,8 @@ export function PairingFlow({
           expiresAtMs={pairing.expires_at_ms}
           error={error}
           cancel={cancel(pending)}
+          onStartFromCode={onStartFromCode}
+          onNewCode={onRetry}
           refresh={<HubButton disabled={pending} busy={pending} onClick={onRetry}>{copy.refreshPairing}</HubButton>}
         />
       );
@@ -99,14 +101,26 @@ export function PairingFlow({
             primary={copy.comparisonMatch}
             secondary={copy.comparisonMismatch}
             tip={
-              <details>
-                <summary>{copy.comparisonWhy}</summary>
+              <HubDisclosure
+                open={whyOpen}
+                onOpenChange={setWhyOpen}
+                trigger={copy.comparisonWhy}
+              >
                 <p>{copy.comparisonWhyBody}</p>
-              </details>
+              </HubDisclosure>
             }
             onAnswer={(matches) => onAnswerWords(pairing.session_id, matches)}
           />
         </OnboardingCard>
+      );
+    case "connecting":
+      return (
+        <PairingProgress
+          title={copy.reachingOtherDevice}
+          detail={copy.scanCodeStep}
+          error={error}
+          cancel={cancel(pending)}
+        />
       );
     case "catching_up":
       return (
@@ -219,54 +233,27 @@ function ErrorLine({ error }: { error: string | null }) {
   );
 }
 
-/** Seconds left on the code, ticking once a second while the window is visible. */
-function useSecondsLeft(expiresAtMs: number): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    let timer: number | null = null;
-    const stop = () => {
-      if (timer !== null) window.clearInterval(timer);
-      timer = null;
-    };
-    const start = () => {
-      stop();
-      setNow(Date.now());
-      if (!document.hidden) {
-        timer = window.setInterval(() => setNow(Date.now()), 1000);
-      }
-    };
-    const onVisibility = () => {
-      if (document.hidden) stop();
-      else start();
-    };
-    start();
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      stop();
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [expiresAtMs]);
-  return pairingSecondsLeft(expiresAtMs, now);
-}
-
 function WaitingPairing({
   code,
   expiresAtMs,
   error,
   cancel,
   refresh,
+  onStartFromCode,
+  onNewCode,
 }: {
   code: string;
   expiresAtMs: number;
   error: string | null;
   cancel: ReactNode;
   refresh: ReactNode;
+  onStartFromCode(code: string): void;
+  onNewCode(): void;
 }) {
+  const [otherCode, setOtherCode] = useState("");
+  const [otherCodeOpen, setOtherCodeOpen] = useState(false);
   const { messages } = useI18n();
   const copy = messages.onboarding;
-  const secondsLeft = useSecondsLeft(expiresAtMs);
-  const expired = secondsLeft === 0;
-  const announcement = pairingExpiryAnnouncement(secondsLeft);
 
   return (
     <OnboardingCard
@@ -278,48 +265,33 @@ function WaitingPairing({
       feedbackLines={error ? 1 : 0}
       actions={<>{refresh}{cancel}</>}
     >
-      <div data-scope="pairing" data-part="code" data-state={expired ? "expired" : "live"}
-        className="hub-has-scope hub-scope-pairing hub-has-part hub-part-code"
+      <PairingCodeDisplay
+        code={code}
+        expiresAtMs={expiresAtMs}
+        newCode={copy.refreshPairing}
+        onNewCode={onNewCode}
+      />
+      <HubDisclosure
+        open={otherCodeOpen}
+        onOpenChange={setOtherCodeOpen}
+        trigger={copy.enterOtherCode}
       >
-        {expired ? (
-          <div data-scope="pairing" data-part="expired" role="status"
-            className="hub-has-scope hub-scope-pairing hub-has-part hub-part-expired"
-          >
-            <span data-type="panel-title">{copy.codeExpired}</span>
-            <span data-type="caption">{copy.waitingForNewState}</span>
-          </div>
-        ) : (
-          <HubQrFrame value={code} label={copy.pairingQrCode} size={QR_SIZE} />
-        )}
-      </div>
-      <div data-scope="pairing" data-part="meta"
-        className="hub-has-scope hub-scope-pairing hub-has-part hub-part-meta"
-      >
-        {expired ? null : (
-          <>
-            <p data-scope="pairing" data-part="countdown" data-type="meta" data-numeric=""
-              className="hub-has-scope hub-scope-pairing hub-has-part hub-part-countdown"
-            >
-              {copy.expiresIn(formatPairingCountdown(secondsLeft))}
-            </p>
-            <HubCopyField
-              value={code}
-              label={copy.pairingCode}
-              copyLabel={copy.copyPairingCode}
-              copiedLabel={copy.pairingCodeCopied}
-              failedLabel={copy.pairingCodeCopyFailed}
-            />
-          </>
-        )}
-      </div>
-      <p
-        data-scope="pairing"
-        data-part="announce"
-        className="hub-visually-hidden hub-has-scope hub-scope-pairing hub-has-part hub-part-announce"
-        aria-live="polite"
-      >
-        {announcement === null ? "" : copy.pairingExpiryAnnouncement(announcement)}
-      </p>
+        <HubField label={copy.enterOtherCode}>
+          <HubTextArea
+            value={otherCode}
+            rowsMin={2}
+            rowsMax={4}
+            autoCapitalize="none"
+            onChange={(event) => {
+              const next = event.target.value;
+              setOtherCode(next);
+              if (classifyScannedQr(next, "join") !== null) {
+                onStartFromCode(next.trim());
+              }
+            }}
+          />
+        </HubField>
+      </HubDisclosure>
     </OnboardingCard>
   );
 }
