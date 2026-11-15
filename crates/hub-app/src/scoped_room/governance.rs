@@ -841,13 +841,20 @@ pub(super) fn reset_load_record_decodes() {
     LOAD_RECORD_DECODES.store(0, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// `room_id`'s evaluator rebuilt from its stored governance records in one
-/// insert, taking the frontiers and checkpoint digests the governance tables
-/// keep instead of deriving them again (P-SPACE-CHECKPOINTS slice SC2), and
-/// the stubs of the records pruned (slice SC4b). A stored record that no
-/// longer reads is left out, logged. Each record body is decoded once, and
-/// each scope's operations are read in one read transaction.
+/// `room_id`'s evaluator rebuilt from its stored governance records (see
+/// [`load_in_store`]), off a runtime worker ([`crate::run_store_work`]): a
+/// cold start's replays no longer hold the async executor while they run.
 fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError> {
+    crate::run_store_work(|| load_in_store(app, room_id))
+}
+
+/// [`load`] itself: one insert over the stored records, taking the frontiers
+/// and checkpoint digests the governance tables keep instead of deriving
+/// them again (P-SPACE-CHECKPOINTS slice SC2), and the stubs of the records
+/// pruned (slice SC4b). A stored record that no longer reads is left out,
+/// logged. Each record body is decoded once, and each scope's operations are
+/// read in one read transaction.
+fn load_in_store(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError> {
     #[cfg(any(test, feature = "swarm-hooks"))]
     let _timer = super::metrics::Timer::start(super::metrics::Phase::SpaceLoad);
     #[cfg(test)]

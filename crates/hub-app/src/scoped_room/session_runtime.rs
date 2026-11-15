@@ -3571,7 +3571,24 @@ async fn run(
                                     // Successful and unrelated rooms keep the separate audit cadence.
                                     for room in retries.route_changed_rooms(){room_work.mark(room);}
                                 } else {
-                                    inbound_endpoints.invalidate();
+                                    // SP-09: a membership change diffs its room alone; only a
+                                    // directory change rebuilds the whole book.
+                                    let mut whole_book = false;
+                                    for scope in event.scopes.as_slice() {
+                                        match scope {
+                                            StateInvalidationScope::SpaceMember { room_id, account_id } => {
+                                                inbound_endpoints.invalidate_member(*room_id, *account_id);
+                                            }
+                                            StateInvalidationScope::Space { room_id } => {
+                                                inbound_endpoints.invalidate_room(*room_id);
+                                            }
+                                            StateInvalidationScope::SpaceList => whole_book = true,
+                                            _ => {}
+                                        }
+                                    }
+                                    if whole_book {
+                                        inbound_endpoints.invalidate();
+                                    }
                                 }
                                 // Message/unread/profile Space invalidations refresh only the
                                 // admission cache; normal session planning keeps its 1 Hz cadence.

@@ -191,13 +191,26 @@ impl PendingInboundAccept {
 /// handshake still validates account, device generation and room authority.
 pub(super) struct KnownInboundEndpoints {
     dirty: bool,
+    /// A full rebuild over every known room, not only the dirty ones.
+    scan_all_rooms: bool,
+    /// The rooms whose membership changed since the last refresh (SP-09):
+    /// a join, a leave or a channel-scope change diff one room alone.
+    dirty_rooms: BTreeSet<RoomId>,
     accounts: AccountEndpoints,
+    /// Every account each room listed at the last refresh, the room ->
+    /// account book a change diffs against.
+    room_members: BTreeMap<RoomId, BTreeSet<AccountId>>,
+    /// Its reverse: every room each account is known in.
+    account_rooms: BTreeMap<AccountId, BTreeSet<RoomId>>,
     all_authorities_dirty: bool,
     changed_authorities: BTreeSet<AccountId>,
     index: EndpointIndex,
     /// S5: whether this runtime has replaced the router's member group with
     /// its own set, at start; later passes send only deltas.
     known_peers_replaced: bool,
+    /// Test-only: how many rooms the last refresh read.
+    #[cfg(test)]
+    rooms_walked: usize,
 }
 
 type AccountEndpoints = BTreeMap<AccountId, CachedAccountEndpoints>;
@@ -269,7 +282,6 @@ fn set_account(
 }
 
 struct CachedAccountEndpoints {
-    rooms: Vec<RoomId>,
     endpoints: Vec<IrohEndpointId>,
     stamp: RoomAccountAuthorityStamp,
 }
@@ -278,18 +290,27 @@ impl Default for KnownInboundEndpoints {
     fn default() -> Self {
         Self {
             dirty: true,
+            scan_all_rooms: true,
+            dirty_rooms: BTreeSet::new(),
             accounts: BTreeMap::new(),
+            room_members: BTreeMap::new(),
+            account_rooms: BTreeMap::new(),
             all_authorities_dirty: true,
             changed_authorities: BTreeSet::new(),
             index: EndpointIndex::default(),
             known_peers_replaced: false,
+            #[cfg(test)]
+            rooms_walked: 0,
         }
     }
 }
 
 impl KnownInboundEndpoints {
+    /// A policy read changed (the Space directory, a block): rebuild every
+    /// room's membership from the store.
     pub(super) fn invalidate(&mut self) {
         self.dirty = true;
+        self.scan_all_rooms = true;
     }
 
     pub(super) fn invalidate_authority(&mut self, account: AccountId) {
@@ -297,8 +318,21 @@ impl KnownInboundEndpoints {
         self.changed_authorities.insert(account);
     }
 
+    /// A room's membership changed: read that room alone.
+    pub(super) fn invalidate_room(&mut self, room: RoomId) {
+        self.dirty = true;
+        self.dirty_rooms.insert(room);
+    }
+
+    /// A member of `room` joined, left, or had its authority change.
+    pub(super) fn invalidate_member(&mut self, room: RoomId, account: AccountId) {
+        self.invalidate_room(room);
+        self.invalidate_authority(account);
+    }
+
     pub(super) fn invalidate_all(&mut self) {
         self.dirty = true;
+        self.scan_all_rooms = true;
         self.all_authorities_dirty = true;
     }
 
@@ -359,35 +393,25 @@ impl KnownInboundEndpoints {
         local_account: AccountId,
         directory: &SharedDirectory,
     ) {
-        self.refresh_with(|accounts, index, all_changed, changed| {
+        self.refresh_with(|book| {
             let directory = directory
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone();
-            collect_known_endpoints(
-                app,
-                local_account,
-                directory.as_deref(),
-                accounts,
-                index,
-                all_changed,
-                changed,
-            );
+            book.collect_known_endpoints(app, local_account, directory.as_deref());
         });
     }
 
-    fn refresh_with(
-        &mut self,
-        load: impl FnOnce(&mut AccountEndpoints, &mut EndpointIndex, bool, &BTreeSet<AccountId>),
-    ) {
+    fn refresh_with(&mut self, load: impl FnOnce(&mut Self)) {
         if self.dirty {
-            load(
-                &mut self.accounts,
-                &mut self.index,
-                self.all_authorities_dirty,
-                &self.changed_authorities,
-            );
+            #[cfg(test)]
+            {
+                self.rooms_walked = 0;
+            }
+            load(self);
             self.dirty = false;
+            self.scan_all_rooms = false;
+            self.dirty_rooms.clear();
             self.all_authorities_dirty = false;
             self.changed_authorities.clear();
         }
@@ -444,83 +468,120 @@ fn account_stamp(
     }
 }
 
-fn collect_known_endpoints(
-    app: &Arc<HubApp>,
-    local_account: AccountId,
-    directory: Option<&hub_viewbase::SpaceDirectoryReduction>,
-    cached: &mut AccountEndpoints,
-    index: &mut EndpointIndex,
-    all_changed: bool,
-    changed: &BTreeSet<AccountId>,
-) {
-    let Ok(rooms) = app.store().room_scoped_known_rooms() else {
-        let gone: Vec<AccountId> = cached.keys().copied().collect();
-        for account in gone {
-            set_account(cached, index, account, None);
-        }
-        return;
-    };
-    let blocked = blocks::blocked_accounts(app);
-    let mut accounts: BTreeMap<AccountId, Vec<RoomId>> = BTreeMap::new();
-    for room in rooms {
-        let Ok(state) = governance::state(app, room) else {
-            continue;
+impl KnownInboundEndpoints {
+    /// Diffs the room -> account book: every known room on a full scan, only
+    /// the rooms that changed otherwise (SP-09), then resolves the endpoints
+    /// of the accounts whose membership or authority changed. Each room's
+    /// members come from that room's governance alone.
+    fn collect_known_endpoints(
+        &mut self,
+        app: &Arc<HubApp>,
+        local_account: AccountId,
+        directory: Option<&hub_viewbase::SpaceDirectoryReduction>,
+    ) {
+        let mut rooms = if self.scan_all_rooms {
+            let mut rooms: BTreeSet<RoomId> = self.room_members.keys().copied().collect();
+            match app.store().room_scoped_known_rooms() {
+                Ok(known) => rooms.extend(known),
+                Err(_) => {
+                    let gone: Vec<AccountId> = self.accounts.keys().copied().collect();
+                    for account in gone {
+                        set_account(&mut self.accounts, &mut self.index, account, None);
+                    }
+                    self.room_members.clear();
+                    self.account_rooms.clear();
+                    return;
+                }
+            }
+            rooms
+        } else {
+            std::mem::take(&mut self.dirty_rooms)
         };
-        if state.is_archived()
-            || !state.is_member(local_account)
-            || directory.is_some_and(|directory| {
-                space_directory::space_hidden(directory, &state, local_account)
-            })
-        {
-            continue;
-        }
-        for (account, _) in state.members() {
-            if !blocked.contains(&account) {
-                accounts.entry(account).or_default().push(room);
+        let blocked = blocks::blocked_accounts(app);
+        let mut changed_accounts = BTreeSet::new();
+        for room in std::mem::take(&mut rooms) {
+            #[cfg(test)]
+            {
+                self.rooms_walked += 1;
+            }
+            let members = match governance::state(app, room) {
+                Ok(state)
+                    if !state.is_archived()
+                        && state.is_member(local_account)
+                        && !directory.is_some_and(|directory| {
+                            space_directory::space_hidden(directory, &state, local_account)
+                        }) =>
+                {
+                    state
+                        .members()
+                        .map(|(account, _)| account)
+                        .filter(|account| !blocked.contains(account))
+                        .collect::<BTreeSet<_>>()
+                }
+                Ok(_) => BTreeSet::new(),
+                // A room that does not read keeps what the book has of it, as
+                // the whole-book scan kept it.
+                Err(_) => continue,
+            };
+            let previous = self.room_members.remove(&room).unwrap_or_default();
+            for account in previous.difference(&members) {
+                let Some(rooms) = self.account_rooms.get_mut(account) else {
+                    continue;
+                };
+                rooms.remove(&room);
+                let empty = rooms.is_empty();
+                if empty {
+                    self.account_rooms.remove(account);
+                }
+                changed_accounts.insert(*account);
+            }
+            for account in members.difference(&previous) {
+                self.account_rooms.entry(*account).or_default().insert(room);
+                changed_accounts.insert(*account);
+            }
+            if !members.is_empty() {
+                self.room_members.insert(room, members);
             }
         }
-    }
-    // Resolve each account once where possible, including the local account's
-    // active siblings. These existing helpers use root-validated authority,
-    // never arrival-ordered endpoint hints from directory records or HubCards.
-    let gone: Vec<AccountId> = cached
-        .keys()
-        .filter(|account| !accounts.contains_key(account))
-        .copied()
-        .collect();
-    for account in gone {
-        set_account(cached, index, account, None);
-    }
-    for (account, rooms) in accounts {
-        if !all_changed
-            && !changed.contains(&account)
-            && cached
-                .get(&account)
-                .is_some_and(|previous| previous.rooms == rooms)
-        {
-            continue;
+        if self.all_authorities_dirty {
+            changed_accounts.extend(self.account_rooms.keys().copied());
+        } else {
+            changed_accounts.extend(std::mem::take(&mut self.changed_authorities));
         }
-        let Ok(before) = account_stamp(app, local_account, account) else {
-            set_account(cached, index, account, None);
-            continue;
+        for account in changed_accounts {
+            self.resolve_account(app, local_account, account);
+        }
+    }
+
+    /// Resolves `account`'s endpoints from its rooms once more, dropping the
+    /// entry when it is in none or its authority moved while it was read.
+    /// The existing helpers use root-validated authority, never
+    /// arrival-ordered endpoint hints from directory records or HubCards.
+    fn resolve_account(&mut self, app: &Arc<HubApp>, local_account: AccountId, account: AccountId) {
+        let Some(rooms) = self.account_rooms.get(&account) else {
+            set_account(&mut self.accounts, &mut self.index, account, None);
+            return;
         };
-        let mut current = Vec::new();
-        for room in &rooms {
+        let Ok(before) = account_stamp(app, local_account, account) else {
+            set_account(&mut self.accounts, &mut self.index, account, None);
+            return;
+        };
+        let mut endpoints = Vec::new();
+        for room in rooms {
             if let Ok(active) = app.scoped_rooms().peer_active_endpoint_ids(*room, account)
                 && !active.is_empty()
             {
-                current = active;
+                endpoints = active;
                 break;
             }
         }
         let entry = account_stamp(app, local_account, account)
             .is_ok_and(|after| after == before)
             .then_some(CachedAccountEndpoints {
-                rooms,
-                endpoints: current,
+                endpoints,
                 stamp: before,
             });
-        set_account(cached, index, account, entry);
+        set_account(&mut self.accounts, &mut self.index, account, entry);
     }
 }
 
@@ -660,14 +721,13 @@ mod tests {
         let stamp = store.local_account_authority_stamp(account).unwrap();
         let mut reads = 0;
         for _ in 0..100 {
-            known.refresh_with(|accounts, index, _, _| {
+            known.refresh_with(|book| {
                 reads += 1;
                 set_account(
-                    accounts,
-                    index,
+                    &mut book.accounts,
+                    &mut book.index,
                     account,
                     Some(CachedAccountEndpoints {
-                        rooms: vec![RoomId::from_bytes([94; 32])],
                         endpoints: vec![endpoint(1)],
                         stamp: stamp.clone(),
                     }),
@@ -681,14 +741,13 @@ mod tests {
             Some((BTreeSet::from([endpoint(1)]), BTreeSet::new()))
         );
         known.invalidate();
-        known.refresh_with(|accounts, index, _, _| {
+        known.refresh_with(|book| {
             reads += 1;
             set_account(
-                accounts,
-                index,
+                &mut book.accounts,
+                &mut book.index,
                 account,
                 Some(CachedAccountEndpoints {
-                    rooms: vec![RoomId::from_bytes([94; 32])],
                     endpoints: vec![endpoint(2)],
                     stamp,
                 }),
@@ -714,15 +773,13 @@ mod tests {
         let store = hub_store::Store::open(Some(directory.path())).unwrap();
         let first = AccountId::from_bytes([95; 32]);
         let second = AccountId::from_bytes([96; 32]);
-        let room_id = RoomId::from_bytes([97; 32]);
-        known.refresh_with(|accounts, index, _, _| {
+        known.refresh_with(|book| {
             for account in [first, second] {
                 set_account(
-                    accounts,
-                    index,
+                    &mut book.accounts,
+                    &mut book.index,
                     account,
                     Some(CachedAccountEndpoints {
-                        rooms: vec![room_id],
                         endpoints: vec![endpoint(1)],
                         stamp: store.local_account_authority_stamp(account).unwrap(),
                     }),
@@ -739,8 +796,8 @@ mod tests {
         );
 
         known.invalidate();
-        known.refresh_with(|accounts, index, _, _| {
-            set_account(accounts, index, first, None);
+        known.refresh_with(|book| {
+            set_account(&mut book.accounts, &mut book.index, first, None);
         });
         assert_eq!(
             known.index.accounts.get(&endpoint(1)),
@@ -754,8 +811,8 @@ mod tests {
         );
 
         known.invalidate();
-        known.refresh_with(|accounts, index, _, _| {
-            set_account(accounts, index, second, None);
+        known.refresh_with(|book| {
+            set_account(&mut book.accounts, &mut book.index, second, None);
         });
         assert!(!known.index.accounts.contains_key(&endpoint(1)));
         assert_eq!(
@@ -777,13 +834,12 @@ mod tests {
         let publish = |known_inbound: &mut KnownInboundEndpoints,
                        endpoints: Vec<IrohEndpointId>| {
             known_inbound.invalidate();
-            known_inbound.refresh_with(|accounts, index, _, _| {
+            known_inbound.refresh_with(|book| {
                 set_account(
-                    accounts,
-                    index,
+                    &mut book.accounts,
+                    &mut book.index,
                     account,
                     Some(CachedAccountEndpoints {
-                        rooms: vec![RoomId::from_bytes([99; 32])],
                         endpoints,
                         stamp: stamp.clone(),
                     }),
@@ -807,6 +863,46 @@ mod tests {
         publish(&mut restarted, vec![endpoint(3)]);
         assert!(!known.contains(&id(2)));
         assert!(known.contains(&id(3)));
+    }
+
+    /// SC-05/SP-09: a member's change in one room diffs that room alone, not
+    /// every known room, and the account keeps its other rooms.
+    #[test]
+    fn an_endpoint_book_update_after_a_member_change_walks_one_room() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        let password = hub_crypto::VaultPassword::new("endpoint book delta");
+        app.create_account(crate::InitialVaultProtector::Password(&password))
+            .unwrap();
+        let unlocked = app.unlock_local_device_password(&password, 1).unwrap();
+        let device = unlocked.signing_device();
+        let local = app.store().local_identity().unwrap().unwrap().account_id();
+        let rooms = app.scoped_rooms();
+        let first = rooms.create_space(device, "first", 1_000).unwrap().room_id;
+        let second = rooms.create_space(device, "second", 2_000).unwrap().room_id;
+        let shared = SharedDirectory::default();
+        let mut book = KnownInboundEndpoints::default();
+
+        book.refresh(&app, local, &shared);
+        assert_eq!(
+            book.rooms_walked, 2,
+            "the first read scans every known room"
+        );
+        assert!(book.accounts.contains_key(&local));
+
+        book.rooms_walked = 0;
+        // A join publishes `SpaceMember` for its one room (`admission.rs`).
+        book.invalidate_member(second, local);
+        book.refresh(&app, local, &shared);
+        assert_eq!(
+            book.rooms_walked, 1,
+            "one room's member change reads one room"
+        );
+        assert_eq!(
+            book.account_rooms.get(&local),
+            Some(&BTreeSet::from([first, second])),
+            "the account keeps its other rooms"
+        );
     }
 
     async fn pending_link(pool: &InboundAcceptPool) -> (Arc<dyn ScopedLink>, PendingInboundAccept) {
