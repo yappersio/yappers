@@ -2051,14 +2051,16 @@ async fn invalid_signatures_byte_bounds_and_missing_heads_leave_no_records() {
                 .collect::<Vec<_>>();
             let mut bytes = write(&mut send, heads(other, ids.clone())).await.unwrap();
             if mode == "bytes" {
-                while bytes <= 1024 * 1024 {
+                // Past the responder's byte bound (`MAX_BYTES`, the bytes it reads of what it
+                // does not hold), whatever that bound is.
+                while bytes <= MAX_BYTES {
                     match write(&mut send, heads(other, ids.clone())).await {
                         Ok(n) => bytes += n,
                         Err(_) => break,
                     }
                 }
                 assert!(
-                    bytes > 1024 * 1024,
+                    bytes > MAX_BYTES,
                     "the byte bound, rather than the operation bound, must fire"
                 );
             }
