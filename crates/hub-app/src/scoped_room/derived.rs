@@ -1089,7 +1089,7 @@ pub(super) fn plan_revision(
             created_at_ms,
             mention == Mention::Named,
         )?;
-        if mention != Mention::None {
+        if mention == Mention::Role {
             planned.flag_mention();
         }
     }
@@ -1100,32 +1100,28 @@ pub(super) fn plan_revision(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mention {
     None,
-    /// Names one of the local account's names: a `Mentions` row is filed.
+    /// Names the local account's profile name: a `Mentions` row is filed.
     Named,
     /// Names a role the local account holds: only the channel's
     /// invalidation flag is raised, so the mention list keeps its meaning.
     Role,
 }
 
-/// The local account's names and current role names, read once per batch:
+/// The local account's name and current role names, read once per batch:
 /// what the worker's mention flag and the fold's look for in a message.
 pub(super) struct MentionNames {
     local_account_id: AccountId,
-    names: Vec<String>,
+    /// The profile name, the one name a mention of the local account uses in
+    /// a Space: its own member card there is never stored (`member_profiles`).
+    name: Option<String>,
     roles: Vec<String>,
 }
 
 impl MentionNames {
-    /// Reads the names the watcher matches (`apps/desktop`'s `ownNames`): the
-    /// profile name and the Space's own, and the names of the roles the
-    /// local account holds now.
-    pub(super) fn read(
-        app: &HubApp,
-        room_id: RoomId,
-        state: &GovernanceState,
-        local_account_id: AccountId,
-    ) -> Self {
-        let names = member_profiles::local_mention_names(app, room_id, local_account_id);
+    /// Reads the name the watcher matches (`apps/desktop`'s `ownNames`) and
+    /// the names of the roles the local account holds now.
+    pub(super) fn read(app: &HubApp, state: &GovernanceState, local_account_id: AccountId) -> Self {
+        let name = member_profiles::local_member_name(app, local_account_id);
         let roles = state
             .member_roles(local_account_id)
             .into_iter()
@@ -1137,18 +1133,18 @@ impl MentionNames {
             .collect();
         Self {
             local_account_id,
-            names,
+            name,
             roles,
         }
     }
 
-    /// How `text` mentions the local account: one of its names first, which
+    /// How `text` mentions the local account: its profile name first, which
     /// files a row, then one of its roles, which only raises the flag.
     fn mention(&self, text: &str) -> Mention {
         if self
-            .names
-            .iter()
-            .any(|name| mentions_name(text, name.as_str()))
+            .name
+            .as_deref()
+            .is_some_and(|name| mentions_name(text, name))
         {
             Mention::Named
         } else if self
@@ -1165,8 +1161,8 @@ impl MentionNames {
 
 /// Whether `body`, the current revision `item` of another account's
 /// message, mentions the local account (see the module doc's "Mentions"):
-/// names one of its names in the room, names a role it holds, or answers one
-/// of its messages.
+/// names its profile name, names a role it holds, or answers one of its
+/// messages.
 fn mentions_local(
     batch: &IndexBatch<'_>,
     item: &DeriveItem,

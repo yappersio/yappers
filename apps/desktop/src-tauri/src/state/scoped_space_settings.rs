@@ -661,9 +661,11 @@ fn scoped_space_avatar_fetch_error_kind(error: &ScopedSpaceAvatarFetchError) -> 
         E::Room(inner) => scoped_room_error_kind(inner),
         E::NoAvatar(_) | E::NoMemberPhoto { .. } => ScopedErrorKind::NotFound,
         E::AlreadyAvailable => ScopedErrorKind::Internal,
-        E::NoConnectedPeer | E::EveryPeerRefused(_) | E::EveryTransferFailed(_) | E::Stalled(_) => {
-            ScopedErrorKind::NetworkUnavailable
-        }
+        E::NoConnectedPeer
+        | E::EveryPeerRefused(_)
+        | E::EveryTransferFailed(_)
+        | E::Stalled(_)
+        | E::Paused => ScopedErrorKind::NetworkUnavailable,
         E::BlobStore(_) | E::PhysicalBlob(_) => ScopedErrorKind::StorageUnavailable,
         E::ClockUnavailable => ScopedErrorKind::Internal,
     }

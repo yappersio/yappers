@@ -813,14 +813,24 @@ fn join_space(
     member: &TestAccount,
     base_ms: u64,
 ) -> (RoomId, RoomOperationId) {
-    let member_account = member.account_id();
     let space = owner
         .app
         .scoped_rooms()
         .create_space(&owner.device, "Space", base_ms)
         .expect("create space");
-    let room_id = space.room_id;
+    join_room(owner, member, space.room_id, base_ms)
+}
 
+/// Invites and admits `member` into an existing Space or group `room_id`; the
+/// account-authority and invite flow [`join_space`] used before it gained a
+/// group variant.
+fn join_room(
+    owner: &TestAccount,
+    member: &TestAccount,
+    room_id: RoomId,
+    base_ms: u64,
+) -> (RoomId, RoomOperationId) {
+    let member_account = member.account_id();
     member.app.scoped_rooms().register_account_authority(
         owner
             .app

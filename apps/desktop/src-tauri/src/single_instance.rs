@@ -52,10 +52,21 @@ pub(crate) fn prepare_context<R: Runtime>(
 ) -> Result<StartupGuard, SingleInstanceError> {
     let data_dir = DataDir::resolve(default_store_path().as_deref())?;
     let guard = acquire_startup_lock(&data_dir)?;
+    crate::startup_recovery::record_startup_now_ms(hub_core::time::unix_now_ms_saturating());
     // Tauri's runtime uses the scoped identifier for all its paths, so every data folder gets a
     // WebView profile of its own. Explicit paths stay explicit, including their profile.
     let identifier = scoped_identifier(&context.config().identifier, data_dir.path());
-    if let Some(profile) = webview_profile_dir(&identifier) {
+    let window_profile = webview_profile_dir(&identifier);
+    let store_profile = window_profile
+        .clone()
+        .or_else(|| webview_store_dir(&identifier));
+    if let Some(profile) = &store_profile {
+        crate::webview_profile::install(profile.clone());
+        // Before any window exists, and only while this process holds the data folder's
+        // lock: a pending Start fresh or wipe takes the profile with the data folder.
+        crate::startup_recovery::prepare_webview_before_windows(data_dir.path(), Some(profile));
+    }
+    if let Some(profile) = window_profile {
         for window in &mut context.config_mut().app.windows {
             window.data_directory = Some(profile.clone());
         }
@@ -85,6 +96,23 @@ fn webview_profile_dir(identifier: &str) -> Option<PathBuf> {
         let _ = identifier;
         None
     }
+}
+
+/// macOS: WKWebView keys its default data store by the unscoped bundle identifier under
+/// `~/Library/WebKit`; no window config can redirect it.
+#[cfg(target_os = "macos")]
+fn webview_store_dir(identifier: &str) -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|home| {
+        PathBuf::from(home)
+            .join("Library")
+            .join("WebKit")
+            .join(unscoped_identifier(identifier))
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn webview_store_dir(_identifier: &str) -> Option<PathBuf> {
+    None
 }
 
 /// Linux local data follows the `dirs` crate: an absolute `XDG_DATA_HOME`, else
@@ -137,7 +165,7 @@ fn scoped_identifier(base_identifier: &str, canonical_data_dir: &Path) -> String
 /// The identifier the build was configured with: `identifier` without the suffix
 /// [`scoped_identifier`] gave it, else `identifier` as it is. Windows attributes a toast to the
 /// identifier the installer put on the Start menu shortcut, which is the configured one.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 pub(crate) fn unscoped_identifier(identifier: &str) -> &str {
     match identifier.rsplit_once(".d") {
         Some((base, suffix))

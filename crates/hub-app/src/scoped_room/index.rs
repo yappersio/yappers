@@ -2226,7 +2226,7 @@ impl<'a> IndexBatch<'a> {
         Ok(state)
     }
 
-    /// The local account's names and current role names, read once per batch
+    /// The local account's name and current role names, read once per batch
     /// and matched against every derived message's text (`derived::plan_revision`).
     pub(super) fn mention_names(&mut self) -> Result<Arc<derived::MentionNames>, ScopedRoomError> {
         if let Some(names) = &self.mention_names {
@@ -2239,7 +2239,6 @@ impl<'a> IndexBatch<'a> {
             .local_account_id(self.app.store())?;
         let names = Arc::new(derived::MentionNames::read(
             self.app,
-            self.room_id,
             &state,
             local_account_id,
         ));

@@ -1557,7 +1557,7 @@ const _: () = assert!(
 );
 /// P-ACCOUNT-LOG AL4: the most source selectors one `ACCOUNT_CHECKPOINT` covers, far above
 /// the active devices of an account plus their recent generations.
-pub const ACCOUNT_CHECKPOINT_COVERED_HEADS: usize = 256;
+pub const ACCOUNT_CHECKPOINT_COVERED_HEADS: usize = 512;
 /// Rule G (AP-5): how far above a device's sticky account-core anchor generation a checkpoint may
 /// open. Honest devices stay within it; a device beyond it stops applying newer checkpoints until
 /// it is paired again.
@@ -1567,8 +1567,9 @@ pub const CORE_GENERATION_WINDOW: u32 = 1_024;
 pub const ACCOUNT_CHECKPOINT_PROOF_ONLY_BITMAP_BYTES: usize =
     ACCOUNT_CHECKPOINT_COVERED_HEADS.div_ceil(8);
 /// Exact maximum canonical `ACCOUNT_CHECKPOINT` core: V1 byte + optional previous checkpoint
-/// (1 + 32) + two-byte length prefix + 256 covered heads of (32-byte device + u32 varint +
-/// u64 varint + 32-byte operation = 79) + u64 varint count + 32-byte digest = 20,302.
+/// (1 + 32) + two-byte length prefix + 512 covered heads of (32-byte device + u32 varint +
+/// u64 varint + 32-byte operation = 79) + u64 varint count + 32-byte digest = 40,526. With the
+/// 256-byte extension region that is 40,782 of the 49,152-byte account operation body.
 pub const ACCOUNT_CHECKPOINT_BYTES: usize =
     1 + 33 + 2 + ACCOUNT_CHECKPOINT_COVERED_HEADS * (32 + 5 + 10 + 32) + 10 + 32;
 const _: () = assert!(

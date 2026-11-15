@@ -329,6 +329,9 @@ impl ScopedRoomUseCases {
         attachments: Vec<ScopedOutgoingAttachment>,
         now_ms: u64,
     ) -> Result<ScopedStagedAttachments, ScopedRoomError> {
+        // FT-08: staging encrypts and imports the whole file before the message exists, so it
+        // holds the phone's background window for as long as the work runs.
+        let _transfer = self.app.begin_attachment_transfer();
         crate::content_reconcile::observe_pin_changes(&self.app, blobs);
         if attachments.len() > CHANNEL_MESSAGE_ATTACHMENT_REFS {
             return Err(ScopedRoomError::TooManyAttachments {

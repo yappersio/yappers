@@ -453,6 +453,57 @@ pub struct InsertReport {
     pub capped: usize,
 }
 
+/// Test-only counters for the scale benches (N4, N6).
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct GovernanceMeasurement {
+    pub(crate) causal_tests: u64,
+    pub(crate) causal_fallbacks: u64,
+    pub(crate) ancestry_walk_visits: u64,
+    pub(crate) checkpoint_subject_scans: u64,
+    pub(crate) truncated_clocks: u64,
+    pub(crate) max_clock_entries: u64,
+    pub(crate) coverage_walks: u64,
+    pub(crate) coverage_walk_visits: u64,
+    pub(crate) checkpoint_reaches_visits: u64,
+    pub(crate) digest_replays: u64,
+    pub(crate) digest_replay_nanos: u64,
+}
+
+/// Test-only frontier memory a finished evaluation keeps (N5).
+#[cfg(test)]
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FrontierMeasurement {
+    pub(crate) nodes: usize,
+    pub(crate) frontier_nodes: usize,
+    pub(crate) entries: usize,
+    pub(crate) bytes: usize,
+    pub(crate) max_entries: usize,
+    pub(crate) by_kind: std::collections::BTreeMap<String, (usize, usize, usize)>,
+}
+
+/// The entries and estimated heap bytes a derived frontier keeps (its public
+/// chain map and the evaluator's node index of the same maxima).
+#[cfg(test)]
+fn derived_frontier_size(frontier: &graph::Derived) -> (usize, usize) {
+    use std::mem::size_of;
+    let public_chains = frontier.public.chains().count();
+    let public_entries: usize = frontier
+        .public
+        .chains()
+        .map(|(_, maxima)| maxima.len())
+        .sum();
+    let index_entries: usize = frontier.maxima.values().map(Vec::len).sum();
+    let entries = public_entries + index_entries;
+    let bytes = size_of::<graph::Derived>()
+        + public_chains * size_of::<(hub_core::ids::ChainRef, Vec<RoomOperationId>)>()
+        + public_entries * size_of::<RoomOperationId>()
+        + frontier.maxima.len() * size_of::<(usize, Vec<graph::NodeId>)>()
+        + index_entries * size_of::<graph::NodeId>()
+        + frontier.stubbed.len() * size_of::<(usize, (u64, RoomOperationId))>();
+    (entries, bytes)
+}
+
 /// The subject-model evaluator of one room's governance records (see the
 /// module documentation).
 pub struct GovernanceEvaluator {
@@ -538,6 +589,85 @@ impl GovernanceEvaluator {
         &self,
     ) -> std::collections::BTreeMap<Option<hub_core::ids::RoomChannelId>, (u64, u64)> {
         self.graph.totals.clone()
+    }
+
+    /// The causal-test, fallback and checkpoint-scan counters this evaluation
+    /// accumulated, for the ignored scale benches.
+    #[cfg(test)]
+    pub(crate) fn measurements(&self) -> GovernanceMeasurement {
+        use std::sync::atomic::Ordering::Relaxed;
+        GovernanceMeasurement {
+            causal_tests: self.graph.causal_tests.load(Relaxed),
+            causal_fallbacks: self.graph.causal_fallbacks.load(Relaxed),
+            ancestry_walk_visits: self.graph.ancestry_walk_visits.load(Relaxed),
+            checkpoint_subject_scans: self.graph.checkpoint_subject_scans.load(Relaxed),
+            truncated_clocks: self.graph.truncated_clocks.load(Relaxed),
+            max_clock_entries: self.graph.max_clock_entries.load(Relaxed),
+            coverage_walks: self.graph.coverage_walks.load(Relaxed),
+            coverage_walk_visits: self.graph.coverage_walk_visits.load(Relaxed),
+            checkpoint_reaches_visits: self.graph.checkpoint_reaches_visits.load(Relaxed),
+            digest_replays: self.graph.digest_replays.load(Relaxed),
+            digest_replay_nanos: self.graph.digest_replay_nanos.load(Relaxed),
+        }
+    }
+
+    /// The graph numbers of the present records, for the past-walk test.
+    #[cfg(test)]
+    pub(crate) fn present_records(&self) -> Vec<usize> {
+        self.graph
+            .by_id
+            .values()
+            .copied()
+            .filter(|node| self.graph.nodes[*node].is_present())
+            .collect()
+    }
+
+    /// Whether the bounded past walk answers as the full walk for `node` and
+    /// `other`, for the equality test.
+    #[cfg(test)]
+    pub(crate) fn past_walk_agrees(&self, node: usize, other: usize) -> bool {
+        self.graph.in_past(node, other) == self.graph.in_past_oracle(node, other)
+    }
+
+    /// The frontier memory this evaluation keeps, by record kind, for the
+    /// ignored scale benches.
+    #[cfg(test)]
+    pub(crate) fn frontier_measurement(&self) -> FrontierMeasurement {
+        let mut measurement = FrontierMeasurement {
+            nodes: self.graph.nodes.len(),
+            ..FrontierMeasurement::default()
+        };
+        for node in &self.graph.nodes {
+            let mut entries = 0_usize;
+            let mut bytes = 0_usize;
+            if let Some(frontier) = &node.frontier {
+                let (count, size) = derived_frontier_size(frontier);
+                entries += count;
+                bytes += size;
+            }
+            if let Some(frontier) = node.checkpoint_frontier.get() {
+                let (count, size) = derived_frontier_size(frontier);
+                entries += count;
+                bytes += size;
+            }
+            if entries == 0 {
+                continue;
+            }
+            measurement.frontier_nodes += 1;
+            measurement.entries += entries;
+            measurement.bytes += bytes;
+            measurement.max_entries = measurement.max_entries.max(entries);
+            let kind = format!("{:?}", node.action)
+                .split(['(', '{', ' '])
+                .next()
+                .unwrap_or("Unknown")
+                .to_owned();
+            let tally = measurement.by_kind.entry(kind).or_default();
+            tally.0 += 1;
+            tally.1 += entries;
+            tally.2 += bytes;
+        }
+        measurement
     }
 
     /// Stores `records` and judges every record they change (see the module
