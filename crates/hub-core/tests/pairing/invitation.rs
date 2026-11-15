@@ -8,8 +8,9 @@ use hub_core::{
     control::{ControlPayload, PairingBody, PairingControlError},
     ids::PairingSessionId,
     limits::{
-        PAIRING_INVITATION_ACCEPTED_BYTES, PAIRING_INVITATION_BYTES,
-        PAIRING_INVITATION_OFFER_BYTES, SMALL_EXTENSION_BYTES,
+        DIRECT_ADDRESS_STRING_BYTES, PAIRING_INVITATION_ACCEPTED_BYTES, PAIRING_INVITATION_BYTES,
+        PAIRING_INVITATION_OFFER_BYTES, PAIRING_QR_PAYLOAD_BYTES, PAIRING_QR_VISIBLE_CHARS,
+        RELAY_URL_BYTES, SMALL_EXTENSION_BYTES,
     },
     pairing::{
         PairingDirectAddresses, PairingInvitation, PairingInvitationAccepted,
@@ -21,10 +22,13 @@ use hub_core::{
 
 const GOLDEN: &str = include_str!("../../../../testdata/wire-protocol/pairing-vectors.txt");
 
+// #79: a maximum invitation must still fit a QR payload.
+const _: () = assert!(PAIRING_INVITATION_BYTES <= PAIRING_QR_PAYLOAD_BYTES);
+
 #[test]
 fn invitation_round_trips_at_its_maximum_size() {
-    // The three limits are fixed estimates, pinned here; a body at the maximum extension
-    // region must fit each one.
+    // The three limits are fixed estimates, pinned here; a body with every field at its
+    // largest and the maximum extension region must fit each one.
     assert_eq!(PAIRING_INVITATION_BYTES, 896 + SMALL_EXTENSION_BYTES);
     assert_eq!(
         PAIRING_INVITATION_OFFER_BYTES,
@@ -39,26 +43,104 @@ fn invitation_round_trips_at_its_maximum_size() {
         .find(|tail| tail.len() == SMALL_EXTENSION_BYTES)
         .unwrap();
 
-    let value = invitation();
-    let base = encode_canonical_body(&value).unwrap();
-    let extended = [base.as_slice(), max_ext.as_slice()].concat();
-    assert!(extended.len() <= PAIRING_INVITATION_BYTES);
-    let read = decode_canonical_body::<PairingInvitation>(&extended).unwrap();
-    assert_eq!(encode_canonical_body(&read).unwrap(), extended);
+    let mut value = invitation();
+    value.expires_at_ms = u64::MAX;
+    value.direct_addresses = PairingDirectAddresses::new(vec![longest_direct_address()]).unwrap();
+    value.relay_urls = PairingRelayUrls::new(vec![longest_relay_url()]).unwrap();
+    let invitation_body = [
+        encode_canonical_body(&value).unwrap().as_slice(),
+        max_ext.as_slice(),
+    ]
+    .concat();
+    assert!(
+        invitation_body.len() <= PAIRING_INVITATION_BYTES,
+        "the maximum invitation is {} bytes",
+        invitation_body.len()
+    );
+    let read = decode_canonical_body::<PairingInvitation>(&invitation_body).unwrap();
+    assert_eq!(encode_canonical_body(&read).unwrap(), invitation_body);
+    assert_eq!(read.expires_at_ms, u64::MAX);
+    assert_eq!(
+        read.relay_urls.as_slice()[0].as_str().len(),
+        RELAY_URL_BYTES
+    );
+    // A `hubjoin:` text of that byte length always fits the visible cap.
+    assert!(
+        8 + (PAIRING_INVITATION_BYTES * 8).div_ceil(5) <= PAIRING_QR_VISIBLE_CHARS,
+        "the maximum invitation code is too long"
+    );
 
-    let offer = invitation_offer();
-    let base = encode_canonical_body(&offer).unwrap();
-    let extended = [base.as_slice(), max_ext.as_slice()].concat();
-    assert!(extended.len() <= PAIRING_INVITATION_OFFER_BYTES);
-    let read = decode_canonical_body::<PairingInvitationOffer>(&extended).unwrap();
-    assert_eq!(encode_canonical_body(&read).unwrap(), extended);
+    let mut offer = invitation_offer();
+    offer.offer.expires_at_ms = u64::MAX;
+    offer.offer.direct_addresses =
+        PairingDirectAddresses::new(vec![longest_direct_address()]).unwrap();
+    offer.offer.relay_urls = PairingRelayUrls::new(vec![longest_relay_url()]).unwrap();
+    let body = [
+        encode_canonical_body(&offer).unwrap().as_slice(),
+        max_ext.as_slice(),
+    ]
+    .concat();
+    assert!(
+        body.len() <= PAIRING_INVITATION_OFFER_BYTES,
+        "the maximum invitation offer is {} bytes",
+        body.len()
+    );
+    let read = decode_canonical_body::<PairingInvitationOffer>(&body).unwrap();
+    assert_eq!(encode_canonical_body(&read).unwrap(), body);
+    assert_eq!(read.offer.expires_at_ms, u64::MAX);
 
-    let accepted = invitation_accepted();
-    let base = encode_canonical_body(&accepted).unwrap();
-    let extended = [base.as_slice(), max_ext.as_slice()].concat();
-    assert!(extended.len() <= PAIRING_INVITATION_ACCEPTED_BYTES);
-    let read = decode_canonical_body::<PairingInvitationAccepted>(&extended).unwrap();
-    assert_eq!(encode_canonical_body(&read).unwrap(), extended);
+    let accepted = PairingInvitationAccepted::for_offer(&offer.offer).unwrap();
+    let body = [
+        encode_canonical_body(&accepted).unwrap().as_slice(),
+        max_ext.as_slice(),
+    ]
+    .concat();
+    assert!(
+        body.len() <= PAIRING_INVITATION_ACCEPTED_BYTES,
+        "the maximum invitation accepted body is {} bytes",
+        body.len()
+    );
+    let read = decode_canonical_body::<PairingInvitationAccepted>(&body).unwrap();
+    assert_eq!(encode_canonical_body(&read).unwrap(), body);
+
+    // The invitation body above is also the largest code that can be shown: its text fits.
+    let text =
+        hub_core::pairing_code::encode_pairing_invitation(&read_invitation(&invitation_body))
+            .unwrap();
+    assert!(
+        text.chars().count() <= PAIRING_QR_VISIBLE_CHARS,
+        "the largest hubjoin: code is {} characters",
+        text.chars().count()
+    );
+}
+
+fn read_invitation(body: &[u8]) -> PairingInvitation {
+    decode_canonical_body::<PairingInvitation>(body).unwrap()
+}
+
+fn longest_direct_address() -> hub_core::bounded::BoundedString<DIRECT_ADDRESS_STRING_BYTES> {
+    // A 256-byte direct address cannot be a canonical `SocketAddr`, so the longest value the
+    // shape rule accepts is a full IPv6 address with the maximum port.
+    let address: std::net::SocketAddr = "[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]:65535"
+        .parse()
+        .unwrap();
+    hub_core::bounded::BoundedString::new(address.to_string()).unwrap()
+}
+
+fn longest_relay_url() -> hub_core::bounded::BoundedString<RELAY_URL_BYTES> {
+    // One canonical https URL at exactly `RELAY_URL_BYTES`: the scheme, 503 characters of
+    // labels and the root path.
+    let mut url = String::from("https://");
+    url.push_str(&"a".repeat(63));
+    for _ in 0..6 {
+        url.push('.');
+        url.push_str(&"a".repeat(63));
+    }
+    url.push('.');
+    url.push_str(&"a".repeat(55));
+    url.push('/');
+    assert_eq!(url.len(), RELAY_URL_BYTES);
+    hub_core::bounded::BoundedString::new(url).unwrap()
 }
 
 #[test]
