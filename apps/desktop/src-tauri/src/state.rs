@@ -1528,6 +1528,12 @@ async fn enter_network_operation_gate(
 }
 
 impl DesktopState {
+    /// The shared application core, for host-only bridges that act on its state.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub(crate) fn app(&self) -> &Arc<HubApp> {
+        &self.app
+    }
+
     /// Known-root fresh accounts for backend fixtures, never user word restore.
     #[cfg(test)]
     async fn create_seeded_account_fixture(
@@ -1713,6 +1719,7 @@ impl DesktopState {
         #[cfg(target_os = "ios")]
         {
             state.backup_exclusion_failed = backup_exclusion_failed;
+            crate::ios_background::install(state.app());
         }
         Ok(state)
     }

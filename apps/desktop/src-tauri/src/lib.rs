@@ -39,6 +39,8 @@ mod invalidation;
 #[cfg(target_os = "ios")]
 mod ios_audio;
 #[cfg(any(target_os = "ios", test))]
+mod ios_background;
+#[cfg(any(target_os = "ios", test))]
 mod ios_backup;
 #[cfg(target_os = "ios")]
 mod ios_biometric;
