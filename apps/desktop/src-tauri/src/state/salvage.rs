@@ -236,10 +236,6 @@ impl SalvageCommandError {
     pub(crate) const fn new(code: &'static str) -> Self {
         Self { code }
     }
-
-    pub(crate) const fn code(&self) -> &'static str {
-        self.code
-    }
 }
 
 fn now_ms() -> u64 {

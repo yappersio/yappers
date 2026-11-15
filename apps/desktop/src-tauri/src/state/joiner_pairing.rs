@@ -355,8 +355,15 @@ impl DesktopState {
         if pairing_code.len() > super::MAX_PAIRING_CODE_INPUT_BYTES {
             return Err(DesktopStateError::PairingCodeTooLong);
         }
-        let decoded = hub_core::pairing_code::decode_pairing_code(pairing_code.trim())
-            .map_err(|_| DesktopStateError::InvalidPairingCode)?;
+        let decoded =
+            hub_core::pairing_code::decode_pairing_code(pairing_code.trim()).map_err(|error| {
+                match error {
+                    hub_core::pairing_code::PairingCodeError::Unsupported => {
+                        DesktopStateError::CodeUnsupported
+                    }
+                    _ => DesktopStateError::InvalidPairingCode,
+                }
+            })?;
         match decoded {
             hub_core::pairing_code::PairingCode::Invitation(invitation) => {
                 self.prepare_joiner_pairing_from_code(invitation).await

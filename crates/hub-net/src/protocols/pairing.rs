@@ -523,9 +523,6 @@ fn map_invitation_ended(mut error: PairingClientError) -> PairingClientError {
 }
 
 pub(super) fn pairing_exchange_timeout(first: &PairingBody, limits: ProtocolLimits) -> Duration {
-    if first.control_kind == PairingCarrierKind::INVITATION_OFFER {
-        return Duration::from_millis(hub_core::limits::PAIRING_INVITATION_DELIVERY_WINDOW_MS);
-    }
     if first.control_kind == PairingCarrierKind::BOOTSTRAP_ENVELOPE {
         return account_governance_exchange_timeout();
     }
@@ -2191,6 +2188,55 @@ mod tests {
             ))),
             PairingClientError::Stream(_)
         ));
+    }
+
+    #[test]
+    fn invitation_offer_on_the_account_handler_uses_the_connection_timeout() {
+        use hub_core::{
+            bounded::BoundedString,
+            ids::{DeviceId, IrohEndpointId, PairingSessionId},
+            limits::{DIRECT_ADDRESS_STRING_BYTES, PAIRING_INVITATION_DELIVERY_WINDOW_MS},
+            pairing::{
+                PairingDirectAddresses, PairingInvitationOffer, PairingRelayUrls,
+                PairingSessionOffer,
+            },
+            wire::{Ed25519PublicKey, PairingMode, PairingNonce, WireVersion, X25519PublicKey},
+        };
+
+        let offer = PairingSessionOffer {
+            version: WireVersion::new(),
+            mode: PairingMode::INVITATION,
+            session_id: PairingSessionId::from_bytes([0x31; 16]),
+            expires_at_ms: 300_000,
+            initiator_endpoint_id: IrohEndpointId::from_bytes([0x32; 32]),
+            initiator_device_id: DeviceId::from_bytes([0x33; 32]),
+            proposed_device_generation: 1,
+            signing_public_key: Ed25519PublicKey::from_bytes([0x34; 32]),
+            encryption_public_key: X25519PublicKey::from_bytes([0x35; 32]),
+            direct_addresses: PairingDirectAddresses::new(vec![
+                BoundedString::<DIRECT_ADDRESS_STRING_BYTES>::new("127.0.0.1:4043".to_owned())
+                    .unwrap(),
+            ])
+            .unwrap(),
+            relay_urls: PairingRelayUrls::new(Vec::new()).unwrap(),
+            initiator_nonce: PairingNonce::from_bytes([0x36; 32]),
+        };
+        let body = PairingBody::from_invitation_offer(&PairingInvitationOffer {
+            version: WireVersion::new(),
+            offer,
+            ext: Default::default(),
+        })
+        .unwrap();
+        let limits = ProtocolLimits::for_protocol(HubProtocol::Pairing);
+        assert_eq!(
+            pairing_exchange_timeout(&body, limits),
+            limits.connection_timeout,
+            "X0 on the account handler is bounded by the connection timeout, not the joiner's window"
+        );
+        assert_ne!(
+            limits.connection_timeout,
+            Duration::from_millis(PAIRING_INVITATION_DELIVERY_WINDOW_MS)
+        );
     }
 
     #[test]
