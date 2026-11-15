@@ -63,6 +63,9 @@ async function startForwardPairing(owner, joiner) {
  * open dialog is what shows the four words in the approver's DOM.
  */
 async function approvePairingFromUi(owner, code) {
+  // A failed comparison leaves its dialog open; close it before using the shell.
+  await owner.page.keyboard.press("Escape").catch(() => undefined);
+  await owner.page.waitForTimeout(150);
   await openProductRoute(owner, "/devices");
   await owner.page.getByRole("button", { name: /^Pair device$/u }).first().click();
   const dialog = owner.page.getByRole("dialog");
