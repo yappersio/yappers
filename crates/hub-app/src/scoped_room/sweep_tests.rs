@@ -1329,6 +1329,32 @@ fn a_failed_pay_leaves_the_row_for_the_next_pass() {
     );
 }
 
+/// SEC-1: a watcher's first pass over a room that owes nothing costs one read:
+/// even with the disk full, a non-manager's pay writes nothing and succeeds.
+#[test]
+fn a_room_that_owes_nothing_costs_no_write_at_start() {
+    let owner = TestAccount::create("sec1-no-row-owner");
+    let bob = TestAccount::create("sec1-no-row-bob");
+    let room_id = space_with_members(&owner, &[&bob], 1_000);
+    bob.app.store().set_disk_full_for_test(true);
+    bob.app
+        .scoped_rooms()
+        .pay_owed_rotations(
+            bob.device(),
+            room_id,
+            current_time_ms().expect("the local clock is readable"),
+        )
+        .expect("a room with no row writes nothing");
+    bob.app.store().set_disk_full_for_test(false);
+    assert!(
+        bob.app
+            .store()
+            .room_scoped_owed_rotations_due(room_id, u64::MAX)
+            .expect("read the owed rotations")
+            .is_empty()
+    );
+}
+
 /// SEC-1: a device without `manage_channels` cannot pay a row: its first pass
 /// clears every row of the room and authors nothing.
 #[tokio::test(start_paused = true)]
