@@ -11,12 +11,13 @@ use hub_core::{
     bounded::{BoundedString, LimitError},
     ids::{IrohEndpointId, PairingSessionId},
     limits::{
-        DIRECT_ADDRESS_STRING_BYTES, PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS,
+        ALLOWED_CLOCK_SKEW_MS, DIRECT_ADDRESS_STRING_BYTES,
+        PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS, PAIRING_INVITATION_DELIVERY_WINDOW_MS,
         PAIRING_SESSION_CONTROL_TTL_MS, RELAY_URL_BYTES,
     },
     pairing::{
-        PairingDirectAddresses, PairingQrPayload, PairingRelayUrls, PairingSessionOffer,
-        PairingSessionSecret,
+        PairingDirectAddresses, PairingInvitation, PairingQrPayload, PairingRelayUrls,
+        PairingSessionOffer, PairingSessionSecret,
     },
     pairing_code::{PairingCodeError, encode_pairing_qr},
     wire::{PairingMode, PairingNonce, WireVersion},
@@ -26,14 +27,15 @@ use hub_crypto::{
     VaultError,
 };
 use hub_net::{
-    EndpointBindError, EndpointHintError, EndpointMode, HubProtocol, HubRouter,
-    HubRouterBuildError, HubRouterBuilder, IrohSecretKey, PairingHandler, RelayChoice,
-    endpoint_addr_from_device_route,
+    AttemptRelayTrust, CustomRelays, EndpointBindError, EndpointConfig, EndpointHintError,
+    EndpointMode, HubProtocol, HubRouter, HubRouterBuildError, HubRouterBuilder, IrohSecretKey,
+    PairingClient, PairingClientError, PairingHandler, RelayChoice, endpoint_addr_from_device_route,
 };
 use hub_store::{DeviceRouteStoreError, LocalIdentity, PairingBootstrapStoreError, StoreError};
 use tokio::sync::broadcast;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::pairing_address::{pairing_address, pairing_relay_wait};
 use crate::pairing_service::{
     PairingAuthorizationStaged, PairingComparisonEndReason, PairingComparisonEvent,
     PairingDeviceLimitReached, PairingValidationStarted,
@@ -57,7 +59,7 @@ pub use recovery::{
 /// (swarm chaos run 2026-10-14: a relay-only joiner's home relay took longer
 /// than ten seconds, and its code failed as an invalid payload).
 pub const PAIRING_RELAY_ONLY_WAIT: Duration = Duration::from_secs(20);
-const PAIRING_PUBLIC_RELAY_WAIT: Duration = Duration::from_secs(10);
+pub(crate) const PAIRING_PUBLIC_RELAY_WAIT: Duration = Duration::from_secs(10);
 /// SW-17: an authorized joiner waits this long for the approver's bootstrap, then asks for it
 /// itself through pairing recovery -- the approver may have crashed after it authorized this
 /// device and before it sent the bootstrap. The approver's recovery admission takes two asks a
@@ -65,6 +67,42 @@ const PAIRING_PUBLIC_RELAY_WAIT: Duration = Duration::from_secs(10);
 const RUNNING_RECOVERY_FIRST_ASK: Duration = Duration::from_secs(10);
 const RUNNING_RECOVERY_ASK_INTERVAL: Duration = Duration::from_secs(30);
 const RUNNING_RECOVERY_ASK_TIMEOUT: Duration = Duration::from_secs(20);
+
+fn recovery_first_ask(session_id: PairingSessionId) -> Duration {
+    #[cfg(test)]
+    if let Some(delay) = short_recovery_first_asks()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&session_id)
+        .copied()
+    {
+        return delay;
+    }
+    let _ = session_id;
+    RUNNING_RECOVERY_FIRST_ASK
+}
+
+/// Test-only: the next recovery ask for this attempt starts after `delay` instead of 10 s.
+#[cfg(test)]
+pub(crate) fn shorten_recovery_first_ask_for_test(
+    session_id: PairingSessionId,
+    delay: Duration,
+) {
+    short_recovery_first_asks()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(session_id, delay);
+}
+
+#[cfg(test)]
+fn short_recovery_first_asks() -> &'static std::sync::Mutex<
+    std::collections::BTreeMap<PairingSessionId, Duration>,
+> {
+    static SHORT: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::BTreeMap<PairingSessionId, Duration>>,
+    > = std::sync::OnceLock::new();
+    SHORT.get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()))
+}
 
 #[cfg(test)]
 #[tokio::test]
@@ -105,6 +143,8 @@ pub struct DevicePairingReport {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DevicePairingProgress {
+    /// #79: a code-based join is handing its offer to the device that showed the code.
+    ReachingApprover,
     ComparingWords(crate::PairingComparisonPrompt),
     WordsConfirmed,
     CatchingUp,
@@ -153,10 +193,19 @@ pub struct PendingDevicePairing {
     comparison_service: PairingConfirmationService<OsEntropy, SystemPairingClock>,
     session_id: PairingSessionId,
     expires_at_ms: u64,
-    pairing_code: Zeroizing<String>,
+    pairing_code: Option<Zeroizing<String>>,
+    /// #79: the X0 this attempt must deliver before the approver dials it.
+    invitation: Option<InvitationDelivery>,
+    /// The code's relay, trusted toward the code's approver for this attempt only.
+    _invitation_relay_trust: Option<AttemptRelayTrust>,
     /// When the code was made: every wait of the attempt ends by [`stage_deadline`]'s overall
     /// bound from here.
     started: tokio::time::Instant,
+}
+
+struct InvitationDelivery {
+    approver: hub_net::IrohEndpointAddr,
+    offer: PairingSessionOffer,
 }
 
 impl PendingDevicePairing {
@@ -177,6 +226,24 @@ impl PendingDevicePairing {
         .await
     }
 
+    /// #79: starts a join from the existing device's `hubjoin:` code. The offer uses the
+    /// code's session id and secret, and only the code's approver endpoint is accepted.
+    pub async fn start_from_invitation(
+        app: Arc<HubApp>,
+        mode: EndpointMode,
+        relays: &RelayChoice,
+        invitation: PairingInvitation,
+    ) -> Result<Self, DevicePairingError> {
+        Self::start_inner(
+            app,
+            mode,
+            relays.with_default_relays(),
+            &hub_net::last_resort_relay_map(),
+            Some(invitation),
+        )
+        .await
+    }
+
     /// [`Self::start`] on exactly `relays`, with `last_resort` added when none of them
     /// connects (Wave R3), except in privacy mode (`hub_net::last_resort_allowed`), where
     /// the start fails as [`DevicePairingError::NetworkNotReady`] instead.
@@ -186,6 +253,16 @@ impl PendingDevicePairing {
         relays: RelayChoice,
         last_resort: &iroh::RelayMap,
     ) -> Result<Self, DevicePairingError> {
+        Self::start_inner(app, mode, relays, last_resort, None).await
+    }
+
+    async fn start_inner(
+        app: Arc<HubApp>,
+        mode: EndpointMode,
+        relays: RelayChoice,
+        last_resort: &iroh::RelayMap,
+        invitation: Option<PairingInvitation>,
+    ) -> Result<Self, DevicePairingError> {
         if app.store().local_identity()?.is_some() {
             return Err(DevicePairingError::IdentityAlreadyInitialized);
         }
@@ -194,13 +271,47 @@ impl PendingDevicePairing {
         {
             return Err(DevicePairingError::RecoveryRequired);
         }
+        if let Some(invitation) = &invitation {
+            let now = wall_time_ms()?;
+            if invitation
+                .expires_at_ms
+                .saturating_add(ALLOWED_CLOCK_SKEW_MS)
+                <= now
+            {
+                return Err(DevicePairingError::InvitationExpired);
+            }
+        }
 
         let started = tokio::time::Instant::now();
         let mut entropy = OsEntropy;
         let device = Arc::new(DeviceKeyBundle::generate(1, &mut entropy)?);
         let endpoint_secret = IrohEndpointSecret::generate(&mut entropy)?;
         let secret_bytes = endpoint_secret.to_bytes();
-        let endpoint = hub_net::EndpointConfig::new(IrohSecretKey::from_bytes(&secret_bytes), mode)
+        // D5: home the joining endpoint on the code's relay beside the caller's relays, so a
+        // privacy-mode approver never has to dial a relay it did not name.
+        let code_relay = invitation
+            .as_ref()
+            .and_then(|invitation| invitation.relay_urls.as_slice().first())
+            .map(|url| url.as_str().to_owned());
+        let relays = match &code_relay {
+            Some(url) => {
+                let parsed = url
+                    .parse::<iroh::RelayUrl>()
+                    .map_err(|_| DevicePairingError::NetworkNotReady)?;
+                match &relays {
+                    RelayChoice::Default => {
+                        RelayChoice::Custom(
+                            CustomRelays::parse(&[url.as_str()])
+                                .map_err(|_| DevicePairingError::NetworkNotReady)?,
+                        )
+                        .with_default_relays()
+                    }
+                    relays => relays.with_relays_after(std::slice::from_ref(&parsed)),
+                }
+            }
+            None => relays,
+        };
+        let endpoint = EndpointConfig::new(IrohSecretKey::from_bytes(&secret_bytes), mode)
             .relays(relays)
             .bind()
             .await?;
@@ -208,11 +319,53 @@ impl PendingDevicePairing {
         // has none until its home relay connects (chaos run 2026-10-13: every relay-only
         // joiner failed to start pairing). Without one the start fails as `NetworkNotReady`,
         // closing the endpoint, rather than hand out a code no approver could redeem.
+        let invitation_relay_trust = match (&invitation, &code_relay) {
+            (Some(invitation), Some(url)) => {
+                let peer = iroh::EndpointId::from_bytes(invitation.approver_endpoint_id.as_bytes())
+                    .map_err(|_| DevicePairingError::NetworkNotReady)?;
+                let relay = url
+                    .parse::<iroh::RelayUrl>()
+                    .map_err(|_| DevicePairingError::NetworkNotReady)?;
+                Some(hub_net::trust_relays_for_attempt(
+                    endpoint.id(),
+                    peer,
+                    [relay],
+                ))
+            }
+            _ => None,
+        };
+        let approver_destination = invitation
+            .as_ref()
+            .map(|invitation| {
+                hub_net::endpoint_addr_from_hints(
+                    invitation.approver_endpoint_id,
+                    &invitation.direct_addresses,
+                    &invitation.relay_urls,
+                )
+            })
+            .transpose()?;
         let prepared = async {
             let address =
-                pairing_address(&endpoint, mode, pairing_relay_wait(mode), last_resort).await?;
-            let payload = pairing_payload(&address, &device, &mut entropy)?;
-            let pairing_code = Zeroizing::new(encode_pairing_qr(&payload)?);
+                pairing_address(&endpoint, mode, pairing_relay_wait(mode), last_resort)
+                    .await
+                    .map_err(|()| DevicePairingError::NetworkNotReady)?;
+            let (payload, pairing_code) = match &invitation {
+                Some(invitation) => (
+                    pairing_invitation_payload(
+                        &address,
+                        &device,
+                        &mut entropy,
+                        invitation,
+                        code_relay.as_deref(),
+                    )?,
+                    None,
+                ),
+                None => {
+                    let payload = pairing_payload(&address, &device, &mut entropy)?;
+                    let code = Some(Zeroizing::new(encode_pairing_qr(&payload)?));
+                    (payload, code)
+                }
+            };
             Ok::<_, DevicePairingError>((payload, pairing_code))
         }
         .await;
@@ -225,6 +378,13 @@ impl PendingDevicePairing {
         };
         let session_id = payload.offer.session_id;
         let expires_at_ms = payload.offer.expires_at_ms;
+        let pinned_approver_endpoint = invitation
+            .as_ref()
+            .map(|invitation| invitation.approver_endpoint_id);
+        let invitation_delivery = approver_destination.map(|approver| InvitationDelivery {
+            approver,
+            offer: payload.offer.clone(),
+        });
         let service = PairingConfirmationService::with_bootstrap_store(
             Arc::clone(&device),
             endpoint_secret,
@@ -243,6 +403,9 @@ impl PendingDevicePairing {
         let comparison_events = service.subscribe_comparison_events();
         let comparison_service = service.clone();
         service.create_local(payload)?;
+        if let Some(approver_endpoint_id) = pinned_approver_endpoint {
+            service.pin_approver(session_id, approver_endpoint_id)?;
+        }
         // The device's own endpoint key serves only pairing until it joins; the router
         // declines the rest as not served now, never refuses them as lacking (D7).
         let router = HubRouterBuilder::new(endpoint)
@@ -263,6 +426,8 @@ impl PendingDevicePairing {
             session_id,
             expires_at_ms,
             pairing_code,
+            invitation: invitation_delivery,
+            _invitation_relay_trust: invitation_relay_trust,
             started,
         })
     }
@@ -291,9 +456,10 @@ impl PendingDevicePairing {
         }
     }
 
+    /// The `hubpair:` code this attempt shows, or `None` for a join started from a code.
     #[must_use]
-    pub fn pairing_code(&self) -> &str {
-        self.pairing_code.as_str()
+    pub fn pairing_code(&self) -> Option<&str> {
+        self.pairing_code.as_ref().map(|code| code.as_str())
     }
 
     #[must_use]
@@ -333,7 +499,9 @@ impl PendingDevicePairing {
         C: Future<Output = ()> + Send,
         F: FnMut(DevicePairingProgress) + Send,
     {
-        self.pairing_code.zeroize();
+        if let Some(code) = self.pairing_code.as_mut() {
+            code.zeroize();
+        }
         tokio::pin!(cancel);
         let store = self.app.shared_store();
         let session_id = self.session_id;
@@ -346,7 +514,10 @@ impl PendingDevicePairing {
                     error @ (DevicePairingError::DeviceLimitReached
                     | DevicePairingError::ComparisonMismatch
                     | DevicePairingError::ComparisonRejected
-                    | DevicePairingError::ComparisonTimedOut),
+                    | DevicePairingError::ComparisonTimedOut
+                    | DevicePairingError::InvitationExpired
+                    | DevicePairingError::InvitationEnded
+                    | DevicePairingError::InvitationUnreachable),
                 ) => match store.request_pairing_discard(session_id) {
                     Ok(()) => Err(error),
                     Err(error) => Err(error.into()),
@@ -364,7 +535,10 @@ impl PendingDevicePairing {
                 | DevicePairingError::DeviceLimitReached
                 | DevicePairingError::ComparisonMismatch
                 | DevicePairingError::ComparisonRejected
-                | DevicePairingError::ComparisonTimedOut)
+                | DevicePairingError::ComparisonTimedOut
+                | DevicePairingError::InvitationExpired
+                | DevicePairingError::InvitationEnded
+                | DevicePairingError::InvitationUnreachable)
         );
         self.app
             .mailbox_resources
@@ -386,6 +560,10 @@ impl PendingDevicePairing {
     where
         F: FnMut(DevicePairingProgress),
     {
+        if let Some(delivery) = self.invitation.take() {
+            on_progress(DevicePairingProgress::ReachingApprover);
+            self.deliver_invitation_offer(&delivery).await?;
+        }
         let control = Duration::from_millis(PAIRING_SESSION_CONTROL_TTL_MS);
         let authorized = match tokio::time::timeout_at(
             stage_deadline(self.started, self.started, control),
@@ -549,6 +727,41 @@ impl PendingDevicePairing {
             .map_err(|_| DevicePairingError::Timeout)?
     }
 
+    /// X0: delivers this attempt's offer to the approver named by the code, retrying until it
+    /// answers, a terminal answer arrives, or the delivery window closes.
+    async fn deliver_invitation_offer(
+        &self,
+        delivery: &InvitationDelivery,
+    ) -> Result<(), DevicePairingError> {
+        let deadline = tokio::time::Instant::now()
+            + Duration::from_millis(PAIRING_INVITATION_DELIVERY_WINDOW_MS);
+        loop {
+            match PairingClient::new()
+                .deliver_invitation_offer(
+                    self.router.endpoint(),
+                    delivery.approver.clone(),
+                    &delivery.offer,
+                )
+                .await
+            {
+                Ok(_) => return Ok(()),
+                Err(PairingClientError::InvitationEnded) => {
+                    return Err(DevicePairingError::InvitationEnded);
+                }
+                Err(PairingClientError::Body(_))
+                | Err(PairingClientError::Shape(_))
+                | Err(PairingClientError::AuthorizationProposalMismatch)
+                | Err(PairingClientError::Crypto(_)) => {
+                    return Err(DevicePairingError::InvitationEnded);
+                }
+                Err(_) if tokio::time::Instant::now() >= deadline => {
+                    return Err(DevicePairingError::InvitationUnreachable);
+                }
+                Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
+            }
+        }
+    }
+
     /// T49: waits for the comparison words, then for both people and the tag exchange.
     async fn wait_for_comparison<F>(
         &mut self,
@@ -706,7 +919,7 @@ async fn ask_for_bootstrap(recovery: Option<PendingPairingRecovery>) -> PendingP
     let Some(mut recovery) = recovery else {
         return pending().await;
     };
-    let mut delay = RUNNING_RECOVERY_FIRST_ASK;
+    let mut delay = recovery_first_ask(recovery.session_id());
     loop {
         tokio::time::sleep(delay).await;
         delay = RUNNING_RECOVERY_ASK_INTERVAL;
@@ -873,33 +1086,6 @@ impl fmt::Debug for PendingDevicePairing {
     }
 }
 
-/// How long [`PendingDevicePairing::start`] waits for its endpoint's home
-/// relay in `mode` (see [`PAIRING_RELAY_ONLY_WAIT`]); a local-only endpoint
-/// uses no relay and is not waited for.
-pub(crate) const fn pairing_relay_wait(mode: EndpointMode) -> Duration {
-    match mode {
-        EndpointMode::Public => PAIRING_PUBLIC_RELAY_WAIT,
-        EndpointMode::RelayOnly => PAIRING_RELAY_ONLY_WAIT,
-        EndpointMode::LocalOnly => Duration::ZERO,
-    }
-}
-
-/// The address a pairing code names for `endpoint`, once it has a route an
-/// approver can dial ([`hub_net::wait_until_reachable`], waiting at most
-/// `relay_wait` for its home relay); [`DevicePairingError::NetworkNotReady`]
-/// without one.
-async fn pairing_address(
-    endpoint: &hub_net::IrohEndpoint,
-    mode: EndpointMode,
-    relay_wait: Duration,
-    last_resort: &iroh::RelayMap,
-) -> Result<hub_net::IrohEndpointAddr, DevicePairingError> {
-    hub_net::wait_until_reachable_or_last_resort(endpoint, mode, relay_wait, last_resort)
-        .await
-        .map_err(|_| DevicePairingError::NetworkNotReady)?;
-    Ok(endpoint.addr())
-}
-
 /// The offer a pairing code carries for the endpoint at `addr`, naming at
 /// most one of its direct addresses and one relay URL. An address with
 /// neither is [`DevicePairingError::NetworkNotReady`], never a code that
@@ -911,14 +1097,53 @@ fn pairing_payload(
 ) -> Result<PairingQrPayload, DevicePairingError> {
     let mut session_id = [0_u8; 16];
     let mut session_secret = [0_u8; 32];
-    let mut nonce = [0_u8; 32];
     entropy.fill(&mut session_id)?;
     entropy.fill(&mut session_secret)?;
+    if session_id.iter().all(|byte| *byte == 0) || session_secret.iter().all(|byte| *byte == 0) {
+        return Err(DevicePairingError::InvalidRandomValue);
+    }
+    pairing_payload_with(
+        addr,
+        device,
+        entropy,
+        PairingMode::QR,
+        PairingSessionId::from_bytes(session_id),
+        PairingSessionSecret::from_bytes(session_secret),
+        None,
+    )
+}
+
+fn pairing_invitation_payload(
+    addr: &hub_net::IrohEndpointAddr,
+    device: &DeviceKeyBundle,
+    entropy: &mut impl EntropySource,
+    invitation: &PairingInvitation,
+    code_relay: Option<&str>,
+) -> Result<PairingQrPayload, DevicePairingError> {
+    pairing_payload_with(
+        addr,
+        device,
+        entropy,
+        PairingMode::INVITATION,
+        invitation.session_id,
+        PairingSessionSecret::from_bytes(*invitation.session_secret.as_bytes()),
+        code_relay,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pairing_payload_with(
+    addr: &hub_net::IrohEndpointAddr,
+    device: &DeviceKeyBundle,
+    entropy: &mut impl EntropySource,
+    mode: PairingMode,
+    session_id: PairingSessionId,
+    session_secret: PairingSessionSecret,
+    preferred_relay: Option<&str>,
+) -> Result<PairingQrPayload, DevicePairingError> {
+    let mut nonce = [0_u8; 32];
     entropy.fill(&mut nonce)?;
-    if session_id.iter().all(|byte| *byte == 0)
-        || session_secret.iter().all(|byte| *byte == 0)
-        || nonce.iter().all(|byte| *byte == 0)
-    {
+    if nonce.iter().all(|byte| *byte == 0) {
         return Err(DevicePairingError::InvalidRandomValue);
     }
     let expires_at_ms = wall_time_ms()?
@@ -938,6 +1163,11 @@ fn pairing_payload(
     relays.sort();
     relays.dedup();
     relays.truncate(1);
+    if let Some(preferred) = preferred_relay
+        && relays.iter().any(|relay| relay == preferred)
+    {
+        relays = vec![preferred.to_owned()];
+    }
     if direct.is_empty() && relays.is_empty() {
         return Err(DevicePairingError::NetworkNotReady);
     }
@@ -947,8 +1177,8 @@ fn pairing_payload(
         version: WireVersion::new(),
         offer: PairingSessionOffer {
             version: WireVersion::new(),
-            mode: PairingMode::QR,
-            session_id: PairingSessionId::from_bytes(session_id),
+            mode,
+            session_id,
             expires_at_ms,
             initiator_endpoint_id: IrohEndpointId::from_bytes(*addr.id.as_bytes()),
             initiator_device_id: device.device_id(),
@@ -969,7 +1199,7 @@ fn pairing_payload(
             )?,
             initiator_nonce: PairingNonce::from_bytes(nonce),
         },
-        session_secret: PairingSessionSecret::from_bytes(session_secret),
+        session_secret,
     })
 }
 
@@ -1009,6 +1239,12 @@ pub enum DevicePairingError {
     ComparisonRejected,
     #[error("the comparison words were not confirmed in time")]
     ComparisonTimedOut,
+    #[error("the shown pairing code is no longer usable")]
+    InvitationEnded,
+    #[error("the shown pairing code expired")]
+    InvitationExpired,
+    #[error("the device that showed the code could not be reached")]
+    InvitationUnreachable,
     #[error("pairing router failed to shut down")]
     RouterShutdown,
     /// The new endpoint has no route a pairing code could name for an
@@ -1133,7 +1369,7 @@ mod start_route_tests {
             &iroh::RelayMap::empty(),
         )
         .await;
-        assert!(matches!(address, Err(DevicePairingError::NetworkNotReady)));
+        assert!(address.is_err());
         endpoint.close().await;
     }
 
@@ -1159,7 +1395,7 @@ mod start_route_tests {
             &last_resort,
         )
         .await;
-        assert!(matches!(address, Err(DevicePairingError::NetworkNotReady)));
+        assert!(address.is_err());
         for url in last_resort.urls::<Vec<_>>() {
             assert!(endpoint.remove_relay(&url).await.is_none(), "{url}");
         }
@@ -1185,5 +1421,35 @@ mod start_route_tests {
             pairing_payload(&bare.with_relay_url(relay), &device, &mut OsEntropy).unwrap();
         let code = encode_pairing_qr(&payload).unwrap();
         assert!(decode_pairing_qr(&code).unwrap() == payload);
+    }
+
+    #[tokio::test]
+    async fn joiner_from_a_clearly_stale_code_fails_as_expired() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        let invitation = PairingInvitation {
+            version: WireVersion::new(),
+            mode: PairingMode::INVITATION,
+            session_id: PairingSessionId::from_bytes([9; 16]),
+            expires_at_ms: 1,
+            approver_endpoint_id: IrohEndpointId::from_bytes([0x51; 32]),
+            direct_addresses: PairingDirectAddresses::new(vec![
+                BoundedString::new("127.0.0.1:4046".to_owned()).unwrap(),
+            ])
+            .unwrap(),
+            relay_urls: PairingRelayUrls::new(Vec::new()).unwrap(),
+            session_secret: PairingSessionSecret::from_bytes([0x52; 32]),
+            ext: Default::default(),
+        };
+        assert!(matches!(
+            PendingDevicePairing::start_from_invitation(
+                app,
+                EndpointMode::LocalOnly,
+                &RelayChoice::Default,
+                invitation,
+            )
+            .await,
+            Err(DevicePairingError::InvitationExpired)
+        ));
     }
 }

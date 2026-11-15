@@ -4,6 +4,58 @@ use hub_core::limits::PAIRING_COMPARISON_TTL_MS;
 
 use super::*;
 
+/// #79: the existing device shows the code; the new device scans it and both people match.
+#[tokio::test]
+async fn reverse_pairing_with_matching_words_completes() {
+    let Approver {
+        _directory,
+        app,
+        mut supervisor,
+        _mailbox,
+    } = Approver::start(0x50).await;
+    let account_id = app.store().local_identity().unwrap().unwrap().account_id();
+    let opened = supervisor.open_pairing_invitation().await.unwrap();
+    let invitation =
+        hub_core::pairing_code::decode_pairing_invitation(opened.code()).unwrap();
+    let invitation_session = invitation.session_id;
+    let joiner_directory = tempfile::tempdir().unwrap();
+    let joiner = Arc::new(crate::HubApp::open(Some(joiner_directory.path())).unwrap());
+    let pending = PendingDevicePairing::start_from_invitation(
+        Arc::clone(&joiner),
+        EndpointMode::LocalOnly,
+        &RelayChoice::Default,
+        invitation,
+    )
+    .await
+    .unwrap();
+    assert_eq!(pending.session_id(), invitation_session);
+    let joiner_task = tokio::spawn(pending.complete_with_match_for_test());
+    let claimed = opened.handle.claimed().await.unwrap();
+    assert_eq!(claimed.qr().offer.session_id, invitation_session);
+    let begun = supervisor
+        .begin_pairing_approval(
+            claimed.qr(),
+            crate::PairingOrigin::OwnInvitation(opened.handle.clone()),
+        )
+        .await
+        .unwrap();
+    let _ = begun.prompt();
+    let confirmed = begun
+        .finish_comparison(Some(PairingComparisonDecision::Match))
+        .await
+        .unwrap();
+    let report = supervisor.finish_pairing_approval(confirmed).await.unwrap();
+    assert_eq!(report.bootstrap.account_id, account_id);
+    let joined = tokio::time::timeout(Duration::from_secs(30), joiner_task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(joined.identity.account_id(), account_id);
+    assert_eq!(joined.identity.device_id(), report.bootstrap.device_id);
+    supervisor.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn matching_words_on_both_devices_complete_the_pairing() {
     let Approver {
@@ -457,7 +509,7 @@ async fn a_reused_code_is_still_refused_after_a_failed_comparison() {
         _mailbox,
     } = Approver::start(0x2b).await;
     let joiner = Joiner::start().await;
-    let pairing_code = joiner.pending.pairing_code().to_owned();
+    let pairing_code = joiner.pending.pairing_code().expect("forward pairing code").to_owned();
     joiner.pending.manual_comparison_for_test();
     let qr = joiner.qr();
     let (gate, answer) = ChannelGate::new();
@@ -494,7 +546,7 @@ async fn joiner_comparison_times_out_and_discards_the_attempt() {
     let mut run = JoinerRun::start(joiner.pending);
     let begun = approver
         .supervisor
-        .begin_pairing_approval(&qr)
+        .begin_pairing_approval(&qr, crate::PairingOrigin::ScannedOffer)
         .await
         .unwrap();
     let _ = run.words().await;

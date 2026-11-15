@@ -132,7 +132,7 @@ impl Joiner {
     }
 
     fn qr(&self) -> PairingQrPayload {
-        hub_core::pairing_code::decode_pairing_qr(self.pending.pairing_code()).unwrap()
+        hub_core::pairing_code::decode_pairing_qr(self.pending.pairing_code().expect("forward pairing code")).unwrap()
     }
 
     fn session_id(&self) -> PairingSessionId {
@@ -353,7 +353,7 @@ async fn a_change_of_authority_during_the_wait_ends_the_session() {
     let mut first_run = JoinerRun::start(first.pending);
     let begun = approver
         .supervisor
-        .begin_pairing_approval(&first_qr)
+        .begin_pairing_approval(&first_qr, crate::PairingOrigin::ScannedOffer)
         .await
         .unwrap();
     let _ = first_run.words().await;
@@ -445,7 +445,7 @@ async fn a_failing_authority_read_refuses() {
     let mut run = JoinerRun::start(joiner.pending);
     let begun = approver
         .supervisor
-        .begin_pairing_approval(&qr)
+        .begin_pairing_approval(&qr, crate::PairingOrigin::ScannedOffer)
         .await
         .unwrap();
     let _ = run.words().await;

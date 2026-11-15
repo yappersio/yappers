@@ -14,7 +14,7 @@ use hub_crypto::VaultRecordKind;
 use hub_net::{
     DeviceCatalogHandler, EndpointMode, FriendPacketHandler, FriendRequestHandler, HubProtocol,
     HubRouter, HubRouterBuilder, IrohEndpoint, IrohEndpointAddr, IrohScopedAcceptHandler,
-    ManifestRefreshHandler, PairingRecoveryHandler, PeerGovernanceHandler, RelayChoice, ScopedLink,
+    ManifestRefreshHandler, PairingAccountHandler, PeerGovernanceHandler, RelayChoice, ScopedLink,
     live_audio::LiveAudioProtocolHandler,
     voice_link::{IrohVoiceLinkAcceptHandler, IrohVoiceLinkDialer},
 };
@@ -26,8 +26,8 @@ use crate::{
     CurrentManifestAuthority, DeviceCatalogError, DmCallNetwork, FriendIngressError,
     FriendPacketIngressError, HubApp, IncomingAudioSessions, LocalDeviceBindError,
     LocalDeviceRouteEnvelopeError, LocalDeviceUnlockError, LocalHubCardError,
-    ManifestRefreshIngress, ManifestRefreshRoute, PairingRecoveryIngress, PairingRuntimeError,
-    PeerGovernanceError,
+    ManifestRefreshIngress, ManifestRefreshRoute, PairingInvitationIngress,
+    PairingInvitationRegistry, PairingRecoveryIngress, PairingRuntimeError, PeerGovernanceError,
     account_recovery::{AccountRecoveryContext, AccountRecoveryHandler},
     incoming_audio_responder,
     sync::{DeviceSyncHandler, DeviceSyncRuntimeConfig},
@@ -49,6 +49,8 @@ pub struct AccountProtocolServer {
     /// [`Self::apply_authority`] replaces while the router runs on.
     ingress: AuthorityIngress,
     device: Arc<hub_crypto::DeviceKeyBundle>,
+    /// #79: the one live `hubjoin:` code and its terminal set.
+    invitation_registry: Arc<PairingInvitationRegistry>,
     incoming_audio: Mutex<Option<IncomingAudioSessions>>,
     // ADR 0055 plan slice S11c: the production router's own accept side for
     // the scoped room session ALPN, registered below via `accept_raw` next
@@ -254,6 +256,11 @@ impl AccountProtocolServer {
             ManifestRefreshRoute::new(card.unsigned.rotation_epoch)
         });
         let (_, _, endpoint) = node.into_runtime_parts();
+        let invitation_registry = Arc::new(PairingInvitationRegistry::new(
+            mode,
+            IrohEndpointId::from_bytes(*endpoint.id().as_bytes()),
+        ));
+        let invitation_ingress = PairingInvitationIngress::new(Arc::clone(&invitation_registry));
         let shutdown_endpoint = endpoint.clone();
         let voice_link_dialer = IrohVoiceLinkDialer::new(endpoint.clone());
         let builder = (|| -> Result<HubRouterBuilder, hub_net::HubRouterBuildError> {
@@ -271,7 +278,11 @@ impl AccountProtocolServer {
                 )?
                 .accept_handler(
                     HubProtocol::Pairing,
-                    PairingRecoveryHandler::new(endpoint_id, pairing_recovery),
+                    PairingAccountHandler::new(
+                        endpoint_id,
+                        pairing_recovery,
+                        invitation_ingress,
+                    ),
                 )?
                 .accept_handler(
                     HubProtocol::FriendRequest,
@@ -461,6 +472,7 @@ impl AccountProtocolServer {
                 authority_manifest_id,
                 ingress,
                 device,
+                invitation_registry,
                 incoming_audio: Mutex::new(Some(incoming_audio)),
                 scoped_room_inbound: Mutex::new(Some(scoped_room_receiver)),
                 router,
@@ -478,6 +490,11 @@ impl AccountProtocolServer {
     #[must_use]
     pub const fn identity(&self) -> LocalIdentity {
         self.identity
+    }
+
+    #[must_use]
+    pub(crate) fn invitation_registry(&self) -> Arc<PairingInvitationRegistry> {
+        Arc::clone(&self.invitation_registry)
     }
 
     #[must_use]
@@ -583,6 +600,7 @@ impl AccountProtocolServer {
         self.dm_typing.sender().send(peer, active).await
     }
     pub async fn shutdown(self) -> Result<(), AccountProtocolServerError> {
+        self.invitation_registry.cancel_all();
         self.dm_typing.shutdown().await;
         if let Some(discovery) = self.friend_recovery {
             discovery.shutdown().await;

@@ -15,7 +15,8 @@ use crate::{
     AccountNetworkRefresh, AccountNetworkSupervisor, AccountNetworkSupervisorError,
     AuthorizedPairingDevice, HubApp, LocalAccountActivationError, LocalHubCardError,
     LocalRootUnlockError, PairingApprovalError, PairingApprovalUseCases, PairingBootstrapReport,
-    PairingComparisonDecision, PairingRootAuthorizationError, PairingRuntimeError,
+    PairingComparisonDecision, PairingInvitationEnd, PairingInvitationHandle, PairingOrigin,
+    PairingRootAuthorizationError, PairingRuntimeError,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +46,7 @@ pub struct BegunAccountPairingApproval {
     qr: PairingQrPayload,
     comparison: crate::pairing_comparison::BegunPairingComparison,
     _code_relays: Option<AttemptRelayTrust>,
+    invitation: Option<PairingInvitationHandle>,
 }
 
 impl BegunAccountPairingApproval {
@@ -82,8 +84,20 @@ impl BegunAccountPairingApproval {
             qr,
             comparison,
             _code_relays,
+            invitation,
         } = self;
-        let comparison = crate::pairing_comparison::finish_comparison(comparison, decision).await?;
+        let finishing = crate::pairing_comparison::finish_comparison(comparison, decision);
+        let comparison = match &invitation {
+            Some(handle) => tokio::select! {
+                biased;
+                end = handle.ended() => {
+                    end_joiner_comparison(&endpoint, destination.clone(), &transcript).await;
+                    return Err(AccountPairingApprovalError::Invitation(end));
+                }
+                result = finishing => result?,
+            },
+            None => finishing.await?,
+        };
         Ok(ConfirmedAccountPairingApproval {
             app,
             identity,
@@ -94,6 +108,7 @@ impl BegunAccountPairingApproval {
             qr,
             comparison,
             _code_relays,
+            invitation,
         })
     }
 }
@@ -110,6 +125,7 @@ pub struct ConfirmedAccountPairingApproval {
     qr: PairingQrPayload,
     comparison: crate::ConfirmedPairingComparison,
     _code_relays: Option<AttemptRelayTrust>,
+    invitation: Option<PairingInvitationHandle>,
 }
 
 impl ConfirmedAccountPairingApproval {
@@ -137,8 +153,11 @@ impl AccountNetworkSupervisor {
     pub async fn begin_pairing_approval(
         &mut self,
         qr: &PairingQrPayload,
+        origin: PairingOrigin,
     ) -> Result<BegunAccountPairingApproval, AccountPairingApprovalError> {
-        qr.validate_shape().map_err(PairingRuntimeError::from)?;
+        qr.validate_for_mode(origin.expected_mode())
+            .map_err(|_| PairingRuntimeError::InvalidPairingMode)?;
+        let invitation = origin.invitation().cloned();
         // The account runtime already owns relay fallback. Await its readiness
         // events before freezing the route in a transcript, within the QR's life.
         let remaining = qr.offer.expires_at_ms.saturating_sub(wall_time_ms()?);
@@ -169,8 +188,11 @@ impl AccountNetworkSupervisor {
         }
         // R7-4: the user entered or scanned this code from another device of theirs, so the
         // relay it names is the user's own choice: trusted in privacy mode for this attempt
-        // only, until it returns. The signed manifest's rule takes over once paired.
-        let code_relays = trust_pairing_code_relays(endpoint.id(), qr);
+        // only, until it returns. An invitation code came over the network from its holder, so
+        // its privacy-mode check is the registry's, not this process-wide trust.
+        let code_relays = matches!(origin, PairingOrigin::ScannedOffer)
+            .then(|| trust_pairing_code_relays(endpoint.id(), qr))
+            .flatten();
         let now_ms = wall_time_ms()?;
         let preparing_app = Arc::clone(&app);
         let preparing_endpoint = endpoint.clone();
@@ -220,27 +242,50 @@ impl AccountNetworkSupervisor {
         let destination = prepared.destination();
         let mut entropy = OsEntropy;
 
-        PairingClient::new()
-            .confirm_with_authority_pages(
-                &endpoint,
-                destination.clone(),
-                &transcript,
-                prepared.authority_pages(),
-                &session_secret,
-                device.encryption_key(),
-                &mut entropy,
-            )
-            .await
-            .map_err(PairingApprovalError::from)?;
-        let comparison = crate::pairing_comparison::begin_comparison(
+        let client = PairingClient::new();
+        let confirming = client.confirm_with_authority_pages(
+            &endpoint,
+            destination.clone(),
+            &transcript,
+            prepared.authority_pages(),
+            &session_secret,
+            device.encryption_key(),
+            &mut entropy,
+        );
+        match &invitation {
+            Some(handle) => {
+                tokio::select! {
+                    biased;
+                    end = handle.ended() => {
+                        end_joiner_comparison(&endpoint, destination.clone(), &transcript).await;
+                        return Err(AccountPairingApprovalError::Invitation(end));
+                    }
+                    result = confirming => result.map_err(PairingApprovalError::from)?,
+                }
+            }
+            None => confirming.await.map_err(PairingApprovalError::from)?,
+        }
+        let beginning = crate::pairing_comparison::begin_comparison(
             Arc::clone(&app),
             endpoint.clone(),
             destination.clone(),
             transcript.clone(),
             Arc::clone(&device),
             wall_time_ms()?,
-        )
-        .await?;
+        );
+        let comparison = match &invitation {
+            Some(handle) => {
+                tokio::select! {
+                    biased;
+                    end = handle.ended() => {
+                        end_joiner_comparison(&endpoint, destination.clone(), &transcript).await;
+                        return Err(AccountPairingApprovalError::Invitation(end));
+                    }
+                    result = beginning => result?,
+                }
+            }
+            None => beginning.await?,
+        };
         Ok(BegunAccountPairingApproval {
             app,
             identity,
@@ -251,6 +296,7 @@ impl AccountNetworkSupervisor {
             qr: clone_pairing_qr(qr),
             comparison,
             _code_relays: code_relays,
+            invitation,
         })
     }
 
@@ -271,7 +317,19 @@ impl AccountNetworkSupervisor {
             qr,
             comparison,
             _code_relays,
+            invitation,
         } = confirmed;
+        // The locked half waits for nothing. Its first statement is the one check whether the
+        // code was still Claimed; an end in the gap stops the joiner with close code 3.
+        if let Some(handle) = &invitation
+            && !handle.mark_confirmed()
+        {
+            let end = handle
+                .end_reason()
+                .unwrap_or(PairingInvitationEnd::Rejected);
+            end_joiner_comparison(&endpoint, destination.clone(), &transcript).await;
+            return Err(AccountPairingApprovalError::Invitation(end));
+        }
         let approval = app.pairing_approval();
         let received = match approval
             .request_authorization(
@@ -333,6 +391,12 @@ impl AccountNetworkSupervisor {
                 .pairing_approval()
                 .authorize_with_root(root, prepared_authorization)
                 .map_err(|error| PairingAuthorizationStageError::Authorization(Box::new(error)))?;
+            #[cfg(test)]
+            if crate::pairing_approval::take_failed_activation_for_test(
+                authorized.device_session_id(),
+            ) {
+                panic!("pairing activation panic after authorization");
+            }
             authorizing_app
                 .activate_local_account()
                 .map_err(|error| PairingAuthorizationStageError::Activation(Box::new(error)))?
@@ -343,7 +407,9 @@ impl AccountNetworkSupervisor {
         {
             Ok(authorized) => authorized,
             Err(task) => {
-                end_joiner_comparison(&endpoint, destination.clone(), &transcript).await;
+                // A panic may have happened after the authorization committed. Ending the
+                // joiner here would make it discard a device the account keeps; SW-17 recovery
+                // finishes that session instead.
                 return Err(self
                     .reconcile_pairing_blocking_task(
                         PairingBlockingStage::AuthorizationActivation,
@@ -407,9 +473,14 @@ impl AccountNetworkSupervisor {
             Ok(prepared) => prepared,
             Err(error) => {
                 let error = AccountPairingApprovalError::from(error);
-                return Err(
-                    withdraw_after_pairing_error(&approval, root, &authorized, error).await,
-                );
+                return match withdraw_after_pairing_error(&approval, root, &authorized, error).await
+                {
+                    Ok(report) => {
+                        self.finish_activated_pairing(identity, endpoint, report)
+                            .await
+                    }
+                    Err(error) => Err(error),
+                };
             }
         };
         let local_device = (identity.device_id(), identity.device_generation());
@@ -427,9 +498,14 @@ impl AccountNetworkSupervisor {
             Ok(bootstrap) => bootstrap,
             Err(error) => {
                 let error = AccountPairingApprovalError::from(error);
-                return Err(
-                    withdraw_after_pairing_error(&approval, root, &authorized, error).await,
-                );
+                return match withdraw_after_pairing_error(&approval, root, &authorized, error).await
+                {
+                    Ok(report) => {
+                        self.finish_activated_pairing(identity, endpoint, report)
+                            .await
+                    }
+                    Err(error) => Err(error),
+                };
             }
         };
         // The joiner acknowledged its installed bootstrap: nothing is left to withdraw, so the
@@ -458,13 +534,36 @@ impl AccountNetworkSupervisor {
         qr: &PairingQrPayload,
         gate: &dyn crate::PairingComparisonGate,
     ) -> Result<AccountPairingApprovalReport, AccountPairingApprovalError> {
-        let begun = self.begin_pairing_approval(qr).await?;
+        let begun = self
+            .begin_pairing_approval(qr, PairingOrigin::ScannedOffer)
+            .await?;
         let deadline = begun.deadline();
         let decision = tokio::time::timeout_at(deadline, gate.decide(begun.prompt().clone()))
             .await
             .ok();
         let confirmed = begun.finish_comparison(decision).await?;
         self.finish_pairing_approval(confirmed).await
+    }
+
+    /// Finishes an approval whose joiner activated through pairing recovery before the
+    /// bootstrap error: the device is in the account, so this is the normal success report.
+    async fn finish_activated_pairing(
+        &mut self,
+        identity: LocalIdentity,
+        endpoint: IrohEndpoint,
+        report: PairingBootstrapReport,
+    ) -> Result<AccountPairingApprovalReport, AccountPairingApprovalError> {
+        self.shared_app().note_sibling_contact(
+            report.account_id,
+            (identity.device_id(), identity.device_generation()),
+            (report.device_id, report.device_generation),
+        );
+        drop(endpoint);
+        let network_refresh = self.refresh_pairing_publication().await?;
+        Ok(AccountPairingApprovalReport {
+            bootstrap: report,
+            network_refresh,
+        })
     }
 
     async fn refresh_pairing_publication(
@@ -599,19 +698,24 @@ pub(crate) async fn end_joiner_comparison(
 }
 
 /// The original pairing error, with a withdrawal failure beside it when the abandoned
-/// approval's pending device could not be removed.
+/// approval's pending device could not be removed. `Ok` means the joiner's activation won and
+/// the approval is a success with the report this authorization would have produced.
 async fn withdraw_after_pairing_error(
     approval: &PairingApprovalUseCases<'_>,
     root: hub_crypto::RootVaultSession,
     authorized: &AuthorizedPairingDevice,
     pairing: AccountPairingApprovalError,
-) -> AccountPairingApprovalError {
+) -> Result<PairingBootstrapReport, AccountPairingApprovalError> {
     match approval.withdraw_abandoned_pairing(root, authorized).await {
-        Ok(()) => pairing,
-        Err(withdrawal) => AccountPairingApprovalError::PairingAndWithdrawal {
+        Ok(crate::pairing_approval::AbandonedPairingWithdrawal::Activated) => Ok(authorized.bootstrap_report()),
+        Ok(
+            crate::pairing_approval::AbandonedPairingWithdrawal::Withdrawn
+            | crate::pairing_approval::AbandonedPairingWithdrawal::AlreadyRevoked,
+        ) => Err(pairing),
+        Err(withdrawal) => Err(AccountPairingApprovalError::PairingAndWithdrawal {
             pairing: Box::new(pairing),
             withdrawal: Box::new(withdrawal.into()),
-        },
+        }),
     }
 }
 
@@ -658,6 +762,8 @@ pub enum AccountPairingApprovalError {
     RootUnlock(#[from] LocalRootUnlockError),
     #[error(transparent)]
     Comparison(#[from] crate::PairingComparisonError),
+    #[error("the shown pairing code ended: {0:?}")]
+    Invitation(PairingInvitationEnd),
     #[error(transparent)]
     Activation(#[from] LocalAccountActivationError),
     #[error(transparent)]
@@ -886,7 +992,7 @@ mod tests {
             )
             .await
             .unwrap();
-            let qr = hub_core::pairing_code::decode_pairing_qr(pending.pairing_code()).unwrap();
+            let qr = hub_core::pairing_code::decode_pairing_qr(pending.pairing_code().expect("forward pairing code")).unwrap();
             let joined_device = qr.offer.initiator_device_id;
             let session_id = pending.session_id();
             let joiner_task = tokio::spawn(pending.complete_with_match_for_test());
@@ -966,7 +1072,7 @@ mod tests {
             )
             .await
             .unwrap();
-            let qr = hub_core::pairing_code::decode_pairing_qr(pending.pairing_code()).unwrap();
+            let qr = hub_core::pairing_code::decode_pairing_qr(pending.pairing_code().expect("forward pairing code")).unwrap();
             let joined_device = qr.offer.initiator_device_id;
             let session_id = pending.session_id();
             let joiner_task = tokio::spawn(pending.complete_with_match_for_test());
@@ -1009,6 +1115,164 @@ mod tests {
             ));
             joiner_task.abort();
             let _ = joiner_task.await;
+            supervisor.shutdown().await.unwrap();
+            mailbox.close().await;
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn wait_for_device_status(
+        app: &HubApp,
+        device_id: hub_core::ids::DeviceId,
+        status: crate::DeviceAuthorityStatus,
+    ) {
+        for _ in 0..4_000 {
+            if app.devices().list().is_ok_and(|devices| {
+                devices.devices.iter().any(|device| {
+                    device.device_id == device_id && device.status == status
+                })
+            }) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("device {device_id:?} never reached {status:?}");
+    }
+
+    /// DEV-03: the joiner can activate through pairing recovery before the approver's own
+    /// bootstrap delivery fails; the approval is then a success, not an error beside a new
+    /// active device.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_bootstrap_failure_after_the_joiner_activated_through_recovery_is_a_success() {
+        use crate::{DeviceAuthorityStatus, HubApp, InitialVaultProtector, PendingDevicePairing};
+
+        const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
+            abandon abandon abandon about";
+
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            let approver_directory = tempfile::tempdir().unwrap();
+            let approver = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());
+            approver
+                .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
+                .unwrap();
+            let mailbox = hub_net::EndpointConfig::new(
+                iroh::SecretKey::from_bytes(&[0x4d; 32]),
+                hub_net::EndpointMode::LocalOnly,
+            )
+            .bind()
+            .await
+            .unwrap();
+            let mut supervisor = AccountNetworkSupervisor::start(
+                Arc::clone(&approver),
+                hub_net::EndpointMode::LocalOnly,
+            )
+            .await
+            .unwrap();
+            let joiner_directory = tempfile::tempdir().unwrap();
+            let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
+            let pending = PendingDevicePairing::start(
+                Arc::clone(&joiner),
+                hub_net::EndpointMode::LocalOnly,
+                &hub_net::RelayChoice::Default,
+            )
+            .await
+            .unwrap();
+            let qr = hub_core::pairing_code::decode_pairing_qr(pending.pairing_code().expect("forward pairing code")).unwrap();
+            let joined_device = qr.offer.initiator_device_id;
+            let session_id = pending.session_id();
+            crate::pairing_joiner::shorten_recovery_first_ask_for_test(
+                session_id,
+                std::time::Duration::from_millis(500),
+            );
+            let release = crate::pairing_approval::hold_bootstrap_for_test(session_id);
+            crate::pairing_approval::fail_bootstrap_for_test(session_id);
+            let joiner_task = tokio::spawn(pending.complete_with_match_for_test());
+            let approval = tokio::spawn(async move {
+                let result = supervisor.approve_pairing_for_test(&qr).await;
+                (result, supervisor)
+            });
+            wait_for_device_status(&approver, joined_device, DeviceAuthorityStatus::Active).await;
+            let _ = release.send(());
+            let (result, supervisor) = approval.await.unwrap();
+            let report = result.expect("the activation that won makes the approval a success");
+            assert_eq!(report.bootstrap.device_id, joined_device);
+            let joined = joiner_task.await.unwrap().unwrap();
+            assert_eq!(joined.identity.device_id(), joined_device);
+            assert_eq!(joined.identity.account_id(), report.bootstrap.account_id);
+            assert!(approver.devices().list().unwrap().devices.iter().any(|device| {
+                device.device_id == joined_device && device.status == DeviceAuthorityStatus::Active
+            }));
+            supervisor.shutdown().await.unwrap();
+            mailbox.close().await;
+        })
+        .await
+        .unwrap();
+    }
+
+    /// r4d review (a): a panic in the authorization blocking task may happen after the
+    /// authorization committed. The joiner must not be ended there; recovery finishes it.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_blocking_task_panic_after_authorization_leaves_the_device_for_recovery() {
+        use crate::{DeviceAuthorityStatus, HubApp, InitialVaultProtector, PendingDevicePairing};
+
+        const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
+            abandon abandon abandon about";
+
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            let approver_directory = tempfile::tempdir().unwrap();
+            let approver = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());
+            approver
+                .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
+                .unwrap();
+            let mailbox = hub_net::EndpointConfig::new(
+                iroh::SecretKey::from_bytes(&[0x4e; 32]),
+                hub_net::EndpointMode::LocalOnly,
+            )
+            .bind()
+            .await
+            .unwrap();
+            let mut supervisor = AccountNetworkSupervisor::start(
+                Arc::clone(&approver),
+                hub_net::EndpointMode::LocalOnly,
+            )
+            .await
+            .unwrap();
+            let joiner_directory = tempfile::tempdir().unwrap();
+            let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
+            let pending = PendingDevicePairing::start(
+                Arc::clone(&joiner),
+                hub_net::EndpointMode::LocalOnly,
+                &hub_net::RelayChoice::Default,
+            )
+            .await
+            .unwrap();
+            let qr = hub_core::pairing_code::decode_pairing_qr(pending.pairing_code().expect("forward pairing code")).unwrap();
+            let joined_device = qr.offer.initiator_device_id;
+            let session_id = pending.session_id();
+            crate::pairing_joiner::shorten_recovery_first_ask_for_test(
+                session_id,
+                std::time::Duration::from_millis(500),
+            );
+            crate::pairing_approval::fail_activation_after_authorization_for_test(session_id);
+            let joiner_task = tokio::spawn(pending.complete_with_match_for_test());
+            let approval = tokio::spawn(async move {
+                let result = supervisor.approve_pairing_for_test(&qr).await;
+                (result, supervisor)
+            });
+            let (result, supervisor) = approval.await.unwrap();
+            assert!(matches!(
+                result,
+                Err(AccountPairingApprovalError::BlockingTask {
+                    stage: PairingBlockingStage::AuthorizationActivation,
+                    ..
+                })
+            ));
+            let joined = joiner_task.await.unwrap().unwrap();
+            assert_eq!(joined.identity.device_id(), joined_device);
+            wait_for_device_status(&approver, joined_device, DeviceAuthorityStatus::Active).await;
             supervisor.shutdown().await.unwrap();
             mailbox.close().await;
         })
@@ -1073,7 +1337,7 @@ mod tests {
             )
             .await
             .unwrap();
-            let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
+            let qr = decode_pairing_qr(pending.pairing_code().expect("forward pairing code")).unwrap();
             let joiner_task = tokio::spawn(pending.complete_with_match_for_test());
 
             // Force exactly one transient CAS conflict during activation's

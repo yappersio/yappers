@@ -1,7 +1,16 @@
 use std::sync::Arc;
 
-use hub_core::ids::ManifestId;
-use hub_crypto::DeviceKeyBundle;
+use hub_core::{
+    bounded::BoundedString,
+    ids::{IrohEndpointId, ManifestId},
+    limits::{DIRECT_ADDRESS_STRING_BYTES, PAIRING_SESSION_CONTROL_TTL_MS, RELAY_URL_BYTES},
+    pairing::{
+        PairingDirectAddresses, PairingInvitation, PairingRelayUrls,
+    },
+    pairing_code::encode_pairing_invitation,
+    wire::{PairingMode, WireVersion},
+};
+use hub_crypto::{DeviceKeyBundle, OsEntropy};
 use hub_net::{
     EndpointMode, IrohEndpointAddr,
     short_code_registry::{PkarrShortCodeRegistry, ShortCodeRegistry},
@@ -227,6 +236,91 @@ impl AccountNetworkSupervisor {
             return Err(AccountNetworkTransportReadinessError::Closed);
         }
         Ok(())
+    }
+
+    /// #79: opens the one live `hubjoin:` code for this account runtime. It waits for the
+    /// transport like `begin_pairing_approval`; the code lives 300 s, in memory only.
+    pub async fn open_pairing_invitation(
+        &mut self,
+    ) -> Result<crate::OpenPairingInvitation, crate::PairingInvitationError> {
+        use crate::PairingInvitationError;
+
+        if let Err(error) = self
+            .wait_transport_ready(std::time::Duration::from_millis(
+                PAIRING_SESSION_CONTROL_TTL_MS.min(40_000),
+            ))
+            .await
+        {
+            tracing::debug!(?error, "pairing invitation: transport not ready");
+            return Err(PairingInvitationError::NetworkNotReady);
+        }
+        let runtime = self
+            .active_runtime()
+            .map_err(|_| PairingInvitationError::NetworkNotReady)?;
+        let registry = runtime.invitation_registry();
+        let endpoint = runtime.endpoint().clone();
+        let mode = self.mode;
+        let address = crate::pairing_address::pairing_address(
+            &endpoint,
+            mode,
+            crate::pairing_address::pairing_relay_wait(mode),
+            &hub_net::last_resort_relay_map(),
+        )
+        .await
+        .map_err(|()| PairingInvitationError::NetworkNotReady)?;
+        let mut direct = address
+            .ip_addrs()
+            .map(|value| value.to_string())
+            .collect::<Vec<_>>();
+        direct.sort();
+        direct.dedup();
+        direct.truncate(1);
+        let mut relays = address
+            .relay_urls()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        relays.sort();
+        relays.dedup();
+        relays.truncate(1);
+        let now_ms = crate::pairing_approval::wall_time_ms_or(
+            PairingInvitationError::ClockUnavailable,
+            PairingInvitationError::ClockOverflow,
+        )?;
+        let expires_at_ms = now_ms
+            .checked_add(PAIRING_SESSION_CONTROL_TTL_MS)
+            .ok_or(PairingInvitationError::ClockOverflow)?;
+        let (session_id, session_secret) =
+            crate::pairing_invitation::new_invitation_secret(&mut OsEntropy)?;
+        let invitation = PairingInvitation {
+            version: WireVersion::new(),
+            mode: PairingMode::INVITATION,
+            session_id,
+            expires_at_ms,
+            approver_endpoint_id: IrohEndpointId::from_bytes(*endpoint.id().as_bytes()),
+            direct_addresses: PairingDirectAddresses::new(
+                direct
+                    .into_iter()
+                    .map(BoundedString::<DIRECT_ADDRESS_STRING_BYTES>::new)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| PairingInvitationError::Codec)?,
+            )
+            .map_err(|_| PairingInvitationError::Codec)?,
+            relay_urls: PairingRelayUrls::new(
+                relays
+                    .into_iter()
+                    .map(BoundedString::<RELAY_URL_BYTES>::new)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| PairingInvitationError::Codec)?,
+            )
+            .map_err(|_| PairingInvitationError::Codec)?,
+            session_secret,
+            ext: Default::default(),
+        };
+        invitation.validate_shape()?;
+        let code = zeroize::Zeroizing::new(
+            encode_pairing_invitation(&invitation).map_err(|_| PairingInvitationError::Codec)?,
+        );
+        registry.open(invitation, code)
     }
 
     #[must_use]
