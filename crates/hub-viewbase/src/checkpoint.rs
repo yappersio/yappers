@@ -826,7 +826,15 @@ fn reduce_account_sources_inner(
 ) -> AccountSourceReductions {
     let mut diagnostics = Vec::new();
     let mut candidates = documents.map_or_else(Vec::new, |documents| {
-        checkpoint_candidates(account_id, chains, documents, &mut diagnostics)
+        checkpoint_candidates(
+            account_id,
+            governance,
+            chains,
+            manifests,
+            admission,
+            documents,
+            &mut diagnostics,
+        )
     });
     // Rule M (AP-5): judge candidates in ascending rank, keeping the one that applies so far. A
     // higher candidate never lowers what the candidate below it covers, so B is exactly what
@@ -982,14 +990,21 @@ fn reduce_account_sources_inner(
 }
 
 /// The rotating checkpoints of `chains`: account checkpoints placed in an account core of
-/// generation two or more. One in generation one is never a candidate.
+/// generation two or more. One in generation one is never a candidate. An unreadable checkpoint
+/// is reported only when its author is an active device of the current manifest and its own
+/// source reduction accepts it; a removed or frozen-out author stays a silent skip.
+#[allow(clippy::too_many_arguments)]
 fn checkpoint_candidates(
     account_id: AccountId,
+    governance: &CompleteGovernance,
     chains: &BTreeMap<SourceSelectorKey, Vec<SignedOp>>,
+    manifests: &ManifestCatalog,
+    admission: SourceAdmission<'_>,
     documents: &DocumentCatalog,
     diagnostics: &mut Vec<RotationDiagnostic>,
 ) -> Vec<Candidate> {
     let mut candidates = BTreeMap::new();
+    let mut own_reductions = BTreeMap::new();
     for (selector, operations) in chains {
         for operation in operations {
             let body = &operation.unsigned.id_body;
@@ -1000,15 +1015,37 @@ fn checkpoint_candidates(
             {
                 continue;
             }
+            let Some(descriptor) = documents.descriptor(body.document_id) else {
+                continue;
+            };
+            if documents.account_id() != account_id
+                || descriptor.document_kind != DocumentKind::ACCOUNT_CORE
+                || descriptor.partition != 0
+                || descriptor.generation < 2
+                || descriptor.scope_id != body.scope_id
+            {
+                continue;
+            }
             let payload =
                 match decode_canonical_body::<AccountOperationPayload>(body.payload.as_slice()) {
                     Ok(payload) => payload,
                     Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(_)))
                         if payload_names_account_checkpoint(body.payload.as_slice()) =>
                     {
-                        diagnostics.push(RotationDiagnostic::UnknownToThisBuild {
-                            checkpoint: operation.unsigned.operation_id,
-                        });
+                        if unknown_checkpoint_is_reported(
+                            account_id,
+                            *selector,
+                            operation.unsigned.operation_id,
+                            governance,
+                            operations,
+                            manifests,
+                            admission,
+                            &mut own_reductions,
+                        ) {
+                            diagnostics.push(RotationDiagnostic::UnknownToThisBuild {
+                                checkpoint: operation.unsigned.operation_id,
+                            });
+                        }
                         continue;
                     }
                     Err(_) => continue,
@@ -1028,17 +1065,6 @@ fn checkpoint_candidates(
                     }
                     Err(_) => continue,
                 };
-            let Some(descriptor) = documents.descriptor(body.document_id) else {
-                continue;
-            };
-            if documents.account_id() != account_id
-                || descriptor.document_kind != DocumentKind::ACCOUNT_CORE
-                || descriptor.partition != 0
-                || descriptor.generation < 2
-                || descriptor.scope_id != body.scope_id
-            {
-                continue;
-            }
             let generation = descriptor.generation;
             candidates
                 .entry(operation.unsigned.operation_id)
@@ -1052,6 +1078,57 @@ fn checkpoint_candidates(
         }
     }
     candidates.into_values().collect()
+}
+
+/// Whether an unreadable checkpoint operation is loud: `(device, generation)` is an active device
+/// of the current manifest, and its own source reduction, under no candidate, accepts the
+/// operation. A removed device, or one whose source rejects the operation (`FreezeExcluded`
+/// included), keeps the silent skip this build had before the diagnostic existed.
+#[allow(clippy::too_many_arguments)]
+fn unknown_checkpoint_is_reported(
+    account_id: AccountId,
+    selector: SourceSelectorKey,
+    operation_id: OperationId,
+    governance: &CompleteGovernance,
+    operations: &[SignedOp],
+    manifests: &ManifestCatalog,
+    admission: SourceAdmission<'_>,
+    own_reductions: &mut BTreeMap<SourceSelectorKey, Option<SourceReduction>>,
+) -> bool {
+    let active = governance
+        .reduction()
+        .manifest
+        .as_ref()
+        .is_ok_and(|manifest| {
+            manifest.id_body.account_id == account_id
+                && manifest
+                    .id_body
+                    .active_devices
+                    .as_slice()
+                    .iter()
+                    .any(|entry| {
+                        entry.device_id == selector.0 && entry.device_generation == selector.1
+                    })
+        });
+    if !active {
+        return false;
+    }
+    own_reductions
+        .entry(selector)
+        .or_insert_with(|| {
+            reduce_covered_source_generation(
+                account_id, selector.0, selector.1, governance, operations, manifests, None,
+                admission,
+            )
+            .ok()
+        })
+        .as_ref()
+        .is_some_and(|reduction| {
+            reduction
+                .accepted()
+                .iter()
+                .any(|accepted| accepted.operation().unsigned.operation_id == operation_id)
+        })
 }
 
 /// Whether a canonical account operation payload names `ACCOUNT_CHECKPOINT`, read from its

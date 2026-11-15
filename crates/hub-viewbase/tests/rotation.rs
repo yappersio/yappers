@@ -911,10 +911,11 @@ fn checkpoint_payload(body: Vec<u8>) -> Vec<u8> {
 
 /// Forward compatibility: a checkpoint carrying a critical extension field this build does not
 /// know is reported, not silently skipped, and the checkpoint below it stays applied with the same
-/// reductions.
+/// reductions. Once its author leaves the current manifest, the same checkpoint is a silent skip
+/// and no longer blocks a sibling's rotation.
 #[test]
 fn a_checkpoint_this_build_cannot_read_is_reported_not_skipped() {
-    let world = World::new(2);
+    let mut world = World::new(2);
     let mut devices = vec![Device::new(0), Device::new(1)];
     devices[0].edit_profile(&world, "alice");
     settle(&world, &mut devices, &[(0, 1)]);
@@ -953,6 +954,41 @@ fn a_checkpoint_this_build_cannot_read_is_reported_not_skipped() {
     assert_eq!(
         after.reduction.profile().heads,
         before.reduction.profile().heads
+    );
+
+    // The sibling holds the same containers. Once the unreadable checkpoint's author is removed
+    // from the current manifest, the diagnostic is gone and the sibling rotates past it.
+    sync(&world, &mut devices, 0, 1);
+    world.revoke(0, &unreadable);
+    let removed = devices[1].view(&world);
+    assert_eq!(
+        removed
+            .rotating()
+            .map(AppliedAccountCheckpoint::operation_id),
+        Some(lower.unsigned.operation_id),
+        "the readable checkpoint below still applies"
+    );
+    assert!(
+        !removed
+            .diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, RotationDiagnostic::UnknownToThisBuild { .. })),
+        "a removed author's unreadable checkpoint is a silent skip"
+    );
+    let next = devices[1].rotate(&world);
+    let rotated = devices[1].view(&world);
+    assert_eq!(
+        rotated
+            .rotating()
+            .map(AppliedAccountCheckpoint::operation_id),
+        Some(next.unsigned.operation_id),
+        "the next rotation is written and applies"
+    );
+    assert!(
+        !rotated
+            .diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, RotationDiagnostic::UnknownToThisBuild { .. }))
     );
 }
 

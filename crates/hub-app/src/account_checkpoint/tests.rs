@@ -745,6 +745,48 @@ fn a_device_does_not_rotate_past_a_checkpoint_it_cannot_read() {
         vec![1, 2, 3],
         "no generation opens past the unreadable checkpoint"
     );
+
+    // Once the unreadable checkpoint's author leaves the current manifest, the diagnostic is gone
+    // and this device writes the next rotation past the held generation.
+    fixture.revoke(&sibling, &unreadable);
+    let prepared = fixture.prepared();
+    assert!(
+        !prepared
+            .rotation_diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, RotationDiagnostic::UnknownToThisBuild { .. })),
+        "a removed author's unreadable checkpoint is a silent skip"
+    );
+    assert_eq!(
+        prepared.applied_checkpoint.as_ref().unwrap().operation_id(),
+        applied,
+        "the lower checkpoint still applies"
+    );
+    assert!(
+        !fixture.core_generations().contains(&4),
+        "the held generation is still the newest one"
+    );
+
+    let report = fixture.maintain(device);
+    let rotated = report
+        .rotated
+        .expect("the next rotation is written after the author is removed");
+    assert_eq!(report.diagnostic, None);
+    let prepared = fixture.prepared();
+    assert_eq!(
+        prepared.applied_checkpoint.as_ref().unwrap().operation_id(),
+        rotated,
+        "the next rotation applies"
+    );
+    assert_eq!(
+        prepared
+            .applied_checkpoint
+            .as_ref()
+            .unwrap()
+            .core_generation(),
+        4,
+        "the held unreadable container makes four the next free generation"
+    );
 }
 
 /// Rule H (AP-5): the rotation carries every covered head operation into its container, so any
