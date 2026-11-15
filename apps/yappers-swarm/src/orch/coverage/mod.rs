@@ -21,6 +21,7 @@ mod mailbox;
 mod mailbox_switch;
 mod messages;
 mod offline_signup;
+mod ownership;
 mod pressure;
 mod push;
 mod relationships;
@@ -382,6 +383,7 @@ coverage_ranks! {
     31 => mailbox_switch::run(exec, stores.ok_or("local stores missing")?).await,
     32 => catch_up::stale_authority_issue_210(exec).await,
     33 => relationships::block_across_devices(exec).await,
+    34 => ownership::offline_member_sees_handover(exec).await,
 }
 
 #[cfg(test)]
