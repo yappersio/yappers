@@ -143,10 +143,12 @@ mod pairing_session;
 mod parked_replay;
 mod peer_governance;
 mod photo_metadata;
+mod process_state;
 mod profile_authoring;
 mod profile_avatar;
 mod profile_card_asks;
 mod profile_photo;
+pub use process_state::{ProcessStateBusy, ProcessStateUsers, forget_process_state};
 mod profile_publication;
 pub mod push_registration;
 mod queued_friend_control;
@@ -330,7 +332,7 @@ pub use content_serve::ContentServePolicyRuntime;
 pub use deadhand::{
     DEADHAND_INACTIVITY_DAYS, DeadhandError, DeadhandRecoveryProof, DeadhandSettings,
     DeadhandStart, MAX_PANIC_SHORTCUT_BYTES, deadhand_start, is_moved_aside_name,
-    remove_old_mobile_store,
+    remove_old_mobile_store, wipe_closed_data_dir, wipe_pending,
 };
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
 pub(crate) use delivery_retry::ExactDeliveryRetryOutcome;

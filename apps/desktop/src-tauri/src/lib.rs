@@ -2,6 +2,7 @@
 // methods name crate-private types; only the harness sees them, through `Serialize`.
 #![cfg_attr(feature = "swarm-hooks", allow(private_interfaces))]
 mod account_backup_commands;
+pub mod account_slots;
 #[cfg(target_os = "android")]
 mod android_audio;
 #[cfg(target_os = "android")]

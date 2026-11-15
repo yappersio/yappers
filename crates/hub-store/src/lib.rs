@@ -231,7 +231,7 @@ pub use content_resource_policy::{
     MAX_CONTENT_RESOURCE_UPLOAD_BYTES_PER_SECOND,
 };
 pub use content_staging::{ContentSourceFile, ContentStagingError};
-pub use data_dir::{DataDir, HUB_DATA_DIR_ENV};
+pub use data_dir::{DataDir, HUB_DATA_DIR_ENV, InstanceLock, lock_instance};
 pub use db::Store;
 pub(crate) use db::durable_write;
 pub use device_route::{

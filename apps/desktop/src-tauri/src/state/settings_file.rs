@@ -11,7 +11,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 /// The setting `path` holds: `None` when the file is missing, an error the
 /// caller logs when it does not read or parse.
-pub(super) fn read_settings_file<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
+pub(crate) fn read_settings_file<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -23,7 +23,7 @@ pub(super) fn read_settings_file<T: DeserializeOwned>(path: &Path) -> Result<Opt
 }
 
 /// Writes `setting` to `path` durably (see the module doc).
-pub(super) fn write_settings_file<T: Serialize>(path: &Path, setting: &T) -> std::io::Result<()> {
+pub(crate) fn write_settings_file<T: Serialize>(path: &Path, setting: &T) -> std::io::Result<()> {
     let bytes = serde_json::to_vec(setting).map_err(std::io::Error::other)?;
     let staged = path.with_extension("json.tmp");
     let mut file = std::fs::File::create(&staged)?;

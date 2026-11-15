@@ -208,7 +208,7 @@ pub use vault::{
     DeviceVaultSession, MAX_PASSWORD_VERIFIER_BYTES, OpenedDeviceVaultBinding, PasswordKdfParams,
     PasswordVerifier, PendingPlatformVaultRecord, PreparedPlatformVaultRecord, RootVaultSession,
     UnlockThrottle, VaultCapabilities, VaultError, VaultPassword, VaultProtectorKind, VaultRecord,
-    VaultRecordKind, vault_capabilities,
+    VaultRecordKind, purge_system_dek_cache, vault_capabilities,
 };
 pub use voice_link::{
     VOICE_LINK_EXPORTER_LABEL, VoiceLinkExporterSecret, sign_voice_link_proof,

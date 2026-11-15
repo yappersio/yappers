@@ -543,6 +543,161 @@ async fn the_wipe_destroys_moved_aside_folders_and_nothing_else_beside_the_data_
     );
 }
 
+#[tokio::test]
+async fn wiping_a_closed_slot_takes_its_folder_and_its_moved_aside_siblings() {
+    let root = tempfile::tempdir().unwrap();
+    let slot = "9f3c2a1b7d4e5f60";
+    let data_dir = root.path().join(slot);
+    let moved = root.path().join(format!("{slot}.moved-20261006-141320"));
+    drop(password_account(&data_dir, "app password"));
+    drop(password_account(&moved, "old password"));
+    // Look-alikes a closed wipe must not touch.
+    let lookalike = root.path().join(format!("{slot}.moved-backup"));
+    fs::create_dir_all(&lookalike).unwrap();
+    let unrelated = root.path().join("other.moved-20261006-141320");
+    fs::create_dir_all(&unrelated).unwrap();
+
+    wipe_closed_data_dir(&data_dir).await.unwrap();
+
+    assert!(!data_dir.exists());
+    assert!(!moved.exists());
+    assert!(lookalike.exists());
+    assert!(unrelated.exists());
+}
+
+#[tokio::test]
+async fn a_closed_wipe_cut_short_at_each_crash_point_is_finished_at_the_next_start() {
+    for destroy_keys_first in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let app = password_account(directory.path(), "app password");
+        if destroy_keys_first {
+            destroy_keys(directory.path()).await.unwrap();
+        }
+        // The marker is the first durable step; a crash before or after the
+        // keys both leave this same state behind.
+        write_wipe_marker(directory.path()).unwrap();
+        drop(app);
+        if destroy_keys_first {
+            assert!(!directory.path().join("vault").exists());
+        } else {
+            assert!(directory.path().join("vault").exists());
+        }
+
+        assert_eq!(
+            deadhand_start(directory.path(), T0, &[]).await.unwrap(),
+            DeadhandStart::FinishedWipe
+        );
+        assert!(entries(directory.path()).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_closed_wipe_refuses_a_file_and_ignores_a_missing_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let missing = root.path().join("9f3c2a1b7d4e5f60");
+    wipe_closed_data_dir(&missing).await.unwrap();
+
+    let file = root.path().join("not-a-slot");
+    fs::write(&file, b"keep").unwrap();
+    assert!(
+        wipe_closed_data_dir(&file)
+            .await
+            .is_err_and(|error| matches!(error, DeadhandError::Io { .. }))
+    );
+    assert_eq!(fs::read(&file).unwrap(), b"keep");
+}
+
+/// A password vault everywhere, and a keystore-protected vault on Windows so
+/// the credential check is real there.
+fn sealed_account(directory: &Path) -> HubApp {
+    {
+        let app = HubApp::open(Some(directory)).unwrap();
+        #[cfg(windows)]
+        app.create_account(InitialVaultProtector::WindowsUser)
+            .unwrap();
+        #[cfg(not(windows))]
+        app.create_account(InitialVaultProtector::Password(&password("app password")))
+            .unwrap();
+    }
+    HubApp::open(Some(directory)).unwrap()
+}
+
+/// A store still open in this process owns its files and keys: the wipe refuses
+/// before the marker, keeps the vault and credential usable, and only wipes
+/// once the store is dropped.
+#[tokio::test]
+async fn a_closed_wipe_refuses_a_directory_whose_store_is_open() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = sealed_account(directory.path());
+    let store_file = directory.path().join("hub.redb");
+    let vault_records = read_vault_records(directory.path()).unwrap();
+    assert!(store_file.is_file());
+    assert!(!vault_records.is_empty());
+
+    let error = wipe_closed_data_dir(directory.path()).await.unwrap_err();
+    assert!(matches!(
+        error,
+        DeadhandError::Store(StoreError::DataDirLocked(_))
+    ));
+    assert!(!directory.path().join(WIPE_MARKER_FILE).exists());
+    assert!(!directory.path().join(WIPE_INCOMPLETE_FILE).exists());
+    assert!(store_file.is_file());
+    assert!(directory.path().join("vault").is_dir());
+    assert_eq!(
+        read_vault_records(directory.path()).unwrap().len(),
+        vault_records.len()
+    );
+
+    // The key it would have destroyed still opens its vault.
+    drop(app);
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    #[cfg(windows)]
+    app.unlock_local_root_platform_user().await.unwrap().lock();
+    #[cfg(not(windows))]
+    app.unlock_app_password(password("app password"), T0)
+        .await
+        .unwrap();
+    drop(app);
+
+    wipe_closed_data_dir(directory.path()).await.unwrap();
+    assert!(!directory.path().exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_closed_wipe_refuses_a_symlinked_directory_and_leaves_its_target() {
+    let root = tempfile::tempdir().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    fs::write(target.path().join("keep"), b"keep").unwrap();
+    let link = root.path().join("9f3c2a1b7d4e5f60");
+    std::os::unix::fs::symlink(target.path(), &link).unwrap();
+
+    assert!(wipe_closed_data_dir(&link).await.is_err());
+    assert_eq!(fs::read(target.path().join("keep")).unwrap(), b"keep");
+    assert!(!target.path().join(WIPE_MARKER_FILE).exists());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_closed_wipe_refuses_a_junction_and_leaves_its_target() {
+    let root = tempfile::tempdir().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    fs::write(target.path().join("keep"), b"keep").unwrap();
+    let junction = root.path().join("9f3c2a1b7d4e5f60");
+    let created = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junction)
+        .arg(target.path())
+        .output()
+        .unwrap();
+    assert!(created.status.success());
+
+    assert!(wipe_closed_data_dir(&junction).await.is_err());
+    assert_eq!(fs::read(target.path().join("keep")).unwrap(), b"keep");
+    assert!(!target.path().join(WIPE_MARKER_FILE).exists());
+    fs::remove_dir(&junction).unwrap();
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn the_wipe_never_follows_a_junction_with_a_moved_aside_name() {

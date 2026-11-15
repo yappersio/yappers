@@ -6,7 +6,7 @@ use bip39::{Language, Mnemonic};
 use hkdf::Hkdf;
 use hub_core::{ids::RecoveryTopicId, wire::RecoveryCapability};
 use sha2::Sha256;
-use zeroize::Zeroizing;
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::{CryptoError, EntropySource, RootSigningKey};
 
@@ -49,6 +49,15 @@ impl fmt::Debug for AccountRecoveryMaterial {
 }
 
 pub struct AccountMnemonic(Mnemonic);
+
+// The bip39 feature "zeroize" gives Mnemonic a zeroizing Drop; it is the only field.
+impl ZeroizeOnDrop for AccountMnemonic {}
+
+// The real field type: if bip39's zeroize feature went away, this would not compile.
+const _: fn() = || {
+    fn zeroizes_on_drop<T: ZeroizeOnDrop>() {}
+    zeroizes_on_drop::<Mnemonic>();
+};
 
 impl AccountMnemonic {
     pub fn generate(entropy: &mut impl EntropySource) -> Result<Self, CryptoError> {
