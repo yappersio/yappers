@@ -25,6 +25,8 @@ pub struct ReadyAccountSnapshot {
     pub mailbox_recovery: Option<MailboxRecoverySnapshot>,
     /// T49: the words the approving device is comparing, or null.
     pub pairing_approval: Option<ApproverComparisonSnapshot>,
+    /// #79: the `hubjoin:` code this device shows, or null.
+    pub pairing_invitation: Option<crate::state::PairingInvitationSnapshot>,
 }
 
 #[derive(Debug, Serialize)]
@@ -144,6 +146,7 @@ pub fn ready_account_snapshot(
     friend_invite: Option<String>,
     device_book: &DeviceBook,
     pairing_approval: Option<ApproverComparisonSnapshot>,
+    pairing_invitation: Option<crate::state::PairingInvitationSnapshot>,
 ) -> Result<ReadyAccountSnapshot, DesktopStateError> {
     let projection = app
         .project_ready_account(identity.account_id(), now_ms)
@@ -206,6 +209,7 @@ pub fn ready_account_snapshot(
         friend_invite,
         backup_pending,
         pairing_approval,
+        pairing_invitation,
     );
     // account_restore_status corroborates retrying against the actual live App
     // driver/service registration. A retained journal alone is never a retry.
@@ -236,6 +240,7 @@ fn map_projection(
     friend_invite: Option<String>,
     backup_pending: bool,
     pairing_approval: Option<ApproverComparisonSnapshot>,
+    pairing_invitation: Option<crate::state::PairingInvitationSnapshot>,
 ) -> ReadyAccountSnapshot {
     ReadyAccountSnapshot {
         account_id: encode_id(identity.account_id().as_bytes()),
@@ -311,6 +316,7 @@ fn map_projection(
         is_admin,
         backup_pending,
         pairing_approval,
+        pairing_invitation,
         mailbox_recovery: None,
     }
 }

@@ -2366,7 +2366,7 @@ async fn queued_pairing_cannot_restart_network_after_shutdown_begins() {
     )
     .await
     .unwrap();
-    let pairing_code = pending.pairing_code().to_owned();
+    let pairing_code = pending.pairing_code().expect("forward pairing code").to_owned();
 
     let operation = state.operations.write().await;
     let approve = state.approve_pairing(pairing_code);
@@ -5117,6 +5117,88 @@ fn content_store_corruption_moves_after_an_hour_in_one_run() {
         record_content_store_corruption(root.path(), 1, start + CONTENT_STORE_CORRUPTION_AGE_MS),
         ContentStoreCorruption::MoveAside
     );
+}
+
+#[tokio::test]
+async fn show_pairing_code_needs_a_ready_unlocked_account() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    assert!(state.begin_pairing_invitation().await.is_err());
+}
+
+#[tokio::test]
+async fn approve_pairing_given_a_join_code_is_pairing_code_for_new_device() {
+    use hub_core::{
+        bounded::BoundedString,
+        ids::{IrohEndpointId, PairingSessionId},
+        pairing::{
+            PairingDirectAddresses, PairingInvitation, PairingRelayUrls, PairingSessionSecret,
+        },
+        wire::{PairingMode, WireVersion},
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    let invitation = PairingInvitation {
+        version: WireVersion::new(),
+        mode: PairingMode::INVITATION,
+        session_id: PairingSessionId::from_bytes([1; 16]),
+        expires_at_ms: 300_001,
+        approver_endpoint_id: IrohEndpointId::from_bytes([2; 32]),
+        direct_addresses: PairingDirectAddresses::new(vec![
+            BoundedString::new("127.0.0.1:4047".to_owned()).unwrap(),
+        ])
+        .unwrap(),
+        relay_urls: PairingRelayUrls::new(Vec::new()).unwrap(),
+        session_secret: PairingSessionSecret::from_bytes([3; 32]),
+        ext: Default::default(),
+    };
+    let code = hub_core::pairing_code::encode_pairing_invitation(&invitation).unwrap();
+    assert!(matches!(
+        state.approve_pairing(code).await,
+        Err(DesktopStateError::PairingCodeForNewDevice)
+    ));
+}
+
+#[tokio::test]
+async fn start_device_pairing_from_code_given_a_pair_code_is_pairing_code_for_existing_device() {
+    use hub_core::{
+        bounded::BoundedString,
+        ids::{DeviceId, IrohEndpointId, PairingSessionId},
+        pairing::{
+            PairingDirectAddresses, PairingQrPayload, PairingRelayUrls, PairingSessionOffer,
+            PairingSessionSecret,
+        },
+        wire::{Ed25519PublicKey, PairingMode, PairingNonce, WireVersion, X25519PublicKey},
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    let payload = PairingQrPayload {
+        version: WireVersion::new(),
+        offer: PairingSessionOffer {
+            version: WireVersion::new(),
+            mode: PairingMode::QR,
+            session_id: PairingSessionId::from_bytes([1; 16]),
+            expires_at_ms: 300_001,
+            initiator_endpoint_id: IrohEndpointId::from_bytes([2; 32]),
+            initiator_device_id: DeviceId::from_bytes([3; 32]),
+            proposed_device_generation: 1,
+            signing_public_key: Ed25519PublicKey::from_bytes([4; 32]),
+            encryption_public_key: X25519PublicKey::from_bytes([5; 32]),
+            direct_addresses: PairingDirectAddresses::new(vec![
+                BoundedString::new("127.0.0.1:4048".to_owned()).unwrap(),
+            ])
+            .unwrap(),
+            relay_urls: PairingRelayUrls::new(Vec::new()).unwrap(),
+            initiator_nonce: PairingNonce::from_bytes([6; 32]),
+        },
+        session_secret: PairingSessionSecret::from_bytes([7; 32]),
+        ext: Default::default(),
+    };
+    let code = hub_core::pairing_code::encode_pairing_qr(&payload).unwrap();
+    assert!(matches!(
+        state.start_device_pairing_from_code(code).await,
+        Err(DesktopStateError::PairingCodeForExistingDevice)
+    ));
 }
 
 /// D4: a store that opens clears the durable corruption record.

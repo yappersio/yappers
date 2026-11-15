@@ -5,8 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::Subcommand;
 use hub_app::{
-    AccountProtocolServer, DeviceAuthorityStatus, HubApp, PairingApproverServer,
-    PendingDevicePairing,
+    AccountNetworkSupervisor, AccountProtocolServer, DeviceAuthorityStatus, HubApp,
+    PairingApproverServer, PairingComparisonGate, PendingDevicePairing,
 };
 use hub_core::ids::DeviceId;
 use hub_core::pairing_code::{PairingCodeError, decode_pairing_qr};
@@ -62,6 +62,20 @@ pub enum DeviceCommand {
         #[arg(long)]
         local: bool,
     },
+    /// #79: show a `hubjoin:` code from this existing device and approve its first scanner.
+    Invite {
+        /// Use loopback-only transport for local multi-client testing.
+        #[arg(long)]
+        local: bool,
+    },
+    /// #79: join an existing account from its `hubjoin:` code.
+    Join {
+        /// The `hubjoin:` code shown on the existing device.
+        code: String,
+        /// Use loopback-only transport for local multi-client testing.
+        #[arg(long)]
+        local: bool,
+    },
 }
 
 pub async fn run(command: DeviceCommand, output: OutputMode) -> Result<(), DeviceCommandError> {
@@ -99,7 +113,94 @@ pub async fn run(command: DeviceCommand, output: OutputMode) -> Result<(), Devic
             reject_json(output)?;
             pair_approve(mode(local)).await
         }
+        DeviceCommand::Invite { local } => {
+            reject_json(output)?;
+            invite(mode(local)).await
+        }
+        DeviceCommand::Join { code, local } => {
+            reject_json(output)?;
+            join(&code, mode(local)).await
+        }
     }
+}
+
+async fn invite(mode: EndpointMode) -> Result<(), DeviceCommandError> {
+    let app = Arc::new(HubApp::open(None)?);
+    let mut supervisor = AccountNetworkSupervisor::start(Arc::clone(&app), mode)
+        .await
+        .map_err(|error| DeviceCommandError::Pairing(error.to_string()))?;
+    let opened = supervisor
+        .open_pairing_invitation()
+        .await
+        .map_err(|error| DeviceCommandError::Pairing(error.to_string()))?;
+    println!("pairing_code={}", opened.code());
+    println!("session_id={}", encode_id(opened.session_id.as_bytes()));
+    io::stdout().flush()?;
+    let claimed = opened.handle.claimed().await.map_err(|error| {
+        DeviceCommandError::Pairing(format!("the shown code ended: {error:?}"))
+    })?;
+    let begun = supervisor
+        .begin_pairing_approval(
+            claimed.qr(),
+            hub_app::PairingOrigin::OwnInvitation(opened.handle.clone()),
+        )
+        .await
+        .map_err(|error| DeviceCommandError::Pairing(error.to_string()))?;
+    let decision = tokio::time::timeout_at(begun.deadline(), CliComparisonGate.decide(begun.prompt().clone()))
+        .await
+        .ok();
+    let confirmed = begun
+        .finish_comparison(decision)
+        .await
+        .map_err(|error| DeviceCommandError::Pairing(error.to_string()))?;
+    let report = supervisor
+        .finish_pairing_approval(confirmed)
+        .await
+        .map_err(|error| DeviceCommandError::Pairing(error.to_string()))?;
+    println!("authorized=true");
+    println!("account_id={}", encode_id(report.bootstrap.account_id.as_bytes()));
+    println!("device_id={}", encode_id(report.bootstrap.device_id.as_bytes()));
+    println!("device_generation={}", report.bootstrap.device_generation);
+    supervisor.shutdown().await.ok();
+    Ok(())
+}
+
+async fn join(code: &str, mode: EndpointMode) -> Result<(), DeviceCommandError> {
+    let code = Zeroizing::new(code.to_owned());
+    let decoded = hub_core::pairing_code::decode_pairing_code(code.trim())?;
+    let invitation = match decoded {
+        hub_core::pairing_code::PairingCode::Invitation(invitation) => invitation,
+        hub_core::pairing_code::PairingCode::Offer(_) => {
+            return Err(DeviceCommandError::Pairing(
+                "that is a hubpair: code, not a hubjoin: code".to_owned(),
+            ));
+        }
+    };
+    let app = Arc::new(HubApp::open(None)?);
+    let pending = PendingDevicePairing::start_from_invitation(
+        app,
+        mode,
+        &hub_net::RelayChoice::Default,
+        invitation,
+    )
+    .await
+    .map_err(|error| DeviceCommandError::Joiner(Box::new(error)))?;
+    println!("session_id={}", encode_id(pending.session_id().as_bytes()));
+    io::stdout().flush()?;
+    let comparison = pending.comparison();
+    let report = pending
+        .complete_until(std::future::pending::<()>(), move |progress| {
+            if let hub_app::DevicePairingProgress::ComparingWords(prompt) = progress {
+                print_comparison(&prompt);
+                let _ = comparison.answer(read_comparison_answer());
+            }
+        })
+        .await
+        .map_err(|error| DeviceCommandError::Joiner(Box::new(error)))?;
+    println!("joined=true");
+    println!("account_id={}", encode_id(report.identity.account_id().as_bytes()));
+    println!("device_id={}", encode_id(report.identity.device_id().as_bytes()));
+    Ok(())
 }
 
 fn sync_status(output: OutputMode) -> Result<(), DeviceCommandError> {
@@ -373,7 +474,10 @@ async fn pair_listen(mode: EndpointMode) -> Result<(), DeviceCommandError> {
         PendingDevicePairing::start(Arc::clone(&app), mode, &hub_net::RelayChoice::Default)
             .await
             .map_err(|error| DeviceCommandError::Joiner(Box::new(error)))?;
-    println!("pairing_code={}", pending.pairing_code());
+    println!(
+        "pairing_code={}",
+        pending.pairing_code().expect("forward pairing code")
+    );
     io::stdout().flush()?;
     let comparison = pending.comparison();
     let report = pending
@@ -527,6 +631,8 @@ pub enum DeviceCommandError {
     Joiner(Box<hub_app::DevicePairingError>),
     #[error(transparent)]
     Approver(Box<hub_app::PairingApproverError>),
+    #[error("pairing failed: {0}")]
+    Pairing(String),
     #[error(transparent)]
     DeviceManagement(Box<hub_app::DeviceManagementError>),
     #[error(transparent)]

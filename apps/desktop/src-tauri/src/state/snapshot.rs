@@ -107,6 +107,7 @@ pub(super) fn account_snapshot(
     pairing: Option<JoinerPairingSnapshot>,
     device_book: &DeviceBook,
     pairing_approval: Option<crate::projection::ApproverComparisonSnapshot>,
+    pairing_invitation: Option<crate::state::PairingInvitationSnapshot>,
 ) -> Result<AccountSnapshot, DesktopStateError> {
     Ok(match account {
         StartupAccount::Uninitialized => AccountSnapshot::Uninitialized { pairing },
@@ -118,6 +119,7 @@ pub(super) fn account_snapshot(
             friend_invite,
             device_book,
             pairing_approval,
+            pairing_invitation,
         )?),
         StartupAccount::Recovering(identity) => recovery_required_snapshot(app, Some(identity))?,
         StartupAccount::RecoveryRequired(identity) => recovery_required_snapshot(app, identity)?,
@@ -236,6 +238,7 @@ impl DesktopState {
                     self.joiner_pairing_snapshot()?,
                     &self.device_book,
                     self.approver_comparison_snapshot(),
+                    self.pairing_invitation_snapshot(),
                 )?
             },
         })

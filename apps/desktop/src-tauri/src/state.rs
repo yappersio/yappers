@@ -22,7 +22,6 @@ use hub_app::{
 };
 use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId},
-    pairing_code::decode_pairing_qr,
 };
 use hub_crypto::{CryptoError, VaultError};
 use hub_net::{EndpointMode, FilesystemBlobStore, RelayStatusPublisher, RelayStatusUpdate};
@@ -40,7 +39,7 @@ use crate::projection::{ReadyAccountSnapshot, ready_account_snapshot};
 
 const MAX_SEED_INPUT_BYTES: usize = 512;
 const MAX_BACKUP_WORD_INPUT_BYTES: usize = 32;
-const MAX_PAIRING_CODE_INPUT_BYTES: usize = 2 * 1024;
+pub(crate) const MAX_PAIRING_CODE_INPUT_BYTES: usize = 2 * 1024;
 const CONTENT_BLOB_DIRECTORY: &str = "content-blobs";
 /// D4: how long a content store's first corruption-class failure is remembered before its folder
 /// is moved aside even within one app run.
@@ -181,6 +180,9 @@ pub(crate) use joiner_pairing::{
     JoinerPairingAction, JoinerPairingAttemptError, StartedJoinerPairing,
 };
 use joiner_pairing::{JoinerPairingSnapshot, JoinerPairingState};
+mod pairing_invitation;
+pub use pairing_invitation::PairingInvitationSnapshot;
+pub(crate) use pairing_invitation::invitation_failure_code;
 mod dm_history_status;
 mod dm_typing;
 pub use dm_typing::DmTypingResponse;
@@ -439,7 +441,7 @@ impl hub_app::PairingComparisonGate for DesktopComparisonGate {
     }
 }
 
-fn parse_pairing_session_id(
+pub(crate) fn parse_pairing_session_id(
     value: &str,
 ) -> Result<hub_core::ids::PairingSessionId, DesktopStateError> {
     if value.len() != 32 {
@@ -476,6 +478,9 @@ pub struct DesktopState {
     /// T49 approver-side comparison while `approve_pairing` waits for its person and the
     /// joining person, with neither network lock held.
     approver_comparison: Arc<Mutex<Option<ApproverComparison>>>,
+    /// #79: the `hubjoin:` code this device shows and the state of its X0 claim.
+    pairing_invitation: Mutex<Option<pairing_invitation::ShownPairingInvitation>>,
+    pairing_invitation_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     next_pairing_attempt: AtomicU64,
     account_lifecycle: Mutex<AccountLifecycleState>,
     network: AsyncMutex<DesktopNetwork>,
@@ -891,6 +896,10 @@ pub enum DesktopStateError {
     /// The pairing code was consumed by an earlier approval on this device. The joiner
     /// finishes through pairing recovery; the code is never accepted twice.
     PairingCodeUsed,
+    /// #79: a `hubjoin:` code was given to the device that should show one.
+    PairingCodeForNewDevice,
+    /// #79: a `hubpair:` code was given to the device that should join with one.
+    PairingCodeForExistingDevice,
     /// P-DEVICE-CAP: the account already has its most devices; the joiner
     /// was told so and stops.
     PairingDeviceLimit,
@@ -1984,6 +1993,8 @@ impl DesktopState {
             joiner_pairing: Mutex::new(joiner_pairing),
             joiner_pairing_task: Mutex::new(None),
             approver_comparison: Arc::new(Mutex::new(None)),
+            pairing_invitation: Mutex::new(None),
+            pairing_invitation_task: Mutex::new(None),
             next_pairing_attempt: AtomicU64::new(0),
             account_lifecycle: Mutex::new(AccountLifecycleState::Idle),
             network: AsyncMutex::new(DesktopNetwork::new(network_config, session_id)),
@@ -3403,12 +3414,33 @@ impl DesktopState {
         if pairing_code.len() > MAX_PAIRING_CODE_INPUT_BYTES {
             return Err(DesktopStateError::PairingCodeTooLong);
         }
-        let qr = decode_pairing_qr(pairing_code.trim()).map_err(|error| match error {
-            hub_core::pairing_code::PairingCodeError::Unsupported => {
-                DesktopStateError::CodeUnsupported
+        let code = hub_core::pairing_code::decode_pairing_code(pairing_code.trim()).map_err(
+            |error| match error {
+                hub_core::pairing_code::PairingCodeError::Unsupported => {
+                    DesktopStateError::CodeUnsupported
+                }
+                _ => DesktopStateError::InvalidPairingCode,
+            },
+        )?;
+        let qr = match code {
+            hub_core::pairing_code::PairingCode::Offer(qr) => qr,
+            hub_core::pairing_code::PairingCode::Invitation(_) => {
+                return Err(DesktopStateError::PairingCodeForNewDevice);
             }
-            _ => DesktopStateError::InvalidPairingCode,
-        })?;
+        };
+        // Feeding a code to this device ends the code it was showing.
+        self.cancel_open_pairing_invitation();
+        self.approve_pairing_payload(&qr, hub_app::PairingOrigin::ScannedOffer)
+            .await
+    }
+
+    /// The approval body shared by a scanned `hubpair:` code and this device's own claimed
+    /// `hubjoin:` code.
+    pub(crate) async fn approve_pairing_payload(
+        &self,
+        qr: &hub_core::pairing::PairingQrPayload,
+        origin: hub_app::PairingOrigin,
+    ) -> Result<ApprovedPairingResponse, DesktopStateError> {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(self.pairing_context_unavailable("shutdown"));
         }
@@ -3466,7 +3498,7 @@ impl DesktopState {
                 return Err(self.pairing_context_unavailable("before_transport"));
             }
             let result = network
-                .begin_pairing_approval(Arc::clone(&self.app), &qr)
+                .begin_pairing_approval(Arc::clone(&self.app), &qr, origin)
                 .await;
             // A live comparison behind a transport the approval no longer owns would leave the
             // joiner waiting: end it before refusing.

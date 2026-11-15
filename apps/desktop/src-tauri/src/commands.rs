@@ -188,6 +188,10 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::PairingWordsRejected => "pairing_words_rejected",
             DesktopStateError::PairingWordsTimedOut => "pairing_words_timed_out",
             DesktopStateError::PairingCodeUsed => "pairing_code_used",
+            DesktopStateError::PairingCodeForNewDevice => "pairing_code_for_new_device",
+            DesktopStateError::PairingCodeForExistingDevice => {
+                "pairing_code_for_existing_device"
+            }
             DesktopStateError::PairingDeviceLimit => "pairing_device_limit",
             DesktopStateError::PairingInProgress => "pairing_in_progress",
             DesktopStateError::PairingNotActive => "pairing_not_active",
@@ -1286,6 +1290,116 @@ pub async fn approve_pairing(
             Err(error.into())
         }
     }
+}
+
+/// D3: keep the shown `hubjoin:` code out of screenshots and screen capture where the OS
+/// allows it. macOS and iOS are best effort through the app's content protection.
+fn set_pairing_code_capture(app: &AppHandle, protected: bool) {
+    #[cfg(any(windows, target_os = "macos"))]
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_content_protected(protected);
+    }
+    #[cfg(target_os = "android")]
+    crate::android_background::secure_window(protected);
+    #[cfg(target_os = "ios")]
+    crate::mirror_privacy_cover(protected);
+    let _ = (app, protected);
+}
+
+#[tauri::command]
+pub async fn show_pairing_code(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<AppSnapshot, CommandError> {
+    let (snapshot, handle, session_id) = state
+        .begin_pairing_invitation()
+        .await
+        .map_err(CommandError::from)?;
+    set_pairing_code_capture(&app, true);
+    let task_app = app.clone();
+    let task = tokio::spawn(async move {
+        let claimed = handle.claimed().await;
+        match claimed {
+            Ok(claimed) => {
+                let state = task_app.state::<DesktopState>();
+                set_pairing_code_capture(
+                    &task_app,
+                    state.app_lock_status().is_ok_and(|status| status.locked()),
+                );
+                if let Some(revision) = state.note_pairing_invitation_claimed(session_id) {
+                    emit_revision(&task_app, revision);
+                }
+                let result = state
+                    .approve_pairing_payload(
+                        claimed.qr(),
+                        hub_app::PairingOrigin::OwnInvitation(handle),
+                    )
+                    .await;
+                let failure = result.as_ref().err().map(crate::state::invitation_failure_code);
+                if let Some(revision) = state.finish_pairing_invitation(
+                    session_id,
+                    failure.map_or(Ok(()), Err),
+                ) {
+                    emit_revision(&task_app, revision);
+                }
+                set_pairing_code_capture(
+                    &task_app,
+                    state.app_lock_status().is_ok_and(|status| status.locked()),
+                );
+            }
+            Err(end) => {
+                let state = task_app.state::<DesktopState>();
+                if let Some(revision) = state.finish_pairing_invitation(
+                    session_id,
+                    Err(crate::state::DesktopState::invitation_ended_error(end)),
+                ) {
+                    emit_revision(&task_app, revision);
+                }
+                set_pairing_code_capture(
+                    &task_app,
+                    state.app_lock_status().is_ok_and(|status| status.locked()),
+                );
+            }
+        }
+    });
+    state.set_pairing_invitation_task(task);
+    emit_revision(&app, snapshot.revision());
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub async fn cancel_pairing_code(
+    session_id: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<AppSnapshot, CommandError> {
+    let session_id = crate::state::parse_pairing_session_id(&session_id)
+        .map_err(CommandError::from)?;
+    let snapshot = state
+        .cancel_pairing_invitation(session_id)
+        .map_err(CommandError::from)?;
+    set_pairing_code_capture(
+        &app,
+        state.app_lock_status().is_ok_and(|status| status.locked()),
+    );
+    emit_revision(&app, snapshot.revision());
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub async fn start_device_pairing_from_code(
+    pairing_code: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<AppSnapshot, CommandError> {
+    let started = match state.start_device_pairing_from_code(pairing_code).await {
+        Ok(started) => started,
+        Err(error) => {
+            emit_failed(&app, &state);
+            return Err(error.into());
+        }
+    };
+    Ok(spawn_joiner_pairing(app, started))
 }
 
 #[tauri::command]

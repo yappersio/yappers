@@ -292,6 +292,7 @@ impl DesktopState {
             self.app.lock_pending_account_restore();
             self.begin_network_generation();
         }
+        self.cancel_open_pairing_invitation();
         self.app.close_app_password_root();
         self.app_lock.set_locked(true);
         self.deadhand_wake();
