@@ -538,25 +538,30 @@ impl FriendPacketIngress {
                     }
                 }
                 SupportedFriendPacketContent::DmHistoryShareGrant => {
+                    // A grant is judged against the friend's current manifest only: a signer the
+                    // friend has removed cannot still approve with its old entry.
                     let evaluation = prepared_accepted.authority().evaluation();
-                    let sender_manifest = evaluation
-                        .current()
-                        .unwrap_or_else(|| evaluation.historical())
-                        .manifest();
-                    match crate::dm_history_share::receive_grant(
-                        &self.app,
-                        envelope.to_account,
-                        self.recipient.device_id(),
-                        self.recipient.generation(),
-                        envelope.from_account,
-                        sender_manifest,
-                        verified_packet.plaintext(),
-                        now_ms,
-                    ) {
-                        Ok(_) => {}
-                        Err(error) => {
-                            tracing::info!(%error, "DM history share: a grant was refused");
+                    if let Some(current) = evaluation.current() {
+                        match crate::dm_history_share::receive_grant(
+                            &self.app,
+                            envelope.to_account,
+                            self.recipient.device_id(),
+                            self.recipient.generation(),
+                            envelope.from_account,
+                            current.manifest(),
+                            verified_packet.plaintext(),
+                            now_ms,
+                        ) {
+                            Ok(_) => {}
+                            Err(error) => {
+                                tracing::info!(%error, "DM history share: a grant was refused");
+                            }
                         }
+                    } else {
+                        tracing::info!(
+                            peer = %crate::latency_trace::Short(envelope.from_account.as_bytes()),
+                            "DM history share: a grant without a current signer manifest was dropped"
+                        );
                     }
                 }
                 _ => {}

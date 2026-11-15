@@ -13,9 +13,10 @@ use hub_core::{
     direct_message::{DIRECT_MESSAGE_CONTENT_TYPE, DirectMessage, DirectMessageText},
     dm_history::{DmHistoryEdit, DmHistoryEditExt, DmHistoryReaction},
     dm_history_share::{
-        DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE, DmHistoryShareFrame, DmHistoryShareGrantUnsigned,
-        DmHistoryShareHello, DmHistoryShareKind, DmHistorySharePayload, DmHistoryShareRequest,
-        DmHistoryShareWant, SignedDmHistoryShareGrant,
+        DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE, DmHistoryShareFrame, DmHistoryShareGrantPacket,
+        DmHistoryShareGrantUnsigned, DmHistoryShareHello, DmHistoryShareKind,
+        DmHistorySharePayload, DmHistoryShareRequest, DmHistoryShareWant,
+        SignedDmHistoryShareGrant,
     },
     friend::FriendPacketBody,
     governance::GovernanceRefs,
@@ -40,7 +41,7 @@ use hub_net::{
 };
 use hub_store::{
     CopiedArchiveMessage, IncomingShare, IncomingShareState, InitialIdentity, LocalIdentity,
-    OutboxDelivery,
+    OutboxDelivery, OutgoingShare, OutgoingShareState,
 };
 use hub_viewbase::validate_complete_governance;
 
@@ -1506,6 +1507,78 @@ async fn twenty_requests_in_a_minute_leave_one_row_and_one_prompt() {
             .dm_history_share_rate
             .is_spent_for_test(friend.account, requester.account)
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_grant_signed_by_a_removed_device_is_dropped_and_the_row_stays_asked() {
+    let requester = account(REQUESTER_WORDS, &[55]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[56]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let now = now_ms();
+    let grant_id = [0x88; 16];
+    requester
+        .app
+        .store()
+        .put_dm_history_share_outgoing(&OutgoingShare {
+            account_id: requester.account,
+            peer_account_id: friend.account,
+            request_id: grant_id,
+            days: 7,
+            asked_at_ms: now,
+            state: OutgoingShareState::Asked,
+            grant: None,
+            server_device_id: None,
+            cursor: None,
+            imported: 0,
+            estimate: None,
+        })
+        .unwrap();
+    let removed = DeviceKeyBundle::generate(1, &mut PatternEntropy(0x92)).unwrap();
+    let grant = removed
+        .sign_dm_history_share_grant(DmHistoryShareGrantUnsigned {
+            version: WireVersion::new(),
+            grant_id,
+            owner_account_id: friend.account,
+            signer_device_id: removed.device_id(),
+            signer_device_generation: removed.generation(),
+            requester_account_id: requester.account,
+            requester_device_id: requester.device.device_id(),
+            requester_device_generation: requester.device.generation(),
+            since_ms: 0,
+            until_ms: now,
+            issued_at_ms: now,
+            expires_at_ms: now + DM_HISTORY_SHARE_GRANT_LIFETIME_MS,
+            ext: Default::default(),
+        })
+        .unwrap();
+    let packet = DmHistoryShareGrantPacket {
+        version: WireVersion::new(),
+        grant,
+        estimated_entries: 0,
+        ext: Default::default(),
+    };
+    let plaintext = encode_canonical_body(&packet).unwrap();
+
+    let outcome = super::receive_grant(
+        &requester.app,
+        requester.account,
+        requester.device.device_id(),
+        requester.device.generation(),
+        friend.account,
+        friend.authority().manifest(),
+        &plaintext,
+        now,
+    )
+    .unwrap();
+    assert_eq!(outcome, super::GrantOutcome::Dropped);
+    let row = requester
+        .app
+        .store()
+        .dm_history_share_outgoing(requester.account, friend.account)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.state, OutgoingShareState::Asked);
+    assert!(row.grant.is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
