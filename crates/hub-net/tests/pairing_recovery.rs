@@ -47,9 +47,24 @@ use hub_crypto::{
 };
 use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder,
-    PairingRecoveryClient, PairingRecoveryClientError, PairingRecoveryHandler,
-    PairingRecoveryService, PairingRecoveryServiceError, PreparedPairingRecovery,
+    PairingAccountHandler, PairingInvitationService, PairingRecoveryClient,
+    PairingRecoveryClientError, PairingRecoveryService, PairingRecoveryServiceError,
+    PairingServiceError, PreparedPairingRecovery,
 };
+use hub_core::pairing::{PairingInvitationAccepted, PairingInvitationOffer};
+
+#[derive(Debug)]
+struct NoInvitation;
+
+impl PairingInvitationService for NoInvitation {
+    async fn deliver_offer(
+        &self,
+        _peer: AuthenticatedTransportPeer,
+        _offer: PairingInvitationOffer,
+    ) -> Result<PairingInvitationAccepted, PairingServiceError> {
+        Err(PairingServiceError::Rejected)
+    }
+}
 use iroh::SecretKey;
 use tokio::sync::Mutex;
 
@@ -526,7 +541,7 @@ impl Fixture {
             .bind()
             .await
             .unwrap();
-        let handler = PairingRecoveryHandler::new(
+        let handler = PairingAccountHandler::new(
             server.id(),
             RecoveryService {
                 source: Arc::clone(&self.source),
@@ -538,6 +553,7 @@ impl Fixture {
                 finalized,
                 behavior,
             },
+            NoInvitation,
         );
         let router = HubRouterBuilder::new(server)
             .accept_handler(HubProtocol::Pairing, handler)

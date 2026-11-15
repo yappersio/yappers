@@ -15,7 +15,8 @@ use hub_core::{
     pairing::{
         PairingAuthorizationProposal, PairingAuthorizationRequest, PairingComparisonCommit,
         PairingComparisonConfirm, PairingComparisonPending, PairingComparisonReveal,
-        PairingConfirmation, PairingPreAuthorizationTranscript, PairingSessionSecret,
+        PairingConfirmation, PairingInvitationAccepted, PairingInvitationOffer,
+        PairingPreAuthorizationTranscript, PairingSessionOffer, PairingSessionSecret,
         derive_pairing_transcript_digest,
     },
     pairing_bootstrap::{
@@ -59,6 +60,9 @@ pub const PAIRING_DEVICE_LIMIT_CLOSE_CODE: u32 = 2;
 pub const PAIRING_SESSION_FINISHED_CLOSE_CODE: u32 = 4;
 /// T49: either side ends the comparison, and with it the whole pairing session.
 pub const PAIRING_COMPARISON_ENDED_CLOSE_CODE: u32 = 3;
+/// #79: the approver's answer to an invitation offer for a code that is used, cancelled,
+/// expired or ended.
+pub const PAIRING_INVITATION_ENDED_CLOSE_CODE: u32 = 5;
 
 /// Application boundary for QR-secret verification and initiator confirmation.
 ///
@@ -146,6 +150,15 @@ pub trait PairingService: Send + Sync + std::fmt::Debug + 'static {
 
     /// The authenticated `peer` closed with [`PAIRING_COMPARISON_ENDED_CLOSE_CODE`].
     fn comparison_ended_by_peer(&self, peer: AuthenticatedTransportPeer);
+}
+
+/// The account runtime's X0 endpoint: an existing device answers a `hubjoin:` offer.
+pub trait PairingInvitationService: Send + Sync + std::fmt::Debug + 'static {
+    fn deliver_offer(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        offer: PairingInvitationOffer,
+    ) -> impl Future<Output = Result<PairingInvitationAccepted, PairingServiceError>> + Send;
 }
 
 /// The joiner's answer to one X2 comparison confirmation.
@@ -487,7 +500,32 @@ fn map_session_finished(mut error: PairingClientError) -> PairingClientError {
     error
 }
 
+/// Turns the approver's [`PAIRING_INVITATION_ENDED_CLOSE_CODE`] into its terminal error.
+fn map_invitation_ended(mut error: PairingClientError) -> PairingClientError {
+    let closed = match &error {
+        PairingClientError::Stream(HubStreamError::Connection(closed)) => closed,
+        PairingClientError::Frame(FrameIoError::ReadHeader(ReadExactError::ReadError(
+            ReadError::ConnectionLost(closed),
+        )))
+        | PairingClientError::Frame(FrameIoError::ReadBody(ReadExactError::ReadError(
+            ReadError::ConnectionLost(closed),
+        ))) => closed,
+        _ => return error,
+    };
+    if matches!(
+        closed,
+        iroh::endpoint::ConnectionError::ApplicationClosed(close)
+            if close.error_code.into_inner() == u64::from(PAIRING_INVITATION_ENDED_CLOSE_CODE)
+    ) {
+        error = PairingClientError::InvitationEnded;
+    }
+    error
+}
+
 pub(super) fn pairing_exchange_timeout(first: &PairingBody, limits: ProtocolLimits) -> Duration {
+    if first.control_kind == PairingCarrierKind::INVITATION_OFFER {
+        return Duration::from_millis(hub_core::limits::PAIRING_INVITATION_DELIVERY_WINDOW_MS);
+    }
     if first.control_kind == PairingCarrierKind::BOOTSTRAP_ENVELOPE {
         return account_governance_exchange_timeout();
     }
@@ -512,6 +550,23 @@ pub(super) const fn can_accept_account_governance_page(buffered_pages: usize) ->
 
 pub(super) const fn valid_account_governance_page_count(page_count: usize) -> bool {
     page_count > 0 && page_count <= MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_PAGES
+}
+
+/// X0: the joining device hands its offer to the existing device's shown code.
+pub(super) async fn handle_invitation_offer<I: PairingInvitationService>(
+    peer: AuthenticatedTransportPeer,
+    mut stream: crate::HubBiStream,
+    first: PairingBody,
+    service: &I,
+    limits: ProtocolLimits,
+) -> Result<(), PairingServiceError> {
+    let offer = first.decode_invitation_offer()?;
+    let accepted = service.deliver_offer(peer, offer.clone()).await?;
+    let response = PairingBody::from_invitation_accepted(&offer.offer, &accepted)?;
+    write_wire_body(stream.send_mut(), &response, limits.frame_write_timeout).await?;
+    stream.require_request_end(FINISH_TIMEOUT).await?;
+    stream.finish_response(FINISH_TIMEOUT).await?;
+    Ok(())
 }
 
 pub(super) async fn handle_pairing_from_first<S: PairingBootstrapService>(
@@ -596,9 +651,12 @@ fn comparison_first_frame(
     match kind {
         PairingCarrierKind::COMPARISON_COMMIT => Ok(Some(ComparisonFirstFrame::Commit)),
         PairingCarrierKind::COMPARISON_CONFIRM => Ok(Some(ComparisonFirstFrame::Confirm)),
-        PairingCarrierKind::COMPARISON_REVEAL | PairingCarrierKind::COMPARISON_PENDING => Err(
-            PairingServiceError::Body(PairingControlError::UnexpectedKind),
-        ),
+        PairingCarrierKind::COMPARISON_REVEAL
+        | PairingCarrierKind::COMPARISON_PENDING
+        | PairingCarrierKind::INVITATION_OFFER
+        | PairingCarrierKind::INVITATION_ACCEPTED => Err(PairingServiceError::Body(
+            PairingControlError::UnexpectedKind,
+        )),
         _ => Ok(None),
     }
 }
@@ -1072,6 +1130,64 @@ impl PairingClient {
         };
         let result = result.map_err(map_session_finished);
         close_pairing_result(&connection, result, b"pairing confirmation complete").await
+    }
+
+    /// X0: one invitation offer to the endpoint named by a `hubjoin:` code; the approver
+    /// answers with the offer's application digest.
+    pub async fn deliver_invitation_offer(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        offer: &PairingSessionOffer,
+    ) -> Result<PairingInvitationAccepted, PairingClientError> {
+        offer.validate_shape()?;
+        if offer.mode != hub_core::wire::PairingMode::INVITATION {
+            return Err(PairingClientError::Shape(
+                hub_core::pairing::PairingShapeError::UnknownMode(offer.mode.code()),
+            ));
+        }
+        let expected_initiator = iroh_endpoint_id(offer.initiator_endpoint_id)
+            .map_err(|_| PairingClientError::EndpointMismatch)?;
+        if endpoint.id() != expected_initiator {
+            return Err(PairingClientError::EndpointMismatch);
+        }
+        let expected_approver = destination.id;
+        let body = PairingBody::from_invitation_offer(&PairingInvitationOffer {
+            version: hub_core::wire::WireVersion::new(),
+            offer: offer.clone(),
+            ext: Default::default(),
+        })?;
+        let connection = self.dialer.connect(endpoint, destination).await?;
+        if connection.remote_id() != expected_approver {
+            connection.close(1u8.into(), b"pairing invitation endpoint mismatch");
+            return Err(PairingClientError::EndpointMismatch);
+        }
+        let result = match tokio::time::timeout(self.dialer.limits().connection_timeout, async {
+            let mut stream = connection.open_bi().await?;
+            write_wire_body(
+                stream.send_mut(),
+                &body,
+                self.dialer.limits().frame_write_timeout,
+            )
+            .await?;
+            stream.finish_request()?;
+            let accepted = read_pairing_body(&mut stream, self.dialer.limits())
+                .await?
+                .decode_invitation_accepted_for(offer)?;
+            stream.require_response_end(FINISH_TIMEOUT).await?;
+            Ok(accepted)
+        })
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(PairingClientError::Timeout),
+        };
+        let result = result.map_err(map_invitation_ended);
+        match &result {
+            Ok(_) => connection.close(0u8.into(), b"pairing invitation complete"),
+            Err(_) => connection.close(1u8.into(), b"pairing invitation failed"),
+        }
+        result
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1670,13 +1786,14 @@ fn failed_bootstrap_delivery(installed: bool) -> PairingBootstrapDelivery {
 #[cfg(test)]
 mod tests {
     use super::{
-        ComparisonFirstFrame, PAIRING_SESSION_FINISHED_CLOSE_CODE, PairingBootstrapDelivery,
-        PairingClientError, PairingComparisonAnswer, PairingResponseDelivery, PairingService,
-        PairingServiceError, PendingFinalize, bootstrap_confirmation_read_timeout,
+        ComparisonFirstFrame, PAIRING_INVITATION_ENDED_CLOSE_CODE,
+        PAIRING_SESSION_FINISHED_CLOSE_CODE, PairingBootstrapDelivery, PairingClientError,
+        PairingComparisonAnswer, PairingResponseDelivery, PairingService, PairingServiceError,
+        PendingFinalize, bootstrap_confirmation_read_timeout,
         can_accept_account_governance_page, checked_governance_body_bytes, comparison_first_frame,
-        failed_bootstrap_delivery, map_session_finished, pairing_confirmation_read_timeout,
-        pairing_exchange_timeout, pre_authorization_exchange_timeout,
-        valid_account_governance_page_count,
+        failed_bootstrap_delivery, map_invitation_ended, map_session_finished,
+        pairing_confirmation_read_timeout, pairing_exchange_timeout,
+        pre_authorization_exchange_timeout, valid_account_governance_page_count,
     };
     use crate::{
         AUTHORITY_TRANSFER_HARD_MAX, AuthenticatedTransportPeer, HubProtocol, HubStreamError,
@@ -1698,13 +1815,20 @@ mod tests {
             ManifestAuthorityBinding, ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier,
             ManifestAuthorityCommitment, ManifestAuthorityPage, ManifestAuthoritySubject,
         },
+        limits::PAIRING_QR_VISIBLE_CHARS,
         pairing::{
             PairingAuthorizationProposal, PairingAuthorizationRequest, PairingComparisonCommit,
             PairingComparisonConfirm, PairingComparisonReveal, PairingConfirmation,
-            PairingPreAuthorizationTranscript,
+            PairingDirectAddresses, PairingInvitationAccepted, PairingInvitationOffer,
+            PairingPreAuthorizationTranscript, PairingRelayUrls, PairingSessionOffer,
+            derive_pairing_offer_digest,
         },
-        wire::{Ed25519Signature, PairingCarrierKind, WireVersion},
+        wire::{
+            Ed25519PublicKey, Ed25519Signature, PairingCarrierKind, PairingMode, PairingNonce,
+            PairingOfferDigest, WireVersion, X25519PublicKey,
+        },
     };
+    use hub_core::bounded::BoundedString;
     use hub_crypto::PairingExporterSecret;
     use std::{sync::Mutex, time::Duration};
 
@@ -1983,6 +2107,110 @@ mod tests {
         );
     }
 
+    fn invitation_offer() -> PairingSessionOffer {
+        PairingSessionOffer {
+            version: WireVersion::new(),
+            mode: PairingMode::INVITATION,
+            session_id: PairingSessionId::from_bytes([31; 16]),
+            expires_at_ms: 300_001,
+            initiator_endpoint_id: IrohEndpointId::from_bytes([32; 32]),
+            initiator_device_id: DeviceId::from_bytes([33; 32]),
+            proposed_device_generation: 1,
+            signing_public_key: Ed25519PublicKey::from_bytes([34; 32]),
+            encryption_public_key: X25519PublicKey::from_bytes([35; 32]),
+            direct_addresses: PairingDirectAddresses::new(vec![
+                BoundedString::new("127.0.0.1:4042".to_owned()).unwrap(),
+            ])
+            .unwrap(),
+            relay_urls: PairingRelayUrls::new(Vec::new()).unwrap(),
+            initiator_nonce: PairingNonce::from_bytes([36; 32]),
+        }
+    }
+
+    #[test]
+    fn invitation_offer_is_answered_with_its_digest() {
+        let offer = invitation_offer();
+        let carrier = PairingBody::from_invitation_offer(&PairingInvitationOffer {
+            version: WireVersion::new(),
+            offer: offer.clone(),
+            ext: Default::default(),
+        })
+        .unwrap();
+        assert_eq!(carrier.decode_invitation_offer().unwrap().offer, offer);
+        assert!(carrier.payload.len() <= PAIRING_QR_VISIBLE_CHARS);
+        let accepted = PairingInvitationAccepted::for_offer(&offer).unwrap();
+        assert_eq!(
+            accepted.offer_digest,
+            derive_pairing_offer_digest(&offer).unwrap()
+        );
+        let response = PairingBody::from_invitation_accepted(&offer, &accepted).unwrap();
+        assert_eq!(
+            response.decode_invitation_accepted_for(&offer).unwrap(),
+            accepted
+        );
+        let mut wrong = offer;
+        wrong.initiator_nonce = PairingNonce::from_bytes([37; 32]);
+        assert!(response.decode_invitation_accepted_for(&wrong).is_err());
+        let mut wrong = PairingInvitationAccepted::for_offer(&wrong).unwrap();
+        assert_ne!(wrong.offer_digest, accepted.offer_digest);
+        wrong.session_id = PairingSessionId::from_bytes([38; 16]);
+        assert_eq!(
+            PairingBody::from_invitation_accepted(
+                &invitation_offer(),
+                &wrong
+            ),
+            Err(PairingControlError::InvalidPayload)
+        );
+        assert_eq!(
+            PairingOfferDigest::BYTE_LEN,
+            32,
+            "the offer digest is a fixed 32-byte wire type"
+        );
+    }
+
+    #[test]
+    fn invitation_ended_close_code_maps_to_the_terminal_error() {
+        use iroh::endpoint::{ApplicationClose, ConnectionError};
+
+        let ended = || {
+            ConnectionError::ApplicationClosed(ApplicationClose {
+                error_code: PAIRING_INVITATION_ENDED_CLOSE_CODE.into(),
+                reason: b"pairing invitation ended".to_vec().into(),
+            })
+        };
+        assert!(matches!(
+            map_invitation_ended(PairingClientError::Stream(HubStreamError::Connection(
+                ended()
+            ))),
+            PairingClientError::InvitationEnded
+        ));
+        let other = ConnectionError::ApplicationClosed(ApplicationClose {
+            error_code: 4u8.into(),
+            reason: b"pairing session already finished".to_vec().into(),
+        });
+        assert!(matches!(
+            map_invitation_ended(PairingClientError::Stream(HubStreamError::Connection(
+                other
+            ))),
+            PairingClientError::Stream(_)
+        ));
+    }
+
+    #[test]
+    fn joiner_handler_refuses_invitation_frames_as_first_frames() {
+        for kind in [
+            PairingCarrierKind::INVITATION_OFFER,
+            PairingCarrierKind::INVITATION_ACCEPTED,
+        ] {
+            assert!(matches!(
+                comparison_first_frame(kind),
+                Err(PairingServiceError::Body(
+                    PairingControlError::UnexpectedKind
+                ))
+            ));
+        }
+    }
+
     #[test]
     fn session_finished_close_maps_to_the_used_code_error() {
         use iroh::endpoint::{ApplicationClose, ConnectionError};
@@ -2060,6 +2288,8 @@ pub enum PairingServiceError {
     SessionFinished,
     #[error("pairing comparison ended")]
     ComparisonEnded,
+    #[error("pairing invitation ended")]
+    InvitationEnded,
     #[error("pairing comparison proof is invalid")]
     ComparisonInvalid,
     #[error("the approver's account already has its most devices")]
@@ -2104,6 +2334,8 @@ pub enum PairingClientError {
     SessionFinished,
     #[error("pairing comparison ended")]
     ComparisonEnded,
+    #[error("pairing invitation ended")]
+    InvitationEnded,
     #[error("pairing comparison proof is invalid")]
     ComparisonInvalid,
     #[error("pairing governance provider rejected request")]
