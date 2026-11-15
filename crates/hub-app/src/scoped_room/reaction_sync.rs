@@ -159,7 +159,8 @@ fn broadcast(
 
 /// The local account authored `state` on `target`, whose set was `before`
 /// (sorted) when the toggles began: sent after [`DEBOUNCE`], unless the
-/// set is `before` again by then. Without a runtime it goes at once.
+/// set is `before` again by then. Without a runtime it goes at once. The
+/// wait keeps no hold on the app: a send due after it closed is dropped.
 pub(super) fn authored(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -180,10 +181,12 @@ pub(super) fn authored(
         flush_authored(app, key, generation);
         return;
     };
-    let app = Arc::clone(app);
+    let app = Arc::downgrade(app);
     handle.spawn(async move {
         tokio::time::sleep(DEBOUNCE).await;
-        flush_authored(&app, key, generation);
+        if let Some(app) = app.upgrade() {
+            flush_authored(&app, key, generation);
+        }
     });
 }
 

@@ -230,8 +230,12 @@ pub(super) fn reseal(
     room_id: RoomId,
     channel_id: hub_core::ids::RoomChannelId,
 ) {
-    let (app, device) = (Arc::clone(app), Arc::clone(device));
+    let (app, device) = (Arc::downgrade(app), Arc::clone(device));
     tokio::task::spawn_blocking(move || {
+        // A reseal that starts after the app closed has nothing to seal.
+        let Some(app) = app.upgrade() else {
+            return;
+        };
         let Some(now_ms) = super::session_runtime::current_time_ms() else {
             return;
         };
