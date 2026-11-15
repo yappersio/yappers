@@ -278,6 +278,7 @@ impl ShareSettingsInput {
                 fps: self.stream.fps,
                 audio: self.stream.audio,
                 source: self.stream.source.into(),
+                low: false,
             },
         })
     }
@@ -1140,6 +1141,7 @@ mod tests {
                 fps: 15,
                 audio: true,
                 source: TrackKind::SCREEN,
+                low: false,
             },
         }
     }

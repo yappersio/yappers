@@ -109,10 +109,10 @@ impl Sharer {
         self.track().is_camera()
     }
 
-    /// The encodings this publication offers: a camera's main and low, a
-    /// screen's one.
+    /// The encodings this publication offers: a camera's main and, when its
+    /// encoder makes one, low; a screen's one.
     fn encoding_ids(&self) -> Vec<u8> {
-        if self.is_camera() {
+        if self.is_camera() && self.settings.stream.low {
             vec![0, 1]
         } else {
             vec![0]
@@ -121,7 +121,7 @@ impl Sharer {
 
     /// The bitrate of encoding `id` now.
     fn encoding_bitrate_bps(&self, id: u8) -> u32 {
-        if self.is_camera() && id == 1 {
+        if self.is_camera() && self.settings.stream.low && id == 1 {
             CAMERA_LOW_BITRATE_BPS
         } else {
             self.rate.bitrate_bps()
@@ -129,6 +129,9 @@ impl Sharer {
     }
 
     fn encoding_info(&self, id: u8) -> Option<EncodingInfo> {
+        if !self.encoding_exists(id) {
+            return None;
+        }
         let stream = self.settings.stream;
         let (width, height, fps, bitrate) = if self.is_camera() && id == 1 {
             let low = camera_low_encoding(stream.width, stream.height);
@@ -171,7 +174,17 @@ impl Sharer {
     }
 
     fn encoding_exists(&self, id: u8) -> bool {
-        id == 0 || (self.is_camera() && id == 1)
+        id == 0 || (self.is_camera() && self.settings.stream.low && id == 1)
+    }
+
+    /// The bitrate of this publication's tree: a camera's low encoding, or
+    /// its main encoding when its encoder makes no low one; a screen's one.
+    fn tree_bitrate_bps(&self) -> u32 {
+        if self.is_camera() && self.settings.stream.low {
+            CAMERA_LOW_BITRATE_BPS
+        } else {
+            self.rate.bitrate_bps()
+        }
     }
 
     fn emit(&self, event: SharerEvent) {
@@ -227,6 +240,11 @@ impl Sharer {
 /// The publisher's capacity for `sharer`'s tree: a camera's main viewers
 /// pay for their lanes before its low tree gets the rest (MD-02).
 fn publication_capacity(sharer: &Sharer, budget: UploadBudget, reserved: Reserved) -> Capacity {
+    // A camera without a low encoding has no relay tree: its root places
+    // are just the main lanes its upload carries.
+    if sharer.is_camera() && !sharer.settings.stream.low {
+        return root_capacity(sharer.main_bitrate_bps(), budget, reserved);
+    }
     let bitrate = if sharer.is_camera() {
         CAMERA_LOW_BITRATE_BPS
     } else {
@@ -333,7 +351,8 @@ impl ShareHub {
         let label = super::log::track_label(track.is_camera());
         super::log::local_start(label, label);
         let is_camera = track.is_camera();
-        if is_camera {
+        let has_low = is_camera && settings.stream.low;
+        if has_low {
             // MD-10: the low encoding is a software encoder by choice; the
             // main camera and the screen keep the hardware sessions.
             tracing::info!(
@@ -342,6 +361,11 @@ impl ShareHub {
                 "media: camera low encoding is software"
             );
         }
+        let tree_bitrate = if has_low {
+            CAMERA_LOW_BITRATE_BPS
+        } else {
+            bitrate
+        };
         let sharer = Sharer {
             generation,
             settings,
@@ -349,20 +373,8 @@ impl ShareHub {
             next_sequence: BTreeMap::new(),
             last_sequence: BTreeMap::new(),
             tree: RelayTree::new(
-                root_capacity(
-                    if is_camera {
-                        CAMERA_LOW_BITRATE_BPS
-                    } else {
-                        bitrate
-                    },
-                    self.upload.budget(),
-                    self.root_reserved(),
-                ),
-                if is_camera {
-                    CAMERA_LOW_BITRATE_BPS
-                } else {
-                    bitrate
-                },
+                root_capacity(tree_bitrate, self.upload.budget(), self.root_reserved()),
+                tree_bitrate,
             ),
             rate,
             keyframes: BTreeMap::new(),
@@ -693,12 +705,7 @@ impl ShareHub {
         let budget = self.upload.budget();
         let reserved = self.root_reserved();
         let _ = self.with_publication(track, |_, sharer| {
-            let tree_bitrate = if sharer.is_camera() {
-                CAMERA_LOW_BITRATE_BPS
-            } else {
-                sharer.rate.bitrate_bps()
-            };
-            sharer.tree.set_bitrate(tree_bitrate);
+            sharer.tree.set_bitrate(sharer.tree_bitrate_bps());
             let capacity = publication_capacity(sharer, budget, reserved);
             sharer.tree.set_root(capacity);
             sharer.emit(SharerEvent::Targets(sharer.targets()));
@@ -711,11 +718,16 @@ impl ShareHub {
             return 0;
         };
         let reserved = self.root_reserved();
-        usize::from(self.upload.budget().children(
-            u64::from(sharer.main_bitrate_bps()),
-            reserved.upload_bps,
-            false,
-        ))
+        usize::from(
+            self.upload
+                .budget()
+                .children(
+                    u64::from(sharer.main_bitrate_bps()),
+                    reserved.upload_bps,
+                    false,
+                )
+                .max(1),
+        )
     }
 
     /// A watch of `track` from `from`. One no node has a place for yet waits
@@ -758,6 +770,7 @@ impl ShareHub {
         // carry another `main`; the screen lowers per encoding.
         if selected == 0
             && track.is_camera()
+            && sharer.settings.stream.low
             && sharer.main_viewers() >= self.camera_main_capacity(track)
         {
             selected = 1;
@@ -883,12 +896,7 @@ impl ShareHub {
                 if !sharer.rate.step_down_for_room(Instant::now()) {
                     return None;
                 }
-                let bitrate = if sharer.is_camera() {
-                    CAMERA_LOW_BITRATE_BPS
-                } else {
-                    sharer.rate.bitrate_bps()
-                };
-                sharer.tree.set_bitrate(bitrate);
+                sharer.tree.set_bitrate(sharer.tree_bitrate_bps());
                 sharer
                     .tree
                     .set_root(publication_capacity(sharer, budget, reserved));
@@ -972,18 +980,21 @@ impl ShareHub {
     /// Tells `viewer` and its new parent where it was placed, and asks for
     /// the keyframe it starts at.
     fn assign(&mut self, track: TrackKind, viewer: StreamPeer, placement: Placement) {
-        let Some((generation, encoding, paused)) = self.published.get(&track).map(|sharer| {
-            (
-                sharer.generation,
-                sharer.encoding.get(&viewer).copied().unwrap_or(0),
-                sharer.paused.contains(&viewer),
-            )
-        }) else {
+        let Some((generation, encoding, paused, has_low)) =
+            self.published.get(&track).map(|sharer| {
+                (
+                    sharer.generation,
+                    sharer.encoding.get(&viewer).copied().unwrap_or(0),
+                    sharer.paused.contains(&viewer),
+                    sharer.settings.stream.low,
+                )
+            })
+        else {
             return;
         };
         // A camera's tree carries its `low` encoding only: a viewer moved
         // under a relay is lowered to it (MD-06).
-        let encoding = if track.is_camera() && placement.parent.is_some() {
+        let encoding = if track.is_camera() && has_low && placement.parent.is_some() {
             1
         } else {
             encoding

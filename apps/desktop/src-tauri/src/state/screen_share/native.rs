@@ -312,6 +312,7 @@ fn settings_of(quality: ShareQuality, config: &CaptureConfig, sound: bool) -> Sh
             fps: config.capture_fps,
             audio: sound,
             source: hub_app::TrackKind::SCREEN,
+            low: false,
         },
     }
 }

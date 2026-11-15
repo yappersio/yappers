@@ -415,6 +415,7 @@ fn share_settings() -> ShareSettings {
             fps: 30,
             audio: false,
             source: hub_core::video_media::TrackKind::SCREEN,
+            low: false,
         },
     }
 }

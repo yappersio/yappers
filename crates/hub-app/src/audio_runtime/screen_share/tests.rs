@@ -138,8 +138,17 @@ fn settings(codec: AudioCodecProfile) -> ShareSettings {
             fps: 30,
             audio: false,
             source: hub_core::video_media::TrackKind::SCREEN,
+            low: false,
         },
     }
+}
+
+/// A camera share whose encoder makes the low encoding or only the main one.
+fn camera_settings(low: bool) -> ShareSettings {
+    let mut settings = settings(AudioCodecProfile::H264_ANNEXB);
+    settings.stream.source = hub_core::video_media::TrackKind::CAMERA;
+    settings.stream.low = low;
+    settings
 }
 
 fn both() -> VideoDecoders {
@@ -187,6 +196,8 @@ struct MemoryEnd {
     path: Mutex<HubTransportPath>,
     long_path: Mutex<Option<LongPath>>,
     down: AtomicBool,
+    /// Every stream control this end sent, as it went out.
+    sent: Mutex<Vec<StreamControl>>,
 }
 
 /// A memory end's long path (see the module doc).
@@ -217,6 +228,7 @@ impl MemoryEnd {
                 path: Mutex::new(HubTransportPath::Direct),
                 long_path: Mutex::new(None),
                 down: AtomicBool::new(false),
+                sent: Mutex::new(Vec::new()),
             })
         };
         (end(b, a_out, a_in), end(a, b_out, b_in))
@@ -228,6 +240,11 @@ impl MemoryEnd {
 
     fn set_path(&self, path: HubTransportPath) {
         *lock(&self.path) = path;
+    }
+
+    /// Every stream control this end sent, in order.
+    fn sent_controls(&self) -> Vec<StreamControl> {
+        lock(&self.sent).clone()
     }
 
     /// Sends this end's frame streams over a long path of `one_way` delay.
@@ -249,6 +266,7 @@ impl StreamCarrier for MemoryEnd {
     }
 
     fn send_control(&self, control: StreamControl) -> CarrierFuture<'_, Result<(), CarrierError>> {
+        lock(&self.sent).push(control.clone());
         let sent = !self.down.load(Ordering::Acquire)
             && match &*lock(&self.sink) {
                 Sink::Pending => true,
@@ -743,6 +761,7 @@ async fn go_live_track(node: &Node, track: TrackKind, bytes: usize) -> (u64, Enc
 async fn go_live_track_at(node: &Node, track: TrackKind, fps: u64, bytes: usize) -> (u64, Encoder) {
     let mut settings = settings(AudioCodecProfile::H264_ANNEXB);
     settings.stream.source = track;
+    settings.stream.low = track.is_camera();
     let share = node
         .runtime
         .start(settings)
@@ -946,8 +965,7 @@ async fn a_camera_share_is_announced_and_watched_as_a_camera() {
     let sharer = Node::new(0, relay(WIDE_UPLOAD));
     let viewer = Node::new(1, relay(WIDE_UPLOAD));
     connect(&sharer, &viewer);
-    let mut camera = settings(AudioCodecProfile::H264_ANNEXB);
-    camera.stream.source = hub_core::video_media::TrackKind::CAMERA;
+    let camera = camera_settings(true);
     let share = sharer
         .runtime
         .start(camera)
@@ -967,6 +985,107 @@ async fn a_camera_share_is_announced_and_watched_as_a_camera() {
         other => panic!("the stream info comes first, not {other:?}"),
     }
     assert!(next_frame(&mut watch).await.keyframe);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_camera_without_low_serves_main_until_full_and_never_names_encoding_one() {
+    let sharer = Node::new(0, relay(3_000_000));
+    let viewers: Vec<Node> = (1..=2)
+        .map(|index| Node::new(index, relay(WIDE_UPLOAD)))
+        .collect();
+    for viewer in &viewers {
+        connect(&sharer, viewer);
+    }
+    let share = sharer
+        .runtime
+        .start(camera_settings(false))
+        .await
+        .expect("the camera starts");
+    let _encoder = Encoder::start(&sharer, share.events, 15, 1_000);
+    until_state(&viewers[0], |state| {
+        state
+            .streams
+            .get(&(sharer.peer, TrackKind::CAMERA))
+            .is_some_and(|info| info.generation == share.generation)
+    })
+    .await;
+    let info = viewers[0]
+        .state()
+        .streams
+        .get(&(sharer.peer, TrackKind::CAMERA))
+        .cloned()
+        .expect("the camera is announced");
+    let ids: Vec<u8> = info
+        .encodings
+        .as_slice()
+        .iter()
+        .map(|encoding| encoding.id)
+        .collect();
+    assert_eq!(
+        ids,
+        [0],
+        "a camera without low names only its main encoding"
+    );
+
+    let mut first = viewers[0].watch_track(&sharer, TrackKind::CAMERA).await;
+    next_frame(&mut first).await;
+    let mut second = viewers[1].watch_track(&sharer, TrackKind::CAMERA).await;
+    tokio::time::advance(Duration::from_secs(11)).await;
+    assert_eq!(
+        ended(&mut second).await,
+        WatchEnd::Full,
+        "a viewer past the main capacity is refused FULL"
+    );
+    for viewer in &viewers {
+        assert!(
+            !sharer
+                .end_to(viewer)
+                .sent_controls()
+                .iter()
+                .any(|control| matches!(
+                    control,
+                    StreamControl::Serving { serving, .. }
+                        if serving.encoding == Some(1)
+                )),
+            "no viewer is served an encoding the publisher does not make"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_camera_without_low_serves_one_viewer_below_the_main_bitrate() {
+    let sharer = Node::new(0, relay(1_000_000));
+    let viewer = Node::new(1, relay(WIDE_UPLOAD));
+    connect(&sharer, &viewer);
+    let share = sharer
+        .runtime
+        .start(camera_settings(false))
+        .await
+        .expect("the camera starts");
+    let _encoder = Encoder::start(&sharer, share.events, 15, 1_000);
+    let mut watch = viewer.watch_track(&sharer, TrackKind::CAMERA).await;
+    match next_event(&mut watch).await {
+        ViewerEvent::Info(info) => assert!(
+            info.encodings
+                .as_slice()
+                .iter()
+                .all(|encoding| encoding.id == 0),
+            "only the main encoding is announced"
+        ),
+        other => panic!("the stream info comes first, not {other:?}"),
+    }
+    next_frame(&mut watch).await;
+    assert!(
+        !viewer
+            .end_to(&sharer)
+            .sent_controls()
+            .iter()
+            .any(|control| matches!(
+                control,
+                StreamControl::Serving { serving, .. } if serving.encoding == Some(1)
+            )),
+        "the only viewer gets main"
+    );
 }
 
 #[tokio::test(start_paused = true)]

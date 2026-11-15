@@ -278,6 +278,7 @@ async fn measure(
                 fps: quality.frame_rate.fps(),
                 audio: false,
                 source: TrackKind::SCREEN,
+                low: false,
             },
         };
         let screen = bot.node.app.screen_share();

@@ -122,9 +122,12 @@ pub struct StreamSettings {
     /// The stream carries sound: the share sends what
     /// [`ScreenShareUseCases::push_audio`] is handed.
     pub audio: bool,
-    /// A screen or a camera: what viewers show it as. M2: one of the
-    /// published tracks, with the camera's main and low encodings.
+    /// A screen or a camera: what viewers show it as.
     pub source: TrackKind,
+    /// The publisher produces a camera's low encoding beside its main one.
+    /// A screen, and a camera whose encoder makes one size only, has no low
+    /// encoding.
+    pub low: bool,
 }
 
 impl StreamSettings {
@@ -133,7 +136,8 @@ impl StreamSettings {
             && (1..=VIDEO_MAX_DIMENSION).contains(&self.width)
             && (1..=VIDEO_MAX_DIMENSION).contains(&self.height)
             && (1..=VIDEO_MAX_FPS).contains(&self.fps)
-            && !(self.source.is_camera() && self.audio);
+            && !(self.source.is_camera() && self.audio)
+            && (!self.low || self.source.is_camera());
         if valid {
             Ok(())
         } else {

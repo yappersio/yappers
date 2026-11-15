@@ -423,6 +423,7 @@ async fn upload_capacity_shrink_detaches_old_root_ownership_and_reparents_the_in
                     fps: 30,
                     audio: false,
                     source: hub_core::video_media::TrackKind::SCREEN,
+                    low: false,
                 },
             },
             events,
@@ -922,6 +923,7 @@ async fn camera_budget_order_is_main_then_low_then_tree_then_full() {
                 fps: 30,
                 audio: false,
                 source: TrackKind::CAMERA,
+                low: true,
             },
         },
         events,
@@ -1049,6 +1051,7 @@ async fn a_camera_main_viewer_never_offers_relay_places() {
                 fps: 30,
                 audio: false,
                 source: TrackKind::CAMERA,
+                low: true,
             },
         },
         events,
@@ -1134,6 +1137,7 @@ async fn a_joining_viewer_of_a_large_audience_waits_for_the_next_keyframe() {
                 fps: 30,
                 audio: false,
                 source: TrackKind::CAMERA,
+                low: true,
             },
         }
     }
@@ -1207,6 +1211,7 @@ async fn an_encoding_switch_starts_at_a_keyframe_and_stops_the_old_encoding() {
                 fps: 30,
                 audio: false,
                 source: TrackKind::CAMERA,
+                low: true,
             },
         },
         events,
@@ -1362,6 +1367,7 @@ async fn camera_budget_order_lowers_one_viewer_to_low_before_full() {
             fps: 30,
             audio: false,
             source: TrackKind::CAMERA,
+            low: true,
         },
     };
     settings.stream.source = TrackKind::CAMERA;

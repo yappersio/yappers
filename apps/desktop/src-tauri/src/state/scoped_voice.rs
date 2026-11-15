@@ -1919,6 +1919,7 @@ mod tests {
                 fps: 30,
                 audio: false,
                 source: hub_app::TrackKind::SCREEN,
+                low: false,
             },
         };
         tokio::time::timeout(Duration::from_secs(10), async {
