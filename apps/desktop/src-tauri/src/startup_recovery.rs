@@ -402,7 +402,7 @@ fn finish_pending_fresh_start_with_profile(
     match fs::metadata(data_dir.join(marker)) {
         Ok(_) => {
             if let Some(profile) = webview_profile {
-                hub_app::stage_webview_profile(data_dir, profile).map_err(|source| {
+                let _ = hub_app::stage_webview_profile(data_dir, profile).map_err(|source| {
                     io::Error::new(
                         source.kind(),
                         format!("move the WebView profile into the data folder: {source}"),
@@ -434,8 +434,10 @@ pub(crate) fn record_startup_now_ms(now: u64) {
 
 /// Before any window exists: a Start fresh or a pending wipe takes the WebView profile
 /// folder with the data folder, and a Start fresh whose window still held the profile
-/// (Windows) moves it into the folder that start moved aside. A profile that cannot move
-/// is logged: the owning start fails or retries rather than opening the old storage.
+/// (Windows) moves it into the folder that start moved aside. A wipe that could not
+/// take the profile left the profile-only marker; it is retried here alone and never
+/// touches the store. A profile that cannot move is logged: the owning start fails or
+/// retries rather than opening the old storage.
 pub(crate) fn prepare_webview_before_windows(data_dir: &Path, profile: Option<&Path>) {
     let Some(profile) = profile else {
         return;
@@ -447,8 +449,14 @@ pub(crate) fn prepare_webview_before_windows(data_dir: &Path, profile: Option<&P
     let pending = data_dir.join(FRESH_START_MARKER).is_file()
         || data_dir.join(RECOVER_DATA_MARKER).is_file()
         || hub_app::deadhand_wipe_pending(data_dir, now);
-    if pending && let Err(error) = hub_app::stage_webview_profile(data_dir, profile) {
-        tracing::warn!(%error, "the WebView profile could not be staged before the window opened");
+    if pending {
+        if let Err(error) = hub_app::stage_webview_profile(data_dir, profile) {
+            tracing::warn!(%error, "the WebView profile could not be staged before the window opened");
+        }
+        return;
+    }
+    if let Err(error) = hub_app::retry_pending_webview_profile(data_dir, profile) {
+        tracing::warn!(%error, "the WebView profile a wipe left could not be taken before the window opened");
     }
 }
 
@@ -482,7 +490,7 @@ fn finish_webview_pending_move(data_dir: &Path, profile: &Path) -> io::Result<()
         tracing::warn!(path = %marker.display(), "a WebView move marker names no moved-aside folder; removed");
         return remove_webview_pending(data_dir);
     }
-    hub_app::stage_webview_profile(&target, profile)?;
+    let _ = hub_app::stage_webview_profile(&target, profile)?;
     remove_webview_pending(data_dir)
 }
 
@@ -648,6 +656,19 @@ fn unix_seconds() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The folders a staging put inside `data_dir`; their names carry a stamp.
+    fn staged_profiles(directory: &Path) -> Vec<PathBuf> {
+        fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with(hub_app::STAGED_WEBVIEW_PROFILE))
+            })
+            .collect()
+    }
 
     #[test]
     fn only_an_authenticated_unreadable_payload_enables_managed_recovery() {
@@ -865,9 +886,10 @@ mod tests {
             })
             .unwrap();
         assert!(moved.join("logs").join("app.log").is_file());
+        let staged = staged_profiles(&moved);
+        assert_eq!(staged.len(), 1);
         assert!(
-            moved
-                .join(hub_app::STAGED_WEBVIEW_PROFILE)
+            staged[0]
                 .join("IndexedDB")
                 .join("yappers-device-inbox")
                 .is_file()
@@ -888,7 +910,7 @@ mod tests {
         prepare_webview_before_windows(&data_dir, Some(&profile));
 
         assert!(!profile.exists());
-        assert!(data_dir.join(hub_app::STAGED_WEBVIEW_PROFILE).is_dir());
+        assert_eq!(staged_profiles(&data_dir).len(), 1);
         finish_pending_fresh_start_with_profile(&data_dir, Some(&profile)).unwrap();
         assert!(!data_dir.exists());
         let moved = fs::read_dir(root.path())
@@ -901,7 +923,7 @@ mod tests {
                     .contains(".moved-")
             })
             .unwrap();
-        assert!(moved.join(hub_app::STAGED_WEBVIEW_PROFILE).exists());
+        assert_eq!(staged_profiles(&moved).len(), 1);
     }
 
     #[test]
@@ -915,7 +937,37 @@ mod tests {
         prepare_webview_before_windows(&data_dir, Some(&profile));
 
         assert!(profile.exists());
-        assert!(!data_dir.join(hub_app::STAGED_WEBVIEW_PROFILE).exists());
+        assert!(staged_profiles(&data_dir).is_empty());
+    }
+
+    /// A wipe that could not take the profile leaves its own marker; the next
+    /// start, before any window, takes and deletes the profile and never the store.
+    #[test]
+    fn a_profile_left_by_a_failed_wipe_is_taken_before_any_window_and_never_the_store() {
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("yappers");
+        fs::create_dir_all(&data_dir).unwrap();
+        let profile = root.path().join("webview-profile-live");
+        fs::create_dir_all(profile.join("IndexedDB")).unwrap();
+        fs::write(
+            profile.join("IndexedDB").join("yappers-device-inbox"),
+            b"who",
+        )
+        .unwrap();
+        fs::write(data_dir.join(hub_app::WEBVIEW_PROFILE_PENDING_FILE), []).unwrap();
+        // A store the person made after the wipe survives the pre-window retry.
+        fs::write(data_dir.join("hub.redb"), b"new store").unwrap();
+
+        prepare_webview_before_windows(&data_dir, Some(&profile));
+
+        assert!(!profile.exists());
+        assert!(
+            !data_dir
+                .join(hub_app::WEBVIEW_PROFILE_PENDING_FILE)
+                .exists()
+        );
+        assert_eq!(fs::read(data_dir.join("hub.redb")).unwrap(), b"new store");
+        assert!(staged_profiles(&data_dir).is_empty());
     }
 
     #[cfg(windows)]
@@ -952,12 +1004,9 @@ mod tests {
         finish_webview_pending_move(&data_dir, &profile).unwrap();
         assert!(!profile.exists());
         assert!(!marker.exists());
-        assert!(
-            moved
-                .join(hub_app::STAGED_WEBVIEW_PROFILE)
-                .join("IndexedDB")
-                .is_file()
-        );
+        let staged = staged_profiles(&moved);
+        assert_eq!(staged.len(), 1);
+        assert!(staged[0].join("IndexedDB").is_file());
     }
 
     #[test]
