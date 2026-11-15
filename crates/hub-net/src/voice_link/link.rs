@@ -730,13 +730,14 @@ impl VoiceLink {
         Ok(self.transport.open_uni(VIDEO_STREAM_PRIORITY).await?)
     }
 
-    /// T13: opens the stream one frame of a share's sound goes out on, as
+    /// Opens the stream one camera frame goes out on, as
     /// [`Self::open_video_stream`] does, but written ahead of any screen
-    /// video: a camera's small frames.
+    /// video.
     pub async fn open_camera_stream(&self) -> Result<VideoSendStream, VoiceLinkError> {
         Ok(self.transport.open_uni(CAMERA_STREAM_PRIORITY).await?)
     }
 
+    /// T13: opens the stream one frame of a share's sound goes out on, as
     /// [`Self::open_video_stream`] does, but written ahead of any video.
     pub async fn open_sound_stream(&self) -> Result<VideoSendStream, VoiceLinkError> {
         Ok(self.transport.open_uni(SOUND_STREAM_PRIORITY).await?)

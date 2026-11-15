@@ -36,6 +36,11 @@ pub const SOUND_STREAM_PRIORITY: i32 = 5;
 pub const CAMERA_STREAM_PRIORITY: i32 = 3;
 /// The priority of every screen video frame stream, below the camera's.
 pub const VIDEO_STREAM_PRIORITY: i32 = 0;
+
+const _: () = assert!(CONTROL_STREAM_PRIORITY > SOUND_STREAM_PRIORITY);
+const _: () = assert!(SOUND_STREAM_PRIORITY > CAMERA_STREAM_PRIORITY);
+const _: () = assert!(CAMERA_STREAM_PRIORITY > VIDEO_STREAM_PRIORITY);
+
 /// How long reading one frame's stream may take before it is given up.
 pub const VIDEO_FRAME_READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// The application code a given-up frame's stream is reset with.
@@ -58,23 +63,6 @@ pub type VideoSendStream = Box<dyn VideoSend>;
 impl VideoSend for SendStream {
     fn reset(&mut self) {
         let _ = SendStream::reset(self, VarInt::from_u32(VIDEO_STREAM_RESET_CODE));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        CAMERA_STREAM_PRIORITY, CONTROL_STREAM_PRIORITY, SOUND_STREAM_PRIORITY,
-        VIDEO_STREAM_PRIORITY,
-    };
-
-    const _: () = assert!(CONTROL_STREAM_PRIORITY > SOUND_STREAM_PRIORITY);
-    const _: () = assert!(SOUND_STREAM_PRIORITY > CAMERA_STREAM_PRIORITY);
-    const _: () = assert!(CAMERA_STREAM_PRIORITY > VIDEO_STREAM_PRIORITY);
-
-    #[test]
-    fn lanes_are_ordered_control_then_sound_then_camera_then_screen() {
-        // The const assertions above are the check.
     }
 }
 
