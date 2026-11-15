@@ -83,7 +83,7 @@ async fn begin_refuses_an_offer_for_another_invitation() {
 async fn reverse_pairing_refuses_before_either_person_confirms() {
     let (mut approver, opened) = open_reverse(0x60).await;
     let account_id = approver.account_id();
-    let (_directory, _app, pending) = start_phone(&opened).await;
+    let (_directory, joiner_app, pending) = start_phone(&opened).await;
     let mut run = JoinerRun::start(pending);
     let claimed = opened.handle.claimed().await.unwrap();
     let device = claimed.qr().offer.initiator_device_id;
@@ -114,6 +114,14 @@ async fn reverse_pairing_refuses_before_either_person_confirms() {
         "the root must stay closed until both people confirmed"
     );
     assert!(!account_has_device(&approver.app, account_id, device));
+    assert!(
+        joiner_app
+            .store()
+            .pending_paired_identity()
+            .unwrap()
+            .is_none(),
+        "the joiner must stage no identity before its own person confirms"
+    );
     run.answer(PairingComparisonDecision::Match);
     let confirmed = confirming.await.unwrap().unwrap();
     let report = approver
