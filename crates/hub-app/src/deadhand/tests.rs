@@ -662,27 +662,23 @@ fn block_profile_move(profile: &Path, _inbox: &Path) -> ReadOnlyDirectory {
     use std::os::unix::fs::PermissionsExt;
 
     let parent = profile.parent().unwrap().to_path_buf();
-    let mut permissions = fs::metadata(&parent).unwrap().permissions();
-    permissions.set_mode(0o555);
-    fs::set_permissions(&parent, permissions).unwrap();
-    ReadOnlyDirectory { parent }
+    let original = fs::metadata(&parent).unwrap().permissions();
+    let mut read_only = original.clone();
+    read_only.set_mode(0o555);
+    fs::set_permissions(&parent, read_only).unwrap();
+    ReadOnlyDirectory { parent, original }
 }
 
 #[cfg(unix)]
 struct ReadOnlyDirectory {
     parent: PathBuf,
+    original: fs::Permissions,
 }
 
 #[cfg(unix)]
 impl Drop for ReadOnlyDirectory {
     fn drop(&mut self) {
-        use std::os::unix::fs::PermissionsExt;
-
-        if let Ok(metadata) = fs::metadata(&self.parent) {
-            let mut permissions = metadata.permissions();
-            permissions.set_mode(0o755);
-            let _ = fs::set_permissions(&self.parent, permissions);
-        }
+        let _ = fs::set_permissions(&self.parent, self.original.clone());
     }
 }
 
