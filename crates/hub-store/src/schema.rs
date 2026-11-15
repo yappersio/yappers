@@ -161,7 +161,6 @@ pub(crate) const ROOM_SCOPED_GOV_STUBS: TableDefinition<&[u8], &[u8]> =
 /// (`crate::parked_unknown`).
 pub(crate) const PARKED_UNKNOWN: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("parked_unknown");
-/// P-NO-CAPS D2: the block index (`crate::account_blocks`).
 /// #182: one friend request this device holds, by local account and peer.
 pub(crate) const DM_HISTORY_SHARE_INCOMING: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("dm_history_share_incoming");
@@ -171,6 +170,7 @@ pub(crate) const DM_HISTORY_SHARE_OUTGOING: TableDefinition<&[u8], &[u8]> =
 /// #182: when this device first saw each device in a contact's manifest.
 pub(crate) const PEER_DEVICE_FIRST_SEEN: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("peer_device_first_seen");
+/// P-NO-CAPS D2: the block index (`crate::account_blocks`).
 pub(crate) const ACCOUNT_BLOCKS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("account_blocks");
 /// The blocks' bounded history, standing and lifted, with their signed times

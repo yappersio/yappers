@@ -68,7 +68,7 @@ impl DesktopState {
             .dm_history_share_incoming(account, peer)
             .map_err(|_| DesktopStateError::StateUnavailable)?
             .filter(|row| row.state != hub_store::IncomingShareState::Declined)
-            .map(|row| incoming_dto(&self.app, &row, now))
+            .map(|row| incoming_dto(&self.app, &row))
             .transpose()?;
         Ok(DmHistoryShareStateResponse { outgoing, incoming })
     }
@@ -86,7 +86,7 @@ impl DesktopState {
             .map_err(|_| DesktopStateError::StateUnavailable)?
             .into_iter()
             .filter(|row| share::prompt_is_live(row, now))
-            .map(|row| incoming_dto(&self.app, &row, now))
+            .map(|row| incoming_dto(&self.app, &row))
             .collect()
     }
 
@@ -159,8 +159,7 @@ impl DesktopState {
             row
         };
         let row = result.map_err(share_state_error)?;
-        let now = Self::share_now_ms()?;
-        incoming_dto(&self.app, &row, now)
+        incoming_dto(&self.app, &row)
     }
 
     pub async fn dm_history_share_decline(
@@ -186,7 +185,7 @@ impl DesktopState {
         let account = self.share_account()?;
         let now = Self::share_now_ms()?;
         let row = share::stop(&self.app, account, peer, now).map_err(share_state_error)?;
-        incoming_dto(&self.app, &row, now)
+        incoming_dto(&self.app, &row)
     }
 
     pub async fn dm_history_share_cancel(
@@ -221,7 +220,6 @@ fn outgoing_dto(row: &hub_store::OutgoingShare, now_ms: u64) -> DmHistoryShareOu
 fn incoming_dto(
     app: &hub_app::HubApp,
     row: &hub_store::IncomingShare,
-    _now_ms: u64,
 ) -> Result<DmHistoryShareIncoming, DesktopStateError> {
     let first_seen = app
         .store()
