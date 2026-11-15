@@ -8019,6 +8019,109 @@ fn the_kept_checkpoint_past_answers_as_the_pairwise_walk() {
     });
 }
 
+/// Two devices writing one channel field without seeing each other.
+fn concurrent_channel_writers_fixture() -> Vec<GovernanceInput> {
+    let cast = cast();
+    let mut story = Story::new(&cast, 88, member_bits());
+    join_both(&mut story);
+    let (channel, creation) = story.create_channel(0);
+    story.rename_channel(2, channel, vec![creation]);
+    story.rename_channel(3, channel, vec![creation]);
+    story.inputs()
+}
+
+/// Two records signed at one chain position, as
+/// [`forked_old_invite_stays_valid`] builds them.
+fn same_chain_fork_fixture() -> Vec<GovernanceInput> {
+    let cast = cast();
+    let mut story = Story::new(&cast, 21, member_bits());
+    let genesis = story.genesis;
+    let invite = story.invite(0, MEMBER, vec![genesis]);
+    let after_invite = story.next(0, &story.space());
+    story.invite(0, THIRD, vec![]);
+    story.tick();
+    let action = RoomTargetInviteAction {
+        version: WireVersion::new(),
+        target_account_id: THIRD,
+        invite_nonce: story.builder.nonce(),
+        expires_at_ms: default_room_target_invite_expiry(story.builder.clock()).unwrap(),
+        ext: Default::default(),
+    };
+    let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
+    let draft = story.builder.space_draft(&control);
+    let fork = story.sign(0, draft, vec![], Some(after_invite));
+    story.accept(2, invite, vec![invite, fork]);
+    story.inputs()
+}
+
+/// Every `(subject, scope)` pair a fixture's headers name.
+fn subjects_named_by(inputs: &[GovernanceInput]) -> Vec<(SubjectKey, RoomScopeIdBody)> {
+    let mut subjects = Vec::new();
+    for input in inputs {
+        let scope = input.operation.unsigned.id_body.scope;
+        let named = input
+            .header
+            .writes
+            .as_slice()
+            .iter()
+            .map(|write| write.subject)
+            .chain(
+                input
+                    .header
+                    .reads
+                    .as_slice()
+                    .iter()
+                    .map(|read| read.subject),
+            );
+        for subject in named {
+            if !subjects.contains(&(subject, scope)) {
+                subjects.push((subject, scope));
+            }
+        }
+    }
+    subjects
+}
+
+/// Asserts the namer-first heads equal the pairwise heads for every subject
+/// of `inputs`, in forward and reversed arrival order.
+fn assert_subject_heads_agree(inputs: &[GovernanceInput]) {
+    let subjects = subjects_named_by(inputs);
+    let room = inputs[0].operation.unsigned.id_body.scope.room_id;
+    for reverse in [false, true] {
+        let mut evaluator = GovernanceEvaluator::new(room, NOW_MS);
+        let mut arrival = inputs.to_vec();
+        if reverse {
+            arrival.reverse();
+        }
+        evaluator.insert(arrival);
+        for (subject, scope) in &subjects {
+            assert_eq!(
+                evaluator.subject_heads(subject, scope).heads,
+                evaluator.subject_heads_pairwise(subject, scope),
+                "reverse={reverse}: {subject:?}"
+            );
+        }
+    }
+}
+
+/// The heads found through namers are the pairwise heads on the three scale
+/// fixtures, a concurrent-writers story and a same-chain fork.
+#[test]
+fn the_heads_found_through_namers_are_the_pairwise_heads() {
+    let truncated = truncated_clock_fixture();
+    assert_subject_heads_agree(&truncated);
+    let (chain, _) = checkpoint_chain_fixture();
+    assert_subject_heads_agree(&chain);
+    let concurrent = concurrent_checkpoints_fixture(80);
+    let mut concurrent_inputs = concurrent.before;
+    concurrent_inputs.push(GovernanceInput::from_operation(Arc::new(concurrent.above)).unwrap());
+    assert_subject_heads_agree(&concurrent_inputs);
+    let writers = concurrent_channel_writers_fixture();
+    assert_subject_heads_agree(&writers);
+    let fork = same_chain_fork_fixture();
+    assert_subject_heads_agree(&fork);
+}
+
 #[path = "join_link_tests.rs"]
 mod join_link_tests;
 
