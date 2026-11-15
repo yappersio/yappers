@@ -31,7 +31,9 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
         1
     } else if rank == 4 {
         if base.activity_ms > 150_000 { 12 } else { 10 }
-    } else if rank == 32 {
+    } else if rank == 35 {
+        5
+    } else if matches!(rank, 32 | 34) {
         3
     } else if rank == 19 && base.activity_ms > 150_000 {
         4
@@ -90,6 +92,20 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
             method: "invite".into(),
             at_ms: None,
         });
+    }
+    if rank == 35 {
+        // The four peers chat among themselves while the fifth recovers.
+        for requester in 1..plan.accounts.len() {
+            for target in (requester + 1)..plan.accounts.len() {
+                plan.friendships.push(PlanFriendship {
+                    id: format!("cov35-f{requester}-{target}"),
+                    requester: plan.accounts[requester].id.clone(),
+                    target: plan.accounts[target].id.clone(),
+                    method: "invite".into(),
+                    at_ms: None,
+                });
+            }
+        }
     }
     plan
 }
@@ -191,7 +207,7 @@ mod isolation_tests {
     fn ranks_have_disjoint_accounts_and_no_base_actions() {
         let base = crate::orch::plan::generate(&crate::config::Config::default());
         let mut devices = std::collections::BTreeSet::new();
-        for rank in (1..=13).chain(16..=27).chain([30, 31, 32]) {
+        for rank in (1..=13).chain(16..=27).chain([30, 31, 32, 33, 34, 35]) {
             let plan = fixture_plan(&base, rank);
             for device in &plan.devices {
                 assert!(devices.insert(device.id.clone()));
@@ -207,11 +223,11 @@ mod isolation_tests {
     #[test]
     fn round_two_cli_accepts_each_opt_in_rank() {
         use clap::Parser;
-        for rank in (16..=27).chain([30, 31, 32]) {
+        for rank in crate::orch::coverage::COVERAGE_RANKS {
             let args =
                 crate::orch::SwarmArgs::try_parse_from(["swarm", "--coverage", &rank.to_string()])
                     .unwrap();
-            assert_eq!(args.coverage, [rank]);
+            assert_eq!(args.coverage, [*rank]);
         }
     }
     #[test]
