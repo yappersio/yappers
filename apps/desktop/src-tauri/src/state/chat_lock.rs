@@ -607,8 +607,12 @@ pub(crate) fn parse_chat_key(value: &str) -> Option<ChatLockTarget> {
 }
 
 impl DesktopState {
-    /// The status, with the unread count of locked chats when the entry is visible.
+    /// The status, with the unread count of locked chats when the entry is visible. This read
+    /// also drops lock rows whose chat is gone; a mutation's own answer does not.
     pub async fn chat_lock_status(&self) -> Result<ChatLockStatus, CommandError> {
+        if let Err(error) = self.prune_stale_chat_locks().await {
+            tracing::warn!(?error, "chat-lock stale rows were not pruned");
+        }
         let (status, _) = self.chat_lock_status_with_targets().await?;
         Ok(status)
     }
@@ -642,9 +646,6 @@ impl DesktopState {
     async fn chat_lock_status_with_targets(
         &self,
     ) -> Result<(ChatLockStatus, BTreeSet<ChatLockTarget>), CommandError> {
-        if let Err(error) = self.prune_stale_chat_locks().await {
-            tracing::warn!(?error, "chat-lock stale rows were not pruned");
-        }
         let device_auth = presence::available().await;
         let (mut status, targets) = self.chat_lock.status(&self.app, device_auth);
         if status.entry_visible {
@@ -708,7 +709,7 @@ impl DesktopState {
                 now_ms().map_err(CommandError::from)?,
             )
             .await?;
-        self.chat_lock_status().await
+        Ok(self.chat_lock_status_with_targets().await?.0)
     }
 
     /// Sets (`Some`) or removes (`None`) the secret code.
@@ -746,7 +747,7 @@ impl DesktopState {
         self.chat_lock
             .reset_code(&self.app, gate, now_ms().map_err(CommandError::from)?)
             .await?;
-        self.chat_lock_status().await
+        Ok(self.chat_lock_status_with_targets().await?.0)
     }
 
     /// Records real input while the Locked view is open (the host's idle close). The webview
