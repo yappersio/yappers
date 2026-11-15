@@ -123,8 +123,12 @@ function boundedReason(reason: string): string {
   return Array.from(reason).slice(0, 256).join("");
 }
 
-export function getChatLockStatus(): Promise<ChatLockStatus> {
-  return invoke<unknown>("chat_lock_status").then(parseStatus);
+/** The status. `refreshDeviceAuth` asks the platform again; the settings page does. */
+export function getChatLockStatus(refreshDeviceAuth = false): Promise<ChatLockStatus> {
+  return invoke<unknown>(
+    "chat_lock_status",
+    refreshDeviceAuth ? { refreshDeviceAuth: true } : {},
+  ).then(parseStatus);
 }
 
 /** Records real input while the Locked view is open; the host owns the idle limit. */

@@ -33,9 +33,12 @@ impl ChatLockGateCopy {
 
 #[tauri::command]
 pub async fn chat_lock_status(
+    refresh_device_auth: Option<bool>,
     state: State<'_, DesktopState>,
 ) -> Result<ChatLockStatus, CommandError> {
-    state.chat_lock_status().await
+    state
+        .chat_lock_status(refresh_device_auth.unwrap_or(false))
+        .await
 }
 
 /// Real input while the Locked view is open: the webview sends it from the app lock's input
@@ -88,7 +91,7 @@ pub async fn chat_lock_close(
 ) -> Result<ChatLockStatus, CommandError> {
     state.chat_lock_close();
     state.disarm_chat_lock_idle_close();
-    let status = state.chat_lock_status().await?;
+    let status = state.chat_lock_event_status().await?;
     emit(&app, &status);
     Ok(status)
 }
@@ -182,7 +185,7 @@ pub(crate) fn emit_current(app: &AppHandle) {
         let Some(state) = app.try_state::<DesktopState>() else {
             return;
         };
-        if let Ok(status) = state.chat_lock_status().await {
+        if let Ok(status) = state.chat_lock_event_status().await {
             emit(&app, &status);
         }
     });

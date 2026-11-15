@@ -57,12 +57,17 @@ describe("the chat-lock bridge", () => {
   it("reads the status and refuses an inconsistent gate or a visible entry with no unread", async () => {
     vi.mocked(invoke).mockResolvedValue(status());
     await expect(getChatLockStatus()).resolves.toMatchObject({ canLock: true, seq: 1 });
-    expect(invoke).toHaveBeenCalledWith("chat_lock_status");
+    expect(invoke).toHaveBeenCalledWith("chat_lock_status", {});
 
     vi.mocked(invoke).mockResolvedValue(status({ canLock: false }));
     await expect(getChatLockStatus()).rejects.toThrow();
     vi.mocked(invoke).mockResolvedValue(status({ entryUnread: null, entryVisible: true }));
     await expect(getChatLockStatus()).rejects.toThrow();
+  });
+
+  it("asks the platform again only when the settings page asks for it", async () => {
+    await getChatLockStatus(true);
+    expect(invoke).toHaveBeenLastCalledWith("chat_lock_status", { refreshDeviceAuth: true });
   });
 
   it("opens with the platform prompt or the password and validates the session's keys", async () => {

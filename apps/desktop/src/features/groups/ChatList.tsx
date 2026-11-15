@@ -6,6 +6,7 @@ import type { ContactSnapshot } from "../../bridge/backend";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import {
   closeChatLock,
+  getChatLockStatus,
   openChatLock,
   openChatLockWithCode,
   setChatLock,
@@ -93,6 +94,15 @@ export function ChatList({ accountId, contacts, active = null }: {
   const [password, setPassword] = useState(""), [gateError, setGateError] = useState<string | null>(null), [gateBusy, setGateBusy] = useState(false);
   const [noMethod, setNoMethod] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // The platform can gain or lose its prompt while the app runs (Windows Hello enrolment); the
+  // settings page asks the host to look again.
+  const openLockSettings = () => {
+    setSettingsOpen(true);
+    void getChatLockStatus(true).then(
+      status => chatLockStore.getState().applyStatus(status),
+      () => undefined,
+    );
+  };
   const [codeDialog, setCodeDialog] = useState(false), [code, setCode] = useState(""), [codeRepeat, setCodeRepeat] = useState(""), [codeError, setCodeError] = useState<string | null>(null);
   const confirm = useConfirm();
   const lockReason = lockCopy.nativeReason;
@@ -283,7 +293,7 @@ export function ChatList({ accountId, contacts, active = null }: {
     <HubIconButton size={tabBar ? "default" : "compact"} data-chat-lock-close="" label={lockCopy.viewLock} icon={<Lock aria-hidden="true" size={iconSize} />}
       onClick={() => void closeLockedChats()} />
     <HubIconButton size={tabBar ? "default" : "compact"} data-chat-lock-settings="" label={lockCopy.settingsTitle} icon={<Settings aria-hidden="true" size={iconSize} />}
-      onClick={() => setSettingsOpen(true)} />
+      onClick={openLockSettings} />
   </> : <>
     {lockToggle}
     {archivedRows.length > 0 && <HubIconButton size={tabBar ? "lg" : "default"} label={copy.archived} pressed={archived}

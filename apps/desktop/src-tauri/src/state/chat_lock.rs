@@ -88,6 +88,8 @@ struct State {
     last_wrong_ms: u64,
     blocked_until_ms: u64,
     last_activity: Instant,
+    /// The unread count of the last full status read, so a cheap status stays well formed.
+    entry_unread: u32,
 }
 
 impl State {
@@ -101,6 +103,7 @@ impl State {
             last_wrong_ms: 0,
             blocked_until_ms: 0,
             last_activity: Instant::now(),
+            entry_unread: 0,
         }
     }
 }
@@ -171,6 +174,7 @@ impl DesktopChatLock {
                     last_wrong_ms: 0,
                     blocked_until_ms: 0,
                     last_activity: Instant::now(),
+                    entry_unread: 0,
                 };
             }
             None => *state = State::empty(),
@@ -292,13 +296,18 @@ impl DesktopChatLock {
             device_auth,
             app_password,
             entry_visible,
-            entry_unread: None,
+            entry_unread: entry_visible.then_some(state.entry_unread),
             code_set: state.settings.code.is_some(),
             locked: state.targets.iter().copied().map(chat_key).collect(),
             session_open: state.session_open,
             seq: self.seq(),
         };
         (status, state.targets.clone())
+    }
+
+    /// Keeps the last full read's unread count for the statuses that do not count again.
+    pub(crate) fn remember_unread(&self, count: u32) {
+        self.state().entry_unread = count;
     }
 
     /// The account's settings as loaded.
@@ -655,14 +664,31 @@ pub(crate) fn parse_chat_key(value: &str) -> Option<ChatLockTarget> {
 }
 
 impl DesktopState {
-    /// The status, with the unread count of locked chats when the entry is visible. This read
-    /// also drops lock rows whose chat is gone; a mutation's own answer does not.
-    pub async fn chat_lock_status(&self) -> Result<ChatLockStatus, CommandError> {
+    /// The full status: it drops lock rows whose chat is gone and counts the locked chats' unread
+    /// when the entry is visible. `refresh_device_auth` asks the platform again (the settings
+    /// page); every other status reads the process's cached answer.
+    pub async fn chat_lock_status(
+        &self,
+        refresh_device_auth: bool,
+    ) -> Result<ChatLockStatus, CommandError> {
         if let Err(error) = self.prune_stale_chat_locks().await {
             tracing::warn!(?error, "chat-lock stale rows were not pruned");
         }
-        let (status, _) = self.chat_lock_status_with_targets().await?;
+        let (mut status, targets) = self
+            .chat_lock_status_with_targets(refresh_device_auth)
+            .await?;
+        if status.entry_visible {
+            let unread = self.chat_lock_unread(&targets).await;
+            self.chat_lock.remember_unread(unread);
+            status.entry_unread = Some(unread);
+        }
         Ok(status)
+    }
+
+    /// A status for a mutation, a close or a lifecycle event: the cached unread count and no
+    /// pruning, so a person's own action answers at once.
+    pub(crate) async fn chat_lock_event_status(&self) -> Result<ChatLockStatus, CommandError> {
+        Ok(self.chat_lock_status_with_targets(false).await?.0)
     }
 
     /// Drops lock rows whose chat is gone: the accepted contacts and the current groups are
@@ -693,18 +719,19 @@ impl DesktopState {
 
     async fn chat_lock_status_with_targets(
         &self,
+        refresh_device_auth: bool,
     ) -> Result<(ChatLockStatus, BTreeSet<ChatLockTarget>), CommandError> {
-        let device_auth = presence::available().await;
-        let (mut status, targets) = self.chat_lock.status(&self.app, device_auth);
-        if status.entry_visible {
-            status.entry_unread = Some(self.chat_lock_unread(&targets).await);
-        }
-        Ok((status, targets))
+        let device_auth = if refresh_device_auth {
+            presence::refresh_available().await
+        } else {
+            presence::available().await
+        };
+        Ok(self.chat_lock.status(&self.app, device_auth))
     }
 
     /// The open session, if any.
     pub async fn chat_lock_session(&self) -> Result<Option<ChatLockSession>, CommandError> {
-        let (status, targets) = self.chat_lock_status_with_targets().await?;
+        let (status, targets) = self.chat_lock_status_with_targets(false).await?;
         Ok(self.chat_lock.session(&self.app, status, targets))
     }
 
@@ -757,7 +784,7 @@ impl DesktopState {
                 now_ms().map_err(CommandError::from)?,
             )
             .await?;
-        Ok(self.chat_lock_status_with_targets().await?.0)
+        self.chat_lock_event_status().await
     }
 
     /// Sets (`Some`) or removes (`None`) the secret code.
@@ -790,7 +817,7 @@ impl DesktopState {
         self.chat_lock
             .reset_code(&self.app, gate, now_ms().map_err(CommandError::from)?)
             .await?;
-        Ok(self.chat_lock_status_with_targets().await?.0)
+        self.chat_lock_event_status().await
     }
 
     /// Records real input while the Locked view is open (the host's idle close). The webview
@@ -928,6 +955,23 @@ mod tests {
         );
     }
 
+    /// #173 C-7: a mutation or lifecycle status keeps the last counted unread instead of reading
+    /// one page per locked chat again.
+    #[tokio::test]
+    async fn a_cheap_status_keeps_the_last_unread_count() {
+        let (_directory, state) = ready_state(Some("gate-pass")).await;
+        state
+            .chat_lock_set(&chat_key(dm()), true, gate("gate-pass"))
+            .await
+            .unwrap();
+        state.chat_lock.remember_unread(7);
+
+        let status = state.chat_lock_event_status().await.unwrap();
+
+        assert!(status.entry_visible);
+        assert_eq!(status.entry_unread, Some(7));
+    }
+
     /// #173 B1: locking from a closed session passes the gate but never opens the session.
     #[tokio::test]
     async fn locking_from_a_closed_session_keeps_the_session_closed() {
@@ -937,7 +981,7 @@ mod tests {
             .await
             .unwrap();
         assert!(state.chat_lock_blocks(dm()));
-        assert!(!state.chat_lock_status().await.unwrap().session_open);
+        assert!(!state.chat_lock_status(false).await.unwrap().session_open);
     }
 
     /// #173 C-1: the armed task closes an untouched session at the limit and announces it once.
@@ -1012,7 +1056,7 @@ mod tests {
             .unwrap();
         state.chat_lock_set_session_for_test(false);
         assert_eq!(
-            state.chat_lock_status().await.unwrap().locked,
+            state.chat_lock_status(false).await.unwrap().locked,
             Vec::<String>::new()
         );
         assert!(!state.chat_lock.is_locked(&state.app, dm()));
@@ -1022,11 +1066,11 @@ mod tests {
     #[tokio::test]
     async fn a_process_starts_with_the_session_closed_and_the_app_lock_closes_it() {
         let (_directory, state) = ready_state(Some("gate-pass")).await;
-        assert!(!state.chat_lock_status().await.unwrap().session_open);
+        assert!(!state.chat_lock_status(false).await.unwrap().session_open);
         state.chat_lock_open(gate("gate-pass")).await.unwrap();
-        assert!(state.chat_lock_status().await.unwrap().session_open);
+        assert!(state.chat_lock_status(false).await.unwrap().session_open);
         state.app_lock().unwrap();
-        assert!(!state.chat_lock_status().await.unwrap().session_open);
+        assert!(!state.chat_lock_status(false).await.unwrap().session_open);
         assert!(!state.chat_lock_close());
     }
 
@@ -1145,6 +1189,6 @@ mod tests {
             .await
             .unwrap();
         assert!(!state.chat_lock.is_locked(&state.app, dm()));
-        assert!(!state.chat_lock_status().await.unwrap().entry_visible);
+        assert!(!state.chat_lock_status(false).await.unwrap().entry_visible);
     }
 }

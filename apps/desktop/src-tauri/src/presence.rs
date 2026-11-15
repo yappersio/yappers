@@ -5,6 +5,12 @@
 #[cfg(windows)]
 use crate::windows_presence;
 
+use std::sync::atomic::{AtomicI8, Ordering};
+
+/// The platform's answer for this process: -1 unknown, 0 no, 1 yes. It changes only when the
+/// person enrols or removes a device credential, so the settings page asks again.
+static AVAILABLE: AtomicI8 = AtomicI8::new(-1);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Presence {
     Verified,
@@ -12,8 +18,23 @@ pub(crate) enum Presence {
     Unavailable,
 }
 
-/// Whether this platform can raise a fresh user-presence prompt.
+/// Whether this platform can raise a fresh user-presence prompt, from the process cache.
 pub(crate) async fn available() -> bool {
+    match AVAILABLE.load(Ordering::Acquire) {
+        1 => true,
+        0 => false,
+        _ => refresh_available().await,
+    }
+}
+
+/// Asks the platform again and remembers the answer for the process; the settings page calls it.
+pub(crate) async fn refresh_available() -> bool {
+    let available = platform_available().await;
+    AVAILABLE.store(i8::from(available), Ordering::Release);
+    available
+}
+
+async fn platform_available() -> bool {
     #[cfg(windows)]
     {
         windows_presence::available().await
