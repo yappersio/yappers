@@ -45,6 +45,39 @@ fn own(handle: crate::PairingInvitationHandle) -> crate::PairingOrigin {
     crate::PairingOrigin::OwnInvitation(handle)
 }
 
+/// A payload from another invitation cannot start this code's approval.
+#[tokio::test]
+async fn begin_refuses_an_offer_for_another_invitation() {
+    let (mut approver, first) = open_reverse(0x67).await;
+    let (_first_directory, _first_app, first_pending) = start_phone(&first).await;
+    let _first_run = JoinerRun::start(first_pending);
+    let first_claim = first.handle.claimed().await.unwrap();
+
+    let second = approver.supervisor.open_pairing_invitation().await.unwrap();
+    let (_second_directory, _second_app, second_pending) = start_phone(&second).await;
+    let _second_run = JoinerRun::start(second_pending);
+    let second_claim = second.handle.claimed().await.unwrap();
+
+    let refused = approver
+        .supervisor
+        .begin_pairing_approval(
+            second_claim.qr(),
+            crate::PairingOrigin::OwnInvitation(first.handle.clone()),
+        )
+        .await;
+    assert!(
+        matches!(
+            refused,
+            Err(AccountPairingApprovalError::PairingRuntime(
+                crate::PairingRuntimeError::InvitationSessionMismatch
+            ))
+        ),
+        "an offer for another invitation must be refused"
+    );
+    assert!(first_claim.qr().offer.session_id != second_claim.qr().offer.session_id);
+    approver.supervisor.shutdown().await.unwrap();
+}
+
 /// G-J1, G-J2 and G-A1 in reverse mode: neither side authorizes before both people answer.
 #[tokio::test]
 async fn reverse_pairing_refuses_before_either_person_confirms() {
