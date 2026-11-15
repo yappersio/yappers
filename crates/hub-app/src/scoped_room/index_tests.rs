@@ -275,6 +275,127 @@ fn import_lanes_of(
     )
 }
 
+/// A Space `owner` created with `members` in it, and `channels` open
+/// channels whose governance every member holds.
+fn space_with_members(
+    owner: &TestAccount,
+    members: &[&TestAccount],
+    channels: usize,
+    at_ms: u64,
+) -> (RoomId, Vec<RoomChannelId>) {
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", at_ms)
+        .expect("create space")
+        .room_id;
+    let mut everyone: Vec<&TestAccount> = vec![owner];
+    everyone.extend(members.iter().copied());
+    register_all(&everyone, room_id);
+    for (index, member) in members.iter().enumerate() {
+        join(owner, member, room_id, at_ms + 100 + 100 * index as u64);
+    }
+    for member in members {
+        import_scope(owner, member, room_id, authoring::space_scope(room_id));
+    }
+    let mut channel_ids = Vec::with_capacity(channels);
+    for index in 0..channels {
+        let channel_id = owner
+            .app
+            .scoped_rooms()
+            .create_channel(
+                owner.device(),
+                room_id,
+                &format!("c{index}"),
+                at_ms + 2_000 + 10 * index as u64,
+            )
+            .expect("create channel");
+        for member in members {
+            import_governance(owner, member, room_id, channel_id);
+            import_lanes_of(owner, member, room_id, channel_id, owner.account_id());
+        }
+        channel_ids.push(channel_id);
+    }
+    (room_id, channel_ids)
+}
+
+/// Reconciles every permission chunk under the room owner.
+fn settle_permissions(holder: &TestAccount, room_id: RoomId) {
+    let owner = holder.app.scoped_rooms().room_owner(room_id).unwrap();
+    let _guard = owner.lock().unwrap();
+    for _ in 0..10_000 {
+        let chunk = index::reconcile_permission_chunk(&holder.app, room_id).unwrap();
+        if !chunk.pending {
+            return;
+        }
+    }
+    panic!("permission work did not settle");
+}
+
+/// Reconciles every permission chunk of a store whose account need not be
+/// unlocked, under the room owner.
+fn settle_app(app: &Arc<HubApp>, room_id: RoomId) {
+    let owner = app.scoped_rooms().room_owner(room_id).unwrap();
+    let _guard = owner.lock().unwrap();
+    for _ in 0..10_000 {
+        let chunk = index::reconcile_permission_chunk(app, room_id).unwrap();
+        if !chunk.pending {
+            return;
+        }
+    }
+    panic!("permission work did not settle");
+}
+
+/// The rows the old Space-wide walk and the subject path must agree on.
+fn permission_rows(
+    store: &hub_store::Store,
+) -> std::collections::BTreeMap<(RoomScopedIndexTable, Vec<u8>), Vec<u8>> {
+    let tables = [
+        RoomScopedIndexTable::Content,
+        RoomScopedIndexTable::Chains,
+        RoomScopedIndexTable::Fingerprints,
+        RoomScopedIndexTable::LossSnapshots,
+        RoomScopedIndexTable::Timeline,
+        RoomScopedIndexTable::ReactionStates,
+        RoomScopedIndexTable::ReactionReactors,
+        RoomScopedIndexTable::ReactionChips,
+        RoomScopedIndexTable::UnreadCounters,
+    ];
+    let mut rows = std::collections::BTreeMap::new();
+    for table in tables {
+        for (key, value) in store
+            .room_scoped_index_range(table, &[], &[u8::MAX; 256], usize::MAX)
+            .expect("read the index table")
+        {
+            rows.insert((table, key), value);
+        }
+    }
+    rows
+}
+
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// A closed copy of `account`'s store, opened again with no device.
+fn copied_store(account: TestAccount) -> (tempfile::TempDir, Arc<HubApp>) {
+    let TestAccount { _dir, app, .. } = account;
+    drop(app);
+    let directory = tempfile::tempdir().unwrap();
+    copy_tree(_dir.path(), directory.path());
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    (directory, app)
+}
+
 /// One message of one channel, as a test names it.
 #[derive(Clone, Copy)]
 struct Message {
@@ -3352,6 +3473,214 @@ fn permission_reconciliation_keeps_one_500_message_pair_bounded_and_resumes_a_pe
         "the cursor never changes or drops a SignedOriginal"
     );
     assert_index_rebuilds(&owner, room, "one deep pair reconciles from durable state");
+}
+
+/// SC-06/SP-07: a leave is a statement-free loss of one account, so it
+/// reconciles that account's pairs instead of setting the Space-wide marker.
+#[test]
+fn a_leave_sets_no_space_wide_permission_marker() {
+    let owner = TestAccount::create("sp07-leave-owner");
+    let leaver = TestAccount::create("sp07-leave-leaver");
+    let first = TestAccount::create("sp07-leave-first");
+    let second = TestAccount::create("sp07-leave-second");
+    let (room, channels) = space_with_members(&owner, &[&leaver, &first, &second], 3, 1_000);
+    let writers = [&owner, &leaver, &first, &second];
+    for (writer_index, writer) in writers.iter().enumerate() {
+        for (channel_index, channel) in channels.iter().enumerate() {
+            send(
+                writer,
+                room,
+                *channel,
+                "seed",
+                3_000 + 10 * writer_index as u64 + channel_index as u64,
+            );
+        }
+    }
+    for writer in writers {
+        for channel in &channels {
+            import_lanes_of(writer, &first, room, *channel, writer.account_id());
+        }
+    }
+    settle_permissions(&first, room);
+    let knobs = first.app.scoped_room_runtime.index_knobs();
+    knobs.take_permission_pairs();
+
+    leaver
+        .app
+        .scoped_rooms()
+        .leave_space(leaver.device(), room, 4_000)
+        .expect("the member leaves");
+    import_scope(&leaver, &first, room, authoring::space_scope(room));
+    for channel in &channels {
+        import_scope(
+            &leaver,
+            &first,
+            room,
+            authoring::channel_scope(room, *channel),
+        );
+    }
+
+    let pairs = knobs.take_permission_pairs();
+    assert!(
+        pairs <= channels.len(),
+        "a leave read {pairs} pairs, more than its {} channels",
+        channels.len()
+    );
+    assert!(
+        !PermissionTarget::All
+            .pending(first.app.store(), room)
+            .unwrap(),
+        "a leave sets no Space-wide permission marker"
+    );
+    first
+        .app
+        .scoped_rooms()
+        .send_text(first.device(), room, channels[0], "after the leave", 5_000)
+        .expect("a remaining member's message is admitted, not Pending");
+}
+
+/// SC-06/SP-07: an unassignment is a statement-free loss of the assignment's
+/// subject, so it takes the same one-account path as a leave.
+#[test]
+fn a_role_unassignment_reconciles_one_account() {
+    use hub_core::room_permissions::RoomPermissions;
+
+    let owner = TestAccount::create("sp07-unassign-owner");
+    let subject = TestAccount::create("sp07-unassign-subject");
+    let first = TestAccount::create("sp07-unassign-first");
+    let second = TestAccount::create("sp07-unassign-second");
+    let (room, channels) = space_with_members(&owner, &[&subject, &first, &second], 3, 1_000);
+    let writers = [&owner, &subject, &first, &second];
+    for writer in writers {
+        for channel in &channels {
+            send(writer, room, *channel, "seed", 3_000);
+        }
+    }
+    for writer in writers {
+        for channel in &channels {
+            import_lanes_of(writer, &first, room, *channel, writer.account_id());
+        }
+    }
+    settle_permissions(&first, room);
+    let role = owner
+        .app
+        .scoped_rooms()
+        .define_role(
+            owner.device(),
+            room,
+            "unassigned",
+            RoomPermissions::VIEW_CHANNEL,
+            super::ScopedRoleLook::default(),
+            4_000,
+        )
+        .expect("define the role");
+    owner
+        .app
+        .scoped_rooms()
+        .assign_role(owner.device(), room, role, subject.account_id(), 4_010)
+        .expect("assign the role");
+    import_scope(&owner, &first, room, authoring::space_scope(room));
+    settle_permissions(&first, room);
+    let knobs = first.app.scoped_room_runtime.index_knobs();
+    knobs.take_permission_pairs();
+
+    owner
+        .app
+        .scoped_rooms()
+        .unassign_role(owner.device(), room, role, subject.account_id(), 5_000)
+        .expect("unassign the role");
+    import_scope(&owner, &first, room, authoring::space_scope(room));
+    for channel in &channels {
+        import_scope(
+            &owner,
+            &first,
+            room,
+            authoring::channel_scope(room, *channel),
+        );
+    }
+
+    let pairs = knobs.take_permission_pairs();
+    assert!(
+        pairs <= channels.len(),
+        "an unassignment read {pairs} pairs, more than its {} channels",
+        channels.len()
+    );
+    assert!(
+        !PermissionTarget::All
+            .pending(first.app.store(), room)
+            .unwrap(),
+        "an unassignment sets no Space-wide permission marker"
+    );
+    first
+        .app
+        .scoped_rooms()
+        .send_text(
+            first.device(),
+            room,
+            channels[0],
+            "after the unassignment",
+            6_000,
+        )
+        .expect("a remaining member's message is admitted, not Pending");
+}
+
+/// SC-06/SP-07 oracle: the rows the one-account path leaves equal the rows
+/// the old Space-wide walk leaves from the same store, byte for byte.
+#[test]
+fn the_subject_path_leaves_the_rows_of_the_space_wide_walk() {
+    let owner = TestAccount::create("sp07-oracle-owner");
+    let leaver = TestAccount::create("sp07-oracle-leaver");
+    let receiver = TestAccount::create("sp07-oracle-receiver");
+    let (room, channels) = space_with_members(&owner, &[&leaver, &receiver], 3, 1_000);
+    let target = send(&owner, room, channels[0], "target", 3_000);
+    import_lanes_of(&owner, &leaver, room, channels[0], owner.account_id());
+    send(&leaver, room, channels[0], "one", 3_010);
+    send(&leaver, room, channels[1], "two", 3_020);
+    leaver
+        .app
+        .scoped_rooms()
+        .set_reaction(
+            leaver.device(),
+            room,
+            channels[0],
+            target.message_id,
+            THUMBS_UP,
+            true,
+            3_030,
+        )
+        .expect("the leaver reacts");
+    for channel in [channels[0], channels[1]] {
+        import_lanes_of(&owner, &receiver, room, channel, owner.account_id());
+        import_lanes_of(&leaver, &receiver, room, channel, leaver.account_id());
+    }
+    settle_permissions(&receiver, room);
+
+    send(&leaver, room, channels[1], "arrives after the leave", 3_040);
+    leaver
+        .app
+        .scoped_rooms()
+        .leave_space(leaver.device(), room, 3_050)
+        .expect("the member leaves");
+    import_scope(&leaver, &receiver, room, authoring::space_scope(room));
+    for channel in [channels[0], channels[1]] {
+        import_scope(
+            &leaver,
+            &receiver,
+            room,
+            authoring::channel_scope(room, channel),
+        );
+    }
+    import_lanes_of(&leaver, &receiver, room, channels[1], leaver.account_id());
+    settle_permissions(&receiver, room);
+    let new_path = permission_rows(receiver.app.store());
+
+    let (directory, old_path_app) = copied_store(receiver);
+    index::force_space_wide_permission_walk(&old_path_app, room)
+        .expect("force the old Space-wide walk");
+    settle_app(&old_path_app, room);
+    let old_path = permission_rows(old_path_app.store());
+    assert_eq!(new_path, old_path, "the subject path missed no row");
+    drop(directory);
 }
 
 #[test]
