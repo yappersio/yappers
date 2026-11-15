@@ -981,6 +981,16 @@ impl ShareHub {
         }) else {
             return;
         };
+        // A camera's tree carries its `low` encoding only: a viewer moved
+        // under a relay is lowered to it (MD-06).
+        let encoding = if track.is_camera() && placement.parent.is_some() {
+            1
+        } else {
+            encoding
+        };
+        let _ = self.with_publication(track, |_, sharer| {
+            sharer.encoding.insert(viewer, encoding);
+        });
         match placement.parent {
             None => {
                 self.start_lane(viewer, LaneKey::own(track, encoding), paused);
@@ -1339,7 +1349,20 @@ impl ShareHub {
         if generation != capacity.generation {
             return;
         }
-        let children = capacity.children.min(hub_core::limits::STREAM_MAX_CHILDREN);
+        // A camera's main encoding never relays: only a viewer served the
+        // low encoding offers places in its tree.
+        let relays = !track.is_camera()
+            || self
+                .published
+                .get(&track)
+                .and_then(|sharer| sharer.encoding.get(&from))
+                .copied()
+                == Some(1);
+        let children = if relays {
+            capacity.children.min(hub_core::limits::STREAM_MAX_CHILDREN)
+        } else {
+            0
+        };
         let excess = self
             .with_publication(track, |_, sharer| {
                 sharer.tree.set_capacity(

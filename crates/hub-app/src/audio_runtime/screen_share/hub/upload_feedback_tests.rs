@@ -1025,6 +1025,79 @@ async fn camera_budget_order_is_main_then_low_then_tree_then_full() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_camera_main_viewer_never_offers_relay_places() {
+    use super::super::{
+        ShareFrameRate, ShareQuality, ShareResolution, ShareSettings, StreamSettings,
+    };
+    use hub_core::video_media::StreamCapacity;
+    let mut hub = hub();
+    let peers: Vec<_> = (2..=4).map(ControlsOnly::new).collect();
+    for (index, peer) in peers.iter().enumerate() {
+        hub.link_up(index as u64 + 2, peer.clone(), false);
+    }
+    let (events, _events) = mpsc::channel(64);
+    hub.start_share(
+        ShareSettings {
+            quality: ShareQuality {
+                resolution: ShareResolution::P1080,
+                frame_rate: ShareFrameRate::Fps30,
+            },
+            stream: StreamSettings {
+                codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
+                width: 1280,
+                height: 720,
+                fps: 30,
+                audio: false,
+                source: TrackKind::CAMERA,
+            },
+        },
+        events,
+    )
+    .unwrap();
+    let watching = StreamSubscribe {
+        encoding: Some(0),
+        max_temporal: 0,
+        decoders: VideoDecoders::H264_ANNEXB,
+        max_height: 0,
+        ext: Default::default(),
+    };
+    for peer in &peers[..3] {
+        hub.sharer_watch(peer.peer.peer, TrackKind::CAMERA, watching.clone());
+    }
+    let generation = hub.published.get(&TrackKind::CAMERA).unwrap().generation;
+    let capacity = |children| StreamCapacity {
+        generation,
+        children,
+        relayed_children: children,
+    };
+    // The two main viewers report eight places; a camera's main never relays,
+    // so the publisher keeps none of them.
+    for peer in &peers[..2] {
+        hub.publication_capacity(peer.peer.peer, TrackKind::CAMERA, capacity(8));
+        assert_eq!(
+            hub.published
+                .get(&TrackKind::CAMERA)
+                .unwrap()
+                .tree
+                .capacity(Some(peer.peer.peer))
+                .children,
+            0
+        );
+    }
+    // The low viewer's report stands: its tree carries the low encoding.
+    hub.publication_capacity(peers[2].peer.peer, TrackKind::CAMERA, capacity(8));
+    assert_eq!(
+        hub.published
+            .get(&TrackKind::CAMERA)
+            .unwrap()
+            .tree
+            .capacity(Some(peers[2].peer.peer))
+            .children,
+        8
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_serving_control_moves_the_viewer_to_the_new_encoding() {
     let mut hub = hub();
     let root = ControlsOnly::new(2);

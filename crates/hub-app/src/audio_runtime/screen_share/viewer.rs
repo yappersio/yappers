@@ -1033,6 +1033,9 @@ impl ShareHub {
         match serving.encoding {
             Some(encoding) if encoding != viewer.encoding => {
                 viewer.encoding = encoding;
+                // The new encoding may relay where the old one did not: a
+                // camera's main never does. Report capacity again.
+                viewer.capacity_sent = None;
                 let mut step = Reordered::default();
                 viewer.reorder.skip_to_keyframe(&mut step);
                 viewer.emit(ViewerEvent::Notice(ViewerNotice::CatchingUp));
