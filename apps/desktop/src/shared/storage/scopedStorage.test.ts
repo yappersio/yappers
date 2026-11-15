@@ -98,16 +98,25 @@ describe("account storage", () => {
     },
   );
 
-  it("reads nothing when the browser refuses storage", async () => {
+  it("stays unbound when the browser refuses storage", async () => {
     vi.stubGlobal("localStorage", {
       getItem: () => {
         throw new Error("denied");
       },
     });
-    const { accountStorage, currentSlot, deviceStorage } = await load();
+    const { accountStorage, currentSlot } = await load();
     expect(currentSlot()).toBeNull();
     expect(accountStorage.getItem("key")).toBeNull();
-    expect(deviceStorage.getItem("hub.locale.v1")).toBeNull();
+    expect(accountStorage.length).toBe(0);
+  });
+
+  it("passes a refusal through to the store once bound, as the browser's storage does", async () => {
+    const local = useSlot(SLOT_A);
+    const { accountStorage } = await load();
+    local.setItem = () => {
+      throw new Error("quota");
+    };
+    expect(() => accountStorage.setItem("key", "value")).toThrow("quota");
   });
 });
 

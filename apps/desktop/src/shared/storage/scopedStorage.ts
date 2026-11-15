@@ -83,8 +83,23 @@ function readSlotMirror(): string | null {
   }
 }
 
+/**
+ * The preview world's one account (`npm run dev:preview`): its slot is the
+ * mirror there, set before any store reads it. Equal to `PREVIEW_SLOT` in
+ * `e2e/preview/ids.mjs`; release builds drop the branch that uses it.
+ */
+export const PREVIEW_SLOT = "7072657669657701";
+
+/** Reads the slot mirror at import; an unbound preview world opens its fixed account. */
+function readActiveSlot(): string | null {
+  const mirrored = readSlotMirror();
+  if (mirrored !== null || import.meta.env.VITE_HUB_PREVIEW !== "1") return mirrored;
+  correctSlotMirror(PREVIEW_SLOT);
+  return readSlotMirror();
+}
+
 /** The open account's slot for this page load, or `null` before the first bind. */
-const activeSlot: string | null = readSlotMirror();
+const activeSlot: string | null = readActiveSlot();
 
 /** The open account's slot for this page load, or `null` before the first bind. */
 export function currentSlot(): string | null {
@@ -108,25 +123,33 @@ function keysOf(storage: Storage): string[] {
 /**
  * A `Storage` that keeps one slot's keys under `a.<slot>.` in the underlying
  * store. Without a slot, reads answer `null` and writes are dropped, so
- * nothing account-scoped is ever written under a shared name. `setItem`
- * throws what the underlying store throws (a full quota), like a real `Storage`.
+ * nothing account-scoped is ever written under a shared name. With a slot it
+ * throws what the browser throws (blocked site data, a full quota), like a
+ * real `Storage`: every store keeps its own try/catch and its own answer to
+ * a refusal (a `saveFailed` flag, a refused export).
  */
 class SlotStorage implements Storage {
   [name: string]: unknown;
 
-  readonly #raw: () => Storage | null;
+  readonly #raw: () => Storage | undefined;
   readonly #prefix: string | null;
 
-  constructor(raw: () => Storage | null, slot: string | null) {
+  constructor(raw: () => Storage | undefined, slot: string | null) {
     this.#raw = raw;
     this.#prefix = slot === null ? null : `a.${slot}.`;
   }
 
-  /** This slot's keys, without the prefix. */
+  /** This slot's keys, without the prefix; none where the store cannot be read. */
   #ownKeys(): string[] {
-    const raw = this.#raw();
     const prefix = this.#prefix;
-    if (raw === null || prefix === null) return [];
+    if (prefix === null) return [];
+    let raw: Storage | undefined;
+    try {
+      raw = this.#raw();
+    } catch {
+      return [];
+    }
+    if (raw === undefined) return [];
     return keysOf(raw).filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length));
   }
 
@@ -140,11 +163,7 @@ class SlotStorage implements Storage {
 
   getItem(key: string): string | null {
     if (this.#prefix === null) return null;
-    try {
-      return this.#raw()?.getItem(this.#prefix + key) ?? null;
-    } catch {
-      return null;
-    }
+    return this.#raw()?.getItem(this.#prefix + key) ?? null;
   }
 
   setItem(key: string, value: string): void {
@@ -154,11 +173,7 @@ class SlotStorage implements Storage {
 
   removeItem(key: string): void {
     if (this.#prefix === null) return;
-    try {
-      this.#raw()?.removeItem(this.#prefix + key);
-    } catch {
-      // Nothing was removed.
-    }
+    this.#raw()?.removeItem(this.#prefix + key);
   }
 
   clear(): void {
@@ -167,29 +182,24 @@ class SlotStorage implements Storage {
 }
 
 /** The open account's part of `localStorage`. */
-export const accountStorage: Storage = new SlotStorage(rawLocal, activeSlot);
+export const accountStorage: Storage = new SlotStorage(() => globalThis.localStorage, activeSlot);
 
 /** The open account's part of `sessionStorage`. */
-export const accountSessionStorage: Storage = new SlotStorage(rawSession, activeSlot);
+export const accountSessionStorage: Storage = new SlotStorage(() => globalThis.sessionStorage, activeSlot);
 
-/** The device's own keys in `localStorage`: the allowlist in `DEVICE_KEYS`, nothing else. */
+/**
+ * The device's own keys in `localStorage`: the allowlist in `DEVICE_KEYS`,
+ * nothing else. Like `accountStorage`, it throws what the browser throws.
+ */
 export const deviceStorage = {
   getItem(key: DeviceKey): string | null {
-    try {
-      return rawLocal()?.getItem(key) ?? null;
-    } catch {
-      return null;
-    }
+    return globalThis.localStorage?.getItem(key) ?? null;
   },
   setItem(key: DeviceKey, value: string): void {
-    rawLocal()?.setItem(key, value);
+    globalThis.localStorage?.setItem(key, value);
   },
   removeItem(key: DeviceKey): void {
-    try {
-      rawLocal()?.removeItem(key);
-    } catch {
-      // Nothing was removed.
-    }
+    globalThis.localStorage?.removeItem(key);
   },
 };
 
