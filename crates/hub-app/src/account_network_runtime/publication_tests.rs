@@ -2800,7 +2800,7 @@ async fn route_publication_failure_without_a_restore_service_fails_the_start() {
         .unwrap()
         .unwrap()
         .account_id();
-    crate::route_publication_runtime::fail_next_prepare(account_id);
+    crate::route_publication_runtime::test_hooks::fail_next(account_id);
 
     let started =
         AccountNetworkRuntime::start(Arc::clone(&account.app), EndpointMode::LocalOnly).await;
@@ -2826,7 +2826,7 @@ async fn a_pending_restore_keeps_the_network_started_when_route_publication_cann
             .restored
             .consume_account_restore_local_handoff(handoff)
             .unwrap();
-        crate::route_publication_runtime::fail_next_prepare(identity.account_id());
+        crate::route_publication_runtime::test_hooks::fail_next(identity.account_id());
 
         let network =
             AccountNetworkRuntime::start(Arc::clone(&fixture.restored), EndpointMode::LocalOnly)

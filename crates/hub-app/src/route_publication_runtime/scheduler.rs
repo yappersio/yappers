@@ -269,7 +269,7 @@ async fn prepare_publication(
     inputs: &RuntimeInputs,
 ) -> Result<PreparedPublication, RoutePublicationRuntimeError> {
     #[cfg(test)]
-    if crate::route_publication_runtime::take_prepare_failure(inputs.identity.account_id()) {
+    if crate::route_publication_runtime::test_hooks::take_failure(inputs.identity.account_id()) {
         return Err(RoutePublicationRuntimeError::LocalHubCard(
             crate::LocalHubCardError::LocalRouteUnavailable,
         ));
