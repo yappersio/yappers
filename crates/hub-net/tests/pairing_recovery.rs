@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use hub_core::pairing::{PairingInvitationAccepted, PairingInvitationOffer};
 use hub_core::{
     account_governance::{
         AccountGovernanceClosureBody, AccountGovernanceEvidenceSetBody, AccountGovernancePage,
@@ -51,7 +52,6 @@ use hub_net::{
     PairingRecoveryClientError, PairingRecoveryService, PairingRecoveryServiceError,
     PairingServiceError, PreparedPairingRecovery,
 };
-use hub_core::pairing::{PairingInvitationAccepted, PairingInvitationOffer};
 
 #[derive(Debug)]
 struct NoInvitation;

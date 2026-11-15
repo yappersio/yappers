@@ -363,7 +363,8 @@ impl<'app> PairingApprovalUseCases<'app> {
         let account_id = authorized.account_id();
         let device_id = authorized.device_id();
         let device_generation = authorized.device_generation();
-        let state = pairing_generation_state(self.app.store(), account_id, device_id, device_generation)?;
+        let state =
+            pairing_generation_state(self.app.store(), account_id, device_id, device_generation)?;
         // DEV-03: the joiner's activation through pairing recovery may have won before the
         // bootstrap failure: the device is then active and this approval is a success.
         if state == PairingGenerationState::Active {
@@ -397,11 +398,9 @@ impl<'app> PairingApprovalUseCases<'app> {
                     PairingGenerationState::Revoked => {
                         Ok(AbandonedPairingWithdrawal::AlreadyRevoked)
                     }
-                    PairingGenerationState::Pending => {
-                        Err(PairingApprovalError::Withdraw(
-                            crate::DeviceManagementError::StaleRevokeCeremony,
-                        ))
-                    }
+                    PairingGenerationState::Pending => Err(PairingApprovalError::Withdraw(
+                        crate::DeviceManagementError::StaleRevokeCeremony,
+                    )),
                 }
             }
             Err(error) => Err(PairingApprovalError::Withdraw(error)),
@@ -743,9 +742,7 @@ pub(crate) fn fail_activation_after_authorization_for_test(
 }
 
 #[cfg(test)]
-pub(crate) fn take_failed_activation_for_test(
-    session_id: hub_core::ids::PairingSessionId,
-) -> bool {
+pub(crate) fn take_failed_activation_for_test(session_id: hub_core::ids::PairingSessionId) -> bool {
     failed_activations()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -753,7 +750,8 @@ pub(crate) fn take_failed_activation_for_test(
 }
 
 #[cfg(test)]
-fn failed_activations() -> &'static std::sync::Mutex<std::collections::BTreeSet<hub_core::ids::PairingSessionId>> {
+fn failed_activations()
+-> &'static std::sync::Mutex<std::collections::BTreeSet<hub_core::ids::PairingSessionId>> {
     static FAILED: std::sync::OnceLock<
         std::sync::Mutex<std::collections::BTreeSet<hub_core::ids::PairingSessionId>>,
     > = std::sync::OnceLock::new();

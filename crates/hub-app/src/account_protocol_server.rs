@@ -278,11 +278,7 @@ impl AccountProtocolServer {
                 )?
                 .accept_handler(
                     HubProtocol::Pairing,
-                    PairingAccountHandler::new(
-                        endpoint_id,
-                        pairing_recovery,
-                        invitation_ingress,
-                    ),
+                    PairingAccountHandler::new(endpoint_id, pairing_recovery, invitation_ingress),
                 )?
                 .accept_handler(
                     HubProtocol::FriendRequest,

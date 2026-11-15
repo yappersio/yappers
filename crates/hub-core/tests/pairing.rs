@@ -22,10 +22,9 @@ use hub_core::{
         MANIFEST_PROOF_BYTES, PAIRING_APPROVER_CHALLENGE_BYTES,
         PAIRING_AUTHORIZATION_PROPOSAL_BYTES, PAIRING_AUTHORIZATION_REQUEST_BYTES,
         PAIRING_COMPLETION_BYTES, PAIRING_CONFIRMATION_BYTES, PAIRING_DIRECT_ADDRESSES,
-        PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES,
-        PAIRING_QR_PAYLOAD_BYTES, PAIRING_QR_VISIBLE_CHARS, PAIRING_QR_ZBASE32_CHARS,
-        PAIRING_RELAY_URLS, PAIRING_SESSION_CONTROL_TTL_MS, PAIRING_SESSION_OFFER_BYTES,
-        RELAY_URL_BYTES, RELAY_URLS,
+        PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES, PAIRING_QR_PAYLOAD_BYTES,
+        PAIRING_QR_VISIBLE_CHARS, PAIRING_QR_ZBASE32_CHARS, PAIRING_RELAY_URLS,
+        PAIRING_SESSION_CONTROL_TTL_MS, PAIRING_SESSION_OFFER_BYTES, RELAY_URL_BYTES, RELAY_URLS,
     },
     manifest::{
         ActiveDeviceEntry, DeviceManifest, DeviceRouteDirectAddresses, DeviceRouteEnvelope,
@@ -43,15 +42,15 @@ use hub_core::{
         PairingDirectAddresses, PairingInvitation, PairingInvitationAccepted,
         PairingInvitationOffer, PairingPreAuthorizationTranscript, PairingQrPayload,
         PairingRelayUrls, PairingSessionOffer, PairingSessionSecret, PairingShapeError,
-        PairingStableDeviceProof, PairingStableDeviceProofUnsigned,
-        derive_pairing_offer_digest, derive_pairing_transcript_digest,
+        PairingStableDeviceProof, PairingStableDeviceProofUnsigned, derive_pairing_offer_digest,
+        derive_pairing_transcript_digest,
     },
     pairing_code::encode_pairing_invitation,
     wire::{
         Ed25519PublicKey, Ed25519Signature, GovernanceActionKind, HpkeEncapsulation,
         PairingCarrierKind, PairingConfirmationCiphertext, PairingConfirmationDigest,
-        PairingConfirmationRole, PairingMode, PairingNonce, PairingTranscriptDigest,
-        WireVersion, X25519PublicKey,
+        PairingConfirmationRole, PairingMode, PairingNonce, PairingTranscriptDigest, WireVersion,
+        X25519PublicKey,
     },
 };
 use zeroize::ZeroizeOnDrop;
@@ -720,10 +719,7 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("session-offer", encode_canonical_body(&offer()).unwrap()),
         ("qr-payload", encode_canonical_body(&qr_payload()).unwrap()),
-        (
-            "invitation",
-            encode_canonical_body(&invitation()).unwrap(),
-        ),
+        ("invitation", encode_canonical_body(&invitation()).unwrap()),
         (
             "invitation-code",
             encode_pairing_invitation(&invitation())
@@ -852,10 +848,7 @@ fn challenge() -> PairingApproverChallenge {
     challenge_with(PairingSessionId::from_bytes([1; 16]), PairingMode::QR)
 }
 
-fn challenge_with(
-    session_id: PairingSessionId,
-    mode: PairingMode,
-) -> PairingApproverChallenge {
+fn challenge_with(session_id: PairingSessionId, mode: PairingMode) -> PairingApproverChallenge {
     let account_id = AccountId::from_bytes([7; 32]);
     let device_id = DeviceId::from_bytes([9; 32]);
     let endpoint_id = IrohEndpointId::from_bytes([8; 32]);

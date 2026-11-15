@@ -707,7 +707,9 @@ async fn withdraw_after_pairing_error(
     pairing: AccountPairingApprovalError,
 ) -> Result<PairingBootstrapReport, AccountPairingApprovalError> {
     match approval.withdraw_abandoned_pairing(root, authorized).await {
-        Ok(crate::pairing_approval::AbandonedPairingWithdrawal::Activated) => Ok(authorized.bootstrap_report()),
+        Ok(crate::pairing_approval::AbandonedPairingWithdrawal::Activated) => {
+            Ok(authorized.bootstrap_report())
+        }
         Ok(
             crate::pairing_approval::AbandonedPairingWithdrawal::Withdrawn
             | crate::pairing_approval::AbandonedPairingWithdrawal::AlreadyRevoked,
@@ -992,7 +994,10 @@ mod tests {
             )
             .await
             .unwrap();
-            let qr = hub_core::pairing_code::decode_pairing_qr(pending.pairing_code().expect("forward pairing code")).unwrap();
+            let qr = hub_core::pairing_code::decode_pairing_qr(
+                pending.pairing_code().expect("forward pairing code"),
+            )
+            .unwrap();
             let joined_device = qr.offer.initiator_device_id;
             let session_id = pending.session_id();
             let joiner_task = tokio::spawn(pending.complete_with_match_for_test());
@@ -1072,7 +1077,10 @@ mod tests {
             )
             .await
             .unwrap();
-            let qr = hub_core::pairing_code::decode_pairing_qr(pending.pairing_code().expect("forward pairing code")).unwrap();
+            let qr = hub_core::pairing_code::decode_pairing_qr(
+                pending.pairing_code().expect("forward pairing code"),
+            )
+            .unwrap();
             let joined_device = qr.offer.initiator_device_id;
             let session_id = pending.session_id();
             let joiner_task = tokio::spawn(pending.complete_with_match_for_test());
@@ -1129,9 +1137,10 @@ mod tests {
     ) {
         for _ in 0..4_000 {
             if app.devices().list().is_ok_and(|devices| {
-                devices.devices.iter().any(|device| {
-                    device.device_id == device_id && device.status == status
-                })
+                devices
+                    .devices
+                    .iter()
+                    .any(|device| device.device_id == device_id && device.status == status)
             }) {
                 return;
             }
@@ -1179,7 +1188,10 @@ mod tests {
             )
             .await
             .unwrap();
-            let qr = hub_core::pairing_code::decode_pairing_qr(pending.pairing_code().expect("forward pairing code")).unwrap();
+            let qr = hub_core::pairing_code::decode_pairing_qr(
+                pending.pairing_code().expect("forward pairing code"),
+            )
+            .unwrap();
             let joined_device = qr.offer.initiator_device_id;
             let session_id = pending.session_id();
             crate::pairing_joiner::shorten_recovery_first_ask_for_test(
@@ -1201,9 +1213,18 @@ mod tests {
             let joined = joiner_task.await.unwrap().unwrap();
             assert_eq!(joined.identity.device_id(), joined_device);
             assert_eq!(joined.identity.account_id(), report.bootstrap.account_id);
-            assert!(approver.devices().list().unwrap().devices.iter().any(|device| {
-                device.device_id == joined_device && device.status == DeviceAuthorityStatus::Active
-            }));
+            assert!(
+                approver
+                    .devices()
+                    .list()
+                    .unwrap()
+                    .devices
+                    .iter()
+                    .any(|device| {
+                        device.device_id == joined_device
+                            && device.status == DeviceAuthorityStatus::Active
+                    })
+            );
             supervisor.shutdown().await.unwrap();
             mailbox.close().await;
         })
@@ -1249,7 +1270,10 @@ mod tests {
             )
             .await
             .unwrap();
-            let qr = hub_core::pairing_code::decode_pairing_qr(pending.pairing_code().expect("forward pairing code")).unwrap();
+            let qr = hub_core::pairing_code::decode_pairing_qr(
+                pending.pairing_code().expect("forward pairing code"),
+            )
+            .unwrap();
             let joined_device = qr.offer.initiator_device_id;
             let session_id = pending.session_id();
             crate::pairing_joiner::shorten_recovery_first_ask_for_test(
@@ -1337,7 +1361,8 @@ mod tests {
             )
             .await
             .unwrap();
-            let qr = decode_pairing_qr(pending.pairing_code().expect("forward pairing code")).unwrap();
+            let qr =
+                decode_pairing_qr(pending.pairing_code().expect("forward pairing code")).unwrap();
             let joiner_task = tokio::spawn(pending.complete_with_match_for_test());
 
             // Force exactly one transient CAS conflict during activation's

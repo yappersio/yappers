@@ -20,9 +20,7 @@ use hub_app::{
     RelationshipPublicationRuntimeSnapshot, StateInvalidation, collect_content_gc_pass,
     recover_content_gc_claims,
 };
-use hub_core::{
-    ids::{AccountId, DeliveryId, FriendRequestId},
-};
+use hub_core::ids::{AccountId, DeliveryId, FriendRequestId};
 use hub_crypto::{CryptoError, VaultError};
 use hub_net::{EndpointMode, FilesystemBlobStore, RelayStatusPublisher, RelayStatusUpdate};
 use hub_store::{LocalIdentity, StoreError, StoreFailureKind, VaultAccessError};
@@ -3414,14 +3412,15 @@ impl DesktopState {
         if pairing_code.len() > MAX_PAIRING_CODE_INPUT_BYTES {
             return Err(DesktopStateError::PairingCodeTooLong);
         }
-        let code = hub_core::pairing_code::decode_pairing_code(pairing_code.trim()).map_err(
-            |error| match error {
-                hub_core::pairing_code::PairingCodeError::Unsupported => {
-                    DesktopStateError::CodeUnsupported
+        let code =
+            hub_core::pairing_code::decode_pairing_code(pairing_code.trim()).map_err(|error| {
+                match error {
+                    hub_core::pairing_code::PairingCodeError::Unsupported => {
+                        DesktopStateError::CodeUnsupported
+                    }
+                    _ => DesktopStateError::InvalidPairingCode,
                 }
-                _ => DesktopStateError::InvalidPairingCode,
-            },
-        )?;
+            })?;
         let qr = match code {
             hub_core::pairing_code::PairingCode::Offer(qr) => qr,
             hub_core::pairing_code::PairingCode::Invitation(_) => {

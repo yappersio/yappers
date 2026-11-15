@@ -8,13 +8,10 @@ use super::{
     PairingShapeError, validate_routes,
 };
 use crate::{
-    codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, OpaqueExtensions, private,
-    },
+    codec::{CanonicalBody, CanonicalShapeError, CanonicalWireError, OpaqueExtensions, private},
     ids::{IrohEndpointId, PairingSessionId},
     limits::{
-        PAIRING_INVITATION_ACCEPTED_BYTES, PAIRING_INVITATION_BYTES,
-        PAIRING_INVITATION_OFFER_BYTES,
+        PAIRING_INVITATION_ACCEPTED_BYTES, PAIRING_INVITATION_BYTES, PAIRING_INVITATION_OFFER_BYTES,
     },
     wire::{PairingMode, PairingOfferDigest, WireVersion},
 };

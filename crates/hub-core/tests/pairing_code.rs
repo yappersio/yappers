@@ -13,8 +13,8 @@ use hub_core::{
     },
     pairing_code::{
         PAIRING_INVITATION_PREFIX, PAIRING_QR_PREFIX, PairingCode, PairingCodeError,
-        decode_pairing_code, decode_pairing_invitation, decode_pairing_qr, encode_pairing_invitation,
-        encode_pairing_qr,
+        decode_pairing_code, decode_pairing_invitation, decode_pairing_qr,
+        encode_pairing_invitation, encode_pairing_qr,
     },
     wire::{Ed25519PublicKey, PairingMode, PairingNonce, WireVersion, X25519PublicKey},
 };
@@ -221,7 +221,10 @@ fn invitation_code_round_trips_and_refuses_non_canonical_text() {
     );
     assert_eq!(
         encoded,
-        format!("{PAIRING_INVITATION_PREFIX}{}", zbase32().encode(&canonical))
+        format!(
+            "{PAIRING_INVITATION_PREFIX}{}",
+            zbase32().encode(&canonical)
+        )
     );
     assert_eq!(decode_pairing_invitation(&encoded).unwrap(), value);
 

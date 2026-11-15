@@ -15,8 +15,7 @@ async fn reverse_pairing_with_matching_words_completes() {
     } = Approver::start(0x50).await;
     let account_id = app.store().local_identity().unwrap().unwrap().account_id();
     let opened = supervisor.open_pairing_invitation().await.unwrap();
-    let invitation =
-        hub_core::pairing_code::decode_pairing_invitation(opened.code()).unwrap();
+    let invitation = hub_core::pairing_code::decode_pairing_invitation(opened.code()).unwrap();
     let invitation_session = invitation.session_id;
     let joiner_directory = tempfile::tempdir().unwrap();
     let joiner = Arc::new(crate::HubApp::open(Some(joiner_directory.path())).unwrap());
@@ -509,7 +508,11 @@ async fn a_reused_code_is_still_refused_after_a_failed_comparison() {
         _mailbox,
     } = Approver::start(0x2b).await;
     let joiner = Joiner::start().await;
-    let pairing_code = joiner.pending.pairing_code().expect("forward pairing code").to_owned();
+    let pairing_code = joiner
+        .pending
+        .pairing_code()
+        .expect("forward pairing code")
+        .to_owned();
     joiner.pending.manual_comparison_for_test();
     let qr = joiner.qr();
     let (gate, answer) = ChannelGate::new();

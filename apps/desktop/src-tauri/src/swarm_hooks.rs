@@ -215,7 +215,9 @@ pub async fn start_device_pairing_from_code(
     state: &Arc<DesktopState>,
     code: &str,
 ) -> Result<AppSnapshot, DesktopStateError> {
-    let started = state.start_device_pairing_from_code(code.to_owned()).await?;
+    let started = state
+        .start_device_pairing_from_code(code.to_owned())
+        .await?;
     Ok(spawn_joiner_pairing(state, started))
 }
 

@@ -136,9 +136,10 @@ async fn invite(mode: EndpointMode) -> Result<(), DeviceCommandError> {
     println!("pairing_code={}", opened.code());
     println!("session_id={}", encode_id(opened.session_id.as_bytes()));
     io::stdout().flush()?;
-    let claimed = opened.handle.claimed().await.map_err(|error| {
-        DeviceCommandError::Pairing(format!("the shown code ended: {error:?}"))
-    })?;
+    let claimed =
+        opened.handle.claimed().await.map_err(|error| {
+            DeviceCommandError::Pairing(format!("the shown code ended: {error:?}"))
+        })?;
     let begun = supervisor
         .begin_pairing_approval(
             claimed.qr(),
@@ -146,9 +147,12 @@ async fn invite(mode: EndpointMode) -> Result<(), DeviceCommandError> {
         )
         .await
         .map_err(|error| DeviceCommandError::Pairing(error.to_string()))?;
-    let decision = tokio::time::timeout_at(begun.deadline(), CliComparisonGate.decide(begun.prompt().clone()))
-        .await
-        .ok();
+    let decision = tokio::time::timeout_at(
+        begun.deadline(),
+        CliComparisonGate.decide(begun.prompt().clone()),
+    )
+    .await
+    .ok();
     let confirmed = begun
         .finish_comparison(decision)
         .await
@@ -158,8 +162,14 @@ async fn invite(mode: EndpointMode) -> Result<(), DeviceCommandError> {
         .await
         .map_err(|error| DeviceCommandError::Pairing(error.to_string()))?;
     println!("authorized=true");
-    println!("account_id={}", encode_id(report.bootstrap.account_id.as_bytes()));
-    println!("device_id={}", encode_id(report.bootstrap.device_id.as_bytes()));
+    println!(
+        "account_id={}",
+        encode_id(report.bootstrap.account_id.as_bytes())
+    );
+    println!(
+        "device_id={}",
+        encode_id(report.bootstrap.device_id.as_bytes())
+    );
     println!("device_generation={}", report.bootstrap.device_generation);
     supervisor.shutdown().await.ok();
     Ok(())
@@ -198,8 +208,14 @@ async fn join(code: &str, mode: EndpointMode) -> Result<(), DeviceCommandError> 
         .await
         .map_err(|error| DeviceCommandError::Joiner(Box::new(error)))?;
     println!("joined=true");
-    println!("account_id={}", encode_id(report.identity.account_id().as_bytes()));
-    println!("device_id={}", encode_id(report.identity.device_id().as_bytes()));
+    println!(
+        "account_id={}",
+        encode_id(report.identity.account_id().as_bytes())
+    );
+    println!(
+        "device_id={}",
+        encode_id(report.identity.device_id().as_bytes())
+    );
     Ok(())
 }
 

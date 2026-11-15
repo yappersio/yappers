@@ -523,7 +523,8 @@ async fn unapproved_staged_joiner_preserves_keys_until_explicit_return_to_setup(
         )
         .await
         .unwrap();
-        let fresh_qr = decode_pairing_qr(fresh.pairing_code().expect("forward pairing code")).unwrap();
+        let fresh_qr =
+            decode_pairing_qr(fresh.pairing_code().expect("forward pairing code")).unwrap();
         assert_ne!(fresh_qr.offer.session_id, session);
         let cancel = tokio::sync::oneshot::channel::<()>();
         cancel.0.send(()).unwrap();

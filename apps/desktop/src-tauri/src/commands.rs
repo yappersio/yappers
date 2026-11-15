@@ -189,9 +189,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::PairingWordsTimedOut => "pairing_words_timed_out",
             DesktopStateError::PairingCodeUsed => "pairing_code_used",
             DesktopStateError::PairingCodeForNewDevice => "pairing_code_for_new_device",
-            DesktopStateError::PairingCodeForExistingDevice => {
-                "pairing_code_for_existing_device"
-            }
+            DesktopStateError::PairingCodeForExistingDevice => "pairing_code_for_existing_device",
             DesktopStateError::PairingDeviceLimit => "pairing_device_limit",
             DesktopStateError::PairingInProgress => "pairing_in_progress",
             DesktopStateError::PairingNotActive => "pairing_not_active",
@@ -1335,11 +1333,13 @@ pub async fn show_pairing_code(
                         hub_app::PairingOrigin::OwnInvitation(handle),
                     )
                     .await;
-                let failure = result.as_ref().err().map(crate::state::invitation_failure_code);
-                if let Some(revision) = state.finish_pairing_invitation(
-                    session_id,
-                    failure.map_or(Ok(()), Err),
-                ) {
+                let failure = result
+                    .as_ref()
+                    .err()
+                    .map(crate::state::invitation_failure_code);
+                if let Some(revision) =
+                    state.finish_pairing_invitation(session_id, failure.map_or(Ok(()), Err))
+                {
                     emit_revision(&task_app, revision);
                 }
                 set_pairing_code_capture(
@@ -1373,8 +1373,8 @@ pub async fn cancel_pairing_code(
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> Result<AppSnapshot, CommandError> {
-    let session_id = crate::state::parse_pairing_session_id(&session_id)
-        .map_err(CommandError::from)?;
+    let session_id =
+        crate::state::parse_pairing_session_id(&session_id).map_err(CommandError::from)?;
     let snapshot = state
         .cancel_pairing_invitation(session_id)
         .map_err(CommandError::from)?;

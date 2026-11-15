@@ -247,13 +247,8 @@ impl PairingApproverServer {
         {
             Ok(prepared) => prepared,
             Err(error) => {
-                return match withdraw_after_pairing_error(
-                    &app,
-                    root,
-                    &authorized,
-                    error.into(),
-                )
-                .await
+                return match withdraw_after_pairing_error(&app, root, &authorized, error.into())
+                    .await
                 {
                     Ok(report) => {
                         let authorized_manifest = authorized.manifest().clone();
@@ -408,7 +403,9 @@ async fn withdraw_after_pairing_error(
         .withdraw_abandoned_pairing(root, authorized)
         .await
     {
-        Ok(crate::pairing_approval::AbandonedPairingWithdrawal::Activated) => Ok(authorized.bootstrap_report()),
+        Ok(crate::pairing_approval::AbandonedPairingWithdrawal::Activated) => {
+            Ok(authorized.bootstrap_report())
+        }
         Ok(
             crate::pairing_approval::AbandonedPairingWithdrawal::Withdrawn
             | crate::pairing_approval::AbandonedPairingWithdrawal::AlreadyRevoked,
@@ -538,10 +535,7 @@ fn peek_authorization_failure_for_test(
 
 #[cfg(test)]
 fn failed_approver_authorizations() -> &'static std::sync::Mutex<
-    std::collections::BTreeMap<
-        hub_core::ids::PairingSessionId,
-        ApproverAuthorizationFailure,
-    >,
+    std::collections::BTreeMap<hub_core::ids::PairingSessionId, ApproverAuthorizationFailure>,
 > {
     static FAILED: std::sync::OnceLock<
         std::sync::Mutex<
@@ -583,7 +577,10 @@ mod tests {
             )
             .await
             .unwrap();
-            let qr = hub_core::pairing_code::decode_pairing_qr(pending.pairing_code().expect("forward pairing code")).unwrap();
+            let qr = hub_core::pairing_code::decode_pairing_qr(
+                pending.pairing_code().expect("forward pairing code"),
+            )
+            .unwrap();
             fail_approver_authorization_for_test(qr.offer.session_id, failure);
             let joiner_task = tokio::spawn(pending.complete_with_match_for_test());
             let gate = crate::pairing_comparison::testing::RecordingGate::new(vec![
@@ -597,7 +594,10 @@ mod tests {
                 &gate,
             )
             .await;
-            assert!(approved.is_err(), "the injected failure must fail the approval");
+            assert!(
+                approved.is_err(),
+                "the injected failure must fail the approval"
+            );
             let joined = tokio::time::timeout(std::time::Duration::from_secs(10), joiner_task)
                 .await
                 .expect("the joiner must not wait out its bootstrap window")

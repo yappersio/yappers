@@ -4,9 +4,7 @@ use hub_core::{
     bounded::BoundedString,
     ids::{IrohEndpointId, ManifestId},
     limits::{DIRECT_ADDRESS_STRING_BYTES, PAIRING_SESSION_CONTROL_TTL_MS, RELAY_URL_BYTES},
-    pairing::{
-        PairingDirectAddresses, PairingInvitation, PairingRelayUrls,
-    },
+    pairing::{PairingDirectAddresses, PairingInvitation, PairingRelayUrls},
     pairing_code::encode_pairing_invitation,
     wire::{PairingMode, WireVersion},
 };

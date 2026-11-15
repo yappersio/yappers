@@ -1789,16 +1789,17 @@ mod tests {
         ComparisonFirstFrame, PAIRING_INVITATION_ENDED_CLOSE_CODE,
         PAIRING_SESSION_FINISHED_CLOSE_CODE, PairingBootstrapDelivery, PairingClientError,
         PairingComparisonAnswer, PairingResponseDelivery, PairingService, PairingServiceError,
-        PendingFinalize, bootstrap_confirmation_read_timeout,
-        can_accept_account_governance_page, checked_governance_body_bytes, comparison_first_frame,
-        failed_bootstrap_delivery, map_invitation_ended, map_session_finished,
-        pairing_confirmation_read_timeout, pairing_exchange_timeout,
-        pre_authorization_exchange_timeout, valid_account_governance_page_count,
+        PendingFinalize, bootstrap_confirmation_read_timeout, can_accept_account_governance_page,
+        checked_governance_body_bytes, comparison_first_frame, failed_bootstrap_delivery,
+        map_invitation_ended, map_session_finished, pairing_confirmation_read_timeout,
+        pairing_exchange_timeout, pre_authorization_exchange_timeout,
+        valid_account_governance_page_count,
     };
     use crate::{
         AUTHORITY_TRANSFER_HARD_MAX, AuthenticatedTransportPeer, HubProtocol, HubStreamError,
         ProtocolLimits,
     };
+    use hub_core::bounded::BoundedString;
     use hub_core::{
         account_governance::{
             MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_BYTES, MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_PAGES,
@@ -1809,13 +1810,13 @@ mod tests {
             AccountId, DeviceId, GovernanceOpId, ManifestAuthorityBindingId, ManifestId, PacketId,
             PairingSessionId,
         },
+        limits::PAIRING_QR_VISIBLE_CHARS,
         limits::PAIRING_SESSION_CONTROL_TTL_MS,
         manifest::ManifestProofBytes,
         manifest_authority::{
             ManifestAuthorityBinding, ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier,
             ManifestAuthorityCommitment, ManifestAuthorityPage, ManifestAuthoritySubject,
         },
-        limits::PAIRING_QR_VISIBLE_CHARS,
         pairing::{
             PairingAuthorizationProposal, PairingAuthorizationRequest, PairingComparisonCommit,
             PairingComparisonConfirm, PairingComparisonReveal, PairingConfirmation,
@@ -1828,7 +1829,6 @@ mod tests {
             PairingOfferDigest, WireVersion, X25519PublicKey,
         },
     };
-    use hub_core::bounded::BoundedString;
     use hub_crypto::PairingExporterSecret;
     use std::{sync::Mutex, time::Duration};
 
@@ -2155,10 +2155,7 @@ mod tests {
         assert_ne!(wrong.offer_digest, accepted.offer_digest);
         wrong.session_id = PairingSessionId::from_bytes([38; 16]);
         assert_eq!(
-            PairingBody::from_invitation_accepted(
-                &invitation_offer(),
-                &wrong
-            ),
+            PairingBody::from_invitation_accepted(&invitation_offer(), &wrong),
             Err(PairingControlError::InvalidPayload)
         );
         assert_eq!(

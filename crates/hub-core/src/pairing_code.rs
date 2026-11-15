@@ -6,9 +6,7 @@ use data_encoding::{DecodeKind, Encoding, Specification};
 
 use crate::{
     codec::{CanonicalBody, CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    limits::{
-        PAIRING_INVITATION_BYTES, PAIRING_QR_PAYLOAD_BYTES, PAIRING_QR_VISIBLE_CHARS,
-    },
+    limits::{PAIRING_INVITATION_BYTES, PAIRING_QR_PAYLOAD_BYTES, PAIRING_QR_VISIBLE_CHARS},
     pairing::{PairingInvitation, PairingQrPayload},
 };
 
@@ -52,11 +50,7 @@ pub fn encode_pairing_invitation(
 }
 
 pub fn decode_pairing_invitation(input: &str) -> Result<PairingInvitation, PairingCodeError> {
-    decode_pairing_text(
-        PAIRING_INVITATION_PREFIX,
-        PAIRING_INVITATION_BYTES,
-        input,
-    )
+    decode_pairing_text(PAIRING_INVITATION_PREFIX, PAIRING_INVITATION_BYTES, input)
 }
 
 /// Decodes either kind by its prefix. A text with neither prefix is an invalid prefix; each

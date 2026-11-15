@@ -29,7 +29,8 @@ use hub_crypto::{
 use hub_net::{
     AttemptRelayTrust, CustomRelays, EndpointBindError, EndpointConfig, EndpointHintError,
     EndpointMode, HubProtocol, HubRouter, HubRouterBuildError, HubRouterBuilder, IrohSecretKey,
-    PairingClient, PairingClientError, PairingHandler, RelayChoice, endpoint_addr_from_device_route,
+    PairingClient, PairingClientError, PairingHandler, RelayChoice,
+    endpoint_addr_from_device_route,
 };
 use hub_store::{DeviceRouteStoreError, LocalIdentity, PairingBootstrapStoreError, StoreError};
 use tokio::sync::broadcast;
@@ -84,10 +85,7 @@ fn recovery_first_ask(session_id: PairingSessionId) -> Duration {
 
 /// Test-only: the next recovery ask for this attempt starts after `delay` instead of 10 s.
 #[cfg(test)]
-pub(crate) fn shorten_recovery_first_ask_for_test(
-    session_id: PairingSessionId,
-    delay: Duration,
-) {
+pub(crate) fn shorten_recovery_first_ask_for_test(session_id: PairingSessionId, delay: Duration) {
     short_recovery_first_asks()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -95,9 +93,8 @@ pub(crate) fn shorten_recovery_first_ask_for_test(
 }
 
 #[cfg(test)]
-fn short_recovery_first_asks() -> &'static std::sync::Mutex<
-    std::collections::BTreeMap<PairingSessionId, Duration>,
-> {
+fn short_recovery_first_asks()
+-> &'static std::sync::Mutex<std::collections::BTreeMap<PairingSessionId, Duration>> {
     static SHORT: std::sync::OnceLock<
         std::sync::Mutex<std::collections::BTreeMap<PairingSessionId, Duration>>,
     > = std::sync::OnceLock::new();
@@ -299,13 +296,11 @@ impl PendingDevicePairing {
                     .parse::<iroh::RelayUrl>()
                     .map_err(|_| DevicePairingError::NetworkNotReady)?;
                 match &relays {
-                    RelayChoice::Default => {
-                        RelayChoice::Custom(
-                            CustomRelays::parse(&[url.as_str()])
-                                .map_err(|_| DevicePairingError::NetworkNotReady)?,
-                        )
-                        .with_default_relays()
-                    }
+                    RelayChoice::Default => RelayChoice::Custom(
+                        CustomRelays::parse(&[url.as_str()])
+                            .map_err(|_| DevicePairingError::NetworkNotReady)?,
+                    )
+                    .with_default_relays(),
                     relays => relays.with_relays_after(std::slice::from_ref(&parsed)),
                 }
             }
@@ -345,10 +340,9 @@ impl PendingDevicePairing {
             })
             .transpose()?;
         let prepared = async {
-            let address =
-                pairing_address(&endpoint, mode, pairing_relay_wait(mode), last_resort)
-                    .await
-                    .map_err(|()| DevicePairingError::NetworkNotReady)?;
+            let address = pairing_address(&endpoint, mode, pairing_relay_wait(mode), last_resort)
+                .await
+                .map_err(|()| DevicePairingError::NetworkNotReady)?;
             let (payload, pairing_code) = match &invitation {
                 Some(invitation) => (
                     pairing_invitation_payload(

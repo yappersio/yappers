@@ -2366,7 +2366,10 @@ async fn queued_pairing_cannot_restart_network_after_shutdown_begins() {
     )
     .await
     .unwrap();
-    let pairing_code = pending.pairing_code().expect("forward pairing code").to_owned();
+    let pairing_code = pending
+        .pairing_code()
+        .expect("forward pairing code")
+        .to_owned();
 
     let operation = state.operations.write().await;
     let approve = state.approve_pairing(pairing_code);

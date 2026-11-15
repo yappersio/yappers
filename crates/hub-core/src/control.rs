@@ -60,9 +60,8 @@ impl PairingBody {
         if self.control_kind != PairingCarrierKind::INVITATION_OFFER {
             return Err(PairingControlError::UnexpectedKind);
         }
-        let offer: PairingInvitationOffer =
-            decode_canonical_body(self.payload.as_slice())
-                .map_err(|_| PairingControlError::InvalidPayload)?;
+        let offer: PairingInvitationOffer = decode_canonical_body(self.payload.as_slice())
+            .map_err(|_| PairingControlError::InvalidPayload)?;
         offer
             .validate_shape()
             .map_err(|_| PairingControlError::InvalidPayload)?;
@@ -99,9 +98,8 @@ impl PairingBody {
         if self.session_id != offer.session_id || self.expires_at_ms != offer.expires_at_ms {
             return Err(PairingControlError::SessionMismatch);
         }
-        let accepted: PairingInvitationAccepted =
-            decode_canonical_body(self.payload.as_slice())
-                .map_err(|_| PairingControlError::InvalidPayload)?;
+        let accepted: PairingInvitationAccepted = decode_canonical_body(self.payload.as_slice())
+            .map_err(|_| PairingControlError::InvalidPayload)?;
         accepted
             .validate_for_offer(offer)
             .map_err(|_| PairingControlError::InvalidPayload)?;

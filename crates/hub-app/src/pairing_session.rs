@@ -91,7 +91,10 @@ impl PairingSessionRegistry {
             .active
             .get_mut(&session_id)
             .ok_or(PairingSessionRegistryError::UnknownSession)?;
-        if entry.pinned_approver.is_some_and(|pinned| pinned != approver_endpoint_id) {
+        if entry
+            .pinned_approver
+            .is_some_and(|pinned| pinned != approver_endpoint_id)
+        {
             return Err(PairingSessionRegistryError::WrongApprover);
         }
         entry.pinned_approver = Some(approver_endpoint_id);
@@ -614,22 +617,12 @@ mod pinning_tests {
             .pin_approver(session_id, IrohEndpointId::from_bytes([9; 32]))
             .unwrap();
         assert_eq!(
-            registry.reserve_claim(
-                session_id,
-                IrohEndpointId::from_bytes([8; 32]),
-                1_000,
-                0
-            ),
+            registry.reserve_claim(session_id, IrohEndpointId::from_bytes([8; 32]), 1_000, 0),
             Err(PairingSessionRegistryError::WrongApprover)
         );
         assert!(matches!(
             registry
-                .reserve_claim(
-                    session_id,
-                    IrohEndpointId::from_bytes([9; 32]),
-                    1_000,
-                    0
-                )
+                .reserve_claim(session_id, IrohEndpointId::from_bytes([9; 32]), 1_000, 0)
                 .unwrap(),
             PairingClaimReservation::Reserved(_)
         ));

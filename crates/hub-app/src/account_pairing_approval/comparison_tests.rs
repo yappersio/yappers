@@ -132,7 +132,10 @@ impl Joiner {
     }
 
     fn qr(&self) -> PairingQrPayload {
-        hub_core::pairing_code::decode_pairing_qr(self.pending.pairing_code().expect("forward pairing code")).unwrap()
+        hub_core::pairing_code::decode_pairing_qr(
+            self.pending.pairing_code().expect("forward pairing code"),
+        )
+        .unwrap()
     }
 
     fn session_id(&self) -> PairingSessionId {

@@ -379,9 +379,13 @@ impl DesktopState {
             gates.before_network.clone()
         })
         .await;
-        let start_result =
-            PendingDevicePairing::start_from_invitation(Arc::clone(&self.app), mode, &relays, invitation)
-                .await;
+        let start_result = PendingDevicePairing::start_from_invitation(
+            Arc::clone(&self.app),
+            mode,
+            &relays,
+            invitation,
+        )
+        .await;
         #[cfg(test)]
         enter_network_operation_gate(&self.joiner_pairing_start_gates, |gates| {
             gates.before_commit.clone()
@@ -404,15 +408,17 @@ impl DesktopState {
                     Some(comparison),
                 )
                 .await
-                .map(|(attempt_id, attempt, cancel, task_registration, snapshot)| {
-                    StartedJoinerPairing {
-                        attempt_id,
-                        attempt,
-                        cancel,
-                        task_registration,
-                        snapshot,
-                    }
-                })
+                .map(
+                    |(attempt_id, attempt, cancel, task_registration, snapshot)| {
+                        StartedJoinerPairing {
+                            attempt_id,
+                            attempt,
+                            cancel,
+                            task_registration,
+                            snapshot,
+                        }
+                    },
+                )
             }
             Err(error) => {
                 tracing::warn!(?error, "device pairing: the code join did not start");

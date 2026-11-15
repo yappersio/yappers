@@ -445,8 +445,7 @@ pub use message_history::{
 pub use own_devices::{INACTIVE_AFTER_MS, OwnDeviceReview, UNUSED_AFTER_MS};
 pub use pairing_admission::{PairingApproverAdmissionError, VerifiedPairingApproverProof};
 pub use pairing_approval::{
-    AuthorizedPairingDevice, PairingApprovalError,
-    PairingApprovalUseCases, PairingBootstrapReport,
+    AuthorizedPairingDevice, PairingApprovalError, PairingApprovalUseCases, PairingBootstrapReport,
     PreparedPairingAuthorization, PreparedPairingBootstrapDelivery, ReceivedPairingAuthorization,
     request_pairing_authorization,
 };
@@ -464,11 +463,11 @@ pub use pairing_confirmation::{
     AuthenticatedPairingClaim, PairingConfirmationError, PreparedPairingClaim,
     abort_pairing_confirmation,
 };
+pub(crate) use pairing_invitation::PairingInvitationIngress;
 pub use pairing_invitation::{
     ClaimedPairingInvitation, OpenPairingInvitation, PairingInvitationEnd, PairingInvitationError,
     PairingInvitationHandle, PairingInvitationRegistry, PairingOrigin,
 };
-pub(crate) use pairing_invitation::PairingInvitationIngress;
 pub use pairing_joiner::{
     DevicePairingError, DevicePairingProgress, DevicePairingReport, PAIRING_RELAY_ONLY_WAIT,
     PairingComparisonHandle, PairingRecoveryError, PairingRecoveryKind, PairingRecoveryStatus,

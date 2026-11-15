@@ -18,7 +18,9 @@ use hub_core::{
     wire::PairingMode,
 };
 use hub_crypto::{EntropyError, EntropySource};
-use hub_net::{AuthenticatedTransportPeer, EndpointMode, PairingInvitationService, PairingServiceError};
+use hub_net::{
+    AuthenticatedTransportPeer, EndpointMode, PairingInvitationService, PairingServiceError,
+};
 use zeroize::Zeroizing;
 
 use crate::pairing_service::{PairingClock, SystemPairingClock};
@@ -157,7 +159,8 @@ impl PairingInvitationHandle {
     }
 
     pub fn cancel(&self) {
-        self.registry.end(self.session_id, PairingInvitationEnd::Cancelled);
+        self.registry
+            .end(self.session_id, PairingInvitationEnd::Cancelled);
     }
 
     /// The locked approval's one check before it requests authorization; `false` means the
@@ -301,12 +304,9 @@ impl PairingInvitationRegistry {
     }
 
     fn is_confirmed(&self, session_id: PairingSessionId) -> bool {
-        self.lock()
-            .live
-            .as_ref()
-            .is_some_and(|live| {
-                live.invitation.session_id == session_id && live.state == InvitationState::Confirmed
-            })
+        self.lock().live.as_ref().is_some_and(|live| {
+            live.invitation.session_id == session_id && live.state == InvitationState::Confirmed
+        })
     }
 
     fn end_reason(&self, session_id: PairingSessionId) -> Option<PairingInvitationEnd> {
@@ -397,10 +397,7 @@ impl PairingInvitationRegistry {
             });
         };
         if current.invitation.session_id != offer.offer.session_id {
-            return Err(if inner
-                .terminal
-                .contains_key(&offer.offer.session_id)
-            {
+            return Err(if inner.terminal.contains_key(&offer.offer.session_id) {
                 PairingInvitationServiceFailure::Ended
             } else {
                 PairingInvitationServiceFailure::Rejected
@@ -410,7 +407,8 @@ impl PairingInvitationRegistry {
             .live
             .take()
             .expect("the matching live invitation was checked above");
-        if now_wall_ms >= live.invitation.expires_at_ms || _now_monotonic_ms >= live.local_deadline_ms
+        if now_wall_ms >= live.invitation.expires_at_ms
+            || _now_monotonic_ms >= live.local_deadline_ms
         {
             Self::end_owned(
                 &mut inner,
@@ -436,7 +434,12 @@ impl PairingInvitationRegistry {
         if !valid {
             live.failed_offers = live.failed_offers.saturating_add(1);
             if live.failed_offers >= PAIRING_INVITATION_OFFER_ATTEMPTS {
-                Self::end_owned(&mut inner, live, PairingInvitationEnd::Rejected, _now_monotonic_ms);
+                Self::end_owned(
+                    &mut inner,
+                    live,
+                    PairingInvitationEnd::Rejected,
+                    _now_monotonic_ms,
+                );
             } else {
                 inner.live = Some(live);
             }
@@ -470,7 +473,12 @@ impl PairingInvitationRegistry {
                     return Err(PairingInvitationServiceFailure::Ended);
                 }
                 if live.offer.as_ref() != Some(&offer.offer) {
-                    Self::end_owned(&mut inner, live, PairingInvitationEnd::Rejected, _now_monotonic_ms);
+                    Self::end_owned(
+                        &mut inner,
+                        live,
+                        PairingInvitationEnd::Rejected,
+                        _now_monotonic_ms,
+                    );
                     return Err(PairingInvitationServiceFailure::Ended);
                 }
                 inner.live = Some(live);
@@ -606,7 +614,12 @@ mod tests {
 
     const PEER: [u8; 32] = [0x41; 32];
 
-    fn offer(endpoint: u8, nonce: u8, mode: PairingMode, relay: Option<&str>) -> PairingInvitationOffer {
+    fn offer(
+        endpoint: u8,
+        nonce: u8,
+        mode: PairingMode,
+        relay: Option<&str>,
+    ) -> PairingInvitationOffer {
         PairingInvitationOffer {
             version: WireVersion::new(),
             offer: PairingSessionOffer {
@@ -657,9 +670,7 @@ mod tests {
         }
     }
 
-    fn registry(
-        mode: EndpointMode,
-    ) -> (Arc<PairingInvitationRegistry>, Arc<TestClock>) {
+    fn registry(mode: EndpointMode) -> (Arc<PairingInvitationRegistry>, Arc<TestClock>) {
         let clock = Arc::new(TestClock::new(1_000, 0));
         (
             Arc::new(PairingInvitationRegistry::with_clock(
@@ -671,7 +682,10 @@ mod tests {
         )
     }
 
-    fn open(registry: &Arc<PairingInvitationRegistry>, relay: Option<&str>) -> OpenPairingInvitation {
+    fn open(
+        registry: &Arc<PairingInvitationRegistry>,
+        relay: Option<&str>,
+    ) -> OpenPairingInvitation {
         registry
             .open(invitation(relay), Zeroizing::new("hubjoin:test".to_owned()))
             .unwrap()
@@ -683,12 +697,7 @@ mod tests {
         let opened = open(&registry, None);
         let offer = offer(PEER[0], 1, PairingMode::INVITATION, None);
         let accepted = registry
-            .deliver_offer_at(
-                IrohEndpointId::from_bytes(PEER),
-                offer.clone(),
-                1_000,
-                0,
-            )
+            .deliver_offer_at(IrohEndpointId::from_bytes(PEER), offer.clone(), 1_000, 0)
             .unwrap();
         assert_eq!(accepted.session_id, offer.offer.session_id);
         let claimed = opened.handle.claimed().await.unwrap();
@@ -702,12 +711,7 @@ mod tests {
         let opened = open(&registry, None);
         let offer = offer(PEER[0], 1, PairingMode::INVITATION, None);
         assert_eq!(
-            registry.deliver_offer_at(
-                IrohEndpointId::from_bytes([0x99; 32]),
-                offer,
-                1_000,
-                0
-            ),
+            registry.deliver_offer_at(IrohEndpointId::from_bytes([0x99; 32]), offer, 1_000, 0),
             Err(PairingInvitationServiceFailure::Rejected)
         );
         assert!(opened.handle.end_reason().is_none());
@@ -719,12 +723,7 @@ mod tests {
         let opened = open(&registry, None);
         let offer = offer(PEER[0], 1, PairingMode::QR, None);
         assert_eq!(
-            registry.deliver_offer_at(
-                IrohEndpointId::from_bytes(PEER),
-                offer,
-                1_000,
-                0
-            ),
+            registry.deliver_offer_at(IrohEndpointId::from_bytes(PEER), offer, 1_000, 0),
             Err(PairingInvitationServiceFailure::Rejected)
         );
         assert!(opened.handle.end_reason().is_none());
@@ -754,12 +753,7 @@ mod tests {
             .unwrap();
         let changed = offer(PEER[0], 2, PairingMode::INVITATION, None);
         assert_eq!(
-            registry.deliver_offer_at(
-                IrohEndpointId::from_bytes(PEER),
-                changed,
-                1_000,
-                0
-            ),
+            registry.deliver_offer_at(IrohEndpointId::from_bytes(PEER), changed, 1_000, 0),
             Err(PairingInvitationServiceFailure::Ended)
         );
         assert_eq!(
@@ -769,7 +763,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn second_scanner_is_refused_as_a_used_code_before_c1_finishes_and_the_first_session_is_kept() {
+    async fn second_scanner_is_refused_as_a_used_code_before_c1_finishes_and_the_first_session_is_kept()
+     {
         let (registry, _clock) = registry(EndpointMode::LocalOnly);
         let opened = open(&registry, None);
         registry
@@ -790,7 +785,17 @@ mod tests {
             Err(PairingInvitationServiceFailure::Ended)
         );
         assert!(opened.handle.end_reason().is_none());
-        assert_eq!(opened.handle.claimed().await.unwrap().qr().offer.initiator_endpoint_id, IrohEndpointId::from_bytes(PEER));
+        assert_eq!(
+            opened
+                .handle
+                .claimed()
+                .await
+                .unwrap()
+                .qr()
+                .offer
+                .initiator_endpoint_id,
+            IrohEndpointId::from_bytes(PEER)
+        );
     }
 
     #[test]
@@ -878,10 +883,7 @@ mod tests {
         let (registry, _clock) = registry(EndpointMode::LocalOnly);
         let opened = open(&registry, None);
         opened.handle.cancel();
-        assert_eq!(
-            opened.handle.ended().await,
-            PairingInvitationEnd::Cancelled
-        );
+        assert_eq!(opened.handle.ended().await, PairingInvitationEnd::Cancelled);
         assert_eq!(
             registry.deliver_offer_at(
                 IrohEndpointId::from_bytes(PEER),
@@ -968,12 +970,11 @@ mod tests {
         };
         assert_eq!(
             inverse.validate_for_mode(PairingMode::QR),
-            Err(PairingShapeError::UnknownMode(PairingMode::INVITATION.code()))
+            Err(PairingShapeError::UnknownMode(
+                PairingMode::INVITATION.code()
+            ))
         );
-        assert_eq!(
-            inverse.validate_for_mode(PairingMode::INVITATION),
-            Ok(())
-        );
+        assert_eq!(inverse.validate_for_mode(PairingMode::INVITATION), Ok(()));
         let forward = PairingQrPayload {
             version: WireVersion::new(),
             offer: offer(PEER[0], 1, PairingMode::QR, None).offer,

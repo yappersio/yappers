@@ -82,7 +82,14 @@ impl DesktopState {
     /// Opens the code and stores its shown state; the caller spawns the X0 wait.
     pub async fn begin_pairing_invitation(
         &self,
-    ) -> Result<(AppSnapshot, PairingInvitationHandle, hub_core::ids::PairingSessionId), DesktopStateError> {
+    ) -> Result<
+        (
+            AppSnapshot,
+            PairingInvitationHandle,
+            hub_core::ids::PairingSessionId,
+        ),
+        DesktopStateError,
+    > {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(self.pairing_context_unavailable("invitation_shutdown"));
         }
@@ -104,14 +111,10 @@ impl DesktopState {
             if self.network_operation_is_current(current) && self.require_app_unlocked().is_ok() {
                 context = current;
             }
-            if !self.network_operation_is_current(context)
-                || self.require_app_unlocked().is_err()
-            {
+            if !self.network_operation_is_current(context) || self.require_app_unlocked().is_err() {
                 return Err(self.pairing_context_unavailable("invitation_before_transport"));
             }
-            let result = network
-                .open_pairing_invitation(Arc::clone(&self.app))
-                .await;
+            let result = network.open_pairing_invitation(Arc::clone(&self.app)).await;
             let failure = pairing_network_failure(result.as_ref().err());
             (
                 result,
@@ -147,15 +150,14 @@ impl DesktopState {
         *self
             .pairing_invitation
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(ShownPairingInvitation {
-                session_id,
-                expires_at_ms,
-                pairing_code: Some(code),
-                state: PairingInvitationState::Shown,
-                error_code: None,
-                handle: handle.clone(),
-            });
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ShownPairingInvitation {
+            session_id,
+            expires_at_ms,
+            pairing_code: Some(code),
+            state: PairingInvitationState::Shown,
+            error_code: None,
+            handle: handle.clone(),
+        });
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         let snapshot = self.build_snapshot(StartupAccount::Ready(context.identity), revision)?;
         Ok((snapshot, handle, session_id))
@@ -259,24 +261,15 @@ impl DesktopState {
         let claimed = match handle.claimed().await {
             Ok(claimed) => claimed,
             Err(end) => {
-                self.finish_pairing_invitation(
-                    session_id,
-                    Err(Self::invitation_ended_error(end)),
-                );
+                self.finish_pairing_invitation(session_id, Err(Self::invitation_ended_error(end)));
                 return Err(DesktopStateError::PairingApproval);
             }
         };
         self.note_pairing_invitation_claimed(session_id);
         let result = self
-            .approve_pairing_payload(
-                claimed.qr(),
-                hub_app::PairingOrigin::OwnInvitation(handle),
-            )
+            .approve_pairing_payload(claimed.qr(), hub_app::PairingOrigin::OwnInvitation(handle))
             .await;
-        let failure = result
-            .as_ref()
-            .err()
-            .map(invitation_failure_code);
+        let failure = result.as_ref().err().map(invitation_failure_code);
         self.finish_pairing_invitation(session_id, failure.map_or(Ok(()), Err));
         result
     }
