@@ -638,6 +638,28 @@ impl HistoryEntryTables {
     }
 }
 
+/// #182: appends a share decision inside a caller's write, beside its incoming row.
+pub(crate) fn append_dm_history_share_decision_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    peer_account_id: AccountId,
+    decision: &hub_core::dm_history_share::DmHistoryShareDecision,
+) -> Result<u64, MessageArchiveStoreError> {
+    decision
+        .validate_shape()
+        .map_err(|_| MessageArchiveStoreError::InvalidHistoryRequest)?;
+    append_log_in_write(
+        write,
+        LogSubject::ShareDecision {
+            account_id,
+            peer_account_id,
+            request_id: decision.request_id,
+            decision: decision.decision.code(),
+            decided_at_ms: decision.decided_at_ms,
+        },
+    )
+}
+
 impl MessageArchiveRepository<'_> {
     /// #182: appends this device's share decision for one conversation to its history log, so
     /// its siblings learn it live or through the own-account mailbox. A newer decision replaces

@@ -282,7 +282,7 @@ pub fn approve(
         local_account,
         local_endpoint,
         peer_account,
-        Some(row.requester_device_id),
+        Some((row.requester_device_id, row.requester_device_generation)),
     )?;
     let until_ms = now_ms;
     let since_ms = grant_since_ms(row.days, until_ms);
@@ -360,19 +360,15 @@ pub fn decline(
     let mut row = pending_row(app, local_account, peer_account, request_id)?;
     row.state = IncomingShareState::Declined;
     row.decided_at_ms = Some(now_ms);
-    app.store().put_dm_history_share_incoming(&row)?;
-    app.store()
-        .message_archive()
-        .append_dm_history_share_decision(
-            local_account,
-            peer_account,
-            &DmHistoryShareDecision {
-                request_id,
-                decision: DmHistoryShareDecisionCode::DECLINED,
-                decided_at_ms: now_ms,
-                ext: Default::default(),
-            },
-        )?;
+    app.store().put_dm_history_share_incoming_with_decision(
+        &row,
+        &DmHistoryShareDecision {
+            request_id,
+            decision: DmHistoryShareDecisionCode::DECLINED,
+            decided_at_ms: now_ms,
+            ext: Default::default(),
+        },
+    )?;
     publish(app, local_account, peer_account);
     Ok(())
 }
@@ -396,19 +392,15 @@ pub fn stop(
     }
     row.state = IncomingShareState::Stopped;
     row.decided_at_ms = Some(now_ms);
-    app.store().put_dm_history_share_incoming(&row)?;
-    app.store()
-        .message_archive()
-        .append_dm_history_share_decision(
-            local_account,
-            peer_account,
-            &DmHistoryShareDecision {
-                request_id: row.request_id,
-                decision: DmHistoryShareDecisionCode::STOPPED,
-                decided_at_ms: now_ms,
-                ext: Default::default(),
-            },
-        )?;
+    app.store().put_dm_history_share_incoming_with_decision(
+        &row,
+        &DmHistoryShareDecision {
+            request_id: row.request_id,
+            decision: DmHistoryShareDecisionCode::STOPPED,
+            decided_at_ms: now_ms,
+            ext: Default::default(),
+        },
+    )?;
     publish(app, local_account, peer_account);
     Ok(row)
 }
@@ -446,11 +438,11 @@ fn friend_gate(
     local_account: AccountId,
     local_endpoint: hub_core::ids::IrohEndpointId,
     peer_account: AccountId,
-    requester_device: Option<DeviceId>,
+    requester_device: Option<(DeviceId, u32)>,
 ) -> Result<(), DmHistoryShareError> {
     crate::profile_photo::participants(app, local_account, local_endpoint, peer_account, None)
         .map_err(|_| DmHistoryShareError::NotFriend)?;
-    if let Some(device) = requester_device {
+    if let Some((device, device_generation)) = requester_device {
         let (snapshot, guard) = app
             .store()
             .peer_governance()
@@ -461,12 +453,13 @@ fn friend_gate(
         let manifest = guard
             .current_manifest()
             .ok_or(DmHistoryShareError::NotFriend)?;
+        // A grant binds the requesting device's id and generation; match both.
         if !manifest
             .id_body
             .active_devices
             .as_slice()
             .iter()
-            .any(|entry| entry.device_id == device)
+            .any(|entry| entry.device_id == device && entry.device_generation == device_generation)
         {
             return Err(DmHistoryShareError::Gone);
         }

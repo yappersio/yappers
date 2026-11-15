@@ -1582,6 +1582,105 @@ async fn a_grant_signed_by_a_removed_device_is_dropped_and_the_row_stays_asked()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn approving_for_a_requester_generation_not_in_the_manifest_is_refused() {
+    let requester = account(REQUESTER_WORDS, &[57]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[58]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let now = now_ms();
+    let request_id = [0x8a; 16];
+    friend
+        .app
+        .store()
+        .put_dm_history_share_incoming(&IncomingShare {
+            account_id: friend.account,
+            peer_account_id: requester.account,
+            request_id,
+            days: 7,
+            requester_device_id: requester.device.device_id(),
+            requester_device_generation: requester.device.generation() + 1,
+            received_at_ms: now,
+            state: IncomingShareState::Pending,
+            decided_at_ms: None,
+            grant_expires_at_ms: None,
+        })
+        .unwrap();
+    let error = super::approve(
+        &friend.app,
+        &friend.device,
+        friend.account,
+        friend.endpoint_id(),
+        requester.account,
+        request_id,
+        now,
+        &mut PatternEntropy(0x70),
+    )
+    .unwrap_err();
+    assert!(matches!(error, super::DmHistoryShareError::Gone));
+    let row = friend
+        .app
+        .store()
+        .dm_history_share_incoming(friend.account, requester.account)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.state, IncomingShareState::Pending);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_decline_writes_its_row_and_decision_together() {
+    let requester = account(REQUESTER_WORDS, &[59]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[60]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let now = now_ms();
+    let request_id = [0x8b; 16];
+    friend
+        .app
+        .store()
+        .put_dm_history_share_incoming(&IncomingShare {
+            account_id: friend.account,
+            peer_account_id: requester.account,
+            request_id,
+            days: 7,
+            requester_device_id: requester.device.device_id(),
+            requester_device_generation: requester.device.generation(),
+            received_at_ms: now,
+            state: IncomingShareState::Pending,
+            decided_at_ms: None,
+            grant_expires_at_ms: None,
+        })
+        .unwrap();
+    let before = friend
+        .app
+        .store()
+        .message_archive()
+        .history_log()
+        .unwrap()
+        .1;
+    super::decline(
+        &friend.app,
+        friend.account,
+        requester.account,
+        request_id,
+        now,
+    )
+    .unwrap();
+    let after = friend
+        .app
+        .store()
+        .message_archive()
+        .history_log()
+        .unwrap()
+        .1;
+    assert_eq!(after, before + 1, "the decision log entry committed");
+    let row = friend
+        .app
+        .store()
+        .dm_history_share_incoming(friend.account, requester.account)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.state, IncomingShareState::Declined);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unknown_odd_frame_is_answered_unsupported() {
     let requester = account(REQUESTER_WORDS, &[22]).await.pop().unwrap();
     let friend = account(FRIEND_WORDS, &[32]).await.pop().unwrap();

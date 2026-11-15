@@ -212,6 +212,29 @@ impl Store {
         Ok(())
     }
 
+    /// #182: writes `row` and its share-decision log entry in one commit.
+    pub fn put_dm_history_share_incoming_with_decision(
+        &self,
+        row: &IncomingShare,
+        decision: &DmHistoryShareDecision,
+    ) -> Result<(), crate::MessageArchiveStoreError> {
+        let write = crate::durable_write(&self.database())?;
+        write
+            .open_table(schema::DM_HISTORY_SHARE_INCOMING)?
+            .insert(
+                share_key(row.account_id, row.peer_account_id).as_slice(),
+                encode_incoming(row)?.as_slice(),
+            )?;
+        crate::message_archive::append_dm_history_share_decision_in_write(
+            &write,
+            row.account_id,
+            row.peer_account_id,
+            decision,
+        )?;
+        write.commit()?;
+        Ok(())
+    }
+
     /// The request this device made of `peer_account`, if any.
     pub fn dm_history_share_outgoing(
         &self,
