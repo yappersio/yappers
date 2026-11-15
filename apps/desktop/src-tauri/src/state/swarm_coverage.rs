@@ -12,6 +12,23 @@ pub fn history_evidence(state: &DesktopState, room: String) -> Result<serde_json
         .map_err(|e| e.to_string())
 }
 
+/// Read-only: the relationship lane events this device holds for `peer`, with every pair of
+/// distinct events at one lane sequence reported as a fork.
+pub fn relationship_lane_evidence(
+    state: &DesktopState,
+    peer: String,
+) -> Result<serde_json::Value, String> {
+    let peer = super::parse_account_id(&peer).map_err(|_| "invalid peer account ID".to_owned())?;
+    let owner = state
+        .app
+        .store()
+        .local_identity()
+        .map_err(|error| error.to_string())?
+        .ok_or("account missing")?
+        .account_id();
+    hub_app::swarm_hooks::relationship_lane_evidence(&state.app, owner, peer)
+}
+
 /// Reads the admitted create's signed time without walking its channel or members.
 pub fn space_message_time(
     state: &DesktopState,

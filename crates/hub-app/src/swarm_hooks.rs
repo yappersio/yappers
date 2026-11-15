@@ -60,6 +60,103 @@ pub fn modified_client() -> u8 {
     MODIFIED_CLIENT.load(Ordering::Acquire)
 }
 
+/// Read-only: the relationship lane events `owner`'s device holds for `peer`, grouped by the
+/// peer's author device. Two distinct events at one lane sequence are reported as a fork, which
+/// is what a recovery that reused the old device identity would leave at every friend.
+pub fn relationship_lane_evidence(
+    app: &crate::HubApp,
+    owner: hub_core::ids::AccountId,
+    peer: hub_core::ids::AccountId,
+) -> Result<serde_json::Value, String> {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use hub_core::{
+        codec::decode_canonical_body, relationship::SignedRelationshipEvent,
+        relationship_publication::RelationshipDocumentRecordKind,
+    };
+    use hub_store::RelationshipDocumentDescriptor;
+    use hub_viewbase::RelationshipDocument;
+
+    let mut lanes: BTreeMap<(String, u32), BTreeMap<u32, BTreeSet<String>>> = BTreeMap::new();
+    let mut events = 0_u64;
+    for entry in app
+        .store()
+        .documents()
+        .catalog_entries(owner)
+        .map_err(|error| error.to_string())?
+    {
+        let Some(id_body) = entry.descriptor.relationship else {
+            continue;
+        };
+        if id_body.owner_account != owner || id_body.peer_account != peer {
+            continue;
+        }
+        let descriptor = RelationshipDocumentDescriptor::new(id_body.clone())
+            .map_err(|error| error.to_string())?;
+        let Some(snapshot) = app
+            .store()
+            .documents()
+            .get_relationship(&descriptor)
+            .map_err(|error| error.to_string())?
+        else {
+            continue;
+        };
+        let mut document = RelationshipDocument::load(id_body, &snapshot.bytes)
+            .map_err(|error| error.to_string())?;
+        for record in document.records().map_err(|error| error.to_string())? {
+            if record.record_kind != RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
+                continue;
+            }
+            let Ok(event) =
+                decode_canonical_body::<SignedRelationshipEvent>(record.value.as_slice())
+            else {
+                continue;
+            };
+            let body = event.unsigned.id_body;
+            if body.account_id != peer || body.peer_account != owner {
+                continue;
+            }
+            events += 1;
+            lanes
+                .entry((
+                    sync_trace_hex(body.author_device_id.as_bytes()),
+                    body.author_device_generation,
+                ))
+                .or_default()
+                .entry(body.lane_seq)
+                .or_default()
+                .insert(sync_trace_hex(event.unsigned.event_id.as_bytes()));
+        }
+    }
+    let mut forked = Vec::new();
+    let mut devices = Vec::new();
+    for ((device_id, generation), sequences) in lanes {
+        let forks = sequences
+            .iter()
+            .filter(|(_, event_ids)| event_ids.len() > 1)
+            .map(|(lane_seq, event_ids)| {
+                serde_json::json!({
+                    "laneSeq": lane_seq,
+                    "eventIds": event_ids.iter().collect::<Vec<_>>(),
+                })
+            })
+            .collect::<Vec<_>>();
+        forked.extend(forks.iter().cloned());
+        devices.push(serde_json::json!({
+            "deviceId": device_id,
+            "deviceGeneration": generation,
+            "laneCount": sequences.len(),
+            "forks": forks,
+        }));
+    }
+    Ok(serde_json::json!({
+        "peer": sync_trace_hex(peer.as_bytes()),
+        "events": events,
+        "devices": devices,
+        "forks": forked,
+    }))
+}
+
 /// Whether this process skips the refusal `flag` names.
 pub(crate) fn skips(flag: u8) -> bool {
     modified_client() & flag != 0
