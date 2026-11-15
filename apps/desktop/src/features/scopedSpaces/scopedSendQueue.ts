@@ -36,6 +36,7 @@ import {
 } from "../../state/sendQueue";
 
 import type { ComposerReply } from "../composer/replyModel";
+import type { SpaceReference } from "../../state/sendIntents";
 
 import { loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
@@ -47,6 +48,8 @@ export interface ScopedSendTarget {
   replyTo?: ComposerReply;
   /** The people the mention picker picked (P-PRESENCE-SCALE D4). */
   mentions?: readonly string[];
+  /** #220: the references the composer recorded, spans in UTF-16 units of the text. */
+  references?: readonly SpaceReference[];
 }
 
 export type ScopedPendingSend = PendingSend<ScopedSendTarget>;
@@ -71,6 +74,9 @@ export const scopedSendDurability: SendQueueDurability<ScopedSendTarget> = {
         ...(target.mentions === undefined || target.mentions.length === 0
           ? {}
           : { mentions: target.mentions }),
+        ...(target.references === undefined || target.references.length === 0
+          ? {}
+          : { references: target.references }),
       }),
     ),
   mark: markPendingSend,
@@ -113,6 +119,7 @@ export function sendScoped(
     text,
     target.replyTo?.targetId ?? null,
     target.mentions ?? [],
+    target.references ?? [],
     requestId,
   );
 }

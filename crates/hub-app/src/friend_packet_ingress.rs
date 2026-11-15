@@ -434,7 +434,8 @@ impl FriendPacketIngress {
                     | SupportedFriendPacketContent::DirectMessageAttachments
                     | SupportedFriendPacketContent::DirectMessageEdit
                     | SupportedFriendPacketContent::DirectMessageDelete
-                    | SupportedFriendPacketContent::DirectMessageReaction => receive!(
+                    | SupportedFriendPacketContent::DirectMessageReaction
+                    | SupportedFriendPacketContent::DirectMessagePin => receive!(
                         receive_direct_message_with_prepared_authority,
                         &self.recipient,
                         now_ms,
@@ -633,6 +634,7 @@ impl FriendPacketIngress {
                 | SupportedFriendPacketContent::DirectMessageEdit
                 | SupportedFriendPacketContent::DirectMessageDelete
                 | SupportedFriendPacketContent::DirectMessageReaction => true,
+                SupportedFriendPacketContent::DirectMessagePin => false,
                 SupportedFriendPacketContent::Unknown => {
                     crate::supported_friend_content::shows_placeholder(
                         envelope.content_type.as_str(),
@@ -640,13 +642,18 @@ impl FriendPacketIngress {
                 }
                 _ => false,
             };
-            let conversation = shows_row.then_some(StateInvalidationScope::Conversation {
-                peer_account_id: envelope.from_account,
-            });
+            let conversation = (shows_row
+                || content == SupportedFriendPacketContent::DirectMessagePin)
+                .then_some(StateInvalidationScope::Conversation {
+                    peer_account_id: envelope.from_account,
+                });
+            let pins = (content == SupportedFriendPacketContent::DirectMessagePin)
+                .then_some(StateInvalidationScope::DmHistory);
             let _ = self.app.publish_state_invalidation(
                 envelope.to_account,
                 conversation
                     .into_iter()
+                    .chain(pins)
                     .chain([StateInvalidationScope::Activity]),
             );
         }
@@ -879,6 +886,7 @@ fn peer_authored_dm_item(content: SupportedFriendPacketContent) -> bool {
             | SupportedFriendPacketContent::DirectMessageAttachments
             | SupportedFriendPacketContent::DirectMessageEdit
             | SupportedFriendPacketContent::DirectMessageReaction
+            | SupportedFriendPacketContent::DirectMessagePin
             | SupportedFriendPacketContent::DirectMessageDelete
     )
 }

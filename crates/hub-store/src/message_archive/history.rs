@@ -40,6 +40,7 @@ const DELETE_KIND: u8 = 3;
 const READ_KIND: u8 = 5;
 const REACTION_KIND: u8 = 6;
 const SHARE_DECISION_KIND: u8 = 8;
+const PIN_KIND: u8 = 10;
 const SUBJECT_HEADER_BYTES: usize = 1 + ACCOUNT_BYTES * 2;
 /// The decision fields after a share decision's subject header: request id, code and time.
 const SHARE_DECISION_BODY_BYTES: usize = 16 + 2 + 8;
@@ -80,6 +81,12 @@ pub(super) enum LogSubject {
         account_id: AccountId,
         peer_account_id: AccountId,
     },
+    /// #142: one target's pin register, by the target's delivery.
+    Pin {
+        account_id: AccountId,
+        peer_account_id: AccountId,
+        target: DeliveryId,
+    },
     /// #182: the newest share decision for one conversation. The body is local; a newer
     /// decision replaces the older one, as a read marker does.
     ShareDecision {
@@ -99,6 +106,7 @@ impl LogSubject {
             | Self::Edit { account_id, .. }
             | Self::Delete { account_id, .. }
             | Self::Read { account_id, .. }
+            | Self::Pin { account_id, .. }
             | Self::ShareDecision { account_id, .. } => *account_id,
         }
     }
@@ -130,6 +138,11 @@ impl LogSubject {
                 account_id,
                 peer_account_id,
             } => (READ_KIND, account_id, peer_account_id, None),
+            Self::Pin {
+                account_id,
+                peer_account_id,
+                target,
+            } => (PIN_KIND, account_id, peer_account_id, Some(target)),
             Self::ShareDecision {
                 account_id,
                 peer_account_id,
@@ -278,6 +291,11 @@ impl LogSubject {
                 peer_account_id,
                 target: delivery_id,
             }),
+            PIN_KIND => Ok(Self::Pin {
+                account_id,
+                peer_account_id,
+                target: delivery_id,
+            }),
             _ => Err(MessageArchiveStoreError::InvalidRecord),
         }
     }
@@ -391,6 +409,7 @@ pub(super) struct HistoryEntryTables {
     copied_tombstones: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
     cleared: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
     reactions: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
+    pins: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
     read_watermarks: redb::ReadOnlyTable<&'static [u8], u64>,
 }
 
@@ -405,6 +424,7 @@ impl HistoryEntryTables {
             tombstones: open(schema::MESSAGE_ARCHIVE_TOMBSTONES)?,
             copied_tombstones: open(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)?,
             reactions: open(schema::MESSAGE_ARCHIVE_REACTIONS)?,
+            pins: open(schema::MESSAGE_ARCHIVE_DM_PINS)?,
             cleared: open(schema::MESSAGE_ARCHIVE_LOCAL_CLEARS)?,
             read_watermarks: open_u64(schema::MESSAGE_ARCHIVE_READ_THROUGH_MS)?,
         })
@@ -583,6 +603,37 @@ impl HistoryEntryTables {
                         deleted_at_ms,
                     },
                     entry_bytes,
+                )
+            }
+            LogSubject::Pin {
+                account_id,
+                peer_account_id,
+                target,
+            } => {
+                let key = super::pins::key(account_id, peer_account_id, target);
+                let value =
+                    self.pins
+                        .get(key.as_slice())?
+                        .ok_or(MessageArchiveStoreError::Corrupt(
+                            "history log names a pin the archive does not hold",
+                        ))?;
+                let pin = super::pins::decode(&key, value.value())?;
+                if pin.target != target {
+                    return Err(MessageArchiveStoreError::Corrupt(
+                        "history log row does not match its pin",
+                    ));
+                }
+                (
+                    MessageArchiveHistoryEntry::Pin {
+                        history_seq,
+                        peer_account_id,
+                        target: pin.target,
+                        pin_delivery_id: pin.pin_delivery_id,
+                        actor: pin.actor,
+                        pinned: pin.pinned,
+                        changed_at_ms: pin.changed_at_ms,
+                    },
+                    value.value().len(),
                 )
             }
             LogSubject::Read {

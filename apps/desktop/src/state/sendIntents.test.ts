@@ -37,6 +37,29 @@ describe("send intents (FE-02)", () => {
     for (const intent of intents) expect(decodeSendIntent(encodeSendIntent(intent))).toEqual(intent);
   });
 
+  it("a queued send keeps its references across a restart", () => {
+    const references = [
+      { start: 0, end: 8, kind: "channel" as const, id: CHANNEL },
+      { start: 9, end: 13, kind: "member" as const, id: MENTIONED },
+    ];
+    const intent: SendIntent = {
+      kind: "space",
+      spaceId: SPACE,
+      channelId: CHANNEL,
+      text: "#general @ada hi",
+      references,
+    };
+    const plan = planHydration(
+      [record("one", encodeSendIntent(intent))],
+      (direct) => direct,
+      (space) => space,
+    );
+    expect(plan.space[0]?.target).toEqual(intent);
+    expect(plan.space[0]?.target.kind === "space" && plan.space[0].target.references).toEqual(
+      references,
+    );
+  });
+
   it.each([
     ["not JSON", "{"],
     ["another version", JSON.stringify({ v: 2, kind: "direct", peerAccountId: PEER, text: "hi" })],
@@ -50,6 +73,10 @@ describe("send intents (FE-02)", () => {
     [
       "a malformed reply",
       JSON.stringify({ v: 1, kind: "direct", peerAccountId: PEER, text: "hi", replyTo: { targetId: "x" } }),
+    ],
+    [
+      "a reference of an unknown kind",
+      JSON.stringify({ v: 1, kind: "space", spaceId: SPACE, channelId: CHANNEL, text: "#general", references: [{ start: 0, end: 8, kind: "emoji", id: CHANNEL }] }),
     ],
   ])("refuse %s", (_label, raw) => {
     expect(decodeSendIntent(raw)).toBeNull();

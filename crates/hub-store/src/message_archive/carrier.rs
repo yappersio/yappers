@@ -100,6 +100,9 @@ impl DmSiblingCarrierSubject {
             | LogSubject::Read {
                 peer_account_id, ..
             }
+            | LogSubject::Pin {
+                peer_account_id, ..
+            }
             | LogSubject::ShareDecision {
                 peer_account_id, ..
             } => peer_account_id,
@@ -115,6 +118,7 @@ impl DmSiblingCarrierSubject {
             LogSubject::Edit { .. } => DmHistoryEntryKind::EDIT,
             LogSubject::Delete { .. } => DmHistoryEntryKind::DELETE,
             LogSubject::Read { .. } => DmHistoryEntryKind::READ,
+            LogSubject::Pin { .. } => DmHistoryEntryKind::PIN,
             LogSubject::ShareDecision { .. } => DmHistoryEntryKind::SHARE_DECISION,
         }
     }

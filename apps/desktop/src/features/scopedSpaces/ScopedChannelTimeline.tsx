@@ -331,8 +331,13 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
     [text.loadingNewer, text.newerFailed, text.retry],
   );
 
+  const channelNameOf = useCallback(
+    (id: string) => channels.find((channel) => channel.channelId === id)?.name,
+    [channels],
+  );
+
   return (
-    <ChannelMentionProvider channels={channels} onOpen={onOpenChannel}>
+    <ChannelMentionProvider onOpen={onOpenChannel} name={channelNameOf}>
     <MentionEnvironmentProvider names={mentionNames} selfNames={mentionSelf}>
       <HubTimeline
         groups={groups}

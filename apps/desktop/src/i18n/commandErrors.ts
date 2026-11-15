@@ -136,6 +136,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["direct_message_edit_empty", "A message cannot be empty. Enter text before saving.", "Mesaj boş olamaz. Kaydetmeden önce bir şey yaz."],
   ["direct_message_reaction_unavailable", "This message is unavailable. Refresh the conversation before reacting.", "Bu mesaj artık yok. Tepki vermeden önce sohbeti yenile."],
   ["direct_message_reaction_at_capacity", "This message has 20 different emoji. Remove one to add another.", "Bu mesajda 20 farklı emoji var. Yenisi için birini kaldır."],
+  ["dm_pin_target_missing", "That message is gone.", "Bu mesaj artık yok."],
   ["content_resource_policy_stale", "The file policy changed. Refresh its settings before saving.", "Dosya ayarları değişti. Kaydetmeden önce yenile."],
   ["content_resource_policy_refresh_pending", "The file policy was saved. Refresh the view to see it.", "Dosya ayarları kaydedildi. Görmek için ekranı yenile."],
   ["scoped_not_member", "You're not a member of this Space. Refresh it.", "Bu Space'in üyesi değilsin. Space'i yenile."],

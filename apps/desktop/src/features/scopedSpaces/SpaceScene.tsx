@@ -296,7 +296,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const shownType = channel?.channelType ?? null;
   const localVoice = useScopedVoiceStore(state => state.voice?.channel);
   const inVoice = localVoice?.spaceId === spaceId && localVoice.channelId === shownId;
-  const callChat = inVoice ? callChatChannel(spaceId, channels) : null;
+  const callChat = inVoice ? callChatChannel(spaceId, channels, undefined, shownId ?? undefined) : null;
   // In a call the conversation on screen is the call's chat.
   const viewedId = active ? (callChat?.channelId ?? shownId) : null;
   const messagesEntry = useScopedSpaceQuery(accountId, scopedChannelMessagesKey(spaceId, shownId ?? ""));

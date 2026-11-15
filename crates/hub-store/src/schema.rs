@@ -418,6 +418,12 @@ pub(crate) const MESSAGE_ARCHIVE_CURSORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_cursors");
 pub(crate) const MESSAGE_ARCHIVE_REACTIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_reactions");
+// #142: one pin register row per (account, peer, target), and the pinned
+// targets by change time for the newest-first page.
+pub(crate) const MESSAGE_ARCHIVE_DM_PINS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_dm_pins");
+pub(crate) const MESSAGE_ARCHIVE_DM_PINNED_BY_TIME: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_dm_pinned_by_time");
 pub(crate) const MESSAGE_ARCHIVE_EDITS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_edits");
 pub(crate) const MESSAGE_ARCHIVE_TOMBSTONES: TableDefinition<&[u8], &[u8]> =

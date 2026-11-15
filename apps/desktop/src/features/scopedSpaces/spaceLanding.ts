@@ -34,17 +34,20 @@ export function landingChannel(spaceId: string, channels: readonly ScopedChannel
 }
 
 /**
- * A voice call's chat: the text channel this device last showed in the Space (#214), then the
- * Space's first writable text channel, else its first one. The channel DTO has no voice-to-text
- * pairing, so a voice channel's own text chat is only used when the backend supplies one.
+ * A voice call's chat: the text channel the voice channel names as its own (#214), then the text
+ * channel this device last showed in the Space, then the Space's first writable text channel,
+ * else its first one.
  */
 export function callChatChannel(
   spaceId: string,
   channels: readonly ScopedChannelSummary[],
   storage?: Pick<Storage, "getItem"> | null,
+  voiceChannelId?: string,
 ): ScopedChannelSummary | null {
   const text = channels.filter((channel) => channel.channelType === "text");
+  const own = channels.find((channel) => channel.channelId === voiceChannelId)?.chatChannelId;
+  const paired = own === undefined ? undefined : text.find((channel) => channel.channelId === own);
   const remembered = readLastTextChannel(spaceId, storage);
   const lastText = remembered === null ? undefined : text.find((channel) => channel.channelId === remembered);
-  return lastText ?? text.find((channel) => channel.mode !== "read_only") ?? text[0] ?? null;
+  return paired ?? lastText ?? text.find((channel) => channel.mode !== "read_only") ?? text[0] ?? null;
 }

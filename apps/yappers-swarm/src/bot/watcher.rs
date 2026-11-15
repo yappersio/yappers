@@ -537,6 +537,7 @@ mod tests {
                     None,
                     Vec::new(),
                     None,
+                    None,
                 )
                 .await
                 .unwrap();

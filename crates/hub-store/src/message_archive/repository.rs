@@ -27,6 +27,76 @@ use super::{
 const OWN_AHEAD_ROWS: usize = MAX_MESSAGE_ARCHIVE_PAGE;
 
 impl MessageArchiveRepository<'_> {
+    /// #142: applies one pin record to its target's register; the newer
+    /// `(changed_at_ms, pin_delivery_id)` wins. `MissingTarget` when the
+    /// target is no live DM of `peer`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_pin(
+        &self,
+        account: AccountId,
+        peer: AccountId,
+        target: DeliveryId,
+        pinned: bool,
+        changed_at_ms: u64,
+        pin_delivery_id: DeliveryId,
+        actor: AccountId,
+    ) -> Result<super::pins::PinOutcome, MessageArchiveStoreError> {
+        let write = crate::durable_write(&self.store.database())?;
+        let outcome = super::pins::apply_pin_in_write(
+            &write,
+            account,
+            peer,
+            super::pins::ArchivedPin {
+                target,
+                pinned,
+                changed_at_ms,
+                pin_delivery_id,
+                actor,
+            },
+        )?;
+        if outcome == super::pins::PinOutcome::Applied {
+            write.commit()?;
+        }
+        Ok(outcome)
+    }
+
+    /// #142: one newest-first page of a conversation's pins.
+    pub fn pinned_page(
+        &self,
+        account: AccountId,
+        peer: AccountId,
+        before: Option<super::pins::DmPinCursor>,
+        limit: usize,
+    ) -> Result<super::pins::DmPinnedPage, MessageArchiveStoreError> {
+        super::pins::pinned_page(self.store, account, peer, before, limit)
+    }
+
+    /// #142: one target's register row, when it has one.
+    pub fn pin(
+        &self,
+        account: AccountId,
+        peer: AccountId,
+        target: DeliveryId,
+    ) -> Result<Option<super::pins::ArchivedPin>, MessageArchiveStoreError> {
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::MESSAGE_ARCHIVE_DM_PINS)?;
+        let key = super::pins::key(account, peer, target);
+        table
+            .get(key.as_slice())?
+            .map(|row| super::pins::decode(key.as_slice(), row.value()))
+            .transpose()
+    }
+
+    /// #142: whether one DM's register says pinned.
+    pub fn is_pinned(
+        &self,
+        account: AccountId,
+        peer: AccountId,
+        target: DeliveryId,
+    ) -> Result<bool, MessageArchiveStoreError> {
+        super::pins::is_pinned(self.store, account, peer, target)
+    }
+
     /// One page of an account's records in archive sequence, for a paged walk such as the
     /// attachment audience backfill. Returns validated sealed records unchanged; the caller
     /// decrypts only with its own device key.

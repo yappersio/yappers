@@ -478,6 +478,30 @@ fn subject_fields_are_open_codes() {
     );
 }
 
+/// #214: the voice chat's channel-field code is odd, so a reader that does not
+/// know it treats the subject as critical rather than silently ignoring a
+/// checkpoint-committed setting.
+#[test]
+fn the_chat_subject_code_is_critical() {
+    assert_eq!(ChannelField::Chat.code(), 9);
+    let unknown = SubjectKey::ChannelField {
+        channel_id: RoomChannelId::from_bytes(fid(0x82)),
+        field: ChannelField::Unknown(ChannelField::Chat.code()),
+    };
+    assert_eq!(unknown.unknown_code(), Some(9));
+    assert!(UnknownGovernancePart::Subject(9).is_critical());
+    let mut bytes = vec![0x0c];
+    bytes.extend(fid(0x82));
+    bytes.push(0x09);
+    assert_eq!(
+        decode_canonical_body::<SubjectKey>(&bytes).unwrap(),
+        SubjectKey::ChannelField {
+            channel_id: RoomChannelId::from_bytes(fid(0x82)),
+            field: ChannelField::Chat,
+        }
+    );
+}
+
 /// P-FORWARD-COMPAT slice 4: a record whose action kind or a subject of whose
 /// header this build does not know decodes, and its action reads as
 /// `Unknown`, a critical part before an ignorable one.

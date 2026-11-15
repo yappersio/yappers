@@ -1198,6 +1198,7 @@ async fn send_space(bot: &Bot, a: &Args<'_>) -> CmdResult {
                 a.str("text")?,
                 None,
                 a.strings("mentions"),
+                None,
                 a.opt_str("requestId"),
             )
             .await?,
@@ -1242,6 +1243,7 @@ async fn send_space_files(bot: &Bot, a: &Args<'_>) -> CmdResult {
                 Some(text),
                 None,
                 Vec::new(),
+                None,
                 selection,
             )
             .await;
@@ -1271,7 +1273,7 @@ async fn edit_space(bot: &Bot, a: &Args<'_>) -> CmdResult {
         .to_owned();
     to_json(
         &bot.state
-            .scoped_edit_message(space, channel, operation, a.str("text")?)
+            .scoped_edit_message(space, channel, operation, a.str("text")?, None)
             .await?,
     )
 }

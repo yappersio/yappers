@@ -46,16 +46,16 @@ use hub_core::{
         ChannelKeyBundleCommitment, ChannelKeyEpochAnnouncementAction, ChannelKeyEpochExtensions,
         ChannelKeyEpochReasonKind, DecodedRoomScopedControlAction as Action,
         RoomAdminAppointedAction, RoomAdminRemovedAction, RoomChannelAccessGrantedAction,
-        RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelCreatedAction,
-        RoomChannelCreatedKind, RoomChannelSlowModeSetAction, RoomChannelType,
-        RoomChannelUpdatedAction, RoomContentPrunedAction, RoomIconId, RoomMemberPurgedAction,
-        RoomNewMemberWaitSetAction, RoomOwnershipAcceptedAction, RoomOwnershipOfferClosedAction,
-        RoomOwnershipOfferedAction, RoomRevocationCutoffAction, RoomRoleAssignedAction,
-        RoomRoleColor, RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
-        RoomRoleUpdatedAction, RoomScopedChainCutoff, RoomScopedControlAction,
-        RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedGenesisIdBody,
-        RoomSpaceArchivedAction, RoomSpaceCreatedAction, RoomSpaceCreatedKind,
-        RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
+        RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelArchivedAction,
+        RoomChannelCreatedAction, RoomChannelCreatedKind, RoomChannelSlowModeSetAction,
+        RoomChannelType, RoomChannelUpdatedAction, RoomContentPrunedAction, RoomIconId,
+        RoomMemberPurgedAction, RoomNewMemberWaitSetAction, RoomOwnershipAcceptedAction,
+        RoomOwnershipOfferClosedAction, RoomOwnershipOfferedAction, RoomRevocationCutoffAction,
+        RoomRoleAssignedAction, RoomRoleColor, RoomRoleDefinedAction, RoomRoleDeletedAction,
+        RoomRoleUnassignedAction, RoomRoleUpdatedAction, RoomScopedChainCutoff,
+        RoomScopedControlAction, RoomScopedDenialAction, RoomScopedDenialKind,
+        RoomScopedGenesisIdBody, RoomSpaceArchivedAction, RoomSpaceCreatedAction,
+        RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
         RoomTargetInviteCancellationAction, decode_room_scoped_control_action,
         default_room_target_invite_expiry, derive_room_scoped_room_id, derive_space_key_line_id,
     },
@@ -2679,6 +2679,66 @@ impl<'a> Story<'a> {
     /// A text channel `author` creates, and the creation's id.
     fn create_channel(&mut self, author: usize) -> (RoomChannelId, RoomOperationId) {
         self.create_channel_with_icon(author, None)
+    }
+
+    /// #214: a channel of `channel_type` named `name`, and the creation's id.
+    fn create_channel_of_type(
+        &mut self,
+        author: usize,
+        channel_type: RoomChannelType,
+        name: &str,
+    ) -> (RoomChannelId, RoomOperationId) {
+        self.tick();
+        let channel = RoomChannelIdBody {
+            version: WireVersion::new(),
+            room_id: self.builder.room,
+            nonce: self.builder.nonce(),
+        };
+        let channel_id = derive_room_channel_id(&channel).unwrap();
+        let action = RoomChannelCreatedAction {
+            version: WireVersion::new(),
+            kind: RoomChannelCreatedKind::GENESIS,
+            channel_type,
+            channel,
+            name: RoomChannelName::new(name.to_string()).unwrap(),
+            icon: None,
+            ext: Default::default(),
+        };
+        let control = RoomScopedControlAction::channel_created(&action).unwrap();
+        let draft = Draft {
+            scope: super::channel_scope(self.builder.room, channel_id),
+            authority: super::space_authority(self.builder.room),
+            kind: RoomOperationKind::GOVERNANCE,
+            payload: governance_payload(&control),
+            parents: Vec::new(),
+            name_heads: false,
+        };
+        let creation = self.sign(author, draft, Vec::new(), None);
+        (channel_id, creation)
+    }
+
+    /// #214: `author`'s update of `channel` setting its chat to `chat`, or
+    /// clearing it with `None`.
+    fn set_channel_chat(
+        &mut self,
+        author: usize,
+        channel: RoomChannelId,
+        chat: Option<RoomChannelId>,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        self.tick();
+        let action = RoomChannelUpdatedAction {
+            version: WireVersion::new(),
+            name: None,
+            topic: None,
+            icon: None,
+            ext: hub_core::room_scoped_control::ChannelUpdatedExt {
+                chat: Some(chat),
+                ..Default::default()
+            },
+        };
+        let control = RoomScopedControlAction::channel_updated(&action).unwrap();
+        self.channel_record(author, channel, &control, parents)
     }
 
     /// [`Self::create_channel`] shown with `icon` (test round 1, T10).
@@ -10618,4 +10678,197 @@ fn rebuilding_many_synced_channels_walks_nothing_for_their_source() {
         twice == once && thrice == once,
         "walks grew with syncs: {once}, {twice}, {thrice}"
     );
+}
+
+// ---- #214: a voice channel's own text chat --------------------------------
+
+/// #214: the newest update carrying the chat decides it, set or cleared, the
+/// same plain-overwrite rule every channel setting follows.
+#[test]
+fn the_latest_chat_update_wins_like_any_channel_setting() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 214, member_bits());
+    let (voice, voice_creation) = story.create_channel_of_type(0, RoomChannelType::VOICE, "lounge");
+    let (first, first_creation) = story.create_channel(0);
+    let (second, second_creation) = story.create_channel(0);
+    let set_first = story.set_channel_chat(0, voice, Some(first), vec![voice_creation]);
+    let _set_second = story.set_channel_chat(0, voice, Some(second), vec![set_first]);
+    let mut state = evaluate(&story.inputs());
+    let state = state.current_state();
+    assert_eq!(state.voice_chat(OWNER, voice), Some(second));
+    assert!(first_creation != second_creation);
+    let _ = (first_creation, second_creation);
+}
+
+/// #214: clearing the chat is a value, not an absent field: the voice
+/// channel names no text channel afterwards.
+#[test]
+fn a_cleared_chat_is_none() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 215, member_bits());
+    let (voice, voice_creation) = story.create_channel_of_type(0, RoomChannelType::VOICE, "lounge");
+    let (text, _) = story.create_channel(0);
+    let set = story.set_channel_chat(0, voice, Some(text), vec![voice_creation]);
+    let clear = story.set_channel_chat(0, voice, None, vec![set]);
+    let mut state = evaluate(&story.inputs());
+    let state = state.current_state();
+    assert_eq!(state.channel(voice).unwrap().chat, None);
+    assert_eq!(state.voice_chat(OWNER, voice), None);
+    assert!(state.is_effective(clear));
+}
+
+/// #214: only a live voice channel naming a live text channel has an
+/// effective chat; a text channel, an unknown id and an archived text
+/// channel do not.
+#[test]
+fn a_chat_is_effective_only_for_a_voice_channel_naming_a_live_text_channel() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 216, member_bits());
+    let (voice, voice_creation) = story.create_channel_of_type(0, RoomChannelType::VOICE, "lounge");
+    let (text, text_creation) = story.create_channel(0);
+    let set = story.set_channel_chat(0, voice, Some(text), vec![voice_creation]);
+    let mut paired = evaluate(&story.inputs());
+    assert_eq!(paired.current_state().voice_chat(OWNER, voice), Some(text));
+    let unknown = RoomChannelId::from_bytes([0x77; 32]);
+    let set_unknown = story.set_channel_chat(0, voice, Some(unknown), vec![set]);
+    let mut state = evaluate(&story.inputs());
+    let state = state.current_state();
+    assert_eq!(state.voice_chat(OWNER, voice), None);
+    assert_eq!(state.voice_chat(OWNER, text), None);
+    assert_eq!(state.voice_chat(OWNER, unknown), None);
+    let _ = (set_unknown, text_creation);
+}
+
+/// #214: an archived text channel ends the pairing at read time; the voice
+/// channel's declared chat does not change.
+#[test]
+fn archiving_the_text_channel_ends_the_pairing_without_a_record() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 217, member_bits());
+    let (voice, voice_creation) = story.create_channel_of_type(0, RoomChannelType::VOICE, "lounge");
+    let (text, _) = story.create_channel(0);
+    let set = story.set_channel_chat(0, voice, Some(text), vec![voice_creation]);
+    story.tick();
+    let archive = story.channel_record(
+        0,
+        text,
+        &RoomScopedControlAction::channel_archived(&RoomChannelArchivedAction {
+            version: WireVersion::new(),
+            ext: Default::default(),
+        })
+        .unwrap(),
+        vec![],
+    );
+    let mut state = evaluate(&story.inputs());
+    let state = state.current_state();
+    assert_eq!(state.channel(voice).unwrap().chat, Some(text));
+    assert_eq!(state.voice_chat(OWNER, voice), None);
+    assert!(state.is_channel_archived(text));
+    let _ = (set, archive);
+}
+
+/// #214: a chat naming an unknown channel folds without a refusal and is
+/// not effective.
+#[test]
+fn a_chat_naming_an_unknown_channel_is_folded_and_not_effective() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 218, member_bits());
+    let (voice, voice_creation) = story.create_channel_of_type(0, RoomChannelType::VOICE, "lounge");
+    let unknown = RoomChannelId::from_bytes([0x66; 32]);
+    let set = story.set_channel_chat(0, voice, Some(unknown), vec![voice_creation]);
+    let mut state = evaluate(&story.inputs());
+    let state = state.current_state();
+    assert!(state.is_effective(set));
+    assert_eq!(state.channel(voice).unwrap().chat, Some(unknown));
+    assert_eq!(state.voice_chat(OWNER, voice), None);
+}
+
+/// #214: a reader who cannot read the named text channel has no voice chat;
+/// a grant of that channel gives it one.
+#[test]
+fn a_reader_who_cannot_read_the_text_channel_has_no_voice_chat() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 219, member_bits());
+    let (member_incarnation, _) = join_both(&mut story);
+    let (voice, voice_creation) = story.create_channel_of_type(0, RoomChannelType::VOICE, "lounge");
+    let (text, text_creation) = story.create_channel(0);
+    let voice_grant = story.grant(
+        0,
+        voice,
+        RoomChannelAccessGrantee::Member {
+            account_id: MEMBER,
+            membership_operation_id: member_incarnation,
+        },
+        vec![voice_creation],
+    );
+    let set = story.set_channel_chat(0, voice, Some(text), vec![voice_grant]);
+    let mut state = evaluate(&story.inputs());
+    assert_eq!(state.current_state().voice_chat(MEMBER, voice), None);
+    let text_grant = story.grant(
+        0,
+        text,
+        RoomChannelAccessGrantee::Member {
+            account_id: MEMBER,
+            membership_operation_id: member_incarnation,
+        },
+        vec![text_creation],
+    );
+    let mut state = evaluate(&story.inputs());
+    assert_eq!(state.current_state().voice_chat(MEMBER, voice), Some(text));
+    let _ = (set, text_grant);
+}
+
+/// #214: a channel checkpoint commits the declared chat in row 43, after the
+/// CHANNEL row and in addition to it.
+#[test]
+fn the_checkpoint_commits_the_declared_chat_in_its_own_row() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 220, member_bits());
+    let (voice, voice_creation) = story.create_channel_of_type(0, RoomChannelType::VOICE, "lounge");
+    let (text, _) = story.create_channel(0);
+    let set = story.set_channel_chat(0, voice, Some(text), vec![voice_creation]);
+    let mut state = evaluate(&story.inputs());
+    let state = state.current_state();
+    let rows = state.canonical_checkpoint_state_entries(Some(voice));
+    let chat_rows: Vec<_> = rows.iter().filter(|row| row.first() == Some(&43)).collect();
+    assert_eq!(chat_rows.len(), 1);
+    let mut expected = vec![43];
+    expected.extend_from_slice(voice.as_bytes());
+    expected.extend_from_slice(text.as_bytes());
+    assert_eq!(chat_rows[0].as_slice(), expected.as_slice());
+    assert!(rows.iter().any(|row| row.first() == Some(&32)));
+    let _ = set;
+}
+
+/// #214: a voice channel without a chat adds no row, so its checkpoint root
+/// is the one the pre-change rows give.
+#[test]
+fn a_space_without_a_chat_keeps_its_checkpoint_root() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 221, member_bits());
+    let (voice, _) = story.create_channel_of_type(0, RoomChannelType::VOICE, "lounge");
+    let mut state = evaluate(&story.inputs());
+    let state = state.current_state();
+    let rows = state.canonical_checkpoint_state_entries(Some(voice));
+    assert!(rows.iter().all(|row| row.first() != Some(&43)));
+}
+
+/// #214: the checkpoint row is the declared pairing a joiner reads, without
+/// any record of who may read the named channel.
+#[test]
+fn a_joiner_from_a_checkpoint_reads_the_chat() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 222, member_bits());
+    let (voice, voice_creation) = story.create_channel_of_type(0, RoomChannelType::VOICE, "lounge");
+    let (text, _) = story.create_channel(0);
+    story.set_channel_chat(0, voice, Some(text), vec![voice_creation]);
+    let mut state = evaluate(&story.inputs());
+    let state = state.current_state();
+    let row = state
+        .canonical_checkpoint_state_entries(Some(voice))
+        .into_iter()
+        .find(|row| row.first() == Some(&43))
+        .expect("the checkpoint names the chat");
+    assert_eq!(row[1..33], *voice.as_bytes());
+    assert_eq!(row[33..65], *text.as_bytes());
 }

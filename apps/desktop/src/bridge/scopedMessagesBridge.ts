@@ -290,6 +290,7 @@ export async function scopedSendMessage(
   text: string,
   replyTo: string | null = null,
   mentions: readonly string[] = [],
+  references: readonly import("../state/sendIntents").SpaceReference[] = [],
   requestId: string | null = null,
 ): Promise<ScopedMessageSentResponse> {
   assertScopedId(spaceId, "spaceId");
@@ -305,6 +306,7 @@ export async function scopedSendMessage(
     text,
     replyTo,
     ...(mentions.length === 0 ? {} : { mentions: [...mentions] }),
+    ...(references.length === 0 ? {} : { references: [...references] }),
     // FE-02: the kept send request this message commits; a request sent already answers with it.
     ...(requestId === null ? {} : { requestId }),
   }).then(parseScopedMessageSentResponse);
@@ -315,6 +317,7 @@ export async function scopedEditMessage(
   channelId: string,
   createOperationId: string,
   text: string,
+  references: readonly import("../state/sendIntents").SpaceReference[] = [],
 ): Promise<ScopedMessageSentResponse> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(channelId, "channelId");
@@ -324,6 +327,7 @@ export async function scopedEditMessage(
     channelId,
     createOperationId,
     text,
+    ...(references.length === 0 ? {} : { references: [...references] }),
   }).then(parseScopedMessageSentResponse);
 }
 

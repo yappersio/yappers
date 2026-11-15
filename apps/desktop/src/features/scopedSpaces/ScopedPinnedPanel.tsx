@@ -45,6 +45,18 @@ type JumpState = {
   outcome: Extract<ScopedJumpOutcome, "notLoaded" | "missing" | "failed"> | null;
 };
 
+/** #142: the copy and reader a panel uses, shared by a Space channel and a DM. */
+export interface PinnedPanelSource {
+  title: string;
+  listLabel: string;
+  empty: string;
+  loading: string;
+  errorTitle: string;
+  more: string;
+  moreFailed: string;
+  load(before?: string): Promise<{ messages: readonly ScopedMessage[]; nextCursor: string | null }>;
+}
+
 export interface ScopedPinnedPanelProps {
   spaceId: string;
   channelId: string;
@@ -55,6 +67,8 @@ export interface ScopedPinnedPanelProps {
   onClose(): void;
   /** Jumps the timeline to a pinned message; resolves with the attempt's outcome. */
   onJump(messageId: string): Promise<ScopedJumpOutcome>;
+  /** #142: a DM's own copy and reader; without it, the Space channel's. */
+  source?: PinnedPanelSource;
 }
 
 /**
@@ -78,9 +92,24 @@ export function ScopedPinnedPanel({
   naming,
   onClose,
   onJump,
+  source,
 }: ScopedPinnedPanelProps) {
   const { localeTag, messages } = useI18n();
   const text = messages.scopedSpaces;
+  const copy = {
+    title: source?.title ?? text.pinnedPanelTitle(channelName),
+    close: text.pinnedClose,
+    listLabel: source?.listLabel ?? text.pinnedListLabel(channelName),
+    empty: source?.empty ?? text.pinnedEmpty,
+    loading: source?.loading ?? text.pinnedLoading,
+    errorTitle: source?.errorTitle ?? text.pinnedErrorTitle,
+    more: source?.more ?? text.pinnedMore,
+    moreFailed: source?.moreFailed ?? text.pinnedMoreFailed,
+    loadingMore: text.pinnedLoadingMore,
+  };
+  const load = source?.load;
+  const loadRef = useRef(load);
+  loadRef.current = load;
   const [state, setState] = useState<PinnedState>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [jump, setJump] = useState<JumpState | null>(null);
@@ -109,7 +138,9 @@ export function ScopedPinnedPanel({
         again = false;
         listGeneration.current += 1;
         try {
-          const response = await scopedPinnedMessages(spaceId, channelId);
+          const response = loadRef.current
+            ? await loadRef.current()
+            : await scopedPinnedMessages(spaceId, channelId);
           if (live) setState({ status: "ready", ...response, more: "idle" });
         } catch (error) {
           if (live) setState({ status: "error", errorCode: commandErrorCode(error) });
@@ -137,7 +168,10 @@ export function ScopedPinnedPanel({
     const generation = listGeneration.current;
     const list = { messages: state.messages, nextCursor: cursor };
     setState({ ...state, more: "loading" });
-    void scopedPinnedMessages(spaceId, channelId, cursor).then(
+    const page = loadRef.current
+      ? loadRef.current(cursor)
+      : scopedPinnedMessages(spaceId, channelId, cursor);
+    void page.then(
       (page) => {
         if (generation !== listGeneration.current) return;
         setState({ status: "ready", ...appendPinnedPage(list, page), more: "idle" });
@@ -187,16 +221,16 @@ export function ScopedPinnedPanel({
         <h2 id={titleId} data-scope="space-search" data-part="title" data-type="panel-title"
           className="hub-has-scope hub-scope-space-search hub-has-part hub-part-title"
         >
-          {withUserText(text.pinnedPanelTitle(channelName), channelName)}
+          {withUserText(copy.title, channelName)}
         </h2>
-        <HubIconButton label={text.pinnedClose} size="sm" icon={<CloseIcon aria-hidden="true" />} onClick={onClose} />
+        <HubIconButton label={copy.close} size="sm" icon={<CloseIcon aria-hidden="true" />} onClick={onClose} />
       </header>
 
       <div data-scope="space-search" data-part="body" aria-busy={state.status === "loading" || undefined}
         className="hub-has-scope hub-scope-space-search hub-has-part hub-part-body"
       >
         {state.status === "loading" && skeletons && (
-          <HubSkeletonGroup label={text.pinnedLoading}>
+          <HubSkeletonGroup label={copy.loading}>
             {Array.from({ length: SKELETON_ROWS }, (_, index) => (
               <span key={index} data-scope="space-search" data-part="skeleton-row"
                 className="hub-has-scope hub-scope-space-search hub-has-part hub-part-skeleton-row"
@@ -212,7 +246,7 @@ export function ScopedPinnedPanel({
           <HubEmptyState
             kind="error"
             size="panel"
-            title={text.pinnedErrorTitle}
+            title={copy.errorTitle}
             description={text.errorMessage(state.errorCode)}
             actions={
               <HubButton
@@ -231,11 +265,11 @@ export function ScopedPinnedPanel({
         )}
 
         {state.status === "ready" && pinnedListView(state).empty && (
-          <HubEmptyState kind="no-results" size="panel" description={text.pinnedEmpty} />
+          <HubEmptyState kind="no-results" size="panel" description={copy.empty} />
         )}
 
         {state.status === "ready" && state.messages.length > 0 && (
-          <ul data-scope="space-search" data-part="list" aria-label={text.pinnedListLabel(channelName)}
+          <ul data-scope="space-search" data-part="list" aria-label={copy.listLabel}
             className="hub-has-scope hub-scope-space-search hub-has-part hub-part-list"
           >
             {state.messages.map((message, index, all) => {
@@ -283,17 +317,17 @@ export function ScopedPinnedPanel({
               <p data-scope="space-search" data-part="more-error" data-type="caption" role="alert"
                 className="hub-has-scope hub-scope-space-search hub-has-part hub-part-more-error"
               >
-                {text.pinnedMoreFailed}
+                {copy.moreFailed}
               </p>
             )}
             <HubButton
               variant="secondary"
               size="sm"
               state={state.more === "loading" ? "busy" : "idle"}
-              busyLabel={text.pinnedLoadingMore}
+              busyLabel={copy.loadingMore}
               onClick={loadMore}
             >
-              {text.pinnedMore}
+              {copy.more}
             </HubButton>
           </div>
         )}

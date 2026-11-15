@@ -89,6 +89,11 @@ pub const DM_HISTORY_REACTION_ENTRY_BYTES: usize = 2 * DeliveryId::BYTE_LEN
     + 1
     + 10
     + SMALL_EXTENSION_BYTES;
+/// One encoded [`DmHistoryPin`]'s bound: target and pin delivery ids (16 +
+/// 16) + actor (32) + the pin flag (1) + the change time (10) + the extension
+/// region.
+pub const DM_HISTORY_PIN_ENTRY_BYTES: usize =
+    2 * DeliveryId::BYTE_LEN + AccountId::BYTE_LEN + 1 + 10 + SMALL_EXTENSION_BYTES;
 
 /// One encoded [`DmHistoryRead`]'s bound: the time
 /// (10) + the extension region.
@@ -104,6 +109,7 @@ const _: () = assert!(
         && DM_HISTORY_MESSAGE_BODY_BYTES < 1 << 21
         && DM_HISTORY_EDIT_ENTRY_BYTES <= DM_HISTORY_ENTRY_PAYLOAD_BYTES
         && DM_HISTORY_REACTION_ENTRY_BYTES <= DM_HISTORY_ENTRY_PAYLOAD_BYTES
+        && DM_HISTORY_PIN_ENTRY_BYTES <= DM_HISTORY_ENTRY_PAYLOAD_BYTES
 );
 
 /// A history log's random id; a changed id tells a sibling to restart its
@@ -238,6 +244,9 @@ impl DmHistoryEntryKind {
     pub const REACTION: Self = Self(6);
     /// #182: a friend device's local share decision. Even, so an older sibling skips it.
     pub const SHARE_DECISION: Self = Self(8);
+    /// #142: a DM pin or unpin. Even, so an older sibling keeps the row's
+    /// payload as received and moves its cursor past it.
+    pub const PIN: Self = Self(10);
 
     #[must_use]
     pub const fn code(self) -> u16 {
@@ -247,7 +256,7 @@ impl DmHistoryEntryKind {
     /// Whether this build knows the kind.
     #[must_use]
     pub const fn is_known(self) -> bool {
-        matches!(self.0, 1..=3 | 5 | 6 | 8)
+        matches!(self.0, 1..=3 | 5 | 6 | 8 | 10)
     }
 }
 
@@ -301,6 +310,9 @@ impl DmHistoryEntry {
                 DmHistoryEntryKind::SHARE_DECISION,
                 encode_canonical_body(body)?,
             ),
+            DecodedDmHistoryEntry::Pin(body) => {
+                (DmHistoryEntryKind::PIN, encode_canonical_body(body)?)
+            }
         };
         let actual = payload.len();
         Ok(Self {
@@ -338,6 +350,9 @@ impl DmHistoryEntry {
             DmHistoryEntryKind::SHARE_DECISION => {
                 decode_canonical_body(payload).map(DecodedDmHistoryEntry::ShareDecision)
             }
+            DmHistoryEntryKind::PIN => {
+                decode_canonical_body(payload).map(DecodedDmHistoryEntry::Pin)
+            }
             kind => Err(CanonicalWireError::Unknown(UnknownPart::Kind(kind.code()))),
         }
     }
@@ -363,6 +378,7 @@ pub enum DecodedDmHistoryEntry {
     Delete(DmHistoryDelete),
     Read(DmHistoryRead),
     Reaction(DmHistoryReaction),
+    Pin(DmHistoryPin),
     /// #182: a friend device's local share decision, never sent to the requester.
     ShareDecision(DmHistoryShareDecision),
 }
@@ -387,6 +403,35 @@ impl DmHistoryReaction {
             || self.target == self.reaction_delivery_id
             || self.reacted_at_ms == 0
             || crate::channel_reaction::validate_reaction_emoji(self.emoji.as_str()).is_err()
+        {
+            return Err(DmHistoryShapeError::InvalidEntry);
+        }
+        Ok(())
+    }
+}
+
+/// #142: one account's pin or unpin of one DM, as its own devices replay it.
+/// `pin_delivery_id` is the pin packet's delivery id, the second half of the
+/// `(changed_at_ms, pin_delivery_id)` order that decides the register.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmHistoryPin {
+    pub target: DeliveryId,
+    /// The delivery id of the pin packet itself.
+    pub pin_delivery_id: DeliveryId,
+    /// Who pinned or unpinned: this account or the peer.
+    pub actor: AccountId,
+    pub pinned: bool,
+    pub changed_at_ms: u64,
+    pub ext: OpaqueExtensions,
+}
+
+impl DmHistoryPin {
+    pub fn validate_shape(&self) -> Result<(), DmHistoryShapeError> {
+        if all_zero(self.target.as_bytes())
+            || all_zero(self.pin_delivery_id.as_bytes())
+            || all_zero(self.actor.as_bytes())
+            || self.target == self.pin_delivery_id
+            || self.changed_at_ms == 0
         {
             return Err(DmHistoryShapeError::InvalidEntry);
         }
@@ -564,6 +609,13 @@ canonical_body!(
     "dm-history-reaction-v1",
     DM_HISTORY_REACTION_ENTRY_BYTES,
     DmHistoryReaction::validate_shape;
+    ext = SMALL_EXTENSION_BYTES
+);
+canonical_body!(
+    DmHistoryPin,
+    "dm-history-pin-v1",
+    DM_HISTORY_PIN_ENTRY_BYTES,
+    DmHistoryPin::validate_shape;
     ext = SMALL_EXTENSION_BYTES
 );
 canonical_body!(

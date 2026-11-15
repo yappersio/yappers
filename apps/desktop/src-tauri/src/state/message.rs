@@ -4,13 +4,13 @@ use hub_app::{
     ConversationAroundPage, ConversationHistoryPage, ConversationMessage, ConversationPlaceholder,
     ConversationReply, ConversationReplyState, MessageHistoryError,
 };
-use hub_crypto::LocalMessageDirection;
+use hub_crypto::{LocalMessageDirection, OsEntropy};
 use serde::Serialize;
 
 use super::dm_attachments::{DmAttachmentSnapshot, DmAttachmentTransfers};
 use super::{
-    DesktopState, DesktopStateError, StartupAccount, encode_id, packet::PacketDeliveryResponse,
-    parse_account_id, parse_delivery_id,
+    DesktopState, DesktopStateError, StartupAccount, encode_id, now_ms,
+    packet::PacketDeliveryResponse, parse_account_id, parse_delivery_id,
 };
 
 const CONVERSATION_PAGE_MESSAGES: usize = 50;
@@ -145,6 +145,24 @@ struct ConversationMessageSnapshot {
     reply_to: Option<ConversationReplySnapshot>,
     attachments: Vec<DmAttachmentSnapshot>,
     reactions: Vec<ConversationReactionSnapshot>,
+    /// #142: whether the shared register pins this DM; sent only when true.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pinned: bool,
+    /// #142: on a pinned-list row, when the newest pin action was stamped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pinned_at_ms: Option<u64>,
+    /// #142: on a pinned-list row, whether this account made that action.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pinned_by_me: Option<bool>,
+}
+
+/// #142: one page of a conversation's shared pinned list, newest change
+/// first.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectPinnedMessagesResponse {
+    messages: Vec<ConversationMessageSnapshot>,
+    next_cursor: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -443,6 +461,104 @@ impl DesktopState {
         self.send_packet_for_request(peer, draft, None).await
     }
 
+    /// #142: pins or unpins one DM of the conversation. A target this device
+    /// does not hold is `dm_pin_target_missing`; one already in the asked
+    /// state changes nothing and queues nothing.
+    pub async fn pin_direct_message(
+        &self,
+        peer_account_id: String,
+        delivery_id: String,
+        pinned: bool,
+    ) -> Result<(), DesktopStateError> {
+        let peer = parse_account_id(&peer_account_id)?;
+        let target = parse_delivery_id(&delivery_id)?;
+        let authored_at_ms = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
+            .await?;
+        let result = {
+            let _operation = self.operations.write().await;
+            if !self.device_binding_is_current(&binding, &device) {
+                device.lock();
+                return Err(DesktopStateError::MessageHistory);
+            }
+            let account = device.identity().account_id();
+            let result = hub_app::run_store_work(|| {
+                let authority = self
+                    .app
+                    .current_manifest_authority(account)
+                    .map_err(|_| DesktopStateError::MessageHistory)?;
+                self.app
+                    .friend_packet_authoring()
+                    .pin_direct_message(
+                        device.signing_device(),
+                        authority,
+                        peer,
+                        target,
+                        pinned,
+                        authored_at_ms,
+                        &mut OsEntropy,
+                    )
+                    .map_err(|error| match error {
+                        hub_app::FriendPacketAuthoringError::PinTargetUnavailable => {
+                            DesktopStateError::DmPinTargetMissing
+                        }
+                        _ => DesktopStateError::MessageHistory,
+                    })
+            });
+            device.lock();
+            result
+        };
+        result.map(|_| ())
+    }
+
+    /// #142: one page of the conversation's shared pinned list, newest change
+    /// first.
+    pub async fn pinned_direct_messages(
+        &self,
+        peer_account_id: String,
+        before: Option<String>,
+    ) -> Result<DirectPinnedMessagesResponse, DesktopStateError> {
+        let peer = parse_account_id(&peer_account_id)?;
+        let device = self
+            .bind_device_for_read(DesktopStateError::FriendNetworkUnavailable, || {
+                DesktopStateError::MessageHistory
+            })
+            .await?;
+        let local_account = device.identity().account_id();
+        let (messages, next_cursor) = hub_app::run_store_work(|| {
+            self.app.message_history().pinned_messages(
+                device.signing_device(),
+                local_account,
+                peer,
+                before.as_deref(),
+                CONVERSATION_PAGE_MESSAGES,
+            )
+        })
+        .map_err(|error| match error {
+            MessageHistoryError::InvalidCursor => DesktopStateError::InvalidArchiveSequence,
+            _ => DesktopStateError::MessageHistory,
+        })?;
+        let transfers = self
+            .dm_attachment_transfers
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let messages = messages
+            .into_iter()
+            .map(|pinned| {
+                let mut snapshot =
+                    ConversationMessageSnapshot::new(pinned.message, &transfers, local_account);
+                snapshot.pinned_at_ms = Some(pinned.pinned_at_ms);
+                snapshot.pinned_by_me = Some(pinned.pinned_by_me);
+                snapshot
+            })
+            .collect();
+        Ok(DirectPinnedMessagesResponse {
+            messages,
+            next_cursor,
+        })
+    }
+
     /// P-MULTI-DEVICE-DM, D4: edits the local account's own DM delivered as
     /// `delivery_id` in the conversation with `peer_account_id` to say `text`
     /// (for a DM with files, its caption), for every device of both accounts.
@@ -721,6 +837,9 @@ impl ConversationMessageSnapshot {
                 })
                 .collect(),
             reply_to: message.reply_to.map(ConversationReplySnapshot::from),
+            pinned: message.pinned,
+            pinned_at_ms: message.pinned.then_some(message.pinned_at_ms),
+            pinned_by_me: message.pinned.then_some(message.pinned_by_me),
             attachments: message
                 .attachments
                 .into_iter()
@@ -800,6 +919,9 @@ mod tests {
             reply_to,
             attachments: Vec::new(),
             reactions: Vec::new(),
+            pinned: false,
+            pinned_at_ms: 0,
+            pinned_by_me: false,
         }
     }
 
