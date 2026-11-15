@@ -96,12 +96,17 @@ async function historyRequestText(app, peerAccountId) {
   return bodyText(app);
 }
 
+async function friendsCheck(f, step) {
+  const A = await f.start("a");
+  await pendingUnless(A, "chat_lock_status", "#173", step, LOCK_LANE);
+  return friendsSetup(f, { A });
+}
+
 // -- #173 locked chats -------------------------------------------------------
 
 await check("#173", "#173 locking a DM hides it from the list", async () => {
   const f = await fixture();
-  const { A, B, C, bob, carol } = await friendsSetup(f);
-  await pendingUnless(A, "chat_lock_status", "#173", "locking a DM hides it from the list", LOCK_LANE);
+  const { A, B, C, bob, carol } = await friendsCheck(f, "locking a DM hides it from the list");
   await setAppPassword(A);
   await sendDm(B, (await snapshot(A)).account.accountId, marker("locked-row"));
   await wait(async () => (await dmTexts(A, bob.account.accountId)).length > 0,
@@ -133,8 +138,7 @@ await check("#173", "#173 locking a DM hides it from the list", async () => {
 
 await check("#173", "#173 search does not find a locked chat", async () => {
   const f = await fixture();
-  const { A, B, bob } = await friendsSetup(f);
-  await pendingUnless(A, "chat_lock_status", "#173", "search does not find a locked chat", LOCK_LANE);
+  const { A, B, bob } = await friendsCheck(f, "search does not find a locked chat");
   await setAppPassword(A);
   const secret = marker("locked-search");
   await sendDm(B, (await snapshot(A)).account.accountId, secret);
@@ -172,8 +176,7 @@ await check("#173", "#173 search does not find a locked chat", async () => {
 await check("#173", "#173 the bell shows nothing from a locked chat", async () => {
   const f = await fixture();
   const logFile = path.join(f.clients[0].runtimeDir, "notifications.jsonl");
-  const { A, B, bob } = await friendsSetup(f);
-  await pendingUnless(A, "chat_lock_status", "#173", "the bell shows nothing from a locked chat", LOCK_LANE);
+  const { A, B, bob } = await friendsCheck(f, "the bell shows nothing from a locked chat");
   await setAppPassword(A);
   await lockDm(A, bob.account.accountId);
   await closeLock(A);
@@ -215,8 +218,7 @@ await check("#173", "#173 the bell shows nothing from a locked chat", async () =
 
 await check("#173", "#173 content commands refuse while closed", async () => {
   const f = await fixture();
-  const { A, B, bob } = await friendsSetup(f);
-  await pendingUnless(A, "chat_lock_status", "#173", "content commands refuse while closed", LOCK_LANE);
+  const { A, B, bob } = await friendsCheck(f, "content commands refuse while closed");
   await setAppPassword(A);
   const sent = await sendDm(B, (await snapshot(A)).account.accountId, marker("locked-content"));
   await wait(async () => (await dmTexts(A, bob.account.accountId)).length > 0,
@@ -240,8 +242,7 @@ await check("#173", "#173 content commands refuse while closed", async () => {
 
 await check("#173", "#173 opening the session brings it back", async () => {
   const f = await fixture();
-  const { A, B, bob } = await friendsSetup(f);
-  await pendingUnless(A, "chat_lock_status", "#173", "opening the session brings it back", LOCK_LANE);
+  const { A, B, bob } = await friendsCheck(f, "opening the session brings it back");
   await setAppPassword(A);
   const secret = marker("locked-open");
   await sendDm(B, (await snapshot(A)).account.accountId, secret);
@@ -285,8 +286,7 @@ await check("#173", "#173 opening the session brings it back", async () => {
 
 await check("#173", "#173 the secret code opens from search", async () => {
   const f = await fixture();
-  const { A, B, bob } = await friendsSetup(f);
-  await pendingUnless(A, "chat_lock_status", "#173", "the secret code opens from search", LOCK_LANE);
+  const { A, B, bob } = await friendsCheck(f, "the secret code opens from search");
   await setAppPassword(A);
   const secretText = marker("locked-code-entry");
   await sendDm(B, (await snapshot(A)).account.accountId, secretText);
@@ -328,8 +328,7 @@ await check("#173", "#173 the secret code opens from search", async () => {
 
 await check("#173", "#173 the app lock closes the session", async () => {
   const f = await fixture();
-  const { A, B, bob } = await friendsSetup(f);
-  await pendingUnless(A, "chat_lock_status", "#173", "the app lock closes the session", LOCK_LANE);
+  const { A, B, bob } = await friendsCheck(f, "the app lock closes the session");
   await setAppPassword(A);
   await sendDm(B, (await snapshot(A)).account.accountId, marker("app-lock"));
   await wait(async () => (await dmTexts(A, bob.account.accountId)).length > 0,
@@ -350,8 +349,7 @@ await check("#173", "#173 the app lock closes the session", async () => {
 
 await check("#173", "#173 a restart keeps the chat locked", async () => {
   const f = await fixture();
-  const { A, B, bob } = await friendsSetup(f);
-  await pendingUnless(A, "chat_lock_status", "#173", "a restart keeps the chat locked", LOCK_LANE);
+  const { A, B, bob } = await friendsCheck(f, "a restart keeps the chat locked");
   await setAppPassword(A);
   await sendDm(B, (await snapshot(A)).account.accountId, marker("restart-locked"));
   await wait(async () => (await dmTexts(A, bob.account.accountId)).length > 0,
@@ -379,8 +377,8 @@ await check("#173", "#173 a restart keeps the chat locked", async () => {
 
 // -- #182 history re-request -------------------------------------------------
 
-async function restoredSetup(f, { bulk = 0 } = {}) {
-  const A = await f.start("a");
+async function restoredSetup(f, { bulk = 0, A: existingA = null } = {}) {
+  const A = existingA ?? await f.start("a");
   const B = await f.start("b");
   const C = await f.start("c");
   const alice = await createAccount(A, "Alice");
@@ -417,10 +415,15 @@ async function restoredSetup(f, { bulk = 0 } = {}) {
   return { A, B, C, R, alice, bob, carol, mb, mc };
 }
 
+async function historyCheck(f, step, options = {}) {
+  const A = await f.start("a");
+  await pendingUnless(A, "dm_history_share_state", "#182", step, HISTORY_LANE);
+  return restoredSetup(f, { A, ...options });
+}
+
 await check("#182", "#182 the restored device asks and the friend sees one request", async () => {
   const f = await fixture(["a", "b", "c", "d"]);
-  const { B, R, bob } = await restoredSetup(f);
-  await pendingUnless(R, "dm_history_share_state", "#182", "the restored device asks and the friend sees one request", HISTORY_LANE);
+  const { B, R, bob } = await historyCheck(f, "the restored device asks and the friend sees one request");
   const outgoing = await invoke(R, "dm_history_share_ask", {
     peerAccountId: bob.account.accountId,
     days: 30,
@@ -447,8 +450,7 @@ await check("#182", "#182 the restored device asks and the friend sees one reque
 
 await check("#182", "#182 nothing moves before approval", async () => {
   const f = await fixture(["a", "b", "c", "d"]);
-  const { R, bob, mb } = await restoredSetup(f);
-  await pendingUnless(R, "dm_history_share_state", "#182", "nothing moves before approval", HISTORY_LANE);
+  const { R, bob, mb } = await historyCheck(f, "nothing moves before approval");
   await invoke(R, "dm_history_share_ask", { peerAccountId: bob.account.accountId, days: 30 });
   await R.page.waitForTimeout(2_000);
   const state = await invoke(R, "dm_history_share_state", { peerAccountId: bob.account.accountId });
@@ -461,8 +463,7 @@ await check("#182", "#182 nothing moves before approval", async () => {
 
 await check("#182", "#182 after approval only that DM's history arrives", async () => {
   const f = await fixture(["a", "b", "c", "d"]);
-  const { R, B, bob, carol, mb, mc } = await restoredSetup(f);
-  await pendingUnless(R, "dm_history_share_state", "#182", "after approval only that DM's history arrives", HISTORY_LANE);
+  const { R, B, bob, carol, mb, mc } = await historyCheck(f, "after approval only that DM's history arrives");
   const asked = await invoke(R, "dm_history_share_ask", {
     peerAccountId: bob.account.accountId,
     days: 30,
@@ -504,8 +505,7 @@ await check("#182", "#182 after approval only that DM's history arrives", async 
 
 await check("#182", "#182 a decline gives nothing and can be asked again later", async () => {
   const f = await fixture(["a", "b", "c", "d"]);
-  const { R, C, carol, mc } = await restoredSetup(f);
-  await pendingUnless(R, "dm_history_share_state", "#182", "a decline gives nothing and can be asked again later", HISTORY_LANE);
+  const { R, C, carol, mc } = await historyCheck(f, "a decline gives nothing and can be asked again later");
   const asked = await invoke(R, "dm_history_share_ask", {
     peerAccountId: carol.account.accountId,
     days: 30,
@@ -538,10 +538,9 @@ await check("#182", "#182 a decline gives nothing and can be asked again later",
 
 await check("#182", "#182 a device that was not restored cannot use it", async () => {
   const f = await fixture(["a", "b", "c", "d", "e"]);
-  const { R, B, bob } = await restoredSetup(f);
-  await pendingUnless(R, "dm_history_share_state", "#182", "a device that was not restored cannot use it", HISTORY_LANE);
+  const { R, B, bob } = await historyCheck(f, "a device that was not restored cannot use it");
   await f.stop("c");
-  const D = await f.start("d");
+  const D = await f.start("e");
   await pairDevice(R, D);
   await wait(async () => (await snapshot(D)).account.state === "ready",
     "the paired device did not become ready", 120_000);
@@ -570,8 +569,7 @@ await check("#182", "#182 a device that was not restored cannot use it", async (
 
 await check("#182", "#182 stop ends a running share", async () => {
   const f = await fixture(["a", "b", "c", "d"]);
-  const { R, B, bob, mb } = await restoredSetup(f, { bulk: 400 });
-  await pendingUnless(R, "dm_history_share_state", "#182", "stop ends a running share", HISTORY_LANE);
+  const { R, B, bob, mb } = await historyCheck(f, "stop ends a running share", { bulk: 400 });
   await invoke(R, "dm_history_share_ask", { peerAccountId: bob.account.accountId, days: 30 });
   const stoppedRequesterId = (await snapshot(R)).account.accountId;
   const pending = await wait(async () => (await invoke(B, "dm_history_share_pending"))
@@ -618,8 +616,13 @@ await check("#182", "#182 stop ends a running share", async () => {
 
 // -- #142 DM pins ------------------------------------------------------------
 
-async function pinnedSetup(f) {
+async function pinsCheck(f, step) {
   const A = await f.start("a");
+  await pendingUnless(A, "pinned_direct_messages", "#142", step, PIN_LANE);
+  return pinnedSetup(f, { A });
+}
+async function pinnedSetup(f, { A: existingA = null } = {}) {
+  const A = existingA ?? await f.start("a");
   const B = await f.start("b");
   const A2 = await f.start("c");
   const alice = await createAccount(A, "Alice");
@@ -650,8 +653,7 @@ async function pinSurface(app, peerAccountId) {
 
 await check("#142", "#142 either side pins and the other sees it", async () => {
   const f = await fixture();
-  const { A, B, A2, bob, message } = await pinnedSetup(f);
-  await pendingUnless(A, "pinned_direct_messages", "#142", "either side pins and the other sees it", PIN_LANE);
+  const { A, B, A2, bob, message } = await pinsCheck(f, "either side pins and the other sees it");
   await pin(A, bob.account.accountId, message.deliveryId, true);
   for (const app of [A, B, A2]) {
     const rows = await wait(async () => {
@@ -674,8 +676,7 @@ await check("#142", "#142 either side pins and the other sees it", async () => {
 
 await check("#142", "#142 either side unpins the other's pin", async () => {
   const f = await fixture();
-  const { A, B, A2, bob, message } = await pinnedSetup(f);
-  await pendingUnless(A, "pinned_direct_messages", "#142", "either side unpins the other's pin", PIN_LANE);
+  const { A, B, A2, bob, message } = await pinsCheck(f, "either side unpins the other's pin");
   await pin(A, bob.account.accountId, message.deliveryId, true);
   await pin(B, bob.account.accountId, message.deliveryId, false);
   for (const app of [A, B, A2]) {
@@ -690,8 +691,7 @@ await check("#142", "#142 either side unpins the other's pin", async () => {
 
 await check("#142", "#142 pinning twice changes nothing", async () => {
   const f = await fixture();
-  const { A, bob, message } = await pinnedSetup(f);
-  await pendingUnless(A, "pinned_direct_messages", "#142", "pinning twice changes nothing", PIN_LANE);
+  const { A, bob, message } = await pinsCheck(f, "pinning twice changes nothing");
   await pin(A, bob.account.accountId, message.deliveryId, true);
   await pin(A, bob.account.accountId, message.deliveryId, true);
   const rows = await pinned(A, bob.account.accountId);
@@ -702,8 +702,7 @@ await check("#142", "#142 pinning twice changes nothing", async () => {
 
 await check("#142", "#142 a pin made while the peer is offline arrives", async () => {
   const f = await fixture();
-  const { A, B, bob, message } = await pinnedSetup(f);
-  await pendingUnless(A, "pinned_direct_messages", "#142", "a pin made while the peer is offline arrives", PIN_LANE);
+  const { A, B, bob, message } = await pinsCheck(f, "a pin made while the peer is offline arrives");
   await f.stop("b");
   await pin(A, bob.account.accountId, message.deliveryId, true);
   const B2 = await f.start("b");
@@ -718,8 +717,7 @@ await check("#142", "#142 a pin made while the peer is offline arrives", async (
 
 await check("#142", "#142 deleting a message removes its pin", async () => {
   const f = await fixture();
-  const { A, bob, message } = await pinnedSetup(f);
-  await pendingUnless(A, "pinned_direct_messages", "#142", "deleting a message removes its pin", PIN_LANE);
+  const { A, bob, message } = await pinsCheck(f, "deleting a message removes its pin");
   await pin(A, bob.account.accountId, message.deliveryId, true);
   await invoke(A, "delete_direct_message", {
     peerAccountId: bob.account.accountId,
@@ -735,8 +733,7 @@ await check("#142", "#142 deleting a message removes its pin", async () => {
 
 await check("#142", "#142 a pin of a missing message is refused", async () => {
   const f = await fixture();
-  const { A, bob } = await pinnedSetup(f);
-  await pendingUnless(A, "pinned_direct_messages", "#142", "a pin of a missing message is refused", PIN_LANE);
+  const { A, bob } = await pinsCheck(f, "a pin of a missing message is refused");
   const missing = "00".repeat(16);
   const refused = await tryInvoke(A, "pin_direct_message", {
     peerAccountId: bob.account.accountId,
@@ -751,8 +748,7 @@ await check("#142", "#142 a pin of a missing message is refused", async () => {
 
 await check("#142", "#142 pins survive a restart", async () => {
   const f = await fixture();
-  const { A, bob, message } = await pinnedSetup(f);
-  await pendingUnless(A, "pinned_direct_messages", "#142", "pins survive a restart", PIN_LANE);
+  const { A, bob, message } = await pinsCheck(f, "pins survive a restart");
   await pin(A, bob.account.accountId, message.deliveryId, true);
   await f.stop("a");
   const again = await f.start("a");

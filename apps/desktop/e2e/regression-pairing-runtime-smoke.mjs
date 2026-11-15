@@ -92,8 +92,8 @@ await check("T49", "T49 both devices show the same words", async () => {
   const f = await fixture(["a", "b"]);
   const A1 = await f.start("a");
   const A2 = await f.start("b");
-  await createAccount(A1, "Alice");
   await pendingUnless(A2, "answer_pairing_words", "T49", "both devices show the same words", T49_LANE);
+  await createAccount(A1, "Alice");
   const devicesBefore = (await snapshot(A1)).account.devices.items.length;
   await startForwardPairing(A1, A2);
   const [approverWords, joinerWords] = await Promise.all([
@@ -118,8 +118,8 @@ await check("T49", "T49 a word mismatch is refused", async () => {
   const f = await fixture(["a", "b"]);
   const A1 = await f.start("a");
   const A2 = await f.start("b");
-  await createAccount(A1, "Alice");
   await pendingUnless(A2, "answer_pairing_words", "T49", "a word mismatch is refused", T49_LANE);
+  await createAccount(A1, "Alice");
   const devicesBefore = (await snapshot(A1)).account.devices.items.length;
 
   await startForwardPairing(A1, A2);
@@ -180,13 +180,13 @@ await check("T49", "T49 matching words complete the pairing", async () => {
   const A1 = await f.start("a");
   const A2 = await f.start("b");
   const B = await f.start("c");
+  await pendingUnless(A2, "answer_pairing_words", "T49", "matching words complete the pairing", T49_LANE);
   await createAccount(A1, "Alice");
   const bob = await createAccount(B, "Bob");
   await friend(A1, B);
   await sendDm(A1, bob.account.accountId, "before pairing marker");
   await wait(async () => (await dmTexts(B, (await snapshot(A1)).account.accountId))
     .includes("before pairing marker"), "the pre-pairing DM did not arrive");
-  await pendingUnless(A2, "answer_pairing_words", "T49", "matching words complete the pairing", T49_LANE);
   await startForwardPairing(A1, A2);
   const [approverWords, joinerWords] = await Promise.all([
     comparingWords(A1, "approver"),
@@ -219,9 +219,9 @@ await check("T49/DEV-03", "T49/DEV-03 an unrelated approver is refused", async (
   const A1 = await f.start("a");
   const A2 = await f.start("b");
   const B = await f.start("c");
+  await pendingUnless(A2, "answer_pairing_words", "T49/DEV-03", "an unrelated approver is refused", T49_LANE);
   await createAccount(A1, "Alice");
   const bob = await createAccount(B, "Bob");
-  await pendingUnless(A2, "answer_pairing_words", "T49/DEV-03", "an unrelated approver is refused", T49_LANE);
   const bDevicesBefore = (await snapshot(B)).account.devices.items.length;
   const { pairing_code: code } = await startForwardPairing(A1, A2);
   assert.ok(code, "the joiner never showed a code");
@@ -259,8 +259,8 @@ await check("#79", "#79 the existing device shows the code and the new device jo
   const f = await fixture(["a", "b"]);
   const A1 = await f.start("a");
   const A2 = await f.start("b");
-  await createAccount(A1, "Alice");
   await pendingUnless(A1, "show_pairing_code", "#79", "the existing device shows the code and the new device joins", REVERSE_LANE);
+  await createAccount(A1, "Alice");
   const { code } = await startReversePairing(A1, A2);
   const [approverWords, joinerWords] = await Promise.all([
     comparingWords(A1, "approver"),
@@ -290,8 +290,8 @@ await check("#79", "#79 a mismatch in reverse mode adds nothing", async () => {
   const f = await fixture(["a", "b"]);
   const A1 = await f.start("a");
   const A2 = await f.start("b");
-  await createAccount(A1, "Alice");
   await pendingUnless(A1, "show_pairing_code", "#79", "a mismatch in reverse mode adds nothing", REVERSE_LANE);
+  await createAccount(A1, "Alice");
   const devicesBefore = (await snapshot(A1)).account.devices.items.length;
   await startReversePairing(A1, A2);
   await Promise.all([comparingWords(A1, "approver"), comparingWords(A2, "joiner")]);
@@ -317,8 +317,8 @@ await check("#79", "#79 a second scanner stops the session", async () => {
   const A1 = await f.start("a");
   const A2 = await f.start("b");
   const X = await f.start("c");
-  await createAccount(A1, "Alice");
   await pendingUnless(A1, "show_pairing_code", "#79", "a second scanner stops the session", REVERSE_LANE);
+  await createAccount(A1, "Alice");
   const devicesBefore = (await snapshot(A1)).account.devices.items.length;
   const { code } = await startReversePairing(A1, A2);
   await Promise.all([comparingWords(A1, "approver"), comparingWords(A2, "joiner")]);
@@ -349,8 +349,8 @@ await check("#79", "#79 a cancelled code no longer works", async () => {
   const f = await fixture(["a", "b"]);
   const A1 = await f.start("a");
   const A2 = await f.start("b");
-  await createAccount(A1, "Alice");
   await pendingUnless(A1, "show_pairing_code", "#79", "a cancelled code no longer works", REVERSE_LANE);
+  await createAccount(A1, "Alice");
   const shown = await showReverseCode(A1);
   await invoke(A1, "cancel_pairing_code", {
     sessionId: shown.session_id ?? shown.sessionId,
@@ -379,8 +379,8 @@ await check("#79", "#79 a code is single use", async () => {
   const A1 = await f.start("a");
   const A2 = await f.start("b");
   const X = await f.start("c");
-  await createAccount(A1, "Alice");
   await pendingUnless(A1, "show_pairing_code", "#79", "a code is single use", REVERSE_LANE);
+  await createAccount(A1, "Alice");
   const { code } = await startReversePairing(A1, A2);
   await Promise.all([comparingWords(A1, "approver"), comparingWords(A2, "joiner")]);
   await invoke(A1, "answer_pairing_words", {

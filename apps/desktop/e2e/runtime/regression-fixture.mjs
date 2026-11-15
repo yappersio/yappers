@@ -167,7 +167,8 @@ export function createRegressionFixture({ prefix, executable, chromium, log }) {
     return { account, words: words.join(" ") };
   }
   async function fixture(ids = ["a", "b", "c"]) {
-    assert.ok(ids.length <= 4, "a regression check holds at most four clients");
+    assert.ok(ids.length <= 5, "the harness prepares at most five client directories");
+    assert.ok(ids.length >= 1, "a regression check needs a client");
     // The harness prepares at least three client directories; a check starts
     // only the ones it names, so the spare slots cost nothing.
     const prepared = [...ids];

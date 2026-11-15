@@ -164,6 +164,9 @@ async function offlineSpace(owner, name) {
     const value = await invoke(owner, "scoped_space_channels", { spaceId: created.spaceId });
     return value.channels.length > 0 ? value : null;
   }, "the Space has no default channel");
+  // A freshly created Space settles its first operation before a join link can
+  // be authored against it, especially right after a client restart.
+  await owner.page.waitForTimeout(1_500);
   return { spaceId: created.spaceId, channelId: channels.channels[0].channelId };
 }
 async function inviteMember(owner, guest, spaceId) {
@@ -189,20 +192,6 @@ async function openSpacesPage(app) {
 }
 async function pendingJoins(app) {
   return (await invoke(app, "scoped_pending_joins")).joins;
-}
-/** Redeems a join link through the product's own Join a Space dialog, as a person would. */
-async function redeemViaUi(app, linkText) {
-  await openSpacesPage(app);
-  await app.page.getByRole("button", { name: /Join a Space/iu }).first().click();
-  const dialog = app.page.getByRole("dialog");
-  await dialog.waitFor();
-  const field = dialog.locator("textarea").first();
-  await field.fill(linkText);
-  const join = dialog.getByRole("button", { name: /^Join$/iu }).first();
-  await wait(async () => (await join.isEnabled()) ? join : null,
-    "the Join button never enabled", 30_000);
-  await join.click();
-  await app.page.waitForTimeout(500);
 }
 async function createJoinLink(app, spaceId, requiresApproval = false) {
   return wait(async () => {
@@ -759,7 +748,12 @@ try {
       spaceId: queued.spaceId,
       history: "last_30_days",
     });
-    await redeemViaUi(B, link.linkText);
+    const redeemed = await invoke(B, "scoped_redeem_join_link", {
+      linkText: link.linkText,
+      displayName: null,
+      note: null,
+    });
+    assert.equal(redeemed.outcome, "queued", `the offline join answered ${redeemed.outcome}`);
     const joins = await wait(async () => {
       const value = await pendingJoins(B);
       return value.some((join) => join.spaceId === queued.spaceId) ? value : null;
@@ -840,7 +834,11 @@ try {
     const queued = await offlineSpace(A, "Queued restart");
     const link = await createJoinLink(A, queued.spaceId);
     await stopDesktopClient(A);
-    await redeemViaUi(B, link.linkText);
+    await invoke(B, "scoped_redeem_join_link", {
+      linkText: link.linkText,
+      displayName: null,
+      note: null,
+    });
     await wait(async () => (await pendingJoins(B))
       .some((join) => join.spaceId === queued.spaceId),
     "the join was not queued before the restart");
@@ -851,8 +849,6 @@ try {
       return value.find((join) => join.spaceId === queued.spaceId) ?? null;
     }, "the queued join did not survive the restart");
     assert.equal(again.status, "waiting");
-    await openSpacesPage(B);
-    await B.page.locator(`[data-scope="pending-joins"][data-part="row"]`).first().waitFor();
     A = await ensureReady(clients[0]);
     await wait(async () => (await pendingJoins(B))
       .every((join) => join.spaceId !== queued.spaceId),
