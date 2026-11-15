@@ -37,9 +37,66 @@ pub type AccountCheckpointCoveredHeads =
 /// only. Bit `index % 8` of byte `index / 8` marks covered head `index`, least-significant bit
 /// first. A checkpoint covers at most [`ACCOUNT_CHECKPOINT_COVERED_HEADS`] heads, so the bitmap
 /// marks every one of them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AccountCheckpointProofOnlyHeads([u8; ACCOUNT_CHECKPOINT_PROOF_ONLY_BITMAP_BYTES]);
+
+impl Default for AccountCheckpointProofOnlyHeads {
+    fn default() -> Self {
+        Self([0; ACCOUNT_CHECKPOINT_PROOF_ONLY_BITMAP_BYTES])
+    }
+}
+
+impl Serialize for AccountCheckpointProofOnlyHeads {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeTuple;
+        let mut tuple = serializer.serialize_tuple(ACCOUNT_CHECKPOINT_PROOF_ONLY_BITMAP_BYTES)?;
+        for byte in self.0 {
+            tuple.serialize_element(&byte)?;
+        }
+        tuple.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for AccountCheckpointProofOnlyHeads {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct BitmapVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for BitmapVisitor {
+            type Value = [u8; ACCOUNT_CHECKPOINT_PROOF_ONLY_BITMAP_BYTES];
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(
+                    formatter,
+                    "{} proof-only bitmap bytes",
+                    ACCOUNT_CHECKPOINT_PROOF_ONLY_BITMAP_BYTES
+                )
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                let mut bytes = [0_u8; ACCOUNT_CHECKPOINT_PROOF_ONLY_BITMAP_BYTES];
+                for (index, byte) in bytes.iter_mut().enumerate() {
+                    *byte = seq.next_element()?.ok_or_else(|| {
+                        serde::de::Error::invalid_length(index, &"a full proof-only bitmap")
+                    })?;
+                }
+                Ok(bytes)
+            }
+        }
+
+        deserializer
+            .deserialize_tuple(ACCOUNT_CHECKPOINT_PROOF_ONLY_BITMAP_BYTES, BitmapVisitor)
+            .map(Self)
+    }
+}
 
 impl AccountCheckpointProofOnlyHeads {
     /// Marks `index`; returns false when the index is past the bitmap.
