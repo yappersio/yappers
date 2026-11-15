@@ -487,18 +487,24 @@ pub(crate) fn record_first_seen_in_write(
             table.insert(key.as_slice(), value.as_slice())?;
         }
     }
-    let stale = table
-        .range(prefix.as_slice()..)?
-        .filter_map(|row| row.ok())
-        .map(|(key, _)| key.value().to_vec())
-        .filter(|key| key.starts_with(prefix.as_slice()) && key.as_slice() != sentinel.as_slice())
-        .filter(|key| {
-            let Some((device_id, generation)) = decode_first_seen_key_tail(key) else {
-                return false;
-            };
-            !present.contains(&(device_id, generation))
-        })
-        .collect::<Vec<_>>();
+    // Stop exactly at the end of this contact's prefix instead of walking every later row, and
+    // propagate a table read error instead of silently treating the row as absent.
+    let mut end = prefix.to_vec();
+    end.resize(FIRST_SEEN_KEY_BYTES, 0xff);
+    let mut stale = Vec::new();
+    for row in table.range(prefix.as_slice()..=end.as_slice())? {
+        let (key, _) = row?;
+        let key = key.value().to_vec();
+        if key.as_slice() == sentinel.as_slice() {
+            continue;
+        }
+        let Some((device_id, generation)) = decode_first_seen_key_tail(&key) else {
+            continue;
+        };
+        if !present.contains(&(device_id, generation)) {
+            stale.push(key);
+        }
+    }
     for key in stale {
         table.remove(key.as_slice())?;
     }

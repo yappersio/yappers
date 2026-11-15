@@ -1713,6 +1713,52 @@ async fn a_decline_writes_its_row_and_decision_together() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_grant_for_another_device_needs_the_matching_generation() {
+    let requesters = account(REQUESTER_WORDS, &[63, 64]).await;
+    let local = &requesters[0];
+    let other = &requesters[1];
+    let friend = account(FRIEND_WORDS, &[65]).await.pop().unwrap();
+    let now = now_ms();
+    let grant = friend
+        .device
+        .sign_dm_history_share_grant(DmHistoryShareGrantUnsigned {
+            version: WireVersion::new(),
+            grant_id: [0x8e; 16],
+            owner_account_id: friend.account,
+            signer_device_id: friend.device.device_id(),
+            signer_device_generation: friend.device.generation(),
+            requester_account_id: local.account,
+            requester_device_id: other.device.device_id(),
+            requester_device_generation: other.device.generation() + 1,
+            since_ms: 0,
+            until_ms: now,
+            issued_at_ms: now,
+            expires_at_ms: now + DM_HISTORY_SHARE_GRANT_LIFETIME_MS,
+            ext: Default::default(),
+        })
+        .unwrap();
+    let plaintext = encode_canonical_body(&DmHistoryShareGrantPacket {
+        version: WireVersion::new(),
+        grant,
+        estimated_entries: 0,
+        ext: Default::default(),
+    })
+    .unwrap();
+    let outcome = super::receive_grant(
+        &local.app,
+        local.account,
+        local.device.device_id(),
+        local.device.generation(),
+        friend.account,
+        friend.authority().manifest(),
+        &plaintext,
+        now,
+    )
+    .unwrap();
+    assert_eq!(outcome, super::GrantOutcome::Dropped);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unanswered_ask_expires_after_seven_days_and_no_longer_refuses() {
     let requester = account(REQUESTER_WORDS, &[61]).await.pop().unwrap();
     let friend = account(FRIEND_WORDS, &[62]).await.pop().unwrap();

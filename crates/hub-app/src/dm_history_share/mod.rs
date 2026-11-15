@@ -189,7 +189,10 @@ pub(crate) fn receive_grant(
         .active_devices
         .as_slice()
         .iter()
-        .any(|device| device.device_id == grant.requester_device_id);
+        .any(|device| {
+            device.device_id == grant.requester_device_id
+                && device.device_generation == grant.requester_device_generation
+        });
     Ok(if named_here {
         GrantOutcome::ElsewhereDevice(grant.requester_device_id)
     } else {
