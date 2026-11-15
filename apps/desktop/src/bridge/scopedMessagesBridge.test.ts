@@ -59,7 +59,7 @@ describe("scopedChannelMessages", () => {
   });
 
   it("passes before/limit through and returns the parsed page", async () => {
-    vi.mocked(invoke).mockResolvedValue({ messages: [message], nextCursor: CURSOR });
+    vi.mocked(invoke).mockResolvedValue({ messages: [message], nextCursor: CURSOR, locked: false });
     const response = await scopedChannelMessages(SPACE_ID, CHANNEL_ID, CURSOR, 16);
     expect(invoke).toHaveBeenCalledWith("scoped_channel_messages", {
       spaceId: SPACE_ID,
@@ -67,11 +67,11 @@ describe("scopedChannelMessages", () => {
       before: CURSOR,
       limit: 16,
     });
-    expect(response).toEqual({ messages: [message], nextCursor: CURSOR });
+    expect(response).toEqual({ messages: [message], nextCursor: CURSOR, locked: false });
   });
 
   it("accepts a null before and a null nextCursor (the last page)", async () => {
-    vi.mocked(invoke).mockResolvedValue({ messages: [message], nextCursor: null });
+    vi.mocked(invoke).mockResolvedValue({ messages: [message], nextCursor: null, locked: false });
     const response = await scopedChannelMessages(SPACE_ID, CHANNEL_ID, null, 16);
     expect(invoke).toHaveBeenCalledWith("scoped_channel_messages", {
       spaceId: SPACE_ID,
@@ -204,6 +204,7 @@ describe("scopedChannelMessagesAround", () => {
       messages: [reply, message],
       nextCursor: CURSOR,
       hasNewer: true,
+      locked: false,
     });
     const response = await scopedChannelMessagesAround(SPACE_ID, CHANNEL_ID, OPERATION_ID, 50);
     expect(invoke).toHaveBeenCalledWith("scoped_channel_messages_around", {
@@ -212,7 +213,7 @@ describe("scopedChannelMessagesAround", () => {
       createOperationId: OPERATION_ID,
       limit: 50,
     });
-    expect(response).toEqual({ messages: [reply, message], nextCursor: CURSOR, hasNewer: true });
+    expect(response).toEqual({ messages: [reply, message], nextCursor: CURSOR, hasNewer: true, locked: false });
   });
 
   it.each([

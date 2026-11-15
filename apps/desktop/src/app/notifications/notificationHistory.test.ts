@@ -29,13 +29,14 @@ it.each([
   const sink = createInboxDeliverySink({ accountId: "account", current: () => true,
     preferences: () => harness.preferences.getState().preferences, visualNotice: vi.fn(), locale: () => "en",
     environment: harness.deps.environment, sounds: harness.sounds, mobile: false,
-    notifier: createOsNotifier({ isPermissionGranted: async () => true, requestPermission: vi.fn(), sendNotification: showSystemNotification }) });
+    notifier: createOsNotifier(() => ({ noticeOne: "New message", noticeMany: "{count} new messages" }), { isPermissionGranted: async () => true, requestPermission: vi.fn(), sendNotification: showSystemNotification }) });
   sink(item, { toast: true, sound: null });
   for (let i = 0; i < 8; i++) await Promise.resolve();
   const copy = harness.deps.environment.copy();
   expect(invoke).toHaveBeenCalledExactlyOnceWith("show_system_notification", {
     title: copy.lockedTitle, body: copy.lockedBody, target: null,
     history: { accountId: "account", target },
+    copy: { noticeOne: "New message", noticeMany: "{count} new messages" },
   });
 });
 

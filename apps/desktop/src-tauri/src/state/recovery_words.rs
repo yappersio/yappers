@@ -14,6 +14,7 @@ impl DesktopState {
     pub async fn reveal_recovery_words<F, C>(
         &self,
         password: Option<String>,
+        presence_reason: &str,
         host_confirmation: F,
     ) -> Result<RecoveryWords, CommandError>
     where
@@ -32,6 +33,7 @@ impl DesktopState {
             .reveal_recovery_words(
                 password,
                 now_ms().map_err(CommandError::from)?,
+                presence_reason,
                 host_confirmation,
             )
             .await

@@ -31,6 +31,7 @@ export interface BackgroundCopy {
   callVideoTitleHidden: string; callBody: string; lockedTitle: string; lockedBody: string;
   /** The Android `dataSync` notice while files cross in the background. */
   transferChannel: string; transferTitle: string; transferBody: string;
+  noticeOne: string; noticeMany: string;
   /** An unnamed group's name when none of its members' names is known; resolved here, never sent. */
   untitledGroup: string;
 }

@@ -14,6 +14,7 @@ import { matchesSessionIdentity } from "../../../bridge/sessionBinding";
 import { notificationPreferencesStore } from "../../../app/notifications/notificationPreferences";
 import { soundPlayer } from "../../../app/notifications/notificationSounds";
 import { createOsNotifier } from "../../../app/notifications/osNotifier";
+import { chatLockCopy } from "../../lock/lockCopy";
 import { windowAttention } from "../../../app/notifications/windowAttention";
 import {
   listenForDmCallChanges,
@@ -73,7 +74,7 @@ function createProductionOwner(messages: () => MessageCatalog): DmCallOwner {
         return () => window.clearInterval(timer);
       },
     }),
-    notifier: createOsNotifier(),
+    notifier: createOsNotifier(chatLockCopy),
     preferences: () => notificationPreferencesStore.getState().preferences,
     attended: () => windowAttention.attended(),
     messages,

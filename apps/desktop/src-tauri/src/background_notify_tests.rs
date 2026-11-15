@@ -20,6 +20,8 @@ fn copy() -> NoticeCopy {
         transfer_channel: "File transfers".into(),
         transfer_title: "Transferring files".into(),
         transfer_body: "{count} transfers in progress".into(),
+        notice_one: "New message".into(),
+        notice_many: "{count} new messages".into(),
     }
 }
 
@@ -490,4 +492,18 @@ fn told_counts_add_up_per_conversation_and_reset_with_each_background_stay() {
     set_background(Some(2_000));
     assert_eq!(count_told("dm:count-a", 1), 1);
     set_background(None);
+}
+
+/// #173 test 5: a locked chat's background notice is the content-free one; the target survives
+/// only while the Locked chats entry is visible.
+#[test]
+fn a_chat_locked_notice_is_content_free_and_keeps_only_a_visible_target() {
+    let rules = policy();
+    let visible = chat_locked_notice(&rules, Some("{\"kind\":\"direct\"}".to_owned()), 1);
+    assert_eq!(visible.title, "Yappers");
+    assert_eq!(visible.body, "New message");
+    assert_eq!(visible.target.as_deref(), Some("{\"kind\":\"direct\"}"));
+    let hidden = chat_locked_notice(&rules, None, 3);
+    assert_eq!(hidden.body, "3 new messages");
+    assert_eq!(hidden.target, None);
 }

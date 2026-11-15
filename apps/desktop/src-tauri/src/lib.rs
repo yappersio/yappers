@@ -25,6 +25,8 @@ pub mod audio;
 mod background_notify;
 #[cfg(test)]
 mod build_guard;
+mod chat_lock_commands;
+mod chat_lock_guard;
 mod commands;
 mod composer_attachment_commands;
 mod connection_privacy_commands;
@@ -65,6 +67,7 @@ mod mailbox_commands;
 mod mobile_audio_commands;
 mod network;
 mod notification_gate_log;
+mod presence;
 mod projection;
 pub mod push_commands;
 mod received_file_safety;
@@ -117,6 +120,8 @@ mod window_bounds;
 mod window_lifecycle;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod window_lifecycle;
+#[cfg(windows)]
+mod windows_presence;
 mod windows_startup;
 #[cfg(windows)]
 mod windows_update;
@@ -437,6 +442,13 @@ pub fn run() {
                 install_ios_deep_links(app);
             }
             window_lifecycle::install(app)?;
+            #[cfg(windows)]
+            if let Some(window) = app.get_webview_window(window_lifecycle::MAIN_WINDOW_LABEL) {
+                match window.hwnd() {
+                    Ok(hwnd) => windows_presence::set_main_window(hwnd.0 as isize),
+                    Err(error) => tracing::warn!(%error, "the main window handle is unavailable for Windows Hello"),
+                }
+            }
             // Code review L2: endpoints learn of a changed Android network from native code.
             #[cfg(target_os = "android")]
             android_network::install(app.handle());
@@ -444,7 +456,8 @@ pub fn run() {
             spawn_startup_open(app.handle().clone());
             Ok(())
         })
-        .invoke_handler(app_lock_guard::guarded(tauri::generate_handler![
+        .invoke_handler(app_lock_guard::guarded(chat_lock_guard::guarded(
+            tauri::generate_handler![
             push_commands::push_settings_get,
             push_commands::push_settings_set,
             push_commands::push_token_updated,
@@ -565,6 +578,15 @@ pub fn run() {
             app_lock_commands::app_password_remove,
             app_lock_commands::app_unlock,
             app_lock_commands::app_lock,
+                chat_lock_commands::chat_lock_status,
+                chat_lock_commands::chat_lock_touch,
+                chat_lock_commands::chat_lock_open,
+                chat_lock_commands::chat_lock_open_with_code,
+                chat_lock_commands::chat_lock_close,
+                chat_lock_commands::chat_lock_set,
+                chat_lock_commands::chat_lock_set_code,
+                chat_lock_commands::chat_lock_set_entry_hidden,
+                chat_lock_commands::chat_lock_reset_code,
             app_lock_commands::lock_indicators,
             deadhand_commands::deadhand_status,
             deadhand_commands::deadhand_set_panic,
@@ -888,7 +910,8 @@ pub fn run() {
             link_preview_commands::link_previews_get,
             link_preview_commands::link_previews_set,
             link_video_window::link_video_browser_required
-        ]));
+            ],
+        )));
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder
         // The files the operating system drops on the window are the only paths a drop may add to

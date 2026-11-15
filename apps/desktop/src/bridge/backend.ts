@@ -490,6 +490,8 @@ export interface ConversationMessageSnapshot {
   pageCursor?: string;
   /** As its author last edited it (P-MULTI-DEVICE-DM, D4); a DM with files: its caption. */
   text: string;
+  /** #173: the host says this message mentions the local account; kept on a locked page. */
+  mentionsMe?: boolean;
   /** When its author last edited it, `null` for a DM never edited; absent on one still sending. */
   editedAtMs?: number | null;
   /** This device cannot open the DM: `text` and `attachments` are empty. */
@@ -542,6 +544,8 @@ export interface DmAttachmentSnapshot {
 
 export interface ConversationPageResponse {
   revision: number;
+  /** #173: the chat is locked and the Locked chats session is closed; rows carry no content. */
+  locked?: boolean;
   messages: ConversationMessageSnapshot[];
   nextBeforeSeq: string | null;
   readThroughSeq: string | null;

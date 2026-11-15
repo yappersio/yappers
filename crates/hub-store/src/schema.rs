@@ -581,3 +581,10 @@ pub(crate) const DM_FILE_REFERENCES: TableDefinition<&[u8], &[u8]> =
 
 pub(crate) const CONTENT_PIN_RECONCILIATION: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("content_pin_reconciliation");
+
+// #173: the device-local chat lock (`crate::chat_locks`). A row is the account, the target's
+// kind (1 DM, 2 room) and its id, holding when it was locked; the settings row is the account's
+// hidden-entry flag and salted secret-code hash. Never synced, backed up or exported.
+pub(crate) const CHAT_LOCKS: TableDefinition<&[u8], u64> = TableDefinition::new("chat_locks");
+pub(crate) const CHAT_LOCK_SETTINGS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("chat_lock_settings");

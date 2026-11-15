@@ -8,6 +8,7 @@
 
 import { installTauriMock } from "../product-shell-mock.mjs";
 import { createAppLockBackend, readLockParams } from "./app-lock-backend.mjs";
+import { createChatLockBackend } from "./chat-lock-backend.mjs";
 import { stagePastedPiece } from "./composer-attachments.mjs";
 import { createDeadhandBackend, readDeadhandParams } from "./deadhand-backend.mjs";
 import { applyRestoreParams, createRestoreBackend, readRestoreParams } from "./restore-backend.mjs";
@@ -112,6 +113,8 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
     emit: host.emit,
     params: readLockParams(window.location.search),
   });
+  const chatLockScenario = new URLSearchParams(window.location.search).get("scenario") ?? "";
+  const chatLock = createChatLockBackend({ emit: host.emit, scenario: chatLockScenario });
   // The deadhand pack (test round 1, T44) sits on the lock: it answers first, and hands the app
   // lock's own commands on. A wipe hides the page, as the window hides while the app restarts.
   const deadhand = createDeadhandBackend({
@@ -171,6 +174,7 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
     if (pairing.handles(command)) return pairing.invoke(command, args);
     if (deadhand.handles(command)) return deadhand.invoke(command, args);
     if (appLock.handles(command)) return appLock.invoke(command, args);
+    if (chatLock.handles(command)) return chatLock.invoke(command, args);
     if (command.startsWith("attachment_") && args.target !== undefined) {
       return args.target.kind === "directMessage"
         ? directMessages.invoke(command, args) : scoped.invoke(command, args);
@@ -180,6 +184,16 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
       : mockInvoke(command, args));
     if ((command === 'send_direct_message' || command === 'scoped_send_message' || command === 'dm_send_attachments' || command === 'scoped_send_attachments') && args.requestId) {
       pendingSends.committed(args.requestId);
+    }
+    if (command === "get_dm_summary_pages") return chatLock.applySummaryRows(result);
+    if (command === "get_conversation_page" || command === "get_conversation_page_around") {
+      return chatLock.applyConversation(args.peerAccountId, result);
+    }
+    if (command === "scoped_list_groups") return chatLock.applyGroups(result);
+    if (command === "scoped_groups_page") return { ...result, groups: chatLock.applyGroups(result.groups) };
+    if (command === "scoped_group_info") return chatLock.applyGroup(result);
+    if (command === "scoped_channel_messages" || command === "scoped_channel_messages_around") {
+      return chatLock.applyChannelPage(args.spaceId, result);
     }
     return result;
   };

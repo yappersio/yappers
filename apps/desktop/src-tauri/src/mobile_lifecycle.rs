@@ -24,6 +24,9 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
             match event {
                 tauri::WindowEvent::Suspended => {
                     state.foreground_changed(false);
+                    // #173 D5: the app going to the background closes the Locked chats session.
+                    state.chat_lock_close();
+                    crate::chat_lock_commands::emit_current(app);
                     let app = app.clone();
                     crate::crash_capture::spawn_blocking_logged(move || {
                         if let Some(state) = app.try_state::<DesktopState>() {

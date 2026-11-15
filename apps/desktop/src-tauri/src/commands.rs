@@ -47,7 +47,9 @@ pub async fn reveal_recovery_words(
     state: State<'_, DesktopState>,
 ) -> Result<hub_app::RecoveryWords, CommandError> {
     state
-        .reveal_recovery_words(password, move || confirm_reveal(app, language))
+        .reveal_recovery_words(password, language.presence_reason(), move || {
+            confirm_reveal(app, language)
+        })
         .await
 }
 
@@ -60,6 +62,14 @@ pub enum RecoveryConfirmLocale {
 }
 
 impl RecoveryConfirmLocale {
+    /// The reason a platform user-presence prompt shows.
+    const fn presence_reason(self) -> &'static str {
+        match self {
+            Self::En => "Show your account recovery words.",
+            Self::Tr => "Hesabının kurtarma kelimelerini göster.",
+        }
+    }
+
     /// Title, text, confirm button, cancel button.
     #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
     const fn copy(self) -> (&'static str, &'static str, &'static str, &'static str) {

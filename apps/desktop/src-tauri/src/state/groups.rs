@@ -32,6 +32,9 @@ pub struct GroupInfoDto {
     pub syncing: bool,
     pub archived: bool,
     pub update_required: bool,
+    /// #173: the group is locked and the Locked chats session is closed. The list hides the
+    /// row; the Locked view shows it.
+    pub locked: bool,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -86,6 +89,7 @@ impl From<hub_app::ScopedGroupInfo> for GroupInfoDto {
             syncing: info.syncing,
             archived: info.archived,
             update_required: info.update_required,
+            locked: false,
         }
     }
 }
@@ -121,13 +125,19 @@ impl DesktopState {
     pub async fn scoped_list_groups(&self) -> Result<Vec<GroupInfoDto>, DesktopStateError> {
         let _operation = self.operations.write().await;
         self.ready_account()?;
+        let blocked = self.chat_lock_blocked_targets();
         Ok(self
             .app
             .scoped_rooms()
             .list_groups()
             .map_err(map_scoped_room_error)?
             .into_iter()
-            .map(Into::into)
+            .map(|info| {
+                let target = hub_store::ChatLockTarget::room(info.room_id);
+                let mut dto = GroupInfoDto::from(info);
+                dto.locked = blocked.contains(&target);
+                dto
+            })
             .collect())
     }
     pub async fn scoped_group_info(
@@ -135,14 +145,17 @@ impl DesktopState {
         group_id: String,
     ) -> Result<GroupInfoDto, DesktopStateError> {
         let room = parse_scoped_room_id(&group_id)?;
+        let locked = self.chat_lock_blocks(hub_store::ChatLockTarget::room(room));
         let _operation = self.operations.write().await;
         self.ready_account()?;
-        Ok(self
+        let mut info: GroupInfoDto = self
             .app
             .scoped_rooms()
             .group_info(room)
             .map_err(map_scoped_room_error)?
-            .into())
+            .into();
+        info.locked = locked;
+        Ok(info)
     }
     pub async fn scoped_create_group(
         &self,
@@ -659,8 +672,17 @@ impl DesktopState {
             .scoped_rooms()
             .list_groups_page(after, limit)
             .map_err(map_scoped_room_error)?;
+        let blocked = self.chat_lock_blocked_targets();
         Ok(GroupListPageDto {
-            groups: groups.into_iter().map(Into::into).collect(),
+            groups: groups
+                .into_iter()
+                .map(|info| {
+                    let target = hub_store::ChatLockTarget::room(info.room_id);
+                    let mut dto = GroupInfoDto::from(info);
+                    dto.locked = blocked.contains(&target);
+                    dto
+                })
+                .collect(),
             next: next.map(|id| encode_id(id.as_bytes())),
         })
     }

@@ -18,6 +18,7 @@ import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import type { ScopedChannelSummary, ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import type { InvalidationScope } from "../../bridge/stateEvents";
 import { CatchUpQueue, CoalescingTimer } from "../../features/messages/catchUpQueue";
+import { chatLockIsLocked } from "../../features/chatLock/chatLockStore";
 import {
   SCOPED_SPACE_LIST_KEY,
   scopedChannelsKey,
@@ -31,7 +32,7 @@ import {
 } from "../../features/scopedSpaces/scopedTimelineAdapter";
 import { rememberBounded } from "./boundedMemory";
 import { logSuppressed } from "./notificationGateLog";
-import { detectNewChannelMessages, type ChannelSeen } from "./channelMessages";
+import { detectNewChannelMessages, RECENT_MESSAGE_MS, type ChannelSeen } from "./channelMessages";
 import { mentionsAny } from "./mentions";
 import { channelIsSilent, decideChannelMessage } from "./notificationDecision";
 import {
@@ -39,7 +40,7 @@ import {
   notificationLevelsStore,
   spaceNotificationLevel,
 } from "./notificationLevels";
-import { channelNotice } from "./notificationText";
+import { chatLockedNotice, channelNotice } from "./notificationText";
 import { readReadyAccount } from "./readAccount";
 import type { Watcher, WatcherContext } from "./watcherContext";
 
@@ -137,18 +138,32 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
     const page = await deps.fetchChannelMessages(spaceId, channelId);
     const account = readReadyAccount(deps.canonical, context.accountId);
     if (!context.active() || account === null) return;
+    // #173: a locked group's page carries no content, but its ids and times still say what is
+    // news; the notice is the content-free one.
+    const chatLocked = chatLockIsLocked(`group:${spaceId}`);
+    const nowMs = deps.environment.now();
+    const previous = seen.get(key)?.ids;
     const result = detectNewChannelMessages({
       seen: seen.get(key),
       page,
       localAccountId: context.accountId,
       blockedAuthors: scopedBlockedAuthors(account.contacts),
-      nowMs: deps.environment.now(),
+      nowMs,
     });
     rememberBounded(seen, key, result.seen, MAX_WATCHED_CHANNELS);
+    const lockedFresh = chatLocked
+      ? (previous === undefined
+          ? (page[0] !== undefined && page[0].authorAccountId !== context.accountId &&
+              !page[0].blockedAuthor && nowMs - page[0].createdAtMs <= RECENT_MESSAGE_MS ? [page[0]] : [])
+          : page.filter((message) => message.authorAccountId !== context.accountId &&
+              !message.blockedAuthor && !previous.has(message.messageId) &&
+              nowMs - message.createdAtMs <= RECENT_MESSAGE_MS))
+      : null;
+    const fresh = lockedFresh ?? result.fresh;
     // Late-synced history leaves the channel to the mention catch-up rather than counting as live.
     if (!result.late) observed();
     else logSuppressed("channelMessage", "late_history");
-    if (result.fresh.length === 0) return;
+    if (fresh.length === 0) return;
 
     const names = ownNames(spaceId, account.displayName);
     // An unnamed group goes by its members' names, as the list names it.
@@ -159,11 +174,12 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
     // Discord reply pings the author it answers. A newcomer on probation mentions nobody (6e E3).
     const mentions = (message: ScopedMessage) =>
       message.newcomer !== true &&
-      (message.roleMention === true ||
+      (message.mentionsMe === true ||
+        message.roleMention === true ||
         message.replyTo?.mentionsReader === true ||
         (message.content.kind === "available" && mentionsAny(message.content.text ?? "", names)));
     // The notice tells of the message that mentions the reader, else of the newest one.
-    const subject = result.fresh.find(mentions) ?? result.fresh[0];
+    const subject = fresh.find(mentions) ?? fresh[0];
     const mention = mentions(subject);
     // A Space's default level follows its member count (P-PRESENCE-SCALE section 4).
     await learnSpaceMemberTotal(spaceId);
@@ -186,7 +202,7 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
       return;
     }
     const members = deps.queryStore.getState().entries[scopedMembersKey(spaceId)];
-    for (const message of deps.emit ? [...result.fresh].reverse() : [subject]) {
+    for (const message of deps.emit ? [...fresh].reverse() : [subject]) {
       const messageMention = mentions(message);
       if (!messageMention && message !== subject) continue;
       if (level === "mentions" && !messageMention) continue;
@@ -214,15 +230,21 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
             )
           : { toast: false, sound: null },
         {
-          ...channelNotice(deps.environment.copy(), {
-            spaceName: groupName ?? space?.name ?? null,
-            channelName: groupName ?? channel.name,
-            // Without a known name, show the text without an id prefix.
-            sender: author.kind === "id" ? null : author.name,
-            text: scopedExcerpt(message),
-            mention: messageMention,
-            showContent: context.preferences().showContent,
-          }),
+          ...(chatLockIsLocked(`group:${spaceId}`)
+            ? chatLockedNotice(
+                deps.environment.copy(),
+                { kind: "channel", spaceId, channelId },
+                deps.environment.chatLockCopy?.(),
+              )
+            : channelNotice(deps.environment.copy(), {
+                spaceName: groupName ?? space?.name ?? null,
+                channelName: groupName ?? channel.name,
+                // Without a known name, show the text without an id prefix.
+                sender: author.kind === "id" ? null : author.name,
+                text: scopedExcerpt(message),
+                mention: messageMention,
+                showContent: context.preferences().showContent,
+              })),
           target: { kind: "channel", spaceId, channelId },
         },
         {

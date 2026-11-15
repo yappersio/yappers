@@ -93,7 +93,7 @@ function load(accountId: string, peerAccountId: string): Promise<void> {
   const captured = epoch, startedAt = freshness.begin();
   let again = false;
   dmSummaryStore.setState({ entries: { ...dmSummaryStore.getState().entries, [peerAccountId]: held ? { ...held, status: "loading" } : {
-    peerAccountId, preview: null, updatedAt: null, unread: 0, unreadPartial: true, hasHistory: false,
+    peerAccountId, locked: false, preview: null, updatedAt: null, unread: 0, unreadPartial: true, hasHistory: false,
     status: "loading", errorCode: null, revision: -1,
   } } });
   const request = summaryPage(peerAccountId).then(page => {
