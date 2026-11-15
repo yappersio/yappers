@@ -94,5 +94,6 @@ export function pairedAccount() {
     isAdmin: false,
     backupPending: false,
     pairingApproval: null,
+    pairingInvitation: null,
   };
 }

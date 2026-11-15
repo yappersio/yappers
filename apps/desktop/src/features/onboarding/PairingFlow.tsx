@@ -17,6 +17,7 @@ import type { JoinerPairingSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubStatusStage } from "../../shared/ui/overlay/HubStatusDialog";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
 import { PairingCodeDisplay } from "../../shared/ui/pairing/PairingCodeDisplay";
@@ -246,6 +247,7 @@ function WaitingPairing({
   onNewCode(): void;
 }) {
   const [otherCode, setOtherCode] = useState("");
+  const [otherCodeOpen, setOtherCodeOpen] = useState(false);
   const { messages } = useI18n();
   const copy = messages.onboarding;
 
@@ -265,8 +267,11 @@ function WaitingPairing({
         newCode={copy.refreshPairing}
         onNewCode={onNewCode}
       />
-      <details>
-        <summary>{copy.enterOtherCode}</summary>
+      <HubDisclosure
+        open={otherCodeOpen}
+        onOpenChange={setOtherCodeOpen}
+        trigger={copy.enterOtherCode}
+      >
         <HubField label={copy.enterOtherCode}>
           <HubTextArea
             value={otherCode}
@@ -282,7 +287,7 @@ function WaitingPairing({
             }}
           />
         </HubField>
-      </details>
+      </HubDisclosure>
     </OnboardingCard>
   );
 }
