@@ -339,6 +339,7 @@ export function installTauriMock(initial) {
     return {
       sessionId: "51".repeat(16),
       words: ["merge", "live", "lumber", "hard"],
+      decoys: ["acoustic", "across", "action"],
       accountId: snapshot.account.accountId,
       displayName: snapshot.account.profile?.displayName ?? null,
       expiresAtMs: Date.now() + 120_000,

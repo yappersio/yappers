@@ -193,12 +193,22 @@ function parsePairing(value: unknown): void {
 
 function parsePairingApproval(value: unknown): void {
   const approval = record(value, "Pairing approval");
-  exactKeys(approval, ["sessionId", "words", "accountId", "displayName", "expiresAtMs",
+  exactKeys(approval, ["sessionId", "words", "decoys", "accountId", "displayName", "expiresAtMs",
     "confirmed"], "Pairing approval");
   assertNonEmptyString(approval.sessionId, "Pairing approval session");
   const words = array(approval.words, "Pairing approval words");
   if (words.length !== 4) throw new BridgeValidationError("Pairing approval words length");
   words.forEach((word) => assertNonEmptyString(word, "Pairing approval word"));
+  if (approval.decoys !== null) {
+    const decoys = array(approval.decoys, "Pairing approval decoys");
+    if (decoys.length !== 3) throw new BridgeValidationError("Pairing approval decoy length");
+    decoys.forEach((word) => {
+      assertNonEmptyString(word, "Pairing approval decoy");
+      if (words.includes(word)) {
+        throw new BridgeValidationError("Pairing approval decoy repeats a word");
+      }
+    });
+  }
   assertScopedId(approval.accountId, "Pairing approval account");
   assertOptionalString(approval.displayName, "Pairing approval name");
   assertSafeCount(approval.expiresAtMs, "Pairing approval expiry");

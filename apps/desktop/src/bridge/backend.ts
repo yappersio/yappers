@@ -103,6 +103,8 @@ export interface MailboxRecovery {
 export interface PairingApprovalSnapshot {
   sessionId: string;
   words: [string, string, string, string];
+  /** D2: three same-list decoys for a code this device showed; null for a scanned code. */
+  decoys: [string, string, string] | null;
   accountId: string;
   displayName: string | null;
   expiresAtMs: number;

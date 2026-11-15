@@ -1,6 +1,9 @@
 use super::*;
 use std::path::PathBuf;
 
+#[cfg(windows)]
+mod reverse_pairing;
+
 /// #180: a removal that answered `pending` before the quit is still there after the restart,
 /// and it reports failed, never a normal active device.
 #[test]
@@ -85,6 +88,7 @@ async fn answer_pairing_words_routes_to_the_approver() {
         expires_at_ms: 0,
         confirmed: false,
         answer: Some(answer),
+        decoys: None,
     });
     state
         .answer_pairing_words(encode_id(session.as_bytes()), true)
@@ -124,6 +128,7 @@ async fn answer_pairing_words_does_not_wait_for_the_network_lock() {
         expires_at_ms: 0,
         confirmed: false,
         answer: Some(answer),
+        decoys: None,
     });
     let _network = state.network.lock().await;
     let answering = std::sync::Arc::clone(&state);

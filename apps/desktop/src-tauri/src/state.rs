@@ -403,6 +403,8 @@ pub(crate) struct ApproverComparison {
     pub(crate) expires_at_ms: u64,
     pub(crate) confirmed: bool,
     pub(crate) answer: Option<tokio::sync::oneshot::Sender<hub_app::PairingComparisonDecision>>,
+    /// D2: three same-list decoys, for a code this device showed only.
+    pub(crate) decoys: Option<[String; 3]>,
 }
 
 /// Fills the approver comparison snapshot and hands `answer_pairing_words` the decision.
@@ -411,6 +413,8 @@ pub(crate) struct DesktopComparisonGate {
     revision: Arc<AtomicU64>,
     app: Arc<HubApp>,
     account_id: hub_core::ids::AccountId,
+    /// D2: the decoys of this approval when it started from this device's own code.
+    decoys: Option<[String; 3]>,
 }
 
 impl hub_app::PairingComparisonGate for DesktopComparisonGate {
@@ -428,6 +432,7 @@ impl hub_app::PairingComparisonGate for DesktopComparisonGate {
             expires_at_ms,
             confirmed: false,
             answer: Some(answer),
+            decoys: self.decoys.clone(),
         });
         self.revision.fetch_add(1, Ordering::AcqRel);
         self.app.notify_account_state_changed(self.account_id);
@@ -3443,7 +3448,6 @@ impl DesktopState {
         self.approve_pairing_payload(&qr, hub_app::PairingOrigin::ScannedOffer)
             .await
     }
-
     /// The approval body shared by a scanned `hubpair:` code and this device's own claimed
     /// `hubjoin:` code.
     pub(crate) async fn approve_pairing_payload(
@@ -3454,6 +3458,12 @@ impl DesktopState {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(self.pairing_context_unavailable("shutdown"));
         }
+        // The shown code races the person's wait. Clone the handle before the origin moves
+        // into the approval.
+        let invitation = match &origin {
+            hub_app::PairingOrigin::OwnInvitation(handle) => Some(handle.clone()),
+            hub_app::PairingOrigin::ScannedOffer => None,
+        };
         let mut context = self
             .capture_network_operation_context(DesktopStateError::PairingUnavailable)
             .await
@@ -3536,6 +3546,33 @@ impl DesktopState {
                     .await;
             }
         };
+        // D2: a code this device showed gets three fresh decoys from the same word list. A
+        // scanned code has no picker, so it needs none.
+        let decoys = match &invitation {
+            Some(_) => {
+                let mut entropy = hub_crypto::OsEntropy;
+                match hub_crypto::pairing::pairing_comparison_decoys(
+                    &begun.prompt().words,
+                    &mut entropy,
+                ) {
+                    Ok(decoys) => Some(decoys.map(str::to_owned)),
+                    Err(error) => {
+                        self.clear_approver_comparison();
+                        begun.abandon().await;
+                        return self
+                            .commit_pairing_approval(
+                                context,
+                                Err(AccountPairingApprovalError::Crypto(error).into()),
+                                configured,
+                                running,
+                                failure,
+                            )
+                            .await;
+                    }
+                }
+            }
+            None => None,
+        };
         // D2: the words wait outside `network` and `network_owner_transition`, so another
         // network command can run while the person reads.
         let decision = {
@@ -3544,13 +3581,13 @@ impl DesktopState {
                 revision: Arc::clone(&self.revision),
                 app: Arc::clone(&self.app),
                 account_id: context.identity.account_id(),
+                decoys,
             };
-            tokio::time::timeout_at(
+            let waiting = tokio::time::timeout_at(
                 begun.deadline(),
                 comparison_gate.decide(begun.prompt().clone()),
-            )
-            .await
-            .ok()
+            );
+            waiting.await.ok()
         };
         // D2: polling X2 until the joining person answers also runs outside both locks. A
         // mismatch, timeout or rejected re-check ends the joiner with close code 3 there. The

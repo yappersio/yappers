@@ -89,6 +89,7 @@ export function PairDeviceStatus({
           <ApproverWordPick
             sessionId={words.sessionId}
             words={words.words}
+            decoys={words.decoys}
             confirmed={words.confirmed}
             step={words.confirmed
               ? messages.devices.comparisonApproverConfirmed
@@ -147,15 +148,11 @@ export function PairDeviceStatus({
   );
 }
 
-const WORD_DECOYS = [
-  "abandon", "ability", "able", "about", "above", "absent", "absorb", "abstract",
-  "acoustic", "across", "action", "actor", "adapt", "address", "adjust", "admit",
-];
-
 /** D2: the approver picks the four words shown on the new device from a short list. */
 function ApproverWordPick({
   sessionId,
   words,
+  decoys,
   confirmed,
   step,
   primary,
@@ -164,25 +161,28 @@ function ApproverWordPick({
 }: {
   sessionId: string;
   words: [string, string, string, string];
+  decoys: [string, string, string] | null;
   confirmed: boolean;
   step: string;
   primary: string;
   secondary: string;
   onAnswer(matches: boolean): void;
 }) {
+  const wordKey = words.join("\u0000");
+  const decoyKey = (decoys ?? []).join("\u0000");
   const candidates = useMemo(() => {
-    let state = [...sessionId].reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0, 7);
-    const decoys = WORD_DECOYS
-      .filter((word) => !words.includes(word))
-      .slice(0, 3);
-    const all = [...words, ...decoys];
+    // The host draws the three decoys from the same 2048-word list; the order is fresh for
+    // this session, from the OS randomness source (never a hash of the session id).
+    const all = [...words, ...(decoys ?? [])];
+    const random = new Uint32Array(1);
     for (let index = all.length - 1; index > 0; index -= 1) {
-      state = (state * 1_103_515_245 + 12_345) >>> 0;
-      const swap = state % (index + 1);
+      crypto.getRandomValues(random);
+      const swap = random[0] % (index + 1);
       [all[index], all[swap]] = [all[swap], all[index]];
     }
     return all;
-  }, [sessionId, words]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId, wordKey, decoyKey]);
   const [selected, setSelected] = useState<string[]>([]);
   if (confirmed) {
     return <p data-type="caption">{step}</p>;

@@ -82,6 +82,74 @@
     gap: var(--hub-space-2);
   }
 
+  /*
+   * D2: the approver's word picker fills the same fixed stage box as the comparison words.
+   * The seven candidates wrap in the centre, the two answers sit under them, and the dialog
+   * footer stays hidden while the picker shows.
+   */
+  .hub-scope-pairing.hub-part-word-pick {
+    display: grid;
+    grid-template-rows: auto minmax(min-content, 1fr) auto auto;
+    gap: var(--hub-space-2);
+    block-size: 100%;
+    min-block-size: 0;
+    padding: var(--hub-space-2) var(--hub-space-3);
+    overflow-y: auto;
+    color: var(--hub-text-primary);
+    text-align: start;
+  }
+
+  .hub-scope-pairing.hub-part-word-pick > p {
+    margin: var(--hub-space-1) 0 0;
+    color: var(--hub-text-secondary);
+    font: var(--hub-type-caption);
+  }
+
+  .hub-scope-pairing.hub-part-word-pick > ul {
+    display: flex;
+    flex-wrap: wrap;
+    align-content: center;
+    justify-content: center;
+    gap: var(--hub-space-2);
+    min-block-size: 0;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .hub-scope-pairing.hub-part-word-pick > ul > li {
+    display: flex;
+    min-inline-size: 0;
+  }
+
+  .hub-scope-pairing.hub-part-word-pick > ul > li > button {
+    min-inline-size: 7ch;
+    justify-content: center;
+  }
+
+  .hub-scope-pairing.hub-part-word-pick > button {
+    justify-self: start;
+  }
+
+  .hub-scope-pairing.hub-part-word-pick > button[data-variant="primary"] {
+    justify-self: end;
+  }
+
+  @media (max-width: 480px) {
+    .hub-scope-pairing.hub-part-word-pick {
+      gap: var(--hub-space-1);
+      padding: var(--hub-space-1) var(--hub-space-2);
+    }
+
+    .hub-scope-pairing.hub-part-word-pick > ul {
+      gap: var(--hub-space-1) var(--hub-space-2);
+    }
+
+    .hub-scope-pairing.hub-part-word-pick > ul > li > button {
+      min-inline-size: 6ch;
+    }
+  }
+
   @media (max-width: 480px) {
     .hub-scope-pairing.hub-part-comparison {
       gap: var(--hub-space-1);

@@ -91,6 +91,7 @@ it("validates nested ready-account data and optional device flags", () => {
   const account = { ...snapshotFixture.account, contacts: [contact],
     profile: { ...contact.profile, revision: 0 }, devices: { manifestId: "c".repeat(64), items: [device] },
     pairingApproval: { sessionId: "e".repeat(32), words: ["merge", "live", "lumber", "hard"],
+      decoys: ["acoustic", "across", "action"],
       accountId: "a".repeat(64), displayName: "Alice", expiresAtMs: 1, confirmed: true },
     pairingInvitation: { sessionId: "e".repeat(32), state: "shown", pairingCode: "hubjoin:ybndrfg8",
       expiresAtMs: 1, errorCode: null } };
@@ -98,6 +99,9 @@ it("validates nested ready-account data and optional device flags", () => {
   expect(parseAppSnapshot(value)).toEqual(value);
   expect(() => parseAppSnapshot({ ...value,
     account: { ...account, pairingApproval: { ...account.pairingApproval, words: ["one"] } } })).toThrow();
+  expect(() => parseAppSnapshot({ ...value,
+    account: { ...account, pairingApproval: { ...account.pairingApproval,
+      decoys: ["merge", "across", "action"] } } })).toThrow();
   expect(() => parseAppSnapshot({ ...value,
     account: { ...account, pairingInvitation: { ...account.pairingInvitation, state: "waiting" } } })).toThrow();
   for (const patch of [{ contacts: [{}] }, { profile: { ...account.profile, revision: null } },

@@ -34,6 +34,8 @@ pub struct ReadyAccountSnapshot {
 pub struct ApproverComparisonSnapshot {
     pub session_id: String,
     pub words: [String; 4],
+    /// D2: three same-list decoys for a code this device showed; `None` for a scanned code.
+    pub decoys: Option<[String; 3]>,
     pub account_id: String,
     pub display_name: Option<String>,
     pub expires_at_ms: u64,

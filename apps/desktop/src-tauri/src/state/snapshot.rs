@@ -257,6 +257,7 @@ impl DesktopState {
             .map(|comparison| crate::projection::ApproverComparisonSnapshot {
                 session_id: encode_id(comparison.session_id.as_bytes()),
                 words: comparison.prompt.words.map(str::to_owned),
+                decoys: comparison.decoys.clone(),
                 account_id: encode_id(comparison.prompt.account_id.as_bytes()),
                 display_name: comparison
                     .prompt
