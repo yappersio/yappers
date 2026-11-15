@@ -859,6 +859,41 @@ async fn a_share_page_waits_for_a_responder_work_permit() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_grant_that_expires_between_pages_ends_gone() {
+    let requester = account(REQUESTER_WORDS, &[32]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[42]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let now = now_ms();
+    let until = now
+        .saturating_sub(DM_HISTORY_SHARE_GRANT_LIFETIME_MS)
+        .saturating_add(2_000);
+    archive_message_at(&friend, requester.account, 1, until - 2_000);
+    archive_message_at(&friend, requester.account, 2, until - 1_000);
+    let server = FriendServer::start(&friend);
+    let grant = signed_grant_until(&friend, &requester, until);
+    let mut client = ShareClient::connect(&requester, &friend).await;
+
+    client.send(&hello(&grant)).await;
+    client.send(&want(None)).await;
+    let frame = client.read().await;
+    let DmHistorySharePayload::Page(page) = frame.payload().unwrap() else {
+        panic!("expected the first page before the expiry");
+    };
+    assert!(!page.done);
+    let cursor = page.next.expect("a first page has a cursor");
+
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    client.send(&want_with(Some(cursor), 64)).await;
+    assert_eq!(
+        client.read_close().await.code,
+        hub_core::dm_history_share::DmHistoryShareCloseCode::GONE
+    );
+
+    drop(client);
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_served_grant_is_gone_when_the_same_device_asks_again() {
     let requester = account(REQUESTER_WORDS, &[25]).await.pop().unwrap();
     let friend = account(FRIEND_WORDS, &[35]).await.pop().unwrap();

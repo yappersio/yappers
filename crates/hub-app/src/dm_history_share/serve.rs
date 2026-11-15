@@ -306,8 +306,9 @@ async fn run(
             )
             .await;
         };
-        // Re-run the friend gate before every page: unfriending, blocking or a device removal
-        // mid-transfer ends it.
+        // Re-run the friend gate before every page: unfriending, blocking, a device removal or
+        // the grant's expiry mid-transfer ends it.
+        let now = hub_core::time::unix_now_ms().map_err(|_| DmHistoryShareServeError::Gone)?;
         authorize(app, identity, device, peer_endpoint, grant, now)?;
         let page = page(app, identity.account_id(), device, grant, &want)?;
         let done = page.done;
