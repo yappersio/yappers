@@ -39,7 +39,10 @@ use crate::{Store, schema};
 use super::{
     insert_in_write,
     keys::record_key,
-    model::{ArchivedMessageBody, MessageArchiveInsertOutcome, MessageArchiveStoreError},
+    model::{
+        ArchivedMessageBody, MessageArchiveCursor, MessageArchiveInsertOutcome,
+        MessageArchiveStoreError,
+    },
 };
 
 #[test]
@@ -943,6 +946,12 @@ fn refresh_packet_id(envelope: &mut PacketEnvelope) {
     envelope.packet_id = derive_packet_id(&envelope.packet_id_body()).unwrap();
 }
 
+#[cfg(test)]
+fn refresh_fixture_packet_id(envelope: &mut PacketEnvelope, index: u32) {
+    envelope.packet_id = derive_packet_id(&envelope.packet_id_body())
+        .unwrap_or_else(|error| panic!("fixture packet {index}: {error:?}"));
+}
+
 struct TestEntropy(u8);
 
 impl EntropySource for TestEntropy {
@@ -968,4 +977,151 @@ fn unchecked_plaintext<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, postca
     let mut bytes = postcard::to_allocvec(value)?;
     assert_eq!(bytes.pop(), Some(0));
     Ok(bytes)
+}
+
+/// Test-only bridge for the salvage tests: writes one outgoing and one incoming DM into
+/// `store` and answers the device and accounts they use.
+#[cfg(test)]
+pub(crate) fn salvage_fixture(store: &Store, seed: u8) -> (DeviceKeyBundle, AccountId, AccountId) {
+    let device = test_device(seed);
+    let account = test_account(seed);
+    let peer = test_account(seed.wrapping_add(1));
+    let outgoing = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 1);
+    let incoming = envelope(&device, account, peer, LocalMessageDirection::Incoming, 2);
+    insert(
+        store,
+        &device,
+        account,
+        LocalMessageDirection::Outgoing,
+        &outgoing,
+        &text_body("salvage out"),
+        1_000,
+    )
+    .unwrap();
+    insert(
+        store,
+        &device,
+        account,
+        LocalMessageDirection::Incoming,
+        &incoming,
+        &text_body("salvage in"),
+        1_001,
+    )
+    .unwrap();
+    (device, account, peer)
+}
+
+/// Test-only bridge for a large salvage import: writes `count` distinct outgoing DMs in one
+/// transaction and answers the device and accounts they use.
+#[cfg(test)]
+pub(crate) fn salvage_messages_fixture(
+    store: &Store,
+    seed: u8,
+    count: u32,
+) -> (DeviceKeyBundle, AccountId, AccountId) {
+    let device = test_device(seed);
+    let account = test_account(seed);
+    let peer = test_account(seed.wrapping_add(1));
+    let write = store.database().begin_write().unwrap();
+    for index in 0..count {
+        let marker = u8::try_from(index % 250 + 1).unwrap();
+        let mut envelope = envelope(
+            &device,
+            account,
+            peer,
+            LocalMessageDirection::Outgoing,
+            marker,
+        );
+        let unique = (index + 1).to_be_bytes();
+        let mut delivery = [marker; 16];
+        delivery[..4].copy_from_slice(&unique);
+        envelope.delivery_id = DeliveryId::from_bytes(delivery);
+        envelope.packet_seq = u64::from(index) + 1;
+        let mut nonce = [marker; 24];
+        nonce[..4].copy_from_slice(&unique);
+        envelope.nonce = PacketNonce::from_bytes(nonce);
+        envelope.created_at_ms = 10_000 + u64::from(index);
+        refresh_fixture_packet_id(&mut envelope, index);
+        insert_in_write(
+            &write,
+            &device,
+            account,
+            LocalMessageDirection::Outgoing,
+            &envelope,
+            &text_body("salvage message"),
+            1_000 + u64::from(index),
+            &mut TestEntropy(90),
+        )
+        .unwrap();
+    }
+    write.commit().unwrap();
+    (device, account, peer)
+}
+
+#[cfg(test)]
+pub(crate) fn salvage_device(seed: u8) -> DeviceKeyBundle {
+    test_device(seed)
+}
+
+/// #182: a switched-device resume sends `seq = u64::MAX`; the grant's `until_ms` still caps the
+/// range, so the requester never reads messages newer than the approval.
+#[test]
+fn a_share_cursor_past_until_ms_never_reads_newer_messages() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(61);
+    let account = test_account(61);
+    let peer = test_account(62);
+    for marker in 1..=3 {
+        insert(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Outgoing,
+            &envelope(
+                &device,
+                account,
+                peer,
+                LocalMessageDirection::Outgoing,
+                marker,
+            ),
+            &text_body("share range message"),
+            20_000,
+        )
+        .unwrap();
+    }
+
+    let page = store
+        .message_archive()
+        .timeline_history_entries(
+            account,
+            peer,
+            0,
+            10_002,
+            Some(MessageArchiveCursor {
+                created_at_ms: u64::MAX,
+                archive_seq: u64::MAX,
+            }),
+            64,
+        )
+        .unwrap();
+    assert!(page.exhausted);
+    let messages = page
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            super::model::MessageArchiveHistoryEntry::Message { message, .. } => Some(message),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        messages.len(),
+        2,
+        "only the two messages at or before until_ms"
+    );
+    assert!(
+        messages
+            .iter()
+            .all(|message| message.created_at_ms() <= 10_002)
+    );
 }

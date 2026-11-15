@@ -529,7 +529,12 @@ mod tests {
     fn authorized_ingress() -> (Fixture, tempfile::TempDir, PairingRecoveryIngress) {
         let fixture = Fixture::new();
         let (directory, store) = fixture.store();
-        let ceremony = prepare_pairing_authorization(fixture.verified(), &store).unwrap();
+        let ceremony = prepare_pairing_authorization(
+            fixture.verified(),
+            &store,
+            &crate::pairing_comparison::unchecked_authority(),
+        )
+        .unwrap();
         authorize_prepared_pairing_device(unlock_root_session(), ceremony, &store).unwrap();
         let endpoint = source_endpoint();
         let local_device = Arc::clone(fixture.current_source());

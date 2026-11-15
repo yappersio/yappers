@@ -684,6 +684,10 @@ pub enum ScopedRejectReason {
     /// causal past.
     #[error("the governance checkpoint does not follow the checkpoint it names")]
     InvalidCheckpoint,
+    /// The checkpoint was computed under another version of the governance
+    /// rules (`GOVERNANCE_RULES_VERSION`): this build cannot check its roots.
+    #[error("the governance checkpoint was computed under other rules")]
+    CheckpointRulesVersion,
 }
 
 impl ScopedRejectReason {

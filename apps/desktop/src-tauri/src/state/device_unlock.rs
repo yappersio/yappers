@@ -1,3 +1,4 @@
+use hub_core::sync::LockExt;
 use std::sync::atomic::Ordering;
 
 use hub_app::UnlockedLocalDevice;
@@ -5,9 +6,7 @@ use hub_core::ids::{AccountId, DeviceId};
 
 #[cfg(test)]
 use super::enter_network_operation_gate;
-use super::{
-    DesktopState, DesktopStateError, StartupAccount, lock_unpoisoned, map_device_unlock_error,
-};
+use super::{DesktopState, DesktopStateError, StartupAccount, map_device_unlock_error};
 
 /// The session/account/device binding a command captures before releasing
 /// `self.operations` to unlock the local device vault.
@@ -142,6 +141,8 @@ impl DesktopState {
     ) -> Result<(UnlockedLocalDevice, DeviceUnlockBinding), DesktopStateError> {
         let binding = self.capture_device_unlock_binding(not_ready).await?;
         #[cfg(test)]
+        self.device_unlocks.fetch_add(1, Ordering::Relaxed);
+        #[cfg(test)]
         enter_network_operation_gate(&self.device_unlock_gates, |gates| {
             gates.before_network.clone()
         })
@@ -176,7 +177,7 @@ impl DesktopState {
             return false;
         }
         matches!(
-            *lock_unpoisoned(&self.account),
+            *self.account.lock_unpoisoned(),
             StartupAccount::Ready(current)
                 if current.account_id() == binding.account_id
                     && current.device_id() == binding.device_id
@@ -195,7 +196,7 @@ impl DesktopState {
             return false;
         }
         matches!(
-            *lock_unpoisoned(&self.account),
+            *self.account.lock_unpoisoned(),
             StartupAccount::Ready(current)
                 if current.account_id() == binding.account_id
                     && current.device_id() == binding.device_id

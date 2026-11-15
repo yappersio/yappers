@@ -63,6 +63,8 @@ pub enum CryptoError {
     KeyUnwrapFailed,
     #[error("pairing confirmation failed")]
     PairingConfirmationFailed,
+    #[error("pairing comparison failed")]
+    PairingComparisonFailed,
     #[error("pairing recovery cryptographic verification failed")]
     PairingRecoveryFailed,
     #[error("packet payload encryption failed")]
@@ -71,8 +73,6 @@ pub enum CryptoError {
     PayloadDecryptionFailed,
     #[error("packet signed expiry has elapsed")]
     PacketExpired,
-    #[error("stream resume capability or session has expired")]
-    StreamResumeExpired,
     #[error("packet has no key slot for this device")]
     RecipientSlotNotFound,
     #[error("manifest proof contains no signed governance evidence")]

@@ -34,7 +34,6 @@ async fn attachments_dm_reads_its_files_and_lists_shared_content() {
             local,
             peer,
             Vec::new(),
-            directory.path(),
             2_700,
         )
         .await,
@@ -48,7 +47,6 @@ async fn attachments_dm_reads_its_files_and_lists_shared_content() {
             local,
             AccountId::from_bytes([0x55; 32]),
             outgoing(),
-            directory.path(),
             2_700,
         )
         .await,
@@ -61,7 +59,6 @@ async fn attachments_dm_reads_its_files_and_lists_shared_content() {
         local,
         peer,
         outgoing(),
-        directory.path(),
         2_700,
     )
     .await

@@ -11,11 +11,15 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{CanonicalWireError, UnknownPart, decode_canonical_body},
     domain::{
-        AccountCheckpoint, AccountCheckpointCoveredHead, AccountOperationPayload,
+        ACCOUNT_CHECKPOINT_EXT_RETIRED, AccountCheckpoint, AccountCheckpointCoveredHead,
+        AccountCheckpointProofOnlyHeads, AccountOperationPayload,
         derive_account_checkpoint_current_digest,
     },
     ids::{DeviceId, OperationId},
-    limits::{ACCOUNT_CHECKPOINT_BYTES, ACCOUNT_CHECKPOINT_COVERED_HEADS},
+    limits::{
+        ACCOUNT_CHECKPOINT_BYTES, ACCOUNT_CHECKPOINT_COVERED_HEADS,
+        ACCOUNT_CHECKPOINT_PROOF_ONLY_BITMAP_BYTES, SMALL_EXTENSION_BYTES,
+    },
     wire::{AccountOperationKind, WireVersion},
 };
 
@@ -133,7 +137,7 @@ fn checkpoint_with_previous_has_golden_bytes() {
 }
 
 #[test]
-fn checkpoint_of_256_covered_heads_fills_its_core_bound() {
+fn checkpoint_of_512_covered_heads_fills_its_core_bound() {
     let covered = (0..ACCOUNT_CHECKPOINT_COVERED_HEADS)
         .map(|index| AccountCheckpointCoveredHead {
             device_id: DeviceId::from_bytes([u8::try_from(index / 2).unwrap(); 32]),
@@ -150,10 +154,10 @@ fn checkpoint_of_256_covered_heads_fills_its_core_bound() {
     );
     let encoded = encode_canonical_body(&value).unwrap();
     assert_eq!(encoded.len(), ACCOUNT_CHECKPOINT_BYTES);
-    // Version, previous, the two-byte length 256, then the first head.
+    // Version, previous, the two-byte length 512, then the first head.
     let mut prefix = vec![0x01, 0x01];
     prefix.extend([1; 32]);
-    prefix.extend([0x80, 0x02]);
+    prefix.extend([0x80, 0x04]);
     assert_eq!(encoded[..36], prefix);
     assert_eq!(
         decode_canonical_body::<AccountCheckpoint>(&encoded).unwrap(),
@@ -163,6 +167,27 @@ fn checkpoint_of_256_covered_heads_fills_its_core_bound() {
     let mut too_many = covered;
     too_many.push(head(0xff, 1, 1, 1));
     assert!(BoundedVec::<_, ACCOUNT_CHECKPOINT_COVERED_HEADS>::new(too_many).is_err());
+}
+
+/// ap5-covered-lifetime.md: 512 heads fit the account operation body with the extension region,
+/// including the proof-only bitmap and the reserved retired field a later build may add.
+#[test]
+fn the_covered_cap_and_its_extension_region_fit_an_account_operation_body() {
+    assert_eq!(ACCOUNT_CHECKPOINT_COVERED_HEADS, 512);
+    assert_eq!(ACCOUNT_CHECKPOINT_BYTES, 40_526);
+    assert_eq!(ACCOUNT_CHECKPOINT_PROOF_ONLY_BITMAP_BYTES, 64);
+
+    // Worst entries this build writes or reserves: the proof-only bitmap (field 1, its length
+    // prefix and one bit per head), and the retired commitment (field 3, a worst-case u32 count
+    // and a 32-byte root).
+    let proof_only = 2 + ACCOUNT_CHECKPOINT_PROOF_ONLY_BITMAP_BYTES;
+    let retired = 2 + 4 + 32;
+    assert!(proof_only + retired <= SMALL_EXTENSION_BYTES);
+    assert_eq!(
+        ACCOUNT_CHECKPOINT_BYTES + SMALL_EXTENSION_BYTES,
+        40_782,
+        "the checkpoint and its whole region fit the 49,152-byte body"
+    );
 }
 
 #[test]
@@ -200,6 +225,157 @@ fn checkpoint_region_keeps_ignorable_fields_and_refuses_critical_ones() {
         decode_canonical_body::<AccountCheckpoint>(&base),
         Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(3)))
     ));
+}
+
+/// ap5-covered-lifetime.md: field 3 is reserved for retired selectors. This build never writes it,
+/// and a checkpoint carrying it is unknown to this build rather than malformed.
+#[test]
+fn a_checkpoint_with_the_reserved_retired_field_is_unknown_and_critical() {
+    assert_eq!(ACCOUNT_CHECKPOINT_EXT_RETIRED, 3);
+    assert_eq!(ACCOUNT_CHECKPOINT_EXT_RETIRED % 2, 1, "critical");
+
+    let written = encode_canonical_body(&proof_only_checkpoint()).unwrap();
+    let decoded = decode_canonical_body::<AccountCheckpoint>(&written).unwrap();
+    assert!(
+        decoded.ext.unknown.is_empty(),
+        "this build writes no unknown extension field"
+    );
+
+    let mut carrying = encode_canonical_body(&first()).unwrap();
+    carrying.extend([
+        0x02,
+        u8::try_from(ACCOUNT_CHECKPOINT_EXT_RETIRED).unwrap(),
+        0x00,
+    ]);
+    assert!(matches!(
+        decode_canonical_body::<AccountCheckpoint>(&carrying),
+        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(field)))
+            if field == ACCOUNT_CHECKPOINT_EXT_RETIRED
+    ));
+}
+
+/// Rule H (AP-5): a checkpoint whose third covered head is carried as proof only.
+fn proof_only_checkpoint() -> AccountCheckpoint {
+    let mut value = checkpoint(
+        Some(OperationId::from_bytes([9; 32])),
+        vec![head(3, 1, 300, 4), head(3, 2, 1, 5), head(7, 1, 2, 6)],
+        2,
+        TWO_DIGEST,
+    );
+    let mut proof_only = AccountCheckpointProofOnlyHeads::default();
+    assert!(proof_only.mark(2));
+    value.ext.proof_only = Some(proof_only);
+    value
+}
+
+#[test]
+fn proof_only_bitmap_round_trips_and_refuses_bits_past_the_covered_heads() {
+    let mut value = checkpoint(
+        None,
+        vec![head(3, 1, 1, 4), head(3, 2, 1, 5), head(7, 1, 1, 6)],
+        0,
+        EMPTY_DIGEST,
+    );
+    let mut proof_only = AccountCheckpointProofOnlyHeads::default();
+    for index in [0, 2] {
+        assert!(proof_only.mark(index));
+    }
+    assert!(proof_only.contains(0));
+    assert!(!proof_only.contains(1));
+    assert!(proof_only.contains(2));
+    assert_eq!(proof_only.indexes(3).collect::<Vec<_>>(), vec![0, 2]);
+    assert!(!proof_only.mark(ACCOUNT_CHECKPOINT_COVERED_HEADS));
+    value.ext.proof_only = Some(proof_only);
+
+    let encoded = encode_canonical_body(&value).unwrap();
+    let decoded = decode_canonical_body::<AccountCheckpoint>(&encoded).unwrap();
+    assert_eq!(decoded, value);
+    assert_eq!(
+        decoded
+            .ext
+            .proof_only
+            .unwrap()
+            .indexes(3)
+            .collect::<Vec<_>>(),
+        vec![0, 2]
+    );
+
+    let mut every_head = AccountCheckpointProofOnlyHeads::default();
+    assert!(every_head.mark(ACCOUNT_CHECKPOINT_COVERED_HEADS - 1));
+    assert!(every_head.contains(ACCOUNT_CHECKPOINT_COVERED_HEADS - 1));
+    assert_eq!(
+        every_head
+            .indexes(ACCOUNT_CHECKPOINT_COVERED_HEADS)
+            .collect::<Vec<_>>(),
+        vec![ACCOUNT_CHECKPOINT_COVERED_HEADS - 1]
+    );
+
+    let mut out_of_range = value;
+    let mut bad = AccountCheckpointProofOnlyHeads::default();
+    assert!(bad.mark(3));
+    out_of_range.ext.proof_only = Some(bad);
+    assert!(matches!(
+        encode_canonical_body(&out_of_range),
+        Err(CanonicalWireError::InvalidShape { .. })
+    ));
+
+    // None and an all-zero bitmap are one meaning, so a present one must mark a head.
+    let mut all_zero = checkpoint(
+        None,
+        vec![head(3, 1, 1, 4), head(3, 2, 1, 5), head(7, 1, 1, 6)],
+        0,
+        EMPTY_DIGEST,
+    );
+    all_zero.ext.proof_only = Some(AccountCheckpointProofOnlyHeads::default());
+    assert!(matches!(
+        encode_canonical_body(&all_zero),
+        Err(CanonicalWireError::InvalidShape { .. })
+    ));
+}
+
+#[test]
+fn checkpoint_body_with_proof_only_has_checked_in_golden_bytes() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../testdata/wire-protocol/account-checkpoint-vectors.txt"
+    );
+    let input = std::fs::read_to_string(path).unwrap();
+    let mut lines = input
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'));
+    let line = lines.next().unwrap();
+    assert!(lines.next().is_none(), "one account checkpoint vector");
+    let (name, hex) = line.split_once('=').unwrap();
+    assert_eq!(name, "checkpoint-proof-only");
+    assert_eq!(hex.len() % 2, 0);
+    let golden: Vec<u8> = hex
+        .as_bytes()
+        .chunks_exact(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect();
+    let value = proof_only_checkpoint();
+    assert_eq!(encode_canonical_body(&value).unwrap(), golden);
+    assert_eq!(
+        decode_canonical_body::<AccountCheckpoint>(&golden).unwrap(),
+        value
+    );
+}
+
+#[test]
+#[ignore = "manual account checkpoint fixture regeneration"]
+fn print_account_checkpoint_vectors() {
+    let value = proof_only_checkpoint();
+    let mut output = String::from("# Hub account checkpoint vectors.\n");
+    output.push_str("checkpoint-proof-only=");
+    for byte in encode_canonical_body(&value).unwrap() {
+        output.push_str(&format!("{byte:02x}"));
+    }
+    output.push('\n');
+    if let Some(path) = std::env::var_os("HUB_GOLDEN_OUTPUT") {
+        std::fs::write(path, output).unwrap();
+    } else {
+        print!("{output}");
+    }
 }
 
 #[test]

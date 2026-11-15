@@ -37,6 +37,8 @@ pub mod device_route_state;
 pub mod device_sync;
 pub mod direct_message;
 pub mod dm_history;
+/// #182: a friend's approved copy of one DM conversation.
+pub mod dm_history_share;
 pub mod dm_typing;
 pub mod document;
 pub mod domain;
@@ -105,28 +107,20 @@ pub mod room_permissions;
 pub mod room_scope;
 pub mod room_scope_frontier;
 pub mod room_scoped_authority;
-pub mod room_scoped_checkpoint;
 pub mod room_scoped_control;
-pub mod room_scoped_document;
-pub mod room_scoped_document_change;
 pub mod room_scoped_governance;
 pub mod room_scoped_operation;
 pub mod room_scoped_reaction;
-pub mod room_scoped_recovery;
 pub mod room_scoped_session;
 pub mod room_scoped_support;
-pub mod room_scoped_support_fetch;
 pub mod room_scoped_writer;
-pub mod room_scoped_writer_transition;
 pub mod room_target_join;
 pub mod sender_authority;
 pub mod sibling_wake;
 pub mod space_blob_get;
 pub mod space_infrastructure;
 pub mod sparse_merkle;
-pub mod stream;
-pub mod stream_resume;
-pub mod stream_session;
+pub mod sync;
 pub mod time;
 pub mod typing_signal;
 mod validation;
@@ -151,7 +145,6 @@ pub const ALPN_RESTORE_RENDEZVOUS: &[u8] = b"/hub/restore-rendezvous/1";
 pub const ALPN_DEVICE_CATALOG: &[u8] = b"/hub/device-catalog/1";
 pub const ALPN_PEER_GOVERNANCE: &[u8] = b"/hub/peer-governance/1";
 pub const ALPN_MANIFEST_REFRESH: &[u8] = b"/hub/manifest-refresh/1";
-pub const ALPN_BYTE_STREAM: &[u8] = b"/hub/byte-stream/1";
 pub const ALPN_LIVE_AUDIO: &[u8] = b"/hub/live-audio/1";
 pub const ALPN_ROOM_SCOPED_SESSION: &[u8] = b"/hub/room-scoped/1";
 /// Test round 1, T8: a link holder's Space join preview (`room_join_preview`).
@@ -159,13 +152,17 @@ pub const ALPN_ROOM_SCOPED_PREVIEW: &[u8] = b"/hub/room-scoped-preview/1";
 pub const ALPN_VOICE_LINK: &[u8] = b"/hub/voice-link/1";
 /// P-MULTI-DEVICE-DM, D2: the DM history log session between current siblings (`dm_history`).
 pub const ALPN_DM_HISTORY: &[u8] = b"/hub/dm-history/1";
+/// #182: an approved DM-history share from one of a friend's devices (`dm_history_share`).
+pub const ALPN_DM_HISTORY_SHARE: &[u8] = b"/hub/dm-history-share/1";
 pub const ALPN_PROFILE_PHOTO: &[u8] = b"/hub/profile-photo/1";
 pub const ALPN_ACCOUNT_BACKUP: &[u8] = b"/hub/account-backup/1";
 
 /// ALPNs of retired protocols: never registered, so a connection naming one fails its handshake,
-/// and never reused. The unpaged account recovery, then the legacy room protocols.
-pub const RESERVED_ALPNS: [&[u8]; 9] = [
+/// and never reused. The unpaged account recovery, the dormant byte stream, then the legacy room
+/// protocols.
+pub const RESERVED_ALPNS: [&[u8]; 10] = [
     b"/hub/account-recovery/1",
+    b"/hub/byte-stream/1",
     b"/hub/room-live/1",
     b"/hub/room-sync/1",
     b"/hub/room-join/1",

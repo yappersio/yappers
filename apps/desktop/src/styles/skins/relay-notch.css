@@ -164,7 +164,7 @@
           .hub-scope-search-field,
           .hub-scope-number-field,
           .hub-scope-text-area
-        ).hub-part-control:not(.hub-scope-composer *),
+        ).hub-part-control:not([data-chrome="plain"]):not(.hub-scope-composer *),
       .hub-scope-home-panel.hub-part-root,
       .hub-scope-messages-chooser.hub-part-card,
       .hub-scope-choice-cards.hub-part-item,

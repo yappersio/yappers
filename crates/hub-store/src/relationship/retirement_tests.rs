@@ -33,7 +33,6 @@ use hub_core::{
         RelationshipDocumentRecord, RelationshipDocumentRecords, RelationshipGovernanceEvidence,
         RelationshipStaging, RelationshipStagingHashBody, derive_relationship_staging_hash,
     },
-    relationship_store::RelationshipQuarantineFrontier,
     wire::{
         ContentType, DocumentKind, FriendDecisionKind, PacketKind, PayloadClass, ReceiptStatus,
         RelationshipEventKind, WireVersion,
@@ -46,13 +45,13 @@ use hub_crypto::{
 };
 use hub_viewbase::{
     AccountReducerInput, CompleteGovernance, DocumentCatalog, ManifestCatalog,
-    PrivateRelationshipPolicyInput, RelationshipDirectionInput, RelationshipDirectionQuarantine,
-    RelationshipLaneInput, RelationshipLaneQuarantine, RelationshipLaneReduction,
-    RelationshipLaneSelector, RelationshipPairInput, ValidatedAccountViewCheckpoint,
-    ValidatedRelationshipDocumentPublication, build_account_view, prepare_account_view_checkpoint,
-    prepare_relationship_document_publication, project_account_relationship, reduce_account,
-    reduce_private_relationship_policies, reduce_relationship_direction, reduce_relationship_lane,
-    reduce_relationship_pair, validate_complete_governance,
+    PrivateRelationshipPolicyInput, RelationshipDirectionInput, RelationshipLaneInput,
+    RelationshipLaneReduction, RelationshipLaneSelector, RelationshipPairInput,
+    ValidatedAccountViewCheckpoint, ValidatedRelationshipDocumentPublication, build_account_view,
+    prepare_account_view_checkpoint, prepare_relationship_document_publication,
+    project_account_relationship, reduce_account, reduce_private_relationship_policies,
+    reduce_relationship_direction, reduce_relationship_lane, reduce_relationship_pair,
+    validate_complete_governance,
 };
 use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 
@@ -218,7 +217,6 @@ fn atomic_retirement_keeps_signed_evidence_rolls_back_failures_and_reopens() {
             event_account: fixture.peer,
             peer_account: fixture.account(),
             lanes: &[],
-            quarantine: Default::default(),
         })
         .unwrap();
         let mut nodes = vec![peer_node.clone()];
@@ -232,7 +230,6 @@ fn atomic_retirement_keeps_signed_evidence_rolls_back_failures_and_reopens() {
             event_account: fixture.account(),
             peer_account: fixture.peer,
             lanes: &[],
-            quarantine: Default::default(),
         })
         .unwrap();
         let pair = reduce_relationship_pair(RelationshipPairInput {
@@ -259,20 +256,12 @@ fn atomic_retirement_keeps_signed_evidence_rolls_back_failures_and_reopens() {
             candidate.evidence_token(),
         )
         .unwrap();
-        let quarantine = if candidate.publication().is_some() {
-            let mut next = RelationshipQuarantineFrontier::empty(fixture.peer).unwrap();
-            next.revision = candidate.quarantine_frontier().revision + 1;
-            next
-        } else {
-            candidate.quarantine_frontier().clone()
-        };
         let frontier = AccountEvidenceFrontier {
             version: WireVersion::new(),
             account_id: fixture.peer,
             governance_heads: AccountGovernanceHeads::new(candidate.governance_frontier().to_vec())
                 .unwrap(),
             source_heads: base.snapshot().id_body.source_heads.clone(),
-            quarantine,
             documents: AccountDocumentFrontiers::new(
                 candidate
                     .documents()

@@ -72,6 +72,7 @@ use hub_core::{
         CatalogPage, CatalogPageUnsigned, CatalogRequest, CatalogRequestUnsigned,
         derive_catalog_page_id, derive_catalog_request_id,
     },
+    dm_history_share::{DmHistoryShareGrantUnsigned, SignedDmHistoryShareGrant},
     domains::{SignatureDomain, signature_preimage},
     friend_request_control::{
         FriendCancellationUnsigned, FriendRejectionUnsigned, FriendRequestUnsigned,
@@ -116,8 +117,6 @@ use hub_core::{
     room_scoped_operation::{RoomScopedOperationUnsigned, SignedRoomScopedOperation},
     room_scoped_session::{RoomScopedProofUnsigned, RoomScopedSessionRole, SignedRoomScopedProof},
     sender_authority::{CurrentCarriageProof, CurrentCarriageProofUnsigned},
-    stream_resume::{StreamResumeCapability, StreamResumeCapabilityUnsigned},
-    stream_session::{StreamSessionProof, StreamSessionProofUnsigned},
     wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
 };
 use zeroize::Zeroizing;
@@ -310,18 +309,6 @@ signed_body! {
 // partition membership, generation proof or predecessor closure authority.
 
 signed_body! {
-    StreamResumeCapability, StreamResumeCapabilityUnsigned, StreamResumeCapability, device_signature;
-    validate_shape, InvalidProtocolBody; pub(crate) verify_stream_resume_capability_signature;
-    [] []
-}
-
-signed_body! {
-    StreamSessionProof, StreamSessionProofUnsigned, StreamSessionProof, device_signature;
-    validate_shape, InvalidProtocolBody; pub verify_stream_session_proof_signature;
-    [] []
-}
-
-signed_body! {
     AudioSessionProof, AudioSessionProofUnsigned, AudioSessionProof, device_signature;
     validate_shape, InvalidProtocolBody; ;
     [] [signing_public_key]
@@ -481,6 +468,12 @@ pub fn verify_hub_card_signature(card: &HubCard) -> Result<(), CryptoError> {
 signed_body! {
     ProfileCard, ProfileCardUnsigned, ProfileCard, device_signature;
     validate_shape, InvalidProtocolBody; ;
+    [] []
+}
+
+signed_body! {
+    SignedDmHistoryShareGrant, DmHistoryShareGrantUnsigned, DmHistoryShareGrant, device_signature;
+    validate_shape, InvalidProtocolBody; pub verify_dm_history_share_grant_signature;
     [] []
 }
 
@@ -685,6 +678,7 @@ mod signed_domain_tests {
     #[test]
     fn every_signed_implementation_has_a_unique_domain() {
         let domains = [
+            <hub_core::dm_history_share::SignedDmHistoryShareGrant as Signed>::DOMAIN,
             <hub_core::pairing_recovery::PairingRecoveryRequest as Signed>::DOMAIN,
             <hub_core::pairing_recovery::PairingRecoveryBootstrap as Signed>::DOMAIN,
             <hub_core::pairing_recovery::PairingRecoveryInstalled as Signed>::DOMAIN,
@@ -695,8 +689,6 @@ mod signed_domain_tests {
             <hub_core::friend_request_control::SignedFriendCancellation as Signed>::DOMAIN,
             <hub_core::relationship::SignedRelationshipEvent as Signed>::DOMAIN,
             <hub_core::room_scoped_operation::SignedRoomScopedOperation as Signed>::DOMAIN,
-            <hub_core::stream_resume::StreamResumeCapability as Signed>::DOMAIN,
-            <hub_core::stream_session::StreamSessionProof as Signed>::DOMAIN,
             <hub_core::audio_session::AudioSessionProof as Signed>::DOMAIN,
             <hub_core::device_catalog::CatalogRequest as Signed>::DOMAIN,
             <hub_core::device_catalog::CatalogPage as Signed>::DOMAIN,

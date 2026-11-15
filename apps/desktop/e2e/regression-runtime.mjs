@@ -17,6 +17,7 @@ const areas = [
   ["onboarding", "regression-onboarding-runtime-smoke.mjs"],
   ["spaces", "regression-spaces-runtime-smoke.mjs"],
   ["settings", "regression-settings-runtime-smoke.mjs"],
+  ["edge", "regression-edge-runtime-smoke.mjs"],
 ];
 const only = process.argv.find((argument) => argument.startsWith("--only="))?.slice(7);
 const selected = only === undefined ? areas : areas.filter(([area]) => area === only);

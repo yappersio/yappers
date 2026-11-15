@@ -744,11 +744,6 @@ pub(crate) fn apply_retirement_in_write(
     if retiring
         && (row.publication_gate_count != 0
             || row.hold.is_some()
-            || super::quarantine::pair_quarantined_in_write(
-                write,
-                prepared.local_account,
-                prepared.peer_account,
-            )?
             || crate::outbox::retirement_blocked_in_write(
                 write,
                 prepared.local_account,
@@ -757,6 +752,13 @@ pub(crate) fn apply_retirement_in_write(
             .map_err(|_| RelationshipStoreError::RetirementCasConflict)?)
     {
         return Ok(RelationshipRetirementOutcome::NotRetirable);
+    }
+    if retiring {
+        crate::dm_history_share::remove_dm_history_share_contact_in_write(
+            write,
+            prepared.local_account,
+            prepared.peer_account,
+        )?;
     }
     if row.is_retired() == retiring {
         if retiring {

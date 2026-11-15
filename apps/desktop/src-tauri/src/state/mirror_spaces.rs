@@ -22,13 +22,14 @@ use super::settings_file::write_settings_file;
 use super::{DesktopState, DesktopStateError, LocalDeviceBinding, ScopedErrorKind, encode_id};
 use crate::commands::CommandError;
 use hub_core::ids::RoomId;
+use hub_core::sync::LockExt;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Read,
     path::{Path, PathBuf},
     sync::{
-        Mutex, PoisonError,
+        Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -146,15 +147,12 @@ impl DesktopMirrorSpaces {
     }
     /// The mirrors turned off with `free` whose files may not all be freed yet.
     fn frees(&self) -> BTreeSet<RoomId> {
-        self.frees
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.frees.lock_unpoisoned().clone()
     }
     /// Adds `room` to the saved frees (`add`) or takes it out; whether the file holds it so.
     /// Nothing changes on disk when the set already is so.
     fn save_free(&self, room: RoomId, add: bool) -> bool {
-        let mut frees = self.frees.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut frees = self.frees.lock_unpoisoned();
         if frees.contains(&room) == add {
             return true;
         }
@@ -168,7 +166,7 @@ impl DesktopMirrorSpaces {
     }
     /// Takes out of the saved frees each one `done` says is done.
     fn settle_frees(&self, mut done: impl FnMut(RoomId) -> bool) {
-        let mut frees = self.frees.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut frees = self.frees.lock_unpoisoned();
         let next: BTreeSet<RoomId> = frees.iter().copied().filter(|room| !done(*room)).collect();
         if next.len() != frees.len() {
             self.write_frees(&mut frees, next);
@@ -188,18 +186,12 @@ impl DesktopMirrorSpaces {
         saved
     }
     pub(super) fn current(&self) -> BTreeSet<RoomId> {
-        self.rooms
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .keys()
-            .copied()
-            .collect()
+        self.rooms.lock_unpoisoned().keys().copied().collect()
     }
     /// The storage limit of each mirrored Space that has one.
     fn limits(&self) -> BTreeMap<RoomId, u64> {
         self.rooms
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .lock_unpoisoned()
             .iter()
             .filter_map(|(room, preference)| preference.limit_bytes.map(|limit| (*room, limit)))
             .collect()
@@ -214,7 +206,7 @@ impl DesktopMirrorSpaces {
     /// Turns `room`'s mirror on (a Space already on keeps its limit; a new one gets the
     /// default) or off.
     fn save(&self, room: RoomId, enabled: bool) -> Result<bool, DesktopStateError> {
-        let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut rooms = self.rooms.lock_unpoisoned();
         let mut next = rooms.clone();
         if enabled {
             next.entry(room).or_default();
@@ -245,7 +237,7 @@ impl DesktopMirrorSpaces {
         room: RoomId,
         limit_bytes: Option<u64>,
     ) -> Result<bool, DesktopStateError> {
-        let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut rooms = self.rooms.lock_unpoisoned();
         let Some(preference) = rooms.get_mut(&room) else {
             return Err(scoped_invalid_input());
         };
@@ -584,7 +576,7 @@ pub(crate) fn spawn_revocation_events(app: AppHandle) {
         .app
         .scoped_rooms()
         .subscribe_mirror_revocations();
-    tauri::async_runtime::spawn(async move {
+    crate::crash_capture::spawn_logged(async move {
         loop {
             let events = app.state::<DesktopState>().take_mirror_revocations().await;
             for event in &events {

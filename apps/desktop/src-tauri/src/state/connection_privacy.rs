@@ -3,12 +3,13 @@ use super::{
     DesktopState, DesktopStateError,
     settings_file::{read_settings_file, write_settings_file},
 };
+use hub_core::sync::LockExt;
 use hub_net::EndpointMode;
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Mutex, PoisonError,
+        Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -69,10 +70,7 @@ impl DesktopConnectionPrivacy {
     }
 
     fn choice(&self) -> ConnectionPrivacy {
-        self.choice
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .unwrap_or_default()
+        self.choice.lock_unpoisoned().unwrap_or_default()
     }
 
     pub(super) fn mode(&self) -> EndpointMode {
@@ -84,6 +82,15 @@ impl DesktopConnectionPrivacy {
         self.choice() == ConnectionPrivacy::Private
     }
 
+    /// A salvaged choice through this owner's typed reader; the caller applies it as the
+    /// Settings screen does.
+    pub(super) fn read_salvaged(&self, from: &Path) -> Option<ConnectionPrivacy> {
+        read_settings_file::<Saved>(from)
+            .ok()
+            .flatten()
+            .map(|saved| saved.connection_privacy)
+    }
+
     fn save(&self, choice: ConnectionPrivacy) -> Result<(), DesktopStateError> {
         write_settings_file(
             &self.path,
@@ -92,7 +99,7 @@ impl DesktopConnectionPrivacy {
             },
         )
         .map_err(|_| DesktopStateError::ConnectionPrivacyUnavailable)?;
-        let mut current = self.choice.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut current = self.choice.lock_unpoisoned();
         *current = Some(choice);
         self.read_failed.store(false, Ordering::Release);
         Ok(())
@@ -112,10 +119,7 @@ pub struct ConnectionPrivacyResponse {
 impl DesktopState {
     pub fn connection_privacy_get(&self) -> ConnectionPrivacyResponse {
         let setting = &self.connection_privacy;
-        let choice = setting
-            .choice
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let choice = setting.choice.lock_unpoisoned();
         let read_failed = setting.read_failed.load(Ordering::Acquire);
         ConnectionPrivacyResponse {
             connection_privacy: choice.unwrap_or_default(),

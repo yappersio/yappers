@@ -9,7 +9,7 @@ use crate::codec::CanonicalBytes;
 use crate::{
     bounded::BoundedBytes,
     codec::{CanonicalShapeError, decode_canonical_body_preserving_unknown},
-    push::SealedPushRegistration,
+    push::{SEALED_PUSH_REGISTRATION_BODY_BYTES, SealedPushRegistration},
 };
 
 crate::wire::open_u16_registry!(
@@ -32,9 +32,22 @@ mailbox_body! {
         captured_tail: u64,
     }; validate = validate_backfill
 }
+/// Maximum canonical `SlotRecord` body with a maximal sealed registration.
+const SLOT_RECORD_MAX_BYTES: usize = 32
+    + (2 + 313)
+    + 1
+    + 5
+    + 3
+    + 10
+    + (1 + (1 + 84))
+    + (1 + super::super::limits::prefix(SEALED_PUSH_REGISTRATION_BODY_BYTES)
+        + SEALED_PUSH_REGISTRATION_BODY_BYTES)
+    + 10
+    + 64;
+
 mailbox_body! {
     /// Slot-local metadata; lifecycle state alone grants no read/write authority.
-    SlotRecord, max=1169, ext=64, {
+    SlotRecord, max=SLOT_RECORD_MAX_BYTES, ext=64, {
         /// Allocation whose slot position and pending counts this row owns.
         allocation: AllocationId,
         /// Exact signed-roster slot binding, including any activation predicate.
@@ -50,7 +63,7 @@ mailbox_body! {
         /// Present exactly while the bounded reactivation sweep is running.
         backfill: Option<CanonicalBytes<BackfillProgress, 84>>,
         /// Exact current R5 registration for this slot, absent when cleared.
-        push_registration: Option<BoundedBytes<640>>,
+        push_registration: Option<BoundedBytes<{ SEALED_PUSH_REGISTRATION_BODY_BYTES }>>,
         /// Latest accepted push decision, retained even when disabled (zero before any decision).
         push_decision_version: u64,
     }; validate = validate_slot

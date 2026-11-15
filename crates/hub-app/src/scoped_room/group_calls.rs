@@ -76,7 +76,7 @@ impl GroupCalls {
             .contains(&room)
     }
     #[cfg(test)]
-    fn sample(
+    pub(super) fn sample(
         &self,
         room: RoomId,
         voice: RoomChannelId,

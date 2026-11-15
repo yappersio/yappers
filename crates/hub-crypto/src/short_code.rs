@@ -34,6 +34,15 @@
 //! always expires, at most [`SHORT_CODE_MAX_LIFETIME_MS`] after it is
 //! resolved (with the allowed clock skew).
 //!
+//! Every key a short code stands for also passes through one memory-hard
+//! step ([`SHORT_CODE_RECORD_MEMORY_KIB`], [`SHORT_CODE_RECORD_PASSES`]):
+//! parsing or binding the code computes its 32-byte record root with
+//! Argon2id over the code text, and the record signing seeds and the seal
+//! key are BLAKE3 derivations of that root. The root is computed once per
+//! typed code (the resolver caches it in the [`ShortCode`] value), so a
+//! lookup or a publish pays the memory-hard cost once while every offline
+//! guess at a captured record pays it again.
+//!
 //! Replacing a code's ticket thus takes a key of the same 50-bit
 //! fingerprint: about 2^50 Argon2id evaluations of 8 MiB each for the one
 //! code, within its lifetime. The expiry-day salt and the lifetime bound
@@ -98,12 +107,14 @@
 //!
 //! ## Derivation
 //!
-//! Every key comes from BLAKE3 `derive_key`. A short code's record `i`'s
-//! Ed25519 signing seed is under `"hub.short-code.v2.sign"` over the code's
-//! ASCII text followed by the byte `i`, its XChaCha20-Poly1305 key under
-//! `"hub.short-code.v2.seal"` over the text. A lookup code's are under
-//! `"yappers.code.v1.sign"` over the fingerprint followed by `i`, and
-//! `"yappers.code.v1.seal"` over the fingerprint.
+//! Every key comes from BLAKE3 `derive_key`. A short code's 32-byte record
+//! root is Argon2id over the code's ASCII text (see "The short code"); its
+//! record `i`'s Ed25519 signing seed is under `"hub.short-code.v3.sign"`
+//! over the root followed by the byte `i`, and its XChaCha20-Poly1305 key
+//! under `"hub.short-code.v3.seal"` over the root. A lookup code's keys are
+//! under `"yappers.code.v1.sign"` over the fingerprint followed by `i`, and
+//! `"yappers.code.v1.seal"` over the fingerprint: its 128 bits already make
+//! an offline guess impractical.
 //!
 //! ## The sealed ticket
 //!
@@ -128,12 +139,13 @@
 //! Online discovery guesses can be rate-limited by the pkarr relay. This is
 //! separate from confidentiality after a record is captured: the ten-character
 //! code has only 50 bits of entropy. A holder of its record public key or sealed
-//! ciphertext can test code guesses offline using the fast BLAKE3 derivations
-//! and a public-key comparison or AEAD tag check, without another lookup.
+//! ciphertext can test code guesses offline, but every guess first pays the
+//! same Argon2id step the code's owner paid (see "The short code"), then moves
+//! on to a public-key comparison or AEAD tag check, without another lookup.
 //! The full space is 2^50 candidates (about 2^49 on average for one random target);
-//! no practical search time is claimed. Argon2 publisher binding does not add
-//! its cost to each rejected decryption guess. Expiry and relay rate limits do
-//! not prevent offline recovery of previously captured records.
+//! no practical search time is claimed. Expiry and relay rate limits do not
+//! prevent offline recovery of previously captured records, but the
+//! memory-hard step keeps each guess far above the cost of a hash.
 //!
 //! A code is a bearer secret for reading: anyone who learns it can read the
 //! ticket. Prefer the 128-bit lookup code shared by QR/link for sensitive
@@ -151,6 +163,11 @@ use hub_core::{
     wire::{Ed25519PublicKey, Ed25519Signature},
 };
 use zeroize::Zeroizing;
+
+use std::{
+    collections::VecDeque,
+    sync::{Mutex, MutexGuard, OnceLock, PoisonError},
+};
 
 use crate::{
     EntropySource,
@@ -201,8 +218,8 @@ pub type ShortCodeSecret = [u8; SHORT_CODE_SECRET_BYTES];
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-const SHORT_SIGN_CONTEXT: &str = "hub.short-code.v2.sign";
-const SHORT_SEAL_CONTEXT: &str = "hub.short-code.v2.seal";
+const SHORT_SIGN_CONTEXT: &str = "hub.short-code.v3.sign";
+const SHORT_SEAL_CONTEXT: &str = "hub.short-code.v3.seal";
 const PERMANENT_FINGERPRINT_CONTEXT: &str = "yappers.code.v1.fingerprint";
 const PERMANENT_SIGN_CONTEXT: &str = "yappers.code.v1.sign";
 const PERMANENT_SEAL_CONTEXT: &str = "yappers.code.v1.seal";
@@ -212,6 +229,15 @@ const SIGNATURE_PREFIX: &[u8] = b"hub.short-code.v2.ticket";
 const BINDING_SALT_PREFIX: &[u8; 8] = b"hubsc2.d";
 const BINDING_MEMORY_KIB: u32 = 8 * 1024;
 const BINDING_PASSES: u32 = 2;
+/// The memory-hard step behind a short code's record keys: the same order as
+/// a phone can pay once in about a quarter of a second, and every offline
+/// guess pays it too.
+pub const SHORT_CODE_RECORD_MEMORY_KIB: u32 = 32 * 1024;
+/// See [`SHORT_CODE_RECORD_MEMORY_KIB`].
+pub const SHORT_CODE_RECORD_PASSES: u32 = 3;
+/// The fixed salt of a short code's record root: the code text is the
+/// password, so the salt separates this use from every other Argon2id.
+const RECORD_ROOT_SALT: &[u8] = b"hub.short-code.v3.records";
 const BODY_VERSION: u8 = 3;
 const NONCE_BYTES: usize = 24;
 const TAG_BYTES: usize = 16;
@@ -341,10 +367,12 @@ pub fn generate_code_secret(
 }
 
 /// A normalized short code (see the module doc). Its `Debug` hides it: a
-/// code is a bearer secret.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+/// code is a bearer secret. The record root is computed once, here, so a
+/// resolver or publisher pays the memory-hard step once per code.
+#[derive(Clone)]
 pub struct ShortCode {
     chars: [u8; SHORT_CODE_CHARS],
+    record_root: Zeroizing<[u8; 32]>,
 }
 
 impl ShortCode {
@@ -363,35 +391,25 @@ impl ShortCode {
         for (index, slot) in chars.iter_mut().enumerate() {
             *slot = ALPHABET[((value >> (59 - 5 * index)) & 0x1f) as usize];
         }
-        Ok(Self { chars })
+        let record_root = cached_record_root(&chars)?;
+        Ok(Self { chars, record_root })
+    }
+
+    /// Whether `input` reads as a short code, without computing its record
+    /// root: the syntax check [`Self::parse`] makes before the memory-hard
+    /// step.
+    #[must_use]
+    pub fn is_code_text(input: &str) -> bool {
+        normalized_chars(input).is_some()
     }
 
     /// Parses a code as a person typed it (see the module doc); refused
     /// [`ShortCodeError::Malformed`] unless it normalizes to 10 characters
     /// of the alphabet.
     pub fn parse(input: &str) -> Result<Self, ShortCodeError> {
-        if input.len() > SHORT_CODE_MAX_INPUT_CHARS {
-            return Err(ShortCodeError::Malformed);
-        }
-        let mut chars = [0_u8; SHORT_CODE_CHARS];
-        let mut len = 0;
-        for byte in input.bytes() {
-            let normalized = match byte.to_ascii_uppercase() {
-                b'-' | b' ' => continue,
-                b'I' | b'L' => b'1',
-                b'O' => b'0',
-                other => other,
-            };
-            if !ALPHABET.contains(&normalized) || len == SHORT_CODE_CHARS {
-                return Err(ShortCodeError::Malformed);
-            }
-            chars[len] = normalized;
-            len += 1;
-        }
-        if len != SHORT_CODE_CHARS {
-            return Err(ShortCodeError::Malformed);
-        }
-        Ok(Self { chars })
+        let chars = normalized_chars(input).ok_or(ShortCodeError::Malformed)?;
+        let record_root = cached_record_root(&chars)?;
+        Ok(Self { chars, record_root })
     }
 
     /// The normalized characters, without dashes.
@@ -412,14 +430,31 @@ impl ShortCode {
     /// record lives.
     #[must_use]
     pub fn record_seed(&self, index: u8) -> Zeroizing<[u8; 32]> {
-        let mut input = Zeroizing::new(Vec::with_capacity(SHORT_CODE_CHARS + 1));
-        input.extend_from_slice(&self.chars);
+        let mut input = Zeroizing::new(Vec::with_capacity(32 + 1));
+        input.extend_from_slice(&self.record_root[..]);
         input.push(index);
         Zeroizing::new(blake3::derive_key(SHORT_SIGN_CONTEXT, &input))
     }
 
     fn seal_key(&self) -> Zeroizing<[u8; 32]> {
-        Zeroizing::new(blake3::derive_key(SHORT_SEAL_CONTEXT, &self.chars))
+        Zeroizing::new(blake3::derive_key(
+            SHORT_SEAL_CONTEXT,
+            &self.record_root[..],
+        ))
+    }
+}
+
+impl PartialEq for ShortCode {
+    fn eq(&self, other: &Self) -> bool {
+        self.chars == other.chars
+    }
+}
+
+impl Eq for ShortCode {}
+
+impl std::hash::Hash for ShortCode {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.chars.hash(state);
     }
 }
 
@@ -855,6 +890,150 @@ fn open(
 /// characters.
 fn label_is_valid(label: &str) -> bool {
     label.len() <= SHORT_CODE_LABEL_BYTES && !label.chars().any(char::is_control)
+}
+
+/// The normalized characters of a typed short code: uppercased, dashes and
+/// spaces dropped, `I` and `L` read as `1` and `O` as `0`; `None` unless
+/// exactly [`SHORT_CODE_CHARS`] of the alphabet remain.
+fn normalized_chars(input: &str) -> Option<[u8; SHORT_CODE_CHARS]> {
+    if input.len() > SHORT_CODE_MAX_INPUT_CHARS {
+        return None;
+    }
+    let mut chars = [0_u8; SHORT_CODE_CHARS];
+    let mut len = 0;
+    for byte in input.bytes() {
+        let normalized = match byte.to_ascii_uppercase() {
+            b'-' | b' ' => continue,
+            b'I' | b'L' => b'1',
+            b'O' => b'0',
+            other => other,
+        };
+        if !ALPHABET.contains(&normalized) || len == SHORT_CODE_CHARS {
+            return None;
+        }
+        chars[len] = normalized;
+        len += 1;
+    }
+    (len == SHORT_CODE_CHARS).then_some(chars)
+}
+
+/// The most derived record roots kept: a handful of codes typed around one
+/// moment, not a catalogue.
+const RECORD_ROOT_CACHE_ENTRIES: usize = 8;
+
+/// One cached record root, under the normalized code it was derived from.
+struct CachedRecordRoot {
+    chars: Zeroizing<[u8; SHORT_CODE_CHARS]>,
+    root: Zeroizing<[u8; 32]>,
+}
+
+fn record_root_cache() -> MutexGuard<'static, VecDeque<CachedRecordRoot>> {
+    static CACHE: OnceLock<Mutex<VecDeque<CachedRecordRoot>>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| Mutex::new(VecDeque::new()))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Test-only count of record roots computed, per normalized code text, so a
+/// test counts only its own codes while other tests parse theirs in parallel.
+#[cfg(any(test, feature = "internal-test-hooks"))]
+type RootCounts = Vec<([u8; SHORT_CODE_CHARS], u64)>;
+
+#[cfg(any(test, feature = "internal-test-hooks"))]
+fn record_roots_computed() -> MutexGuard<'static, RootCounts> {
+    static COUNTS: OnceLock<Mutex<RootCounts>> = OnceLock::new();
+    COUNTS
+        .get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The record root of a typed code, computed once per normalized text while
+/// it stays in the small process-local cache: a preview then the resolve it
+/// asks for pay the memory-hard step once.
+fn cached_record_root(
+    chars: &[u8; SHORT_CODE_CHARS],
+) -> Result<Zeroizing<[u8; 32]>, ShortCodeError> {
+    if let Some(root) = record_root_cache()
+        .iter()
+        .find(|entry| *entry.chars == *chars)
+        .map(|entry| entry.root.clone())
+    {
+        return Ok(root);
+    }
+    let root = record_root(chars)?;
+    let mut cache = record_root_cache();
+    cache.retain(|entry| *entry.chars != *chars);
+    if cache.len() >= RECORD_ROOT_CACHE_ENTRIES {
+        cache.pop_front();
+    }
+    cache.push_back(CachedRecordRoot {
+        chars: Zeroizing::new(*chars),
+        root: root.clone(),
+    });
+    Ok(root)
+}
+
+/// How many times the record root of `code` (as typed) was computed in this
+/// process; 0 for text that is not a code.
+#[cfg(any(test, feature = "internal-test-hooks"))]
+#[doc(hidden)]
+pub fn record_root_computations_for_test(code: &str) -> u64 {
+    let Some(chars) = normalized_chars(code) else {
+        return 0;
+    };
+    record_roots_computed()
+        .iter()
+        .find(|(counted, _)| *counted == chars)
+        .map_or(0, |(_, count)| *count)
+}
+
+/// Drops `code`'s cached record root only, so the next parse of it computes
+/// the root again without disturbing the codes other tests cached.
+#[cfg(any(test, feature = "internal-test-hooks"))]
+#[doc(hidden)]
+pub fn forget_record_root_for_test(code: &str) {
+    if let Some(chars) = normalized_chars(code) {
+        record_root_cache().retain(|entry| *entry.chars != chars);
+    }
+}
+
+/// The short code's record root (see the module doc): Argon2id over the
+/// normalized code text with a fixed domain salt.
+fn record_root(chars: &[u8; SHORT_CODE_CHARS]) -> Result<Zeroizing<[u8; 32]>, ShortCodeError> {
+    #[cfg(any(test, feature = "internal-test-hooks"))]
+    {
+        let mut counts = record_roots_computed();
+        match counts.iter_mut().find(|(counted, _)| counted == chars) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((*chars, 1)),
+        }
+    }
+    let params = Params::new(
+        SHORT_CODE_RECORD_MEMORY_KIB,
+        SHORT_CODE_RECORD_PASSES,
+        1,
+        Some(32),
+    )
+    .map_err(|_| ShortCodeError::BindingUnavailable)?;
+    let block_count = params.block_count();
+    let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut blocks = Vec::new();
+    blocks
+        .try_reserve_exact(block_count)
+        .map_err(|_| ShortCodeError::BindingUnavailable)?;
+    blocks.resize(block_count, Block::default());
+    let mut output = Zeroizing::new([0_u8; 32]);
+    argon
+        .hash_password_into_with_memory(
+            chars,
+            RECORD_ROOT_SALT,
+            &mut output[..],
+            blocks.as_mut_slice(),
+        )
+        .map_err(|_| ShortCodeError::BindingUnavailable)?;
+    Ok(output)
 }
 
 /// The binding of a short code (see the module doc): Argon2id over the

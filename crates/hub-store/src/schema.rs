@@ -153,8 +153,6 @@ pub(crate) const ROOM_SCOPED_GOV_CHAINS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::GOV_CHAINS;
 pub(crate) const ROOM_SCOPED_GOV_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::GOV_CHECKPOINTS;
-pub(crate) const ROOM_SCOPED_GOV_MEMBER_COUNTS: TableDefinition<&[u8], &[u8]> =
-    crate::room_scoped_index::GOV_MEMBER_COUNTS;
 pub(crate) const ROOM_SCOPED_GOV_ATTESTATIONS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::GOV_ATTESTATIONS;
 pub(crate) const ROOM_SCOPED_GOV_STUBS: TableDefinition<&[u8], &[u8]> =
@@ -163,6 +161,15 @@ pub(crate) const ROOM_SCOPED_GOV_STUBS: TableDefinition<&[u8], &[u8]> =
 /// (`crate::parked_unknown`).
 pub(crate) const PARKED_UNKNOWN: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("parked_unknown");
+/// #182: one friend request this device holds, by local account and peer.
+pub(crate) const DM_HISTORY_SHARE_INCOMING: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("dm_history_share_incoming");
+/// #182: one request this device made of a friend, by local account and peer.
+pub(crate) const DM_HISTORY_SHARE_OUTGOING: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("dm_history_share_outgoing");
+/// #182: when this device first saw each device in a contact's manifest.
+pub(crate) const PEER_DEVICE_FIRST_SEEN: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("peer_device_first_seen");
 /// P-NO-CAPS D2: the block index (`crate::account_blocks`).
 pub(crate) const ACCOUNT_BLOCKS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("account_blocks");
@@ -285,12 +292,6 @@ pub(crate) const RELATIONSHIP_LANE_INDEX: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_lane_index");
 pub(crate) const RELATIONSHIP_LANE_REDUCTION: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_lane_reduction");
-pub(crate) const RELATIONSHIP_LANE_QUARANTINE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("relationship_lane_quarantine");
-pub(crate) const RELATIONSHIP_SELECTOR_QUARANTINE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("relationship_selector_quarantine");
-pub(crate) const RELATIONSHIP_QUARANTINE_FRONTIER: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("relationship_quarantine_frontier");
 pub(crate) const RELATIONSHIP_USAGE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_usage");
 pub(crate) const RELATIONSHIP_PEER_RESERVATIONS: TableDefinition<&[u8], &[u8]> =
@@ -313,6 +314,10 @@ pub(crate) const RELATIONSHIP_STAGING: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_staging");
 pub(crate) const ACCOUNT_VIEW_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("account_view_checkpoints");
+// Rule G (AP-5): per account, the highest account-core generation this device applied or was
+// seeded with, a 4-byte big-endian value. It only rises; a publication never removes it.
+pub(crate) const ACCOUNT_CORE_ANCHORS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("account_core_anchors");
 // P-ACCOUNT-LOG AL1 (schema 81): each account's account-view evidence revision, bumped by every
 // write that changes a row the evidence loader reads (see `account_evidence`).
 pub(crate) const ACCOUNT_EVIDENCE_REVISION: TableDefinition<&[u8], u64> =
@@ -384,12 +389,6 @@ pub(crate) const PHYSICAL_BLOB_GC_CLAIMS: TableDefinition<&[u8], &[u8]> =
 // (`eligible after || blob`), empty rows derived from the records.
 pub(crate) const PHYSICAL_BLOB_ELIGIBLE: TableDefinition<&[u8], &[u8]> =
     crate::physical_blobs::ELIGIBLE;
-pub(crate) const STREAM_SESSIONS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("stream_sessions");
-pub(crate) const STREAM_RESUME_STATE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("stream_resume_state");
-pub(crate) const STREAM_RESUME_TICKETS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("stream_resume_tickets");
 pub(crate) const AUDIO_SESSIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("audio_sessions");
 pub(crate) const MESSAGE_ARCHIVE_RECORDS: TableDefinition<&[u8], &[u8]> =
@@ -464,7 +463,7 @@ pub(crate) const MESSAGE_ARCHIVE_COPIED_COUNTS: TableDefinition<&[u8], u64> =
 pub(crate) const MESSAGE_ARCHIVE_PENDING_CLEANUP: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_pending_cleanup");
 
-pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 33] = [
+pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 31] = [
     MESSAGE_ARCHIVE_PENDING_CLEANUP,
     ROOM_SCOPED_DURABLE_OPERATIONS,
     ROOM_SCOPED_ADMISSION_SCOPES,
@@ -477,9 +476,6 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 33] = [
     RELATIONSHIP_REQUEST_NODES,
     RELATIONSHIP_LANE_INDEX,
     RELATIONSHIP_LANE_REDUCTION,
-    RELATIONSHIP_LANE_QUARANTINE,
-    RELATIONSHIP_SELECTOR_QUARANTINE,
-    RELATIONSHIP_QUARANTINE_FRONTIER,
     RELATIONSHIP_USAGE,
     RELATIONSHIP_PEER_RESERVATIONS,
     RELATIONSHIP_RETIREMENTS,
@@ -491,6 +487,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 33] = [
     RELATIONSHIP_EVENT_PUBLICATION,
     RELATIONSHIP_STAGING,
     ACCOUNT_VIEW_CHECKPOINTS,
+    ACCOUNT_CORE_ANCHORS,
     PEER_GOVERNANCE_EVIDENCE,
     PEER_GOVERNANCE_FRONTIER,
     PEER_GOVERNANCE_REFRESH,

@@ -306,6 +306,12 @@ impl HubApp {
         if root.root().account_id() != owner {
             return Err(AccountBackupImportError::OwnerMismatch);
         }
+        // A valid file of another account is not a damaged one: name the mismatch before the
+        // owner-bound signature check can report it as a verification failure.
+        let parts = decode_account_backup(blob).map_err(|_| AccountBackupImportError::Malformed)?;
+        if parts.envelope.unsigned.metadata.owner != owner {
+            return Err(AccountBackupImportError::OwnerMismatch);
+        }
         let verified = verify_account_backup(blob, owner)?;
         if verified.envelope().unsigned.metadata.payload_schema != ACCOUNT_STATE_EXPORT_SCHEMA {
             return Err(AccountBackupImportError::Unsupported);
@@ -371,6 +377,16 @@ impl HubApp {
         // interrupted merge never resumes as a restore (whose friends and settings are unfiltered).
         if mode == AdoptionMode::Restore {
             self.store().account_backup_adoptions().begin(owner, blob)?;
+            if let Some(generation) = backup_anchor_generation(owner, &snapshot) {
+                self.store()
+                    .account_views()
+                    .seed_core_anchor(owner, generation)
+                    .map_err(|error| {
+                        AccountBackupImportError::AccountView(
+                            crate::RebuildAccountViewError::Store(error),
+                        )
+                    })?;
+            }
         }
         // #58/#59: this device's state now builds on this copy; its next backup names it.
         self.store()
@@ -1066,6 +1082,7 @@ fn accepted_backup_core_records(
         &evidence.manifests,
         &catalog,
         &rotations,
+        backup_core_generation(owner, snapshot, verified),
     );
     let mut eligible = BTreeSet::new();
     for source in reduced
@@ -1115,6 +1132,30 @@ fn accepted_backup_core_records(
         }
     }
     eligible
+}
+
+/// Rule G (AP-5): the anchor a restore seeds before its first rebuild: the generation of the
+/// account-core document the export's applied checkpoint operation names, read from the carried
+/// records and origin descriptors. `None` when the export applied no rotation.
+fn backup_anchor_generation(owner: AccountId, snapshot: &AccountStateExport) -> Option<u32> {
+    let checkpoint = snapshot.applied_checkpoint?;
+    let document_id = snapshot
+        .account_carry
+        .as_slice()
+        .iter()
+        .find(|operation| operation.unsigned.operation_id == checkpoint)?
+        .unsigned
+        .id_body
+        .document_id;
+    snapshot
+        .origin_descriptors
+        .as_slice()
+        .iter()
+        .filter(|body| body.document_kind == DocumentKind::ACCOUNT_CORE)
+        .find_map(|body| {
+            let descriptor = AccountDocumentDescriptor::new(owner, body.clone()).ok()?;
+            (descriptor.document_id == document_id).then_some(body.generation)
+        })
 }
 
 /// The account-core generation the backup's applied checkpoint opened, when that checkpoint is

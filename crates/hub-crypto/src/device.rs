@@ -5,6 +5,7 @@ use std::fmt;
 use hub_core::{
     audio_session::{AudioSessionProof, AudioSessionProofUnsigned},
     codec::{CanonicalBody, CanonicalBytes, decode_canonical_body},
+    dm_history_share::{DmHistoryShareGrantUnsigned, SignedDmHistoryShareGrant},
     domains::{SignatureDomain, signature_preimage},
     friend_request_control::{
         FriendCancellationUnsigned, FriendRejectionUnsigned, FriendRequestUnsigned,
@@ -33,11 +34,9 @@ use hub_core::{
     room_scoped_operation::{RoomScopedOperationUnsigned, SignedRoomScopedOperation},
     room_scoped_session::{RoomScopedProofUnsigned, SignedRoomScopedProof},
     sender_authority::{CurrentCarriageProof, CurrentCarriageProofUnsigned},
-    stream_resume::{StreamResumeCapability, StreamResumeCapabilityUnsigned},
-    stream_session::{StreamSessionProof, StreamSessionProofUnsigned},
     wire::{Ed25519PublicKey, Ed25519Signature, X25519PublicKey, derive_encryption_key_id},
 };
-use zeroize::Zeroizing;
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::{
     CryptoError, EntropySource,
@@ -46,6 +45,15 @@ use crate::{
 };
 
 pub struct DeviceSigningKey(SigningSecret);
+
+// The only field is a signing secret that zeroizes on drop (see provider.rs).
+impl ZeroizeOnDrop for DeviceSigningKey {}
+
+// The real field type; provider.rs proves its own ed25519 key leaf.
+const _: fn() = || {
+    fn zeroizes_on_drop<T: ZeroizeOnDrop>() {}
+    zeroizes_on_drop::<SigningSecret>();
+};
 
 impl DeviceSigningKey {
     #[must_use]
@@ -125,6 +133,15 @@ impl fmt::Debug for DeviceSigningKey {
 
 pub struct DeviceEncryptionKey(HpkeRecipientSecret);
 
+// The only field is an HPKE recipient secret that zeroizes on drop (see provider.rs).
+impl ZeroizeOnDrop for DeviceEncryptionKey {}
+
+// The real field type; provider.rs proves its own Zeroizing buffer leaf.
+const _: fn() = || {
+    fn zeroizes_on_drop<T: ZeroizeOnDrop>() {}
+    zeroizes_on_drop::<HpkeRecipientSecret>();
+};
+
 impl DeviceEncryptionKey {
     #[must_use]
     pub fn public_key(&self) -> X25519PublicKey {
@@ -162,6 +179,16 @@ pub struct DeviceKeyBundle {
     signing_key: DeviceSigningKey,
     encryption_key: DeviceEncryptionKey,
 }
+
+// Both key fields zeroize on drop; the id and generation are public.
+impl ZeroizeOnDrop for DeviceKeyBundle {}
+
+// The real secret field types; the id and generation are not claimed.
+const _: fn() = || {
+    fn zeroizes_on_drop<T: ZeroizeOnDrop>() {}
+    zeroizes_on_drop::<DeviceSigningKey>();
+    zeroizes_on_drop::<DeviceEncryptionKey>();
+};
 
 impl DeviceKeyBundle {
     /// Signs a private report as this Space member device, with a separate domain.
@@ -572,39 +599,6 @@ impl DeviceKeyBundle {
         sign(&self.signing_key.0, unsigned)
     }
 
-    pub fn sign_stream_resume_capability(
-        &self,
-        unsigned: StreamResumeCapabilityUnsigned,
-        issuer_manifest: &hub_core::manifest::DeviceManifest,
-    ) -> Result<StreamResumeCapability, CryptoError> {
-        unsigned
-            .validate_shape()
-            .map_err(|_| CryptoError::InvalidProtocolBody)?;
-        issuer_manifest
-            .validate_integrity()
-            .map_err(|_| CryptoError::InvalidProtocolBody)?;
-        if unsigned.issuer_account_id != issuer_manifest.id_body.account_id
-            || unsigned.issuer_manifest_id != issuer_manifest.manifest_id
-            || unsigned.issuer_device_id != self.device_id
-            || unsigned.issuer_device_generation != self.generation
-        {
-            return Err(CryptoError::SigningIdentityMismatch);
-        }
-        let issuer = issuer_manifest
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .find(|entry| {
-                entry.device_id == self.device_id && entry.device_generation == self.generation
-            })
-            .ok_or(CryptoError::SigningIdentityMismatch)?;
-        if issuer.signing_public_key != self.signing_key.public_key() {
-            return Err(CryptoError::SigningIdentityMismatch);
-        }
-        sign(&self.signing_key.0, unsigned)
-    }
-
     pub(crate) fn sign_room_scoped_session_proof(
         &self,
         unsigned: RoomScopedProofUnsigned,
@@ -629,13 +623,6 @@ impl DeviceKeyBundle {
         unsigned: hub_core::voice_link::VoiceLinkProofUnsigned,
     ) -> Result<hub_core::voice_link::SignedVoiceLinkProof, CryptoError> {
         crate::signing::sign_voice_link_device_proof(&self.signing_key.0, unsigned)
-    }
-
-    pub(crate) fn sign_stream_session_proof(
-        &self,
-        unsigned: StreamSessionProofUnsigned,
-    ) -> Result<StreamSessionProof, CryptoError> {
-        sign(&self.signing_key.0, unsigned)
     }
 
     pub(crate) fn sign_audio_session_proof(
@@ -823,6 +810,23 @@ impl DeviceKeyBundle {
     ) -> Result<HubCardGovernanceBootstrapPage, CryptoError> {
         if unsigned.responder_device_id != self.device_id
             || unsigned.responder_device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign(&self.signing_key.0, unsigned)
+    }
+
+    /// #182: signs one DM-history share grant for this device. The unsigned body names the
+    /// signing device and generation, which must be this one.
+    pub fn sign_dm_history_share_grant(
+        &self,
+        unsigned: DmHistoryShareGrantUnsigned,
+    ) -> Result<SignedDmHistoryShareGrant, CryptoError> {
+        unsigned
+            .validate_shape()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if unsigned.signer_device_id != self.device_id
+            || unsigned.signer_device_generation != self.generation
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }

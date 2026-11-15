@@ -50,8 +50,17 @@ pub struct SwarmArgs {
     /// Serve one local mailbox pair until stdin closes, without starting bots.
     #[arg(long)]
     pub serve_local_mailbox: Option<PathBuf>,
+    /// Test tool: stamp a stopped client's `hub.redb` as another build wrote it, then exit.
+    #[arg(long, value_name = "HUB_REDB")]
+    pub write_store_stamp: Option<PathBuf>,
+    /// The schema version to write with `--write-store-stamp`.
+    #[arg(long, requires = "write_store_stamp")]
+    pub schema_version: Option<u64>,
+    /// The minimum reader version to write with `--write-store-stamp`.
+    #[arg(long, requires = "write_store_stamp")]
+    pub min_reader: Option<u64>,
     /// Directed coverage ranks, after normal convergence (comma separated).
-    #[arg(long, value_delimiter = ',', value_parser = clap::value_parser!(u8).range(1..=32))]
+    #[arg(long, value_delimiter = ',', value_parser = clap::value_parser!(u8))]
     pub coverage: Vec<u8>,
     /// The small preset: about 5 people on 8 processes, a few minutes.
     /// `--spam-smoke` and `--faults` start from it anyway; `--chaos` is a
@@ -191,6 +200,15 @@ pub fn clock() -> String {
 pub fn main_entry() -> ExitCode {
     let _ = START.set(Instant::now());
     let args = SwarmArgs::parse();
+    if let Some(path) = args.write_store_stamp.as_deref() {
+        return match crate::store_stamp::write(path, args.schema_version, args.min_reader) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("write-store-stamp: {error}");
+                ExitCode::from(2)
+            }
+        };
+    }
     let mut builder = tokio::runtime::Builder::new_multi_thread();
     if args.serve_local_mailbox.is_some() {
         builder.worker_threads(2);
@@ -301,6 +319,40 @@ struct Outcome {
     extra: Vec<Finding>,
 }
 
+/// Whether this plan's coverage ranks may run. The accepted ranks are the probes
+/// `run_rank` implements, so the parser and the dispatch cannot disagree.
+fn validate_coverage(config: &Config, infra_off: bool) -> Result<(), String> {
+    let unsupported = config
+        .coverage
+        .iter()
+        .filter(|rank| !coverage::implements(**rank) && **rank != 14)
+        .map(u8::to_string)
+        .collect::<Vec<_>>();
+    if !unsupported.is_empty()
+        || (config.coverage.contains(&14) && !config.bloat.enabled)
+        || (config.bloat.enabled && config.coverage.iter().any(|rank| *rank != 14))
+        || (infra_off && !config.coverage.is_empty())
+    {
+        let ranks = coverage::COVERAGE_RANKS
+            .iter()
+            .map(u8::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let refused = if unsupported.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "coverage ranks {} are not implemented; ",
+                unsupported.join(",")
+            )
+        };
+        return Err(format!(
+            "{refused}implemented ranks are {ranks}; rank 14 requires bloat; infra-off is standalone"
+        ));
+    }
+    Ok(())
+}
+
 async fn run(args: SwarmArgs) -> ExitCode {
     if let [before, after] = args.compare_scaling.as_slice() {
         return compare_scaling(before, after);
@@ -348,15 +400,8 @@ async fn run(args: SwarmArgs) -> ExitCode {
     }
     config.coverage.sort_unstable();
     config.coverage.dedup();
-    if config.coverage.iter().any(|rank| {
-        !((1..=14).contains(rank) || (16..=27).contains(rank) || (30..=32).contains(rank))
-    }) || (config.coverage.contains(&14) && !config.bloat.enabled)
-        || (config.bloat.enabled && config.coverage.iter().any(|rank| *rank != 14))
-        || (args.infra_off && !config.coverage.is_empty())
-    {
-        eprintln!(
-            "coverage ranks 1-13 require the main scenarios; rank 14 requires bloat; infra-off is standalone"
-        );
+    if let Err(message) = validate_coverage(&config, args.infra_off) {
+        eprintln!("{message}");
         return ExitCode::from(2);
     }
     if let Some(mailbox) = &args.mailbox {
@@ -555,6 +600,17 @@ async fn run(args: SwarmArgs) -> ExitCode {
         plan.space_msgs.len(),
         plan.churn.len()
     );
+    if !config.coverage.is_empty() {
+        println!(
+            "coverage: ranks {}",
+            config
+                .coverage
+                .iter()
+                .map(u8::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+    }
     for moderation in &plan.moderation {
         println!(
             "moderation: {} with {} probes ({} approvals, {} edits), rule by {}",
@@ -1796,10 +1852,55 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
 mod tests {
     use clap::Parser;
 
-    use super::{SwarmArgs, bloat_preset_config};
+    use super::{SwarmArgs, bloat_preset_config, validate_coverage};
+    use crate::config::Config;
 
     fn parse(flags: &[&str]) -> Result<SwarmArgs, clap::Error> {
         SwarmArgs::try_parse_from(std::iter::once("yappers-swarm").chain(flags.iter().copied()))
+    }
+
+    #[test]
+    fn every_probe_rank_passes_the_validator_and_an_unknown_rank_is_refused() {
+        for rank in super::coverage::COVERAGE_RANKS {
+            let config = Config {
+                coverage: vec![*rank],
+                ..Config::default()
+            };
+            assert_eq!(validate_coverage(&config, false), Ok(()), "rank {rank}");
+        }
+        let unknown = Config {
+            coverage: vec![99],
+            ..Config::default()
+        };
+        let message = validate_coverage(&unknown, false).expect_err("rank 99 is refused");
+        assert!(message.contains("99"), "{message}");
+        assert!(message.contains("not implemented"), "{message}");
+        let bloat_without_rank_14 = Config {
+            coverage: vec![14],
+            ..Config::default()
+        };
+        assert!(validate_coverage(&bloat_without_rank_14, false).is_err());
+        let bloat = Config {
+            coverage: vec![14],
+            bloat: crate::config::BloatConfig {
+                enabled: true,
+                ..Default::default()
+            },
+            ..Config::default()
+        };
+        assert_eq!(validate_coverage(&bloat, false), Ok(()));
+    }
+
+    #[test]
+    fn the_coverage_flag_parses_every_probe_rank() {
+        for rank in super::coverage::COVERAGE_RANKS {
+            let value = rank.to_string();
+            assert_eq!(
+                parse(&["--coverage", &value]).unwrap().coverage,
+                [*rank],
+                "rank {rank}"
+            );
+        }
     }
 
     #[test]

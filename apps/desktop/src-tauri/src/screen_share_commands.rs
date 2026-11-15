@@ -13,7 +13,8 @@
 //! - Capture: `screen_share_arm_capture` before the page calls
 //!   `getDisplayMedia`, `screen_share_disarm_capture` once that call settled.
 //! - Sharing: `screen_share_start` takes a channel for the share's events,
-//!   `screen_share_push_frame` takes a frame as a raw body (never JSON),
+//!   `screen_share_push_frame` takes a frame as a raw body, or as one base64
+//!   string in `frame` where the webview has no raw body (Android),
 //!   `screen_share_update`, `screen_share_stop`. A share with sound captures
 //!   the system's sound in Rust itself (`state/screen_share/sound.rs`).
 //! - Watching: `screen_share_watch` takes a channel for the stream's info,
@@ -46,7 +47,7 @@ use tauri::{
     ipc::{Channel, InvokeBody, InvokeResponseBody, Request},
 };
 
-use crate::commands::CommandError;
+use crate::commands::{CommandError, json_body_bytes};
 use crate::state::{
     CaptureGate, CodecDto, DesktopState, EncoderReportInput, MediaErrorInput, PushOutcomeDto,
     ScreenShareSettingsResponse, ScreenShareStartedResponse, ScreenShareStateResponse,
@@ -150,26 +151,18 @@ pub fn screen_share_push_frame(
     let bytes;
     let message: &[u8] = match request.body() {
         InvokeBody::Raw(bytes) => bytes,
-        // Android's webview has no raw invoke body: the page's bytes arrive as a JSON array.
+        // Android's webview has no raw invoke body: the page's bytes arrive as one base64 string.
         InvokeBody::Json(value) => {
-            bytes = json_bytes(value);
+            bytes = json_body_bytes(
+                value,
+                "frame",
+                hub_core::limits::VIDEO_FRAME_MAX_BYTES + 1024,
+            )
+            .unwrap_or_default();
             &bytes
         }
     };
     state.screen_share_push_frame(message).map_err(Into::into)
-}
-
-/// The bytes a JSON array of numbers holds; anything else is no frame message and reads as an
-/// empty one.
-fn json_bytes(value: &serde_json::Value) -> Vec<u8> {
-    let Some(items) = value.as_array() else {
-        return Vec::new();
-    };
-    items
-        .iter()
-        .map(|item| item.as_u64().and_then(|byte| u8::try_from(byte).ok()))
-        .collect::<Option<Vec<u8>>>()
-        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -394,10 +387,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_json_byte_array_reads_as_its_bytes_and_anything_else_as_none() {
-        assert_eq!(json_bytes(&serde_json::json!([1, 2, 255])), vec![1, 2, 255]);
-        assert!(json_bytes(&serde_json::json!([1, 256])).is_empty());
-        assert!(json_bytes(&serde_json::json!({ "frame": [1] })).is_empty());
+    fn a_json_base64_frame_reads_as_its_bytes_and_anything_else_as_none() {
+        let max = hub_core::limits::VIDEO_FRAME_MAX_BYTES + 1024;
+        let encoded = data_encoding::BASE64.encode(&[1, 2, 255]);
+        assert_eq!(
+            json_body_bytes(&serde_json::json!({ "frame": encoded }), "frame", max),
+            Some(vec![1, 2, 255])
+        );
+        assert_eq!(
+            json_body_bytes(&serde_json::json!({ "piece": encoded }), "frame", max),
+            None
+        );
+        assert_eq!(
+            json_body_bytes(&serde_json::json!({ "frame": [1] }), "frame", max),
+            None
+        );
     }
 
     #[test]

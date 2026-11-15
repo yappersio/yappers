@@ -15,6 +15,9 @@
 //! The author's `dm sibling copy: submitted` traces with `accepted` are counted; the tests run one
 //! at a time, so each count is its own. `SIBLING_CARRIER_LOG=<filter>` prints the traces too.
 
+#[path = "support/pairing_match.rs"]
+mod pairing_match;
+
 use std::{
     fmt::{Debug, Write},
     sync::{
@@ -679,8 +682,12 @@ async fn pair(approver: &mut Device, joiner: &mut Device, mailbox: &Mailbox) {
     .await
     .unwrap();
     let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
-    let joining = tokio::spawn(pending.complete());
-    approver.network().approve_pairing(&qr).await.unwrap();
+    let joining = tokio::spawn(pairing_match::complete_matching(pending));
+    approver
+        .network()
+        .approve_pairing(&qr, &pairing_match::MatchGate)
+        .await
+        .unwrap();
     joining.await.unwrap().unwrap();
     joiner.start(mailbox).await;
 }

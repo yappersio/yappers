@@ -146,13 +146,13 @@ impl OutboxRepository<'_> {
             )),
             Some(input.expected_frontier),
             None,
-            None,
             Some(EnqueueEffects {
                 profile_publication: None,
                 archive: None,
                 mailbox: Some(input.mailbox),
                 acceptance,
                 follow_up: input.follow_up,
+                dm_history_share_approval: None,
             }),
         )
     }
@@ -177,7 +177,6 @@ impl OutboxRepository<'_> {
             None,
             Some(input.expected_frontier),
             None,
-            None,
             Some(EnqueueEffects {
                 profile_publication: None,
                 follow_up: None,
@@ -191,6 +190,7 @@ impl OutboxRepository<'_> {
                     completes: input.completes,
                     carry_to_siblings: input.carry_to_siblings,
                 }),
+                dm_history_share_approval: None,
             }),
         )
     }
@@ -204,6 +204,7 @@ impl OutboxRepository<'_> {
         expected_frontier: &[GovernanceOpId],
         mailbox: PacketSendOptions,
         profile_publication: Option<crate::ProfileCardPublication>,
+        dm_history_share_approval: Option<crate::DmHistoryShareApproval<'_>>,
         entropy: &mut E,
         mut build: F,
     ) -> Result<OutboxDelivery, OutboxStoreError>
@@ -228,13 +229,13 @@ impl OutboxRepository<'_> {
             None,
             Some(expected_frontier),
             None,
-            None,
             Some(EnqueueEffects {
                 profile_publication,
                 follow_up: None,
                 archive: None,
                 mailbox: Some(mailbox),
                 acceptance: None,
+                dm_history_share_approval,
             }),
         )
     }

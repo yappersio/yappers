@@ -84,7 +84,6 @@ fn receiver_accepts_first_anchor_without_reducing_a_later_over_budget_closure() 
         request: &request,
         governance: Some(&current),
         manifests: &catalog,
-        quarantine: crate::RelationshipLaneQuarantine::default(),
         freeze_openings: std::sync::Arc::from([]),
     });
     assert_eq!(

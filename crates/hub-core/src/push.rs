@@ -23,21 +23,53 @@ use crate::{
 pub const PUSH_GATEWAY_KEY_ID_BYTES: usize = 8;
 /// A registration's plaintext is padded to exactly this many bytes before it
 /// is sealed, so its ciphertext hides the platform and the token lengths.
-pub const PUSH_REGISTRATION_PADDED_BYTES: usize = 256;
+pub const PUSH_REGISTRATION_PADDED_BYTES: usize = 1_024;
 /// The largest registration plaintext: what the padding's two-byte length
 /// prefix leaves of the padded size.
 pub const MAX_PUSH_REGISTRATION_PLAIN_BYTES: usize = PUSH_REGISTRATION_PADDED_BYTES - 2;
 /// A sealed registration's ciphertext: the padded plaintext and its tag.
 pub const SEALED_PUSH_REGISTRATION_CIPHERTEXT_BYTES: usize = PUSH_REGISTRATION_PADDED_BYTES + 16;
+/// The largest sealed registration body: version, key id, HPKE encapsulation,
+/// the ciphertext's length prefix and bytes, and the region's prefix and bytes.
+pub const SEALED_PUSH_REGISTRATION_BODY_BYTES: usize = 1
+    + PUSH_GATEWAY_KEY_ID_BYTES
+    + 32
+    + 2
+    + SEALED_PUSH_REGISTRATION_CIPHERTEXT_BYTES
+    + 2
+    + SMALL_EXTENSION_BYTES;
+/// The largest push-register intent body: version, the optional registration
+/// and its presence byte, and the intent's own region.
+pub const MAILBOX_PUSH_REGISTER_BODY_BYTES: usize =
+    1 + 1 + SEALED_PUSH_REGISTRATION_BODY_BYTES + 2 + SMALL_EXTENSION_BYTES;
 /// The longest push token a registration carries (an FCM token is about 163
-/// bytes, an APNs device token 32).
-pub const MAX_PUSH_TOKEN_BYTES: usize = 200;
+/// bytes, an APNs device token 32; Google gives no hard upper bound).
+pub const MAX_PUSH_TOKEN_BYTES: usize = 512;
 /// The longest PushKit VoIP token.
-pub const MAX_PUSH_VOIP_TOKEN_BYTES: usize = 100;
+pub const MAX_PUSH_VOIP_TOKEN_BYTES: usize = 128;
+
+const _: () = assert!(
+    3 + 3
+        + MAX_PUSH_TOKEN_BYTES
+        + 2
+        + MAX_PUSH_VOIP_TOKEN_BYTES
+        + 10
+        + crate::limits::SMALL_EXTENSION_BYTES
+        <= MAX_PUSH_REGISTRATION_PLAIN_BYTES,
+    "a maximal push registration must fit its padded plaintext"
+);
 /// Wakes in one batch a mailbox sends its gateway.
 pub const MAX_PUSH_WAKES_PER_BATCH: usize = 64;
-/// The largest signed wake batch body.
-pub const MAX_PUSH_WAKE_BATCH_BODY_BYTES: usize = 32_000;
+/// The largest signed wake batch body: version, mailbox, time and nonce, the
+/// wake list with each maximal sealed registration, and the region.
+pub const MAX_PUSH_WAKE_BATCH_BODY_BYTES: usize = 1
+    + 32
+    + 8
+    + 16
+    + 2
+    + MAX_PUSH_WAKES_PER_BATCH * (1 + SEALED_PUSH_REGISTRATION_BODY_BYTES)
+    + 2
+    + SMALL_EXTENSION_BYTES;
 
 /// Which gateway key a registration is sealed to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -133,7 +165,11 @@ impl SealedPushRegistration {
 
 extensions! {
     /// A registration plaintext's extension region. Every field is ignorable.
-    pub struct PushRegistrationPlainExt {}
+    pub struct PushRegistrationPlainExt {
+        /// An opaque tag the gateway copies into the wake it sends, so the device can tell
+        /// which of its registrations was woken. Random, never derived from a key or an id.
+        2 => route: [u8; 8],
+    }
 }
 
 /// What only the gateway reads: the tokens to push to.
@@ -327,7 +363,7 @@ canonical_push!(
 canonical_push!(
     SealedPushRegistration,
     "sealed-push-registration-v1",
-    640,
+    SEALED_PUSH_REGISTRATION_BODY_BYTES,
     SealedPushRegistration::validate_shape
 );
 canonical_push!(
@@ -339,7 +375,7 @@ canonical_push!(
 canonical_push!(
     MailboxPushRegisterIntent,
     "mailbox-push-register-v1",
-    1_024,
+    MAILBOX_PUSH_REGISTER_BODY_BYTES,
     MailboxPushRegisterIntent::validate_shape
 );
 canonical_push!(
@@ -435,6 +471,84 @@ mod tests {
         assert_eq!(
             postcard::from_bytes::<PushWakeClass>(&bytes).unwrap(),
             PushWakeClass(9)
+        );
+    }
+
+    fn plain(token_bytes: usize, voip: bool) -> PushRegistrationPlain {
+        PushRegistrationPlain {
+            version: WireVersion::new(),
+            platform: if voip {
+                PushPlatform::APNS
+            } else {
+                PushPlatform::FCM
+            },
+            environment: PushEnvironment::PRODUCTION,
+            token: BoundedBytes::new(vec![0x41; token_bytes]).unwrap(),
+            voip_token: voip
+                .then(|| BoundedBytes::new(vec![0x42; MAX_PUSH_VOIP_TOKEN_BYTES]).unwrap()),
+            created_at_ms: 1_700_000_000_000,
+            ext: PushRegistrationPlainExt::default(),
+        }
+    }
+
+    /// P12: the largest valid registration -- the longest token, the longest
+    /// VoIP token and the route tag together -- still fits the plaintext the
+    /// padded registration has room for.
+    #[test]
+    fn a_route_tag_still_fits_the_plaintext_bound() {
+        for voip in [false, true] {
+            let mut tagged = plain(MAX_PUSH_TOKEN_BYTES, voip);
+            tagged.ext.route = Some([0xab; 8]);
+            tagged.validate_shape().unwrap();
+            let encoded = encode_canonical_body(&tagged).unwrap();
+            assert!(
+                encoded.len() <= MAX_PUSH_REGISTRATION_PLAIN_BYTES,
+                "voip={voip}: {} > {}",
+                encoded.len(),
+                MAX_PUSH_REGISTRATION_PLAIN_BYTES
+            );
+        }
+    }
+
+    /// P12: the route is an even (ignorable) field; a build that does not
+    /// know it re-encodes the body byte for byte.
+    #[test]
+    fn a_route_tag_is_an_ignorable_even_extension() {
+        let without = plain(163, false);
+        let without_bytes = encode_canonical_body(&without).unwrap();
+        assert_eq!(
+            decode_canonical_body::<PushRegistrationPlain>(&without_bytes)
+                .unwrap()
+                .ext
+                .route,
+            None
+        );
+
+        let mut tagged = without.clone();
+        tagged.ext.route = Some([0x12; 8]);
+        let tagged_bytes = encode_canonical_body(&tagged).unwrap();
+        let decoded = decode_canonical_body::<PushRegistrationPlain>(&tagged_bytes).unwrap();
+        assert_eq!(decoded.ext.route, Some([0x12; 8]));
+        assert_eq!(decoded, tagged);
+
+        let mut with_unknown = tagged;
+        with_unknown
+            .ext
+            .unknown
+            .push(4, postcard::to_allocvec(&7_u16).unwrap());
+        let unknown_bytes = encode_canonical_body(&with_unknown).unwrap();
+        let decoded = decode_canonical_body::<PushRegistrationPlain>(&unknown_bytes).unwrap();
+        assert_eq!(decoded.ext.route, Some([0x12; 8]));
+        assert_eq!(decoded.ext.unknown.len(), 1);
+        assert_eq!(encode_canonical_body(&decoded).unwrap(), unknown_bytes);
+    }
+
+    /// The fixed padding is what hides whether a registration carries a tag.
+    #[test]
+    fn a_sealed_registration_has_one_length_with_or_without_a_route() {
+        assert_eq!(
+            SEALED_PUSH_REGISTRATION_CIPHERTEXT_BYTES,
+            PUSH_REGISTRATION_PADDED_BYTES + 16
         );
     }
 }

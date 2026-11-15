@@ -44,6 +44,12 @@
 //! The same goes for every folder Start fresh moved aside next to the data
 //! directory (`<name>.moved-<stamp>`): its credentials and vault files go with
 //! the live ones, and the whole folder is deleted with the rest.
+//! The WebView profile is staged into the data directory first, so the same
+//! deletion takes the device inbox and UI storage after the keys are gone. A
+//! profile that cannot move never keeps the wipe incomplete and never
+//! quarantines the store: the desktop retries the profile alone before any
+//! window opens, and a platform without such a point leaves it as a residual
+//! (`docs/security/data-at-rest.md`).
 //! The rest of the data directory goes at the next start, before the store
 //! opens (the running process holds it open): the desktop restarts itself
 //! right after [`HubApp::begin_deadhand_wipe`], and the app then starts at
@@ -98,6 +104,13 @@ const WIPE_INCOMPLETE_FILE: &str = "deadhand.wipe-incomplete";
 const WIPE_LEFTOVER_PREFIX: &str = "wipe-leftover.";
 /// What Start fresh puts between the data directory's name and its stamp.
 const MOVED_ASIDE_INFIX: &[u8] = b".moved-";
+/// The folder a staged WebView profile moves to inside the data directory, so the
+/// move or wipe that takes the data directory takes it too.
+pub const STAGED_WEBVIEW_PROFILE: &str = "webview-profile";
+/// A profile-only marker: a wipe that could not stage the WebView profile leaves
+/// it for the next start, which retries the profile alone, before any window.
+/// It never keeps the wipe incomplete and never quarantines the store.
+pub const WEBVIEW_PROFILE_PENDING_FILE: &str = "webview-profile.pending";
 /// When the inactivity wipe was armed (see the module doc), big-endian ms.
 const ARMED_FILE: &str = "deadhand.armed";
 /// How long after the inactivity wipe is armed a check may wipe.
@@ -588,6 +601,58 @@ impl HubApp {
     }
 }
 
+/// Whether a wipe is pending at `now_ms`, without arming or writing anything: a
+/// begun wipe, a wipe cut short, or one the inactivity timer armed and whose grace
+/// passed. The desktop stages the WebView profile before its window opens when this
+/// answers true, so the wipe that takes the data directory takes the profile too.
+#[must_use]
+pub fn deadhand_wipe_pending(data_dir: &Path, now_ms: u64) -> bool {
+    wipe_marker_present(data_dir).unwrap_or(false)
+        || wipe_incomplete_present(data_dir).unwrap_or(false)
+        || inactivity_wipe_pending(data_dir, now_ms)
+}
+
+/// Wipes a data directory whose store is already closed, as removing an
+/// account slot does: the keys go first, then every file, every folder Start
+/// fresh moved aside beside it, and finally the directory itself. The wipe
+/// marker makes it crash-safe: a start that finds the marker finishes the
+/// wipe through [`deadhand_start`], and a directory that cannot be removed
+/// keeps its incomplete marker for that start to retry.
+///
+/// A missing directory is already wiped. Anything that is not a real
+/// directory -- a file, a symlink or a junction -- is refused and never
+/// followed. A store still open in this process or another one is refused
+/// before anything changes: the directory's instance lock is held until its
+/// keys are gone, so no open store can lose its credentials.
+pub async fn wipe_closed_data_dir(data_dir: &Path) -> Result<(), DeadhandError> {
+    match fs::symlink_metadata(data_dir) {
+        Ok(metadata) if is_real_directory(&metadata) => {}
+        Ok(_) => {
+            return Err(io_error(
+                "wipe a closed data directory",
+                data_dir,
+                std::io::Error::new(ErrorKind::InvalidInput, "not a real directory"),
+            ));
+        }
+        Err(source) if source.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(source) => return Err(io_error("read a closed data directory", data_dir, source)),
+    }
+    let instance_lock = hub_store::lock_instance(data_dir).map_err(DeadhandError::Store)?;
+    write_wipe_marker(data_dir)?;
+    destroy_keys(data_dir).await?;
+    drop(instance_lock);
+    finish_wipe_after_keys(data_dir, &[], false).await?;
+    match fs::remove_dir(data_dir) {
+        Ok(()) => {}
+        Err(source) if source.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(source) => return Err(io_error("remove a wiped data directory", data_dir, source)),
+    }
+    if let Some(parent) = data_dir.parent() {
+        sync_directory(parent).map_err(|source| io_error("sync directory", parent, source))?;
+    }
+    Ok(())
+}
+
 /// Runs at the start of a process, before the store in `data_dir` opens: it
 /// retries a wipe that could not delete everything after the keys were gone,
 /// finishes a wipe that was begun (by any trigger, or cut short by a crash),
@@ -597,25 +662,161 @@ impl HubApp {
 /// gone, an entry that still cannot be deleted is renamed among the leftovers
 /// and logged; S7: a durable marker keeps the retry going at every later
 /// start, and no leftover store or identity file ever opens as live data.
+/// `webview_profile`, when set, is moved into `data_dir` before the keys go, so
+/// the wipe deletes it with everything else after they are gone. A profile that
+/// cannot move never keeps the wipe incomplete and never quarantines the store:
+/// the desktop records the profile-only marker and retries it alone before any
+/// window at the next start, and a platform with no such point leaves it as a
+/// documented residual.
 pub async fn deadhand_start(
     data_dir: &Path,
     now_ms: u64,
     keep: &[&str],
+    webview_profile: Option<&Path>,
 ) -> Result<DeadhandStart, DeadhandError> {
     if wipe_incomplete_present(data_dir)? {
-        retry_incomplete_wipe(data_dir, keep).await?;
+        retry_incomplete_wipe(data_dir, keep, webview_profile).await?;
         return Ok(DeadhandStart::FinishedWipe);
     }
     if wipe_marker_present(data_dir)? {
-        finish_wipe(data_dir, keep).await?;
+        finish_wipe(data_dir, keep, webview_profile).await?;
         return Ok(DeadhandStart::FinishedWipe);
     }
     if !load_settings(data_dir).is_ok_and(|stored| inactivity_wipe_due(data_dir, &stored, now_ms)) {
         return Ok(DeadhandStart::Continue);
     }
     write_wipe_marker(data_dir)?;
-    finish_wipe(data_dir, keep).await?;
+    finish_wipe(data_dir, keep, webview_profile).await?;
     Ok(DeadhandStart::InactivityWipe)
+}
+
+/// How many staged-profile names a staging tries before it refuses.
+const STAGED_PROFILE_ATTEMPTS: u32 = 100;
+
+/// Moves the WebView profile folder into `data_dir`, so the data directory's own
+/// move (Start fresh) or deletion (the deadhand) takes it too. Only a real directory
+/// moves; a link or junction is never followed and is left where it is, and a
+/// missing profile is already clean. Answers the staged folder, if one moved.
+pub fn stage_webview_profile(data_dir: &Path, profile: &Path) -> std::io::Result<Option<PathBuf>> {
+    let metadata = match fs::symlink_metadata(profile) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if !is_real_directory(&metadata) {
+        tracing::warn!(
+            path = %profile.display(),
+            "the WebView profile is not a real directory; it is left where it is"
+        );
+        return Ok(None);
+    }
+    let target = unique_staged_profile(data_dir, hub_core::time::unix_now_ms_saturating())?;
+    fs::rename(profile, &target)?;
+    sync_directory(data_dir)?;
+    // The live profile is gone: an earlier wipe's profile-only marker has served
+    // its purpose. The staged folder leaves with the data directory.
+    if let Err(error) = clear_webview_profile_pending(data_dir) {
+        tracing::warn!(%error, "a served WebView profile marker could not be removed");
+    }
+    Ok(Some(target))
+}
+
+/// A staged profile's name carries the time and a counter, so it can never be a
+/// name an earlier stage used: `webview-profile-<ms>`, then `-<ms>-2`, `-3` and
+/// on. An exhausted set answers `AlreadyExists`; it never falls back to a name
+/// that may exist.
+fn unique_staged_profile(data_dir: &Path, now_ms: u64) -> std::io::Result<PathBuf> {
+    for attempt in 1..=STAGED_PROFILE_ATTEMPTS {
+        let mut name = format!("{STAGED_WEBVIEW_PROFILE}-{now_ms}");
+        if attempt > 1 {
+            name.push_str(&format!("-{attempt}"));
+        }
+        let candidate = data_dir.join(name);
+        match fs::symlink_metadata(&candidate) {
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(candidate),
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::from(ErrorKind::AlreadyExists))
+}
+
+/// Whether a wipe left a WebView profile it could not stage.
+fn webview_profile_pending(data_dir: &Path) -> std::io::Result<bool> {
+    match fs::symlink_metadata(data_dir.join(WEBVIEW_PROFILE_PENDING_FILE)) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Records a profile a wipe could not take, once its deletion pass is over.
+/// Desktop retries it before any window opens; mobile builds have no such
+/// point, so there the profile stays and the data-at-rest doc names it a known
+/// residual. Never a marker that loops into the wipe or the store.
+fn record_pending_webview_profile(data_dir: &Path) {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = data_dir;
+        tracing::warn!(
+            "this platform has no point before the WebView opens; the profile stays after the wipe"
+        );
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if let Err(error) = write_synced(&data_dir.join(WEBVIEW_PROFILE_PENDING_FILE), &[])
+        .and_then(|()| sync_directory(data_dir))
+    {
+        tracing::warn!(%error, "the WebView profile pending marker could not be written");
+    }
+}
+
+fn clear_webview_profile_pending(data_dir: &Path) -> std::io::Result<()> {
+    match fs::remove_file(data_dir.join(WEBVIEW_PROFILE_PENDING_FILE)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    sync_directory(data_dir)
+}
+
+/// Before any window opens: takes the WebView profile a wipe could not stage,
+/// deletes it there, and clears the profile-only marker. It never touches the
+/// store or the identity file. A profile that still cannot move keeps its
+/// marker for the next start; the store opens regardless.
+pub fn retry_pending_webview_profile(data_dir: &Path, profile: &Path) -> std::io::Result<()> {
+    if !webview_profile_pending(data_dir)? {
+        return Ok(());
+    }
+    if let Some(staged) = stage_webview_profile(data_dir, profile)? {
+        // The staged folder is the one just renamed, a real directory this call
+        // owns: delete it rather than leave the old inbox in the data folder.
+        if let Err(error) = fs::remove_dir_all(&staged) {
+            tracing::warn!(
+                %error,
+                path = %staged.display(),
+                "a staged WebView profile could not be deleted; it leaves with the next Start fresh or wipe"
+            );
+        }
+    }
+    clear_webview_profile_pending(data_dir)
+}
+
+/// Whether a start must finish a wipe of `data_dir`: the wipe marker or the
+/// incomplete marker is present. A directory a removal left behind is never
+/// adopted as an account again; an unreadable marker counts as present.
+#[must_use]
+pub fn wipe_pending(data_dir: &Path) -> bool {
+    match (
+        wipe_marker_present(data_dir),
+        wipe_incomplete_present(data_dir),
+    ) {
+        (Ok(true), _) | (_, Ok(true)) => true,
+        (Err(error), _) | (_, Err(error)) => {
+            tracing::warn!(%error, "a wipe marker could not be read; treating the directory as pending a wipe");
+            true
+        }
+        (Ok(false), Ok(false)) => false,
+    }
 }
 
 /// Whether `password` is the duress password set in `data_dir`: derives the
@@ -771,21 +972,42 @@ fn inactivity_wipe_due(data_dir: &Path, stored: &StoredDeadhand, now_ms: u64) ->
     if now_ms < due {
         return false;
     }
-    let path = data_dir.join(ARMED_FILE);
-    let armed = fs::read(&path)
-        .ok()
-        .and_then(|bytes| <[u8; 8]>::try_from(bytes.as_slice()).ok())
-        .map(u64::from_be_bytes)
-        .filter(|armed| *armed >= due);
-    match armed {
+    match armed_at(data_dir, due) {
         Some(armed) => now_ms >= armed.saturating_add(WIPE_GRACE_MS),
         None => {
+            let path = data_dir.join(ARMED_FILE);
             if let Err(error) = write_synced(&path, &now_ms.to_be_bytes()) {
                 tracing::warn!(%error, "the deadhand's inactivity wipe could not be armed");
             }
             false
         }
     }
+}
+
+/// [`inactivity_wipe_due`] without arming: true exactly when a later check at the
+/// same `now_ms` would wipe. Read errors count as no pending wipe, as startup does.
+fn inactivity_wipe_pending(data_dir: &Path, now_ms: u64) -> bool {
+    let Ok(stored) = load_settings(data_dir) else {
+        return false;
+    };
+    let Some(days) = stored.inactivity_days else {
+        return false;
+    };
+    let due = due_at_ms(stored.last_unlocked_ms, days);
+    if now_ms < due {
+        return false;
+    }
+    armed_at(data_dir, due).is_some_and(|armed| now_ms >= armed.saturating_add(WIPE_GRACE_MS))
+}
+
+/// The wipe's arming time, if it is at or after `due`.
+fn armed_at(data_dir: &Path, due: u64) -> Option<u64> {
+    let path = data_dir.join(ARMED_FILE);
+    fs::read(&path)
+        .ok()
+        .and_then(|bytes| <[u8; 8]>::try_from(bytes.as_slice()).ok())
+        .map(u64::from_be_bytes)
+        .filter(|armed| *armed >= due)
 }
 
 /// Disarms the inactivity wipe: the app was known unlocked, or the triggers changed.
@@ -1076,8 +1298,39 @@ fn clear_wipe_incomplete(data_dir: &Path) -> Result<(), DeadhandError> {
 /// durable incomplete marker keeps retrying it at every later start; the wipe
 /// itself still finishes, so this start is never a dead end. S8: an old mobile
 /// root that cannot be cleaned follows the same path instead of failing.
-async fn finish_wipe(data_dir: &Path, keep: &[&str]) -> Result<(), DeadhandError> {
+async fn finish_wipe(
+    data_dir: &Path,
+    keep: &[&str],
+    webview_profile: Option<&Path>,
+) -> Result<(), DeadhandError> {
+    let profile_pending = stage_profile_for_wipe(data_dir, webview_profile);
     destroy_keys(data_dir).await?;
+    finish_wipe_after_keys(data_dir, keep, profile_pending).await
+}
+
+/// Stages the WebView profile for a wipe, logging a failure. `true` means the
+/// caller records the profile-only marker after its deletion pass: a profile
+/// never keeps the wipe incomplete and never causes the store's quarantine.
+fn stage_profile_for_wipe(data_dir: &Path, profile: Option<&Path>) -> bool {
+    let Some(profile) = profile else {
+        return false;
+    };
+    match stage_webview_profile(data_dir, profile) {
+        Ok(_) => false,
+        Err(error) => {
+            tracing::warn!(%error, "the WebView profile could not be staged for the wipe");
+            true
+        }
+    }
+}
+
+/// [`finish_wipe`] once the live directory's keys are gone: the remaining
+/// moved-aside keys, every file and sibling, and the marker.
+async fn finish_wipe_after_keys(
+    data_dir: &Path,
+    keep: &[&str],
+    profile_pending: bool,
+) -> Result<(), DeadhandError> {
     let mut incomplete = false;
     #[cfg(any(target_os = "android", target_os = "ios"))]
     if let Some(old) = old_mobile_store_root(data_dir) {
@@ -1110,6 +1363,11 @@ async fn finish_wipe(data_dir: &Path, keep: &[&str]) -> Result<(), DeadhandError
         attempt += 1;
         tokio::time::sleep(DELETE_RETRY_DELAY).await;
     }
+    if profile_pending {
+        record_pending_webview_profile(data_dir);
+    } else if let Err(error) = clear_webview_profile_pending(data_dir) {
+        tracing::warn!(%error, "a served WebView profile marker could not be removed");
+    }
     if incomplete {
         write_wipe_incomplete(data_dir)?;
     } else {
@@ -1127,17 +1385,25 @@ async fn finish_wipe(data_dir: &Path, keep: &[&str]) -> Result<(), DeadhandError
 /// S7: retries the leftovers a finished wipe could not delete, before the store opens. A live
 /// `hub.redb` or `identity.current` is moved among the leftovers first, so the store always starts
 /// empty; until every entry is gone the incomplete marker stays for the next start.
-async fn retry_incomplete_wipe(data_dir: &Path, keep: &[&str]) -> Result<(), DeadhandError> {
+async fn retry_incomplete_wipe(
+    data_dir: &Path,
+    keep: &[&str],
+    webview_profile: Option<&Path>,
+) -> Result<(), DeadhandError> {
     quarantine_live_store_files(data_dir)?;
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let mut incomplete =
         old_mobile_store_root(data_dir).is_some_and(|_| remove_old_mobile_store(data_dir).is_err());
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let mut incomplete = false;
+    let profile_pending = stage_profile_for_wipe(data_dir, webview_profile);
     let siblings = moved_aside_siblings(data_dir)?;
     if let Err(error) = delete_data(data_dir, keep).and(delete_moved_aside(&siblings)) {
         tracing::warn!(%error, "the deadhand wipe still cannot delete an entry; the next start retries");
         incomplete = true;
+    }
+    if profile_pending {
+        record_pending_webview_profile(data_dir);
     }
     if incomplete {
         write_wipe_incomplete(data_dir)
@@ -1411,6 +1677,7 @@ fn delete_data(data_dir: &Path, keep: &[&str]) -> Result<(), DeadhandError> {
         let name = name.as_os_str();
         if name == WIPE_MARKER_FILE
             || name == WIPE_INCOMPLETE_FILE
+            || name == WEBVIEW_PROFILE_PENDING_FILE
             || keep.iter().any(|kept| name == *kept)
         {
             continue;

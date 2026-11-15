@@ -304,6 +304,14 @@ impl AccountProtocolServer {
                     ),
                 )?
                 .accept_handler(
+                    HubProtocol::DmHistoryShare,
+                    crate::dm_history_share::DmHistoryShareHandler::new(
+                        Arc::clone(&app),
+                        identity,
+                        Arc::clone(&device),
+                    ),
+                )?
+                .accept_handler(
                     HubProtocol::PeerGovernance,
                     PeerGovernanceHandler::new(ingress.peer_governance.clone()),
                 )?
@@ -703,6 +711,13 @@ pub(crate) fn clear_protocol_bind_hook(account_id: AccountId) {
             .expect("protocol bind test hook lock")
             .remove(&account_id);
     }
+}
+
+#[cfg(test)]
+pub(crate) fn process_state_hooks() -> usize {
+    PROTOCOL_BIND_HOOKS.get().map_or(0, |hooks| {
+        hooks.lock().expect("protocol bind test hook lock").len()
+    })
 }
 
 #[cfg(test)]

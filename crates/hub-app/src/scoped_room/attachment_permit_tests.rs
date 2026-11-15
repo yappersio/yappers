@@ -233,11 +233,9 @@ async fn a_grant_and_its_revalidation_list_no_lanes_in_a_large_space() {
     }
     let blobs_dir = tempfile::tempdir().unwrap();
     let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
-    let staging_dir = tempfile::tempdir().unwrap();
     let sent = send_attachment_message(
         &owner,
         &blobs,
-        staging_dir.path(),
         room_id,
         channel_id,
         "a file",
@@ -313,11 +311,9 @@ async fn a_full_permit_book_answers_busy_without_a_resolve() {
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
     let blobs_dir = tempfile::tempdir().unwrap();
     let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
-    let staging_dir = tempfile::tempdir().unwrap();
     let sent = send_attachment_message(
         &owner,
         &blobs,
-        staging_dir.path(),
         room_id,
         channel_id,
         "a file",
@@ -475,11 +471,9 @@ async fn a_permit_flood_is_answered_busy_past_its_burst_and_spares_other_session
     let (room_id, channel_id) = join_space_with_members(&owner, &[&flooder, &other], 1_000);
     let blobs_dir = tempfile::tempdir().unwrap();
     let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
-    let staging_dir = tempfile::tempdir().unwrap();
     let sent = send_attachment_message(
         &owner,
         &blobs,
-        staging_dir.path(),
         room_id,
         channel_id,
         "a file",

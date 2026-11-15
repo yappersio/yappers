@@ -115,14 +115,6 @@ fn owned_removal_with(
         device_id: device.device_id(),
         device_generation: device.generation(),
     };
-    if app
-        .store()
-        .relationships()
-        .load_lane_quarantine(account, selector)?
-        .is_some()
-    {
-        return Ok(false);
-    }
     let Some(lane) = app.store().relationships().load_lane(account, selector)? else {
         return Ok(false);
     };
@@ -135,7 +127,6 @@ fn owned_removal_with(
         events: &lane.events,
         freeze_openings: &[],
         manifests: authority.catalog(),
-        quarantine: hub_viewbase::RelationshipLaneQuarantine::default(),
     })?;
     Ok(reduced.accepted().iter().any(|stored| stored == target))
 }

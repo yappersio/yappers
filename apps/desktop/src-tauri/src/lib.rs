@@ -2,6 +2,7 @@
 // methods name crate-private types; only the harness sees them, through `Serialize`.
 #![cfg_attr(feature = "swarm-hooks", allow(private_interfaces))]
 mod account_backup_commands;
+pub mod account_slots;
 #[cfg(target_os = "android")]
 mod android_audio;
 #[cfg(target_os = "android")]
@@ -22,13 +23,17 @@ mod attachment_safety_commands;
 mod attachment_thumbnail_commands;
 pub mod audio;
 mod background_notify;
+#[cfg(test)]
+mod build_guard;
 mod commands;
 mod composer_attachment_commands;
 mod connection_privacy_commands;
 mod content_signals;
+mod crash_capture;
 mod deadhand_commands;
 mod dm_attachment_commands;
 mod dm_call_commands;
+mod dm_history_share_commands;
 mod friend_request_settings_commands;
 mod group_commands;
 mod heap_trim;
@@ -37,6 +42,8 @@ mod installer_splash;
 mod invalidation;
 #[cfg(target_os = "ios")]
 mod ios_audio;
+#[cfg(any(target_os = "ios", test))]
+mod ios_background;
 #[cfg(any(target_os = "ios", test))]
 mod ios_backup;
 #[cfg(target_os = "ios")]
@@ -61,12 +68,14 @@ mod notification_gate_log;
 mod projection;
 pub mod push_commands;
 mod received_file_safety;
+mod recovery_clipboard;
 mod relay_commands;
 mod reporting_commands;
 #[cfg(feature = "runtime-e2e")]
 mod runtime_e2e;
 #[cfg(any(feature = "runtime-e2e", feature = "swarm-hooks"))]
 pub mod runtime_mailbox;
+mod salvage_commands;
 mod save_file_commands;
 mod scoped_attachment_commands;
 mod scoped_channel_access_commands;
@@ -100,6 +109,7 @@ mod voice_audio;
 #[cfg(any(target_os = "android", test))]
 mod voice_idle;
 mod webview_environment;
+mod webview_profile;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod window_bounds;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -289,6 +299,7 @@ pub fn run() {
     // The log ring "Save logs" reads (test round 1, T26); with
     // `HUB_TRACE_LATENCY` set the lines also go to stderr (MC3).
     log_capture::install();
+    crash_capture::install();
     install_async_runtime();
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let mut context = tauri::generate_context!();
@@ -413,6 +424,10 @@ pub fn run() {
             let resource_dir = app.path().resource_dir().ok();
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let startup_data_dir = Some(mobile_store_dir(&app.path().app_data_dir()?));
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            if let Some(profile) = webview_profile::mobile_profile(app) {
+                webview_profile::install(profile);
+            }
             let _ = startup_recovery::PHASE_APP.set(app.handle().clone());
             let startup = startup_recovery::DesktopStartup::new(startup_data_dir, resource_dir);
             app.manage(startup);
@@ -453,7 +468,14 @@ pub fn run() {
             startup_recovery::retry_startup_open,
             startup_recovery::get_startup_phase,
             startup_recovery::move_data_aside_and_restart,
+            startup_recovery::recover_data_and_restart,
             startup_recovery::reset_revoked_device,
+            salvage_commands::salvage_status,
+            salvage_commands::salvage_scan,
+            salvage_commands::salvage_import,
+            salvage_commands::salvage_skip,
+            salvage_commands::list_old_data,
+            salvage_commands::delete_old_data,
             commands::get_desktop_build_provenance,
             commands::get_app_snapshot,
             state::mirror_spaces::scoped_mirror_spaces,
@@ -475,10 +497,12 @@ pub fn run() {
             commands::enable_device_admin,
             commands::recovery_words_available,
             commands::reveal_recovery_words,
+            recovery_clipboard::recovery_clipboard_copy,
             commands::start_device_pairing,
             commands::resume_device_pairing,
             commands::cancel_device_pairing,
             commands::approve_pairing,
+            commands::answer_pairing_words,
             commands::prepare_friend_invite,
             commands::request_friend,
             commands::accept_contact,
@@ -539,6 +563,7 @@ pub fn run() {
             app_lock_commands::app_password_remove,
             app_lock_commands::app_unlock,
             app_lock_commands::app_lock,
+            app_lock_commands::lock_indicators,
             deadhand_commands::deadhand_status,
             deadhand_commands::deadhand_set_panic,
             deadhand_commands::deadhand_set_duress,
@@ -760,6 +785,13 @@ pub fn run() {
             scoped_voice_commands::scoped_voice_peer_volumes,
             scoped_voice_commands::scoped_voice_set_peer_volume,
             dm_call_commands::dm_call_start,
+            dm_history_share_commands::dm_history_share_state,
+            dm_history_share_commands::dm_history_share_ask,
+            dm_history_share_commands::dm_history_share_cancel,
+            dm_history_share_commands::dm_history_share_pending,
+            dm_history_share_commands::dm_history_share_approve,
+            dm_history_share_commands::dm_history_share_decline,
+            dm_history_share_commands::dm_history_share_stop,
             dm_call_commands::dm_call_accept,
             dm_call_commands::dm_call_decline,
             dm_call_commands::dm_call_hang_up,
@@ -814,6 +846,8 @@ pub fn run() {
             composer_attachment_commands::add_dropped_space_attachments,
             #[cfg(feature = "runtime-e2e")]
             runtime_e2e::runtime_e2e_drop_files,
+            #[cfg(feature = "runtime-e2e")]
+            runtime_e2e::runtime_e2e_set_backup_path,
             composer_attachment_commands::add_dropped_dm_attachments,
             mailbox_commands::mailbox_settings,
             mailbox_commands::check_mailbox_change,
@@ -886,7 +920,7 @@ pub fn run() {
 }
 
 fn spawn_startup_open(app: tauri::AppHandle) {
-    tauri::async_runtime::spawn(async move {
+    crash_capture::spawn_logged(async move {
         let startup = app.state::<startup_recovery::DesktopStartup>();
         let _busy = startup.busy.lock().await;
         let opened = startup.open().await;
@@ -1031,7 +1065,7 @@ fn start_services(app: &AppHandle) {
 
 /// L5: finishes a removed device's message cleanup a quit or crash left half done.
 fn spawn_device_cleanup_resume(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
+    crash_capture::spawn_logged(async move {
         app.state::<state::DesktopState>()
             .resume_device_cleanups()
             .await;
@@ -1049,7 +1083,7 @@ fn spawn_backup_production(app: AppHandle) {
     let state = app.state::<state::DesktopState>();
     let mut invalidations = state.subscribe_state_invalidations();
     let wake = state.backup_production_wake();
-    tauri::async_runtime::spawn(async move {
+    crash_capture::spawn_logged(async move {
         let mut daily = tokio::time::interval(state::BACKUP_PRODUCTION_INTERVAL);
         daily.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut last: Option<tokio::time::Instant> = None;
@@ -1084,7 +1118,7 @@ fn spawn_backup_production(app: AppHandle) {
 }
 
 fn spawn_network_start(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
+    crash_capture::spawn_logged(async move {
         app.state::<state::DesktopState>()
             .keep_starting_network(|revision| commands::emit_revision(&app, revision))
             .await;
@@ -1095,7 +1129,7 @@ fn spawn_restore_progress(app: AppHandle) {
     let mut progress = app
         .state::<state::DesktopState>()
         .subscribe_restore_progress();
-    tauri::async_runtime::spawn(async move {
+    crash_capture::spawn_logged(async move {
         while progress.changed().await.is_ok() {
             let revision = *progress.borrow_and_update();
             if let Some(revision) = revision {
@@ -1108,7 +1142,7 @@ fn spawn_restore_progress(app: AppHandle) {
 /// Opens content storage, and keeps trying in the background while it does
 /// not open (SW-22: the network runs without it meanwhile).
 fn spawn_content_storage_start(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
+    crash_capture::spawn_logged(async move {
         app.state::<state::DesktopState>()
             .keep_opening_content_storage(|revision| commands::emit_revision(&app, revision))
             .await;
@@ -1116,7 +1150,7 @@ fn spawn_content_storage_start(app: AppHandle) {
 }
 
 fn spawn_content_gc(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
+    crash_capture::spawn_logged(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(15 * 60));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let app = &app;

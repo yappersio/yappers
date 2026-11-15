@@ -56,10 +56,11 @@ use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 
 /// Scratch directory, under the data directory, for scoped ciphertext between
 /// encryption and blob-store import (ADR 0055 plan slice S7b1b): the
-/// `staging_directory` that `ScopedRoomUseCases::set_space_avatar` and
-/// `stage_attachments` take. It sits beside `content-blobs` so the import
-/// stays on one volume, and apart from the legacy path's own staging so the
-/// two protocols never race over the same files.
+/// `staging_directory` that `ScopedRoomUseCases::set_space_avatar` takes, and
+/// the folder a send's cleaned photo copies are written to. It sits beside
+/// `content-blobs` so the import stays on one volume, and apart from the
+/// legacy path's own staging so the two protocols never race over the same
+/// files.
 pub(super) const SCOPED_CONTENT_STAGING_DIRECTORY: &str = "scoped-content-staging";
 // -- Response DTOs --
 //
@@ -234,7 +235,7 @@ struct ScopedJoinLinkSummaryDto {
     own: bool,
 }
 
-/// Mirrors [`ScopedJoinLinkRedemption`]'s own two outcomes.
+/// Mirrors [`ScopedJoinLinkRedemption`]'s own outcomes.
 #[derive(Debug, Serialize)]
 #[serde(
     tag = "outcome",
@@ -242,8 +243,17 @@ struct ScopedJoinLinkSummaryDto {
     rename_all_fields = "camelCase"
 )]
 pub enum ScopedRedeemJoinLinkResponse {
-    Joined { space_id: String },
-    RequestPending { space_id: String },
+    Joined {
+        space_id: String,
+    },
+    RequestPending {
+        space_id: String,
+    },
+    /// #165: no member answered; the join is queued on this device and
+    /// retried in the background.
+    Queued {
+        space_id: String,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -287,6 +297,8 @@ struct ScopedPendingJoinDto {
     space_name: Option<String>,
     requested_at_ms: u64,
     status: &'static str,
+    /// #165: no member answered the link yet, so it waits for one to come online.
+    waiting_for_member: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -611,7 +623,13 @@ fn scoped_join_link_redemption_error_kind(
         {
             ScopedErrorKind::JoinRequestsFull
         }
-        E::IssuerBlocked | E::JoinRefused(_) | E::JoinWork(_) => ScopedErrorKind::Rejected,
+        // The link device's own admission refused: revoked, expired, used up, its creator lost
+        // the right, or the policy no longer takes requests. This is also what a joiner holding
+        // a resolution cached before a revoke gets, after the Space's records caught up.
+        E::JoinRefused(hub_app::ScopedJoinError::LinkRefused(_)) => {
+            ScopedErrorKind::JoinLinkUnavailable
+        }
+        E::IssuerBlocked | E::JoinWork(_) | E::JoinRefused(_) => ScopedErrorKind::Rejected,
         E::ClockUnavailable => ScopedErrorKind::Internal,
     }
 }
@@ -643,9 +661,11 @@ fn scoped_space_avatar_fetch_error_kind(error: &ScopedSpaceAvatarFetchError) -> 
         E::Room(inner) => scoped_room_error_kind(inner),
         E::NoAvatar(_) | E::NoMemberPhoto { .. } => ScopedErrorKind::NotFound,
         E::AlreadyAvailable => ScopedErrorKind::Internal,
-        E::NoConnectedPeer | E::EveryPeerRefused(_) | E::EveryTransferFailed(_) | E::Stalled(_) => {
-            ScopedErrorKind::NetworkUnavailable
-        }
+        E::NoConnectedPeer
+        | E::EveryPeerRefused(_)
+        | E::EveryTransferFailed(_)
+        | E::Stalled(_)
+        | E::Paused => ScopedErrorKind::NetworkUnavailable,
         E::BlobStore(_) | E::PhysicalBlob(_) => ScopedErrorKind::StorageUnavailable,
         E::ClockUnavailable => ScopedErrorKind::Internal,
     }
@@ -700,7 +720,7 @@ impl DesktopState {
     }
 
     /// [`SCOPED_CONTENT_STAGING_DIRECTORY`], created on first use. Shared by
-    /// every scoped command that encrypts content before importing it.
+    /// the scoped avatar write and the outgoing-photo clean copies.
     pub(super) fn scoped_content_staging_directory(
         &self,
     ) -> Result<std::path::PathBuf, DesktopStateError> {
@@ -1298,6 +1318,7 @@ impl DesktopState {
         let choice = match history.as_str() {
             "last_7_days" => RoomScopedHistoryChoice::Last7Days,
             "last_30_days" => RoomScopedHistoryChoice::Last30Days,
+            "last_90_days" => RoomScopedHistoryChoice::Last90Days,
             "all" => RoomScopedHistoryChoice::All,
             _ => return Err(scoped_invalid_input()),
         };
@@ -1510,6 +1531,9 @@ impl DesktopState {
                     space_id: encode_id(room_id.as_bytes()),
                 }
             }
+            ScopedJoinLinkRedemption::Queued(room_id) => ScopedRedeemJoinLinkResponse::Queued {
+                space_id: encode_id(room_id.as_bytes()),
+            },
         })
     }
 
@@ -1558,6 +1582,7 @@ impl DesktopState {
                     space_name: join.space_name,
                     requested_at_ms: join.requested_at_ms,
                     status: if join.declined { "declined" } else { "waiting" },
+                    waiting_for_member: join.waiting_for_member,
                 })
                 .collect(),
         })
@@ -1695,7 +1720,11 @@ mod tests {
         .into();
         assert_eq!(
             scoped_join_link_redemption_error_kind(&refused),
-            ScopedErrorKind::Rejected
+            ScopedErrorKind::JoinLinkUnavailable
+        );
+        assert_eq!(
+            scoped_join_link_redemption_error_kind(&refused).code(),
+            "join_link_unavailable"
         );
         assert!(transient.is_transient());
         assert!(!refused.is_transient());

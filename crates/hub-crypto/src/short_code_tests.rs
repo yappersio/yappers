@@ -32,6 +32,26 @@ fn ticket(kind: ShortTicketKind, bytes: &[u8], expires_at_ms: Option<u64>) -> Sh
     }
 }
 
+/// The short code's memory-hard vectors, printed from the implementation
+/// after the Argon2id record-root change: the root, record 7's signing seed
+/// and the seal key for `4XH2K-9MQ7R`.
+#[test]
+fn a_short_code_derives_its_record_keys_through_argon2id() {
+    let code = ShortCode::parse("4XH2K-9MQ7R").unwrap();
+    assert_eq!(
+        data_encoding::HEXLOWER.encode(&code.record_root[..]),
+        "26a6fabbc1c4da1b051641c51f91d5e7fe19d4d22c650105b838a412104e5a6c"
+    );
+    assert_eq!(
+        data_encoding::HEXLOWER.encode(&code.record_seed(7)[..]),
+        "683acccd1e76582d9b2708ae2d9b44eed50b0c1a9e78cdeded5375ef66b84c18"
+    );
+    assert_eq!(
+        data_encoding::HEXLOWER.encode(&code.seal_key()[..]),
+        "ee6ebb466d6fd142302924332b11923113753fb93798c384930f8bfdbafc1c20"
+    );
+}
+
 #[test]
 fn parsing_normalizes_as_crockford_reads() {
     let code = ShortCode::parse("4xh2k-9mq7r").unwrap();
@@ -60,6 +80,40 @@ fn parsing_normalizes_as_crockford_reads() {
         ShortCode::parse(&"-".repeat(SHORT_CODE_MAX_INPUT_CHARS + 1)),
         Err(ShortCodeError::Malformed)
     );
+}
+
+/// PM-3: the syntax check answers without the memory-hard record root, and
+/// a parsed code's root is kept for the next parse of the same text; another
+/// text pays once more. The codes are this test's own, so tests parsing other
+/// codes in parallel do not move its counts.
+#[test]
+fn code_syntax_checks_without_the_record_root_and_parses_are_cached() {
+    const CODE: &str = "7M3QD-K8VNT";
+    const OTHER: &str = "7M3QD-K8VNW";
+    forget_record_root_for_test(CODE);
+    forget_record_root_for_test(OTHER);
+    let before = record_root_computations_for_test(CODE);
+    let other_before = record_root_computations_for_test(OTHER);
+    assert!(ShortCode::is_code_text(CODE));
+    assert!(ShortCode::is_code_text(" 7m3qd k8vnt "));
+    for bad in ["", "7K2P-9QXM", "4XH2K9MQ7U", "4XH2K_9MQ7R"] {
+        assert!(!ShortCode::is_code_text(bad), "{bad}");
+    }
+    assert_eq!(
+        record_root_computations_for_test(CODE),
+        before,
+        "the syntax check computes no record root"
+    );
+    let first = ShortCode::parse(CODE).unwrap();
+    assert_eq!(record_root_computations_for_test(CODE), before + 1);
+    assert_eq!(ShortCode::parse("7m3qd k8vnt").unwrap(), first);
+    assert_eq!(
+        record_root_computations_for_test(CODE),
+        before + 1,
+        "the same normalized text reuses its root"
+    );
+    ShortCode::parse(OTHER).unwrap();
+    assert_eq!(record_root_computations_for_test(OTHER), other_before + 1);
 }
 
 /// The code is the publisher key's fingerprint: the same key, secret and

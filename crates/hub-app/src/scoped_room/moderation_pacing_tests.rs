@@ -559,7 +559,6 @@ async fn a_paced_send_with_files_stages_nothing() {
                 media_type: hub_core::wire::ContentType::new("application/octet-stream".to_owned())
                     .unwrap(),
             }],
-            staging.path(),
             10_005,
         )
         .await;
@@ -1474,7 +1473,6 @@ async fn p8_probation_attachments_and_rejoins_use_the_signed_incarnation() {
             room,
             channel,
             vec![outgoing.clone()],
-            files.path(),
             70_000,
         )
         .await;
@@ -1585,7 +1583,6 @@ async fn p8_probation_attachments_and_rejoins_use_the_signed_incarnation() {
             room,
             channel,
             vec![outgoing],
-            files.path(),
             70_030,
         )
         .await

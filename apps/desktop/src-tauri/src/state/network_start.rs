@@ -1,6 +1,7 @@
 //! Starting the account network and retrying transient startup/restart failures.
 
 use super::*;
+use hub_core::sync::LockExt;
 
 impl DesktopState {
     /// The startup worker remains available for transient replacement-start failures.
@@ -49,6 +50,8 @@ impl DesktopState {
         if !cfg!(any(target_os = "android", target_os = "ios")) && !foreground && !stopping {
             return;
         }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        self.app.set_mobile_background(!foreground && !stopping);
         self.app.set_mailbox_foreground(foreground && !stopping);
     }
 
@@ -140,7 +143,7 @@ impl DesktopState {
             if self.shutting_down.load(Ordering::Acquire) {
                 return revision;
             }
-            let account = *lock_unpoisoned(&self.account);
+            let account = *self.account.lock_unpoisoned();
             match account {
                 StartupAccount::Ready(identity) => {
                     revision = self

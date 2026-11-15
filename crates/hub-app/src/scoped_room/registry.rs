@@ -486,6 +486,9 @@ pub(super) enum ScopedRuntimeEvent {
         after: Option<RoomId>,
         first_told: bool,
     },
+    /// The phone app went to or came back from the background: the session budget profile
+    /// changes with it.
+    MobileBackground,
     SessionFinished {
         room_id: RoomId,
         task_id: tokio::task::Id,
@@ -2407,6 +2410,11 @@ impl ScopedRoomRuntime {
     }
     pub(crate) fn request_push_catchup(&self) {
         self.runtime_events.publish(ScopedRuntimeEvent::PushWake);
+    }
+    /// Tells every Space session runtime that the phone app's background state changed.
+    pub(crate) fn mobile_background_changed(&self) {
+        self.runtime_events
+            .publish(ScopedRuntimeEvent::MobileBackground);
     }
     pub(crate) fn notify_session_priority_changed(&self, room: RoomId) {
         self.runtime_events

@@ -4,8 +4,7 @@ use super::*;
 use crate::mailbox::test_support::{Entropy, authorize};
 use hub_crypto::DeviceKeyBundle;
 use hub_viewbase::{
-    RelationshipLaneQuarantine, RelationshipRequestInput, RelationshipRequestStatus,
-    reduce_relationship_request,
+    RelationshipRequestInput, RelationshipRequestStatus, reduce_relationship_request,
 };
 fn latest(account: AccountId, ops: &[GovernanceEnvelope]) -> (CompleteGovernance, ManifestCatalog) {
     let current = hub_viewbase::validate_complete_governance(account, ops).unwrap();
@@ -245,4 +244,22 @@ fn a_known_anchor_checks_binding_without_creating_a_frontier_search() {
         RequestAnchorResolution::Ready
     ));
     assert_eq!(DERIVATIONS.with(std::cell::Cell::get), before);
+}
+
+#[test]
+fn forgetting_the_anchor_cache_drops_the_accounts_searches() {
+    let (f, _, request) = super::super::tests::fixture_with(
+        crate::mailbox::test_support::Fixture::with_accounts(241, 242, false),
+    );
+    let operations = f.peer.authority.operations();
+    let (current, mut catalog) = latest(request.sender, operations);
+    f.store
+        .mailbox()
+        .resolve_request_anchor(&request, operations, &current, &mut catalog)
+        .unwrap();
+    assert!(cached_account_entries(request.sender) > 0);
+
+    super::forget_process_state();
+
+    assert_eq!(cached_account_entries(request.sender), 0);
 }

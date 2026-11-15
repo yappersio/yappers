@@ -39,6 +39,7 @@
 //! never joined onto `scoped_export_attachment`'s destination folder without
 //! that check running first.
 
+use hub_core::sync::LockExt;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -68,9 +69,7 @@ use super::scoped_spaces::{
     parse_scoped_mentions, parse_scoped_operation_id, parse_scoped_room_id, scoped_invalid_input,
     scoped_room_error_kind, scoped_stale_binding,
 };
-use super::{
-    DesktopState, DesktopStateError, NetworkOperationContext, encode_id, lock_unpoisoned, now_ms,
-};
+use super::{DesktopState, DesktopStateError, NetworkOperationContext, encode_id, now_ms};
 
 /// The media type an outgoing attachment claims when its extension is not
 /// one [`scoped_attachment_media_type`] recognises. The selection registry
@@ -287,7 +286,9 @@ fn scoped_attachment_fetch_error_kind(error: &ScopedAttachmentFetchError) -> Sco
             ScopedErrorKind::PeerNeedsUpdate
         }
         // A step that outlived its deadline ended the fetch: retry it.
-        E::EveryTransferFailed(_) | E::Stalled(_) => ScopedErrorKind::AttachmentTransfersFailed,
+        E::EveryTransferFailed(_) | E::Stalled(_) | E::Paused => {
+            ScopedErrorKind::AttachmentTransfersFailed
+        }
         E::MessageNotFound | E::AttachmentNotReferenced => ScopedErrorKind::NotFound,
         E::MessageDeleted
         | E::ReferenceUnresolved
@@ -675,7 +676,7 @@ impl DesktopState {
         // never author it again, and nothing after the commit reports it as
         // failed -- not even a poisoned registry lock.
         let retain = result.is_err();
-        lock_unpoisoned(&self.attachment_selections).finish(
+        self.attachment_selections.lock_unpoisoned().finish(
             &lease.token,
             retain,
             now_ms().unwrap_or(now),
@@ -786,7 +787,6 @@ impl DesktopState {
                 room_id,
                 channel_id,
                 outgoing,
-                &staging_directory,
                 now,
             )
             .await
@@ -1945,6 +1945,11 @@ mod tests {
                 scoped_attachment_fetch_error_kind(&ScopedAttachmentFetchError::Stalled(phase));
             assert_eq!(kind.code(), "scoped_attachment_transfers_failed");
         }
+        assert_eq!(
+            scoped_attachment_fetch_error_kind(&ScopedAttachmentFetchError::Paused).code(),
+            "scoped_attachment_transfers_failed",
+            "a system pause reads as a transfer the person may retry"
+        );
     }
 
     #[test]

@@ -100,7 +100,9 @@ fn local_observation(event: HubTransportDiagnosticEvent) -> LocalDiagnosticObser
             HubProtocol::FriendRequest => LocalDiagnosticProtocol::FriendRequest,
             HubProtocol::FriendPacket => LocalDiagnosticProtocol::FriendPacket,
             HubProtocol::DeviceSync => LocalDiagnosticProtocol::DeviceSync,
-            HubProtocol::DmHistory => LocalDiagnosticProtocol::DmHistory,
+            HubProtocol::DmHistory | HubProtocol::DmHistoryShare => {
+                LocalDiagnosticProtocol::DmHistory
+            }
             HubProtocol::ProfilePhoto => LocalDiagnosticProtocol::ProfilePhoto,
             HubProtocol::AccountBackup => LocalDiagnosticProtocol::AccountBackup,
             HubProtocol::Pairing => LocalDiagnosticProtocol::Pairing,
@@ -108,7 +110,6 @@ fn local_observation(event: HubTransportDiagnosticEvent) -> LocalDiagnosticObser
             HubProtocol::DeviceCatalog => LocalDiagnosticProtocol::DeviceCatalog,
             HubProtocol::PeerGovernance => LocalDiagnosticProtocol::PeerGovernance,
             HubProtocol::ManifestRefresh => LocalDiagnosticProtocol::ManifestRefresh,
-            HubProtocol::ByteStream => LocalDiagnosticProtocol::ByteStream,
             HubProtocol::LiveAudio => LocalDiagnosticProtocol::LiveAudio,
             HubProtocol::AccountRecoveryPaged => LocalDiagnosticProtocol::AccountRecovery,
             HubProtocol::FriendRecovery => LocalDiagnosticProtocol::AccountRecovery,
@@ -121,7 +122,6 @@ fn local_observation(event: HubTransportDiagnosticEvent) -> LocalDiagnosticObser
         },
         byte_count: event.byte_count,
         provider_detail: None,
-        stream_detail: None,
     }
 }
 
@@ -170,7 +170,6 @@ mod tests {
                 outcome: LocalDiagnosticOutcome::Malformed,
                 byte_count: 17,
                 provider_detail: None,
-                stream_detail: None,
             }
         );
     }

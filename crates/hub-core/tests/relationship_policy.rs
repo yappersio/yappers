@@ -5,16 +5,10 @@ use region_growth::encode_canonical_body;
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{CanonicalBody, CanonicalWireError, UnknownPart, decode_canonical_body},
-    domains::IdentifierDomain,
-    ids::{AccountId, DeviceId, FriendRequestId, OperationId, RelationshipEventId},
+    ids::{AccountId, FriendRequestId, OperationId, RelationshipEventId},
     relationship_policy::{
         ContactBlocked, ContactUnblocked, PrivateRelationshipPolicyPayload,
-        RelationshipLaneAuthorSelector, RelationshipLaneOverflowWitnessBody,
-        RelationshipLaneOverflowWitnessHash, RelationshipLaneOverflowed, RelationshipPolicyError,
-        RelationshipRetired, RelationshipSelectorOverflowWitnessBody,
-        RelationshipSelectorOverflowWitnessHash, RelationshipSelectorOverflowed, RequestExpired,
-        RequestIgnored, derive_relationship_lane_overflow_witness_hash,
-        derive_relationship_selector_overflow_witness_hash,
+        RelationshipPolicyError, RelationshipRetired, RequestExpired, RequestIgnored,
     },
     wire::{PrivateRelationshipPolicyCode, WireVersion},
 };
@@ -216,7 +210,7 @@ fn payload<T: CanonicalBody>(
 }
 
 #[test]
-fn all_six_policy_kinds_round_trip_with_typed_parents() {
+fn all_five_policy_kinds_round_trip_with_typed_parents() {
     let ignored = payload(
         PrivateRelationshipPolicyCode::IGNORE,
         &RequestIgnored {
@@ -264,34 +258,7 @@ fn all_six_policy_kinds_round_trip_with_typed_parents() {
         vec![operation(4)],
         vec![event(3)],
     );
-    let lane = payload(
-        PrivateRelationshipPolicyCode::LANE_OVERFLOW,
-        &RelationshipLaneOverflowed {
-            ext: Default::default(),
-            version: WireVersion::new(),
-            event_account: account(1),
-            peer_account: account(2),
-            device_id: DeviceId::from_bytes([5; 32]),
-            device_generation: 1,
-            witness_hash: RelationshipLaneOverflowWitnessHash::from_bytes([6; 32]),
-        },
-        vec![],
-        vec![],
-    );
-    let selectors = payload(
-        PrivateRelationshipPolicyCode::SELECTOR_OVERFLOW,
-        &RelationshipSelectorOverflowed {
-            ext: Default::default(),
-            version: WireVersion::new(),
-            event_account: account(1),
-            peer_account: account(2),
-            witness_hash: RelationshipSelectorOverflowWitnessHash::from_bytes([7; 32]),
-        },
-        vec![],
-        vec![],
-    );
-
-    for value in [ignored, blocked, unblocked, expired, lane, selectors] {
+    for value in [ignored, blocked, unblocked, expired] {
         let encoded = encode_canonical_body(&value).unwrap();
         assert_eq!(
             decode_canonical_body::<PrivateRelationshipPolicyPayload>(&encoded).unwrap(),
@@ -368,81 +335,36 @@ fn policy_payload_accepts_both_parent_vectors_at_boundary() {
     );
 }
 
+/// The deleted lane- and selector-overflow policy kinds keep their codes reserved: no later kind
+/// may take 5 or 6, and a signed payload naming one is refused, never read as a newer kind.
 #[test]
-fn overflow_witnesses_require_exact_deterministic_sets() {
-    let mut lane_candidates = (1..=70).map(event).collect::<Vec<_>>();
-    lane_candidates.reverse();
-    let lane = RelationshipLaneOverflowWitnessBody::from_candidate(
-        account(1),
-        account(2),
-        DeviceId::from_bytes([3; 32]),
-        4,
-        &lane_candidates,
-    )
-    .unwrap();
-    assert_eq!(
-        lane.event_ids.as_slice(),
-        &(1..=65).map(event).collect::<Vec<_>>()
-    );
-    lane.validate_candidate(&lane_candidates).unwrap();
-    let lane_hash = derive_relationship_lane_overflow_witness_hash(&lane).unwrap();
-    assert!(!lane_hash.is_zero());
-    assert_eq!(
-        lane_hash.as_bytes(),
-        &blake3::derive_key(
-            IdentifierDomain::RelationshipLaneOverflowWitness.as_str(),
-            &encode_canonical_body(&lane).unwrap(),
-        )
-    );
+fn deleted_overflow_policy_codes_stay_reserved() {
+    assert_eq!(PrivateRelationshipPolicyCode::RESERVED, &[5, 6]);
+    for code in [5, 6] {
+        assert!(PrivateRelationshipPolicyCode::is_reserved(code));
+        assert!(PrivateRelationshipPolicyCode::from_code(code).is_none());
+    }
+    for code in [1, 2, 3, 4, 7] {
+        assert!(!PrivateRelationshipPolicyCode::is_reserved(code));
+        assert!(PrivateRelationshipPolicyCode::from_code(code).is_some());
+    }
 
-    let mut selector_candidates = (1..=40)
-        .map(|marker| RelationshipLaneAuthorSelector {
-            device_id: DeviceId::from_bytes([marker; 32]),
-            device_generation: 1,
-        })
-        .collect::<Vec<_>>();
-    selector_candidates.reverse();
-    let selectors = RelationshipSelectorOverflowWitnessBody::from_candidate(
-        account(1),
-        account(2),
-        &selector_candidates,
-    )
-    .unwrap();
-    selectors.validate_candidate(&selector_candidates).unwrap();
-    assert!(
-        !derive_relationship_selector_overflow_witness_hash(&selectors)
-            .unwrap()
-            .is_zero()
+    let value = payload(
+        PrivateRelationshipPolicyCode::BLOCK,
+        &ContactBlocked {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            peer_account: account(2),
+            request_id: None,
+        },
+        vec![],
+        vec![],
     );
-
-    let mut short = lane.clone();
-    short.event_ids = BoundedVec::new((1..=64).map(event).collect()).unwrap();
-    assert_eq!(
-        short.validate_shape(),
-        Err(RelationshipPolicyError::InvalidLaneWitnessSet)
-    );
-    let mut not_smallest = lane.clone();
-    not_smallest.event_ids = BoundedVec::new((2..=66).map(event).collect()).unwrap();
-    assert_eq!(
-        not_smallest.validate_candidate(&lane_candidates),
-        Err(RelationshipPolicyError::WitnessNotSmallestCandidateSet)
-    );
-    let invalid = RelationshipSelectorOverflowWitnessBody {
-        version: WireVersion::new(),
-        event_account: account(1),
-        peer_account: account(2),
-        selectors: BoundedVec::new(
-            (1..=33)
-                .map(|marker| RelationshipLaneAuthorSelector {
-                    device_id: DeviceId::from_bytes([marker; 32]),
-                    device_generation: u32::from(marker != 1),
-                })
-                .collect(),
-        )
-        .unwrap(),
-    };
-    assert_eq!(
-        invalid.validate_shape(),
-        Err(RelationshipPolicyError::InvalidSelectorWitnessSet)
-    );
+    let mut encoded = encode_canonical_body(&value).unwrap();
+    // Version, then the policy kind varint.
+    assert_eq!(encoded[1], 2);
+    encoded[1] = 5;
+    assert!(decode_canonical_body::<PrivateRelationshipPolicyPayload>(&encoded).is_err());
+    encoded[1] = 6;
+    assert!(decode_canonical_body::<PrivateRelationshipPolicyPayload>(&encoded).is_err());
 }

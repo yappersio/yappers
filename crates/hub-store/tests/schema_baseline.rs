@@ -63,7 +63,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 243] = [
+const EXPECTED_TABLES: [&str; 240] = [
     "mailbox_checks",
     "mailbox_updates",
     "space_private_report_meta",
@@ -176,9 +176,6 @@ const EXPECTED_TABLES: [&str; 243] = [
     "relationship_events",
     "relationship_lane_index",
     "relationship_lane_reduction",
-    "relationship_lane_quarantine",
-    "relationship_selector_quarantine",
-    "relationship_quarantine_frontier",
     "relationship_usage",
     "relationship_peer_reservations",
     "relationship_request_nodes",
@@ -191,6 +188,7 @@ const EXPECTED_TABLES: [&str; 243] = [
     "relationship_event_publication",
     "relationship_staging",
     "account_view_checkpoints",
+    "account_core_anchors",
     "account_evidence_revision",
     "peer_governance_evidence",
     "peer_governance_frontier",
@@ -211,9 +209,6 @@ const EXPECTED_TABLES: [&str; 243] = [
     "physical_blob_owners",
     "physical_blob_leases",
     "physical_blob_gc_claims",
-    "stream_sessions",
-    "stream_resume_state",
-    "stream_resume_tickets",
     "audio_sessions",
     "message_archive_records",
     "message_archive_conversations",
@@ -269,7 +264,6 @@ const EXPECTED_TABLES: [&str; 243] = [
     "room_scoped_op_rows",
     "room_scoped_postings",
     "room_scoped_gov_checkpoints",
-    "room_scoped_gov_member_counts",
     "room_scoped_gov_attestations",
     "parked_unknown",
     "room_scoped_gov_stubs",
@@ -307,6 +301,9 @@ const EXPECTED_TABLES: [&str; 243] = [
     "content_pin_reconciliation",
     "dm_file_references",
     "contact_last_known_names",
+    "dm_history_share_incoming",
+    "dm_history_share_outgoing",
+    "peer_device_first_seen",
 ];
 
 #[test]

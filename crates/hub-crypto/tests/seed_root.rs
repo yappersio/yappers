@@ -155,6 +155,48 @@ fn import_accepts_only_valid_twelve_or_twenty_four_word_english_phrases() {
 }
 
 #[test]
+fn recovery_words_are_read_as_people_type_them() {
+    let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    let expected = AccountMnemonic::import(phrase).unwrap();
+    let expected_account = expected.derive_root_signing_key().unwrap().account_id();
+    for variant in [
+        phrase.to_uppercase(),
+        "  abandon   abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon   about  "
+            .to_owned(),
+        "\nabandon\tabandon  abandon abandon abandon abandon abandon abandon abandon abandon abandon about\n"
+            .to_owned(),
+        "\r\n\tAbandon ABANDON abandon abandon abandon abandon abandon abandon abandon abandon abandon About\t\r\n"
+            .to_owned(),
+    ] {
+        let imported = AccountMnemonic::import(&variant).unwrap_or_else(|error| {
+            panic!("recovery words should be accepted after normalisation: {error:?}")
+        });
+        assert_eq!(
+            imported.derive_root_signing_key().unwrap().account_id(),
+            expected_account,
+            "{variant:?}"
+        );
+        assert_eq!(imported.word_count(), 12);
+    }
+    // A 24-word phrase reads the same through mixed tabs, newlines and case.
+    let twenty_four = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
+    let expected = AccountMnemonic::import(twenty_four).unwrap();
+    let mixed = "\r\n\tABANDON abandon\tabandon  Abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon\tArt\r\n";
+    let imported = AccountMnemonic::import(mixed).expect("24 words read through mixed whitespace");
+    assert_eq!(imported.word_count(), 24);
+    assert_eq!(
+        imported.derive_root_signing_key().unwrap().account_id(),
+        expected.derive_root_signing_key().unwrap().account_id()
+    );
+    // Normalisation never turns a word that is not in the list into one that is.
+    assert_eq!(
+        AccountMnemonic::import("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon notaword")
+            .unwrap_err(),
+        CryptoError::InvalidMnemonic
+    );
+}
+
+#[test]
 fn mnemonic_and_root_debug_are_redacted_and_derivation_is_deterministic() {
     let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
     let mnemonic = AccountMnemonic::import(phrase).unwrap();

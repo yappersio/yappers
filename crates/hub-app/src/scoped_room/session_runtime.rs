@@ -1068,6 +1068,10 @@ pub enum ScopedJoinLinkRedemption {
     /// the same link again later (owner decision 23: nothing is pushed to
     /// a non-member).
     RequestPending(RoomId),
+    /// 0.0.1 test #165: no member answered the link, so the join is queued
+    /// on this device and asked again in the background until a member comes
+    /// online. Nothing was installed here and nothing reached the Space.
+    Queued(RoomId),
 }
 
 /// Why [`ScopedRoomSessionRuntime::redeem_join_link`] could not resolve a
@@ -1122,6 +1126,16 @@ pub enum ScopedJoinLinkRedemptionError {
     /// see [`ScopedInviteRedemptionError::RuntimeShuttingDown`]'s own doc.
     #[error("the scoped room session runtime is shutting down")]
     RuntimeShuttingDown,
+}
+
+/// Why a join link redemption is worth queueing rather than failing (#165):
+/// the link's device was never reached. A typed refusal, a full Space, a
+/// blocked issuer, a broken link or a clock failure stays an error.
+fn join_link_unreachable(error: &ScopedJoinLinkRedemptionError) -> bool {
+    matches!(
+        error,
+        ScopedJoinLinkRedemptionError::DialFailed(_) | ScopedJoinLinkRedemptionError::TimedOut
+    )
 }
 
 /// A caller-driven request sent into this runtime's own loop from outside
@@ -1551,16 +1565,33 @@ impl ScopedRoomSessionClient {
             .redeem_join_link_since(join_link.clone(), display_name.clone(), note.clone(), None)
             .await;
         // #35: a stored request is waited on in the background
-        // (`super::outgoing_join`); a join ends any wait.
-        if let (Some(app), Ok(redemption)) = (self.app.upgrade(), &redemption) {
-            super::outgoing_join::note_redeemed(
-                &app,
-                &join_link,
-                display_name,
-                note,
-                asked_at_ms,
-                *redemption,
-            );
+        // (`super::outgoing_join`); a join ends any wait. #165: a link no
+        // member answered is queued there instead of failing, so pressing
+        // Join always works and the join lands when a member comes online.
+        if let Some(app) = self.app.upgrade() {
+            if let Err(error) = &redemption
+                && join_link_unreachable(error)
+                && let Some(asked_at_ms) = asked_at_ms
+                && super::outgoing_join::note_unreachable(
+                    &app,
+                    &join_link,
+                    display_name.clone(),
+                    note.clone(),
+                    asked_at_ms,
+                )
+            {
+                return Ok(ScopedJoinLinkRedemption::Queued(join_link.room_id()));
+            }
+            if let Ok(redemption) = &redemption {
+                super::outgoing_join::note_redeemed(
+                    &app,
+                    &join_link,
+                    display_name,
+                    note,
+                    asked_at_ms,
+                    *redemption,
+                );
+            }
         }
         redemption
     }
@@ -2236,6 +2267,9 @@ pub(crate) struct ScopedAttachmentProvider {
     peer: SessionPeer,
     account_id: AccountId,
     device_id: DeviceId,
+    /// The endpoint this session authenticated as the device's, known before
+    /// a permit so the blob connection and a stream slot come first.
+    endpoint_id: IrohEndpointId,
 }
 
 impl ScopedAttachmentProvider {
@@ -2245,6 +2279,10 @@ impl ScopedAttachmentProvider {
 
     pub(crate) const fn device_id(self) -> DeviceId {
         self.device_id
+    }
+
+    pub(crate) const fn endpoint_id(self) -> IrohEndpointId {
+        self.endpoint_id
     }
 }
 
@@ -2930,6 +2968,7 @@ async fn run(
     let mut room_work = RoomWork::default();
     let mut covers = CoverCache::default();
     let mut priorities = PriorityRuntime::new(fanout.outbound_target_per_room);
+    priorities.set_mobile_background(app.mobile_background());
     let mut outbound_counts = BTreeMap::new();
     let mut completed_tasks = BTreeSet::new();
     let mut runtime_events = app.scoped_room_runtime.runtime_events().subscribe();
@@ -3196,7 +3235,9 @@ async fn run(
             // rotation waits for a dial token before it closes anything.
             let now = Instant::now();
             let holding = holding_dials(now, dial_started.values());
-            let rotating = rotation_due && dial_budget.allows(now, holding);
+            let rotating = rotation_due
+                && !priorities.is_mobile_background()
+                && dial_budget.allows(now, holding);
             let mut targets = if rotating {
                 rotation_due = false;
                 rotate_sessions(
@@ -3301,11 +3342,7 @@ async fn run(
                 Instant::now(),
             ));
             targets.extend(plan.targets.iter().copied());
-            priorities.observe(
-                &active_sessions,
-                &selected,
-                app.scoped_room_runtime.viewing().planning_state().1,
-            );
+            priorities.observe(&active_sessions, &selected, priorities.on_screen(&app));
             priorities
                 .preempt_for_mentions(&mut sessions, &mut active_sessions, &serving)
                 .await;
@@ -3415,11 +3452,7 @@ async fn run(
             bootstrapping.extend(plan.bootstrapping);
             update_outbound_counts(&active_sessions, &selected, &mut outbound_counts);
             sessions.append(&mut active_sessions);
-            priorities.observe(
-                &sessions,
-                &selected,
-                app.scoped_room_runtime.viewing().planning_state().1,
-            );
+            priorities.observe(&sessions, &selected, priorities.on_screen(&app));
             for room in priorities
                 .maintain_budget(&app, &mut sessions, &mut covers, &serving)
                 .await
@@ -3967,6 +4000,7 @@ async fn run(
                     Ok(super::registry::ScopedRuntimeEvent::Authored(room))=>{if retries.rearm_after_post(room,Instant::now()){room_work.mark(room);}reconcile_needed=true;},
                     Ok(super::registry::ScopedRuntimeEvent::MentionNotice{room_id,channel_id,operation_id})=>{priorities.notice(&app,room_id,channel_id,operation_id);room_work.mark(room_id);reconcile_needed=true;},
                     Ok(super::registry::ScopedRuntimeEvent::Viewing{before,after,first_told})=>{if let Some(room)=after{priorities.activity(&app,room);retries.rearm(|key|key.0==room);}priorities.record_plan(&app);for room in before.into_iter().chain(after){room_work.mark(room);}if first_told{room_work.audit_after_lag();}reconcile_needed=true;}
+                    Ok(super::registry::ScopedRuntimeEvent::MobileBackground)=>{priorities.set_mobile_background(app.mobile_background());priorities.record_plan(&app);room_work.mark_all();reconcile_needed=true;}
                     Ok(super::registry::ScopedRuntimeEvent::SessionFinished{room_id,task_id})=>{if completed_tasks.len()>=512{completed_tasks.pop_first();}completed_tasks.insert(task_id);room_work.mark(room_id);reconcile_needed=true;}
                     Err(RecvError::Lagged(_))=>{room_work.audit_after_lag();covers.clear();reconcile_needed=true;}
                     Err(RecvError::Closed)=>runtime_events_closed=true,
@@ -4133,10 +4167,11 @@ async fn run(
                         let providers = sessions
                             .range(first..=last)
                             .filter(|(_, entry)| !entry.handle.is_finished())
-                            .map(|((_, peer, device_id), _)| ScopedAttachmentProvider {
+                            .map(|((_, peer, device_id), entry)| ScopedAttachmentProvider {
                                 peer: *peer,
                                 account_id: peer.member().unwrap_or(local_account_id),
                                 device_id: *device_id,
+                                endpoint_id: entry.handle.peer_endpoint_id(),
                             })
                             .collect();
                         let _ = reply.send(providers);

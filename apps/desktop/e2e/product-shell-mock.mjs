@@ -159,6 +159,13 @@ export function installTauriMock(initial) {
   const deliveryActionCalls = [];
   let contentSettingsCalls = 0;
   const contentPolicyCalls = [];
+  // Settings > Storage's last startup compaction and the request for the next start.
+  const storageCompaction = structuredClone(initial.storageCompaction ?? {
+    fileBytes: 734_003_200,
+    requested: false,
+    lastOutcome: "compacted",
+    lastCompactedAtMs: Date.now() - 2 * 86_400_000,
+  });
   let friendRequestCalls = 0;
   const relationshipCalls = [];
   const governanceCalls = [];
@@ -304,6 +311,39 @@ export function installTauriMock(initial) {
         payload: structuredClone(payload),
       });
     }
+  }
+  /** T49 preview: tells the page the approver comparison snapshot changed. */
+  function emitSnapshotChanged() {
+    const accountId =
+      snapshot.account.state === "ready" ||
+      snapshot.account.state === "recovery_required"
+        ? snapshot.account.accountId
+        : null;
+    for (const [eventId, callbackId] of listeners) {
+      callbacks[callbackId]?.({
+        event: "app-state-changed",
+        id: eventId,
+        payload: {
+          revision: snapshot.revision,
+          accountId,
+          sessionId: 1,
+          full: true,
+          fullCause: "command",
+          scopes: [],
+        },
+      });
+    }
+  }
+  /** The fixture's four words, as the approver's waiting or confirmed comparison. */
+  function previewComparison(confirmed) {
+    return {
+      sessionId: "51".repeat(16),
+      words: ["merge", "live", "lumber", "hard"],
+      accountId: snapshot.account.accountId,
+      displayName: snapshot.account.profile?.displayName ?? null,
+      expiresAtMs: Date.now() + 120_000,
+      confirmed,
+    };
   }
   function readyAccount() {
     return snapshot.account.state === "ready" ? snapshot.account : null;
@@ -471,6 +511,20 @@ export function installTauriMock(initial) {
               typeof args.pairingCode === "string" &&
               args.pairingCode.length > 0,
           });
+          // T49 preview: hold the approval on the approver's comparison words until the
+          // scenario has been captured.
+          if (initial.pairingApproval !== undefined) {
+            snapshot = {
+              ...snapshot,
+              revision: snapshot.revision + 1,
+              account: {
+                ...snapshot.account,
+                pairingApproval: previewComparison(initial.pairingApproval === "confirmed"),
+              },
+            };
+            emitSnapshotChanged();
+            await new Promise(() => {});
+          }
           const pairedDeviceId = "7".repeat(64);
           const pairedDeviceGeneration = 7;
           snapshot = {
@@ -500,6 +554,22 @@ export function installTauriMock(initial) {
             pairedDeviceId,
             pairedDeviceGeneration,
           };
+        }
+        case "answer_pairing_words": {
+          const approval = snapshot.account.pairingApproval;
+          if (approval === undefined || approval === null) {
+            throw { code: "pairing_not_active" };
+          }
+          snapshot = {
+            ...snapshot,
+            revision: snapshot.revision + 1,
+            account: {
+              ...snapshot.account,
+              pairingApproval: { ...approval, confirmed: args.matches === true },
+            },
+          };
+          emitSnapshotChanged();
+          return structuredClone(snapshot);
         }
         case "revoke_device": {
           governanceCalls.push({
@@ -727,6 +797,11 @@ export function installTauriMock(initial) {
         case "get_content_resource_settings":
           contentSettingsCalls += 1;
           return { ...structuredClone(settings), binding: resourceBinding() };
+        case "storage_compaction_status":
+          return structuredClone(storageCompaction);
+        case "request_storage_compaction":
+          storageCompaction.requested = true;
+          return null;
         case "current_device_revocation":
           return { accountId: snapshot.account.accountId, localDeviceId: snapshot.account.deviceId,
             localDeviceGeneration: snapshot.account.deviceGeneration, sessionId: "1", networkGeneration: "1",
@@ -983,6 +1058,7 @@ export function installTauriMock(initial) {
     deliveryActionCalls: () => structuredClone(deliveryActionCalls),
     contentSettingsCalls: () => contentSettingsCalls,
     contentPolicyCalls: () => structuredClone(contentPolicyCalls),
+    storageCompaction: () => structuredClone(storageCompaction),
     listenerEventNames: () => [...listenerEvents.values()],
     resources: () => ({
       callbacks: Object.keys(callbacks).length,

@@ -122,7 +122,6 @@ fn pending_certification_waits_for_activation_and_four_lower_proofs_never_reject
         request: &request,
         governance: Some(&current),
         manifests: &catalog,
-        quarantine: RelationshipLaneQuarantine::default(),
         freeze_openings: std::sync::Arc::from([]),
     });
     assert_eq!(reduced.status(), &RelationshipRequestStatus::Accepted);

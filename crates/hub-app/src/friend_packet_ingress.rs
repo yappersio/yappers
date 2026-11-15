@@ -320,12 +320,6 @@ impl FriendPacketIngress {
                 .decode_profile_card_carrier(&verified_packet)?;
             self.cache_profile_card(envelope.to_account, &card, now_ms)?;
         }
-        #[cfg(test)]
-        crate::friend_test_hooks::reached(
-            crate::friend_test_hooks::Keyed::BeforeStoreReceive,
-            crate::friend_test_hooks::app(&self.app),
-            &self.app,
-        );
         // A message its sender wrote while the receiving account blocked it is never shown, not
         // even after the unblock (swarm finding, 2026-10-11): receipted and dropped, so neither
         // the sender's outbox nor a mailbox offers it again. The time is the sender's signed one.
@@ -459,6 +453,84 @@ impl FriendPacketIngress {
                     SupportedFriendPacketContent::RelationshipFreezeEvidence => {
                         receive!(receive_dropped_with_prepared_authority)
                     }
+                    // #182: the prompt row commits with the receipt. The flood guard runs after
+                    // the accepted-contact and signature gates, before the row is planned.
+                    SupportedFriendPacketContent::DmHistoryShareRequest => {
+                        let row = if self.app.dm_history_share_rate.admit(
+                            envelope.to_account,
+                            envelope.from_account,
+                            tokio::time::Instant::now(),
+                        ) {
+                            match crate::dm_history_share::plan_request(
+                                &self.app,
+                                envelope.to_account,
+                                envelope.from_account,
+                                envelope.from_device,
+                                envelope.from_device_generation,
+                                verified_packet.plaintext(),
+                                now_ms,
+                            ) {
+                                Ok(row) => row,
+                                Err(error) => {
+                                    tracing::info!(
+                                        %error,
+                                        "DM history share: a request was refused"
+                                    );
+                                    None
+                                }
+                            }
+                        } else {
+                            tracing::info!(
+                                peer = %crate::latency_trace::Short(
+                                    envelope.from_account.as_bytes()
+                                ),
+                                "DM history share: a request was dropped at the flood guard"
+                            );
+                            None
+                        };
+                        receive!(
+                            receive_dm_history_share_request_with_prepared_authority,
+                            row,
+                            now_ms
+                        )
+                    }
+                    // A grant is judged against the friend's current manifest only: a signer
+                    // the friend has removed cannot still approve with its old entry. Its row
+                    // commits with the receipt.
+                    SupportedFriendPacketContent::DmHistoryShareGrant => {
+                        let evaluation = prepared_accepted.authority().evaluation();
+                        let row = if let Some(current) = evaluation.current() {
+                            match crate::dm_history_share::plan_grant(
+                                &self.app,
+                                envelope.to_account,
+                                self.recipient.device_id(),
+                                self.recipient.generation(),
+                                envelope.from_account,
+                                current.manifest(),
+                                verified_packet.plaintext(),
+                                now_ms,
+                            ) {
+                                Ok(crate::dm_history_share::GrantOutcome::Ready(row)) => Some(*row),
+                                Ok(_) => None,
+                                Err(error) => {
+                                    tracing::info!(
+                                        %error,
+                                        "DM history share: a grant was refused"
+                                    );
+                                    None
+                                }
+                            }
+                        } else {
+                            tracing::info!(
+                                peer = %crate::latency_trace::Short(
+                                    envelope.from_account.as_bytes()
+                                ),
+                                "DM history share: a grant without a current signer manifest was dropped"
+                            );
+                            None
+                        };
+                        receive!(receive_dm_history_share_grant_with_prepared_authority, row)
+                    }
                     // P-ACCOUNT-BACKUP restore locators: the friend's grant is kept in the
                     // receipt's own commit.
                     SupportedFriendPacketContent::RestoreRendezvousGrant => receive!(
@@ -466,18 +538,6 @@ impl FriendPacketIngress {
                         &self.recipient,
                         &mut OsEntropy
                     ),
-                    SupportedFriendPacketContent::StreamOffer => {
-                        receive!(receive_stream_offer_with_prepared_authority, now_ms)
-                    }
-                    SupportedFriendPacketContent::StreamAccept => {
-                        receive!(receive_stream_accept_with_prepared_authority, now_ms)
-                    }
-                    SupportedFriendPacketContent::StreamReject => {
-                        receive!(receive_stream_reject_with_prepared_authority, now_ms)
-                    }
-                    SupportedFriendPacketContent::StreamStop => {
-                        receive!(receive_stream_stop_with_prepared_authority, now_ms)
-                    }
                     SupportedFriendPacketContent::AudioOffer => {
                         receive!(receive_audio_offer_with_prepared_authority, now_ms)
                     }
@@ -519,6 +579,22 @@ impl FriendPacketIngress {
         if prepared_accepted.authority().peer_delta().is_some() {
             self.app
                 .notify_network_route_peer_changed(envelope.to_account, envelope.from_account);
+        }
+        // #182: the row committed with the receipt; let every surface re-read it.
+        if outcome.kind == InboxReceiveKind::NewDelivery
+            && !dropped
+            && matches!(
+                content,
+                SupportedFriendPacketContent::DmHistoryShareRequest
+                    | SupportedFriendPacketContent::DmHistoryShareGrant
+            )
+        {
+            let _ = self.app.publish_state_invalidation(
+                envelope.to_account,
+                [crate::StateInvalidationScope::DmHistoryShare {
+                    peer_account_id: envelope.from_account,
+                }],
+            );
         }
         // The receipt's commit merged the friend's governance carrying the removal.
         if content == SupportedFriendPacketContent::RelationshipFreezeEvidence
@@ -694,7 +770,6 @@ impl FriendPacketIngress {
             },
             byte_count,
             provider_detail: None,
-            stream_detail: None,
         };
         let activity = self.app.activity();
         let account_id = self.recipient_manifest.id_body.account_id;

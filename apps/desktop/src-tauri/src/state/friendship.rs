@@ -1,8 +1,9 @@
+use hub_core::sync::LockExt;
 use std::sync::{Arc, atomic::Ordering};
 
 use hub_app::{
-    AccountFriendControlError, FriendControlDelivery, FriendDeliveryPath, FriendRequestSources,
-    LocalHubCardError,
+    AcceptFriendRequestError, AccountFriendControlError, FriendControlDelivery,
+    FriendControlOutboundError, FriendDeliveryPath, FriendRequestSources, LocalHubCardError,
     mailbox::{authority::AuthorityPublishError, fetch::FetchError},
 };
 use hub_core::{
@@ -18,8 +19,8 @@ use crate::network::DesktopFriendNetworkError;
 #[cfg(test)]
 use super::enter_network_operation_gate;
 use super::{
-    AppSnapshot, DesktopState, DesktopStateError, StartupAccount, encode_id, lock_unpoisoned,
-    now_ms, parse_request_id,
+    AppSnapshot, DesktopState, DesktopStateError, StartupAccount, encode_id, now_ms,
+    parse_request_id,
 };
 
 pub(super) const MAX_FRIEND_INVITE_INPUT_BYTES: usize = 4 * 1024;
@@ -265,7 +266,7 @@ impl DesktopState {
             );
         }
         let Some(report) = result.map_err(|error| {
-            let cleared = lock_unpoisoned(&self.friend_invite).take().is_some();
+            let cleared = self.friend_invite.lock_unpoisoned().take().is_some();
             if allow_network_start || cleared {
                 self.revision.fetch_add(1, Ordering::AcqRel);
             }
@@ -522,22 +523,11 @@ impl DesktopState {
             source = next.source();
         }
         tracing::warn!(%cause, "friend operation failed");
-        if let DesktopFriendNetworkError::Friend(ref error) = error
-            && friend_card_not_synced(error)
-        {
-            return DesktopStateError::FriendRequestNotSynced;
+        let mapped = friend_control_error(&error);
+        if !matches!(mapped, DesktopStateError::FriendRequestNotSynced) {
+            self.revision.fetch_add(1, Ordering::AcqRel);
         }
-        self.revision.fetch_add(1, Ordering::AcqRel);
-        if let DesktopFriendNetworkError::Friend(ref error) = error
-            && friend_limit_reached(error)
-        {
-            return DesktopStateError::FriendLimitReached;
-        }
-        if matches!(error, DesktopFriendNetworkError::Unconfigured) {
-            DesktopStateError::FriendNetworkUnavailable
-        } else {
-            DesktopStateError::FriendControl
-        }
+        mapped
     }
 
     fn friend_control_response(
@@ -565,30 +555,49 @@ impl DesktopState {
     }
 }
 
-fn friend_card_not_synced(error: &AccountFriendControlError) -> bool {
+/// Test 0.0.1 #84: a failed friend action answers with the cause that has its own remedy, so
+/// the person reads what happened instead of one catch-all.
+fn friend_control_error(error: &DesktopFriendNetworkError) -> DesktopStateError {
     match error {
-        AccountFriendControlError::OperationAndRefreshFailed { operation, .. } => {
-            friend_card_not_synced(operation)
-        }
-        AccountFriendControlError::Outbound(error) => matches!(
-            error.as_ref(),
-            hub_app::FriendControlOutboundError::PendingPeerCardNotSynced
-        ),
-        _ => false,
+        DesktopFriendNetworkError::Unconfigured => DesktopStateError::FriendNetworkUnavailable,
+        DesktopFriendNetworkError::Supervisor(_) => DesktopStateError::FriendNetworkUnavailable,
+        DesktopFriendNetworkError::Friend(error) => friend_control_friend_error(error),
     }
 }
 
-fn friend_limit_reached(error: &AccountFriendControlError) -> bool {
+fn friend_control_friend_error(error: &AccountFriendControlError) -> DesktopStateError {
     match error {
         AccountFriendControlError::OperationAndRefreshFailed { operation, .. } => {
-            friend_limit_reached(operation)
+            friend_control_friend_error(operation)
         }
-        AccountFriendControlError::Outbound(outbound) => matches!(
-            outbound.as_ref(),
-            hub_app::FriendControlOutboundError::Authoring(error)
-                if matches!(error.as_ref(), hub_app::AcceptFriendRequestError::FriendLimitReached { .. })
-        ),
-        _ => false,
+        AccountFriendControlError::Network(_) => DesktopStateError::FriendNetworkUnavailable,
+        AccountFriendControlError::Outbound(outbound) => friend_control_outbound_error(outbound),
+        _ => DesktopStateError::FriendControl,
+    }
+}
+
+fn friend_control_outbound_error(error: &FriendControlOutboundError) -> DesktopStateError {
+    match error {
+        FriendControlOutboundError::PendingPeerCardNotSynced
+        | FriendControlOutboundError::PendingRequestUnavailable
+        | FriendControlOutboundError::AmbiguousPendingRequest => {
+            DesktopStateError::FriendRequestNotSynced
+        }
+        FriendControlOutboundError::PeerHubCardUnavailable
+        | FriendControlOutboundError::EndpointHints(_) => DesktopStateError::FriendRouteUnavailable,
+        FriendControlOutboundError::Authoring(error) => match error.as_ref() {
+            AcceptFriendRequestError::FriendLimitReached { .. } => {
+                DesktopStateError::FriendLimitReached
+            }
+            AcceptFriendRequestError::PeerRouteUnavailable => {
+                DesktopStateError::FriendRouteUnavailable
+            }
+            AcceptFriendRequestError::PendingRequestUnavailable => {
+                DesktopStateError::FriendRequestNotSynced
+            }
+            _ => DesktopStateError::FriendControl,
+        },
+        _ => DesktopStateError::FriendControl,
     }
 }
 
@@ -704,20 +713,71 @@ mod publication_error_tests {
         }
     }
 
+    /// Test 0.0.1 #84: each cause the person can act on gets its own code; only causes
+    /// without a remedy stay the generic friend-control refusal.
     #[test]
-    fn an_unsynced_friend_request_has_a_distinct_retryable_mapping() {
-        let error = AccountFriendControlError::from(
-            hub_app::FriendControlOutboundError::PendingPeerCardNotSynced,
+    fn a_failed_friend_action_maps_its_cause_to_its_own_code() {
+        for error in [
+            FriendControlOutboundError::PendingPeerCardNotSynced,
+            FriendControlOutboundError::PendingRequestUnavailable,
+            FriendControlOutboundError::AmbiguousPendingRequest,
+        ] {
+            let error = DesktopFriendNetworkError::Friend(error.into());
+            assert!(matches!(
+                friend_control_error(&error),
+                DesktopStateError::FriendRequestNotSynced
+            ));
+        }
+        let wrapped = DesktopFriendNetworkError::Friend(
+            AccountFriendControlError::OperationAndRefreshFailed {
+                operation: Box::new(AccountFriendControlError::from(
+                    FriendControlOutboundError::PendingRequestUnavailable,
+                )),
+                refresh: Box::new(hub_app::AccountNetworkSupervisorError::Stopped),
+            },
         );
-        assert!(friend_card_not_synced(&error));
-        let wrapped = AccountFriendControlError::OperationAndRefreshFailed {
-            operation: Box::new(error),
-            refresh: Box::new(hub_app::AccountNetworkSupervisorError::Stopped),
-        };
-        assert!(friend_card_not_synced(&wrapped));
-        assert!(!friend_card_not_synced(&AccountFriendControlError::from(
-            hub_app::FriendControlOutboundError::PendingRequestUnavailable
-        )));
+        assert!(matches!(
+            friend_control_error(&wrapped),
+            DesktopStateError::FriendRequestNotSynced
+        ));
+
+        for error in [
+            FriendControlOutboundError::PeerHubCardUnavailable,
+            FriendControlOutboundError::Authoring(Box::new(
+                AcceptFriendRequestError::PeerRouteUnavailable,
+            )),
+        ] {
+            let error = DesktopFriendNetworkError::Friend(error.into());
+            assert!(matches!(
+                friend_control_error(&error),
+                DesktopStateError::FriendRouteUnavailable
+            ));
+        }
+
+        let limit = DesktopFriendNetworkError::Friend(
+            FriendControlOutboundError::Authoring(Box::new(
+                AcceptFriendRequestError::FriendLimitReached { limit: 3_000 },
+            ))
+            .into(),
+        );
+        assert!(matches!(
+            friend_control_error(&limit),
+            DesktopStateError::FriendLimitReached
+        ));
+
+        let generic = DesktopFriendNetworkError::Friend(
+            FriendControlOutboundError::LocalHubCardUnavailable.into(),
+        );
+        assert!(matches!(
+            friend_control_error(&generic),
+            DesktopStateError::FriendControl
+        ));
+        assert!(matches!(
+            friend_control_error(&DesktopFriendNetworkError::Supervisor(
+                hub_app::AccountNetworkSupervisorError::Stopped
+            )),
+            DesktopStateError::FriendNetworkUnavailable
+        ));
     }
 
     #[test]

@@ -102,7 +102,6 @@ async fn a_member_announcing_a_file_it_lacks_costs_the_fetch_at_most_one_holders
             "application/octet-stream",
             &bytes,
         )],
-        author.staging_dir.path(),
         base_ms + 230,
     ))
     .await

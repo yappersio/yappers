@@ -5,9 +5,8 @@ use crate::mailbox::tickets::{RequestDraft, compose_request, prepare_reply_grant
 use hub_core::mailbox::request::RequestPlain;
 use hub_store::mailbox::test_support::{Fixture, owner_image, owner_service};
 use hub_viewbase::{
-    ManifestCatalog, RelationshipDirectionInput, RelationshipDirectionQuarantine,
-    RelationshipLaneQuarantine, RelationshipRequestInput, reduce_relationship_direction,
-    reduce_relationship_request, validate_complete_governance,
+    ManifestCatalog, RelationshipDirectionInput, RelationshipRequestInput,
+    reduce_relationship_direction, reduce_relationship_request, validate_complete_governance,
 };
 
 fn request(f: &Fixture, id: u8, time: u64) -> RequestPlain {
@@ -82,7 +81,6 @@ fn direction(
                 request,
                 governance: Some(&governance),
                 manifests: &manifests,
-                quarantine: RelationshipLaneQuarantine::default(),
             })
         })
         .collect::<Vec<_>>();
@@ -92,7 +90,6 @@ fn direction(
         peer_account: f.peer.account(),
         requests: &reduced,
         lanes: &[],
-        quarantine: RelationshipDirectionQuarantine::default(),
     })
     .unwrap()
 }
@@ -157,7 +154,6 @@ fn another_pair_cannot_contribute_a_private_policy_parent() {
         peer_account: local.event_account(),
         lanes: &[],
         requests: &[],
-        quarantine: RelationshipDirectionQuarantine::default(),
     })
     .unwrap();
     assert_eq!(

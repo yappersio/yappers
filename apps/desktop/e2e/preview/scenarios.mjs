@@ -44,6 +44,7 @@ import { DM_CALLS_SCENARIOS } from "./scenarios/dm-calls.mjs";
 import { SCREEN_SHARE_SCENARIOS } from "./scenarios/screen-share.mjs";
 import { SETTINGS_SCENARIOS } from "./scenarios/settings.mjs";
 import { ONBOARDING_SCENARIOS } from "./scenarios/onboarding.mjs";
+import { RECOVERY_SCENARIOS } from "./scenarios/recovery.mjs";
 import { buildSpaceState, participantRecord } from "./scoped-state.mjs";
 
 export const PREVIEW_SCENARIOS = {
@@ -228,6 +229,7 @@ function readySnapshot({
             : devices,
       isAdmin: true,
       backupPending: false,
+      pairingApproval: null,
       ...mailboxRecoveryFields,
     },
   };
@@ -597,6 +599,7 @@ export function buildPreviewWorld(scenario, options = {}) {
     relays: relaysFor({ offline, onboarding, server, serverDown }),
     // The server's relay and mailbox answer no probe (`server-down`).
     serverDown,
+    salvage: options.salvage ?? null,
   };
 }
 
@@ -616,6 +619,7 @@ export const SCENARIO_MODULE_OWNERS = {
   "devices-activity": "P8",
   settings: "P9",
   onboarding: "P10",
+  recovery: "P10",
   reporting: "P4",
 };
 
@@ -635,6 +639,7 @@ const SCENARIO_MODULES = {
   "devices-activity": DEVICES_ACTIVITY_SCENARIOS,
   settings: SETTINGS_SCENARIOS,
   onboarding: ONBOARDING_SCENARIOS,
+  recovery: RECOVERY_SCENARIOS,
 };
 
 /** Every catalogue entry across every owner module, keyed by id (`?scenario=` accepts these too, section 6.3). */

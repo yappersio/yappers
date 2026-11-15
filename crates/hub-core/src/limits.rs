@@ -34,6 +34,44 @@ pub const DM_HISTORY_PAGE_ENTRIES: usize = 64;
 pub const DM_HISTORY_PAGE_BODY_BYTES: usize = ABSOLUTE_FRAME_BODY_BYTES;
 /// V1 byte + 16-byte log id + maximum u64 varint + the extension region.
 pub const DM_HISTORY_HELLO_BODY_BYTES: usize = 27 + FRAME_EXTENSION_BYTES;
+/// #182: one explicit DM-history request body: V1 (3) + request id (16) + days (5) + the
+/// extension region.
+pub const DM_HISTORY_SHARE_REQUEST_BYTES: usize = 3 + 16 + 5 + SMALL_EXTENSION_BYTES;
+/// #182: the unsigned grant body: V1 (3) + grant id (16) + two account ids (32 each) + two
+/// device ids ([`crate::ids::DeviceId::BYTE_LEN`] each) + two generations (5 each) + four u64
+/// times (10 each) + the extension region.
+pub const DM_HISTORY_SHARE_GRANT_UNSIGNED_BYTES: usize =
+    3 + 16 + 2 * 32 + 2 * crate::ids::DeviceId::BYTE_LEN + 2 * 5 + 4 * 10 + SMALL_EXTENSION_BYTES;
+/// #182: the signed grant: V1 (3) + the device signature (64) + the unsigned body.
+pub const DM_HISTORY_SHARE_GRANT_BYTES: usize = 3 + 64 + DM_HISTORY_SHARE_GRANT_UNSIGNED_BYTES;
+/// #182: the grant packet body: V1 (3) + the signed grant + the estimate (5) + the extension
+/// region.
+pub const DM_HISTORY_SHARE_GRANT_PACKET_BYTES: usize =
+    3 + DM_HISTORY_SHARE_GRANT_BYTES + 5 + SMALL_EXTENSION_BYTES;
+/// #182: one share payload's bound. The frame's own fields and its extension region stay
+/// under the difference from [`ABSOLUTE_FRAME_BODY_BYTES`].
+pub const DM_HISTORY_SHARE_PAYLOAD_BYTES: usize = ABSOLUTE_FRAME_BODY_BYTES - 2_048;
+/// #182: one DM-history-share frame body is one whole frame body.
+pub const DM_HISTORY_SHARE_FRAME_BYTES: usize = ABSOLUTE_FRAME_BODY_BYTES;
+/// #182: the HELLO payload: V1 (3) + the signed grant + the extension region.
+pub const DM_HISTORY_SHARE_HELLO_BYTES: usize =
+    3 + DM_HISTORY_SHARE_GRANT_BYTES + SMALL_EXTENSION_BYTES;
+/// #182: the WANT payload: the optional cursor (1 + 20) + the entry count (3) + the extension
+/// region.
+pub const DM_HISTORY_SHARE_WANT_BYTES: usize =
+    1 + DM_HISTORY_SHARE_CURSOR_BYTES + 3 + SMALL_EXTENSION_BYTES;
+/// #182: the PAGE payload: up to 64 entries and the frame's bounded payload.
+pub const DM_HISTORY_SHARE_PAGE_BYTES: usize = DM_HISTORY_SHARE_PAYLOAD_BYTES;
+/// #182: the CLOSE payload: the close code (3) + the extension region.
+pub const DM_HISTORY_SHARE_CLOSE_BYTES: usize = 3 + SMALL_EXTENSION_BYTES;
+/// #182: one cursor: a creation time and an archive sequence, each a `u64` encoded as a varint
+/// of up to 10 bytes.
+pub const DM_HISTORY_SHARE_CURSOR_BYTES: usize = 20;
+/// #182: a SHARE_DECISION entry payload: the request id (16) + the decision (3) + the time (10)
+/// + the extension region.
+pub const DM_HISTORY_SHARE_DECISION_BYTES: usize = 16 + 3 + 10 + SMALL_EXTENSION_BYTES;
+/// #182: one grant lives seven days from its issue time.
+pub const DM_HISTORY_SHARE_GRANT_LIFETIME_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 /// V1 byte + 16-byte log id + maximum u64 varint + one-byte entry count (at most 64) + the
 /// extension region.
 pub const DM_HISTORY_WANT_BODY_BYTES: usize = 28 + FRAME_EXTENSION_BYTES;
@@ -73,8 +111,15 @@ pub const CHANNEL_KEY_EPOCH_ID_BODY_BYTES: usize = 171;
 /// V1 byte + channel key epoch id body + reason byte + optional 32-byte previous epoch id +
 /// 32-byte key commitment (ADR 0055 plan slice S46a).
 pub const CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES: usize = 238;
-/// Bounded audience-root context and channel binding extension region.
-pub const CHANNEL_KEY_EPOCH_EXTENSION_BYTES: usize = 8_192;
+/// Bounded audience-root context and channel binding extension region: the
+/// room its control carrier leaves after the announcement's own bytes.
+pub const CHANNEL_KEY_EPOCH_EXTENSION_BYTES: usize =
+    ROOM_SCOPED_CONTROL_BODY_BYTES - CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES;
+const _: () = assert!(
+    CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES + CHANNEL_KEY_EPOCH_EXTENSION_BYTES
+        <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    "a channel key epoch announcement must fit its control carrier"
+);
 /// Owner decision: a targeted Space invite lives thirty days.
 pub const ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 pub const FRIEND_REQUEST_REJECTION_COOLDOWN_MS: u64 = 24 * 60 * 60 * 1_000;
@@ -99,6 +144,8 @@ pub const MEDIA_FRAME_REPLAY_WINDOW_FRAMES: usize = 256;
 /// `hub_audio` `MediaDatagram` wire encoding (48-byte header plus up to 1000
 /// bytes of Opus payload) plus the 16-byte XChaCha20-Poly1305 tag.
 pub const ENCRYPTED_MEDIA_FRAME_CIPHERTEXT_BYTES: usize = 1_064;
+/// Ceiling for one length-delimited DM call signal body this build skips.
+pub const CALL_SIGNAL_BODY_BYTES: usize = 1_024;
 // Sealed friend decisions use the ordinary packet body ceiling.
 pub const FRIEND_DECISION_BODY_BYTES: usize = 524_288;
 pub const DEVICE_MANIFEST_BODY_BYTES: usize = 262_144;
@@ -552,10 +599,11 @@ pub const ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES: usize =
 /// revision's 32-byte operation = 33.
 pub const ROOM_MESSAGE_APPROVED_ACTION_BYTES: usize = 1 + 32;
 /// Maximum canonical `GOVERNANCE_CHECKPOINT` body (P-SPACE-CHECKPOINTS
-/// section 2): V1 byte + an optional previous checkpoint (1 + 32) + three
-/// commitments, each a count (a varint of at most 5 bytes) and a 32-byte
-/// root = 1 + 33 + 3 * 37 = 145, whatever the Space's size.
-pub const ROOM_GOVERNANCE_CHECKPOINT_ACTION_BYTES: usize = 1 + 1 + 32 + 3 * (5 + 32);
+/// section 2): V1 byte + the rules version (a varint of at most 3 bytes) +
+/// an optional previous checkpoint (1 + 32) + three commitments, each a
+/// count (a varint of at most 5 bytes) and a 32-byte root = 1 + 3 + 33 +
+/// 3 * 37 = 148, whatever the Space's size.
+pub const ROOM_GOVERNANCE_CHECKPOINT_ACTION_BYTES: usize = 1 + 3 + 1 + 32 + 3 * (5 + 32);
 /// A governance checkpoint is due once this many records of its scope lie
 /// above the previous one (P-SPACE-CHECKPOINTS D6), counted from the
 /// covered frontiers, never a clock.
@@ -833,8 +881,7 @@ pub const ROOM_SCOPED_SESSION_WANT_OPERATIONS: usize = 64;
 /// ADR 0055 plan slice M07e1 (owner decision 57): `OpsAdmitted` names at most
 /// this many admitted operation ids per frame, like `WantOps`.
 pub const ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS: usize = 64;
-/// `ObjectFetch` names at most this many object ids per frame.
-pub const ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS: usize = 64;
+
 /// `Objects`/`OpsPush.objects` carry at most this many object pushes per frame.
 pub const ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH: usize = 32;
 /// Per-object inline wire ciphertext ceiling (ADR 0055 owner decision item
@@ -887,10 +934,9 @@ const _: () = assert!(
     "an OpsPush's region must fit a frame's region cap"
 );
 /// `RoomScopedFrameKind` ceiling: `OpsPush` dominates every other variant
-/// (`Heads`, `WantOps`, `ObjectFetch`, `Objects`, `JoinRequest`,
-/// `JoinAccepted`, `Close`, `AuthorityPage`, and the support-fetch wrappers,
-/// whose own ceilings are all far smaller), plus slack for the manual
-/// tag/padding framing shared by every variant.
+/// (`Heads`, `WantOps`, `Objects`, `JoinRequest`, `JoinAccepted`, `Close`,
+/// `AuthorityPage`, whose own ceilings are all far smaller), plus slack for
+/// the manual tag/padding framing shared by every variant.
 /// RH1's final page includes full operation/object bounds, its own
 /// region, and eight (chain,seq,operation) floors. No payload cap is guessed.
 pub const ROOM_SCOPED_SESSION_HISTORY_PAGE_BYTES: usize = ROOM_SCOPED_SESSION_OPS_PUSH_OPS_BYTES
@@ -907,15 +953,6 @@ pub const ROOM_SCOPED_SESSION_FRAME_KIND_BYTES: usize =
 /// P-KEY-BUNDLE: the most parts one `KeyBundleFetch` asks for: the header and the asker's own
 /// chunk, and room for a later build's wider ask.
 pub const ROOM_SCOPED_SESSION_KEY_BUNDLE_FETCH_PARTS: usize = 8;
-/// The most stubs one checkpoint page holds: the smallest stub entry is 85 bytes (its tag,
-/// operation id, chain, sequence, newest-loss count, depth and body bytes, no newest loss), 89
-/// framed behind its 4-byte length, and a page of several entries holds at most 64 KiB of them.
-pub const CHECKPOINT_STUB_DETAILS_PER_PAGE: usize = 64 * 1024 / (4 + 85);
-const _: () = assert!(
-    64 * 1024 + 32 * 32 + CHECKPOINT_STUB_DETAILS_PER_PAGE * 256 + 128
-        <= ROOM_SCOPED_SESSION_FRAME_KIND_BYTES,
-    "checkpoint pages and their bounded stub details must fit a scoped frame"
-);
 /// P-KEY-BUNDLE: the most bytes one `KeyBundlePart` carries: a whole header, the largest part,
 /// with its extension region.
 pub const ROOM_SCOPED_SESSION_KEY_BUNDLE_PART_BYTES: usize =
@@ -1470,24 +1507,6 @@ pub const FRIEND_SMALL_AVATAR_BYTES: usize = 4_096;
 pub const FRIEND_SMALL_AVATAR_MAX_DIMENSION: u32 = 96;
 pub const CONTENT_CONTROL_BODY_BYTES: usize = 65_536;
 pub const CONTENT_FILE_NAME_BYTES: usize = 255;
-pub const STREAM_CONTROL_BODY_BYTES: usize = 8_192;
-pub const STREAM_RESUME_CAPABILITY_BODY_BYTES: usize =
-    2_048 + crate::limits::SMALL_EXTENSION_BYTES + 1;
-pub const STREAM_SESSION_HELLO_BODY_BYTES: usize = 1_024 + crate::limits::FRAME_EXTENSION_BYTES;
-pub const STREAM_SESSION_HELLO_TRANSCRIPT_BODY_BYTES: usize =
-    1 + 2 * STREAM_SESSION_HELLO_BODY_BYTES;
-pub const STREAM_SESSION_TRANSCRIPT_BODY_BYTES: usize =
-    STREAM_SESSION_HELLO_TRANSCRIPT_BODY_BYTES + 64;
-pub const STREAM_SESSION_PROOF_BODY_BYTES: usize = 256 + crate::limits::FRAME_EXTENSION_BYTES + 1;
-pub const STREAM_SESSION_RECORD_BODY_BYTES: usize = 4_128 + crate::limits::FRAME_EXTENSION_BYTES;
-pub const STREAM_SESSION_RESUME_LANES: usize = 2;
-pub const STREAM_FEATURE_ID_BYTES: usize = 64;
-pub const STREAM_CONTROL_TTL_MS: u64 = 600_000;
-pub const STREAM_RESUME_CAPABILITY_TTL_MS: u64 = 600_000;
-pub const STREAM_MAX_DURATION_MS: u64 = 1_800_000;
-pub const STREAM_MAX_BYTES_PER_LANE: u64 = 1_073_741_824;
-pub const STREAM_DATA_FRAME_PAYLOAD_BYTES: usize = 65_536;
-pub const STREAM_FEATURE_QUEUE_BYTES: usize = 262_144;
 pub const AUDIO_CONTROL_BODY_BYTES: usize = 8_192;
 pub const AUDIO_CONTROL_TTL_MS: u64 = 120_000;
 /// The longest a DM call runs: owner decision 2026-10-24, a day; a dead call
@@ -1517,10 +1536,13 @@ pub const ACCOUNT_OPERATION_CAUSAL_REFS: usize = 32;
 /// incarnations one account's Space directory lists; its reduction refuses
 /// more rather than truncating.
 pub const SPACE_DIRECTORY_ROOMS: usize = 1_024;
-/// Product cap on live Space members. Its governance verdict is enforced separately from
-/// wire bounds; checkpoint metadata may record counts above it for concurrent joins.
+/// The most live members of a Space. Checked only by the device that adds a
+/// member (the invite, link or request issuer); never a governance verdict,
+/// so concurrent issuers may overshoot by a few.
 pub const MAX_SPACE_MEMBERS: usize = 5_000;
-/// Causal group admission cap; concurrent boundary admissions may overshoot.
+/// The most live members of a group. Checked only by the device that adds a
+/// member (the invite, link or request issuer); never a governance verdict,
+/// so concurrent issuers may overshoot by a few.
 pub const MAX_GROUP_MEMBERS: usize = 50;
 /// Bound on the member device endpoint hints one `SPACE_DIRECTORY_JOINED`
 /// record carries (hints only, never authority).
@@ -1547,10 +1569,19 @@ const _: () = assert!(
 );
 /// P-ACCOUNT-LOG AL4: the most source selectors one `ACCOUNT_CHECKPOINT` covers, far above
 /// the active devices of an account plus their recent generations.
-pub const ACCOUNT_CHECKPOINT_COVERED_HEADS: usize = 256;
+pub const ACCOUNT_CHECKPOINT_COVERED_HEADS: usize = 512;
+/// Rule G (AP-5): how far above a device's sticky account-core anchor generation a checkpoint may
+/// open. Honest devices stay within it; a device beyond it stops applying newer checkpoints until
+/// it is paired again.
+pub const CORE_GENERATION_WINDOW: u32 = 1_024;
+/// Rule H (AP-5): the bytes of the bitmap marking covered-head indexes proof-only. One bit per
+/// covered head, so it can mark every head a checkpoint may cover.
+pub const ACCOUNT_CHECKPOINT_PROOF_ONLY_BITMAP_BYTES: usize =
+    ACCOUNT_CHECKPOINT_COVERED_HEADS.div_ceil(8);
 /// Exact maximum canonical `ACCOUNT_CHECKPOINT` core: V1 byte + optional previous checkpoint
-/// (1 + 32) + two-byte length prefix + 256 covered heads of (32-byte device + u32 varint +
-/// u64 varint + 32-byte operation = 79) + u64 varint count + 32-byte digest = 20,302.
+/// (1 + 32) + two-byte length prefix + 512 covered heads of (32-byte device + u32 varint +
+/// u64 varint + 32-byte operation = 79) + u64 varint count + 32-byte digest = 40,526. With the
+/// 256-byte extension region that is 40,782 of the 49,152-byte account operation body.
 pub const ACCOUNT_CHECKPOINT_BYTES: usize =
     1 + 33 + 2 + ACCOUNT_CHECKPOINT_COVERED_HEADS * (32 + 5 + 10 + 32) + 10 + 32;
 const _: () = assert!(
@@ -1621,6 +1652,13 @@ pub const PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES: usize =
 pub const PAIRING_CONFIRMATION_BYTES: usize = 96 + crate::limits::SMALL_EXTENSION_BYTES;
 pub const PAIRING_COMPLETION_BYTES: usize = 64 + crate::limits::SMALL_EXTENSION_BYTES;
 pub const PAIRING_AUTHORIZATION_REQUEST_BYTES: usize = 64 + crate::limits::SMALL_EXTENSION_BYTES;
+/// T49 comparison bodies, each with the exact canonical body ceiling the codec pins.
+pub const PAIRING_COMPARISON_COMMIT_BYTES: usize = 84 + PROFILE_CARD_BYTES + SMALL_EXTENSION_BYTES;
+pub const PAIRING_COMPARISON_REVEAL_BYTES: usize = 84 + SMALL_EXTENSION_BYTES;
+pub const PAIRING_COMPARISON_CONFIRM_BYTES: usize = 84 + SMALL_EXTENSION_BYTES;
+pub const PAIRING_COMPARISON_PENDING_BYTES: usize = 52 + SMALL_EXTENSION_BYTES;
+pub const PAIRING_COMPARISON_TTL_MS: u64 = 120_000;
+pub const PAIRING_COMPARISON_POLL_WAIT_MS: u64 = 10_000;
 /// Existing bounded proposal core, excluding its final E1024 extension region.
 pub const PAIRING_AUTHORIZATION_PROPOSAL_CORE_BYTES: usize =
     8_192 + crate::limits::SMALL_EXTENSION_BYTES;
@@ -1749,7 +1787,6 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::Room => ROOM_CONTROL_BODY_BYTES,
         MessageType::RoomSync => ROOM_SYNC_BODY_BYTES,
         MessageType::Content => CONTENT_CONTROL_BODY_BYTES,
-        MessageType::ByteStream => STREAM_SESSION_RECORD_BODY_BYTES,
         MessageType::LiveAudio => AUDIO_SESSION_BODY_BYTES,
         MessageType::FriendDecision => FRIEND_DECISION_BODY_BYTES,
         MessageType::MailboxFrame => ABSOLUTE_FRAME_BODY_BYTES,
@@ -1764,6 +1801,7 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::DmHistoryHello => DM_HISTORY_HELLO_BODY_BYTES,
         MessageType::DmHistoryWant => DM_HISTORY_WANT_BODY_BYTES,
         MessageType::DmHistoryPage => DM_HISTORY_PAGE_BODY_BYTES,
+        MessageType::DmHistoryShare => DM_HISTORY_SHARE_FRAME_BYTES,
         MessageType::ProfilePhotoRequest => crate::profile_photo::PROFILE_PHOTO_REQUEST_BODY_BYTES,
         MessageType::DmTyping => crate::dm_typing::DM_TYPING_BODY_BYTES,
         MessageType::BackupBuddyRequest | MessageType::BackupBuddyResponse => {

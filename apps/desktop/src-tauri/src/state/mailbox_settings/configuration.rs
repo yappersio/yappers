@@ -1,11 +1,12 @@
 //! Explicit provider choice and retained pins use the existing bounded catalog configuration.
 use super::{CatalogSources, DesktopStateError, MailboxCatalogSource, catalog};
+use hub_core::sync::LockExt;
 use serde::{Deserialize, Serialize};
 use std::{
     io::Read,
     path::{Path, PathBuf},
     sync::{
-        Mutex, PoisonError,
+        Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -69,11 +70,14 @@ impl DesktopMailboxSettings {
             unavailable: AtomicBool::new(false),
         }
     }
+    /// A salvaged choice through this owner's typed reader; the caller applies it as the
+    /// Settings screen does.
+    pub(in crate::state) fn read_salvaged(&self, from: &Path) -> Option<MailboxSetting> {
+        read_setting(from).ok()
+    }
+
     pub(super) fn choice(&self) -> MailboxSetting {
-        self.choice
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.choice.lock_unpoisoned().clone()
     }
     pub(super) fn selected(&self, choice: &MailboxSetting) -> Vec<MailboxCatalogSource> {
         match choice {
@@ -125,8 +129,7 @@ impl DesktopMailboxSettings {
             .collect::<std::collections::BTreeSet<_>>();
         sources.extend(
             self.trusted
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
+                .lock_unpoisoned()
                 .as_slice()
                 .iter()
                 .filter(|source| !present.contains(&source.store_id))

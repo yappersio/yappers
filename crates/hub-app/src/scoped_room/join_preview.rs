@@ -399,11 +399,12 @@ async fn resolve_code(
     input: &str,
     now_ms: u64,
 ) -> Result<String, ScopedJoinPreviewStatus> {
-    if !is_space_code(input) {
-        return Err(ScopedJoinPreviewStatus::Invalid);
-    }
+    // A code this cache answered already is not parsed, let alone resolved again.
     if let Some(kept) = network.cache.code(input) {
         return kept;
+    }
+    if !is_space_code(input) {
+        return Err(ScopedJoinPreviewStatus::Invalid);
     }
     let Some(registry) = network.registry else {
         return Err(ScopedJoinPreviewStatus::Unreachable);
@@ -421,9 +422,11 @@ async fn resolve_code(
     resolved
 }
 
-/// Whether `input` reads as a code: a typed short code or a lookup code.
+/// Whether `input` reads as a code: a typed short code or a lookup code,
+/// without parsing either: a short code's parse would pay its memory-hard
+/// record-root step just to answer yes or no.
 fn is_space_code(input: &str) -> bool {
-    ShortCode::parse(input).is_ok() || PermanentCode::parse(input).is_ok()
+    ShortCode::is_code_text(input) || PermanentCode::is_code_text(input)
 }
 
 fn code_error_status(error: ShortCodeUseError) -> ScopedJoinPreviewStatus {
@@ -674,6 +677,7 @@ impl ScopedRoomUseCases {
             inviter_name,
             join_policy: state.join_policy(),
             invite_expires_at_ms,
+            ext: Default::default(),
         })
     }
 }

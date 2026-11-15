@@ -122,6 +122,12 @@ describe("embeds under a message", () => {
     expect(kinds).toEqual(["image", "youtube", "video"]);
   });
 
+  it("are drawn for a trusted page as a title-and-poster card (#147)", () => {
+    const html = draw("see https://x.com/jack");
+    expect(embeds(html)).toHaveLength(1);
+    expect(embeds(html)[0]?.attrs["data-kind"]).toBe("link");
+  });
+
   it("are three at most", () => {
     const html = draw(
       [1, 2, 3, 4, 5].map((index) => `https://cdn.example.com/${index}.png`).join(" "),
@@ -131,9 +137,9 @@ describe("embeds under a message", () => {
 
   it("are none while previews are off, and the address stays a link", () => {
     previews.on = false;
-    const html = draw("look https://cdn.example.com/a.png");
+    const html = draw("look https://cdn.example.com/a.png and https://x.com/jack");
     expect(embeds(html)).toHaveLength(0);
-    expect(part(html, "message-markup", "link")).toHaveLength(1);
+    expect(part(html, "message-markup", "link")).toHaveLength(2);
   });
 
   it("keeps paused provider and direct media posters while preview fetches are off", () => {

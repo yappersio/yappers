@@ -11,10 +11,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     bounded::{BoundedString, BoundedVec},
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     domain::{
-        AccountCheckpoint, AccountOperationBody, AccountOperationPayload, OperationCausalParents,
-        ProfileSet, SpaceDirectoryJoined, SpaceDirectoryLeft,
+        AccountCheckpoint, AccountCheckpointCoveredHead, AccountOperationBody,
+        AccountOperationPayload, OperationCausalParents, ProfileSet, SpaceDirectoryJoined,
+        SpaceDirectoryLeft, derive_account_checkpoint_current_digest,
     },
     governance::{
         DomainOperationPayload, GovernanceEnvelope, GovernanceRefs, OperationIdBody, SignedOp,
@@ -29,7 +30,7 @@ use hub_viewbase::{
     DocumentCatalog, ExtractedDocument, ManifestCatalog, SourceReduction,
     account_document::AccountDocumentDescriptor,
     checkpoint::{
-        RotatingCheckpointDocument, prepare_rotating_account_checkpoint,
+        RotatingCheckpointDocument, RotationDiagnostic, prepare_rotating_account_checkpoint,
         reduce_verified_account_sources_with_rotation, rotating_current_set, rotation_retention,
         rotation_trails,
     },
@@ -151,6 +152,25 @@ impl World {
             causal_parents: OperationCausalParents::new(causal_parents.to_vec()).unwrap(),
             operation_body: AccountOperationBody::new(body).unwrap(),
         };
+        self.sign_payload(
+            device,
+            source_seq,
+            previous,
+            encode_canonical_body(&payload).unwrap(),
+            generation,
+        )
+    }
+
+    /// Signs an operation whose account-operation payload bytes this build may not be able to
+    /// encode itself, such as a checkpoint carrying a critical field it does not know.
+    fn sign_payload(
+        &self,
+        device: usize,
+        source_seq: u64,
+        previous: Option<OperationId>,
+        payload: Vec<u8>,
+        generation: u32,
+    ) -> SignedOp {
         let descriptor = self.core(generation);
         let id_body = OperationIdBody {
             ext: Default::default(),
@@ -172,7 +192,7 @@ impl World {
             created_at_ms: source_seq * 1_000,
             carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
             schema_version: 1,
-            payload: DomainOperationPayload::new(encode_canonical_body(&payload).unwrap()).unwrap(),
+            payload: DomainOperationPayload::new(payload).unwrap(),
         };
         self.keys[device]
             .sign_operation(SignedOpUnsigned {
@@ -192,12 +212,15 @@ struct Device {
     head: Option<(u64, OperationId)>,
     /// Every operation the device ever stored, for the keep-everything oracle.
     history: BTreeMap<OperationId, SignedOp>,
+    /// Rule G (AP-5): the sticky account-core generation this device applied or was seeded with.
+    anchor: std::cell::Cell<u32>,
 }
 
 struct View {
     applied: Option<AppliedAccountCheckpoint>,
     sources: Vec<SourceReduction>,
     reduction: AccountReduction,
+    diagnostics: Vec<RotationDiagnostic>,
 }
 
 impl View {
@@ -233,8 +256,13 @@ fn document_bodies(
     bodies.into_values().collect()
 }
 
-/// Folds `documents` as a store holding exactly them does.
-fn fold(world: &World, documents: &BTreeMap<u32, BTreeMap<OperationId, SignedOp>>) -> View {
+/// Folds `documents` as a store holding exactly them does, under `anchor` -- the sticky
+/// account-core generation the store holds for the device.
+fn fold(
+    world: &World,
+    documents: &BTreeMap<u32, BTreeMap<OperationId, SignedOp>>,
+    anchor: u32,
+) -> View {
     let bodies = document_bodies(world, documents);
     let catalog = DocumentCatalog::new(world.account_id, &bodies).unwrap();
     let mut chains = BTreeMap::<_, Vec<SignedOp>>::new();
@@ -275,8 +303,10 @@ fn fold(world: &World, documents: &BTreeMap<u32, BTreeMap<OperationId, SignedOp>
         &world.manifests,
         &catalog,
         &rotations,
+        anchor,
     );
-    let (applied, reductions) = reduced.into_parts();
+    let diagnostics = reduced.rotation_diagnostics().to_vec();
+    let (applied_checkpoint, reductions) = reduced.into_parts();
     let sources: Vec<_> = reductions
         .into_values()
         .map(|reduction| reduction.unwrap())
@@ -287,7 +317,7 @@ fn fold(world: &World, documents: &BTreeMap<u32, BTreeMap<OperationId, SignedOp>
         sources: &sources,
         documents: &catalog,
     };
-    let reduction = match applied
+    let reduction = match applied_checkpoint
         .as_ref()
         .filter(|applied| applied.core_generation() >= 2)
     {
@@ -295,9 +325,10 @@ fn fold(world: &World, documents: &BTreeMap<u32, BTreeMap<OperationId, SignedOp>
         None => reduce_account(input).unwrap(),
     };
     View {
-        applied,
+        applied: applied_checkpoint,
         sources,
         reduction,
+        diagnostics,
     }
 }
 
@@ -308,11 +339,17 @@ impl Device {
             documents: BTreeMap::from([(1, BTreeMap::new())]),
             head: None,
             history: BTreeMap::new(),
+            anchor: std::cell::Cell::new(1),
         }
     }
 
     fn view(&self, world: &World) -> View {
-        fold(world, &self.documents)
+        let view = fold(world, &self.documents, self.anchor.get());
+        if let Some(applied) = view.rotating() {
+            self.anchor
+                .set(self.anchor.get().max(applied.core_generation()));
+        }
+        view
     }
 
     /// The account-core generation this device's view writes to.
@@ -362,6 +399,26 @@ impl Device {
             kind,
             causal_parents,
             body,
+            generation,
+        );
+        self.head = Some((source_seq, operation.unsigned.operation_id));
+        self.store(generation, operation.clone());
+        operation
+    }
+
+    /// Authors one operation with raw account-operation payload bytes into `generation`.
+    fn author_payload_into(
+        &mut self,
+        world: &World,
+        generation: u32,
+        payload: Vec<u8>,
+    ) -> SignedOp {
+        let source_seq = self.head.map_or(1, |(seq, _)| seq + 1);
+        let operation = world.sign_payload(
+            self.index,
+            source_seq,
+            self.head.map(|(_, id)| id),
+            payload,
             generation,
         );
         self.head = Some((source_seq, operation.unsigned.operation_id));
@@ -448,14 +505,23 @@ impl Device {
         let view = self.view(world);
         let applied = view.applied.as_ref();
         let heads = &view.reduction.profile().heads;
-        let checkpoint =
+        let (checkpoint, head_ids) =
             prepare_rotating_account_checkpoint(applied, &view.sources, heads).unwrap();
         let current = rotating_current_set(
             &view.sources,
             heads,
             applied.map(AppliedAccountCheckpoint::operation_id),
         );
-        let generation = self.documents.keys().max().copied().unwrap_or(1) + 1;
+        let anchor = self.anchor.get();
+        let mut generation =
+            anchor.max(applied.map_or(1, AppliedAccountCheckpoint::core_generation)) + 1;
+        while self.documents.contains_key(&generation) {
+            generation += 1;
+        }
+        assert!(
+            generation <= anchor.saturating_add(hub_core::limits::CORE_GENERATION_WINDOW),
+            "an honest rotation stays inside the anchor window"
+        );
         let operation = self.author_into(
             world,
             generation,
@@ -474,8 +540,17 @@ impl Device {
                 )
             })
             .collect();
-        for id in current {
-            self.store(generation, accepted[&id].clone());
+        for id in current.iter().chain(head_ids.iter()) {
+            if let Some(carried) = accepted.get(id) {
+                self.store(generation, (*carried).clone());
+            } else if let Some(applied) = applied
+                && let Some(carried) = self
+                    .documents
+                    .get(&applied.core_generation())
+                    .and_then(|operations| operations.get(id))
+            {
+                self.store(generation, carried.clone());
+            }
         }
         operation
     }
@@ -702,7 +777,7 @@ fn settle(world: &World, devices: &mut [Device], order: &[(usize, usize)]) -> Vi
                         .extend(operations.clone());
                 }
             }
-            let full = fold(world, &everything);
+            let full = fold(world, &everything, 1);
             assert_eq!(full.reduction.snapshot(), views[0].reduction.snapshot());
             return views.into_iter().next().unwrap();
         }
@@ -761,6 +836,856 @@ fn authored_profile_edits(world: &World, device: &Device, name: &str) -> usize {
                     .is_some_and(|set| set.display_name.as_str() == name)
         })
         .count()
+}
+
+/// Rule H (AP-5): a covered head is proven by the container's carried operation. A checkpoint
+/// naming a source sequence with an operation nobody signed is refused, and the sibling's later
+/// operations still apply.
+#[test]
+fn a_checkpoint_naming_a_head_nobody_signed_is_refused() {
+    let world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    let alice = devices[0].edit_profile(&world, "alice");
+    let bob = devices[1].edit_profile(&world, "bob");
+    settle(&world, &mut devices, &[(0, 1)]);
+    let view = devices[0].view(&world);
+    let heads = view.reduction.profile().heads.clone();
+    let (honest, _) = prepare_rotating_account_checkpoint(None, &view.sources, &heads).unwrap();
+    let invented = OperationId::from_bytes([0x77; 32]);
+    let mut covered: Vec<_> = honest.covered.as_slice().to_vec();
+    for head in &mut covered {
+        if (head.device_id, head.device_generation)
+            == (world.keys[1].device_id(), world.keys[1].generation())
+        {
+            head.source_seq = 777;
+            head.operation_id = invented;
+        }
+    }
+    let mut forged = honest;
+    forged.covered = BoundedVec::new(covered).unwrap();
+    devices[0].author_into(
+        &world,
+        2,
+        AccountOperationKind::ACCOUNT_CHECKPOINT,
+        &[],
+        encode_canonical_body(&forged).unwrap(),
+    );
+    for operation in [alice, bob] {
+        devices[0].store(2, operation);
+    }
+    let refused = devices[0].view(&world);
+    assert!(
+        refused.applied.is_none(),
+        "the invented covered head must not apply"
+    );
+    assert!(
+        refused
+            .diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, RotationDiagnostic::UnprovenCoveredHead { .. }))
+    );
+    let later = devices[1].edit_profile(&world, "bob later");
+    sync(&world, &mut devices, 0, 1);
+    let accepted = devices[0].view(&world);
+    assert!(
+        accepted
+            .reduction
+            .accepts_source_operation(later.unsigned.operation_id),
+        "the sibling's later operation is still accepted"
+    );
+    assert_eq!(accepted.profile_name(), "bob later");
+    let settled = settle(&world, &mut devices, &[(0, 1)]);
+    assert_eq!(settled.profile_name(), "bob later");
+}
+
+/// The canonical account-operation payload of a checkpoint body, assembled without this build's
+/// selected-body validation so a critical field it does not know can be tested.
+fn checkpoint_payload(body: Vec<u8>) -> Vec<u8> {
+    let mut payload = postcard::to_allocvec(&WireVersion::new()).unwrap();
+    payload.extend(postcard::to_allocvec(&AccountOperationKind::ACCOUNT_CHECKPOINT).unwrap());
+    payload
+        .extend(postcard::to_allocvec(&OperationCausalParents::new(Vec::new()).unwrap()).unwrap());
+    payload.extend(postcard::to_allocvec(&AccountOperationBody::new(body).unwrap()).unwrap());
+    payload
+}
+
+/// Forward compatibility: a checkpoint carrying a critical extension field this build does not
+/// know is reported, not silently skipped, and the checkpoint below it stays applied with the same
+/// reductions. Once its author leaves the current manifest, the same checkpoint is a silent skip
+/// and no longer blocks a sibling's rotation.
+#[test]
+fn a_checkpoint_this_build_cannot_read_is_reported_not_skipped() {
+    let mut world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    devices[0].edit_profile(&world, "alice");
+    settle(&world, &mut devices, &[(0, 1)]);
+    let lower = devices[0].rotate(&world);
+    let before = devices[0].view(&world);
+    assert_eq!(
+        before.applied.as_ref().unwrap().operation_id(),
+        lower.unsigned.operation_id
+    );
+
+    let heads = before.reduction.profile().heads.clone();
+    let (mut unreadable, _) =
+        prepare_rotating_account_checkpoint(before.applied.as_ref(), &before.sources, &heads)
+            .unwrap();
+    unreadable.ext = Default::default();
+    let mut body = encode_canonical_body(&unreadable).unwrap();
+    // Region: one zero-length critical field 3, which this build reserves and cannot read.
+    body.extend([0x02, 0x03, 0x00]);
+    let unreadable = devices[0].author_payload_into(&world, 3, checkpoint_payload(body));
+
+    let after = devices[0].view(&world);
+    assert_eq!(
+        after
+            .applied
+            .as_ref()
+            .map(AppliedAccountCheckpoint::operation_id),
+        Some(lower.unsigned.operation_id),
+        "the readable checkpoint below stays applied"
+    );
+    assert!(after.diagnostics.iter().any(|diagnostic| matches!(
+        diagnostic,
+        RotationDiagnostic::UnknownToThisBuild { checkpoint }
+            if *checkpoint == unreadable.unsigned.operation_id
+    )));
+    assert_eq!(after.profile_name(), before.profile_name());
+    assert_eq!(
+        after.reduction.profile().heads,
+        before.reduction.profile().heads
+    );
+
+    // The sibling holds the same containers. Once the unreadable checkpoint's author is removed
+    // from the current manifest, the diagnostic is gone and the sibling rotates past it.
+    sync(&world, &mut devices, 0, 1);
+    world.revoke(0, &unreadable);
+    let removed = devices[1].view(&world);
+    assert_eq!(
+        removed
+            .rotating()
+            .map(AppliedAccountCheckpoint::operation_id),
+        Some(lower.unsigned.operation_id),
+        "the readable checkpoint below still applies"
+    );
+    assert!(
+        !removed
+            .diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, RotationDiagnostic::UnknownToThisBuild { .. })),
+        "a removed author's unreadable checkpoint is a silent skip"
+    );
+    let next = devices[1].rotate(&world);
+    let rotated = devices[1].view(&world);
+    assert_eq!(
+        rotated
+            .rotating()
+            .map(AppliedAccountCheckpoint::operation_id),
+        Some(next.unsigned.operation_id),
+        "the next rotation is written and applies"
+    );
+    assert!(
+        !rotated
+            .diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, RotationDiagnostic::UnknownToThisBuild { .. }))
+    );
+}
+
+/// Forward compatibility: a device holding only the rotation containers still reports an active
+/// sibling's unreadable checkpoint. Its copy of the author's chain does not start at sequence one,
+/// so only the checkpoint that applies can vouch for the gap; the lower checkpoint stays applied.
+#[test]
+fn a_device_holding_only_the_rotation_containers_reports_an_unreadable_checkpoint() {
+    let world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    devices[0].edit_profile(&world, "alice");
+    devices[1].edit_profile(&world, "draft");
+    devices[1].edit_profile(&world, "bob one");
+    devices[1].edit_profile(&world, "bob");
+    settle(&world, &mut devices, &[(0, 1)]);
+    let lower = devices[0].rotate(&world);
+    sync(&world, &mut devices, 0, 1);
+
+    let before = devices[1].view(&world);
+    assert_eq!(
+        before
+            .rotating()
+            .map(AppliedAccountCheckpoint::operation_id),
+        Some(lower.unsigned.operation_id)
+    );
+    let heads = before.reduction.profile().heads.clone();
+    let (mut unreadable, _) =
+        prepare_rotating_account_checkpoint(before.applied.as_ref(), &before.sources, &heads)
+            .unwrap();
+    unreadable.ext = Default::default();
+    let mut body = encode_canonical_body(&unreadable).unwrap();
+    body.extend([0x02, 0x03, 0x00]);
+    let unreadable = devices[1].author_payload_into(&world, 3, checkpoint_payload(body));
+
+    // Only the containers: generation two's covered head at source sequence three, and the
+    // unreadable checkpoint above it. The author's first two operations are not held.
+    let mut fresh = Device::new(2);
+    fresh.documents.clear();
+    fresh.anchor.set(2);
+    fresh.documents.insert(2, devices[0].documents[&2].clone());
+    fresh.documents.insert(
+        3,
+        BTreeMap::from([(unreadable.unsigned.operation_id, unreadable.clone())]),
+    );
+    let view = fresh.view(&world);
+    assert_eq!(
+        view.rotating().map(AppliedAccountCheckpoint::operation_id),
+        Some(lower.unsigned.operation_id),
+        "the lower checkpoint stays applied"
+    );
+    assert!(
+        view.diagnostics.iter().any(|diagnostic| matches!(
+            diagnostic,
+            RotationDiagnostic::UnknownToThisBuild { checkpoint }
+                if *checkpoint == unreadable.unsigned.operation_id
+        )),
+        "the active sibling's unreadable checkpoint is reported from the containers alone"
+    );
+}
+
+/// Forward compatibility: the acceptance half on its own. An unreadable checkpoint whose author
+/// stays active but whose final source does not accept the operation is a silent skip.
+#[test]
+fn an_active_authors_unaccepted_unreadable_checkpoint_is_silent() {
+    let world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    devices[0].edit_profile(&world, "alice");
+    devices[1].edit_profile(&world, "draft");
+    devices[1].edit_profile(&world, "bob one");
+    devices[1].edit_profile(&world, "bob");
+    settle(&world, &mut devices, &[(0, 1)]);
+    let lower = devices[0].rotate(&world);
+    sync(&world, &mut devices, 0, 1);
+
+    let before = devices[1].view(&world);
+    let heads = before.reduction.profile().heads.clone();
+    let (mut unreadable, _) =
+        prepare_rotating_account_checkpoint(before.applied.as_ref(), &before.sources, &heads)
+            .unwrap();
+    unreadable.ext = Default::default();
+    let mut body = encode_canonical_body(&unreadable).unwrap();
+    body.extend([0x02, 0x03, 0x00]);
+    // A gap above the lower checkpoint's covered head: no checkpoint vouches for the missing
+    // predecessor, so the author's final source buffers the operation.
+    let unreadable = world.sign_payload(
+        1,
+        9,
+        Some(OperationId::from_bytes([0x99; 32])),
+        checkpoint_payload(body),
+        3,
+    );
+    devices[1].store(3, unreadable.clone());
+
+    let mut fresh = Device::new(2);
+    fresh.documents.clear();
+    fresh.anchor.set(2);
+    fresh.documents.insert(2, devices[0].documents[&2].clone());
+    fresh.documents.insert(
+        3,
+        BTreeMap::from([(unreadable.unsigned.operation_id, unreadable.clone())]),
+    );
+    let view = fresh.view(&world);
+    assert_eq!(
+        view.rotating().map(AppliedAccountCheckpoint::operation_id),
+        Some(lower.unsigned.operation_id),
+        "the lower checkpoint stays applied"
+    );
+    assert!(
+        !view
+            .diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, RotationDiagnostic::UnknownToThisBuild { .. })),
+        "an operation the author's final source does not accept is a silent skip"
+    );
+    assert!(
+        world
+            .governance
+            .reduction()
+            .manifest
+            .as_ref()
+            .unwrap()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|entry| entry.device_id == world.keys[1].device_id()
+                && entry.device_generation == world.keys[1].generation()),
+        "the fixture keeps the author active"
+    );
+}
+
+/// AP-5 coverage lifetime: a checkpoint whose author is frozen out by revocation is a silent skip
+/// even when this build cannot read it, so one compromised device cannot block its siblings.
+#[test]
+fn a_frozen_out_authors_unreadable_checkpoint_does_not_block_rotation() {
+    let mut world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    devices[0].edit_profile(&world, "alice");
+    let bob = devices[1].edit_profile(&world, "bob");
+    settle(&world, &mut devices, &[(0, 1)]);
+    let lower = devices[0].rotate(&world);
+    sync(&world, &mut devices, 0, 1);
+
+    let before = devices[0].view(&world);
+    let heads = before.reduction.profile().heads.clone();
+    let (mut unreadable, _) =
+        prepare_rotating_account_checkpoint(before.applied.as_ref(), &before.sources, &heads)
+            .unwrap();
+    unreadable.ext = Default::default();
+    let mut body = encode_canonical_body(&unreadable).unwrap();
+    body.extend([0x02, 0x03, 0x00]);
+    devices[1].author_payload_into(&world, 3, checkpoint_payload(body));
+    sync(&world, &mut devices, 0, 1);
+
+    // While its author is active, the unreadable checkpoint is loud and the lower one applies.
+    let active = devices[0].view(&world);
+    assert!(
+        active
+            .diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, RotationDiagnostic::UnknownToThisBuild { .. }))
+    );
+    assert_eq!(
+        active
+            .rotating()
+            .map(AppliedAccountCheckpoint::operation_id),
+        Some(lower.unsigned.operation_id)
+    );
+
+    // Revoking the author below its unreadable checkpoint freezes that checkpoint out. The
+    // diagnostic is gone and the sibling writes the next rotation.
+    world.revoke(1, &bob);
+    let frozen = devices[0].view(&world);
+    assert_eq!(
+        frozen
+            .rotating()
+            .map(AppliedAccountCheckpoint::operation_id),
+        Some(lower.unsigned.operation_id)
+    );
+    assert!(
+        !frozen
+            .diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, RotationDiagnostic::UnknownToThisBuild { .. })),
+        "a frozen-out author's unreadable checkpoint is a silent skip"
+    );
+    let next = devices[0].rotate(&world);
+    let rotated = devices[0].view(&world);
+    assert_eq!(
+        rotated
+            .rotating()
+            .map(AppliedAccountCheckpoint::operation_id),
+        Some(next.unsigned.operation_id),
+        "the next rotation is written and applies"
+    );
+}
+
+/// AP-5 coverage lifetime: only an unknown critical field is loud. A truncated checkpoint body and
+/// a non-canonical encoding stay silent skips and do not stop the next rotation.
+#[test]
+fn a_malformed_checkpoint_body_is_not_reported_and_does_not_block_rotation() {
+    let world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    let alice = devices[0].edit_profile(&world, "alice");
+    devices[1].edit_profile(&world, "bob");
+    settle(&world, &mut devices, &[(0, 1)]);
+    let lower = devices[0].rotate(&world);
+    sync(&world, &mut devices, 0, 1);
+
+    let before = devices[0].view(&world);
+    let heads = before.reduction.profile().heads.clone();
+    let (checkpoint, _) =
+        prepare_rotating_account_checkpoint(before.applied.as_ref(), &before.sources, &heads)
+            .unwrap();
+    let mut truncated = encode_canonical_body(&checkpoint).unwrap();
+    truncated.pop();
+    devices[1].author_payload_into(&world, 3, checkpoint_payload(truncated));
+
+    let minimal = AccountCheckpoint {
+        version: WireVersion::new(),
+        previous: None,
+        covered: BoundedVec::new(vec![AccountCheckpointCoveredHead {
+            device_id: world.keys[0].device_id(),
+            device_generation: world.keys[0].generation(),
+            source_seq: 1,
+            operation_id: alice.unsigned.operation_id,
+        }])
+        .unwrap(),
+        current_count: 0,
+        current_digest: derive_account_checkpoint_current_digest(&BTreeSet::new()),
+        ext: Default::default(),
+    };
+    let mut noncanonical = encode_canonical_body(&minimal).unwrap();
+    assert_eq!(noncanonical[2], 0x01, "the one-head length prefix");
+    noncanonical.splice(2..3, [0x81, 0x00]);
+    assert!(matches!(
+        decode_canonical_body::<AccountCheckpoint>(&noncanonical),
+        Err(CanonicalWireError::NonCanonical)
+    ));
+    devices[1].author_payload_into(&world, 3, checkpoint_payload(noncanonical));
+    sync(&world, &mut devices, 0, 1);
+
+    let after = devices[0].view(&world);
+    assert_eq!(
+        after.rotating().map(AppliedAccountCheckpoint::operation_id),
+        Some(lower.unsigned.operation_id),
+        "the lower checkpoint stays applied"
+    );
+    assert!(
+        !after
+            .diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, RotationDiagnostic::UnknownToThisBuild { .. })),
+        "a malformed checkpoint body is not an unreadable checkpoint"
+    );
+
+    let next = devices[0].rotate(&world);
+    let rotated = devices[0].view(&world);
+    assert_eq!(
+        rotated
+            .rotating()
+            .map(AppliedAccountCheckpoint::operation_id),
+        Some(next.unsigned.operation_id),
+        "the malformed checkpoint does not stop the next rotation"
+    );
+}
+
+/// Rule H (AP-5): a superseded profile edit at a selector's head is carried as proof only, is not
+/// a current operation and is not folded; the profile equals the full-history fold.
+#[test]
+fn proof_only_head_operations_are_not_folded() {
+    use hub_viewbase::checkpoint::RotationOperationClass;
+
+    let world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    devices[0].edit_profile(&world, "alice");
+    let bob = devices[1].edit_profile(&world, "bob");
+    settle(&world, &mut devices, &[(0, 1)]);
+    devices[0].edit_profile(&world, "alice wins");
+    settle(&world, &mut devices, &[(0, 1)]);
+    let view = devices[0].view(&world);
+    let heads = view.reduction.profile().heads.clone();
+    let (checkpoint, _) =
+        prepare_rotating_account_checkpoint(view.applied.as_ref(), &view.sources, &heads).unwrap();
+    let proof_only = checkpoint
+        .ext
+        .proof_only
+        .as_ref()
+        .expect("the superseded sibling head is proof only");
+    let proof_indexes = proof_only
+        .indexes(checkpoint.covered.as_slice().len())
+        .collect::<Vec<_>>();
+    assert_eq!(proof_indexes.len(), 1);
+    assert_eq!(
+        checkpoint.covered.as_slice()[proof_indexes[0]].operation_id,
+        bob.unsigned.operation_id
+    );
+    assert_eq!(
+        checkpoint.current_count, 1,
+        "only the surviving profile head is current"
+    );
+
+    devices[0].rotate(&world);
+    let rotated = devices[0].view(&world);
+    assert_eq!(rotated.profile_name(), "alice wins");
+    let applied = rotated.rotating().unwrap();
+    assert!(
+        !applied
+            .rotating_current_ids()
+            .contains(&bob.unsigned.operation_id)
+    );
+    let bodies = document_bodies(&world, &devices[0].documents);
+    let catalog = DocumentCatalog::new(world.account_id, &bodies).unwrap();
+    assert_eq!(
+        applied.classify(&bob, &catalog),
+        Some(RotationOperationClass::CoveredSuperseded)
+    );
+}
+
+/// Rule H (AP-5): a head operation its author's later revocation froze out still proves the head:
+/// the checkpoint stays applied (D6), and only the frozen operation leaves the fold.
+#[test]
+fn a_frozen_head_operation_still_proves_its_head() {
+    let mut world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    devices[0].edit_profile(&world, "alice");
+    let bob = devices[1].edit_profile(&world, "bob");
+    settle(&world, &mut devices, &[(0, 1)]);
+    let bob_later = devices[1].edit_profile(&world, "bob later");
+    settle(&world, &mut devices, &[(0, 1)]);
+    let checkpoint = devices[0].rotate(&world);
+    let rotated = devices[0].view(&world);
+    assert_eq!(
+        rotated.rotating().unwrap().operation_id(),
+        checkpoint.unsigned.operation_id
+    );
+    world.revoke(1, &bob);
+    let frozen = devices[0].view(&world);
+    assert_eq!(
+        frozen
+            .rotating()
+            .map(AppliedAccountCheckpoint::operation_id),
+        Some(checkpoint.unsigned.operation_id),
+        "the frozen head still proves its checkpoint"
+    );
+    assert!(
+        !frozen
+            .reduction
+            .accepts_source_operation(bob_later.unsigned.operation_id)
+    );
+    // The frozen edit was the only current profile operation; the older original stays covered
+    // and superseded, so the fold has no profile rather than a resurrected one.
+    assert_eq!(frozen.profile_name(), "");
+}
+
+/// A hand-built checkpoint covering `covered`, pinning `pinned` and carrying exactly those head
+/// operations, for the negative rule tests.
+fn hand_checkpoint(
+    previous: Option<OperationId>,
+    covered: Vec<AccountCheckpointCoveredHead>,
+    pinned: &BTreeSet<OperationId>,
+) -> AccountCheckpoint {
+    AccountCheckpoint {
+        version: WireVersion::new(),
+        previous,
+        covered: BoundedVec::new(covered.clone()).unwrap(),
+        current_count: u64::try_from(pinned.len()).unwrap(),
+        current_digest: derive_account_checkpoint_current_digest(pinned),
+        ext: Default::default(),
+    }
+}
+
+/// Rule M (AP-5): a higher candidate that omits a covered selector, and one that lowers a
+/// covered head, are both refused while the valid checkpoint below them applies.
+#[test]
+fn a_checkpoint_that_lowers_a_covered_head_is_refused() {
+    let world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    devices[0].edit_profile(&world, "alice one");
+    let bob_one = devices[1].edit_profile(&world, "bob one");
+    settle(&world, &mut devices, &[(0, 1)]);
+    let alice_two = devices[0].edit_profile(&world, "alice two");
+    devices[1].edit_profile(&world, "bob two");
+    settle(&world, &mut devices, &[(0, 1)]);
+    let checkpoint = devices[0].rotate(&world);
+    let applied = devices[0].view(&world);
+    let gen_two = applied.rotating().unwrap();
+    let alice_head = *gen_two
+        .checkpoint()
+        .covered_head(world.keys[0].device_id(), world.keys[0].generation())
+        .unwrap();
+    let bob_head = *gen_two
+        .checkpoint()
+        .covered_head(world.keys[1].device_id(), world.keys[1].generation())
+        .unwrap();
+    assert!(bob_head.source_seq >= 2);
+
+    // Generation three omits the sibling selector; generation four lowers its covered head.
+    let omitted = hand_checkpoint(
+        Some(checkpoint.unsigned.operation_id),
+        vec![alice_head],
+        &BTreeSet::from([alice_head.operation_id]),
+    );
+    devices[0].author_into(
+        &world,
+        3,
+        AccountOperationKind::ACCOUNT_CHECKPOINT,
+        &[],
+        encode_canonical_body(&omitted).unwrap(),
+    );
+    devices[0].store(3, alice_two.clone());
+
+    let lowered_bob = AccountCheckpointCoveredHead {
+        source_seq: 1,
+        operation_id: bob_one.unsigned.operation_id,
+        ..bob_head
+    };
+    let lowered = hand_checkpoint(
+        Some(checkpoint.unsigned.operation_id),
+        vec![alice_head, lowered_bob],
+        &BTreeSet::from([alice_head.operation_id, lowered_bob.operation_id]),
+    );
+    devices[0].author_into(
+        &world,
+        4,
+        AccountOperationKind::ACCOUNT_CHECKPOINT,
+        &[],
+        encode_canonical_body(&lowered).unwrap(),
+    );
+    devices[0].store(4, alice_two);
+    devices[0].store(4, bob_one);
+
+    let refused = devices[0].view(&world);
+    assert_eq!(
+        refused
+            .rotating()
+            .map(AppliedAccountCheckpoint::operation_id),
+        Some(checkpoint.unsigned.operation_id),
+        "the valid checkpoint below stays applied"
+    );
+    assert_eq!(
+        refused
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| matches!(diagnostic, RotationDiagnostic::NotMonotone { .. }))
+            .count(),
+        2
+    );
+}
+
+/// Rule M (AP-5): a restart with real but lower heads does not displace an applicable checkpoint.
+#[test]
+fn a_restart_does_not_displace_an_applicable_checkpoint() {
+    let world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    let alice_one = devices[0].edit_profile(&world, "alice one");
+    devices[1].edit_profile(&world, "bob one");
+    settle(&world, &mut devices, &[(0, 1)]);
+    devices[0].edit_profile(&world, "alice two");
+    settle(&world, &mut devices, &[(0, 1)]);
+    let checkpoint = devices[0].rotate(&world);
+    let applied = devices[0].view(&world);
+    let alice_head = *applied
+        .rotating()
+        .unwrap()
+        .checkpoint()
+        .covered_head(world.keys[0].device_id(), world.keys[0].generation())
+        .unwrap();
+    assert!(alice_head.source_seq >= 2);
+    let restart = hand_checkpoint(
+        None,
+        vec![AccountCheckpointCoveredHead {
+            source_seq: 1,
+            operation_id: alice_one.unsigned.operation_id,
+            ..alice_head
+        }],
+        &BTreeSet::from([alice_one.unsigned.operation_id]),
+    );
+    devices[0].author_into(
+        &world,
+        3,
+        AccountOperationKind::ACCOUNT_CHECKPOINT,
+        &[],
+        encode_canonical_body(&restart).unwrap(),
+    );
+    devices[0].store(3, alice_one);
+    let refused = devices[0].view(&world);
+    assert_eq!(
+        refused
+            .rotating()
+            .map(AppliedAccountCheckpoint::operation_id),
+        Some(checkpoint.unsigned.operation_id),
+        "the honest checkpoint stays applied"
+    );
+    assert!(
+        refused
+            .diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, RotationDiagnostic::NotMonotone { .. }))
+    );
+}
+
+/// Rule G (AP-5): a fresh device seeded at the applied generation and holding only that
+/// container applies the same checkpoint as a device with full history.
+#[test]
+fn a_device_holding_only_the_newest_container_applies_it() {
+    let world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    devices[0].edit_profile(&world, "alice");
+    devices[1].edit_profile(&world, "bob");
+    settle(&world, &mut devices, &[(0, 1)]);
+    let checkpoint = devices[0].rotate(&world);
+    settle(&world, &mut devices, &[(0, 1)]);
+    let full = devices[0].view(&world);
+    let mut fresh = Device::new(2);
+    fresh.documents.clear();
+    fresh.anchor.set(full.rotating().unwrap().core_generation());
+    fresh.documents.insert(2, devices[0].documents[&2].clone());
+    let view = fresh.view(&world);
+    assert_eq!(
+        view.rotating().map(AppliedAccountCheckpoint::operation_id),
+        Some(checkpoint.unsigned.operation_id)
+    );
+    assert_eq!(view.reduction.snapshot(), full.reduction.snapshot());
+}
+
+/// Rule G (AP-5): a device anchored at generation three catches up from containers seven and
+/// eight alone, and applies the same view as its siblings.
+#[test]
+fn a_device_three_rotations_behind_catches_up_from_the_newest_two_containers() {
+    let world = World::new(1);
+    let mut device = Device::new(0);
+    device.edit_profile(&world, "start");
+    for name in 0..7 {
+        device.edit_profile(&world, &format!("edit {name}"));
+        device.rotate(&world);
+    }
+    let full = device.view(&world);
+    assert_eq!(full.rotating().unwrap().core_generation(), 8);
+    let mut fresh = Device::new(0);
+    fresh.documents.clear();
+    fresh.anchor.set(3);
+    for generation in [7, 8] {
+        fresh
+            .documents
+            .insert(generation, device.documents[&generation].clone());
+    }
+    let caught_up = fresh.view(&world);
+    assert_eq!(caught_up.rotating().unwrap().core_generation(), 8);
+    assert_eq!(caught_up.reduction.snapshot(), full.reduction.snapshot());
+}
+
+/// Rule G (AP-5): three containers delivered in every order, with a rebuild after each delivery,
+/// end on the same applied checkpoint.
+#[test]
+fn containers_arriving_in_any_order_end_in_one_applied_checkpoint() {
+    let world = World::new(1);
+    let mut device = Device::new(0);
+    device.edit_profile(&world, "start");
+    for name in 0..3 {
+        device.edit_profile(&world, &format!("edit {name}"));
+        device.rotate(&world);
+    }
+    let containers: BTreeMap<u32, _> = [2, 3, 4]
+        .into_iter()
+        .map(|generation| (generation, device.documents[&generation].clone()))
+        .collect();
+    let orders = [
+        [2, 3, 4],
+        [2, 4, 3],
+        [3, 2, 4],
+        [3, 4, 2],
+        [4, 2, 3],
+        [4, 3, 2],
+    ];
+    let mut applied = None;
+    for order in orders {
+        let mut fresh = Device::new(0);
+        fresh.documents.clear();
+        for generation in order {
+            fresh
+                .documents
+                .insert(generation, containers[&generation].clone());
+            let view = fresh.view(&world);
+            applied = view.rotating().map(|applied| applied.operation_id());
+        }
+        assert!(applied.is_some(), "every order applies a checkpoint");
+        if let Some(expected) = applied {
+            assert_eq!(
+                expected,
+                device.view(&world).rotating().unwrap().operation_id(),
+                "the last rebuild of every order applies the same checkpoint"
+            );
+        }
+    }
+}
+
+/// Rule G (AP-5) out-of-order arrival: a container missing one carried operation waits, and
+/// applies once it arrives.
+#[test]
+fn a_partly_synced_container_waits_and_then_applies() {
+    let world = World::new(1);
+    let mut device = Device::new(0);
+    device.edit_profile(&world, "start");
+    device.rotate(&world);
+    let full = device.view(&world);
+    let head = full.rotating().unwrap().checkpoint().covered.as_slice()[0].operation_id;
+    let mut fresh = Device::new(0);
+    fresh.documents.clear();
+    fresh.anchor.set(2);
+    let mut partial = device.documents[&2].clone();
+    let carried = partial.remove(&head).expect("the head is carried");
+    fresh.documents.insert(2, partial);
+    let waiting = fresh.view(&world);
+    assert!(waiting.applied.is_none());
+    assert!(
+        waiting
+            .diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, RotationDiagnostic::MissingCarriedSet { .. }))
+    );
+    fresh.documents.get_mut(&2).unwrap().insert(head, carried);
+    let complete = fresh.view(&world);
+    assert_eq!(
+        complete
+            .rotating()
+            .map(AppliedAccountCheckpoint::operation_id),
+        Some(full.rotating().unwrap().operation_id())
+    );
+}
+
+/// Rule G (AP-5): an attacker's empty container at generation 49,999 and its checkpoint at
+/// 50,000 give no lineage; the honest next rotation opens the next free generation above its
+/// anchor, not 50,001.
+#[test]
+fn a_junk_previous_gives_no_lineage() {
+    let world = World::new(1);
+    let mut device = Device::new(0);
+    let head = device.edit_profile(&world, "honest");
+    device.rotate(&world);
+    let key = &world.keys[0];
+    let junk_head = AccountCheckpointCoveredHead {
+        device_id: key.device_id(),
+        device_generation: key.generation(),
+        source_seq: head.unsigned.id_body.source_seq,
+        operation_id: head.unsigned.operation_id,
+    };
+    let junk = hand_checkpoint(
+        None,
+        vec![junk_head],
+        &BTreeSet::from([head.unsigned.operation_id]),
+    );
+    let junk_op = device.author_into(
+        &world,
+        49_999,
+        AccountOperationKind::ACCOUNT_CHECKPOINT,
+        &[],
+        encode_canonical_body(&junk).unwrap(),
+    );
+    device.store(49_999, head.clone());
+    let later = hand_checkpoint(
+        Some(junk_op.unsigned.operation_id),
+        vec![junk_head],
+        &BTreeSet::from([head.unsigned.operation_id]),
+    );
+    device.author_into(
+        &world,
+        50_000,
+        AccountOperationKind::ACCOUNT_CHECKPOINT,
+        &[],
+        encode_canonical_body(&later).unwrap(),
+    );
+    device.store(50_000, junk_op);
+    let refused = device.view(&world);
+    assert!(
+        refused
+            .rotating()
+            .is_some_and(|applied| applied.core_generation() == 2),
+        "the honest rotation stays applied"
+    );
+    assert_eq!(
+        refused
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| matches!(
+                diagnostic,
+                RotationDiagnostic::GenerationBeyondAnchorWindow { .. }
+            ))
+            .count(),
+        2
+    );
+    let next = device.rotate(&world);
+    assert_eq!(
+        next.unsigned.id_body.document_id,
+        world.core(3).document_id,
+        "the next free generation above the anchor is three"
+    );
 }
 
 /// B2: a profile edit concurrent with a rotation loses on every device, and its device writes
@@ -1041,6 +1966,91 @@ fn a_stale_revocation_of_the_author_of_two_rotations_keeps_every_device_converge
     assert_eq!(continued.profile_name(), "continued");
     assert_eq!(continued.rotating().unwrap().core_generation(), 4);
     assert_eq!(continued.reduction.space_directory().entries().len(), 1);
+}
+
+/// AP-5: a compromised own device can sign a checkpoint into a huge account-core generation
+/// with arbitrary covered heads. The generation bound refuses it before any of its heads count.
+#[test]
+fn a_compromised_checkpoint_with_a_huge_generation_is_refused() {
+    let world = World::new(1);
+    let mut device = Device::new(0);
+    device.edit_profile(&world, "honest");
+    // A legitimate first rotation leaves a held container of generation two.
+    device.rotate(&world);
+    let key = &world.keys[0];
+    let checkpoint = AccountCheckpoint {
+        version: WireVersion::new(),
+        previous: None,
+        covered: BoundedVec::new(vec![AccountCheckpointCoveredHead {
+            device_id: key.device_id(),
+            device_generation: key.generation(),
+            source_seq: 777,
+            operation_id: OperationId::from_bytes([77; 32]),
+        }])
+        .unwrap(),
+        current_count: 0,
+        current_digest: [0; 32],
+        ext: Default::default(),
+    };
+    let forged = device.author_into(
+        &world,
+        50_000,
+        AccountOperationKind::ACCOUNT_CHECKPOINT,
+        &[],
+        encode_canonical_body(&checkpoint).unwrap(),
+    );
+    let bodies = document_bodies(&world, &device.documents);
+    let catalog = DocumentCatalog::new(world.account_id, &bodies).unwrap();
+    let mut chains = BTreeMap::<_, Vec<SignedOp>>::new();
+    let mut rotations = BTreeMap::new();
+    for (generation, operations) in &device.documents {
+        let extracted = ExtractedDocument {
+            origin_descriptors: bodies
+                .iter()
+                .filter(|body| body.generation < *generation)
+                .cloned()
+                .collect(),
+            operations: operations.values().cloned().collect(),
+            rejected: Vec::new(),
+            change_count: 0,
+            operation_count: 0,
+            canonical_bytes: 0,
+        };
+        if let Some(container) =
+            RotatingCheckpointDocument::from_extracted(&world.core(*generation), &extracted)
+        {
+            rotations.insert(*generation, container);
+        }
+        for operation in operations.values() {
+            let body = &operation.unsigned.id_body;
+            chains
+                .entry((body.author_device_id, body.author_device_generation))
+                .or_default()
+                .push(operation.clone());
+        }
+    }
+    let reduced = reduce_verified_account_sources_with_rotation(
+        world.account_id,
+        &world.governance,
+        &chains,
+        &world.manifests,
+        &catalog,
+        &rotations,
+        device.anchor.get(),
+    );
+    assert!(
+        reduced
+            .checkpoint()
+            .is_none_or(|applied| applied.operation_id() != forged.unsigned.operation_id),
+        "a generation 50,000 checkpoint is refused"
+    );
+    assert!(reduced.rotation_diagnostics().iter().any(|diagnostic| {
+        matches!(
+            diagnostic,
+            RotationDiagnostic::GenerationBeyondAnchorWindow { checkpoint }
+                if *checkpoint == forged.unsigned.operation_id
+        )
+    }));
 }
 
 /// D9 cadence: one device does every threshold rotation; the other rotates whenever it trails

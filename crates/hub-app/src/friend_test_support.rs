@@ -9,7 +9,10 @@ use hub_viewbase::ValidatedMailboxAuthority;
 #[cfg(test)]
 pub(crate) mod account;
 mod setup;
-pub use setup::{advance_epoch, configure, install_local, install_peer, install_peer_card};
+pub use setup::{
+    advance_epoch, configure, install_local, install_peer, install_peer_authority,
+    install_peer_card,
+};
 
 /// Installs real owner controls using a fresh fixture account's OS-protected root and device.
 #[cfg(windows)]

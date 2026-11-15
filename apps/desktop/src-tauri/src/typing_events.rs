@@ -63,7 +63,7 @@ fn catch_up(shown: &mut Shown, snapshot: Vec<ScopedTypingChange>) -> Vec<ScopedT
 /// app's typing book is gone.
 pub(crate) fn spawn_events(app: AppHandle) {
     let mut changes = app.state::<DesktopState>().subscribe_typing();
-    tauri::async_runtime::spawn(async move {
+    crate::crash_capture::spawn_logged(async move {
         let mut shown = Shown::new();
         loop {
             let sent = match changes.recv().await {

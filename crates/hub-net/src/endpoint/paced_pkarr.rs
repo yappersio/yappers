@@ -99,6 +99,28 @@ impl AddressLookup for PacedPkarrPublisher {
     }
 }
 
+/// Microseconds in a UTC day.
+const MICROS_PER_DAY: u64 = 24 * 60 * 60 * 1_000_000;
+
+/// The packet an unchanged record goes out as when sharing is off (PRIV-5):
+/// the one already signed while its timestamp is in the current UTC day, so
+/// the server, which evicts by the signed timestamp, keeps it. A packet from
+/// an earlier day is signed afresh, strictly newer than the one it replaces;
+/// a changed record has no cached packet and gets a fresh signature.
+fn unchanged_packet<'a>(
+    coarse: bool,
+    last: Option<&'a (EndpointInfo, iroh_dns::pkarr::SignedPacket)>,
+    info: &EndpointInfo,
+    now: iroh_dns::pkarr::Timestamp,
+) -> Option<&'a iroh_dns::pkarr::SignedPacket> {
+    let (_, packet) = coarse
+        .then_some(last)
+        .flatten()
+        .filter(|(held, _)| held == info)?;
+    let day_start = now.as_micros() / MICROS_PER_DAY * MICROS_PER_DAY;
+    (packet.timestamp().as_micros() >= day_start).then_some(packet)
+}
+
 /// Publishes each latest record of `records` at the relay's turns until the publisher is
 /// dropped (see the module doc).
 async fn publish_latest(
@@ -119,20 +141,40 @@ async fn publish_latest(
     tokio::time::sleep(Duration::from_millis(jitter)).await;
     let pacer = shared_pacer(relay.as_str());
     let mut failures: u32 = 0;
+    // The last record and its signed packet (PRIV-5): with sharing off an
+    // unchanged record goes out as this exact packet, so its timestamp stays
+    // put; a changed record gets a fresh packet.
+    let mut last: Option<(EndpointInfo, iroh_dns::pkarr::SignedPacket)> = None;
     loop {
         pacer.turn().await;
         // The latest record once the turn came: changes meanwhile are one write.
         let Some(info) = records.borrow_and_update().clone() else {
             return;
         };
-        let attempt = match info.to_pkarr_signed_packet(&secret_key, DEFAULT_PKARR_TTL) {
-            Ok(packet) => {
+        let packet = if let Some(packet) = unchanged_packet(
+            super::coarse_address_timestamps(),
+            last.as_ref(),
+            &info,
+            iroh_dns::pkarr::Timestamp::now(),
+        ) {
+            Some(packet.clone())
+        } else {
+            match info.to_pkarr_signed_packet(&secret_key, DEFAULT_PKARR_TTL) {
+                Ok(packet) => {
+                    last = Some((info.clone(), packet.clone()));
+                    Some(packet)
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "pkarr: the address record does not encode");
+                    None
+                }
+            }
+        };
+        let attempt = match packet {
+            Some(packet) => {
                 tokio::time::timeout(SHORT_CODE_REGISTRY_TIMEOUT, client.publish(&packet)).await
             }
-            Err(error) => {
-                tracing::warn!(%error, "pkarr: the address record does not encode");
-                Ok(Ok(()))
-            }
+            None => Ok(Ok(())),
         };
         let retry_after = match attempt {
             Ok(Ok(())) => {
@@ -197,6 +239,61 @@ mod tests {
         local_pkarr::LocalPkarrRelay,
         relays::{CustomRelays, RelayChoice},
     };
+
+    /// `info` signed by `secret` at `micros`, as a relay would hold it: the
+    /// packet's DNS bytes are the encoder's, its timestamp and signature are
+    /// the test's.
+    fn signed_at(
+        info: &EndpointInfo,
+        secret: &SecretKey,
+        micros: u64,
+    ) -> iroh_dns::pkarr::SignedPacket {
+        let packet = info
+            .to_pkarr_signed_packet(secret, DEFAULT_PKARR_TTL)
+            .unwrap();
+        let mut bytes = packet.as_bytes().to_vec();
+        bytes[96..104].copy_from_slice(&micros.to_be_bytes());
+        let encoded = &bytes[104..];
+        let mut signable = format!("3:seqi{micros}e1:v{}:", encoded.len()).into_bytes();
+        signable.extend_from_slice(encoded);
+        let signature = secret.sign(&signable);
+        bytes[32..96].copy_from_slice(&signature.to_bytes());
+        iroh_dns::pkarr::SignedPacket::from_bytes(&bytes).expect("a signed packet")
+    }
+
+    /// PRIV-5 and PM-2: with sharing off, republishing an unchanged record
+    /// reuses the exact signed packet while its timestamp is in the current
+    /// UTC day -- the server keeps it -- and signs afresh once the day turned,
+    /// which is strictly newer; a changed record has no cached packet.
+    #[test]
+    fn an_unchanged_record_reuses_its_packet_only_within_the_utc_day() {
+        let secret = SecretKey::from_bytes(&[0x48; 32]);
+        let relay: RelayUrl = "https://relay.example./".parse().unwrap();
+        let info = EndpointInfo::from_parts(
+            secret.public(),
+            EndpointData::new(vec![iroh::TransportAddr::Relay(relay)]),
+        );
+        let now = iroh_dns::pkarr::Timestamp::from_micros(2 * MICROS_PER_DAY + 3_600_000_000);
+        let today = signed_at(&info, &secret, now.as_micros() - 1);
+        let earlier_day = signed_at(&info, &secret, now.as_micros() - MICROS_PER_DAY);
+        let last = (info.clone(), today.clone());
+        assert_eq!(
+            unchanged_packet(true, Some(&last), &info, now)
+                .expect("the cached packet")
+                .timestamp(),
+            today.timestamp()
+        );
+        assert!(
+            unchanged_packet(true, Some(&(info.clone(), earlier_day)), &info, now).is_none(),
+            "a packet signed on an earlier day is signed afresh"
+        );
+        assert!(unchanged_packet(false, Some(&last), &info, now).is_none());
+        let mut changed = info.clone();
+        changed.data = EndpointData::new(vec![iroh::TransportAddr::Relay(
+            "https://other.example./".parse().unwrap(),
+        )]);
+        assert!(unchanged_packet(true, Some(&last), &changed, now).is_none());
+    }
 
     fn config(key: u8, relay: &RelayUrl, pkarr: &Url) -> EndpointConfig {
         EndpointConfig::new(SecretKey::from_bytes(&[key; 32]), EndpointMode::Public)

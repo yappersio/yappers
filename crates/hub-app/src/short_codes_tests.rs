@@ -549,7 +549,7 @@ async fn a_friend_code_stands_for_the_invite_and_a_request_goes_out() {
             .short_codes()
             .friend_code(&registry, &invite, NOW_MS + 1_000)
             .await,
-        Ok(code),
+        Ok(code.clone()),
         "the kept code is the one handed out again"
     );
 
@@ -689,13 +689,13 @@ async fn a_short_friend_code_expires_after_a_day_and_is_made_anew() {
             .await
             .is_ok()
     );
-    assert_eq!(codes.current_friend_code(ends - 1), Ok(Some(code)));
+    assert_eq!(codes.current_friend_code(ends - 1), Ok(Some(code.clone())));
     assert_eq!(codes.current_friend_code(ends), Ok(None));
 
     let due = ends - crate::FRIEND_CODE_RENEW_BEFORE_MS;
     let report = codes.republish(&registry, due - 1).await.unwrap();
     assert!(!report.renewed_friend_code);
-    assert_eq!(codes.current_friend_code(due - 1), Ok(Some(code)));
+    assert_eq!(codes.current_friend_code(due - 1), Ok(Some(code.clone())));
     let report = codes.republish(&registry, due).await.unwrap();
     assert!(report.renewed_friend_code);
     let renewed = codes.current_friend_code(due).unwrap().unwrap();
@@ -799,6 +799,7 @@ async fn a_space_code_stands_for_its_link_until_it_expires_or_is_revoked() {
         .unwrap();
     assert_eq!(shared.room_id, RoomId::from_bytes([0x11; 32]));
     assert_eq!(shared.invite_operation_id, None);
+    assert!(shared.join_link_operation_id.is_some());
     assert_eq!(shared.expires_at_ms, Some(NOW_MS + DAY_MS));
     assert_eq!(
         alice
@@ -807,6 +808,17 @@ async fn a_space_code_stands_for_its_link_until_it_expires_or_is_revoked() {
             .space_codes(shared.room_id, NOW_MS)
             .unwrap(),
         vec![shared]
+    );
+    let found = alice
+        .app
+        .short_codes()
+        .space_code(&shared.code, NOW_MS)
+        .unwrap()
+        .expect("the kept code is found by its own value");
+    assert_eq!(found, shared);
+    assert_eq!(
+        found.join_link_operation_id,
+        Some(ScopedJoinLink::parse(&link).unwrap().link_operation_id())
     );
 
     let display = shared.code.encode();
@@ -942,7 +954,7 @@ async fn kept_codes_survive_a_restart_and_come_back_when_republished() {
     drop(app);
     let reopened = HubApp::open(Some(directory.path())).unwrap();
     let codes = reopened.short_codes();
-    assert_eq!(codes.current_friend_code(NOW_MS), Ok(Some(friend)));
+    assert_eq!(codes.current_friend_code(NOW_MS), Ok(Some(friend.clone())));
     assert_eq!(
         codes.space_codes(lasting.room_id, NOW_MS).unwrap(),
         vec![lasting]
@@ -991,7 +1003,7 @@ async fn a_rotated_friend_code_replaces_the_old_one() {
         .await
         .unwrap();
     assert_ne!(old, new);
-    assert_eq!(codes.current_friend_code(NOW_MS), Ok(Some(new)));
+    assert_eq!(codes.current_friend_code(NOW_MS), Ok(Some(new.clone())));
 
     registry.clear();
     codes.republish(&registry, NOW_MS).await.unwrap();

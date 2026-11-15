@@ -1,0 +1,156 @@
+/*
+ * T49 comparison words: numbered chips in the centre of the status stage, one step line, the
+ * account line, then the answers. The component fills the fixed stage box (the status dialog
+ * does not resize); text reads from the left and the controls sit on the right. Colour, type,
+ * spacing and radius come from the applied look's tokens, never from a per-look value here.
+ * The `<ol>` carries no list marker: the explicit index is the only number.
+ */
+@layer hub.components {
+  .hub-scope-pairing.hub-part-comparison {
+    display: grid;
+    grid-template-rows: minmax(min-content, 1fr) auto auto auto;
+    gap: var(--hub-space-2);
+    block-size: 100%;
+    min-block-size: 0;
+    padding: var(--hub-space-2) var(--hub-space-3);
+    overflow-y: auto;
+    color: var(--hub-text-primary);
+    text-align: start;
+  }
+
+  .hub-scope-pairing.hub-part-comparison-words {
+    display: flex;
+    flex-wrap: wrap;
+    align-content: center;
+    justify-content: center;
+    gap: var(--hub-space-2);
+    min-block-size: 0;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .hub-scope-pairing.hub-part-comparison-word {
+    display: inline-flex;
+    align-items: baseline;
+    gap: var(--hub-space-1);
+    padding: var(--hub-space-1) var(--hub-space-3);
+    border: 1px solid var(--hub-border-quiet);
+    border-radius: var(--hub-radius-control);
+    background: var(--hub-surface-raised);
+    color: var(--hub-text-primary);
+    font: var(--hub-type-panel-title);
+    white-space: nowrap;
+  }
+
+  .hub-scope-pairing.hub-part-comparison-word > [data-type="caption"] {
+    color: var(--hub-text-muted);
+    font: var(--hub-type-caption);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .hub-scope-pairing.hub-part-comparison-step {
+    margin: var(--hub-space-1) 0 0;
+    color: var(--hub-text-secondary);
+    font: var(--hub-type-caption);
+  }
+
+  .hub-scope-pairing.hub-part-comparison-account {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--hub-space-1) var(--hub-space-2);
+    min-inline-size: 0;
+    color: var(--hub-text-secondary);
+    font: var(--hub-type-caption);
+  }
+
+  .hub-scope-pairing.hub-part-comparison-account > [data-type="body"] {
+    color: var(--hub-text-primary);
+    font: var(--hub-type-body);
+    overflow-wrap: anywhere;
+  }
+
+  .hub-scope-pairing.hub-part-comparison-account > [data-scope="account-identity"] {
+    flex: 1 1 100%;
+    min-inline-size: 0;
+  }
+
+  .hub-scope-pairing.hub-part-comparison-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--hub-space-2);
+  }
+
+  @media (max-width: 480px) {
+    .hub-scope-pairing.hub-part-comparison {
+      gap: var(--hub-space-1);
+      padding: var(--hub-space-1) var(--hub-space-2);
+    }
+
+    .hub-scope-pairing.hub-part-comparison-words {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .hub-scope-pairing.hub-part-comparison-word {
+      justify-content: center;
+      padding: 0 var(--hub-space-2);
+    }
+
+    .hub-scope-pairing.hub-part-comparison-account {
+      flex-wrap: nowrap;
+    }
+
+    .hub-scope-pairing.hub-part-comparison-account > [data-type] {
+      white-space: nowrap;
+    }
+
+    .hub-scope-pairing.hub-part-comparison-account > [data-scope="account-identity"] {
+      flex: 0 1 auto;
+      min-inline-size: 0;
+    }
+
+    .hub-scope-pairing.hub-part-comparison-account .hub-account-code[data-account-code] {
+      block-size: 24px;
+      min-block-size: 24px;
+    }
+  }
+
+  @media (max-width: 360px) {
+    .hub-scope-pairing.hub-part-comparison-account .hub-account-code[data-account-code] {
+      block-size: 22px;
+      min-block-size: 22px;
+    }
+
+    .hub-scope-pairing.hub-part-comparison-account .hub-part-code-chip {
+      gap: 0;
+      padding: 0 var(--hub-space-1);
+    }
+
+    .hub-scope-pairing.hub-part-comparison-account .hub-part-code-chip > svg {
+      display: none;
+    }
+
+    .hub-scope-pairing.hub-part-comparison-account .hub-part-code {
+      column-gap: 0.5ch;
+      font: var(--hub-type-micro);
+    }
+  }
+}
+
+/* The phone shell pins dialog titles to one line; the Turkish words title is longer than its
+   320 px header, so this dialog wraps it instead of cutting the copy. */
+@layer hub.mobile {
+  @media (max-width: 360px) {
+    :root[data-mobile-runtime]
+      .hub-scope-dialog:has(.hub-scope-pairing.hub-part-comparison)
+      .hub-scope-dialog.hub-part-title {
+      overflow: visible;
+      font-size: var(--hub-type-panel-size);
+      line-height: var(--hub-type-panel-line);
+      text-overflow: clip;
+      white-space: normal;
+    }
+  }
+}

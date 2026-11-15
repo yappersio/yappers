@@ -26,7 +26,22 @@ const COMMANDS = [
   "app_password_remove",
   "app_unlock",
   "app_lock",
+  "lock_indicators",
 ];
+
+/** The content-free counts the lock screen may show (#171). */
+export function readLockIndicators(search) {
+  const params = new URLSearchParams(search);
+  const count = (name) => {
+    const value = Number.parseInt(params.get(name) ?? "0", 10);
+    return Number.isSafeInteger(value) && value > 0 ? Math.min(value, 999) : 0;
+  };
+  return {
+    mirroredSpaces: count("mirrors"),
+    heldBackups: count("backups"),
+    privateMode: params.get("private") === "1",
+  };
+}
 
 const FIRST_FAILURE_DELAY_MS = 250;
 const MAX_FAILURE_DELAY_MS = 300_000;
@@ -47,6 +62,7 @@ export function readLockParams(search) {
   return {
     mode: mode === "set" || mode === "locked" || mode === "sealed" ? mode : "none",
     failures: Number.isSafeInteger(failures) && failures > 0 ? Math.min(failures, 31) : 0,
+    indicators: readLockIndicators(search),
   };
 }
 
@@ -61,6 +77,11 @@ export function createAppLockBackend({
   now = () => Date.now(),
 }) {
   const started = params.mode;
+  const indicators = params.indicators ?? {
+    mirroredSpaces: 0,
+    heldBackups: 0,
+    privateMode: false,
+  };
   const device = {
     password: started === "none" ? null : PREVIEW_APP_PASSWORD,
     locked: started === "locked" || started === "sealed",
@@ -124,6 +145,8 @@ export function createAppLockBackend({
 
   const commands = {
     app_password_status: () => status(),
+
+    lock_indicators: () => indicators,
 
     async app_password_set({ currentPassword = null, newPassword }) {
       checkPassword(newPassword);

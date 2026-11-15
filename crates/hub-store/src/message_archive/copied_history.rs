@@ -40,6 +40,8 @@ enum Effect {
     Reaction(Box<reactions::PreparedCopiedReaction>),
     Delete(DmHistoryDelete),
     Read(u64),
+    /// #182: a friend device's local share decision.
+    ShareDecision(hub_core::dm_history_share::DmHistoryShareDecision),
 }
 
 /// Durable semantic outcome; caller publishes notifications only after its commit.
@@ -56,6 +58,30 @@ pub(crate) fn prepare_copied_history(
     entry: &DecodedDmHistoryEntry,
     entropy: &mut impl EntropySource,
 ) -> Result<PreparedCopiedHistory, MessageArchiveStoreError> {
+    prepare_copied_history_with(store, None, device, source, entry, entropy)
+}
+
+/// [`prepare_copied_history`] for a batch already writing into `write`: a message prepares
+/// against that transaction's sequence and usage rather than the last commit.
+pub(crate) fn prepare_copied_history_in_write(
+    store: &Store,
+    write: &redb::WriteTransaction,
+    device: &DeviceKeyBundle,
+    source: CopiedHistorySource,
+    entry: &DecodedDmHistoryEntry,
+    entropy: &mut impl EntropySource,
+) -> Result<PreparedCopiedHistory, MessageArchiveStoreError> {
+    prepare_copied_history_with(store, Some(write), device, source, entry, entropy)
+}
+
+fn prepare_copied_history_with(
+    store: &Store,
+    write: Option<&redb::WriteTransaction>,
+    device: &DeviceKeyBundle,
+    source: CopiedHistorySource,
+    entry: &DecodedDmHistoryEntry,
+    entropy: &mut impl EntropySource,
+) -> Result<PreparedCopiedHistory, MessageArchiveStoreError> {
     super::keys::validate_conversation(source.account, source.peer)?;
     if source.admitted_at_ms == 0 || source.generation == 0 {
         return Err(MessageArchiveStoreError::InvalidHistoryRequest);
@@ -67,24 +93,37 @@ pub(crate) fn prepare_copied_history(
                 ActivityDirection::RECEIVED => LocalMessageDirection::Incoming,
                 _ => return Err(MessageArchiveStoreError::InvalidPlaintext),
             };
-            Effect::Message(Box::new(admission::prepare_copied_message(
-                store,
-                device,
-                source.account,
-                CopiedArchiveMessage {
-                    sibling_device_id: source.sibling,
-                    sibling_device_generation: source.generation,
-                    peer_account_id: source.peer,
-                    direction,
-                    delivery_id: message.delivery_id,
-                    packet_id: message.packet_id,
-                    created_at_ms: message.created_at_ms,
-                    content_type: message.content_type.as_str(),
-                    body: message.body.as_slice(),
-                },
-                source.admitted_at_ms,
-                entropy,
-            )?))
+            let copied = CopiedArchiveMessage {
+                sibling_device_id: source.sibling,
+                sibling_device_generation: source.generation,
+                peer_account_id: source.peer,
+                direction,
+                delivery_id: message.delivery_id,
+                packet_id: message.packet_id,
+                created_at_ms: message.created_at_ms,
+                content_type: message.content_type.as_str(),
+                body: message.body.as_slice(),
+            };
+            let prepared = match write {
+                Some(write) => admission::prepare_copied_message_in_write(
+                    store,
+                    write,
+                    device,
+                    source.account,
+                    copied,
+                    source.admitted_at_ms,
+                    entropy,
+                )?,
+                None => admission::prepare_copied_message(
+                    store,
+                    device,
+                    source.account,
+                    copied,
+                    source.admitted_at_ms,
+                    entropy,
+                )?,
+            };
+            Effect::Message(Box::new(prepared))
         }
         DecodedDmHistoryEntry::Edit(edit) => {
             Effect::Edit(Box::new(sibling_changes::prepare_copied_edit(
@@ -113,6 +152,7 @@ pub(crate) fn prepare_copied_history(
         }
         DecodedDmHistoryEntry::Delete(delete) => Effect::Delete(delete.clone()),
         DecodedDmHistoryEntry::Read(read) => Effect::Read(read.through_created_at_ms),
+        DecodedDmHistoryEntry::ShareDecision(decision) => Effect::ShareDecision(decision.clone()),
     };
     Ok(PreparedCopiedHistory { source, effect })
 }
@@ -167,6 +207,13 @@ pub(crate) fn apply_copied_history_in_write(
                 max,
             )?
         }
+        Effect::ShareDecision(decision) => crate::dm_history_share::admit_share_decision_in_write(
+            write,
+            source.account,
+            source.peer,
+            decision,
+        )
+        .map_err(MessageArchiveStoreError::from)?,
     };
     Ok(CopiedHistoryCommit { changed, cancelled })
 }

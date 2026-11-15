@@ -1,3 +1,4 @@
+use hub_core::sync::LockExt;
 use std::{
     sync::{Arc, atomic::Ordering},
     time::Duration,
@@ -18,7 +19,7 @@ use zeroize::Zeroizing;
 
 #[cfg(test)]
 use super::enter_network_operation_gate;
-use super::{AppSnapshot, DesktopState, DesktopStateError, StartupAccount, lock_unpoisoned};
+use super::{AppSnapshot, DesktopState, DesktopStateError, StartupAccount};
 
 mod completion;
 mod discard;
@@ -41,6 +42,7 @@ pub(super) use snapshot::{JoinerPairingSnapshot, PairingFailureSnapshot};
 const JOINER_PAIRING_START_DRAIN_TIMEOUT: Duration =
     Duration::from_secs(hub_app::PAIRING_RELAY_ONLY_WAIT.as_secs() + 5);
 
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum JoinerPairingAction {
     Snapshot {
         snapshot: AppSnapshot,
@@ -62,6 +64,7 @@ pub(super) enum JoinerPairingTaskSlot {
     Running(JoinHandle<()>),
 }
 
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum JoinerPairingAttempt {
     Fresh(PendingDevicePairing),
     Recovery(Box<PendingPairingRecovery>),
@@ -122,6 +125,7 @@ impl JoinerPairingAttempt {
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 pub(super) enum JoinerPairingState {
     Idle,
     /// A fresh or recovery pairing start is in flight outside `operations`.
@@ -224,11 +228,22 @@ pub(super) struct ActivePairing {
     pairing_code: Option<Zeroizing<String>>,
     expires_at_ms: u64,
     cancel: Option<oneshot::Sender<()>>,
+    comparison: Option<hub_app::PairingComparisonHandle>,
+    comparing: Option<ComparingWords>,
+}
+
+pub(super) struct ComparingWords {
+    pub(super) words: [String; 4],
+    pub(super) approver_account_id: String,
+    pub(super) approver_display_name: Option<String>,
+    pub(super) expires_at_ms: u64,
+    pub(super) confirmed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ActivePairingStage {
     Waiting,
+    Comparing,
     CatchingUp,
     Installing,
     Cancelling,
@@ -294,6 +309,7 @@ impl DesktopState {
                 let session_id = pending.session_id();
                 let pairing_code = Zeroizing::new(pending.pairing_code().to_owned());
                 let expires_at_ms = pending.expires_at_ms();
+                let comparison = pending.comparison();
                 let attempt = JoinerPairingAttempt::Fresh(pending);
                 self.finish_pairing_start(
                     attempt_id,
@@ -303,6 +319,7 @@ impl DesktopState {
                     Some(pairing_code),
                     expires_at_ms,
                     replaced,
+                    Some(comparison),
                 )
                 .await
                 .map(
@@ -415,6 +432,7 @@ impl DesktopState {
                     None,
                     0,
                     false,
+                    None,
                 )
                 .await
                 .map(
@@ -555,6 +573,7 @@ impl DesktopState {
         pairing_code: Option<Zeroizing<String>>,
         expires_at_ms: u64,
         replaced: bool,
+        comparison: Option<hub_app::PairingComparisonHandle>,
     ) -> Result<
         (
             u64,
@@ -573,6 +592,7 @@ impl DesktopState {
                 pairing_code,
                 expires_at_ms,
                 replaced,
+                comparison,
             )
             .await
         {
@@ -605,6 +625,7 @@ impl DesktopState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn resolve_pairing_start(
         &self,
         attempt_id: u64,
@@ -613,6 +634,7 @@ impl DesktopState {
         pairing_code: Option<Zeroizing<String>>,
         expires_at_ms: u64,
         replaced: bool,
+        comparison: Option<hub_app::PairingComparisonHandle>,
     ) -> PairingStartOutcome {
         let _operation = self.operations.write().await;
         let shutting_down = self.shutting_down.load(Ordering::Acquire);
@@ -674,6 +696,7 @@ impl DesktopState {
             pairing_code,
             expires_at_ms,
             replaced,
+            comparison,
             account,
         ) {
             Ok((cancel, task_registration, snapshot)) => PairingStartOutcome::Committed {
@@ -783,6 +806,7 @@ impl DesktopState {
             pairing_code,
             expires_at_ms,
             false,
+            None,
             account,
         )?;
         Ok(StartedJoinerPairing {
@@ -813,6 +837,7 @@ impl DesktopState {
         pairing_code: Option<Zeroizing<String>>,
         expires_at_ms: u64,
         replaced: bool,
+        comparison: Option<hub_app::PairingComparisonHandle>,
         account: StartupAccount,
     ) -> Result<ActivePairingRegistration, DesktopStateError> {
         let (cancel_tx, cancel_rx) = oneshot::channel();
@@ -837,6 +862,8 @@ impl DesktopState {
                 pairing_code,
                 expires_at_ms,
                 cancel: Some(cancel_tx),
+                comparison,
+                comparing: None,
             });
             *task_slot = Some(JoinerPairingTaskSlot::Pending(task_rx));
         }
@@ -857,12 +884,67 @@ impl DesktopState {
         if active.attempt_id != attempt_id || active.stage == ActivePairingStage::Cancelling {
             return None;
         }
-        active.pairing_code = None;
-        active.stage = match progress {
-            DevicePairingProgress::CatchingUp => ActivePairingStage::CatchingUp,
-            DevicePairingProgress::Installing => ActivePairingStage::Installing,
-        };
+        match progress {
+            DevicePairingProgress::ComparingWords(prompt) => {
+                active.pairing_code = None;
+                active.stage = ActivePairingStage::Comparing;
+                active.comparing = Some(ComparingWords {
+                    words: prompt.words.map(str::to_owned),
+                    approver_account_id: super::encode_id(prompt.account_id.as_bytes()),
+                    approver_display_name: prompt
+                        .display_name
+                        .as_ref()
+                        .map(|name| name.as_str().to_owned()),
+                    expires_at_ms: super::now_ms().unwrap_or(0).saturating_add(
+                        u64::try_from(prompt.expires_in.as_millis()).unwrap_or(u64::MAX),
+                    ),
+                    confirmed: false,
+                });
+            }
+            DevicePairingProgress::WordsConfirmed => {
+                if let Some(comparing) = active.comparing.as_mut() {
+                    comparing.confirmed = true;
+                }
+            }
+            DevicePairingProgress::CatchingUp => {
+                active.comparing = None;
+                active.stage = ActivePairingStage::CatchingUp;
+            }
+            DevicePairingProgress::Installing => {
+                active.comparing = None;
+                active.stage = ActivePairingStage::Installing;
+            }
+        }
         Some(self.revision.fetch_add(1, Ordering::AcqRel) + 1)
+    }
+
+    /// Answers the joiner's words when `session_id` is its live comparison.
+    pub(super) fn answer_joiner_pairing_words(
+        &self,
+        session_id: PairingSessionId,
+        decision: hub_app::PairingComparisonDecision,
+    ) -> Result<bool, DesktopStateError> {
+        let mut pairing = self
+            .joiner_pairing
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let JoinerPairingState::Active(active) = &mut *pairing else {
+            return Ok(false);
+        };
+        if active.session_id != session_id {
+            return Ok(false);
+        }
+        let Some(comparison) = active.comparison.as_ref() else {
+            return Ok(false);
+        };
+        comparison
+            .answer(decision)
+            .map_err(|_| DesktopStateError::PairingNotActive)?;
+        if let Some(comparing) = active.comparing.as_mut() {
+            comparing.confirmed = decision == hub_app::PairingComparisonDecision::Match;
+        }
+        self.revision.fetch_add(1, Ordering::AcqRel);
+        Ok(true)
     }
 
     /// Cancels/interrupts whatever the joiner pairing subsystem is doing and
@@ -952,7 +1034,7 @@ impl DesktopState {
     }
 
     fn require_uninitialized_account(&self) -> Result<StartupAccount, DesktopStateError> {
-        let account = *lock_unpoisoned(&self.account);
+        let account = *self.account.lock_unpoisoned();
         if matches!(account, StartupAccount::Uninitialized) {
             Ok(account)
         } else {
@@ -1038,6 +1120,15 @@ impl JoinerPairingAttemptError {
             Self::Fresh(DevicePairingError::Timeout) => PairingFailureSnapshot::TimedOut,
             Self::Fresh(DevicePairingError::DeviceLimitReached) => {
                 PairingFailureSnapshot::DeviceLimit
+            }
+            Self::Fresh(DevicePairingError::ComparisonMismatch) => {
+                PairingFailureSnapshot::WordsMismatch
+            }
+            Self::Fresh(DevicePairingError::ComparisonRejected) => {
+                PairingFailureSnapshot::WordsRejected
+            }
+            Self::Fresh(DevicePairingError::ComparisonTimedOut) => {
+                PairingFailureSnapshot::WordsTimedOut
             }
             Self::Fresh(DevicePairingError::DeviceCatalog(error))
                 if error.source_is_unavailable() =>

@@ -71,13 +71,14 @@ mod tests {
     use super::*;
     use hub_core::{
         account_view::AccountEvidenceFrontier, bounded::BoundedVec, governance::GovernanceRefs,
-        ids::IrohEndpointId, relationship_store::RelationshipQuarantineFrontier, wire::WireVersion,
+        ids::IrohEndpointId, wire::WireVersion,
     };
     use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
     use hub_viewbase::{
         AccountReducerInput, DocumentCatalog, ManifestCatalog, build_account_view,
         prepare_account_view_checkpoint, reduce_account, validate_complete_governance,
     };
+    use redb::ReadableDatabase as _;
 
     struct Entropy(u8);
     impl EntropySource for Entropy {
@@ -89,7 +90,7 @@ mod tests {
     }
 
     #[test]
-    fn exact_committed_receipts_distinguish_same_revision_and_fail_closed_after_mutation() {
+    fn the_anchor_is_written_with_the_view_and_never_lowered() {
         let dir = tempfile::tempdir().unwrap();
         let store = crate::Store::open(Some(dir.path())).unwrap();
         let root = AccountMnemonic::generate(&mut Entropy(10))
@@ -145,23 +146,46 @@ mod tests {
                 governance_heads: BoundedVec::new(candidate.governance_frontier().to_vec())
                     .unwrap(),
                 source_heads: BoundedVec::new(vec![]).unwrap(),
-                quarantine: RelationshipQuarantineFrontier::empty(account).unwrap(),
                 documents: BoundedVec::new(vec![]).unwrap(),
                 peer_governance: BoundedVec::new(vec![]).unwrap(),
             },
             BTreeMap::new(),
         )
-        .unwrap();
+        .unwrap()
+        .with_anchor_generation(Some(5));
         let first = store
             .account_views()
             .publish_rebuilt_checkpoint_with_receipt(&candidate, &view)
             .unwrap();
+        assert_eq!(
+            store.account_views().anchor_generation(account).unwrap(),
+            5,
+            "the anchor is written with the view"
+        );
+        // WF-28: the persisted applied checkpoint is this four-byte anchor generation, never an
+        // account-view body, so no store-only body needs a wire region for it.
+        {
+            let read = store.database().begin_read().unwrap();
+            let value = read
+                .open_table(crate::schema::ACCOUNT_CORE_ANCHORS)
+                .unwrap()
+                .get(account.as_bytes().as_slice())
+                .unwrap()
+                .unwrap();
+            assert_eq!(value.value(), &5_u32.to_be_bytes());
+        }
         assert!(first.matches(&view));
         assert!(store.account_views().receipt_is_current(&first).unwrap());
+        let no_rotation = view.clone().with_anchor_generation(None);
         let second = store
             .account_views()
-            .publish_rebuilt_checkpoint_with_receipt(&candidate, &view)
+            .publish_rebuilt_checkpoint_with_receipt(&candidate, &no_rotation)
             .unwrap();
+        assert_eq!(
+            store.account_views().anchor_generation(account).unwrap(),
+            5,
+            "a publication that applied nothing never lowers the anchor"
+        );
         assert_eq!(first.revision(), second.revision());
         assert!(second.generation() > first.generation());
         assert!(
@@ -223,6 +247,11 @@ mod tests {
         );
         drop(store);
         let reopened = crate::Store::open(Some(dir.path())).unwrap();
+        assert_eq!(
+            reopened.account_views().anchor_generation(account).unwrap(),
+            5,
+            "the anchor survives a restart"
+        );
         assert!(
             !reopened
                 .account_views()

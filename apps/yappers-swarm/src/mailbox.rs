@@ -92,16 +92,37 @@ pub async fn start_pair(
     relays: RelayChoice,
     gateway: Option<String>,
 ) -> Result<(Pair, PathBuf), String> {
+    start_pair_bound(directory, mode, relays, gateway, None).await
+}
+
+/// [`start_pair`] on two fixed loopback ports, so a stopped harness mailbox can come back with
+/// the hints its clients already hold (a restart keeps the endpoint identity in `directory`).
+async fn start_pair_bound(
+    directory: &Path,
+    mode: EndpointMode,
+    relays: RelayChoice,
+    gateway: Option<String>,
+    ports: Option<(std::num::NonZeroU16, std::num::NonZeroU16)>,
+) -> Result<(Pair, PathBuf), String> {
     let (a, ap) = start_named(
         &directory.join("a"),
         mode,
         relays.clone(),
         0x53,
         gateway.clone(),
-        None,
+        ports.map(|ports| ports.0),
     )
     .await?;
-    let (b, bp) = match start_named(&directory.join("b"), mode, relays, 0x54, gateway, None).await {
+    let (b, bp) = match start_named(
+        &directory.join("b"),
+        mode,
+        relays,
+        0x54,
+        gateway,
+        ports.map(|ports| ports.1),
+    )
+    .await
+    {
         Ok(value) => value,
         Err(error) => {
             let _ = a.shutdown().await;
@@ -131,18 +152,52 @@ pub fn pair_hints(pair: &Pair) -> Result<String, String> {
     serde_json::to_string(&a).map_err(|e| e.to_string())
 }
 
-/// The runtime harness owns the directory and removes it after this process exits.
+/// The ports the pair last bound, so a restarted harness mailbox keeps the hints its clients
+/// already hold. A missing or damaged file simply binds fresh ports.
+fn read_ports(directory: &Path) -> Option<(std::num::NonZeroU16, std::num::NonZeroU16)> {
+    let bytes = std::fs::read(directory.join("ports.json")).ok()?;
+    let ports: Vec<u16> = serde_json::from_slice(&bytes).ok()?;
+    Some((
+        std::num::NonZeroU16::new(*ports.first()?)?,
+        std::num::NonZeroU16::new(*ports.get(1)?)?,
+    ))
+}
+
+/// Records the ports the pair bound, for [`read_ports`] after a stop.
+fn write_ports(directory: &Path, pair: &Pair) -> Result<(), String> {
+    let port = |service: &HostedService| {
+        service
+            .endpoint_addr()
+            .ip_addrs()
+            .next()
+            .map(std::net::SocketAddr::port)
+    };
+    if let (Some(a), Some(b)) = (port(&pair.0), port(&pair.1)) {
+        std::fs::write(
+            directory.join("ports.json"),
+            serde_json::to_vec(&[a, b]).map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// The runtime harness owns the directory, and removes it at the end of the run. This process
+/// keeps it on exit and reuses `ports.json`, so a stopped mailbox can start again mid-run with
+/// the same endpoint identity and hints.
 pub async fn serve(directory: &Path) -> Result<(), String> {
     use std::io::{Read, Write};
-    std::fs::create_dir(directory).map_err(|e| e.to_string())?;
-    let outcome = async {
-        let (pair, catalog) = start_pair(
+    std::fs::create_dir_all(directory).map_err(|e| e.to_string())?;
+    async {
+        let (pair, catalog) = start_pair_bound(
             directory,
             EndpointMode::LocalOnly,
             RelayChoice::Default,
             None,
+            read_ports(directory),
         )
         .await?;
+        write_ports(directory, &pair)?;
         let result = async {
             let ready = serde_json::json!({ "catalog": catalog, "hints": pair_hints(&pair)? });
             writeln!(std::io::stdout(), "{ready}").map_err(|e| e.to_string())?;
@@ -161,9 +216,7 @@ pub async fn serve(directory: &Path) -> Result<(), String> {
         let shutdown = pair.shutdown().await;
         result.and(shutdown)
     }
-    .await;
-    let cleanup = std::fs::remove_dir_all(directory).map_err(|e| e.to_string());
-    outcome.and(cleanup)
+    .await
 }
 
 #[cfg(test)]

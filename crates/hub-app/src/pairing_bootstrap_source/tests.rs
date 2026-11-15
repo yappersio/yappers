@@ -41,7 +41,12 @@ fn authorized_source_fixture() -> (
 ) {
     let fixture = Fixture::new();
     let (directory, store) = fixture.store();
-    let ceremony = prepare_pairing_authorization(fixture.verified(), &store).unwrap();
+    let ceremony = prepare_pairing_authorization(
+        fixture.verified(),
+        &store,
+        &crate::pairing_comparison::unchecked_authority(),
+    )
+    .unwrap();
     let authorization =
         authorize_prepared_pairing_device(unlock_root_session(), ceremony, &store).unwrap();
     (fixture, directory, store, authorization)
@@ -86,7 +91,12 @@ fn authorized_source_fixture_with_route(
         create_pairing_authorization_proposal(fixture.new_device(), &transcript, None).unwrap();
     let verified = verify_pairing_authorization_proposal(&proposal, &transcript).unwrap();
     let (directory, store) = fixture.store();
-    let ceremony = prepare_pairing_authorization(&verified, &store).unwrap();
+    let ceremony = prepare_pairing_authorization(
+        &verified,
+        &store,
+        &crate::pairing_comparison::unchecked_authority(),
+    )
+    .unwrap();
     let authorization =
         authorize_prepared_pairing_device(unlock_root_session(), ceremony, &store).unwrap();
     (fixture, directory, store, authorization, transcript)
@@ -461,7 +471,8 @@ async fn authorization_builds_exact_bundle_hints_and_complete_signed_pages() {
         .unwrap();
     }
     let assembled = assemble_account_governance_pages(&signed_request, &pages).unwrap();
-    let complete = validate_complete_governance(account_id, &assembled.envelopes).unwrap();
+    let complete =
+        validate_complete_governance(account_id, assembled.envelopes.as_slice()).unwrap();
     assert_eq!(
         complete.authority_snapshot().unwrap().manifest(),
         authorization.manifest()

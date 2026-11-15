@@ -40,7 +40,6 @@ impl<'store> OutboxRepository<'store> {
             None,
             None,
             None,
-            None,
         )
     }
 
@@ -62,7 +61,6 @@ impl<'store> OutboxRepository<'store> {
             |allocation, entropy| {
                 build(allocation, entropy).map(|(envelope, source)| (envelope, Some(source)))
             },
-            None,
             None,
             None,
             None,
@@ -91,7 +89,6 @@ impl<'store> OutboxRepository<'store> {
             },
             None,
             Some(expected_frontier),
-            None,
             None,
             None,
         )
@@ -165,12 +162,12 @@ impl<'store> OutboxRepository<'store> {
             None,
             Some(expected_frontier),
             None,
-            None,
             Some(EnqueueEffects {
                 profile_publication: None,
                 follow_up: None,
                 acceptance: None,
                 mailbox: None,
+                dm_history_share_approval: None,
                 archive: Some(MessageArchiveHook {
                     own_history: None,
                     local_device,
@@ -213,7 +210,6 @@ impl<'store> OutboxRepository<'store> {
             None,
             None,
             None,
-            None,
         )
     }
 
@@ -253,37 +249,6 @@ impl<'store> OutboxRepository<'store> {
             None,
             None,
             None,
-            None,
-        )
-    }
-
-    pub fn enqueue_new_stream_control<E, F>(
-        &self,
-        sender: SenderSelector,
-        to_account: AccountId,
-        expected_frontier: &[GovernanceOpId],
-        control: crate::stream_session::StreamControl<'_>,
-        entropy: &mut E,
-        mut build: F,
-    ) -> Result<OutboxDelivery, OutboxStoreError>
-    where
-        E: EntropySource,
-        F: FnMut(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
-    {
-        self.enqueue_new_inner(
-            sender,
-            to_account,
-            entropy,
-            |allocation, entropy| {
-                build(allocation, entropy)
-                    .map(|envelope| (envelope, None))
-                    .map_err(Into::into)
-            },
-            None,
-            Some(expected_frontier),
-            Some(control),
-            None,
-            None,
         )
     }
 
@@ -311,7 +276,6 @@ impl<'store> OutboxRepository<'store> {
             },
             None,
             Some(expected_frontier),
-            None,
             Some(control),
             None,
         )
@@ -332,7 +296,6 @@ impl<'store> OutboxRepository<'store> {
         mut build: F,
         authored: Option<AuthoredRelationship<'_>>,
         expected_frontier: Option<&[GovernanceOpId]>,
-        stream_control: Option<crate::stream_session::StreamControl<'_>>,
         audio_control: Option<crate::AudioControl<'_>>,
         effects: Option<EnqueueEffects<'_>>,
     ) -> Result<OutboxDelivery, OutboxStoreError>
@@ -360,7 +323,6 @@ impl<'store> OutboxRepository<'store> {
                 &mut build,
                 authored,
                 expected_frontier,
-                stream_control,
                 audio_control,
                 effects.as_ref(),
             ) {
@@ -384,7 +346,6 @@ impl<'store> OutboxRepository<'store> {
         build: &mut F,
         authored: Option<AuthoredRelationship<'_>>,
         expected_frontier: Option<&[GovernanceOpId]>,
-        stream_control: Option<crate::stream_session::StreamControl<'_>>,
         audio_control: Option<crate::AudioControl<'_>>,
         effects: Option<&EnqueueEffects<'_>>,
     ) -> Result<OutboxDelivery, OutboxStoreError>
@@ -670,15 +631,6 @@ impl<'store> OutboxRepository<'store> {
         }
         // A control this device authors carries its own clock reading as its creation time; the
         // session stores judge their rows' retention horizons against it.
-        if let Some(control) = stream_control {
-            crate::stream_session::record_control_in_write(
-                &write,
-                sender.account_id,
-                &delivery.envelope,
-                control,
-                delivery.envelope.created_at_ms,
-            )?;
-        }
         if let Some(control) = audio_control {
             crate::audio_session::record_control_in_write(
                 &write,
@@ -713,6 +665,11 @@ impl<'store> OutboxRepository<'store> {
         }
         if let Some(publication) = effects.and_then(|effects| effects.profile_publication) {
             crate::profile_card_publication::record_in_write(&write, to_account, publication)?;
+        }
+        if let Some(approval) =
+            effects.and_then(|effects| effects.dm_history_share_approval.as_ref())
+        {
+            crate::dm_history_share::put_approval_in_write(&write, approval)?;
         }
         write.commit()?;
         Ok(delivery)

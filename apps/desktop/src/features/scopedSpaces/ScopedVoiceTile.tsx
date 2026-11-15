@@ -351,16 +351,38 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
             {tile.name}
           </button>
         )}
-        <span
-          data-scope="voice-tile"
-          data-part="name-first"
-          data-truncate=""
-          data-user-text=""
-          style={look.style}
-          aria-hidden="true" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-name-first"
-        >
-          {tile.firstName}
-        </span>
+        {openProfile === null ? (
+          <span
+            data-scope="voice-tile"
+            data-part="name-first"
+            data-truncate=""
+            data-user-text=""
+            style={look.style}
+            aria-hidden="true" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-name-first"
+          >
+            {tile.firstName}
+          </span>
+        ) : (
+          // Some looks draw the first name and keep the full one for assistive technology; the
+          // visible first name takes the profile too, never only the avatar (#192).
+          <button
+            type="button"
+            tabIndex={-1}
+            data-scope="voice-tile"
+            data-part="name-first"
+            data-truncate=""
+            data-user-text=""
+            style={look.style}
+            aria-hidden="true"
+            className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-name-first"
+            onClick={(event) => {
+              event.stopPropagation();
+              openProfile(event.currentTarget);
+            }}
+          >
+            {tile.firstName}
+          </button>
+        )}
         {look.badge}
         {tile.isLocal && (
           <small data-scope="voice-tile" data-part="you" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-you">

@@ -61,6 +61,10 @@ pub(crate) enum ScopedErrorKind {
     /// US-08: the Space's join-request list on the device the link reached is
     /// full; the request was not taken, and asking again later may succeed.
     JoinRequestsFull,
+    /// The Space's admission refused a join link: it was revoked, expired,
+    /// used up, its creator lost the right, or its policy no longer accepts
+    /// requests. A joiner holding a cached resolution sees this too.
+    JoinLinkUnavailable,
     ActionChanged,
     NetworkUnavailable,
     StorageUnavailable,
@@ -77,6 +81,9 @@ pub(crate) enum ScopedErrorKind {
     AttachmentNoConnectedPeer,
     AttachmentPeersRefused,
     AttachmentTransfersFailed,
+    /// The file changed between the upload's plaintext hash pass and its
+    /// encrypt pass, so the upload was refused before it was sent.
+    AttachmentSourceChanged,
     /// A risky file from a newcomer on probation is held back for now
     /// (`hub_app::ScopedRoomUseCases::newcomer_holds_files`).
     AttachmentNewcomerHeld,
@@ -147,6 +154,7 @@ impl ScopedErrorKind {
             Self::SpaceLimitReached => "scoped_space_limit_reached",
             Self::JoinLinksFull => "scoped_join_links_full",
             Self::JoinRequestsFull => "scoped_join_requests_full",
+            Self::JoinLinkUnavailable => "join_link_unavailable",
             Self::ActionChanged => "scoped_action_changed",
             Self::NetworkUnavailable => "scoped_network_unavailable",
             Self::StorageUnavailable => "scoped_storage_unavailable",
@@ -159,6 +167,7 @@ impl ScopedErrorKind {
             Self::AttachmentPeersRefused => "scoped_attachment_peers_refused",
             Self::AttachmentNewcomerHeld => "scoped_attachment_newcomer_held",
             Self::AttachmentTransfersFailed => "scoped_attachment_transfers_failed",
+            Self::AttachmentSourceChanged => "attachment_source_changed",
             Self::AttachmentFetchCancelled => "attachment_fetch_cancelled",
             Self::PeerNeedsUpdate => "peer_needs_update",
             Self::ReplyTargetOutsideChannel => "scoped_reply_target_outside_channel",
@@ -1114,6 +1123,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::RoomOrigin(_)
         | E::PendingLeave(_) => ScopedErrorKind::StorageUnavailable,
         E::AttachmentPreviewTooLarge { .. } => ScopedErrorKind::AttachmentPreviewTooLarge,
+        E::AttachmentSourceChanged => ScopedErrorKind::AttachmentSourceChanged,
         E::ReplyTargetOutsideChannel { .. } => ScopedErrorKind::ReplyTargetOutsideChannel,
         E::PrunePinsExceeded { .. } => ScopedErrorKind::PrunePinsExceeded,
         E::WordFilterBlocked { .. } => ScopedErrorKind::WordFilterBlocked,

@@ -5,6 +5,10 @@
 //! approval, across restarts, until the join completes, its owner cancels it,
 //! the Space declines it, or [`OUTGOING_JOIN_LIFETIME_MS`] passes.
 //!
+//! 0.0.1 test #165: a link no member answered leaves the same row with
+//! `waiting_for_member` set, so the join waits for a member to come online
+//! instead of failing. The first answer from the link device clears the flag.
+//!
 //! One task per session runtime asks the link device again about every
 //! waiting row ([`spawn`]): first at once when the runtime starts, then after
 //! [`BACKOFF`] for each ask that changes nothing, capped at its last step,
@@ -61,6 +65,9 @@ pub struct ScopedPendingJoin {
     /// Whether the Space refused the request (or its link admits nobody
     /// now): shown until dismissed ([`ScopedRoomUseCases::cancel_pending_join`]).
     pub declined: bool,
+    /// No member answered the link yet, so the request waits for one to come
+    /// online (0.0.1 test #165).
+    pub waiting_for_member: bool,
 }
 
 impl ScopedRoomUseCases {
@@ -78,6 +85,7 @@ impl ScopedRoomUseCases {
                     .and_then(|link| link.display_hint().map(|hint| hint.space_name().to_owned())),
                 requested_at_ms: join.requested_at_ms,
                 declined: join.declined,
+                waiting_for_member: join.waiting_for_member,
             })
             .collect())
     }
@@ -112,7 +120,8 @@ pub(super) fn waiting_for(
 }
 
 /// Notes what a redemption of `link`, asked at `asked_at_ms`, came to: a
-/// stored request is waited on, a join ends any wait.
+/// stored request is waited on, a join ends any wait. A link no member
+/// answered is queued by [`note_unreachable`] before this is called (#165).
 pub(super) fn note_redeemed(
     app: &Arc<HubApp>,
     link: &ScopedJoinLink,
@@ -146,6 +155,7 @@ pub(super) fn note_redeemed(
                     note,
                     requested_at_ms,
                     declined: false,
+                    waiting_for_member: false,
                 };
                 if let Err(error) = app.store().put_outgoing_join(room_id, &join) {
                     tracing::warn!(room = ?room_id, ?error, "scoped join: a pending request is not kept");
@@ -153,8 +163,47 @@ pub(super) fn note_redeemed(
                 }
                 changed(app);
             }
+            // A queued result is written by `note_unreachable` itself, once its
+            // row is known to be kept; writing it again here would only repeat.
+            ScopedJoinLinkRedemption::Queued(_) => {}
         }
     });
+}
+
+/// Queues a join of `link` nobody answered yet (#165): the link's own text is
+/// kept with the name and note it asked with, and the background task asks
+/// again until a member admits it. Whether the row was kept.
+pub(super) fn note_unreachable(
+    app: &Arc<HubApp>,
+    link: &ScopedJoinLink,
+    display_name: Option<String>,
+    note: Option<String>,
+    asked_at_ms: u64,
+) -> bool {
+    let Ok(text) = link.clone().into_text() else {
+        return false;
+    };
+    let room_id = link.room_id();
+    let Ok(owner) = app.scoped_rooms().room_owner(room_id) else {
+        return false;
+    };
+    let _guard = owner
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let join = RoomScopedOutgoingJoin {
+        link: text,
+        display_name,
+        note,
+        requested_at_ms: asked_at_ms,
+        declined: false,
+        waiting_for_member: true,
+    };
+    if let Err(error) = app.store().put_outgoing_join(room_id, &join) {
+        tracing::warn!(room = ?room_id, ?error, "scoped join: a queued join is not kept");
+        return false;
+    }
+    changed(app);
+    true
 }
 
 fn expired(join: &RoomScopedOutgoingJoin, now_ms: u64) -> bool {
@@ -280,7 +329,7 @@ where
                 if let Some((room, join, outcome)) = completed {
                     active.remove(&room);
                     match finish_ask(&app, room, &join, outcome) {
-                        Some(Asked::Unchanged) => {
+                        Some(Asked::Unchanged) | Some(Asked::AwaitingApproval) => {
                             let entry = due.entry(room).or_insert((0, Instant::now()));
                             entry.0 = entry.0.saturating_add(1);
                             entry.1 = Instant::now() + BACKOFF[(entry.0 - 1).min(BACKOFF.len() - 1)];
@@ -333,6 +382,7 @@ fn finish_ask(
             Asked::Declined => {
                 let declined = RoomScopedOutgoingJoin {
                     declined: true,
+                    waiting_for_member: false,
                     ..captured.clone()
                 };
                 if let Err(error) = app.store().put_outgoing_join(room, &declined) {
@@ -340,6 +390,22 @@ fn finish_ask(
                     return Some(Asked::Unchanged);
                 }
                 true
+            }
+            Asked::AwaitingApproval => {
+                // #165: the link device answered, so the request waits for its
+                // approval now, not for a member to come online.
+                let awaiting = RoomScopedOutgoingJoin {
+                    waiting_for_member: false,
+                    ..captured.clone()
+                };
+                if awaiting == *captured {
+                    false
+                } else if let Err(error) = app.store().put_outgoing_join(room, &awaiting) {
+                    tracing::warn!(?error, "pending join answer was not saved");
+                    return Some(Asked::Unchanged);
+                } else {
+                    true
+                }
             }
             Asked::Unchanged => false,
         };
@@ -373,6 +439,8 @@ fn routes_changed(event: &StateInvalidation) -> bool {
 enum Asked {
     Joined,
     Declined,
+    /// The link device stored the request (#35) or answered that it holds it.
+    AwaitingApproval,
     Unchanged,
 }
 
@@ -391,18 +459,28 @@ async fn ask_again(client: &ScopedRoomSessionClient, join: &RoomScopedOutgoingJo
         .await
     {
         Ok(ScopedJoinLinkRedemption::Joined(_)) => Asked::Joined,
-        Ok(ScopedJoinLinkRedemption::RequestPending(_)) => Asked::Unchanged,
-        Err(ScopedJoinLinkRedemptionError::JoinRefused(ScopedJoinError::LinkRefused(code)))
-            if code == RoomScopedJoinLinkRefusal::POLICY_CLOSED
-                || code == RoomScopedJoinLinkRefusal::NOT_PERMITTED =>
-        {
+        Ok(ScopedJoinLinkRedemption::RequestPending(_))
+        | Ok(ScopedJoinLinkRedemption::Queued(_)) => Asked::AwaitingApproval,
+        Err(ScopedJoinLinkRedemptionError::JoinRefused(ScopedJoinError::LinkRefused(code))) => {
             tracing::info!(room = ?room_id, code = code.code(), "scoped join: a pending request was refused");
-            Asked::Declined
+            asked_for_refusal(code)
         }
         Err(error) => {
             tracing::debug!(room = ?room_id, ?error, "scoped join: asking about a pending request failed");
             Asked::Unchanged
         }
+    }
+}
+
+/// What a link device's typed refusal means for the waiting row. Every
+/// refusal ends the wait except a full request book, which a member's
+/// request leaving frees: a revoked, expired or used-up link answers
+/// `POLICY_CLOSED`, and asking again never undoes a denial.
+fn asked_for_refusal(code: RoomScopedJoinLinkRefusal) -> Asked {
+    if code == RoomScopedJoinLinkRefusal::REQUEST_BOOK_FULL {
+        Asked::Unchanged
+    } else {
+        Asked::Declined
     }
 }
 
@@ -427,6 +505,7 @@ mod tests {
             note: None,
             requested_at_ms: at,
             declined: false,
+            waiting_for_member: false,
         }
     }
     #[test]
@@ -442,6 +521,53 @@ mod tests {
                 Some(fresh.clone())
             );
         }
+    }
+    #[test]
+    fn p165_an_answer_clears_waiting_for_member() {
+        let (_dir, app) = fixture();
+        let queued = RoomScopedOutgoingJoin {
+            waiting_for_member: true,
+            ..row(1, 10)
+        };
+        app.store().put_outgoing_join(room(1), &queued).unwrap();
+        assert_eq!(
+            finish_ask(&app, room(1), &queued, Asked::AwaitingApproval),
+            Some(Asked::AwaitingApproval)
+        );
+        let held = app.store().outgoing_join(room(1)).unwrap().unwrap();
+        assert!(!held.waiting_for_member);
+        assert!(!held.declined);
+    }
+
+    /// PM-4: a revoked, expired or used-up link answers `POLICY_CLOSED`;
+    /// ending its wait turns a waiting row declined, and its full request
+    /// book stays the one transient refusal.
+    #[test]
+    fn p2_a_revoked_links_refusal_declines_a_waiting_join() {
+        let (_dir, app) = fixture();
+        let queued = RoomScopedOutgoingJoin {
+            waiting_for_member: true,
+            ..row(1, 10)
+        };
+        app.store().put_outgoing_join(room(1), &queued).unwrap();
+        let asked = asked_for_refusal(RoomScopedJoinLinkRefusal::POLICY_CLOSED);
+        assert_eq!(asked, Asked::Declined);
+        assert_eq!(
+            finish_ask(&app, room(1), &queued, asked),
+            Some(Asked::Declined)
+        );
+        let held = app.store().outgoing_join(room(1)).unwrap().unwrap();
+        assert!(held.declined);
+        assert!(!held.waiting_for_member);
+        assert_eq!(
+            asked_for_refusal(RoomScopedJoinLinkRefusal::REQUEST_BOOK_FULL),
+            Asked::Unchanged,
+            "a full request book frees"
+        );
+        assert_eq!(
+            asked_for_refusal(RoomScopedJoinLinkRefusal::ALREADY_MEMBER),
+            Asked::Declined
+        );
     }
     #[tokio::test]
     async fn p8_four_asks_fill_available_slots_and_a_fast_issuer_is_not_blocked() {

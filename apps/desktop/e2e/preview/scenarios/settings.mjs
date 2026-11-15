@@ -33,6 +33,15 @@ export const SETTINGS_SCENARIOS = [
     steps: [{ kind: "scroll", role: "region", nameKey }],
   })),
   { id: "settings-contribution", world: "default", route: "/settings/contribution" },
+  { id: "settings-storage", world: "default", route: "/settings/contribution", steps: [
+    { kind: "wait", ms: 400 },
+    { kind: "scroll", role: "region", nameKey: "settings.storageTitle" },
+  ] },
+  { id: "settings-storage-requested", world: "default", route: "/settings/contribution", steps: [
+    { kind: "wait", ms: 400 },
+    { kind: "click", role: "button", nameKey: "settings.storageFreeUp" },
+    { kind: "wait", ms: 400 },
+  ] },
   { id: "settings-appearance", world: "default", route: "/settings/appearance" },
   { id: "settings-language", world: "default", route: "/settings/language" },
   { id: "settings-voice", world: "default", route: "/settings/voice" },

@@ -179,7 +179,6 @@ async fn a_friend_takes_the_profile_and_file_of_a_sender_that_paired_a_new_devic
             file_name: ContentFileName::new("clip.bin".to_owned()).unwrap(),
             media_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
         }],
-        sending.dir.path(),
         now_ms(),
     )
     .await

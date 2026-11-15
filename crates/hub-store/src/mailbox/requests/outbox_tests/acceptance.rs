@@ -35,7 +35,6 @@ fn view(
         request,
         governance: Some(peer_governance.complete_governance()),
         manifests: peer_governance.manifest_catalog(),
-        quarantine: RelationshipLaneQuarantine::default(),
     });
     assert!(matches!(node.status(), RelationshipRequestStatus::Accepted));
     let actual = f.store.governance().load_page(local, None, 128).unwrap();
@@ -62,7 +61,6 @@ fn view(
                 events: &events,
                 freeze_openings: &[],
                 manifests: own.manifest_catalog(),
-                quarantine: RelationshipLaneQuarantine::default(),
             })
             .unwrap(),
         ]
@@ -72,7 +70,6 @@ fn view(
         peer_account: local,
         requests: &[node],
         lanes: &[],
-        quarantine: RelationshipDirectionQuarantine::default(),
     })
     .unwrap();
     let outgoing = reduce_relationship_direction(RelationshipDirectionInput {
@@ -80,7 +77,6 @@ fn view(
         peer_account: peer,
         requests: &[],
         lanes: &lanes,
-        quarantine: RelationshipDirectionQuarantine::default(),
     })
     .unwrap();
     let pair = reduce_relationship_pair(RelationshipPairInput {

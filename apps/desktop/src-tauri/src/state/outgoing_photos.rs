@@ -10,6 +10,7 @@
 //! (`allow_unstripped`). The composer asks first
 //! ([`DesktopState::attachment_selection_unstrippable_photos`]).
 
+use hub_core::sync::LockExt;
 use std::{
     io::Read,
     path::{Path, PathBuf},
@@ -24,7 +25,7 @@ use super::{
         SelectedAttachment, map_attachment_selection_error, random_nonzero_secret,
     },
     attachment_thumbnails::{AttachmentThumbnailTarget, THUMBNAIL_WORKERS},
-    lock_unpoisoned, now_ms,
+    now_ms,
 };
 
 /// Larger photos are not read: no camera writes one this big.
@@ -184,7 +185,7 @@ impl DesktopState {
             .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
         let now = now_ms()?;
         let paths = {
-            let selections = lock_unpoisoned(&self.attachment_selections);
+            let selections = self.attachment_selections.lock_unpoisoned();
             (0..file_count)
                 .map(|index| {
                     selections

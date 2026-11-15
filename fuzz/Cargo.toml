@@ -55,6 +55,12 @@ test = false
 doc = false
 bench = false
 [[bin]]
+name = "dm_history_share"
+path = "fuzz_targets/dm_history_share.rs"
+test = false
+doc = false
+bench = false
+[[bin]]
 name = "recovery_pages"
 path = "fuzz_targets/recovery_pages.rs"
 test = false

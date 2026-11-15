@@ -57,6 +57,8 @@ pub(crate) enum AskReason {
     Connect,
     /// The friend's DM opened.
     DmOpen,
+    /// The account accepted the friend's request (#200).
+    Accept,
     /// A retry of an earlier ask.
     Retry,
 }
@@ -78,6 +80,9 @@ pub(crate) struct ProfileCardAsks {
     /// network; the asks those friends would draw are background sends, not point work.
     #[cfg(test)]
     pub(crate) paused: std::sync::atomic::AtomicBool,
+    /// Test-only: the peer triggers queued, in order, so a test can assert an accept asks.
+    #[cfg(test)]
+    pub(crate) asked: Mutex<Vec<(AccountId, AccountId, AskReason)>>,
 }
 
 #[derive(Debug, Default)]
@@ -156,6 +161,14 @@ impl HubApp {
     }
 
     fn queue_profile_card_ask(&self, trigger: Trigger) {
+        #[cfg(test)]
+        if let Trigger::Peer(local, peer, reason) = &trigger {
+            self.profile_card_asks
+                .asked
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((*local, *peer, *reason));
+        }
         if let Some(queue) = self
             .profile_card_asks
             .queue
@@ -431,12 +444,12 @@ struct AskState {
 impl AskSchedule {
     /// Whether a trigger for `reason` checks `peer` at `now`: not while a retry is armed, nor
     /// within [`RECHECK_AFTER`] of its last check, nor, after a round that ended with the card
-    /// still missing, for anything but a connect.
+    /// still missing, for anything but a connect or an acceptance.
     fn should_check(&self, peer: AccountId, now: Instant, reason: AskReason) -> bool {
         self.peers.get(&peer).is_none_or(|state| {
             state.due.is_none()
                 && now.saturating_duration_since(state.checked) >= RECHECK_AFTER
-                && (!state.gave_up || reason == AskReason::Connect)
+                && (!state.gave_up || matches!(reason, AskReason::Connect | AskReason::Accept))
         })
     }
 
@@ -550,10 +563,11 @@ mod tests {
         assert_eq!(schedule.next_due(), None);
 
         // The friend's next connect asks again, once a minute has passed since the last check;
-        // opening its DM does not.
+        // opening its DM does not, but accepting a new request of it does.
         assert!(!schedule.should_check(peer, now + secs(59), Connect));
         let later = now + RECHECK_AFTER;
         assert!(schedule.should_check(peer, later, Connect));
+        assert!(schedule.should_check(peer, later, Accept));
         assert!(!schedule.should_check(peer, later, DmOpen));
         // A new round that finds the card clears the give-up.
         schedule.asked(peer, later);

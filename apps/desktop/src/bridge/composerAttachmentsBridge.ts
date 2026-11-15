@@ -1,7 +1,8 @@
 // Pasted and dropped files (test round 1, wave 4, the composer lane). Mirrors the three Tauri
 // commands registered from `src-tauri/src/composer_attachment_commands.rs`, whose state methods
 // live in `src-tauri/src/state/composer_attachments.rs`: `stage_pasted_attachment` copies pasted
-// bytes (its raw body, the target in a header) into a file of the app's own, and
+// bytes (its raw body, the target in a header; on Android one base64 string with the header in
+// `header`, since its webview has no raw body) into a file of the app's own, and
 // `add_dropped_space_attachments` and `add_dropped_dm_attachments` name files dropped on the
 // window where they are. All four add to the selection the composer holds (its token and the
 // generation it last saw), or start one, and answer with the selection as the pickers do
@@ -14,11 +15,13 @@
 
 import { invoke } from "@tauri-apps/api/core";
 
+import { isAndroidRuntime } from "../shared/platform/mobileRuntime";
 import {
   assertSpaceAttachmentSelectionToken,
   parseSpaceAttachmentSelection,
   type SpaceAttachmentSelection,
 } from "./backend";
+import { encodeBase64 } from "./base64";
 import { BridgeValidationError } from "./commandErrors";
 import { assertSafeCount, assertScopedId, exactKeys, record, U32_MAX } from "./scopedValidation";
 
@@ -87,9 +90,7 @@ export function pasteHeader(piece: {
     upload: piece.upload,
   };
   const utf8 = new TextEncoder().encode(JSON.stringify(named));
-  let binary = "";
-  for (const byte of utf8) binary += String.fromCharCode(byte);
-  return btoa(binary);
+  return encodeBase64(utf8);
 }
 
 /** A piece's answer: the upload to name in the next piece, or the selection once the paste is whole. */
@@ -110,8 +111,10 @@ function parseProgress(value: unknown): { upload: string } | { selection: SpaceA
 /**
  * Copies pasted `bytes` into a file named `fileName` in the app's data directory and adds it to
  * the tray of `target`. The bytes go as raw request bodies, never as text, in pieces of
- * `PASTE_PIECE_BYTES`, so no single call holds the page or the window. The backend refuses an
- * empty paste and one over `PASTE_MAX_BYTES`, and a tray that holds `ATTACHMENT_MAX_FILES` already.
+ * `PASTE_PIECE_BYTES`, so no single call holds the page or the window; on Android, where the
+ * webview has no raw body, each piece goes as one base64 string beside its header. The backend
+ * refuses an empty paste and one over `PASTE_MAX_BYTES`, and a tray that holds
+ * `ATTACHMENT_MAX_FILES` already.
  */
 export async function stagePastedAttachment(
   target: FilesTarget,
@@ -121,14 +124,18 @@ export async function stagePastedAttachment(
 ): Promise<SpaceAttachmentSelection> {
   assertTarget(target);
   assertBase(base);
+  const android = isAndroidRuntime();
   let upload: string | null = null;
   let offset = 0;
   for (;;) {
     const piece = bytes.subarray(offset, offset + PASTE_PIECE_BYTES);
     offset += piece.length;
-    const answer = parseProgress(await invoke<unknown>("stage_pasted_attachment", piece, {
-      headers: { [PASTE_HEADER]: pasteHeader({ target, base, fileName, size: bytes.length, upload }) },
-    }));
+    const header = pasteHeader({ target, base, fileName, size: bytes.length, upload });
+    const answer = parseProgress(await (android
+      ? invoke<unknown>("stage_pasted_attachment", { header, piece: encodeBase64(piece) })
+      : invoke<unknown>("stage_pasted_attachment", piece, {
+          headers: { [PASTE_HEADER]: header },
+        })));
     if ("selection" in answer) return answer.selection;
     if (offset >= bytes.length) throw new BridgeValidationError("Paste ended before the backend took it whole");
     upload = answer.upload;

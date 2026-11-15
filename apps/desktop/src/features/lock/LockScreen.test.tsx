@@ -64,6 +64,13 @@ describe("the lock screen's card", () => {
     expect(button?.attrs.type).toBe("submit");
   });
 
+  it("puts the quiet living indicators under the identity (#171)", () => {
+    const html = prompt({ ambient: <div data-part="ambient">Mirroring 2 Spaces</div> });
+    expect(html).toContain("Mirroring 2 Spaces");
+    expect(html.indexOf("Mirroring 2 Spaces")).toBeGreaterThan(html.indexOf("Deniz"));
+    expect(html.indexOf("Mirroring 2 Spaces")).toBeLessThan(html.indexOf("Password"));
+  });
+
   it("shows no name or avatar when the account is not known, only a mark", () => {
     const html = prompt({ account: null });
     expect(html).toContain("Your account");

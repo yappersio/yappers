@@ -60,6 +60,8 @@ function input(partial: Partial<SwitcherInput>): SwitcherInput {
     spaces: [],
     syncing: [],
     syncingName: "Syncing Space",
+    pendingJoins: [],
+    pendingJoinName: "A Space",
     facts: new Map(),
     voiceSpaceId: null,
     places: defaultSpacePlace,
@@ -106,6 +108,26 @@ describe("switcher model", () => {
       }),
     );
     expect(items.map((item) => item.id)).toEqual(["space:tokyo", "create", "join"]);
+  });
+
+  it("shows a join queued while nobody answered as a pending Space, once, before the actions (#165)", () => {
+    const joined = (spaceId: string) => ({
+      spaceId, spaceName: "Book club", requestedAtMs: 10,
+      status: "waiting" as const, waitingForMember: true,
+    });
+    const items = buildSwitcherItems(input({
+      spaces: [space("tokyo", "Tokyo Crew")],
+      pendingJoins: [
+        joined("book"),
+        joined("tokyo"),
+        { ...joined("approval"), waitingForMember: false },
+      ],
+    }));
+    expect(items.map((item) => item.id)).toEqual(["space:tokyo", "space:book", "create", "join"]);
+    expect(items.find((item) => item.id === "space:book")).toMatchObject({
+      name: "Book club", syncing: "noPeerReachable", pendingJoin: true,
+    });
+    expect(switcherSpaceOrder(items).map((item) => item.spaceId)).toEqual(["tokyo"]);
   });
 
   it("reports unread totals only for cached channel lists, counting text channels", () => {

@@ -376,6 +376,9 @@ async fn redeem(
                     pending = true;
                 }
             }
+            Ok(Ok(Ok(ScopedJoinLinkRedemption::Queued(_)))) => {
+                eprintln!("g4: no member answered the link; retrying");
+            }
             Ok(Ok(Err(error))) => eprintln!("g4: joining failed ({error}); retrying"),
             Ok(Err(error)) => return Err(error.into()),
             Err(_) => eprintln!("g4: joining timed out; retrying"),

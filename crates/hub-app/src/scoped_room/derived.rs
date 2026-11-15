@@ -120,8 +120,8 @@ use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     content::{CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES},
     ids::{
-        ChannelKeyEpochId, ChannelObjectCommitmentDigest, RoomChannelId, RoomId, RoomOperationId,
-        RoomScopeId,
+        AccountId, ChannelKeyEpochId, ChannelObjectCommitmentDigest, RoomChannelId, RoomId,
+        RoomOperationId, RoomScopeId,
     },
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_reaction::ReactionSetPayload,
@@ -409,6 +409,13 @@ impl PlannedRows {
     /// then says (`StateInvalidationScope::SpaceChannelMention`).
     pub(super) fn mentions_reader(&self) -> bool {
         self.1
+    }
+
+    /// Raises the channel's mention flag without filing a `Mentions` row: a
+    /// role mention is computed at view time, so the mention list keeps its
+    /// meaning (`super::reactions`).
+    pub(super) fn flag_mention(&mut self) {
+        self.1 = true;
     }
 
     fn put(&mut self, table: Table, key: &[u8], value: Vec<u8>) {
@@ -950,13 +957,7 @@ impl Worker<'_> {
                         None => edit,
                     });
                 }
-                let planned = plan_revision(
-                    &self.uses.app,
-                    self.room_id,
-                    &mut self.batch,
-                    &item,
-                    body.as_ref(),
-                )?;
+                let planned = plan_revision(&mut self.batch, &item, body.as_ref())?;
                 if planned.mentions_reader() {
                     self.mentioned.insert(item.channel_id);
                 }
@@ -1052,8 +1053,6 @@ pub(super) fn open_publication<'o>(
 /// admission that derives a new create in its own transaction
 /// (`super::index::IndexBatch::derive_folded`) alike.
 pub(super) fn plan_revision(
-    app: &HubApp,
-    room_id: RoomId,
     batch: &mut IndexBatch<'_>,
     item: &DeriveItem,
     body: Option<&ChannelMessageBody>,
@@ -1077,9 +1076,10 @@ pub(super) fn plan_revision(
         &origins,
     )?;
     if let Some((created_at_ms, _)) = batch.create_of(item.target)? {
-        let mentions = match body {
-            Some(body) => mentions_local(app, room_id, batch, item, body)?,
-            None => false,
+        let names = batch.mention_names()?;
+        let mention = match body {
+            Some(body) => mentions_local(batch, item, body, &names)?,
+            None => Mention::None,
         };
         plan_mention(
             batch.rows(),
@@ -1087,40 +1087,102 @@ pub(super) fn plan_revision(
             item.topic,
             item.target,
             created_at_ms,
-            mentions,
+            mention == Mention::Named,
         )?;
+        if mention == Mention::Role {
+            planned.flag_mention();
+        }
     }
     Ok(planned)
 }
 
+/// Whether a message's text mentions the local account, and how.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mention {
+    None,
+    /// Names the local account's profile name: a `Mentions` row is filed.
+    Named,
+    /// Names a role the local account holds: only the channel's
+    /// invalidation flag is raised, so the mention list keeps its meaning.
+    Role,
+}
+
+/// The local account's name and current role names, read once per batch:
+/// what the worker's mention flag and the fold's look for in a message.
+pub(super) struct MentionNames {
+    local_account_id: AccountId,
+    /// The profile name, the one name a mention of the local account uses in
+    /// a Space: its own member card there is never stored (`member_profiles`).
+    name: Option<String>,
+    roles: Vec<String>,
+}
+
+impl MentionNames {
+    /// Reads the name the watcher matches (`apps/desktop`'s `ownNames`) and
+    /// the names of the roles the local account holds now.
+    pub(super) fn read(app: &HubApp, state: &GovernanceState, local_account_id: AccountId) -> Self {
+        let name = member_profiles::local_member_name(app, local_account_id);
+        let roles = state
+            .member_roles(local_account_id)
+            .into_iter()
+            .filter_map(|role_id| {
+                state
+                    .role(role_id)
+                    .map(|role| role.name.as_str().to_owned())
+            })
+            .collect();
+        Self {
+            local_account_id,
+            name,
+            roles,
+        }
+    }
+
+    /// How `text` mentions the local account: its profile name first, which
+    /// files a row, then one of its roles, which only raises the flag.
+    fn mention(&self, text: &str) -> Mention {
+        if self
+            .name
+            .as_deref()
+            .is_some_and(|name| mentions_name(text, name))
+        {
+            Mention::Named
+        } else if self
+            .roles
+            .iter()
+            .any(|name| mentions_name(text, name.as_str()))
+        {
+            Mention::Role
+        } else {
+            Mention::None
+        }
+    }
+}
+
 /// Whether `body`, the current revision `item` of another account's
 /// message, mentions the local account (see the module doc's "Mentions"):
-/// names its display name in the room, or answers one of its messages.
+/// names its profile name, names a role it holds, or answers one of its
+/// messages.
 fn mentions_local(
-    app: &HubApp,
-    room_id: RoomId,
     batch: &IndexBatch<'_>,
     item: &DeriveItem,
     body: &ChannelMessageBody,
-) -> Result<bool, ScopedRoomError> {
-    let local_account_id = app.scoped_room_runtime.local_account_id(app.store())?;
-    if item.account_id == local_account_id {
-        return Ok(false);
+    names: &MentionNames,
+) -> Result<Mention, ScopedRoomError> {
+    if item.account_id == names.local_account_id {
+        return Ok(Mention::None);
     }
     if let Some(reply) = &body.reply_to
         && batch
             .create_of(reply.target_operation_id)?
-            .is_some_and(|(_, author)| author == local_account_id)
+            .is_some_and(|(_, author)| author == names.local_account_id)
     {
-        return Ok(true);
+        return Ok(Mention::Named);
     }
     let Some(text) = body.payload.text.as_ref() else {
-        return Ok(false);
+        return Ok(Mention::None);
     };
-    Ok(
-        member_profiles::member_name(app, room_id, local_account_id, local_account_id)
-            .is_some_and(|(name, _)| mentions_name(text.as_str(), &name)),
-    )
+    Ok(names.mention(text.as_str()))
 }
 
 /// The epochs none of whose counting grants to this device gave the

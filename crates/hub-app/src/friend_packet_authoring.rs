@@ -87,6 +87,67 @@ impl<'app> FriendPacketAuthoring<'app> {
         )
     }
 
+    /// #182: an inline friend packet that expires at `expires_at_ms` (a DM-history request or
+    /// grant).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn enqueue_expiring<E: EntropySource>(
+        &self,
+        device: &DeviceKeyBundle,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
+        peer_account: AccountId,
+        content_type: ContentType,
+        payload: &[u8],
+        created_at_ms: u64,
+        expires_at_ms: u64,
+        entropy: &mut E,
+    ) -> Result<OutboxDelivery, FriendPacketAuthoringError> {
+        self.enqueue_completing_send_attempt(
+            device,
+            local_manifest_authority,
+            peer_account,
+            content_type,
+            PayloadClass::INLINE,
+            payload,
+            created_at_ms,
+            None,
+            Some(expires_at_ms),
+            None,
+            entropy,
+            true,
+        )
+    }
+
+    /// #182: an expiring grant packet that commits with the approved share row and its
+    /// decision log entry in one write.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn enqueue_expiring_with_approval<E: EntropySource>(
+        &self,
+        device: &DeviceKeyBundle,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
+        peer_account: AccountId,
+        content_type: ContentType,
+        payload: &[u8],
+        created_at_ms: u64,
+        expires_at_ms: u64,
+        approval: hub_store::DmHistoryShareApproval<'_>,
+        entropy: &mut E,
+    ) -> Result<OutboxDelivery, FriendPacketAuthoringError> {
+        self.enqueue_completing_send_attempt(
+            device,
+            local_manifest_authority,
+            peer_account,
+            content_type,
+            PayloadClass::INLINE,
+            payload,
+            created_at_ms,
+            None,
+            Some(expires_at_ms),
+            Some(approval),
+            entropy,
+            true,
+        )
+    }
+
     /// [`Self::enqueue_with_payload_class`] for a DM that completes the send
     /// request `completes` names, when given (FE-02): its enqueue drops the
     /// request's unsent row and keeps the delivery as its receipt in the same
@@ -113,6 +174,8 @@ impl<'app> FriendPacketAuthoring<'app> {
             payload,
             created_at_ms,
             completes,
+            None,
+            None,
             entropy,
             true,
         )
@@ -129,6 +192,8 @@ impl<'app> FriendPacketAuthoring<'app> {
         payload: &[u8],
         created_at_ms: u64,
         completes: Option<hub_store::PendingSendRequest>,
+        expires_at_ms: Option<u64>,
+        approval: Option<hub_store::DmHistoryShareApproval<'_>>,
         entropy: &mut E,
         retry_view_invalidation: bool,
     ) -> Result<OutboxDelivery, FriendPacketAuthoringError> {
@@ -233,7 +298,7 @@ impl<'app> FriendPacketAuthoring<'app> {
                     delivery_revision: allocation.delivery_revision,
                     packet_seq: allocation.packet_seq,
                     created_at_ms,
-                    expires_at_ms: None,
+                    expires_at_ms,
                     kind: PacketKind::GENERIC,
                     content_type: content_type.clone(),
                     schema_version: 1,
@@ -311,6 +376,20 @@ impl<'app> FriendPacketAuthoring<'app> {
                     build,
                 )
                 .map_err(mailbox_authoring_error)
+        } else if let Some(approval) = approval {
+            self.app
+                .store()
+                .mailbox()
+                .author_and_enqueue_dm_history_share_grant(
+                    sender,
+                    peer_account,
+                    local.manifest.id_body.governance_heads.as_slice(),
+                    mailbox,
+                    approval,
+                    entropy,
+                    build,
+                )
+                .map_err(mailbox_authoring_error)
         } else {
             self.app
                 .store()
@@ -349,6 +428,8 @@ impl<'app> FriendPacketAuthoring<'app> {
                     payload,
                     created_at_ms,
                     completes,
+                    expires_at_ms,
+                    approval,
                     entropy,
                     false,
                 );

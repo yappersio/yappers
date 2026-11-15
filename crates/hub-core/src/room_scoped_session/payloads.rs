@@ -1,7 +1,7 @@
 use super::*;
 
-closed_u16_registry!(
-    /// ADR 0055 plan slice S23c1, owner decision 21: closed refusal registry for
+open_u16_registry!(
+    /// ADR 0055 plan slice S23c1, owner decision 21: refusal registry for
     /// `RoomScopedFrameKind::AttachmentPermitResponse`. Each value names exactly
     /// one failed grant condition -- see `hub_app::scoped_room`'s own provider
     /// grant path for exactly how each is decided; this carrier only shapes and
@@ -34,7 +34,6 @@ closed_u16_registry!(
         /// again later, and other holders meanwhile.
         BUSY = 5,
     }
-    error: RoomScopedSessionShapeError = |_| RoomScopedSessionShapeError::UnknownAttachmentPermitRefusal
 );
 
 /// ADR 0055 plan slice S23c1: what a grant hands the requester -- exactly
@@ -139,8 +138,8 @@ impl<'de> Deserialize<'de> for RoomScopedAttachmentPermitResult {
     }
 }
 
-closed_u16_registry!(
-    /// ADR 0055 plan slice S25b2, owner decision 23: closed refusal registry for
+open_u16_registry!(
+    /// ADR 0055 plan slice S25b2, owner decision 23: refusal registry for
     /// `RoomScopedFrameKind::JoinLinkResponse`. Each value names exactly one
     /// reason a link device declined a `JoinLinkRequest` -- see
     /// `hub_app::scoped_room`'s own join-link issuer path for exactly how each is
@@ -160,7 +159,6 @@ closed_u16_registry!(
         /// reason to request one.
         ALREADY_MEMBER = 4,
     }
-    error: RoomScopedSessionShapeError = |_| RoomScopedSessionShapeError::UnknownJoinLinkRefusal
 );
 
 /// A `JoinLinkResponse`'s closed answer (ADR 0055 plan slice S25b2, owner
@@ -562,7 +560,7 @@ pub fn derive_room_scoped_heads_digest<'a>(
     RoomScopedHeadsDigest(*hasher.finalize().as_bytes())
 }
 
-closed_u16_registry!(
+open_u16_registry!(
     /// ADR 0055 plan slice S46g: which part of a topic a
     /// [`RoomScopedFrameKind::TopicPull`] asks for. `AUTHORITY` is the topic's
     /// governance scope -- the Space's, or a channel's authority scope -- and
@@ -575,7 +573,6 @@ closed_u16_registry!(
         OBJECTS = 3,
         ALL = 4,
     }
-    error: RoomScopedSessionShapeError = |_| RoomScopedSessionShapeError::UnknownTopicPullPart
 );
 
 /// ADR 0055 plan slice S46g: one position of one author chain a

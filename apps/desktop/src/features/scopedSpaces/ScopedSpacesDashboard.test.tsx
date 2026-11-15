@@ -62,6 +62,14 @@ function parts(html: string, part: string): MarkupNode[] {
   ];
   return visit(parseMarkup(html));
 }
+function findPart(node: MarkupNode, part: string): MarkupNode | null {
+  if (node.attrs["data-scope"] === "spaces-dashboard" && node.attrs["data-part"] === part) return node;
+  for (const child of node.children) {
+    const found = findPart(child, part);
+    if (found !== null) return found;
+  }
+  return null;
+}
 
 beforeEach(() => {
   vi.mocked(useSpaceImage).mockClear();
@@ -104,6 +112,20 @@ describe("ScopedSpacesDashboard", () => {
     render();
     expect(vi.mocked(useSpaceImage).mock.calls.filter(([id]) => id === SPACE).map(([, avatar]) => avatar))
       .toEqual([AVATAR, AVATAR]);
+  });
+
+  it("keeps each tile's facts on its bottom edge, after the body and outside it", () => {
+    for (const card of parts(render(), "card")) {
+      const body = findPart(card, "body");
+      const facts = findPart(card, "facts");
+      expect(body).not.toBeNull();
+      expect(facts).not.toBeNull();
+      // Not nested in the body: the card's free space grows above the footer, never under it (#55).
+      expect(facts!.parent).toBe(body!.parent);
+      expect(facts!.parent!.children.indexOf(facts!)).toBe(body!.parent!.children.indexOf(body!) + 1);
+      expect(facts!.tag).toBe("footer");
+      expect(textContent(facts!)).toContain("8 members");
+    }
   });
 
   it("keeps base cards and unknown facts while the summary loads, without claiming all channels are read", () => {

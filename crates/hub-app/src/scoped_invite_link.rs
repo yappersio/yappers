@@ -11,8 +11,9 @@
 //!
 //! Layout, before `BASE64URL_NOPAD` (version 3, test round 1 T8): a version
 //! byte, the ticket's own `room_id` (fixed width), the issuing device's
-//! [`ScopedEndpointHint`] in that type's own encoding (its endpoint id,
-//! direct addresses and relay URLs), the optional Space-name display hint
+//! [`ScopedEndpointHint`] in that type's own encoding (its endpoint id and
+//! relay URLs, or a direct address only on a local-only endpoint; PRIV-2),
+//! the optional Space-name display hint
 //! that device signed ([`ScopedLinkDisplayHint`], verified against the
 //! endpoint id as the link parses), the `invite_operation` encoded through
 //! its canonical body (`encode_descriptor`/`decode_descriptor`), and a
@@ -449,8 +450,8 @@ mod tests {
     }
 
     /// The hint an issuing device attaches from its own live endpoint
-    /// (ADR 0055 plan slice S17b): one LAN address, one loopback address
-    /// and one relay URL, so every list this layout carries is exercised.
+    /// (ADR 0055 plan slice S17b): its relay URL alone, since PRIV-2 keeps a
+    /// stranger-facing hint free of every LAN and public address.
     fn issuer_endpoint_hint() -> ScopedEndpointHint {
         let address = IrohEndpointAddr::new(issuer_endpoint_id())
             .with_ip_addr("192.168.1.20:4433".parse().unwrap())
@@ -529,6 +530,37 @@ mod tests {
         assert_eq!(format!("{parsed:?}"), debug);
         assert_eq!(parsed.display_hint(), None);
         assert_eq!(parsed.into_ticket(), expected);
+    }
+
+    /// PRIV-2: an invite ticket handed to a stranger names the issuer's relay
+    /// and no IP address, public or LAN.
+    #[test]
+    fn an_invite_ticket_carries_no_ip_address() {
+        let address = IrohEndpointAddr::new(issuer_endpoint_id())
+            .with_ip_addr("203.0.113.7:4433".parse().unwrap())
+            .with_ip_addr("192.168.1.20:4433".parse().unwrap())
+            .with_relay_url("https://relay.example".parse().unwrap());
+        let ticket = ScopedInviteTicket {
+            issuer_endpoint_hint: Some(
+                ScopedEndpointHint::from_endpoint_addr(&address).expect("a dialable hint"),
+            ),
+            ..issued_ticket("priv2-no-ip-ticket")
+        };
+        let encoded = ScopedInviteLink::from_ticket(ticket)
+            .and_then(ScopedInviteLink::into_text)
+            .expect("encode text");
+        let parsed = ScopedInviteLink::parse(&encoded).expect("parse text");
+        assert!(parsed.issuer_endpoint_hint().direct_addresses().is_empty());
+        assert_eq!(parsed.issuer_endpoint_hint().relay_urls().len(), 1);
+        assert_eq!(
+            parsed
+                .issuer_endpoint_hint()
+                .endpoint_addr()
+                .unwrap()
+                .ip_addrs()
+                .count(),
+            0
+        );
     }
 
     /// Test round 1, T8: the issuer's signed Space name travels with the

@@ -147,7 +147,7 @@ pub(crate) fn spawn(app: AppHandle) {
     spawn_device_revocations(app.clone());
     let mut invalidations = app.state::<DesktopState>().subscribe_state_invalidations();
     let network_refresh = spawn_network_refresh(app.clone());
-    tauri::async_runtime::spawn(async move {
+    crate::crash_capture::spawn_logged(async move {
         let mut last_sequence = None;
         let mut pending_full = false;
         loop {
@@ -236,7 +236,7 @@ pub(crate) fn spawn(app: AppHandle) {
 /// condition. The task ends with the loop, which owns the returned sender.
 fn spawn_network_refresh(app: AppHandle) -> watch::Sender<Option<NetworkRefreshBinding>> {
     let (sender, receiver) = watch::channel::<Option<NetworkRefreshBinding>>(None);
-    tauri::async_runtime::spawn(async move {
+    crate::crash_capture::spawn_logged(async move {
         run_network_refresh(receiver, |binding| {
             let app = app.clone();
             async move {
@@ -595,9 +595,9 @@ fn map_scope(scope: StateInvalidationScope) -> Option<InvalidationScope> {
         StateInvalidationScope::ProfilePhoto { account_id } => InvalidationScope::ProfilePhoto {
             account_id: encode_id(account_id.as_bytes()),
         },
-        StateInvalidationScope::DmHistory | StateInvalidationScope::DmHistoryPeerReady { .. } => {
-            InvalidationScope::DmHistory
-        }
+        StateInvalidationScope::DmHistory
+        | StateInvalidationScope::DmHistoryPeerReady { .. }
+        | StateInvalidationScope::DmHistoryShare { .. } => InvalidationScope::DmHistory,
         StateInvalidationScope::Conversation { peer_account_id } => {
             InvalidationScope::Conversation {
                 peer_account_id: encode_id(peer_account_id.as_bytes()),
@@ -656,7 +656,7 @@ fn map_scope(scope: StateInvalidationScope) -> Option<InvalidationScope> {
 /// Separate transient cause event; the fresh readonly query repairs missed events.
 fn spawn_device_revocations(app: AppHandle) {
     let mut events = app.state::<DesktopState>().subscribe_device_revocation();
-    tauri::async_runtime::spawn(async move {
+    crate::crash_capture::spawn_logged(async move {
         loop {
             match events.recv().await {
                 Ok(event) => {

@@ -19,7 +19,9 @@ use hub_crypto::{
     AccountMnemonic, DeviceVaultSession, EntropyError, OsEntropy, RootVaultSession, UnlockThrottle,
     VaultError, VaultPassword, VaultProtectorKind, VaultRecord, VaultRecordKind,
 };
-use hub_net::{EndpointConfig, EndpointMode, IrohEndpoint, IrohSecretKey, RelayChoice};
+use hub_net::{
+    EndpointConfig, EndpointMode, IrohEndpoint, IrohEndpointAddr, IrohSecretKey, RelayChoice,
+};
 use hub_store::{DeviceRouteSelector, LocalIdentity, StoreError, VaultAccessError, VaultKey};
 
 use crate::{HubApp, LocalAccountActivationError, ManifestAuthorityError};
@@ -355,8 +357,7 @@ impl HubApp {
         if endpoint_addr.id.as_bytes() != identity.iroh_endpoint_id().as_bytes() {
             return Err(LocalDeviceRouteEnvelopeError::EndpointIdentityMismatch);
         }
-        let direct_addresses = bounded_addresses(endpoint_addr.ip_addrs().copied())?;
-        let relay_urls = bounded_relays(endpoint_addr.relay_urls().map(|relay| relay.to_string()))?;
+        let (direct_addresses, relay_urls) = route_addresses(&endpoint_addr)?;
         if let Some(current) = current.as_ref()
             && !current.expired()
             && current.conflict_digests().is_empty()
@@ -663,6 +664,24 @@ fn bounded_relays(values: impl Iterator<Item = String>) -> Result<RelayUrls, Lim
     values.sort_by(|left, right| left.as_str().cmp(right.as_str()));
     values.dedup_by(|left, right| left.as_str() == right.as_str());
     RelayUrls::new(values)
+}
+
+/// The addresses a signed device route hands out (PRIV-2): its relay URLs
+/// alone while it has one, because a route reaches friends and strangers
+/// alike in a hub card or a code ticket and must not carry a public or LAN
+/// IP address. A local-only endpoint has no relay and keeps its direct
+/// addresses so it can be dialed at all. Direct paths after the handshake
+/// come from iroh's normal route exchange, not from this signed route.
+fn route_addresses(
+    endpoint_addr: &IrohEndpointAddr,
+) -> Result<(DeviceRouteDirectAddresses, RelayUrls), LimitError> {
+    let relay_urls = bounded_relays(endpoint_addr.relay_urls().map(|relay| relay.to_string()))?;
+    let direct_addresses = if relay_urls.is_empty() {
+        bounded_addresses(endpoint_addr.ip_addrs().copied())?
+    } else {
+        DeviceRouteDirectAddresses::new(Vec::new())?
+    };
+    Ok((direct_addresses, relay_urls))
 }
 
 fn route_hint_mode(

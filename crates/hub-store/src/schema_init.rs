@@ -163,9 +163,6 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::PHYSICAL_BLOB_OWNERS)?;
     write.open_table(schema::PHYSICAL_BLOB_LEASES)?;
     write.open_table(schema::PHYSICAL_BLOB_GC_CLAIMS)?;
-    write.open_table(schema::STREAM_SESSIONS)?;
-    write.open_table(schema::STREAM_RESUME_STATE)?;
-    write.open_table(schema::STREAM_RESUME_TICKETS)?;
     write.open_table(schema::AUDIO_SESSIONS)?;
     write.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
     write.open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)?;
@@ -235,11 +232,13 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_OP_ROWS)?;
     write.open_table(schema::ROOM_SCOPED_POSTINGS)?;
     write.open_table(schema::ROOM_SCOPED_GOV_CHECKPOINTS)?;
-    write.open_table(schema::ROOM_SCOPED_GOV_MEMBER_COUNTS)?;
     write.open_table(schema::ROOM_SCOPED_GOV_ATTESTATIONS)?;
     write.open_table(schema::PARKED_UNKNOWN)?;
     write.open_table(schema::ROOM_SCOPED_GOV_STUBS)?;
     write.open_table(schema::ACCOUNT_BLOCKS)?;
+    write.open_table(schema::DM_HISTORY_SHARE_INCOMING)?;
+    write.open_table(schema::DM_HISTORY_SHARE_OUTGOING)?;
+    write.open_table(schema::PEER_DEVICE_FIRST_SEEN)?;
     write.open_table(schema::ROOM_SCOPED_LANE_FLOORS)?;
     write.open_table(schema::ROOM_SCOPED_OUTGOING_JOINS)?;
     write.open_table(schema::ROOM_SCOPED_OWED_JOIN_SEALS)?;

@@ -77,16 +77,16 @@ fn answering_hint() -> ScopedEndpointHint {
     hint_at(&["1.1.1.1:4433"], &[])
 }
 
-/// A hint naming the answering endpoint at `direct` and `relays`.
+/// A hint naming the answering endpoint at `direct` and `relays`, built
+/// behind the checked decoder: a preview must still handle a hint that
+/// carries direct addresses (an older link, another build), even though this
+/// build no longer writes one beside a relay.
 fn hint_at(direct: &[&str], relays: &[&str]) -> ScopedEndpointHint {
-    let address = direct.iter().fold(
-        hub_net::endpoint_addr_from_id(endpoint_id_of(0x61)).expect("a valid endpoint id"),
-        |address, direct| address.with_ip_addr(direct.parse().expect("a socket address")),
-    );
-    let address = relays.iter().fold(address, |address, relay| {
-        address.with_relay_url(relay.parse().expect("a relay URL"))
-    });
-    ScopedEndpointHint::from_endpoint_addr(&address).expect("a hint")
+    let bytes = postcard::to_allocvec(&(endpoint_id_of(0x61), direct, relays))
+        .expect("encode the raw hint");
+    ScopedEndpointHint::decode(&bytes)
+        .expect("the raw hint decodes")
+        .0
 }
 
 /// A Space named "Book club" `owner` creates at `now_ms`.
@@ -648,6 +648,63 @@ async fn a_space_code_previews_as_its_link() {
     let down = preview_over(&invitee, &*dialer, Some(&registry), &fresh, &code).await;
     assert_eq!(down.status, ScopedJoinPreviewStatus::Unreachable);
     assert_eq!(down.link, None);
+}
+
+/// PM-3: answering whether an input is a Space code is a syntax check, not
+/// a parse that would compute the short code's record root.
+#[test]
+fn a_space_code_syntax_check_computes_no_record_root() {
+    const CODE: &str = "9PZ4R-T2MWB";
+    let before = hub_crypto::record_root_computations_for_test(CODE);
+    assert!(is_space_code(CODE));
+    assert!(is_space_code("YAPPERS:HRGRGG6PDDQHTBVMOZM3YAGDRI"));
+    assert!(!is_space_code("not a code"));
+    assert_eq!(
+        hub_crypto::record_root_computations_for_test(CODE),
+        before,
+        "is_space_code computes no record root"
+    );
+}
+
+/// PM-3: a typed short code is parsed once for the resolve a preview makes,
+/// and a cached preview answer does not parse it again.
+#[tokio::test(start_paused = true)]
+async fn a_short_code_preview_parses_once_and_a_cached_answer_parses_none() {
+    let now = test_now_ms();
+    let invitee = TestAccount::create("pm3-short-preview");
+    let mut entropy = hub_crypto::OsEntropy;
+    let publisher = hub_crypto::ShortCodePublisher::generate(&mut entropy).unwrap();
+    let secret = hub_crypto::generate_code_secret(&mut entropy).unwrap();
+    let code = hub_crypto::ShortCode::bind(
+        &publisher.public_key(),
+        &secret,
+        now + hub_crypto::SHORT_CODE_MAX_LIFETIME_MS,
+    )
+    .unwrap()
+    .display();
+    // No record was published: the resolve reads NotFound, which the preview
+    // keeps as an invalid code.
+    let registry = MemoryShortCodeRegistry::default();
+    let network = MemoryNetwork::new();
+    let dialer = network.dialer(endpoint_id_of(0x62));
+    let cache = ScopedJoinPreviewCache::default();
+    // `bind` cached the root; forget only this code so the preview pays again.
+    hub_crypto::forget_record_root_for_test(&code);
+    let before = hub_crypto::record_root_computations_for_test(&code);
+    let preview = preview_over(&invitee, &*dialer, Some(&registry), &cache, &code).await;
+    assert_eq!(preview.status, ScopedJoinPreviewStatus::Invalid);
+    assert_eq!(
+        hub_crypto::record_root_computations_for_test(&code),
+        before + 1,
+        "the preview's resolve pays the memory-hard step once"
+    );
+    let kept = preview_over(&invitee, &*dialer, Some(&registry), &cache, &code).await;
+    assert_eq!(kept.status, preview.status, "the answer is kept");
+    assert_eq!(
+        hub_crypto::record_root_computations_for_test(&code),
+        before + 1,
+        "a cached preview answer parses nothing"
+    );
 }
 
 /// An asking endpoint is answered at most `PREVIEWS_PER_PEER` times a

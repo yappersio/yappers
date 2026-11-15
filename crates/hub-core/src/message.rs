@@ -29,7 +29,6 @@ pub enum MessageType {
     Room = 0x0010,
     RoomSync = 0x0013,
     Content = 0x0015,
-    ByteStream = 0x0016,
     LiveAudio = 0x0017,
     ManifestAuthority = 0x0019,
     AccountRecovery = 0x001a,
@@ -49,20 +48,32 @@ pub enum MessageType {
     MailboxFrame = 0x002b,
     /// Root-authorized friend-assisted history; separate from mailbox custody.
     FriendRecoveryFrame = 0x002c,
+    /// #182: one frame of an approved DM-history share transfer.
+    DmHistoryShare = 0x002d,
 }
 
 impl MessageType {
     /// The retired message types' codes, which no frame carries and no type takes again: the
     /// legacy room session, live, bootstrap, sibling session and bootstrap and terminal governance
-    /// protocols, and the Space blob preflight.
+    /// protocols, the Space blob preflight, and the dormant byte stream.
     pub const RESERVED_CODES: &'static [u16] = &[
-        0x000c, 0x0011, 0x0012, 0x0014, 0x0018, 0x001b, 0x001c, 0x001d, 0x001e,
+        0x000c, 0x0011, 0x0012, 0x0014, 0x0016, 0x0018, 0x001b, 0x001c, 0x001d, 0x001e,
     ];
+
+    /// The message types that live only as a label inside signature and AAD transcripts: their
+    /// code is signed and must not change, but no frame of the type is written or read.
+    pub const TRANSCRIPT_ONLY_CODES: &'static [u16] = &[0x0010, 0x0013, 0x0015, 0x001f];
 
     /// Whether `code` is a retired message type's.
     #[must_use]
     pub const fn is_reserved(code: u16) -> bool {
         crate::wire::reserved_contains(Self::RESERVED_CODES, code)
+    }
+
+    /// Whether `code` is a transcript-only label that no frame may carry.
+    #[must_use]
+    pub const fn is_transcript_only(code: u16) -> bool {
+        crate::wire::reserved_contains(Self::TRANSCRIPT_ONLY_CODES, code)
     }
 
     /// Returns the registered type for a raw header code.
@@ -86,7 +97,6 @@ impl MessageType {
             0x0010 => Some(Self::Room),
             0x0013 => Some(Self::RoomSync),
             0x0015 => Some(Self::Content),
-            0x0016 => Some(Self::ByteStream),
             0x0017 => Some(Self::LiveAudio),
             0x0019 => Some(Self::ManifestAuthority),
             0x001a => Some(Self::AccountRecovery),
@@ -104,6 +114,7 @@ impl MessageType {
             0x002a => Some(Self::BackupFileChunk),
             0x002b => Some(Self::MailboxFrame),
             0x002c => Some(Self::FriendRecoveryFrame),
+            0x002d => Some(Self::DmHistoryShare),
             _ => None,
         }
     }
@@ -121,6 +132,19 @@ const _: () = {
         assert!(
             MessageType::from_code(MessageType::RESERVED_CODES[index]).is_none(),
             "a reserved message type code is reused"
+        );
+        index += 1;
+    }
+    index = 0;
+    while index < MessageType::TRANSCRIPT_ONLY_CODES.len() {
+        let code = MessageType::TRANSCRIPT_ONLY_CODES[index];
+        assert!(
+            MessageType::from_code(code).is_some(),
+            "a transcript-only message type code is not registered"
+        );
+        assert!(
+            !MessageType::is_reserved(code),
+            "a transcript-only message type code is also reserved"
         );
         index += 1;
     }

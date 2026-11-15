@@ -19,6 +19,7 @@ import { HubStatusStage } from "../../shared/ui/overlay/HubStatusDialog";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubQrFrame } from "../../shared/ui/primitive/HubQrFrame";
+import { ComparisonWords } from "../../shared/ui/pairing/ComparisonWords";
 import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { OnboardingCard } from "./OnboardingCard";
 import { toast } from "../../shared/ui/overlay/toast";
@@ -37,6 +38,7 @@ export function PairingFlow({
   onCancel,
   onRetry,
   onResume,
+  onAnswerWords,
 }: {
   pairing: JoinerPairingSnapshot;
   pending: boolean;
@@ -44,6 +46,7 @@ export function PairingFlow({
   onCancel(): void;
   onRetry(): void;
   onResume(): void;
+  onAnswerWords(sessionId: string, matches: boolean): void;
 }) {
   const { messages } = useI18n();
   const copy = messages.onboarding;
@@ -74,6 +77,36 @@ export function PairingFlow({
           cancel={cancel(pending)}
           refresh={<HubButton disabled={pending} busy={pending} onClick={onRetry}>{copy.refreshPairing}</HubButton>}
         />
+      );
+    case "comparing":
+      return (
+        <OnboardingCard
+          step="pair"
+          path="pair"
+          title={copy.comparisonTitle}
+          feedback={<ErrorLine error={error} />}
+          feedbackLines={error ? 1 : 0}
+          actions={<>{cancel(false)}</>}
+        >
+          <ComparisonWords
+            words={pairing.words}
+            accountLabel={copy.comparisonJoinerAccount}
+            accountId={pairing.approver_account_id}
+            displayName={pairing.approver_display_name}
+            noName={copy.comparisonNoName}
+            step={pairing.confirmed ? copy.comparisonJoinerConfirmed : copy.comparisonJoinerStep}
+            confirmed={pairing.confirmed}
+            primary={copy.comparisonMatch}
+            secondary={copy.comparisonMismatch}
+            tip={
+              <details>
+                <summary>{copy.comparisonWhy}</summary>
+                <p>{copy.comparisonWhyBody}</p>
+              </details>
+            }
+            onAnswer={(matches) => onAnswerWords(pairing.session_id, matches)}
+          />
+        </OnboardingCard>
       );
     case "catching_up":
       return (

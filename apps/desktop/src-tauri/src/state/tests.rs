@@ -20,6 +20,122 @@ fn a_pending_device_removal_is_not_forgotten_by_a_restart() {
     );
 }
 
+/// Answers "they match" on both devices as soon as the approver shows the words.
+#[cfg(windows)]
+async fn approve_pairing_on_both(
+    approver: &Arc<DesktopState>,
+    joiner: &Arc<DesktopState>,
+    pairing_code: String,
+) -> Result<ApprovedPairingResponse, DesktopStateError> {
+    let watcher_approver = Arc::clone(approver);
+    let watcher_joiner = Arc::clone(joiner);
+    let watcher = tokio::spawn(async move {
+        loop {
+            let session = watcher_approver
+                .approver_comparison
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .map(|active| active.session_id);
+            if let Some(session) = session {
+                let session = encode_id(session.as_bytes());
+                let _ = watcher_joiner.answer_pairing_words(session.clone(), true);
+                let _ = watcher_approver.answer_pairing_words(session, true);
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    });
+    let result = approver.approve_pairing(pairing_code).await;
+    watcher.abort();
+    result
+}
+
+/// T49: an answer for a session neither side holds changes nothing.
+#[test]
+fn answer_pairing_words_for_an_unknown_session_is_pairing_not_active() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    assert!(matches!(
+        state.answer_pairing_words("11".repeat(16), true),
+        Err(DesktopStateError::PairingNotActive)
+    ));
+    assert!(matches!(
+        state.answer_pairing_words("not-a-session".to_owned(), true),
+        Err(DesktopStateError::PairingNotActive)
+    ));
+}
+
+/// T49: an answer for the approver's live session reaches its waiting sender.
+#[tokio::test]
+async fn answer_pairing_words_routes_to_the_approver() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    let session = hub_core::ids::PairingSessionId::from_bytes([8; 16]);
+    let (answer, decision) = tokio::sync::oneshot::channel();
+    *state.approver_comparison.lock().unwrap() = Some(ApproverComparison {
+        session_id: session,
+        prompt: hub_app::PairingComparisonPrompt {
+            session_id: session,
+            words: ["merge", "live", "lumber", "hard"],
+            account_id: hub_core::ids::AccountId::from_bytes([9; 32]),
+            display_name: None,
+            expires_in: std::time::Duration::from_secs(120),
+        },
+        expires_at_ms: 0,
+        confirmed: false,
+        answer: Some(answer),
+    });
+    state
+        .answer_pairing_words(encode_id(session.as_bytes()), true)
+        .unwrap();
+    assert_eq!(
+        decision.await.unwrap(),
+        hub_app::PairingComparisonDecision::Match
+    );
+    assert!(
+        state
+            .approver_comparison
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .confirmed
+    );
+}
+
+/// T49: answering must not wait on the network lock, which `approve_pairing` does not hold
+/// while it waits for the words.
+#[tokio::test]
+async fn answer_pairing_words_does_not_wait_for_the_network_lock() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = std::sync::Arc::new(DesktopState::open(Some(directory.path())).unwrap());
+    let session = hub_core::ids::PairingSessionId::from_bytes([10; 16]);
+    let (answer, _decision) = tokio::sync::oneshot::channel();
+    *state.approver_comparison.lock().unwrap() = Some(ApproverComparison {
+        session_id: session,
+        prompt: hub_app::PairingComparisonPrompt {
+            session_id: session,
+            words: ["merge", "live", "lumber", "hard"],
+            account_id: hub_core::ids::AccountId::from_bytes([11; 32]),
+            display_name: None,
+            expires_in: std::time::Duration::from_secs(120),
+        },
+        expires_at_ms: 0,
+        confirmed: false,
+        answer: Some(answer),
+    });
+    let _network = state.network.lock().await;
+    let answering = std::sync::Arc::clone(&state);
+    tokio::time::timeout(std::time::Duration::from_secs(2), async move {
+        answering
+            .answer_pairing_words(encode_id(session.as_bytes()), true)
+            .unwrap();
+    })
+    .await
+    .expect("the answer waited on the network lock");
+}
+
 #[cfg(windows)]
 use super::friendship::{FriendInvitePublicationTestGate, FriendInvitePublicationTestGates};
 
@@ -1352,7 +1468,6 @@ async fn recent_activity_includes_only_redacted_content_provider_diagnostics() {
                 outcome: hub_store::LocalDiagnosticOutcome::Accepted,
                 byte_count: 99,
                 provider_detail: None,
-                stream_detail: None,
             },
         )
         .unwrap();
@@ -1374,7 +1489,6 @@ async fn recent_activity_includes_only_redacted_content_provider_diagnostics() {
                     endpoint_id_prefix: Some([3; 8]),
                     authorized_peer_account_id: None,
                 }),
-                stream_detail: None,
             },
         )
         .unwrap();
@@ -2603,11 +2717,13 @@ async fn created_account_can_approve_real_local_pairing() {
 
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
         let owner_directory = tempfile::tempdir().unwrap();
-        let owner = DesktopState::open_with_network(
-            Some(owner_directory.path()),
-            Some(DesktopNetworkConfig::local()),
-        )
-        .unwrap();
+        let owner = Arc::new(
+            DesktopState::open_with_network(
+                Some(owner_directory.path()),
+                Some(DesktopNetworkConfig::local()),
+            )
+            .unwrap(),
+        );
         let created = owner.create_account().await.unwrap();
         let phrase = created
             .backup_words
@@ -2643,9 +2759,16 @@ async fn created_account_can_approve_real_local_pairing() {
             let result = started
                 .attempt
                 .complete(started.cancel, move |progress| {
+                    // T49: the words are shown before any identity is staged, so the account
+                    // binding exists only from the authorization stage on.
+                    let before_staging = matches!(
+                        progress,
+                        hub_app::DevicePairingProgress::ComparingWords(_)
+                            | hub_app::DevicePairingProgress::WordsConfirmed
+                    );
                     progress_joiner.update_joiner_pairing_progress(attempt_id, progress);
                     assert!(
-                        progress_joiner.event_account_id().is_some(),
+                        before_staging || progress_joiner.event_account_id().is_some(),
                         "pairing progress must expose its staged account binding"
                     );
                 })
@@ -2654,7 +2777,9 @@ async fn created_account_can_approve_real_local_pairing() {
         });
         started.task_registration.send(task).unwrap();
 
-        let approved = owner.approve_pairing(pairing_code).await.unwrap();
+        let approved = approve_pairing_on_both(&owner, &joiner, pairing_code)
+            .await
+            .unwrap();
         let joined = tokio::time::timeout(std::time::Duration::from_secs(20), async {
             loop {
                 let snapshot = joiner.snapshot().unwrap();
@@ -3602,7 +3727,9 @@ async fn paired_lifecycle_pairing_phase(
         "registered task owner cannot hold overlapping pairing tasks"
     );
 
-    let approved = setup.approver.approve_pairing(pairing_code).await.unwrap();
+    let approved = approve_pairing_on_both(&setup.approver, &joiner, pairing_code)
+        .await
+        .unwrap();
     let owner_card = setup
         .approver
         .app

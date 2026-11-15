@@ -205,7 +205,7 @@ const MAX_BOOK_BYTES: usize = BOOK_MAGIC.len()
 
 /// One short code this device shares: the code, the secret it was bound
 /// with, and when it expires. Its `Debug` hides the code and the secret.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct KeptShort {
     code: ShortCode,
     secret: ShortCodeSecret,
@@ -391,6 +391,8 @@ pub struct SpaceShortCode {
     pub room_id: RoomId,
     /// The invite it stands for; `None` for a join link.
     pub invite_operation_id: Option<RoomOperationId>,
+    /// The join link it stands for; `None` for an invite.
+    pub join_link_operation_id: Option<RoomOperationId>,
     /// `None`: it lives until revoked.
     pub expires_at_ms: Option<u64>,
 }
@@ -434,7 +436,11 @@ impl<'app> ShortCodes<'app> {
                 now_ms,
                 FriendCodeForm::Short,
                 |friend, publisher| {
-                    if friend.short.is_none_or(|short| short.is_due(now_ms)) {
+                    if friend
+                        .short
+                        .as_ref()
+                        .is_none_or(|short| short.is_due(now_ms))
+                    {
                         friend.short = Some(new_friend_short(publisher, now_ms)?);
                     }
                     Ok(())
@@ -554,9 +560,9 @@ impl<'app> ShortCodes<'app> {
         Ok(book
             .as_ref()
             .and_then(|book| book.friend.as_ref())
-            .and_then(|friend| friend.short)
+            .and_then(|friend| friend.short.as_ref())
             .filter(|short| short.is_live(now_ms))
-            .map(|short| short.code))
+            .map(|short| short.code.clone()))
     }
 
     /// The kept permanent friend code, if any.
@@ -810,7 +816,8 @@ impl<'app> ShortCodes<'app> {
         };
         match form {
             FriendCodeForm::Short => {
-                let Some(short) = friend.short.filter(|short| short.is_live(now_ms)) else {
+                let Some(short) = friend.short.as_ref().filter(|short| short.is_live(now_ms))
+                else {
                     return Ok(false);
                 };
                 let ticket = ShortTicket {
@@ -1051,6 +1058,22 @@ impl<'app> ShortCodes<'app> {
             .unwrap_or_default())
     }
 
+    /// The live Space code `code` this device shares, with the invite or join
+    /// link it stands for; `None` once it is forgotten or expired.
+    pub fn space_code(
+        &self,
+        code: &PermanentCode,
+        now_ms: u64,
+    ) -> Result<Option<SpaceShortCode>, ShortCodeUseError> {
+        let book = self.book()?;
+        Ok(book.as_ref().and_then(|book| {
+            book.space
+                .iter()
+                .find(|kept| kept.code == *code && kept.is_live(now_ms))
+                .map(space_short_code)
+        }))
+    }
+
     /// Stops sharing the Space code `code`; returns whether it was kept. Its
     /// retirement waits for [`Self::retire_pending`], which the republisher
     /// also runs each pass.
@@ -1243,7 +1266,11 @@ impl<'app> ShortCodes<'app> {
                 .resolve_ticket(ShortCodeLookup::Permanent(&code), now_ms)
                 .await?
         } else {
-            let code = ShortCode::parse(input)?;
+            // The memory-hard record root runs off the async workers.
+            let text = Zeroizing::new(input.to_owned());
+            let code = tokio::task::spawn_blocking(move || ShortCode::parse(&text))
+                .await
+                .map_err(|_| ShortCodeUseError::BindingUnavailable)??;
             registry
                 .resolve_ticket(ShortCodeLookup::Short(&code), now_ms)
                 .await?
@@ -1346,7 +1373,10 @@ impl<'app> ShortCodes<'app> {
             let mut renewal = Ok(());
             self.update(|book| {
                 if let (Some(publisher), Some(friend)) = (&book.publisher, &mut book.friend)
-                    && friend.short.is_some_and(|short| short.is_due(now_ms))
+                    && friend
+                        .short
+                        .as_ref()
+                        .is_some_and(|short| short.is_due(now_ms))
                 {
                     match new_friend_short(publisher, now_ms) {
                         Ok(short) => {
@@ -1565,7 +1595,7 @@ fn friend_fingerprint(
     let mut hasher = blake3::Hasher::new_derive_key("hub.short-codes.held.v1");
     match form {
         FriendCodeForm::Short => {
-            let short = friend.short?;
+            let short = friend.short.as_ref()?;
             hasher.update(b"short");
             hasher.update(short.code.as_str().as_bytes());
             hasher.update(&short.expires_at_ms.to_be_bytes());
@@ -1684,6 +1714,12 @@ const fn space_short_code(kept: &KeptSpaceCode) -> SpaceShortCode {
             ShortTicketKind::SpaceInvite => Some(kept.operation_id),
             ShortTicketKind::FriendInvite
             | ShortTicketKind::SpaceJoin
+            | ShortTicketKind::Retired => None,
+        },
+        join_link_operation_id: match kept.kind {
+            ShortTicketKind::SpaceJoin => Some(kept.operation_id),
+            ShortTicketKind::FriendInvite
+            | ShortTicketKind::SpaceInvite
             | ShortTicketKind::Retired => None,
         },
         expires_at_ms: kept.expires_at_ms,

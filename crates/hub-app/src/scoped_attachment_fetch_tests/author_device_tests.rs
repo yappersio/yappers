@@ -184,7 +184,6 @@ async fn author_devices(markers: (u8, u8), password: &str) -> AuthorDevices {
             "application/octet-stream",
             &source_bytes,
         )],
-        uploader.staging_dir.path(),
         base_ms + 300,
     ))
     .await

@@ -178,12 +178,17 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::ClockUnavailable => "clock_unavailable",
             DesktopStateError::InvalidAccountId => "invalid_account_id",
             DesktopStateError::InvalidRequestId => "invalid_request_id",
+            DesktopStateError::DmHistoryShare(code) => code,
             DesktopStateError::InvalidDeliveryId => "invalid_delivery_id",
             DesktopStateError::InvalidArchiveSequence => "invalid_archive_sequence",
             DesktopStateError::InvalidPairingCode => "invalid_pairing_code",
             DesktopStateError::PairingCodeTooLong => "pairing_code_too_long",
             DesktopStateError::PairingUnavailable => "pairing_unavailable",
             DesktopStateError::PairingApproval => "pairing_approval_failed",
+            DesktopStateError::PairingWordsMismatch => "pairing_words_mismatch",
+            DesktopStateError::PairingWordsRejected => "pairing_words_rejected",
+            DesktopStateError::PairingWordsTimedOut => "pairing_words_timed_out",
+            DesktopStateError::PairingCodeUsed => "pairing_code_used",
             DesktopStateError::PairingDeviceLimit => "pairing_device_limit",
             DesktopStateError::PairingInProgress => "pairing_in_progress",
             DesktopStateError::PairingNotActive => "pairing_not_active",
@@ -205,6 +210,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::FriendControl => "friend_control_failed",
             DesktopStateError::FriendRequestNotSynced => "friend_request_not_synced",
             DesktopStateError::FriendLimitReached => "friend_limit_reached",
+            DesktopStateError::FriendRouteUnavailable => "friend_route_unavailable",
             DesktopStateError::ContentTypeTooLong => "content_type_too_long",
             DesktopStateError::InvalidContentType => "invalid_content_type",
             DesktopStateError::PacketPayloadTooLarge => "packet_payload_too_large",
@@ -474,6 +480,8 @@ pub struct AttachmentTransferDiagnostic {
     transport: &'static str,
     rtt_ms: Option<u32>,
     mean_range_ms: u32,
+    retries: u32,
+    stalls: u32,
     complete: bool,
 }
 
@@ -494,6 +502,8 @@ fn attachment_transfer_diagnostic(
         },
         rtt_ms: transfer.rtt_ms,
         mean_range_ms: transfer.mean_range_ms,
+        retries: transfer.retries,
+        stalls: transfer.stalls,
         complete: transfer.complete,
     }
 }
@@ -958,7 +968,7 @@ pub fn import_account(
 ) -> BoxedCommandFuture<'_, AppSnapshot> {
     Box::pin(async move {
         let snapshot = state
-            .import_account_with_password(words, password)
+            .import_account_with_password(words, password.map(zeroize::Zeroizing::new))
             .await
             .map_err(CommandError::from)?;
         emit_revision(&app, snapshot.revision());
@@ -1280,6 +1290,20 @@ pub async fn approve_pairing(
 }
 
 #[tauri::command]
+pub fn answer_pairing_words(
+    session_id: String,
+    matches: bool,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<AppSnapshot, CommandError> {
+    emit_snapshot_result(
+        &app,
+        &state,
+        state.answer_pairing_words(session_id, matches),
+    )
+}
+
+#[tauri::command]
 pub async fn prepare_friend_invite(
     app: AppHandle,
     state: State<'_, DesktopState>,
@@ -1445,23 +1469,36 @@ pub async fn get_dm_summary_pages(
     peer_account_ids: Vec<String>,
     state: State<'_, DesktopState>,
 ) -> Result<Vec<DmSummaryPageResponse>, CommandError> {
-    Ok(state
-        .dm_summary_pages(peer_account_ids)
-        .await
-        .into_iter()
-        .map(|(peer_account_id, page)| match page {
-            Ok(page) => DmSummaryPageResponse {
-                peer_account_id,
-                page: Some(page),
-                error_code: None,
-            },
-            Err(error) => DmSummaryPageResponse {
-                peer_account_id,
-                page: None,
-                error_code: Some(CommandError::from(error).code),
-            },
-        })
-        .collect())
+    match state.dm_summary_pages(peer_account_ids.clone()).await {
+        Ok(rows) => Ok(rows
+            .into_iter()
+            .map(|(peer_account_id, page)| match page {
+                Ok(page) => DmSummaryPageResponse {
+                    peer_account_id,
+                    page: Some(page),
+                    error_code: None,
+                },
+                Err(error) => DmSummaryPageResponse {
+                    peer_account_id,
+                    page: None,
+                    error_code: Some(CommandError::from(error).code),
+                },
+            })
+            .collect()),
+        // The list's one unlock failed: every row reads the same code, as each peer's own
+        // failed unlock did before the list unlocked once.
+        Err(error) => {
+            let code = CommandError::from(error).code;
+            Ok(peer_account_ids
+                .into_iter()
+                .map(|peer_account_id| DmSummaryPageResponse {
+                    peer_account_id,
+                    page: None,
+                    error_code: Some(code),
+                })
+                .collect())
+        }
+    }
 }
 
 /// P-FORWARD-COMPAT slice 3: the DMs of a conversation this build parked,
@@ -1813,7 +1850,7 @@ pub async fn remove_devices(
         Ok((response, follow_up)) => {
             emit_revision(&app, response.revision());
             let background = app.clone();
-            tauri::async_runtime::spawn(async move {
+            crate::crash_capture::spawn_logged(async move {
                 let state = background.state::<DesktopState>();
                 let revision = state.finish_device_removal(follow_up).await;
                 emit_revision(&background, revision);
@@ -2043,13 +2080,29 @@ pub(crate) fn emit_failed(app: &AppHandle, state: &DesktopState) {
     crate::invalidation::emit_full_if_moved(app, state.revision());
 }
 
+/// The bytes a JSON invoke body carries as standard base64 in its string field `field`,
+/// when the webview cannot send a raw body. `None` when the field is missing, is no
+/// string, is longer than `max_bytes` allows, or is not base64.
+pub(crate) fn json_body_bytes(
+    body: &serde_json::Value,
+    field: &str,
+    max_bytes: usize,
+) -> Option<Vec<u8>> {
+    let text = body.get(field)?.as_str()?;
+    if text.len() > max_bytes.div_ceil(3) * 4 {
+        return None;
+    }
+    data_encoding::BASE64.decode(text.as_bytes()).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU16;
 
     use super::{
         CommandError, DesktopStateError, FriendPacketRejectionDiagnostic, NetworkDiagnostic,
-        delivery_retry_diagnostic, get_desktop_build_provenance, network_route_diagnostic,
+        delivery_retry_diagnostic, get_desktop_build_provenance, json_body_bytes,
+        network_route_diagnostic,
     };
 
     #[test]
@@ -2179,6 +2232,8 @@ mod tests {
                     transport: hub_app::AttachmentTransferTransport::Relay,
                     rtt_ms: Some(40),
                     mean_range_ms: 125,
+                    retries: 1,
+                    stalls: 0,
                     complete: true,
                 },
             )],
@@ -2231,6 +2286,8 @@ mod tests {
                 "transport": "relay",
                 "rttMs": 40,
                 "meanRangeMs": 125,
+                "retries": 1,
+                "stalls": 0,
                 "complete": true,
             }])
         );
@@ -2536,6 +2593,33 @@ mod tests {
             }))
             .unwrap(),
             serde_json::json!({ "code": "relay_unreachable", "entry": 2 })
+        );
+    }
+
+    #[test]
+    fn json_body_bytes_reads_one_base64_string_and_refuses_anything_else() {
+        let encoded = data_encoding::BASE64.encode(b"frame bytes");
+        assert_eq!(
+            json_body_bytes(&serde_json::json!({ "frame": encoded }), "frame", 64),
+            Some(b"frame bytes".to_vec())
+        );
+        assert_eq!(
+            json_body_bytes(&serde_json::json!({ "piece": encoded }), "frame", 64),
+            None
+        );
+        assert_eq!(
+            json_body_bytes(&serde_json::json!({ "frame": 7 }), "frame", 64),
+            None
+        );
+        assert_eq!(
+            json_body_bytes(&serde_json::json!({ "frame": "not base64!" }), "frame", 64),
+            None
+        );
+        // One byte over the limit: the text length check refuses before decoding.
+        let over = data_encoding::BASE64.encode(&[0_u8; 49]);
+        assert_eq!(
+            json_body_bytes(&serde_json::json!({ "frame": over }), "frame", 48),
+            None
         );
     }
 }

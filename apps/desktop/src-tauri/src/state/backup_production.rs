@@ -10,9 +10,11 @@
 //! (the app password's open root, or the platform key store), only for an account with a
 //! trusted buddy, and only when the account evidence or those settings changed since the last
 //! backup -- or a day passed. A locked root leaves the status "waiting for unlock".
+use hub_core::sync::LockExt;
 use std::{
+    path::Path,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -32,6 +34,24 @@ pub(crate) const PRODUCTION_INTERVAL: Duration = Duration::from_secs(24 * 60 * 6
 
 fn error(code: &'static str) -> Error {
     Error { code }
+}
+
+/// Writes the one setting this module owns through its durable settings writer.
+fn save_backup_settings(data_dir: &Path, enabled: bool) -> std::io::Result<()> {
+    write_settings_file(
+        &data_dir.join(SETTINGS_FILE),
+        &BackupSettingsFile {
+            protect_trusted_friends: enabled,
+        },
+    )
+}
+
+/// Imports a salvaged backup setting through this owner's typed reader and writer.
+pub(super) fn import_backup_settings(data_dir: &Path, from: &Path) -> bool {
+    let Ok(Some(settings)) = read_settings_file::<BackupSettingsFile>(from) else {
+        return false;
+    };
+    save_backup_settings(data_dir, settings.protect_trusted_friends).is_ok()
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -77,15 +97,32 @@ impl DesktopState {
 
     pub(crate) async fn set_backup_friends_enabled(&self, enabled: bool) -> Result<(), Error> {
         let _operation = self.operations.write().await;
-        write_settings_file(
-            &self.app.store().data_dir().join(SETTINGS_FILE),
-            &BackupSettingsFile {
-                protect_trusted_friends: enabled,
-            },
-        )
-        .map_err(|_| error("backup_setting_unavailable"))?;
+        save_backup_settings(self.app.store().data_dir(), enabled)
+            .map_err(|_| error("backup_setting_unavailable"))?;
         self.backup_production.wake.notify_one();
         Ok(())
+    }
+
+    /// Imports the webview's salvaged export preferences through the typed reader, the same
+    /// bounds and account binding the live writer uses; whether it did.
+    pub(super) fn import_backup_preferences_salvaged(&self, from: &Path) -> bool {
+        let Ok(Some(input)) = read_settings_file::<AccountExportInput>(from) else {
+            return false;
+        };
+        let Ok(StartupAccount::Ready(identity)) = self.ready_account() else {
+            return false;
+        };
+        if input.account_id() != encode_id(identity.account_id().as_bytes())
+            || input.validate_bounds().is_err()
+        {
+            return false;
+        }
+        if write_settings_file(&self.app.store().data_dir().join(PREFERENCES_FILE), &input).is_err()
+        {
+            return false;
+        }
+        self.backup_production.wake.notify_one();
+        true
     }
 
     /// Keeps the webview's latest settings documents for background production.
@@ -158,8 +195,7 @@ impl DesktopState {
         let due = self
             .backup_production
             .last
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .lock_unpoisoned()
             .as_ref()
             .is_none_or(|last| {
                 last.evidence_revision != evidence_revision
@@ -187,11 +223,7 @@ impl DesktopState {
         if produced.is_err() {
             return false;
         }
-        *self
-            .backup_production
-            .last
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(Produced {
+        *self.backup_production.last.lock_unpoisoned() = Some(Produced {
             evidence_revision,
             preferences,
             at: Instant::now(),
