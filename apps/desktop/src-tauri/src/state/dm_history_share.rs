@@ -61,7 +61,7 @@ impl DesktopState {
             .store()
             .dm_history_share_outgoing(account, peer)
             .map_err(|_| DesktopStateError::StateUnavailable)?
-            .map(|row| outgoing_dto(&row));
+            .map(|row| outgoing_dto(&row, now));
         let incoming = self
             .app
             .store()
@@ -120,8 +120,9 @@ impl DesktopState {
             device.lock();
             row
         };
+        let now = Self::share_now_ms()?;
         result
-            .map(|row| outgoing_dto(&row))
+            .map(|row| outgoing_dto(&row, now))
             .map_err(share_state_error)
     }
 
@@ -199,11 +200,11 @@ impl DesktopState {
     }
 }
 
-fn outgoing_dto(row: &hub_store::OutgoingShare) -> DmHistoryShareOutgoing {
+fn outgoing_dto(row: &hub_store::OutgoingShare, now_ms: u64) -> DmHistoryShareOutgoing {
     DmHistoryShareOutgoing {
         request_id: data_encoding::HEXLOWER.encode(&row.request_id),
         days: row.days,
-        state: match row.state {
+        state: match share::outgoing_state_at(row, now_ms) {
             hub_store::OutgoingShareState::Asked => "asked",
             hub_store::OutgoingShareState::Getting => "getting",
             hub_store::OutgoingShareState::Done => "done",

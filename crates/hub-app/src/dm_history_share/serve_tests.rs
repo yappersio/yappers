@@ -1713,6 +1713,67 @@ async fn a_decline_writes_its_row_and_decision_together() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unanswered_ask_expires_after_seven_days_and_no_longer_refuses() {
+    let requester = account(REQUESTER_WORDS, &[61]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[62]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let now = now_ms();
+    let old_id = [0x8d; 16];
+    requester
+        .app
+        .store()
+        .put_dm_history_share_outgoing(&OutgoingShare {
+            account_id: requester.account,
+            peer_account_id: friend.account,
+            request_id: old_id,
+            days: 7,
+            asked_at_ms: now.saturating_sub(super::ASK_LIFETIME_MS + 1),
+            state: OutgoingShareState::Asked,
+            grant: None,
+            server_device_id: None,
+            cursor: None,
+            imported: 0,
+            estimate: None,
+        })
+        .unwrap();
+    let old = requester
+        .app
+        .store()
+        .dm_history_share_outgoing(requester.account, friend.account)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        super::outgoing_state_at(&old, now),
+        OutgoingShareState::Expired
+    );
+
+    let new = super::ask(
+        &requester.app,
+        &requester.device,
+        requester.account,
+        friend.account,
+        7,
+        now,
+        &mut PatternEntropy(0x71),
+    )
+    .unwrap();
+    assert_eq!(new.state, OutgoingShareState::Asked);
+    assert_ne!(new.request_id, old_id);
+
+    let error = super::ask(
+        &requester.app,
+        &requester.device,
+        requester.account,
+        friend.account,
+        7,
+        now + 1,
+        &mut PatternEntropy(0x72),
+    )
+    .unwrap_err();
+    assert!(matches!(error, super::DmHistoryShareError::Pending));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unknown_odd_frame_is_answered_unsupported() {
     let requester = account(REQUESTER_WORDS, &[22]).await.pop().unwrap();
     let friend = account(FRIEND_WORDS, &[32]).await.pop().unwrap();

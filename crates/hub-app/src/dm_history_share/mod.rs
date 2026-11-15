@@ -73,6 +73,19 @@ pub fn prompt_is_live(row: &IncomingShare, now_ms: u64) -> bool {
         && now_ms < row.received_at_ms.saturating_add(PROMPT_LIFETIME_MS)
 }
 
+/// The state a stored outgoing row reads as now: an unanswered ask expires after
+/// [`ASK_LIFETIME_MS`] even though its row still says `asked`.
+#[must_use]
+pub fn outgoing_state_at(row: &OutgoingShare, now_ms: u64) -> OutgoingShareState {
+    if row.state == OutgoingShareState::Asked
+        && now_ms >= row.asked_at_ms.saturating_add(ASK_LIFETIME_MS)
+    {
+        OutgoingShareState::Expired
+    } else {
+        row.state
+    }
+}
+
 /// Applies a decoded friend request that already passed the accepted-contact gates.
 pub(crate) fn receive_request(
     app: &HubApp,
@@ -212,7 +225,7 @@ pub fn ask(
         .store()
         .dm_history_share_outgoing(local_account, peer_account)?
         && matches!(
-            row.state,
+            outgoing_state_at(&row, now_ms),
             OutgoingShareState::Asked | OutgoingShareState::Getting
         )
     {
