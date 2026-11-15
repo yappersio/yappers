@@ -62,6 +62,7 @@ mod attachment_swarm;
 mod attachment_thumbnail;
 mod audio_control_authoring;
 mod audio_runtime;
+mod background_transfer;
 mod backoff;
 mod biometric_unlock;
 mod clean_image;
@@ -654,6 +655,11 @@ pub struct HubApp {
     mailbox_acquisition: mailbox::acquisition::AcquisitionCoordinator,
     mailbox_control: mailbox::requests::ControlCoordinator,
     mailbox_foreground: std::sync::atomic::AtomicBool,
+    /// A phone app is suspended: the Space session runtime keeps the reduced background
+    /// profile until it resumes.
+    mobile_background: std::sync::atomic::AtomicBool,
+    /// FT-08: the background window holding the phone's running file transfers.
+    background_transfers: Arc<background_transfer::BackgroundTransfers>,
     #[cfg(test)]
     request_admission_preparations: std::sync::atomic::AtomicUsize,
     mailbox_request_sender: mailbox::requests::RequestSendCoordinator,
@@ -1017,6 +1023,8 @@ impl HubApp {
             mailbox_catalog: Mutex::new(Default::default()),
             mailbox_resources,
             mailbox_foreground: std::sync::atomic::AtomicBool::new(true),
+            mobile_background: std::sync::atomic::AtomicBool::new(false),
+            background_transfers: Arc::new(background_transfer::BackgroundTransfers::default()),
             #[cfg(test)]
             request_admission_preparations: std::sync::atomic::AtomicUsize::new(0),
             mailbox_control: mailbox::requests::ControlCoordinator::new(
@@ -1934,6 +1942,67 @@ impl HubApp {
     #[must_use]
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    /// A phone app's window went away or came back. While it is away the Space session
+    /// runtime keeps the reduced profile (NM-12/P-12): no Space on screen, a small session
+    /// budget, no visits and the slowest round interval. Calls and transfers keep their
+    /// sessions.
+    pub fn set_mobile_background(&self, background: bool) {
+        if self
+            .mobile_background
+            .swap(background, std::sync::atomic::Ordering::AcqRel)
+            != background
+        {
+            self.scoped_room_runtime.mobile_background_changed();
+        }
+    }
+
+    /// Whether a phone app is suspended (see [`Self::set_mobile_background`]).
+    #[must_use]
+    pub fn mobile_background(&self) -> bool {
+        self.mobile_background
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// FT-08: counts one file transfer running until the returned guard drops, holding the
+    /// platform's background window while it does.
+    #[must_use]
+    pub fn begin_attachment_transfer(&self) -> background_transfer::BackgroundTransfer<'_> {
+        self.background_transfers.begin()
+    }
+
+    /// Installs the platform's background-task assertion (iOS only; the desktop host calls
+    /// this). `true` begins the window, `false` ends it.
+    pub fn set_attachment_transfer_assertion(
+        &self,
+        assertion: impl Fn(bool) + Send + Sync + 'static,
+    ) {
+        self.background_transfers.set_assertion(Arc::new(assertion));
+    }
+
+    /// The system took the background window back: running transfers stop and keep their
+    /// verified bytes; their retries wait until [`Self::resume_attachment_transfers`].
+    pub fn pause_attachment_transfers(&self) {
+        self.background_transfers.pause();
+    }
+
+    /// The app is back: every transfer that was paused is due at once.
+    pub fn resume_attachment_transfers(&self) {
+        self.background_transfers.resume();
+        self.scoped_room_runtime
+            .attachment_retries()
+            .wake_where(tokio::time::Instant::now(), |_| true);
+    }
+
+    /// Whether a system expiry paused running transfers.
+    #[must_use]
+    pub fn attachment_transfers_paused(&self) -> bool {
+        self.background_transfers.is_paused()
+    }
+
+    pub(crate) fn background_transfers(&self) -> &Arc<background_transfer::BackgroundTransfers> {
+        &self.background_transfers
     }
 
     /// What a suspended app must not lose: writes the diagnostics held and puts every

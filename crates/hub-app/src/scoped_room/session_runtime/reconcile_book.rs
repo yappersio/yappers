@@ -64,6 +64,13 @@ impl RoomWork {
     pub(super) fn audit_after_lag(&mut self) {
         self.overflow_audit = true;
     }
+    /// Marks every known Space for the next pass: a budget profile change must reach the
+    /// sessions of Spaces no other event named.
+    pub(super) fn mark_all(&mut self) {
+        for room in self.known.clone() {
+            self.mark(room);
+        }
+    }
     pub(super) fn take_pass(&mut self, audit: bool) -> (BTreeSet<RoomId>, usize) {
         let mut rooms = std::mem::take(&mut self.dirty);
         let overflow = std::mem::take(&mut self.overflow_audit);

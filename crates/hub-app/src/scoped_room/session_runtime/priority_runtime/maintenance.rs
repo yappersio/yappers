@@ -288,6 +288,7 @@ mod tests {
                 mirrored: false,
                 notification: NotificationPriority::All,
                 last_activity: Some(now),
+                call_active: false,
             },
         );
         priority.note_visit_end(key, true, now);
@@ -323,6 +324,7 @@ mod tests {
                 mirrored: false,
                 notification: NotificationPriority::All,
                 last_activity: Some(now),
+                call_active: false,
             },
         );
         priority.maintenance_dirty.insert(room);

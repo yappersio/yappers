@@ -802,3 +802,33 @@ private func topController() -> UIViewController? {
   while let shown = current?.presentedViewController { current = shown }
   return current
 }
+
+// FT-08: one background-task assertion covers every running file transfer. Rust starts it
+// with the first transfer and ends it with the last; if iOS takes the time back first, the
+// expiry handler tells Rust to pause the transfers before the process is suspended.
+@_silgen_name("hub_ios_background_transfer_expired")
+private func hubIOSBackgroundTransferExpired()
+
+private enum IOSBackgroundTransfers {
+  static var task: UIBackgroundTaskIdentifier = .invalid
+}
+
+@_cdecl("hub_ios_set_transfer_assertion")
+func hubIOSSetTransferAssertion(_ active: UInt8) {
+  DispatchQueue.main.async {
+    if active == 0 {
+      let task = IOSBackgroundTransfers.task
+      guard task != .invalid else { return }
+      IOSBackgroundTransfers.task = .invalid
+      UIApplication.shared.endBackgroundTask(task)
+      return
+    }
+    guard IOSBackgroundTransfers.task == .invalid else { return }
+    IOSBackgroundTransfers.task = UIApplication.shared.beginBackgroundTask(withName: "hub.transfer") {
+      let task = IOSBackgroundTransfers.task
+      IOSBackgroundTransfers.task = .invalid
+      if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
+      hubIOSBackgroundTransferExpired()
+    }
+  }
+}
