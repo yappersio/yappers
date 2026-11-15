@@ -1101,25 +1101,6 @@ async fn a_camera_main_viewer_never_offers_relay_places() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_serving_control_moves_the_viewer_to_the_new_encoding() {
-    let mut hub = hub();
-    let root = ControlsOnly::new(2);
-    hub.link_up(2, root.clone(), false);
-    let _events = watch(&mut hub, &root);
-    hub.focus_on((root.peer.peer, TRACK), |hub| {
-        hub.viewer_serving(StreamServing {
-            generation: 7,
-            encoding: Some(1),
-            reason: StreamServing::UPLOAD,
-            ext: Default::default(),
-        });
-        Ok(())
-    });
-    let viewer = hub.subscriptions.get(&(root.peer.peer, TRACK)).unwrap();
-    assert_eq!(viewer.encoding, 1, "the viewer follows the publisher");
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_joining_viewer_of_a_large_audience_waits_for_the_next_keyframe() {
     use super::super::{
         ShareFrameRate, ShareQuality, ShareResolution, ShareSettings, StreamSettings,

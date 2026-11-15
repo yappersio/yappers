@@ -237,6 +237,18 @@ impl ReorderBuffer {
         self.max_bytes = bytes;
     }
 
+    /// Forgets the encoding watched before: its frames, its decoded chain and
+    /// the sequences it numbered. The next keyframe of the new encoding
+    /// starts the watch again.
+    pub(super) fn reset(&mut self) {
+        self.waiting_keyframe = true;
+        self.buffered.clear();
+        self.bytes = 0;
+        self.gap_since = None;
+        self.decoded.clear();
+        self.newest = None;
+    }
+
     /// When the current gap is given up, if one is open.
     pub(super) fn gap_deadline(&self) -> Option<Instant> {
         self.gap_since.map(|since| since + GAP_WAIT)

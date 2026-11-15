@@ -95,7 +95,8 @@ pub(super) struct Viewer {
     last_placement: Option<Option<StreamPeer>>,
     pub(super) reorder: ReorderBuffer,
     /// Only the declared share codecs enter this map. Sound has its own
-    /// sequence space; parent/key changes do not reset origins.
+    /// sequence space; parent/key changes do not reset origins, an encoding
+    /// change does.
     origins: BTreeMap<u16, OriginWindow>,
     /// The children this device relays the publication to.
     pub(super) children: BTreeSet<StreamPeer>,
@@ -202,6 +203,21 @@ impl Viewer {
                 ext: StreamSubscribeExtensions::default(),
             },
         }
+    }
+
+    /// Serves `encoding` from now on. Each encoding numbers its frames from
+    /// zero, so the old encoding's origin window, progress and reorder state
+    /// say nothing about the new one; its first keyframe starts it.
+    fn change_encoding(&mut self, encoding: u8) {
+        self.encoding = encoding;
+        // The new encoding may relay where the old one did not: a camera's
+        // main never does. Report capacity again.
+        self.capacity_sent = None;
+        self.origins.clear();
+        self.highest_received = None;
+        self.progress = None;
+        self.reorder.reset();
+        self.emit(ViewerEvent::Notice(ViewerNotice::CatchingUp));
     }
 
     /// The stream's bitrate as received: the busiest of the last whole
@@ -1031,15 +1047,7 @@ impl ShareHub {
             "screen share: the publisher lowered this subscription"
         );
         match serving.encoding {
-            Some(encoding) if encoding != viewer.encoding => {
-                viewer.encoding = encoding;
-                // The new encoding may relay where the old one did not: a
-                // camera's main never does. Report capacity again.
-                viewer.capacity_sent = None;
-                let mut step = Reordered::default();
-                viewer.reorder.skip_to_keyframe(&mut step);
-                viewer.emit(ViewerEvent::Notice(ViewerNotice::CatchingUp));
-            }
+            Some(encoding) if encoding != viewer.encoding => viewer.change_encoding(encoding),
             None => {
                 viewer.video = false;
                 let mut step = Reordered::default();

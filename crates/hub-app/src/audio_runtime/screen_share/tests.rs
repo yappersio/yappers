@@ -151,6 +151,31 @@ fn camera_settings(low: bool) -> ShareSettings {
     settings
 }
 
+/// Pushes `count` camera frames of `encoding`, one every millisecond, with a
+/// keyframe where `keyframe` says the sequence is one.
+async fn push_camera_frames(
+    node: &Node,
+    encoding: u8,
+    first: u64,
+    count: u64,
+    payload: u8,
+    keyframe: impl Fn(u64) -> bool,
+) {
+    for sequence in first..first + count {
+        let frame = EncodedVideoFrame {
+            track: TrackKind::CAMERA,
+            encoding,
+            temporal: 0,
+            keyframe: keyframe(sequence),
+            capture_timestamp_us: sequence,
+            codec: AudioCodecProfile::H264_ANNEXB,
+            payload: vec![payload; 1_000],
+        };
+        let _ = node.runtime.push_frame(frame).expect("the camera is live");
+        sleep(Duration::from_millis(1)).await;
+    }
+}
+
 fn both() -> VideoDecoders {
     VideoDecoders::H264_ANNEXB | VideoDecoders::VP8
 }
@@ -245,6 +270,13 @@ impl MemoryEnd {
     /// Every stream control this end sent, in order.
     fn sent_controls(&self) -> Vec<StreamControl> {
         lock(&self.sent).clone()
+    }
+
+    /// Sends `control` into the peer's hub, as this end's link would.
+    fn deliver(&self, control: StreamControl) {
+        if let Sink::Hub(inbox) = &*lock(&self.sink) {
+            inbox.deliver(control);
+        }
     }
 
     /// Sends this end's frame streams over a long path of `one_way` delay.
@@ -812,6 +844,17 @@ async fn next_frame(watch: &mut WatchSession) -> ViewerFrame {
     }
 }
 
+/// Waits until `watch` hears it is catching up on another encoding.
+async fn catching_up(watch: &mut WatchSession) {
+    loop {
+        match next_event(watch).await {
+            ViewerEvent::Notice(ViewerNotice::CatchingUp) => return,
+            ViewerEvent::Ended(end) => panic!("the watch ended: {end:?}"),
+            _ => {}
+        }
+    }
+}
+
 /// The next keyframe `watch` decodes after `sequence`.
 async fn keyframe_after(watch: &mut WatchSession, sequence: u64) -> ViewerFrame {
     loop {
@@ -1085,6 +1128,91 @@ async fn a_camera_without_low_serves_one_viewer_below_the_main_bitrate() {
                 StreamControl::Serving { serving, .. } if serving.encoding == Some(1)
             )),
         "the only viewer gets main"
+    );
+}
+
+fn camera_subscribe(encoding: u8) -> StreamControl {
+    StreamControl::Subscribe {
+        track: TrackKind::CAMERA,
+        request: StreamSubscribe {
+            encoding: Some(encoding),
+            max_temporal: 0,
+            decoders: both(),
+            max_height: 0,
+            ext: StreamSubscribeExtensions::default(),
+        },
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_encoding_switch_resets_the_viewers_origin_window_and_reorder_state() {
+    let sharer = Node::new(0, relay(WIDE_UPLOAD));
+    let viewer = Node::new(1, relay(WIDE_UPLOAD));
+    connect(&sharer, &viewer);
+    let share = sharer
+        .runtime
+        .start(camera_settings(true))
+        .await
+        .expect("the camera starts");
+    let _events = share.events;
+    let mut watch = viewer.watch_track(&sharer, TrackKind::CAMERA).await;
+    assert!(matches!(next_event(&mut watch).await, ViewerEvent::Info(_)));
+    until_state(&sharer, |state| {
+        state
+            .live
+            .get(&TrackKind::CAMERA)
+            .is_some_and(|live| live.viewers.len() == 1)
+    })
+    .await;
+
+    // Main runs to sequence 500 while the viewer watches it.
+    let mut latest = 0;
+    tokio::join!(
+        push_camera_frames(&sharer, 0, 0, 500, 0x11, |sequence| {
+            sequence.is_multiple_of(30)
+        }),
+        async {
+            while latest < 499 {
+                latest = next_frame(&mut watch).await.sequence;
+            }
+        }
+    );
+
+    // Low runs to sequence 200 on the publisher, which serves none of it yet.
+    push_camera_frames(&sharer, 1, 0, 200, 0x22, |sequence| {
+        sequence.is_multiple_of(30)
+    })
+    .await;
+    viewer.end_to(&sharer).deliver(camera_subscribe(1));
+    catching_up(&mut watch).await;
+
+    // The first low keyframe and its followers reach the viewer, though low
+    // numbers its frames from zero again.
+    tokio::join!(
+        push_camera_frames(&sharer, 1, 200, 30, 0x22, |sequence| sequence == 200),
+        async {
+            let first = next_frame(&mut watch).await;
+            assert_eq!(first.sequence, 200);
+            assert!(first.keyframe);
+            in_order(&mut watch, 10).await;
+            let mut latest = 210;
+            while latest < 229 {
+                latest = next_frame(&mut watch).await.sequence;
+            }
+        }
+    );
+
+    // And back to main, which numbers its frames from 500, not from low's.
+    viewer.end_to(&sharer).deliver(camera_subscribe(0));
+    catching_up(&mut watch).await;
+    tokio::join!(
+        push_camera_frames(&sharer, 0, 500, 30, 0x11, |sequence| sequence == 500),
+        async {
+            let first = next_frame(&mut watch).await;
+            assert_eq!(first.sequence, 500);
+            assert!(first.keyframe);
+            in_order(&mut watch, 10).await;
+        }
     );
 }
 
