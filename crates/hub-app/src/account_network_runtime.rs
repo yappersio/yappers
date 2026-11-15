@@ -796,7 +796,10 @@ impl AccountNetworkRuntime {
             }
             None => {}
         }
-        if backgrounds.restore_service.is_none() {
+        // A local handoff leaves the restore service retrying its mailbox part. The account is
+        // already usable, so it still publishes its own route: without it a sibling cannot
+        // reach this device and the account documents never sync back.
+        {
             let mut route_publication = match RoutePublicationRuntime::spawn(
                 Arc::clone(&app),
                 server.endpoint().clone(),

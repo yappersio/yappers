@@ -55,13 +55,14 @@ fn adopt_sibling_routes(
     device: &DeviceKeyBundle,
     routes: &[reconcile::Route],
     now_ms: u64,
-) {
+) -> bool {
     let Ok(authority) = app.current_manifest_authority(account) else {
-        return;
+        return false;
     };
     let Ok(authority) = authority.governance().authority_snapshot() else {
-        return;
+        return false;
     };
+    let mut admitted = false;
     for remote in routes.iter().filter_map(|route| route.current.as_ref()) {
         let Some(snapshot) = remote.snapshot.as_ref() else {
             continue;
@@ -80,13 +81,17 @@ fn adopt_sibling_routes(
         let Some(route) = card.unsigned.route.as_ref() else {
             continue;
         };
-        if let Err(error) = app.store().device_routes().admit(&authority, route, now_ms) {
-            tracing::debug!(
-                ?error,
-                "mailbox authority: a sibling route was not admitted"
-            );
+        match app.store().device_routes().admit(&authority, route, now_ms) {
+            Ok(_) => admitted = true,
+            Err(error) => {
+                tracing::debug!(
+                    ?error,
+                    "mailbox authority: a sibling route was not admitted"
+                );
+            }
         }
     }
+    admitted
 }
 
 /// Publishes a current manifest snapshot, preserving exact prefix/page bytes on retries.
@@ -204,8 +209,11 @@ pub(crate) async fn publish(
     // A device restored empty from the words knows its siblings only by endpoint id. The account
     // authority record names one sibling's verifiable card; admitting its signed route here lets
     // the normal account sync reach the device that still holds the account documents. Whichever
-    // device publishes first, the other reads that card before replacing the record.
-    adopt_sibling_routes(app, account, &device, &routes, now_ms);
+    // device publishes first, the other reads that card before replacing the record. The sync
+    // pass may already have run before this route existed, so wake it now.
+    if adopt_sibling_routes(app, account, &device, &routes, now_ms) {
+        app.wake_account_sync_from_sibling(account);
+    }
     report.stopped = resources
         .publication_stops
         .lock()

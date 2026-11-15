@@ -73,10 +73,16 @@ async fn sibling_adopts_both_routes_and_pins_the_original_records_without_the_si
         .await
         .unwrap();
     service.lookup(node.endpoint());
+    let wakes = sibling.subscribe_account_sync_wakes();
+    let before_wake = *wakes.borrow();
     let report = turn(&sibling, &node).await;
     assert_eq!(report.published, 2);
     assert_eq!(report.authority_pages, 0);
     assert!(!report.authority_changed);
+    assert!(
+        *wakes.borrow() != before_wake,
+        "adopting the sibling's route must wake account sync"
+    );
     assert!(locator(&sibling) == original);
     let account = node.identity().account_id();
     let proof = crate::mailbox::send::materialize::authority_template(
