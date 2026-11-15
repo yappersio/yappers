@@ -127,6 +127,18 @@ export const messagesMessages: MessageCatalog["messages"] = {
   changeError: (code: string) => commandErrorMessage("tr", code, "messages.changeError"),
 
   reactionFailed: "Tepki değiştirilemedi",
+  pinMessage: "Mesajı sabitle",
+  unpinMessage: "Sabitlemeyi kaldır",
+  pinnedMarker: "Sabitlendi",
+  pinnedOpen: "Sabitlenen mesajlar",
+  pinnedClose: "Sabitlenen mesajları kapat",
+  pinnedEmpty: "Bu sohbette henüz sabitlenen mesaj yok.",
+  pinnedLoading: "Sabitlenen mesajlar yükleniyor…",
+  pinnedErrorTitle: "Sabitlenenler yüklenemedi",
+  pinnedMore: "Daha fazla göster",
+  pinTimeline: (name: string) => `${name} bir mesajı sabitledi`,
+  pinFailed: "Mesaj sabitlenemedi",
+  unpinFailed: "Sabitleme kaldırılamadı",
   reactionQueued: "Tepki sıraya alındı",
   reactionError: (code: string) => commandErrorMessage("tr", code, "messages.reactionError"),
 

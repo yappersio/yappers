@@ -20,6 +20,14 @@ function emit(next: GroupData) { value = next; for (const listener of listeners)
 export function groupDataSnapshot(): GroupData { return value; }
 export function subscribeGroupData(listener: () => void): () => void { listeners.add(listener); return () => listeners.delete(listener); }
 export function refreshGroups(): void { requestRefresh?.(); }
+/** #173: drops a locked group's held preview and call snapshot; the group row itself stays. */
+export function purgeLockedGroupData(rooms: ReadonlySet<string>): void {
+  const previews = Object.fromEntries(Object.entries(value.previews).filter(([id]) => !rooms.has(id)));
+  const calls = Object.fromEntries(Object.entries(value.calls).filter(([id]) => !rooms.has(id)));
+  if (Object.keys(previews).length === Object.keys(value.previews).length &&
+      Object.keys(calls).length === Object.keys(value.calls).length) return;
+  emit({ ...value, previews, calls });
+}
 export function useGroups(account: string): GroupData { return useSyncExternalStore(subscribeGroupData, () => value.accountId === account ? value : EMPTY, () => EMPTY); }
 
 /** One account owner, with one outstanding read and one coalesced follow-up. */

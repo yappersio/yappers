@@ -89,6 +89,19 @@ export function createWorkspaceStore(getStorage: () => WorkspaceStorage = () => 
       return store.updateWorkspace(workspaceId, current => ({ ...structuredClone(template.workspace), id: current.id, name: current.name }));
     },
     removeTemplate(templateId: string) { return commit({ ...state.document, templates: state.document.templates.filter(item => item.id !== templateId) }); },
+    /** #173: closes every window whose conversation `forget` names, in every workspace. */
+    purgeSources(forget: (source: WorkspaceSource) => boolean): boolean {
+      let changed = false;
+      const workspaces = { ...state.document.workspaces };
+      for (const [id, workspace] of Object.entries(workspaces)) {
+        let next = workspace;
+        for (const window of Object.values(workspace.windows)) {
+          if (forget(window.source)) next = removeWindow(next, window.id);
+        }
+        if (next !== workspace) { workspaces[id] = next; changed = true; }
+      }
+      return changed && commit({ ...state.document, workspaces });
+    },
     retryWrite() {
       if (!state.accountId || !state.hydrated) return false;
       try { getStorage().setItem(workspaceStorageKey(state.accountId), JSON.stringify(state.document)); publish({ ...state, error: null }); return true; }

@@ -753,6 +753,13 @@ pub(crate) fn apply_retirement_in_write(
     {
         return Ok(RelationshipRetirementOutcome::NotRetirable);
     }
+    if retiring {
+        crate::dm_history_share::remove_dm_history_share_contact_in_write(
+            write,
+            prepared.local_account,
+            prepared.peer_account,
+        )?;
+    }
     if row.is_retired() == retiring {
         if retiring {
             let removed = remove_inbound_order_in_write(

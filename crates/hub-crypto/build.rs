@@ -7,7 +7,7 @@ fn main() {
         cc::Build::new()
             .file("src/vault/user_presence.m")
             .flag("-fobjc-arc")
-            .compile("hub_recovery_user_presence");
+            .compile("hub_user_presence");
         println!("cargo:rustc-link-lib=framework=LocalAuthentication");
         println!("cargo:rustc-link-lib=framework=Foundation");
     }

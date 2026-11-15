@@ -65,6 +65,7 @@ export function scopedMessage(
     pinned: false,
     blockedAuthor: false,
     replyTo: null,
+    mentionsMe: false,
     ...rest,
   };
 }
@@ -82,6 +83,7 @@ export function directMessage(
     admittedAtMs: 1_000_000,
     archiveSeq: String(counter),
     text: "hello",
+    mentionsMe: false,
     replyTo: null,
     attachments: [],
     ...overrides,

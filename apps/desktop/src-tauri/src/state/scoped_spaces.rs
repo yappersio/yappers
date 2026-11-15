@@ -13,8 +13,8 @@ use hub_app::{
     ScopedMessageContent, ScopedMessageCursor, ScopedMessageDelivery, ScopedMessagePageRequest,
     ScopedMessageReply, ScopedMessageReview, ScopedMessageView, ScopedProjectionError,
     ScopedReactionSummary, ScopedReadMarkerError, ScopedReplyState, ScopedRoomError,
-    ScopedSpaceMember, ScopedSpaceSummary, ScopedSyncingSpace, ScopedVoiceCallFull,
-    UnlockedLocalDevice,
+    ScopedSpaceMember, ScopedSpaceSummary, ScopedSyncingSpace, ScopedTextReference,
+    ScopedTextReferenceTarget, ScopedVoiceCallFull, UnlockedLocalDevice,
 };
 use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId};
 use hub_core::room_scoped_control::{
@@ -267,6 +267,8 @@ pub struct ScopedCreateChannelResponse {
 pub struct ScopedMessagePageResponse {
     messages: Vec<ScopedMessageDto>,
     next_cursor: Option<String>,
+    /// The group is locked and the Locked chats session is closed: the rows carry no content.
+    locked: bool,
     /// B5/P2: where an after-read starts from the newest message shown, with the channel's change
     /// counter. Sent when a newest-first page holds a message.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -318,6 +320,8 @@ pub struct ScopedMessagesAroundResponse {
     messages: Vec<ScopedMessageDto>,
     next_cursor: Option<String>,
     has_newer: bool,
+    /// The group is locked and the Locked chats session is closed: the rows carry no content.
+    locked: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -439,6 +443,74 @@ pub enum ScopedChannelType {
 /// text one (plan slice V9). `topic` is `null` while none is set, and
 /// `pinned_count` counts the messages this device shows as pinned (ADR 0055
 /// plan slices S41d and S42d); a deleted channel is never listed.
+/// #220: one reference the composer picked, in UTF-16 code units of `text`
+/// (what a JS string index is).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedTextReferenceInput {
+    start: u32,
+    end: u32,
+    kind: String,
+    id: String,
+}
+
+/// Converts the composer's UTF-16 spans to the byte spans the wire carries.
+/// A span that does not parse or does not lie on character boundaries is
+/// dropped; it never fails the send.
+pub(super) fn text_refs_for_caption(
+    text: &str,
+    references: Option<&[ScopedTextReferenceInput]>,
+) -> Vec<hub_core::channel_message_payload::TextRef> {
+    text_refs_from_input(text, references)
+}
+
+fn text_refs_from_input(
+    text: &str,
+    references: Option<&[ScopedTextReferenceInput]>,
+) -> Vec<hub_core::channel_message_payload::TextRef> {
+    let Some(references) = references else {
+        return Vec::new();
+    };
+    let units = text.encode_utf16().count();
+    let byte_at = |unit: u32| -> Option<usize> {
+        let unit = usize::try_from(unit).ok()?;
+        if unit > units {
+            return None;
+        }
+        if unit == 0 {
+            return Some(0);
+        }
+        let mut seen = 0;
+        for (byte, character) in text.char_indices() {
+            seen += character.len_utf16();
+            if seen >= unit {
+                return (seen == unit).then_some(byte + character.len_utf8());
+            }
+        }
+        None
+    };
+    references
+        .iter()
+        .filter_map(|reference| {
+            let start = byte_at(reference.start)?;
+            let end = byte_at(reference.end)?;
+            let target = match reference.kind.as_str() {
+                "channel" => hub_core::channel_message_payload::TextRefTarget::Channel(
+                    parse_scoped_channel_id(&reference.id).ok()?,
+                ),
+                "member" => hub_core::channel_message_payload::TextRefTarget::Member(
+                    super::parse_account_id(&reference.id).ok()?,
+                ),
+                "role" => hub_core::channel_message_payload::TextRefTarget::Role(
+                    parse_scoped_operation_id(&reference.id).ok()?,
+                ),
+                _ => return None,
+            };
+            Some(hub_core::channel_message_payload::TextRef { start, end, target })
+        })
+        .collect()
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScopedChannelSummaryDto {
@@ -453,6 +525,10 @@ struct ScopedChannelSummaryDto {
     /// The icon id shown before the channel's name (test round 1, T10);
     /// `None` for none.
     icon: Option<String>,
+    /// #214: the effective text channel a voice channel names as its chat,
+    /// sent only when it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_channel_id: Option<String>,
     pinned_count: u32,
 }
 
@@ -528,6 +604,27 @@ pub(super) struct ScopedMessageDto {
     review: Option<ScopedMessageReviewDto>,
     newcomer: bool,
     role_mention: bool,
+    /// This message mentions the local account: kept on a locked page so the notification
+    /// engine can still count it.
+    mentions_me: bool,
+    /// #220: the message's references, spans in UTF-16 units of the shown
+    /// text; omitted when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    references: Vec<ScopedTextReferenceDto>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedTextReferenceDto {
+    start: u32,
+    end: u32,
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    channel_type: Option<ScopedChannelType>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    named: Option<bool>,
 }
 
 /// Why a message waits for review (test round 1, T34):
@@ -599,6 +696,8 @@ enum ScopedMessageContentDto {
     ContentPending,
     Deleted,
     Malformed,
+    /// #173: the group is locked and the Locked chats session is closed.
+    Locked,
 }
 
 #[derive(Debug, Serialize)]
@@ -704,6 +803,9 @@ fn scoped_channel_summary_dto(summary: ScopedChannelSummary) -> ScopedChannelSum
         category_id: summary.category_id.map(|id| encode_id(id.as_bytes())),
         topic: summary.topic.map(|topic| topic.into_inner()),
         icon: summary.icon.map(|icon| icon.as_str().to_owned()),
+        chat_channel_id: summary
+            .chat_channel_id
+            .map(|channel_id| encode_id(channel_id.as_bytes())),
         pinned_count: summary.pinned_count,
     }
 }
@@ -734,7 +836,81 @@ pub(super) fn scoped_space_member_dto(member: ScopedSpaceMember) -> ScopedSpaceM
     }
 }
 
+/// Converts a byte span of `text` to UTF-16 code units, what the webview
+/// indexes a string by.
+fn utf16_span(text: &str, start: usize, end: usize) -> Option<(u32, u32)> {
+    if start > end
+        || end > text.len()
+        || !text.is_char_boundary(start)
+        || !text.is_char_boundary(end)
+    {
+        return None;
+    }
+    let units = |slice: &str| u32::try_from(slice.encode_utf16().count()).ok();
+    Some((units(&text[..start])?, units(&text[..end])?))
+}
+
+fn scoped_text_reference_dto(
+    text: &str,
+    reference: &ScopedTextReference,
+) -> Option<ScopedTextReferenceDto> {
+    let (start, end) = utf16_span(text, reference.start, reference.end)?;
+    let (kind, id, channel_type, named) = match &reference.target {
+        ScopedTextReferenceTarget::Channel {
+            channel_id,
+            channel_type,
+        } => (
+            "channel",
+            Some(encode_id(channel_id.as_bytes())),
+            Some(scoped_channel_type(*channel_type)),
+            None,
+        ),
+        ScopedTextReferenceTarget::UnknownChannel => ("unknownChannel", None, None, None),
+        ScopedTextReferenceTarget::Member { account_id, named } => (
+            "member",
+            Some(encode_id(account_id.as_bytes())),
+            None,
+            Some(*named),
+        ),
+        ScopedTextReferenceTarget::Role { role_id } => {
+            ("role", Some(encode_id(role_id.as_bytes())), None, None)
+        }
+        ScopedTextReferenceTarget::UnknownRole => ("unknownRole", None, None, None),
+    };
+    Some(ScopedTextReferenceDto {
+        start,
+        end,
+        kind,
+        id,
+        channel_type,
+        named,
+    })
+}
+
 pub(super) fn scoped_message_dto(view: ScopedMessageView) -> ScopedMessageDto {
+    let mentions_me = view.role_mention
+        || view.reply_to.as_ref().is_some_and(|reply| {
+            matches!(
+                &reply.state,
+                ScopedReplyState::Available {
+                    mentions_reader: true,
+                    ..
+                } | ScopedReplyState::Deleted {
+                    mentions_reader: true,
+                    ..
+                }
+            )
+        });
+    let references = match &view.content {
+        ScopedMessageContent::Available {
+            text: Some(text), ..
+        } => view
+            .references
+            .iter()
+            .filter_map(|reference| scoped_text_reference_dto(text, reference))
+            .collect(),
+        _ => Vec::new(),
+    };
     ScopedMessageDto {
         message_id: encode_id(view.message_id.as_bytes()),
         create_operation_id: encode_id(view.create_operation_id.as_bytes()),
@@ -756,6 +932,49 @@ pub(super) fn scoped_message_dto(view: ScopedMessageView) -> ScopedMessageDto {
         review: view.review.map(scoped_message_review_dto),
         newcomer: view.newcomer,
         role_mention: view.role_mention,
+        mentions_me,
+        references,
+    }
+}
+
+/// #173: the row of a locked group while the Locked chats session is closed: ids, author,
+/// times, delivery state and the host-computed mention stay; text, files, reactions, reply and
+/// review do not.
+fn scoped_message_locked_dto(view: ScopedMessageView, plain_mention: bool) -> ScopedMessageDto {
+    let mentions_me = plain_mention
+        || view.role_mention
+        || view.reply_to.as_ref().is_some_and(|reply| {
+            matches!(
+                &reply.state,
+                ScopedReplyState::Available {
+                    mentions_reader: true,
+                    ..
+                } | ScopedReplyState::Deleted {
+                    mentions_reader: true,
+                    ..
+                }
+            )
+        });
+    ScopedMessageDto {
+        message_id: encode_id(view.message_id.as_bytes()),
+        create_operation_id: encode_id(view.create_operation_id.as_bytes()),
+        author_account_id: encode_id(view.author_account_id.as_bytes()),
+        author_device_id: encode_id(view.author_device_id.as_bytes()),
+        created_at_ms: view.created_at_ms,
+        received_at_ms: view.received_at_ms,
+        edited: view.edited,
+        content: ScopedMessageContentDto::Locked,
+        delivery: view.delivery.map(scoped_message_delivery_dto),
+        reactions: Vec::new(),
+        pinned: false,
+        blocked_author: view.blocked_author,
+        reply_to: None,
+        review: None,
+        newcomer: view.newcomer,
+        role_mention: view.role_mention,
+        mentions_me,
+        // The locked page has no text, so it has no references to draw.
+        references: Vec::new(),
     }
 }
 
@@ -1096,6 +1315,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         }
         E::Pending { .. } => ScopedErrorKind::Busy,
         E::Rejected(_)
+        | E::InvalidVoiceChatTarget
         | E::NotInVoiceChannel
         | E::AccountBanned { .. }
         | E::RoleAlreadyAssigned { .. }
@@ -1606,6 +1826,7 @@ impl DesktopState {
         let mut trace = CommandTrace::start("channel_messages");
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let locked = self.chat_lock_blocks(hub_store::ChatLockTarget::room(room_id));
         let before = before
             .as_deref()
             .map(parse_scoped_message_cursor)
@@ -1650,6 +1871,7 @@ impl DesktopState {
             return Ok(ScopedMessagePageResponse {
                 messages: Vec::new(),
                 next_cursor: None,
+                locked,
                 after_cursor: None,
                 gap: true,
             });
@@ -1658,8 +1880,29 @@ impl DesktopState {
             trace.operation(newest.create_operation_id.as_bytes());
         }
         Ok(ScopedMessagePageResponse {
-            messages: page.messages.into_iter().map(scoped_message_dto).collect(),
+            messages: page
+                .messages
+                .into_iter()
+                .map(|message| {
+                    if locked {
+                        let plain_mention = self
+                            .app
+                            .scoped_rooms()
+                            .message_mentions_reader(
+                                room_id,
+                                channel_id,
+                                message.created_at_ms,
+                                message.create_operation_id,
+                            )
+                            .unwrap_or(false);
+                        scoped_message_locked_dto(message, plain_mention)
+                    } else {
+                        scoped_message_dto(message)
+                    }
+                })
+                .collect(),
             next_cursor: page.next_cursor.map(encode_scoped_message_cursor),
+            locked,
             after_cursor: page.after_cursor.map(encode_scoped_message_after_cursor),
             gap: false,
         })
@@ -1680,6 +1923,7 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let create_operation_id = parse_scoped_operation_id(&create_operation_id)?;
+        let locked = self.chat_lock_blocks(hub_store::ChatLockTarget::room(room_id));
         let device = self
             .bind_device_for_read(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -1700,10 +1944,27 @@ impl DesktopState {
                 .page
                 .messages
                 .into_iter()
-                .map(scoped_message_dto)
+                .map(|message| {
+                    if locked {
+                        let plain_mention = self
+                            .app
+                            .scoped_rooms()
+                            .message_mentions_reader(
+                                room_id,
+                                channel_id,
+                                message.created_at_ms,
+                                message.create_operation_id,
+                            )
+                            .unwrap_or(false);
+                        scoped_message_locked_dto(message, plain_mention)
+                    } else {
+                        scoped_message_dto(message)
+                    }
+                })
                 .collect(),
             next_cursor: around.page.next_cursor.map(encode_scoped_message_cursor),
             has_newer: around.has_newer,
+            locked,
         })
     }
 
@@ -1716,7 +1977,7 @@ impl DesktopState {
         channel_id: String,
         text: String,
     ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
-        self.scoped_send_text(space_id, channel_id, text, None, Vec::new())
+        self.scoped_send_text(space_id, channel_id, text, None, Vec::new(), None)
             .await
     }
 
@@ -1732,7 +1993,7 @@ impl DesktopState {
         text: String,
         reply_to: String,
     ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
-        self.scoped_send_text(space_id, channel_id, text, Some(reply_to), Vec::new())
+        self.scoped_send_text(space_id, channel_id, text, Some(reply_to), Vec::new(), None)
             .await
     }
 
@@ -1748,9 +2009,12 @@ impl DesktopState {
         text: String,
         reply_to: Option<String>,
         mentions: Vec<String>,
+        references: Option<Vec<ScopedTextReferenceInput>>,
     ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
-        self.scoped_send_text_for_request(space_id, channel_id, text, reply_to, mentions, None)
-            .await
+        self.scoped_send_text_for_request(
+            space_id, channel_id, text, reply_to, mentions, references, None,
+        )
+        .await
     }
 
     /// Sends text for the send request `request_id` of this
@@ -1758,6 +2022,7 @@ impl DesktopState {
     /// unsent row and keeps the message as its receipt in one write, and a
     /// request that committed already answers with its message and commits
     /// nothing (`ScopedRoomUseCases::send_text_completing_send`).
+    #[allow(clippy::too_many_arguments)]
     pub async fn scoped_send_text_for_request(
         &self,
         space_id: String,
@@ -1765,9 +2030,11 @@ impl DesktopState {
         text: String,
         reply_to: Option<String>,
         mentions: Vec<String>,
+        references: Option<Vec<ScopedTextReferenceInput>>,
         request_id: Option<String>,
     ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
         let mut trace = CommandTrace::start("send_message");
+        let refs = text_refs_from_input(&text, references.as_deref());
         let request_id = request_id
             .as_deref()
             .map(super::pending_sends::parse_send_request_id)
@@ -1801,15 +2068,8 @@ impl DesktopState {
             if let Some(request_id) = request_id {
                 return scoped
                     .send_text_completing_send(
-                        signing,
-                        room_id,
-                        channel_id,
-                        &text,
-                        &[],
-                        reply_to,
-                        &mentions,
-                        request_id,
-                        now,
+                        signing, room_id, channel_id, &text, &refs, reply_to, &mentions,
+                        request_id, now,
                     )
                     .map(|done| (done.sent, true));
             }
@@ -1817,10 +2077,10 @@ impl DesktopState {
             scoped.ensure_writer_lane(signing, room_id, channel_id, now)?;
             match reply_to {
                 Some(target) => scoped
-                    .send_reply(signing, room_id, channel_id, &text, target, now)
+                    .send_reply_with_refs(signing, room_id, channel_id, &text, &refs, target, now)
                     .map(|sent| (sent, false)),
                 None => scoped
-                    .send_text(signing, room_id, channel_id, &text, now)
+                    .send_text_with_refs(signing, room_id, channel_id, &text, &refs, now)
                     .map(|sent| (sent, false)),
             }
         });
@@ -1849,10 +2109,12 @@ impl DesktopState {
         channel_id: String,
         create_operation_id: String,
         text: String,
+        references: Option<Vec<ScopedTextReferenceInput>>,
     ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let create_operation_id = parse_scoped_operation_id(&create_operation_id)?;
+        let refs = text_refs_from_input(&text, references.as_deref());
         let now = now_ms()?;
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
@@ -1864,7 +2126,7 @@ impl DesktopState {
                 channel_id,
                 create_operation_id,
                 &text,
-                &[],
+                &refs,
                 now,
             )
         });
@@ -2260,6 +2522,61 @@ impl DesktopState {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn utf16_reference_spans_become_byte_spans() {
+        let channel = "a".repeat(64);
+        let text = "ş😀#chat";
+        let refs = super::text_refs_from_input(
+            text,
+            Some(&[super::ScopedTextReferenceInput {
+                start: 3,
+                end: 8,
+                kind: "channel".to_owned(),
+                id: channel,
+            }]),
+        );
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].start, "ş😀".len());
+        assert_eq!(refs[0].end, text.len());
+    }
+
+    #[test]
+    fn a_reference_that_does_not_convert_is_dropped_and_the_message_is_sent() {
+        let text = "plain";
+        for input in [
+            super::ScopedTextReferenceInput {
+                start: 0,
+                end: 99,
+                kind: "channel".to_owned(),
+                id: "a".repeat(64),
+            },
+            super::ScopedTextReferenceInput {
+                start: 0,
+                end: 5,
+                kind: "nonsense".to_owned(),
+                id: "a".repeat(64),
+            },
+        ] {
+            assert!(super::text_refs_from_input(text, Some(&[input])).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_shown_reference_is_returned_in_utf16_units() {
+        let text = "ş #chat";
+        let start = text.find('#').unwrap();
+        let reference = hub_app::ScopedTextReference {
+            start,
+            end: text.len(),
+            target: hub_app::ScopedTextReferenceTarget::Channel {
+                channel_id: RoomChannelId::from_bytes([2; 32]),
+                channel_type: hub_core::room_scoped_control::RoomChannelType::TEXT,
+            },
+        };
+        let dto = super::scoped_text_reference_dto(text, &reference).unwrap();
+        assert_eq!((dto.start, dto.end), (2, 7));
+    }
+
     use super::*;
 
     /// Mirrors the established `state/*` test-harness convention (see e.g.
@@ -2500,6 +2817,7 @@ mod tests {
                 channel_id.clone(),
                 create_operation_id.clone(),
                 "hello scoped, edited".to_owned(),
+                None,
             )
             .await
             .unwrap();
@@ -2858,6 +3176,7 @@ mod tests {
                 "createdAtMs",
                 "delivery",
                 "edited",
+                "mentionsMe",
                 "messageId",
                 "newcomer",
                 "pinned",
@@ -3246,6 +3565,7 @@ mod tests {
                 "createdAtMs",
                 "delivery",
                 "edited",
+                "mentionsMe",
                 "messageId",
                 "newcomer",
                 "pinned",
@@ -3256,6 +3576,57 @@ mod tests {
                 "roleMention",
             ]
         );
+    }
+
+    /// #173 test 3: a locked group page keeps ids, author, times, delivery state and the
+    /// host-computed mention, and none of the text, files, reply, reactions or review.
+    #[test]
+    fn a_locked_group_message_keeps_ids_and_mentions_but_no_content() {
+        use hub_core::ids::{DeviceId, RoomMessageId, RoomOperationId};
+
+        let mut view = ScopedMessageView {
+            message_id: RoomMessageId::from_bytes([1; 32]),
+            create_operation_id: RoomOperationId::from_bytes([2; 32]),
+            author_account_id: AccountId::from_bytes([3; 32]),
+            author_device_id: DeviceId::from_bytes([4; 32]),
+            created_at_ms: 0,
+            received_at_ms: Some(1),
+            content: ScopedMessageContent::Available {
+                text: Some("MARKER message".to_owned()),
+                attachments: Vec::new(),
+            },
+            edited: true,
+            delivery: None,
+            reactions: Vec::new(),
+            pinned: true,
+            blocked_author: false,
+            reply_to: Some(ScopedMessageReply {
+                target_operation_id: RoomOperationId::from_bytes([5; 32]),
+                state: ScopedReplyState::Available {
+                    author_account_id: AccountId::from_bytes([6; 32]),
+                    author_display_name: None,
+                    excerpt: "MARKER reply".to_owned(),
+                    has_attachments: true,
+                    mentions_reader: true,
+                },
+            }),
+            review: None,
+            newcomer: false,
+            role_mention: false,
+            references: Vec::new(),
+        };
+        let json = serde_json::to_value(scoped_message_locked_dto(view.clone(), false)).unwrap();
+        assert_eq!(json["content"]["kind"], "locked");
+        assert_eq!(json["mentionsMe"], true);
+        assert_eq!(json["edited"], true);
+        assert!(json["replyTo"].is_null());
+        assert_eq!(json["reactions"], serde_json::json!([]));
+        assert_eq!(json["pinned"], false);
+        assert!(!json.to_string().contains("MARKER"));
+        // The same row in normal mode keeps its content.
+        view.role_mention = false;
+        let shown = serde_json::to_value(scoped_message_dto(view)).unwrap();
+        assert!(shown.to_string().contains("MARKER message"));
     }
 
     /// Test round 1, T34: a message waiting for review carries why, and one
@@ -3654,7 +4025,8 @@ mod tests {
                     space_id,
                     channel_id,
                     "bad-operation-id".to_owned(),
-                    "x".to_owned()
+                    "x".to_owned(),
+                    None,
                 )
                 .await,
             Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))

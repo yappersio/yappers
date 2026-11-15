@@ -590,6 +590,8 @@ mod row {
     pub(super) const PERMISSION_SYNC: u8 = 41;
     /// ADR 0062 R3: one effective fix of a removed device's past.
     pub(super) const DEVICE_FIX: u8 = 42;
+    /// #214: the declared text chat of a voice channel, in its own row.
+    pub(super) const CHANNEL_CHAT: u8 = 43;
     pub(super) const CATEGORY_OVERRIDE: u8 = 23;
 }
 
@@ -878,6 +880,16 @@ impl GovernanceState {
                 entry = entry.id(archive.as_bytes());
             }
             push(entry);
+            // #214: the declared chat, a pure function of the records. The
+            // CHANNEL row above is unchanged, so a Space without a pairing
+            // keeps its root.
+            if let Some(chat) = settings.chat {
+                push(
+                    CheckpointEntry::new(row::CHANNEL_CHAT)
+                        .id(id)
+                        .id(chat.as_bytes()),
+                );
+            }
         }
         if let Some(placement) = self.placements.get(&channel) {
             let mut entry = CheckpointEntry::new(row::PLACEMENT)
@@ -2091,6 +2103,34 @@ impl GovernanceState {
         } else {
             ScopedVoiceStanding::Listen
         })
+    }
+
+    /// #214: the text channel that is `voice_channel_id`'s own chat for
+    /// `reader`, if any: the channel's declared chat, only while the
+    /// declaring channel is a live voice channel and the named channel is a
+    /// live text channel of this Space that `reader` reads. `None` when the
+    /// channel is not a voice channel, names none, or names a channel that
+    /// is unknown, archived, text-less or unreadable to `reader`.
+    #[must_use]
+    pub fn voice_chat(
+        &self,
+        reader: AccountId,
+        voice_channel_id: RoomChannelId,
+    ) -> Option<RoomChannelId> {
+        if self.is_archived() {
+            return None;
+        }
+        let voice = self.channel(voice_channel_id)?;
+        if voice.channel_type != RoomChannelType::VOICE || voice.archived.is_some() {
+            return None;
+        }
+        let chat = voice.chat?;
+        let text = self.channel(chat)?;
+        if text.channel_type != RoomChannelType::TEXT || text.archived.is_some() {
+            return None;
+        }
+        self.channel_access(reader, chat)?;
+        Some(chat)
     }
 
     /// Whether the account's typing signals in the text channel count now:

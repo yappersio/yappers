@@ -114,6 +114,7 @@ use std::{
 use hub_core::{
     friend_invite::FriendInvite,
     ids::{AccountId, RoomId, RoomOperationId},
+    room_member_profile_card::MemberInvite,
 };
 use hub_crypto::{
     DeviceKeyBundle, LOOKUP_TICKET_LIFETIME_MS, OsEntropy, PermanentCode, SHORT_CODE_CHARS,
@@ -174,19 +175,19 @@ const SHORT_CODE_RETRY_MAX: Duration = Duration::from_secs(60);
 /// pass, which gets the same again.
 const SHORT_CODE_RETRIES: u32 = 10;
 /// The file the kept codes live in, in the data directory.
-const BOOK_FILE: &str = "short-codes.v3";
+const BOOK_FILE: &str = "short-codes.v4";
 /// How long a friend code's records, once published, are taken as held by
 /// the registry when the code is asked for: the operator's pkarr relay keeps
 /// a record for days, so a code published within the last day is handed out
 /// at once instead of being published again.
 const FRIEND_CODE_HELD_FOR_MS: u64 = 24 * 60 * 60 * 1_000;
 /// The file the held friend codes are noted in, in the data directory.
-const HELD_FILE: &str = "short-codes-held.v1";
-const HELD_MAGIC: &[u8; 6] = b"hubsh1";
-/// The held-codes file: the magic, then for each friend code a flag, the
-/// fingerprint and when it was published.
-const HELD_BYTES: usize = HELD_MAGIC.len() + 2 * (1 + 32 + 8);
-const BOOK_MAGIC: &[u8; 6] = b"hubsc3";
+const HELD_FILE: &str = "short-codes-held.v2";
+const HELD_MAGIC: &[u8; 6] = b"hubsh2";
+/// The held-codes file: the magic, then for each friend code -- short,
+/// permanent and member -- a flag, the fingerprint and when it was published.
+const HELD_BYTES: usize = HELD_MAGIC.len() + 3 * (1 + 32 + 8);
+const BOOK_MAGIC: &[u8; 6] = b"hubsc4";
 /// A kept short code's bytes: the code, its secret and its expiry.
 const KEPT_SHORT_BYTES: usize = SHORT_CODE_CHARS + SHORT_CODE_SECRET_BYTES + 8;
 /// The largest kept-codes file: the magic, the publisher, the friend entry
@@ -196,6 +197,7 @@ const MAX_BOOK_BYTES: usize = BOOK_MAGIC.len()
     + 32
     + (1 + 2 + SHORT_CODE_MAX_TICKET_BYTES + 1 + SHORT_CODE_LABEL_BYTES)
     + (1 + SHORT_CODE_SECRET_BYTES)
+    + (1 + SHORT_CODE_SECRET_BYTES + 8)
     + (1 + KEPT_SHORT_BYTES)
     + 1
     + MAX_SPACE_CODES
@@ -243,8 +245,17 @@ struct FriendCodes {
     label: Option<String>,
     /// The permanent friend code's secret, if one is shared.
     permanent: Option<ShortCodeSecret>,
+    /// #150: the member code's secret and its last seal, if one is shared.
+    member: Option<MemberCode>,
     /// The short friend code, if one is shared.
     short: Option<KeptShort>,
+}
+
+/// #150: the member code's secret and when its ticket was last sealed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MemberCode {
+    secret: ShortCodeSecret,
+    sealed_at_ms: u64,
 }
 
 /// One Space code this device shares: a lookup code of this device's
@@ -318,15 +329,18 @@ pub(crate) enum FriendCodeForm {
     Short,
     /// The permanent friend code, `YAPPERS:...`.
     Permanent,
+    /// #150: the member code on this account's Space member cards.
+    Member,
 }
 
 impl FriendCodeForm {
-    const BOTH: [Self; 2] = [Self::Short, Self::Permanent];
+    const BOTH: [Self; 3] = [Self::Short, Self::Permanent, Self::Member];
 
     const fn index(self) -> usize {
         match self {
             Self::Short => 0,
             Self::Permanent => 1,
+            Self::Member => 2,
         }
     }
 }
@@ -355,12 +369,15 @@ pub(crate) struct ShortCodeState {
     book: Mutex<Option<ShortCodeBook>>,
     registry: Mutex<Option<Arc<dyn ShortCodeRegistry>>>,
     /// What the registry holds of each friend code, read from disk once.
-    held: Mutex<Option<[Option<HeldRecords>; 2]>>,
+    held: Mutex<Option<[Option<HeldRecords>; 3]>>,
     /// Held from reading the friend codes through publishing them to keeping
     /// what changed: one ask, rotation or pass at a time, so none writes back
     /// a copy another changed meanwhile; a second publish of the same code
     /// waits for the first and then finds it held.
     friend: tokio::sync::Mutex<()>,
+    /// #150: the Spaces whose departure already rotated the member code, so
+    /// one departure rotates it once while the Space stays known here.
+    departed: Mutex<std::collections::BTreeSet<RoomId>>,
     /// Retirements, forgotten Space codes and sealed tickets (`lifecycle`).
     lifecycle: Lifecycle,
 }
@@ -520,16 +537,31 @@ impl<'app> ShortCodes<'app> {
     ) -> Result<PermanentCode, ShortCodeUseError> {
         let _friend = self.app.short_code_state().friend.lock().await;
         let ticket_now = self.ticket_now(now_ms);
-        let retired = {
+        let (retired, retired_member) = {
             let book = self.book()?;
-            book.as_ref().and_then(|book| {
-                Some(Retirement::new(
-                    book.publisher.as_ref()?,
-                    book.friend.as_ref()?.permanent?,
-                    space_ticket_expiry(ticket_now),
-                ))
+            book.as_ref().map_or((None, None), |book| {
+                let permanent = book.friend.as_ref().and_then(|friend| {
+                    Some(Retirement::new(
+                        book.publisher.as_ref()?,
+                        friend.permanent?,
+                        space_ticket_expiry(ticket_now),
+                    ))
+                });
+                let member = book.friend.as_ref().and_then(|friend| {
+                    let member = friend.member?;
+                    let last_expiry = member
+                        .sealed_at_ms
+                        .saturating_add(LOOKUP_TICKET_LIFETIME_MS);
+                    Some(Retirement::new(
+                        book.publisher.as_ref()?,
+                        member.secret,
+                        last_expiry.max(space_ticket_expiry(ticket_now)),
+                    ))
+                });
+                (permanent, member)
             })
         };
+        let new_member = generate_code_secret(&mut OsEntropy)?;
         let (friend, publisher) = self
             .share_friend_locked(
                 registry,
@@ -538,18 +570,47 @@ impl<'app> ShortCodes<'app> {
                 FriendCodeForm::Permanent,
                 |friend, _| {
                     friend.permanent = Some(generate_code_secret(&mut OsEntropy)?);
+                    if friend.member.is_some() {
+                        friend.member = Some(MemberCode {
+                            secret: new_member,
+                            sealed_at_ms: 0,
+                        });
+                    }
                     Ok(())
                 },
             )
             .await?;
         let rotated = permanent_code(&publisher, &friend).ok_or(ShortCodeUseError::Storage)?;
-        // Only the rotated code is retired here, under the friend lock; the
+        // The new member code is published in the same action, so no card
+        // ever names a code the registry does not answer.
+        if friend.member.is_some() {
+            let work_bits = friend_account(&friend).map_or(0, |account| {
+                self.app.friend_request_work_to_publish(account)
+            });
+            self.publish_friend_form(
+                registry,
+                FriendCodeForm::Member,
+                &publisher,
+                &friend,
+                work_bits,
+                now_ms,
+                FRIEND_CODE_HELD_FOR_MS,
+                false,
+            )
+            .await?;
+        }
+        // Only the rotated codes are retired here, under the friend lock; the
         // rest of the queue waits for the pass.
-        if let Some(retired) = retired.filter(|retired| retired.code != rotated)
-            && let Err(error) = publish_retirement(registry, &publisher, &retired, ticket_now).await
+        for retired in retired
+            .filter(|retired| retired.code != rotated)
+            .into_iter()
+            .chain(retired_member)
         {
-            tracing::warn!(?error, "short codes: the rotated code was not retired yet");
-            self.update(|book| queue_retirements(book, [retired]))?;
+            if let Err(error) = publish_retirement(registry, &publisher, &retired, ticket_now).await
+            {
+                tracing::warn!(?error, "short codes: a rotated code was not retired yet");
+                self.update(|book| queue_retirements(book, [retired]))?;
+            }
         }
         Ok(rotated)
     }
@@ -573,6 +634,75 @@ impl<'app> ShortCodes<'app> {
         Ok(book
             .as_ref()
             .and_then(|book| permanent_code(book.publisher.as_ref()?, book.friend.as_ref()?)))
+    }
+
+    /// #150: the member invite this device would put on its cards, if it has
+    /// a member code sealed at least once. A synchronous book read.
+    pub fn current_member_invite(&self) -> Result<Option<MemberInvite>, ShortCodeUseError> {
+        let book = self.book()?;
+        let Some(book) = book.as_ref() else {
+            return Ok(None);
+        };
+        let (Some(publisher), Some(member)) = (
+            book.publisher.as_ref(),
+            book.friend.as_ref().and_then(|friend| friend.member),
+        ) else {
+            return Ok(None);
+        };
+        if member.sealed_at_ms == 0 {
+            return Ok(None);
+        }
+        let code = PermanentCode::bind(&publisher.public_key(), &member.secret);
+        Ok(Some(MemberInvite {
+            sealed_at_ms: member.sealed_at_ms,
+            code: *code.fingerprint(),
+        }))
+    }
+
+    /// #150: makes the member code when the account has a mailbox discovery
+    /// confirmed and is a member of at least one Space or group chat, and
+    /// keeps it unpublished for the pass to seal. `false` when one exists or
+    /// the account is not ready.
+    pub(crate) fn make_member_code(&self, _now_ms: u64) -> Result<bool, ShortCodeUseError> {
+        let Some(identity) = self
+            .app
+            .store()
+            .local_identity()
+            .map_err(|_| ShortCodeUseError::Storage)?
+        else {
+            return Ok(false);
+        };
+        let confirmed = self
+            .app
+            .store()
+            .mailbox()
+            .discovery_publication_confirmed(identity.account_id())
+            .unwrap_or(false);
+        if !confirmed
+            || self
+                .app
+                .store()
+                .room_scoped_known_rooms()
+                .map_err(|_| ShortCodeUseError::Storage)?
+                .is_empty()
+        {
+            return Ok(false);
+        }
+        let secret = generate_code_secret(&mut OsEntropy)?;
+        let mut made = false;
+        self.update(|book| {
+            if book.publisher.is_some()
+                && let Some(friend) = book.friend.as_mut()
+                && friend.member.is_none()
+            {
+                friend.member = Some(MemberCode {
+                    secret,
+                    sealed_at_ms: 0,
+                });
+                made = true;
+            }
+        })?;
+        Ok(made)
     }
 
     /// Makes `invite` and the owner's display name what the friend codes
@@ -617,6 +747,7 @@ impl<'app> ShortCodes<'app> {
             ticket: Vec::new(),
             label: None,
             permanent: None,
+            member: None,
             short: None,
         });
         let before = friend.clone();
@@ -649,6 +780,9 @@ impl<'app> ShortCodes<'app> {
                 current.label = kept.label;
                 if kept.permanent != before.permanent {
                     current.permanent = kept.permanent;
+                }
+                if kept.member != before.member {
+                    current.member = kept.member;
                 }
                 if kept.short != before.short {
                     current.short = kept.short;
@@ -739,6 +873,7 @@ impl<'app> ShortCodes<'app> {
                     ticket,
                     label,
                     permanent: None,
+                    member: None,
                     short: Some(short),
                 });
                 made = true;
@@ -771,7 +906,9 @@ impl<'app> ShortCodes<'app> {
             return Ok(false);
         };
         let held_for_ms = match form {
-            FriendCodeForm::Permanent if held_for_ms != 0 => held_for_ms.max(PERMANENT_HELD_FOR_MS),
+            FriendCodeForm::Permanent | FriendCodeForm::Member if held_for_ms != 0 => {
+                held_for_ms.max(PERMANENT_HELD_FOR_MS)
+            }
             _ => held_for_ms,
         };
         let held = self.held()[form.index()].is_some_and(|held| {
@@ -783,25 +920,48 @@ impl<'app> ShortCodes<'app> {
             // The very ticket sealed last must answer: its signed expiry and
             // its content; one this run did not seal is sealed anew.
             let overwritten = read_back
-                && form == FriendCodeForm::Permanent
-                && match permanent_code(publisher, friend) {
-                    Some(code) => {
-                        match self.app.short_code_state().lifecycle.friend_sealed(&code) {
-                            Some(sealed) => {
-                                !self
-                                    .reads_back(registry, &code, now_ms, |opened| {
-                                        opened.kind == ShortTicketKind::FriendInvite
-                                            && opened.expires_at_ms == Some(sealed)
-                                            && opened.ticket == friend.ticket
-                                            && opened.label == friend.label
-                                            && opened.friend_request_work_bits == work_bits
-                                    })
-                                    .await
+                && match form {
+                    FriendCodeForm::Permanent => match permanent_code(publisher, friend) {
+                        Some(code) => {
+                            match self.app.short_code_state().lifecycle.friend_sealed(&code) {
+                                Some(sealed) => {
+                                    !self
+                                        .reads_back(registry, &code, now_ms, |opened| {
+                                            opened.kind == ShortTicketKind::FriendInvite
+                                                && opened.expires_at_ms == Some(sealed)
+                                                && opened.ticket == friend.ticket
+                                                && opened.label == friend.label
+                                                && opened.friend_request_work_bits == work_bits
+                                        })
+                                        .await
+                                }
+                                None => true,
                             }
-                            None => true,
                         }
-                    }
-                    None => false,
+                        None => false,
+                    },
+                    FriendCodeForm::Member => match member_code(publisher, friend) {
+                        Some(code) => {
+                            let sealed = friend.member.map(|member| member.sealed_at_ms);
+                            match sealed.filter(|sealed| *sealed != 0) {
+                                Some(sealed) => {
+                                    let expiry = sealed.saturating_add(LOOKUP_TICKET_LIFETIME_MS);
+                                    !self
+                                        .reads_back(registry, &code, now_ms, |opened| {
+                                            opened.kind == ShortTicketKind::FriendInvite
+                                                && opened.expires_at_ms == Some(expiry)
+                                                && opened.ticket == friend.ticket
+                                                && opened.label == friend.label
+                                                && opened.friend_request_work_bits == work_bits
+                                        })
+                                        .await
+                                }
+                                None => true,
+                            }
+                        }
+                        None => false,
+                    },
+                    FriendCodeForm::Short => false,
                 };
             if !overwritten {
                 return Ok(false);
@@ -859,6 +1019,35 @@ impl<'app> ShortCodes<'app> {
                     .lifecycle
                     .note_friend_sealed(code, expiry);
             }
+            FriendCodeForm::Member => {
+                let (Some(code), Some(member)) = (member_code(publisher, friend), friend.member)
+                else {
+                    return Ok(false);
+                };
+                let ticket_now = self.ticket_now(now_ms);
+                let expiry = ticket_now.saturating_add(LOOKUP_TICKET_LIFETIME_MS);
+                let ticket = ShortTicket {
+                    expires_at_ms: Some(expiry),
+                    ..ticket
+                };
+                let chunks = seal_permanent_ticket(
+                    &code,
+                    &member.secret,
+                    publisher,
+                    &ticket,
+                    ticket_now,
+                    &mut OsEntropy,
+                )?;
+                publish_chunks(registry, |index| code.record_seed(index), &chunks).await?;
+                self.update(|book| {
+                    if let Some(current) = book.friend.as_mut()
+                        && let Some(current) = current.member.as_mut()
+                        && current.secret == member.secret
+                    {
+                        current.sealed_at_ms = ticket_now;
+                    }
+                })?;
+            }
         }
         self.note_held(
             form,
@@ -871,7 +1060,7 @@ impl<'app> ShortCodes<'app> {
     }
 
     /// What the registry holds of each friend code, as last noted.
-    fn held(&self) -> [Option<HeldRecords>; 2] {
+    fn held(&self) -> [Option<HeldRecords>; 3] {
         let mut held = self
             .app
             .short_code_state()
@@ -1324,16 +1513,71 @@ impl<'app> ShortCodes<'app> {
         let selected = |key: KeptKey| only.is_none_or(|keys| keys.contains(&key));
         let mut report = ShortCodeRepublishReport::default();
         let mut failed_keys = Vec::new();
-        let rooms: Vec<RoomId> = self.book()?.as_ref().map_or_else(Vec::new, |book| {
+        let mut rooms: Vec<RoomId> = self.book()?.as_ref().map_or_else(Vec::new, |book| {
             book.space.iter().map(|kept| kept.room_id).collect()
         });
+        rooms.extend(
+            self.app
+                .store()
+                .room_scoped_known_rooms()
+                .map_err(|_| ShortCodeUseError::Storage)?,
+        );
+        rooms.sort_unstable();
+        rooms.dedup();
         let departed: Vec<RoomId> = rooms
             .into_iter()
             .filter(|room_id| crate::scoped_room::departed_here(self.app, *room_id))
+            .filter(|room_id| {
+                self.app
+                    .short_code_state()
+                    .departed
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(*room_id)
+            })
             .collect();
         let closed_links = self.closed_join_links(now_ms)?;
         let lifecycle = &self.app.short_code_state().lifecycle;
         let ticket_now = self.ticket_now(now_ms);
+        // #150: leaving a Space or group chat rotates the member code, as
+        // everyone there held it.
+        if !departed.is_empty() {
+            let publisher = self
+                .book()?
+                .as_ref()
+                .and_then(|book| book.publisher.clone());
+            if let Some(publisher) = publisher {
+                let rotating = self
+                    .book()?
+                    .as_ref()
+                    .and_then(|book| book.friend.as_ref()?.member);
+                if let Some(old) = rotating {
+                    let secret = generate_code_secret(&mut OsEntropy)?;
+                    self.update(|book| {
+                        if let Some(friend) = book.friend.as_mut()
+                            && friend
+                                .member
+                                .is_some_and(|member| member.secret == old.secret)
+                        {
+                            friend.member = Some(MemberCode {
+                                secret,
+                                sealed_at_ms: 0,
+                            });
+                            queue_retirements(
+                                book,
+                                [Retirement::new(
+                                    &publisher,
+                                    old.secret,
+                                    old.sealed_at_ms
+                                        .saturating_add(LOOKUP_TICKET_LIFETIME_MS)
+                                        .max(space_ticket_expiry(ticket_now)),
+                                )],
+                            );
+                        }
+                    })?;
+                }
+            }
+        }
         let mut pruned = Vec::new();
         self.update(|book| {
             book.space.retain(|kept| {
@@ -1541,6 +1785,14 @@ fn permanent_code(publisher: &ShortCodePublisher, friend: &FriendCodes) -> Optio
     ))
 }
 
+/// #150: the member code `friend`'s secret names under `publisher`.
+fn member_code(publisher: &ShortCodePublisher, friend: &FriendCodes) -> Option<PermanentCode> {
+    Some(PermanentCode::bind(
+        &publisher.public_key(),
+        &friend.member?.secret,
+    ))
+}
+
 /// Publishes `chunks` as the records `seed_of` names, side by side: at most
 /// [`SHORT_CODE_MAX_CHUNKS`], so a silent relay's timeout is not paid once per chunk
 /// (R3-A-01). The first failure ends the publish, as before.
@@ -1604,6 +1856,10 @@ fn friend_fingerprint(
             hasher.update(b"permanent");
             hasher.update(permanent_code(publisher, friend)?.encode().as_bytes());
         }
+        FriendCodeForm::Member => {
+            hasher.update(b"member");
+            hasher.update(member_code(publisher, friend)?.encode().as_bytes());
+        }
     }
     hasher.update(
         &u64::try_from(friend.ticket.len())
@@ -1627,14 +1883,14 @@ fn friend_fingerprint(
 
 /// The held friend codes noted at `path`; none when it is missing or
 /// unreadable, which only costs a publish.
-fn read_held(path: &std::path::Path) -> [Option<HeldRecords>; 2] {
+fn read_held(path: &std::path::Path) -> [Option<HeldRecords>; 3] {
     let Ok(bytes) = std::fs::read(path) else {
-        return [None, None];
+        return [None, None, None];
     };
     if bytes.len() != HELD_BYTES || !bytes.starts_with(HELD_MAGIC) {
-        return [None, None];
+        return [None, None, None];
     }
-    let mut held = [None, None];
+    let mut held = [None, None, None];
     for (slot, entry) in held
         .iter_mut()
         .zip(bytes[HELD_MAGIC.len()..].chunks_exact(1 + 32 + 8))
@@ -1655,7 +1911,7 @@ fn read_held(path: &std::path::Path) -> [Option<HeldRecords>; 2] {
 
 fn write_held(
     path: &std::path::Path,
-    held: &[Option<HeldRecords>; 2],
+    held: &[Option<HeldRecords>; 3],
 ) -> Result<(), ShortCodeUseError> {
     let mut bytes = HELD_MAGIC.to_vec();
     for entry in held {

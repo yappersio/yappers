@@ -23,7 +23,8 @@ use hub_core::{
     ids::{AccountId, RoomId, RoomOperationId, RoomScopeId},
     message::MessageType,
     room_member_profile_card::{
-        MemberCardExt, MemberPhoto, RoomMemberProfileCard, RoomMemberProfileCardUnsigned,
+        MemberCardExt, MemberInvite, MemberPhoto, RoomMemberProfileCard,
+        RoomMemberProfileCardUnsigned,
     },
     room_scope::derive_room_scope_id,
     room_scoped_session::{
@@ -36,14 +37,15 @@ use hub_core::{
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_net::{
     EndpointMode, FilesystemBlobStore, MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener,
-    ScopedSendStream, read_frame_generic, write_frame_generic,
+    ScopedSendStream, read_frame_generic, short_code_registry::MemoryShortCodeRegistry,
+    write_frame_generic,
 };
 use hub_store::LocalIdentity;
 use tokio::sync::mpsc;
 
 use crate::{
     FriendRequestSources, HubApp, InitialVaultProtector, ProfileAvatarUpdate, ProfileUpdate,
-    friend_request_policy::SourceVerdict,
+    friend_request_policy::SourceVerdict, short_codes::FriendCodeForm,
 };
 
 use super::{
@@ -555,6 +557,61 @@ fn signed_photo_card(
         .expect("sign a card")
 }
 
+/// #150: [`signed_card`] carrying `invite`.
+fn signed_card_with_optional_invite(
+    account: &TestAccount,
+    room_id: RoomId,
+    revision: u64,
+    name: &str,
+    invite: Option<MemberInvite>,
+) -> RoomMemberProfileCard {
+    let authority = account
+        .app
+        .current_manifest_authority(account.account_id())
+        .expect("the account's authority");
+    let manifest = authority.manifest();
+    account
+        .device
+        .sign_room_member_profile_card(RoomMemberProfileCardUnsigned {
+            version: WireVersion::new(),
+            room_id,
+            account_id: account.account_id(),
+            manifest_id: manifest.manifest_id,
+            manifest_generation: manifest.id_body.generation,
+            signer_device_id: account.device.device_id(),
+            signer_device_generation: account.device.generation(),
+            signer_public_key: account.device.signing_key().public_key(),
+            profile_revision: revision,
+            display_name: ProfileDisplayName::new(name.to_owned()).expect("a name"),
+            issued_at_ms: voice_presence::presence_now_ms().expect("the presence clock"),
+            ext: MemberCardExt {
+                invite,
+                ..MemberCardExt::default()
+            },
+        })
+        .expect("sign a card")
+}
+
+/// #150: [`signed_card`] carrying `sealed_at_ms`'s member invite.
+fn signed_card_with_invite(
+    account: &TestAccount,
+    room_id: RoomId,
+    revision: u64,
+    name: &str,
+    sealed_at_ms: u64,
+) -> RoomMemberProfileCard {
+    signed_card_with_optional_invite(
+        account,
+        room_id,
+        revision,
+        name,
+        Some(MemberInvite {
+            sealed_at_ms,
+            code: [0x12; 16],
+        }),
+    )
+}
+
 /// A `MemberProfiles` frame of `cards` on `room_id`'s topic.
 fn member_profiles(room_id: RoomId, cards: Vec<RoomMemberProfileCard>) -> RoomScopedFrameKind {
     RoomScopedFrameKind::MemberProfiles {
@@ -604,6 +661,7 @@ fn cards_request_at_generation(
                         account_id,
                         held_manifest_generation,
                         held_revision,
+                        held_invite_sealed_at_ms: 0,
                     },
                 )
                 .collect(),
@@ -614,6 +672,34 @@ fn cards_request_at_generation(
 
 /// A `MemberCardsRequest` on `room_id`'s topic for `wanted`, each account
 /// with the profile revision held of it.
+/// #150: a card request naming the manifest generation, profile revision and
+/// invite seal held of each account.
+fn cards_request_with_invite(
+    room_id: RoomId,
+    mut wanted: Vec<(AccountId, u32, u64, u64)>,
+) -> RoomScopedFrameKind {
+    wanted.sort_unstable();
+    RoomScopedFrameKind::MemberCardsRequest {
+        topic: space_topic(room_id),
+        wanted: RoomScopedWantedCards::new(
+            wanted
+                .into_iter()
+                .map(
+                    |(account_id, held_manifest_generation, held_revision, seal)| {
+                        RoomScopedWantedCard {
+                            account_id,
+                            held_manifest_generation,
+                            held_revision,
+                            held_invite_sealed_at_ms: seal,
+                        }
+                    },
+                )
+                .collect(),
+        )
+        .expect("bounded wanted cards"),
+    }
+}
+
 fn cards_request(room_id: RoomId, mut wanted: Vec<(AccountId, u64)>) -> RoomScopedFrameKind {
     wanted.sort_unstable();
     RoomScopedFrameKind::MemberCardsRequest {
@@ -625,6 +711,7 @@ fn cards_request(room_id: RoomId, mut wanted: Vec<(AccountId, u64)>) -> RoomScop
                     account_id,
                     held_manifest_generation: 0,
                     held_revision,
+                    held_invite_sealed_at_ms: 0,
                 })
                 .collect(),
         )
@@ -770,7 +857,8 @@ async fn lost_member_profile_cache_is_refetched_after_restart_over_an_authentica
         Some(vec![RoomScopedWantedCard {
             account_id: member_id,
             held_manifest_generation: 0,
-            held_revision: 0
+            held_revision: 0,
+            held_invite_sealed_at_ms: 0,
         }])
     );
     assert!(
@@ -890,7 +978,8 @@ async fn a_store_reopen_forgets_the_kept_names_and_asks_for_the_lost_card() {
         Some(vec![RoomScopedWantedCard {
             account_id: member_id,
             held_manifest_generation: 0,
-            held_revision: 0
+            held_revision: 0,
+            held_invite_sealed_at_ms: 0,
         }])
     );
     peer.stop().await;
@@ -985,6 +1074,517 @@ async fn only_a_member_s_own_newer_card_is_taken() {
     );
 
     peer.stop().await;
+}
+
+/// #150: once its mailbox discovery is confirmed and it belongs to a Space,
+/// this device puts its member code on its own card; with Space friend
+/// requests off, the card carries no invite at all.
+#[tokio::test(start_paused = true)]
+async fn this_device_s_card_carries_its_member_code_once_the_mailbox_is_confirmed() {
+    let owner = TestAccount::create("wire3-card-code-owner", "Owner").await;
+    let member = TestAccount::create("wire3-card-code-member", "Member").await;
+    let room_id = space_with_members(&owner, &[&member], 1_000);
+    install_local_card(&owner, "wire3-card-code-owner").await;
+    let now = system_now_ms();
+    let codes = owner.app.short_codes();
+    assert!(
+        codes
+            .make_friend_code(&owner.device, now)
+            .expect("make the friend code"),
+        "a friend code was made"
+    );
+    assert!(
+        codes.make_member_code(now).expect("make the member code"),
+        "the mailbox is confirmed and the account is in a Space"
+    );
+    let registry = MemoryShortCodeRegistry::default();
+    codes
+        .publish_friend_code(&registry, FriendCodeForm::Member, now)
+        .await
+        .expect("publish the member code");
+    let invite = codes
+        .current_member_invite()
+        .expect("read the book")
+        .expect("the member code is sealed");
+    let card = member_profiles::local_card(&owner.app, room_id, &owner.device)
+        .expect("this device's card");
+    assert_eq!(card.unsigned.ext.invite, Some(invite));
+
+    owner
+        .app
+        .set_friend_request_sources(FriendRequestSources {
+            with_code: true,
+            from_spaces: false,
+        })
+        .expect("keep the setting");
+    let card = member_profiles::local_card(&owner.app, room_id, &owner.device)
+        .expect("this device's card");
+    assert_eq!(card.unsigned.ext.invite, None);
+}
+
+/// #150: no member code is made without a confirmed mailbox.
+#[tokio::test(start_paused = true)]
+async fn no_member_code_without_a_mailbox() {
+    let owner = TestAccount::create("wire3-no-mailbox-owner", "Owner").await;
+    let member = TestAccount::create("wire3-no-mailbox-member", "Member").await;
+    let _room_id = space_with_members(&owner, &[&member], 1_000);
+    let codes = owner.app.short_codes();
+    assert!(
+        !codes
+            .make_member_code(system_now_ms())
+            .expect("check the mailbox"),
+        "no member code before discovery is confirmed"
+    );
+    assert_eq!(codes.current_member_invite().expect("read the book"), None);
+}
+
+/// #150: resetting the permanent friend code also rotates the member code,
+/// and the old member code waits for its own retirement.
+#[tokio::test(start_paused = true)]
+async fn rotating_the_permanent_code_rotates_the_member_code_too() {
+    let owner = TestAccount::create("wire3-rotate-owner", "Owner").await;
+    let member = TestAccount::create("wire3-rotate-member", "Member").await;
+    let _room_id = space_with_members(&owner, &[&member], 1_000);
+    install_local_card(&owner, "wire3-rotate-owner").await;
+    let now = system_now_ms();
+    let codes = owner.app.short_codes();
+    codes
+        .make_friend_code(&owner.device, now)
+        .expect("make the friend code");
+    codes.make_member_code(now).expect("make the member code");
+    let registry = MemoryShortCodeRegistry::default();
+    codes
+        .publish_friend_code(&registry, FriendCodeForm::Member, now)
+        .await
+        .expect("publish the member code");
+    let before = codes
+        .current_member_invite()
+        .expect("read the book")
+        .expect("sealed");
+    let invite = owner
+        .app
+        .current_friend_invite(&owner.device, "Owner")
+        .expect("current friend invite");
+    codes
+        .rotate_permanent_friend_code(&registry, &invite, now + 1_000)
+        .await
+        .expect("rotate the permanent code");
+    let after = codes
+        .current_member_invite()
+        .expect("read the book")
+        .expect("the new member code is sealed");
+    assert_ne!(before.code, after.code);
+    let old = hub_crypto::PermanentCode::from_fingerprint(before.code).encode();
+    assert!(
+        matches!(
+            codes.resolve(&registry, &old, now + 1_000).await,
+            Err(crate::ShortCodeUseError::NotFound)
+        ),
+        "the old member code was not retired"
+    );
+}
+
+/// #150: the newcomer-probation gate stands before any registry lookup: a
+/// newcomer asking for a member whose card already carries a resolvable
+/// invite is still refused.
+#[tokio::test(start_paused = true)]
+async fn a_newcomer_on_probation_is_still_refused_before_any_lookup() {
+    let owner = TestAccount::create("wire3-probation-owner", "Owner").await;
+    let member = TestAccount::create("wire3-probation-member", "Member").await;
+    let room_id = space_with_members(&owner, &[&member], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_new_member_wait(&owner.device, room_id, 60, 2_000)
+        .expect("set the new-member wait");
+    let ops = authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room_id))
+        .expect("read the owner's space operations");
+    member
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, ops, Vec::new())
+        .expect("the member imports the wait");
+    let (invite, _registry) = sealed_member_invite(&owner, "wire3-probation-owner").await;
+    install_local_card(&member, "wire3-probation-member").await;
+    let card = signed_card_with_optional_invite(&owner, room_id, 4, "Owner", Some(invite));
+    member
+        .app
+        .store()
+        .put_room_scoped_member_profile(&card)
+        .expect("store the owner's card");
+    member
+        .app
+        .unlock_app_password(
+            VaultPassword::new("wire3-probation-member"),
+            system_now_ms(),
+        )
+        .await
+        .expect("unlock the member's app password");
+    let mut network =
+        crate::AccountNetworkSupervisor::start(member.app.clone(), EndpointMode::LocalOnly)
+            .await
+            .expect("start the member's network");
+    let client = network.short_code_client().expect("the short-code client");
+    // The owner joined at 1,100 ms; one hour later the member is still a
+    // newcomer on probation and no contact of the owner.
+    let now = 1_000 + 3_600_000;
+    assert!(
+        !member
+            .app
+            .scoped_rooms()
+            .may_request_member(room_id, owner.account_id(), now)
+            .expect("the probation check"),
+        "the member is no newcomer on probation"
+    );
+    let refused = client
+        .member_friend_invite(room_id, owner.account_id(), now)
+        .await;
+    assert!(
+        matches!(
+            refused,
+            Err(crate::AccountShortCodeError::NewcomerProbation)
+        ),
+        "the card lookup ran before the probation gate: {refused:?}"
+    );
+}
+
+/// #150: installs `account`'s local card and publishes its member code,
+/// returning the invite and the registry holding its ticket.
+async fn sealed_member_invite(
+    account: &TestAccount,
+    password: &str,
+) -> (MemberInvite, MemoryShortCodeRegistry) {
+    install_local_card(account, password).await;
+    let now = system_now_ms();
+    let codes = account.app.short_codes();
+    codes
+        .make_friend_code(&account.device, now)
+        .expect("make the friend code");
+    codes.make_member_code(now).expect("make the member code");
+    let registry = MemoryShortCodeRegistry::default();
+    codes
+        .publish_friend_code(&registry, FriendCodeForm::Member, now)
+        .await
+        .expect("publish the member code");
+    let invite = codes
+        .current_member_invite()
+        .expect("read the book")
+        .expect("the member code is sealed");
+    (invite, registry)
+}
+
+/// #150: an offline member is added through the member code on its card: the
+/// registry opens the code and the invite names that account, with no
+/// session to the member.
+#[tokio::test(start_paused = true)]
+async fn an_offline_member_is_added_through_the_code_on_its_card() {
+    let owner = TestAccount::create("wire3-offline-owner", "Owner").await;
+    let member = TestAccount::create("wire3-offline-member", "Member").await;
+    let room_id = space_with_members(&owner, &[&member], 1_000);
+    let (invite, registry) = sealed_member_invite(&member, "wire3-offline-member").await;
+    let card = signed_card_with_optional_invite(&member, room_id, 4, "Member", Some(invite));
+    owner
+        .app
+        .store()
+        .put_room_scoped_member_profile(&card)
+        .expect("store the member's card");
+    let found = owner
+        .app
+        .member_invite_from_card(&registry, room_id, member.account_id(), system_now_ms())
+        .await
+        .expect("resolve the card code")
+        .expect("the card code resolves");
+    assert_eq!(
+        found.invite.discovery().unwrap().account_id,
+        member.account_id()
+    );
+    assert_eq!(found.request_work_bits, 0);
+}
+
+/// #150: a lapsed or unresolvable card code falls back to the live ask, so
+/// the card path returns nothing.
+#[tokio::test(start_paused = true)]
+async fn a_lapsed_or_unresolvable_card_code_falls_back_to_the_live_ask() {
+    let owner = TestAccount::create("wire3-lapsed-owner", "Owner").await;
+    let member = TestAccount::create("wire3-lapsed-member", "Member").await;
+    let room_id = space_with_members(&owner, &[&member], 1_000);
+    let (invite, registry) = sealed_member_invite(&member, "wire3-lapsed-member").await;
+    let now = system_now_ms();
+    let lapsed = signed_card_with_optional_invite(
+        &member,
+        room_id,
+        4,
+        "Member",
+        Some(MemberInvite {
+            sealed_at_ms: now.saturating_sub(hub_crypto::LOOKUP_TICKET_LIFETIME_MS + 1),
+            code: invite.code,
+        }),
+    );
+    owner
+        .app
+        .store()
+        .put_room_scoped_member_profile(&lapsed)
+        .expect("store the lapsed card");
+    assert!(
+        owner
+            .app
+            .member_invite_from_card(&registry, room_id, member.account_id(), now)
+            .await
+            .expect("the lapsed card is not an error")
+            .is_none()
+    );
+
+    let card = signed_card_with_optional_invite(&member, room_id, 5, "Member", Some(invite));
+    owner
+        .app
+        .store()
+        .put_room_scoped_member_profile(&card)
+        .expect("store the card");
+    assert!(
+        owner
+            .app
+            .member_invite_from_card(
+                &MemoryShortCodeRegistry::default(),
+                room_id,
+                member.account_id(),
+                now
+            )
+            .await
+            .expect("an unreachable code is not an error")
+            .is_none()
+    );
+}
+
+/// #150: a card code that resolves to another account is not used.
+#[tokio::test(start_paused = true)]
+async fn a_card_code_that_resolves_to_another_account_is_not_used() {
+    let owner = TestAccount::create("wire3-wrong-code-owner", "Owner").await;
+    let member = TestAccount::create("wire3-wrong-code-member", "Member").await;
+    let other = TestAccount::create("wire3-wrong-code-other", "Other").await;
+    let room_id = space_with_members(&owner, &[&member, &other], 1_000);
+    let (invite, registry) = sealed_member_invite(&other, "wire3-wrong-code-other").await;
+    let card = signed_card_with_optional_invite(&member, room_id, 4, "Member", Some(invite));
+    owner
+        .app
+        .store()
+        .put_room_scoped_member_profile(&card)
+        .expect("store the member's card");
+    assert!(
+        owner
+            .app
+            .member_invite_from_card(&registry, room_id, member.account_id(), system_now_ms())
+            .await
+            .expect("the code opens")
+            .is_none(),
+        "another account's invite was taken"
+    );
+}
+
+/// #150: leaving a Space rotates the member code; the old code is retired
+/// at the registry.
+#[tokio::test(start_paused = true)]
+async fn leaving_a_space_rotates_the_member_code_and_retires_the_old_one() {
+    let owner = TestAccount::create("wire3-leave-owner", "Owner").await;
+    let member = TestAccount::create("wire3-leave-member", "Member").await;
+    let room_id = space_with_members(&owner, &[&member], 1_000);
+    let (before, registry) = sealed_member_invite(&member, "wire3-leave-member").await;
+    member
+        .app
+        .scoped_rooms()
+        .leave_space(&member.device, room_id, 2_000)
+        .expect("leave the Space");
+    let codes = member.app.short_codes();
+    codes
+        .republish(&registry, system_now_ms())
+        .await
+        .expect("republish after leaving");
+    let after = codes
+        .current_member_invite()
+        .expect("read the book")
+        .expect("the new member code is sealed");
+    assert_ne!(before.code, after.code);
+    let old = hub_crypto::PermanentCode::from_fingerprint(before.code).encode();
+    assert!(
+        matches!(
+            codes.resolve(&registry, &old, system_now_ms()).await,
+            Err(crate::ShortCodeUseError::NotFound)
+        ),
+        "the old member code was not retired"
+    );
+}
+
+/// #150: a card whose invite is sealed more than the allowed skew ahead of
+/// this device is refused, not stored.
+#[tokio::test(start_paused = true)]
+async fn a_card_sealed_in_the_future_is_refused() {
+    let owner = TestAccount::create("wire3-future-owner", "Owner").await;
+    let member = TestAccount::create("wire3-future-member", "Member").await;
+    let room_id = space_with_members(&owner, &[&member], 1_000);
+    let member_id = member.account_id();
+    let now = voice_presence::presence_now_ms().expect("the presence clock");
+    let future = now
+        .saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS)
+        .saturating_add(1_000);
+
+    let network = MemoryNetwork::new();
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (120, 121)).await;
+    peer.start(member_profiles(
+        room_id,
+        vec![signed_card_with_invite(
+            &member, room_id, 5, "Member", future,
+        )],
+    ))
+    .await;
+    settle().await;
+    assert!(!stores_card_of(&owner, room_id, member_id));
+    assert_eq!(name_of(&owner, room_id, member_id), None);
+    peer.stop().await;
+}
+
+/// #150: a card that wins only on its invite seal is stored for the pull,
+/// never forwarded to another session, and invalidates no member row.
+#[tokio::test(start_paused = true)]
+async fn an_invite_only_card_is_stored_but_not_forwarded_and_invalidates_nothing() {
+    let owner = TestAccount::create("wire3-invite-only-owner", "Owner").await;
+    let member = TestAccount::create("wire3-invite-only-member", "Member").await;
+    let observer = TestAccount::create("wire3-invite-only-observer", "Observer").await;
+    let room_id = space_with_members(&owner, &[&member, &observer], 1_000);
+    let member_id = member.account_id();
+    let now = voice_presence::presence_now_ms().expect("the presence clock");
+
+    let network = MemoryNetwork::new();
+    let mut watcher = ManualPeer::connect(&network, &observer, &owner, room_id, (122, 123)).await;
+    watcher
+        .start(member_profiles(
+            room_id,
+            vec![signed_card(&observer, room_id, 1, "Observer")],
+        ))
+        .await;
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (124, 125)).await;
+    peer.start(member_profiles(
+        room_id,
+        vec![signed_card_with_invite(&member, room_id, 5, "Member", now)],
+    ))
+    .await;
+    let stored = || {
+        owner
+            .app
+            .store()
+            .room_scoped_member_invite(room_id, member_id)
+            .expect("read the stored invite")
+            .is_some_and(|invite| invite.sealed_at_ms == now)
+    };
+    assert!(eventually(LIVE_BOUND, stored).await);
+    let _forwarded = watcher
+        .next_frame(LIVE_BOUND, |kind| carried_name(kind, member_id))
+        .await;
+    settle().await;
+
+    let mut invalidations = owner.app.subscribe_state_invalidations();
+    peer.write(member_profiles(
+        room_id,
+        vec![signed_card_with_invite(
+            &member,
+            room_id,
+            5,
+            "Member",
+            now + 1_000,
+        )],
+    ))
+    .await;
+    let updated = || {
+        owner
+            .app
+            .store()
+            .room_scoped_member_invite(room_id, member_id)
+            .expect("read the stored invite")
+            .is_some_and(|invite| invite.sealed_at_ms == now + 1_000)
+    };
+    assert!(eventually(LIVE_BOUND, updated).await);
+    assert_eq!(
+        watcher
+            .next_frame(Duration::from_secs(3), |kind| carried_name(kind, member_id))
+            .await,
+        None,
+        "an invite-only card was forwarded"
+    );
+    let mut invalidated = false;
+    while let Ok(invalidation) = invalidations.try_recv() {
+        invalidated |= invalidation.scopes.as_slice().contains(
+            &crate::StateInvalidationScope::SpaceMemberProfile {
+                room_id,
+                account_id: member_id,
+            },
+        );
+    }
+    assert!(
+        !invalidated,
+        "an invite-only card invalidated its member row"
+    );
+    peer.stop().await;
+    watcher.stop().await;
+}
+
+/// #150: a pull naming an older invite seal brings the stored card with the
+/// newer one; naming it brings nothing.
+#[tokio::test(start_paused = true)]
+async fn a_member_list_pull_brings_a_newer_invite() {
+    let owner = TestAccount::create("wire3-pull-owner", "Owner").await;
+    let member = TestAccount::create("wire3-pull-member", "Member").await;
+    let other = TestAccount::create("wire3-pull-other", "Other").await;
+    let room_id = space_with_members(&owner, &[&member, &other], 1_000);
+    let other_id = other.account_id();
+
+    let network = MemoryNetwork::new();
+    let mut from_other = ManualPeer::connect(&network, &other, &owner, room_id, (126, 127)).await;
+    from_other
+        .start(member_profiles(
+            room_id,
+            vec![signed_card_with_invite(&other, room_id, 4, "Other", 5_000)],
+        ))
+        .await;
+    assert!(
+        eventually(LIVE_BOUND, || stores_card_of(&owner, room_id, other_id)).await,
+        "the other member's card was never stored"
+    );
+
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (128, 129)).await;
+    peer.start(cards_request_with_invite(
+        room_id,
+        vec![(other_id, 1, 4, 4_000)],
+    ))
+    .await;
+    let brought = peer
+        .next_frame(LIVE_BOUND, |kind| match kind {
+            RoomScopedFrameKind::MemberProfiles { cards, .. } => cards
+                .as_slice()
+                .iter()
+                .find(|card| card.unsigned.account_id == other_id)
+                .and_then(|card| card.unsigned.ext.invite)
+                .map(|invite| invite.sealed_at_ms),
+            _ => None,
+        })
+        .await;
+    assert_eq!(brought, Some(5_000));
+    peer.write(cards_request_with_invite(
+        room_id,
+        vec![(other_id, 1, 4, 5_000)],
+    ))
+    .await;
+    let repeated = peer
+        .next_frame(Duration::from_secs(3), |kind| match kind {
+            RoomScopedFrameKind::MemberProfiles { cards, .. } => Some(
+                cards
+                    .as_slice()
+                    .iter()
+                    .any(|card| card.unsigned.account_id == other_id),
+            ),
+            _ => None,
+        })
+        .await;
+    assert_eq!(repeated, None);
+    peer.stop().await;
+    from_other.stop().await;
 }
 
 /// G7-01: a stored card invalidates its member's row alone, never the whole
@@ -1413,6 +2013,7 @@ async fn the_rows_on_screen_ask_for_their_cards_once_a_minute() {
             account_id: member_id,
             held_manifest_generation: 0,
             held_revision: 0,
+            held_invite_sealed_at_ms: 0,
         }]),
         "the greeting asks for the peer's own card"
     );
@@ -1427,6 +2028,7 @@ async fn the_rows_on_screen_ask_for_their_cards_once_a_minute() {
             account_id: member_id,
             held_manifest_generation: 0,
             held_revision: 0,
+            held_invite_sealed_at_ms: 0,
         }]),
         "the member's card, never the local account's own"
     );

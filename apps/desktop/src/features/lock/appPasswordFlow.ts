@@ -57,6 +57,8 @@ export interface AppPasswordFlowDeps {
   now(): number;
   /** The deadhand triggers that are on (test round 1, T44): removing the password turns them off. */
   armedTriggers(): readonly DeadhandTrigger[];
+  /** #173: the line to add when removing the password unlocks this device's locked chats. */
+  chatLockWarning?(): string | null;
 }
 
 export interface AppPasswordFlow {
@@ -138,14 +140,20 @@ export function createAppPasswordFlow(deps: AppPasswordFlowDeps): AppPasswordFlo
     const text = deps.text();
     const changed = text.settings.removeChanged;
     const armed = deps.armedTriggers();
+    const chatLock = deps.chatLockWarning?.() ?? null;
+    const details = [
+      armed.length === 0 ? null : text.settings.removeConfirmDeadhand(armed),
+      chatLock,
+    ].filter((line): line is string => line !== null);
     // What the backend refused with, if it did: the dialog shows it and stays open.
     const outcome: { refusal: AppLockRefusal | null } = { refusal: null };
     const answer = await deps.confirm<null>({
       title: text.settings.removeConfirmTitle,
       description: text.settings.removeConfirmDescription,
       confirmLabel: text.settings.removeConfirmAction,
-      // The triggers that need the password go with it, and the question says which.
-      details: armed.length === 0 ? undefined : text.settings.removeConfirmDeadhand(armed),
+      // The triggers that need the password go with it, and the question says which; so does a
+      // chat lock the removal would open.
+      details: details.length === 0 ? undefined : details.join(" "),
       tone: "danger",
       target: {
         key: "app-password-remove",

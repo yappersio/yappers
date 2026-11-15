@@ -564,6 +564,7 @@ export function ScopedJoinDialogView({
                 options={[
                   { value: "last_7_days", label: text.joinHistoryLast7Days },
                   { value: "last_30_days", label: text.joinHistoryLast30Days },
+                  { value: "last_90_days", label: text.joinHistoryLast90Days },
                   { value: "all", label: text.joinHistoryAll },
                 ]}
                 onValueChange={(value) => onHistoryChange?.(value as ScopedJoinHistoryChoice)}

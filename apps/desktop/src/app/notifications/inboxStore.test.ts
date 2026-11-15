@@ -149,4 +149,7 @@ it.each(["rejects", "times out"])(
     expect(db.write).not.toHaveBeenCalled();
     stop();
   },
+  // The first dynamic import of the publisher compiles it, which can pass the 5 s default
+  // while the rest of the suite runs.
+  30_000,
 );

@@ -22,6 +22,8 @@ import {
 
 export interface ConversationEntry {
   revision: number;
+  /** #173: the chat is locked and the Locked view is closed. */
+  locked: boolean;
   status: "idle" | "loading" | "refreshing" | "ready" | "error";
   errorCode: string | null;
   window: ConversationWindow;
@@ -124,6 +126,7 @@ const emptyEntry = (): ConversationEntry => {
   const window = emptyConversationWindow();
   return {
     revision: -1,
+    locked: false,
     status: "idle",
     errorCode: null,
     window,
@@ -269,6 +272,7 @@ export function createConversationStore(budget = { rows: CONVERSATION_ROW_BUDGET
           [key]: {
             ...current,
             revision: page.revision,
+            locked: page.locked === true,
             status: "ready",
             errorCode: null,
             newestStrategy: null,
@@ -306,6 +310,7 @@ export function createConversationStore(budget = { rows: CONVERSATION_ROW_BUDGET
           [key]: {
             ...current,
             revision: page.revision,
+            locked: page.locked === true,
             status: "ready",
             errorCode: null,
             newestStrategy: null,
@@ -371,6 +376,7 @@ export function createConversationStore(budget = { rows: CONVERSATION_ROW_BUDGET
           [key]: {
             ...current,
             revision: Math.max(current.revision, page.revision),
+            locked: page.locked === true,
             window,
             messages: window.messages,
             nextBeforeSeq: window.nextBeforeSeq,
@@ -474,6 +480,7 @@ export function createConversationStore(budget = { rows: CONVERSATION_ROW_BUDGET
           [key]: {
             ...current,
             revision: Math.max(current.revision, page.revision),
+            locked: page.locked === true,
             window,
             messages: window.messages,
             nextBeforeSeq: window.nextBeforeSeq,

@@ -24,6 +24,15 @@ it("prefers the last text channel this device showed in the Space", () => {
     .toBe(chatters);
 });
 
+it("the call chat is the voice channel's own chat when it has one", () => {
+  const storage = memoryStorage();
+  const chat = channel("chat", "text");
+  writeLastTextChannel("space", "other", storage);
+  const voice = { ...channel("lounge", "voice"), chatChannelId: chat.channelId };
+  expect(callChatChannel("space", [voice, channel("other", "text"), chat], storage, voice.channelId))
+    .toBe(chat);
+});
+
 it("ignores a remembered channel that is gone, then uses the first writable text channel, else the first", () => {
   const storage = memoryStorage();
   writeLastTextChannel("space", "gone", storage);

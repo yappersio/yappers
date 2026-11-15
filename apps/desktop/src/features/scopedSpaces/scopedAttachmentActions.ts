@@ -118,6 +118,7 @@ export async function sendScopedAttachmentsAction(
   selection: SpaceAttachmentSelection,
   replyTo: string | null = null,
   mentions: readonly string[] = [],
+  references: readonly import("../../state/sendIntents").SpaceReference[] = [],
   allowUnstrippedPhotos = false,
 ): Promise<ScopedSendAttachmentsResult> {
   try {
@@ -132,6 +133,7 @@ export async function sendScopedAttachmentsAction(
       },
       replyTo,
       mentions,
+      references,
     );
     await loadScopedChannelMessages(store, spaceId, channelId);
     uiSound("transferDone");

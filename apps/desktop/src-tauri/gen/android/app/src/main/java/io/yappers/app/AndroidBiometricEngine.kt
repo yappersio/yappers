@@ -6,6 +6,7 @@ import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
+import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
@@ -32,6 +33,42 @@ internal class AndroidBiometricEngine(private val activity: FragmentActivity) {
 
   fun available(): Boolean =
     BiometricManager.from(activity).canAuthenticate(BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS
+
+  /** #173: a plain presence prompt, no key: the platform's biometric or the device credential. */
+  fun presenceAvailable(): Boolean =
+    BiometricManager.from(activity).canAuthenticate(BIOMETRIC_STRONG or DEVICE_CREDENTIAL) == BiometricManager.BIOMETRIC_SUCCESS
+
+  /**
+   * The chat-lock gate's fresh check: a BiometricPrompt with no CryptoObject, allowed to use the
+   * phone's biometric or its PIN/pattern/password. `{verified: true}` or `{verified: false, error}`.
+   */
+  fun presence(args: JSONObject, done: (JSONObject) -> Unit) {
+    if (!presenceAvailable()) { done(JSONObject().put("verified", false).put("error", "unavailable")); return }
+    var settled = false
+    val callback = object : BiometricPrompt.AuthenticationCallback() {
+      override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+        if (settled) return; settled = true
+        done(JSONObject().put("verified", true))
+      }
+      override fun onAuthenticationFailed() {}
+      override fun onAuthenticationError(code: Int, message: CharSequence) {
+        if (settled) return; settled = true
+        val error = when (code) {
+          BiometricPrompt.ERROR_NEGATIVE_BUTTON, BiometricPrompt.ERROR_USER_CANCELED, BiometricPrompt.ERROR_CANCELED -> "cancelled"
+          BiometricPrompt.ERROR_LOCKOUT, BiometricPrompt.ERROR_LOCKOUT_PERMANENT -> "lockout"
+          BiometricPrompt.ERROR_NO_BIOMETRICS, BiometricPrompt.ERROR_HW_NOT_PRESENT, BiometricPrompt.ERROR_HW_UNAVAILABLE -> "unavailable"
+          else -> "failed"
+        }
+        done(JSONObject().put("verified", false).put("error", error))
+      }
+    }
+    val info = BiometricPrompt.PromptInfo.Builder()
+      .setTitle(args.optString("reason").take(80).ifBlank { activity.getString(R.string.app_name) })
+      .setAllowedAuthenticators(BIOMETRIC_STRONG or DEVICE_CREDENTIAL)
+      .setConfirmationRequired(false)
+      .build()
+    BiometricPrompt(activity, ContextCompat.getMainExecutor(activity), callback).authenticate(info)
+  }
 
   fun delete(alias: String) {
     if (!ALIAS.matches(alias)) return

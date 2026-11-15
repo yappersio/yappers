@@ -28,6 +28,8 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "app_unlock_biometric",
     "attachment_download_progress",
     "cancel_link_image",
+    "chat_lock_close",
+    "chat_lock_status",
     "clear_system_notifications",
     "connection_privacy_get",
     "contact_presence",
@@ -44,6 +46,8 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "dm_call_speakers",
     "dm_call_state",
     "dm_cancel_attachment_fetch",
+    "dm_history_share_pending",
+    "dm_history_share_state",
     "friend_request_sources",
     "friend_short_code",
     "get_account_sync_diagnostic",
@@ -183,6 +187,13 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "cancel_delivery",
     "cancel_device_pairing",
     "cancel_update",
+    "chat_lock_open",
+    "chat_lock_open_with_code",
+    "chat_lock_reset_code",
+    "chat_lock_touch",
+    "chat_lock_set",
+    "chat_lock_set_code",
+    "chat_lock_set_entry_hidden",
     "check_mailbox_change",
     "clear_content_cache",
     "clear_conversation_history",
@@ -204,6 +215,11 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "discard_space_attachment_selection",
     "dm_call_accept",
     "dm_call_start",
+    "dm_history_share_ask",
+    "dm_history_share_approve",
+    "dm_history_share_cancel",
+    "dm_history_share_decline",
+    "dm_history_share_stop",
     "dm_export_attachment",
     "dm_fetch_attachment",
     "dm_preview_attachment",
@@ -232,6 +248,8 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "move_data_aside_and_restart",
     "pending_sends_put",
     "persist_backup_preferences",
+    "pin_direct_message",
+    "pinned_direct_messages",
     "pick_dm_attachments",
     "pick_space_attachments",
     "prepare_friend_invite",
@@ -362,6 +380,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "scoped_set_space_relay_trust",
     "scoped_set_space_relays",
     "scoped_set_typing",
+    "scoped_set_voice_chat",
     "scoped_set_word_filter",
     "scoped_shared_content",
     "scoped_sync_channel_permissions",
@@ -460,7 +479,11 @@ mod tests {
             .find("generate_handler![")
             .expect("lib.rs registers its commands");
         let body = &source[start + "generate_handler![".len()..];
-        let body = &body[..body.find("]))").expect("the list ends")];
+        let body = body
+            .lines()
+            .take_while(|line| line.trim() != "],")
+            .collect::<Vec<_>>()
+            .join("\n");
         body.lines()
             .map(str::trim)
             .filter(|line| !line.is_empty() && !line.starts_with("//") && !line.starts_with('#'))

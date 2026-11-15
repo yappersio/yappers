@@ -70,6 +70,7 @@ pub async fn app_password_remove(
     crate::ios_biometric::forget(&state);
     emit(&app, status);
     emit_deadhand_status(&app);
+    crate::chat_lock_commands::emit_current(&app);
     Ok(status)
 }
 
@@ -113,8 +114,11 @@ pub async fn app_lock(
     state: State<'_, DesktopState>,
 ) -> Result<AppLockStatusResponse, CommandError> {
     let status = state.app_lock()?;
+    // #173 D5: the Locked chats session closes with the app lock.
+    state.chat_lock_close();
     state.screen_share_lock_stop().await;
     emit(&app, status);
+    crate::chat_lock_commands::emit_current(&app);
     Ok(status)
 }
 
@@ -134,7 +138,10 @@ pub(crate) fn emit_status(app: &AppHandle, status: AppLockStatusResponse) {
 }
 
 fn emit(app: &AppHandle, status: AppLockStatusResponse) {
-    crate::mirror_privacy_cover(status.password_set());
+    let chat_lock_open = app
+        .try_state::<DesktopState>()
+        .is_some_and(|state| state.chat_lock_session_open());
+    crate::mirror_privacy_cover(status.password_set() || chat_lock_open);
     let _ = app.emit(APP_LOCK_CHANGED_EVENT, status);
     #[cfg(target_os = "android")]
     crate::android_push::try_pending_accept(app);

@@ -85,9 +85,10 @@ export async function editScopedMessageAction(
   channelId: string,
   createOperationId: string,
   text: string,
+  references: readonly import("../../state/sendIntents").SpaceReference[] = [],
 ): Promise<ScopedActionResult> {
   try {
-    await scopedEditMessage(spaceId, channelId, createOperationId, text);
+    await scopedEditMessage(spaceId, channelId, createOperationId, text, references);
     await refreshScopedMessage(store, spaceId, channelId, createOperationId);
     return { ok: true };
   } catch (error) {

@@ -200,6 +200,16 @@ describe("removing the app password", () => {
     );
   });
 
+  it("says when removing the password unlocks this device's locked chats", async () => {
+    const { flow, confirmation } = setup(status(), {
+      chatLockWarning: () => "Removing the app password unlocks your locked chats.",
+    });
+    await flow.removePassword({ current: "old password" });
+    expect(confirmation.requests[0]?.details).toBe(
+      "Removing the app password unlocks your locked chats.",
+    );
+  });
+
   it("removes nothing when the question is declined", async () => {
     const declined = fakeConfirm("cancel");
     const { flow, deps } = setup(status(), { confirm: declined.confirm });

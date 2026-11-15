@@ -8,6 +8,8 @@ use redb::{ReadableDatabase, ReadableTable};
 pub enum RoomScopedHistoryChoice {
     Last7Days,
     Last30Days,
+    /// #182: the newest 90 days, beside the join dialog's two shorter windows.
+    Last90Days,
     All,
 }
 
@@ -32,6 +34,7 @@ impl RoomScopedHistoryWindow {
         let days = match choice {
             RoomScopedHistoryChoice::Last7Days => 7,
             RoomScopedHistoryChoice::Last30Days => 30,
+            RoomScopedHistoryChoice::Last90Days => 90,
             RoomScopedHistoryChoice::All => 0,
         };
         let since_ms = if days == 0 {
@@ -58,6 +61,7 @@ impl RoomScopedHistoryWindow {
         bytes[1] = match self.choice {
             RoomScopedHistoryChoice::Last7Days => 1,
             RoomScopedHistoryChoice::Last30Days => 2,
+            RoomScopedHistoryChoice::Last90Days => 4,
             RoomScopedHistoryChoice::All => 3,
         };
         bytes[2..10].copy_from_slice(&self.since_ms.to_be_bytes());
@@ -72,6 +76,7 @@ impl RoomScopedHistoryWindow {
             1 => RoomScopedHistoryChoice::Last7Days,
             2 => RoomScopedHistoryChoice::Last30Days,
             3 => RoomScopedHistoryChoice::All,
+            4 => RoomScopedHistoryChoice::Last90Days,
             _ => return None,
         };
         let since_ms = u64::from_be_bytes(bytes[2..10].try_into().ok()?);
@@ -331,6 +336,36 @@ pub(crate) fn compare_cursor_in_write(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_ninety_day_window_starts_exactly_ninety_days_back() {
+        let now = 100 * 86_400_000;
+        let window = RoomScopedHistoryWindow::at(RoomScopedHistoryChoice::Last90Days, now);
+        assert_eq!(window.since_ms, now - 90 * 86_400_000);
+        assert!(window.windowed());
+        assert_eq!(
+            RoomScopedHistoryWindow::decode(&window.encode()),
+            Some(window)
+        );
+    }
+
+    #[test]
+    fn an_all_window_stored_before_the_ninety_day_choice_still_reads_as_all() {
+        let chosen_at_ms = 100_u64 * 86_400_000;
+        // The bytes an `All` window had before `Last90Days` existed: choice code 3.
+        let mut bytes = [0; 18];
+        bytes[0] = 1;
+        bytes[1] = 3;
+        bytes[2..10].copy_from_slice(&0_u64.to_be_bytes());
+        bytes[10..18].copy_from_slice(&chosen_at_ms.to_be_bytes());
+        assert_eq!(
+            RoomScopedHistoryWindow::decode(&bytes),
+            Some(RoomScopedHistoryWindow::at(
+                RoomScopedHistoryChoice::All,
+                chosen_at_ms
+            ))
+        );
+    }
+
     #[test]
     fn malformed_preferences_do_not_become_a_floor_or_a_completed_cursor() {
         assert!(RoomScopedHistoryWindow::decode(&[0; 18]).is_none());

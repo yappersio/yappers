@@ -454,6 +454,10 @@ pub struct ScopedChannelSummary {
     /// too. `None` for a text channel, and for an account without
     /// `join_voice`, which may see the channel but not join it.
     pub voice_standing: Option<ScopedVoiceStanding>,
+    /// #214: the text channel that is this voice channel's own chat for the
+    /// local account, when it names one it may read; `None` for a text
+    /// channel or an unpaired voice channel.
+    pub chat_channel_id: Option<RoomChannelId>,
     /// Unread message count for the local account in this channel (ADR
     /// 0055 plan slice S7a), saturating at
     /// [`MAX_SCOPED_CHANNEL_UNREAD_COUNT`]: a value equal to the cap means
@@ -1451,6 +1455,7 @@ impl ScopedRoomUseCases {
             mode,
             channel_type: channel.channel_type,
             voice_standing: state.voice_standing(local, channel_id),
+            chat_channel_id: state.voice_chat(local, channel_id),
             unread_count,
             category_id,
             order_key,

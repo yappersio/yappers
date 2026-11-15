@@ -310,7 +310,7 @@ export function channelScope(
   channelId = GENERAL,
   spaceId = SPACE,
   mentionsReader = false,
-): InvalidationScope {
+): Extract<InvalidationScope, { kind: "spaceChannel" }> {
   return mentionsReader
     ? { kind: "spaceChannel", spaceId, channelId, mentionsReader: true }
     : { kind: "spaceChannel", spaceId, channelId };

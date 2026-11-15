@@ -17,6 +17,11 @@ fn copy() -> NoticeCopy {
         call_body: "Tap to answer".into(),
         locked_title: "Yappers".into(),
         locked_body: "You have new activity.".into(),
+        transfer_channel: "File transfers".into(),
+        transfer_title: "Transferring files".into(),
+        transfer_body: "{count} transfers in progress".into(),
+        notice_one: "New message".into(),
+        notice_many: "{count} new messages".into(),
     }
 }
 
@@ -77,6 +82,14 @@ fn templates_take_each_value_once_and_never_read_a_value_as_a_template() {
     );
     assert_eq!(render("{unknown} {", &[("text", "x")]), "{unknown} {");
     assert_eq!(render("plain", &[]), "plain");
+}
+
+#[test]
+fn the_transfer_notice_uses_the_catalog_wording_and_the_running_count() {
+    let notice = transfer_notice_for(&policy(), 3);
+    assert_eq!(notice.channel, "File transfers");
+    assert_eq!(notice.title, "Transferring files");
+    assert_eq!(notice.body, "3 transfers in progress");
 }
 
 #[test]
@@ -479,4 +492,18 @@ fn told_counts_add_up_per_conversation_and_reset_with_each_background_stay() {
     set_background(Some(2_000));
     assert_eq!(count_told("dm:count-a", 1), 1);
     set_background(None);
+}
+
+/// #173 test 5: a locked chat's background notice is the content-free one; the target survives
+/// only while the Locked chats entry is visible.
+#[test]
+fn a_chat_locked_notice_is_content_free_and_keeps_only_a_visible_target() {
+    let rules = policy();
+    let visible = chat_locked_notice(&rules, Some("{\"kind\":\"direct\"}".to_owned()), 1);
+    assert_eq!(visible.title, "Yappers");
+    assert_eq!(visible.body, "New message");
+    assert_eq!(visible.target.as_deref(), Some("{\"kind\":\"direct\"}"));
+    let hidden = chat_locked_notice(&rules, None, 3);
+    assert_eq!(hidden.body, "3 new messages");
+    assert_eq!(hidden.target, None);
 }

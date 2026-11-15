@@ -1,5 +1,5 @@
 use hub_core::{
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::{OpaqueExtensions, decode_canonical_body, encode_canonical_body},
     domain::ProfileDisplayName,
     domains::{SignatureDomain, signature_preimage},
     ids::{AccountId, CiphertextBlobHash, DeviceId, ManifestId, RoomId},
@@ -91,6 +91,29 @@ fn with_photo() -> RoomMemberProfileCardUnsigned {
     }
 }
 
+/// #150: the vector's invite: a member code and when its ticket was sealed.
+fn invite() -> MemberInvite {
+    MemberInvite {
+        sealed_at_ms: 1_790_000_100_000,
+        code: [0x12; 16],
+    }
+}
+
+/// #150: the vector's card with its photo and its invitation, revision 10
+/// ninety seconds after the first.
+fn with_invite() -> RoomMemberProfileCardUnsigned {
+    RoomMemberProfileCardUnsigned {
+        profile_revision: 10,
+        issued_at_ms: ISSUED_AT_MS + 90_000,
+        ext: MemberCardExt {
+            photo: Some(photo()),
+            invite: Some(invite()),
+            ..MemberCardExt::default()
+        },
+        ..unsigned()
+    }
+}
+
 fn signed(unsigned: RoomMemberProfileCardUnsigned) -> RoomMemberProfileCard {
     RoomMemberProfileCard {
         version: WireVersion::new(),
@@ -105,6 +128,7 @@ fn room_member_profile_card_matches_independent_vectors() {
         ("card", unsigned()),
         ("renamed", renamed()),
         ("photo", with_photo()),
+        ("invite", with_invite()),
     ] {
         let encoded = encode_canonical_body(&expected).unwrap();
         assert_eq!(encoded, vector(&format!("{label}.unsigned")), "{label}");
@@ -308,6 +332,91 @@ fn room_member_profile_card_rejects_zero_fields_and_invalid_names() {
     let signature_at = encoded.len() - 64;
     encoded[signature_at..].fill(0);
     assert!(decode_canonical_body::<RoomMemberProfileCard>(&encoded).is_err());
+}
+
+/// #150: a card carries its member invite in even, ignorable field 4, signed
+/// with the rest of the card.
+#[test]
+fn a_member_card_carries_its_invite_in_even_field_four() {
+    let card = with_invite();
+    let encoded = encode_canonical_body(&card).unwrap();
+    assert_eq!(encoded, vector("invite.unsigned"));
+    assert_eq!(
+        decode_canonical_body::<RoomMemberProfileCardUnsigned>(&encoded)
+            .unwrap()
+            .ext
+            .invite,
+        Some(invite())
+    );
+    // Field 4 is even, so a reader that does not know it may ignore it. It
+    // follows the photo (field 2): 04, its value's length, the six-byte seal
+    // time and the 16 code bytes.
+    assert_eq!(&encoded[encoded.len() - 24..encoded.len() - 22], &[4, 22]);
+    let decoded: RoomMemberProfileCard = decode_canonical_body(&vector("invite.signed")).unwrap();
+    assert_eq!(decoded.unsigned.ext.invite, Some(invite()));
+}
+
+/// #150: a member code is 16 nonzero bytes and its seal time is nonzero and
+/// no later than the largest exact webview integer.
+#[test]
+fn a_member_card_with_a_zero_code_or_seal_time_is_invalid() {
+    for invalid in [
+        MemberInvite {
+            sealed_at_ms: 1_000,
+            code: [0; 16],
+        },
+        MemberInvite {
+            sealed_at_ms: 0,
+            code: [1; 16],
+        },
+        MemberInvite {
+            sealed_at_ms: MAX_JS_SAFE_INTEGER + 1,
+            code: [1; 16],
+        },
+    ] {
+        let card = RoomMemberProfileCardUnsigned {
+            ext: MemberCardExt {
+                invite: Some(invalid),
+                ..MemberCardExt::default()
+            },
+            ..unsigned()
+        };
+        assert_eq!(
+            card.validate_shape(),
+            Err(RoomMemberProfileCardShapeError::InvalidInvite)
+        );
+        assert_eq!(
+            signed(card.clone()).validate_shape(),
+            Err(RoomMemberProfileCardShapeError::InvalidInvite)
+        );
+        assert!(encode_canonical_body(&card).is_err());
+    }
+}
+
+/// #150: a reader that does not know field 4 keeps the name and photo, and
+/// the invite's bytes in its opaque region, so a re-encode changes nothing.
+#[test]
+fn a_reader_without_the_invite_field_still_reads_the_name_and_photo() {
+    #[derive(serde::Deserialize, serde::Serialize)]
+    struct OldCard {
+        version: WireVersion,
+        room_id: RoomId,
+        account_id: AccountId,
+        manifest_id: ManifestId,
+        manifest_generation: u32,
+        signer_device_id: DeviceId,
+        signer_device_generation: u32,
+        signer_public_key: Ed25519PublicKey,
+        profile_revision: u64,
+        display_name: ProfileDisplayName,
+        issued_at_ms: u64,
+        ext: OpaqueExtensions,
+    }
+    let encoded = vector("invite.unsigned");
+    let old: OldCard = postcard::from_bytes(&encoded).unwrap();
+    assert_eq!(old.display_name, name("Ada"));
+    assert_eq!(old.profile_revision, 10);
+    assert_eq!(postcard::to_allocvec(&old).unwrap(), encoded);
 }
 
 /// P-PRESENCE-SCALE section 3: a card names its photo by the BLAKE3 hash and

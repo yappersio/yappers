@@ -4,6 +4,7 @@ import { groupDataSnapshot } from "../groups/groupData";
 import { openWorkspaceSource, openWorkspaceLabel } from "../workspaces/openWorkspaceSource";
 import { publishWorkspaceJump } from "../workspaces/sources/workspaceJumps";
 import { Copy, Flag, Info, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2 } from "lucide-react";
+import { PinnedMarker } from "../../shared/ui/composite/PinnedMarker";
 import { canReportSpace, openReport, scopedMessageReport } from "../reporting/reportStore";
 import { useReportStaff } from "../reporting/useReportStaff";
 import { EmojiGlyph } from "../../shared/ui/EmojiGlyph";
@@ -157,6 +158,7 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
     message.content.kind === "available" ? message.content.text : null,
     localAccountId,
     message.newcomer === true,
+    message.references,
   );
   const reply =
     message.replyTo !== null && live ? (
@@ -513,12 +515,7 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
         }
         actionsOpen={pickerOpen || phonePicker !== null}
         marker={
-          message.pinned && live ? (
-            <>
-              <Pin aria-hidden="true" size={12} data-scope="message-row" data-part="marker-icon" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-marker-icon" />
-              {text.pinnedMarker}
-            </>
-          ) : undefined
+          message.pinned && live ? <PinnedMarker label={text.pinnedMarker} /> : undefined
         }
         reactions={
           live ? (
@@ -666,6 +663,8 @@ export function rowContent(
       return { kind: "deleted", label: text.deletedMessage };
     case "malformed":
       return { kind: "malformed", label: text.malformedMessage };
+    case "locked":
+      return { kind: "contentPending", label: text.contentPendingMessage };
   }
 }
 

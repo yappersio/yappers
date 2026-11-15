@@ -317,7 +317,15 @@ async fn mod_send(bot: &Bot, args: &Value) -> CmdResult {
     let before = screen(bot, &space, &text).await;
     match bot
         .state
-        .scoped_send_text_for_request(space.clone(), channel, text.clone(), None, Vec::new(), None)
+        .scoped_send_text_for_request(
+            space.clone(),
+            channel,
+            text.clone(),
+            None,
+            Vec::new(),
+            None,
+            None,
+        )
         .await
     {
         Ok(sent) => {
@@ -374,7 +382,7 @@ async fn mod_edit(bot: &Bot, args: &Value) -> CmdResult {
     let before = screen(bot, &space, &text).await;
     match bot
         .state
-        .scoped_edit_message(space.clone(), channel, create.clone(), text.clone())
+        .scoped_edit_message(space.clone(), channel, create.clone(), text.clone(), None)
         .await
     {
         Ok(sent) => {

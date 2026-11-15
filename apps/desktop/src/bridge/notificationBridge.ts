@@ -7,6 +7,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { NotificationHistory } from "../app/notifications/noticeTarget";
+import type { ChatLockNoticeCopy } from "../app/notifications/notificationText";
 import { isMobileRuntime } from "../shared/platform/mobileRuntime";
 
 export const NOTIFICATION_CLICKED_EVENT = "notification-clicked";
@@ -17,6 +18,8 @@ export interface SystemNotificationRequest {
   /** Text the click gives back, or `null` for a notification that opens nothing. */
   target: string | null;
   history?: NotificationHistory;
+  /** #173: the localized words a locked chat's notice uses, whatever the caller sent. */
+  copy: ChatLockNoticeCopy;
 }
 
 /** Asks the desktop to show a system notification; it never rejects for one it could not show. */
@@ -26,6 +29,7 @@ export function showSystemNotification(request: SystemNotificationRequest): Prom
     body: request.body,
     target: request.target,
     ...(request.history ? { history: request.history } : {}),
+    copy: request.copy,
   });
 }
 

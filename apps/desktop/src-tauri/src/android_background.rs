@@ -5,8 +5,9 @@
 //! dropped. The biometric calls wait for the user's answer, also on the blocking pool. The data
 //! key of a biometric unlock moves only between Rust and that native side, never the webview.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use hub_app::HubApp;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tauri::{
@@ -180,6 +181,71 @@ pub(crate) fn mirror_calls_require_unlock(enabled: bool) {
     send("lockCalls", json!({ "requireUnlock": enabled }));
 }
 
+// -- The background file transfer --
+
+/// The app whose transfers the `dataSync` service's daily limit pauses; replaced when the
+/// state reopens.
+static TRANSFER_APP: Mutex<Option<Arc<HubApp>>> = Mutex::new(None);
+
+/// Installs the `dataSync` foreground-service hook; called when the desktop state opens on
+/// Android. It is the same transfer assertion the iOS background task uses.
+pub(crate) fn install_transfer_assertion(app: &Arc<HubApp>) {
+    *TRANSFER_APP.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(app));
+    app.set_attachment_transfer_assertion(|running, count| {
+        let notice = crate::background_notify::transfer_notice(count);
+        let (channel, title, body) = notice.map_or_else(
+            || (String::new(), String::new(), String::new()),
+            |notice| (notice.channel, notice.title, notice.body),
+        );
+        send(
+            "transfers",
+            TransferArgs {
+                active: running,
+                title: &title,
+                body: &body,
+                channel: &channel,
+            },
+        );
+    });
+}
+
+#[derive(Serialize)]
+struct TransferArgs<'a> {
+    active: bool,
+    title: &'a str,
+    body: &'a str,
+    channel: &'a str,
+}
+
+/// The app is leaving: no transfer needs the service.
+pub(crate) fn stop_transfer_service() {
+    send(
+        "transfers",
+        TransferArgs {
+            active: false,
+            title: "",
+            body: "",
+            channel: "",
+        },
+    );
+}
+
+/// Android's `dataSync` daily limit ran out (`AndroidTransferService.onTimeout`): pause the
+/// transfers now; their retry book keeps every wait due and the app's resume re-arms them.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_yappers_app_AndroidTransferService_nativeTransferTimeout(
+    _env: JNIEnv<'_>,
+    _: JObject<'_>,
+) {
+    if let Some(app) = TRANSFER_APP
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+    {
+        app.pause_attachment_transfers();
+    }
+}
+
 // -- The biometric unlock --
 
 pub(crate) enum Unwrapped {
@@ -198,6 +264,29 @@ pub(crate) fn biometric_available() -> bool {
         .ok()
         .and_then(|value| value["available"].as_bool())
         .unwrap_or(false)
+}
+
+/// #173: whether the phone can show its biometric or device-credential presence prompt.
+pub(crate) fn presence_available() -> bool {
+    call("presenceStatus", json!({}))
+        .ok()
+        .and_then(|value| value["available"].as_bool())
+        .unwrap_or(false)
+}
+
+/// #173: one fresh presence prompt; no key and no app input names its result.
+pub(crate) async fn presence_prompt(reason: &str) -> crate::presence::Presence {
+    let Ok(value) = wait("presencePrompt", json!({ "reason": reason })).await else {
+        return crate::presence::Presence::Cancelled;
+    };
+    if value["verified"].as_bool() == Some(true) {
+        crate::presence::Presence::Verified
+    } else {
+        match value["error"].as_str() {
+            Some("unavailable") => crate::presence::Presence::Unavailable,
+            _ => crate::presence::Presence::Cancelled,
+        }
+    }
 }
 
 pub(crate) fn biometric_delete(alias: String) {

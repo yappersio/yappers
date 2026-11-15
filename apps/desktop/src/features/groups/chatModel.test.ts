@@ -30,6 +30,17 @@ describe("chat current schema and mixed list", () => {
     prefs.archived=[row(2,2,true).key,row(9,9).key];
     expect(archivedChats(rows,prefs).map(r=>r.key)).toEqual([row(2,2,true).key]);
   });
+  it("leaves locked chats out of the chats list and shows only them in the Locked view", () => {
+    const prefs = freshChatPreferences();
+    const rows = [row(1, 1), { ...row(2, 2), locked: true }, { ...row(3, 3, true), locked: true }];
+    expect(orderedChats(rows, prefs, "", false).map(r => r.key)).toEqual([row(1, 1).key]);
+    expect(orderedChats(rows, prefs, "", false, { lockedOnly: true }).map(r => r.key))
+      .toEqual([row(3, 3, true).key, row(2, 2).key]);
+    // The open session's key list wins over the row flag for the view's own rows.
+    const keys = new Set<import("./chatModel").ChatKey>([row(2, 2).key]);
+    expect(orderedChats(rows, prefs, "", false, { lockedOnly: true, lockedKeys: keys }).map(r => r.key))
+      .toEqual([row(2, 2).key]);
+  });
   it("badge labels cap and stay honest about unknown counts", () => {
     expect(badgeLabel({count:100,partial:false},"tr")).toBe("99+");
     expect(badgeLabel({count:0,partial:true},"en")).toBe("…");

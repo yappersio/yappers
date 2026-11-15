@@ -3,6 +3,8 @@ import type { MessageCatalog } from "../../types";
 
 /** Bir mesajın metninin görünümü (test turu 1, dalga 4): biçimlendirme, bağlantılar, anmalar, Space davet kartları, bağlantı önizlemeleri ve yanıtın alıntıladığı satır; bir de bağlantıları ve önizlemeleri yöneten Ayarlar > Gizlilik grubu. */
 export const messageBodyMessages: MessageCatalog["messageBody"] = {
+  unknownChannelChip: "#bilinmeyen-kanal",
+  unknownChannelLabel: "Göremediğin bir kanal",
   markup: {
     spoilerHidden: "Spoiler, gizli. Göstermek için bas.",
     codeLabel: (language) => (language === null ? "Kod" : `Kod, ${language}`),

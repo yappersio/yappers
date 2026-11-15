@@ -13,6 +13,12 @@
 //! A member who shows the photo fetches it as a blob from a member that holds
 //! it, under [`derive_member_photo_content_id`].
 //!
+//! #150: the region also carries the account's member code
+//! ([`MemberInvite`]), a lookup code of its own that a member resolves to add
+//! the account as a friend while it is offline. Field 4 is even: a reader
+//! without it keeps the name and photo and adds the member through the live
+//! ask instead.
+//!
 //! A [`RoomMemberProfileCard`] travels only in
 //! `RoomScopedFrameKind::MemberProfiles` frames on its Space's governance
 //! topic, to peers that read that topic. Its signed `room_id` is a privacy
@@ -94,11 +100,30 @@ pub fn derive_member_photo_content_id(account_id: AccountId, photo: &MemberPhoto
     ))
 }
 
+/// #150: the account's member code, and when its ticket was last sealed.
+/// The code is a lookup code of its own (never the permanent friend code and
+/// never a short code); a member resolves it to the account's friend invite.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct MemberInvite {
+    /// The signing device's clock when it last sealed the code's ticket.
+    pub sealed_at_ms: u64,
+    /// The lookup code's 16-byte fingerprint (`hub_crypto::PermanentCode`).
+    pub code: [u8; 16],
+}
+
+impl MemberInvite {
+    fn is_valid(&self) -> bool {
+        !all_zero(&self.code) && self.sealed_at_ms != 0 && self.sealed_at_ms <= MAX_JS_SAFE_INTEGER
+    }
+}
+
 extensions! {
-    /// A member card's extension region (P-PRESENCE-SCALE section 3). Every field is ignorable.
+    /// A member card's extension region (P-PRESENCE-SCALE section 3, #150). Every field is ignorable.
     pub struct MemberCardExt {
         /// The member's small profile photo, when it shows one.
         2 => photo: MemberPhoto,
+        /// #150: the account's member code and its last seal, when it has one.
+        4 => invite: MemberInvite,
     }
 }
 
@@ -149,6 +174,9 @@ impl RoomMemberProfileCardUnsigned {
         }
         if self.ext.photo.is_some_and(|photo| !photo.is_valid()) {
             return Err(RoomMemberProfileCardShapeError::InvalidPhoto);
+        }
+        if self.ext.invite.is_some_and(|invite| !invite.is_valid()) {
+            return Err(RoomMemberProfileCardShapeError::InvalidInvite);
         }
         // Checked here too, so a card inside a signed one or a frame keeps
         // the bound its own body has.
@@ -249,6 +277,12 @@ pub enum RoomMemberProfileCardShapeError {
     /// P-PRESENCE-SCALE section 3.
     #[error("room member profile card photo must name a nonzero hash and 1 to 55,138 bytes")]
     InvalidPhoto,
+    /// #150: a member code of 16 nonzero bytes and a nonzero seal time no
+    /// later than the largest exact webview integer.
+    #[error(
+        "room member profile card invite must name a nonzero code and a 1 to 2^53 - 1 seal time"
+    )]
+    InvalidInvite,
     #[error("room member profile card extension region is over its caps")]
     ExtensionTooLarge,
     #[error("room member profile card device signature must not be zero")]

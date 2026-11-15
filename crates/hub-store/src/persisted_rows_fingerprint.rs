@@ -25,6 +25,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "backup_held_meta",
     "backup_holder_checks",
     "backup_trust_records",
+    "chat_lock_settings",
     "checkpoints",
     "contact_last_known_names",
     "content_lease_contents",
@@ -71,6 +72,8 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "message_archive_copied_tombstones",
     "message_archive_cursors",
     "message_archive_deliveries",
+    "message_archive_dm_pinned_by_time",
+    "message_archive_dm_pins",
     "message_archive_edits",
     "message_archive_incoming_tips",
     "message_archive_local_cleared_deliveries",
@@ -201,6 +204,9 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "space_private_report_rates",
     "space_private_report_statuses",
     "space_private_reports",
+    "dm_history_share_incoming",
+    "dm_history_share_outgoing",
+    "peer_device_first_seen",
 ];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PersistedRowsFingerprint {
@@ -230,6 +236,7 @@ impl Store {
                     hash_table::<&str, &[u8]>(&read, &mut hasher, name)?
                 }
                 "account_evidence_revision"
+                | "chat_locks"
                 | "document_recovery"
                 | "message_archive_clear_through_ms"
                 | "message_archive_copied_counts"
@@ -313,7 +320,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            205 + crate::mailbox::schema::TABLES.len()
+            212 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();

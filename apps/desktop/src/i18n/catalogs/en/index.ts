@@ -6,6 +6,7 @@ import { activityMessages } from "./activity";
 import { appMessages } from "./app";
 import { appearanceMessages } from "./appearance";
 import { callsMessages } from "./calls";
+import { chatLockMessages } from "./chatLock";
 import { commandMessages } from "./command";
 import { commonMessages } from "./common";
 import { composerMessages } from "./composer";
@@ -80,6 +81,7 @@ export const enCatalog = {
   createForms: createFormsMessages,
   voice: voiceMessages,
   calls: callsMessages,
+  chatLock: chatLockMessages,
   screenShare: screenShareMessages,
   mailbox: mailboxMessages,
   network: networkMessages,

@@ -15,6 +15,12 @@ import app.tauri.plugin.Plugin
   var target: String? = null; var callId: String? = null; var callerName: String? = null
 }
 
+/** FT-08: the transfer set and the catalog's words for its quiet notice. */
+@InvokeArg internal class TransferArgs {
+  var active: Boolean = false
+  var title: String = ""; var body: String = ""; var channel: String = ""
+}
+
 /** What `background_notify.rs` decided while the webview is paused (#3); Rust calls only. */
 @TauriPlugin
 class AndroidBackgroundPlugin(private val activity: Activity) : Plugin(activity) {
@@ -40,6 +46,13 @@ class AndroidBackgroundPlugin(private val activity: Activity) : Plugin(activity)
   @Command fun notify(invoke: Invoke) = activity.runOnUiThread {
     val args = invoke.parseArgs(BackgroundNoticeArgs::class.java)
     shown(invoke, engine()?.showBackground(args.accountId, args.title, args.body, args.target) == true)
+  }
+
+  /** FT-08: Rust's transfer set starts or stops the `dataSync` foreground service. */
+  @Command fun transfers(invoke: Invoke) = activity.runOnUiThread {
+    val args = invoke.parseArgs(TransferArgs::class.java)
+    AndroidTransferService.transfersActive(activity, args.active, args.title, args.body, args.channel)
+    shown(invoke, false)
   }
 
   @Command fun ring(invoke: Invoke) = activity.runOnUiThread {
@@ -75,6 +88,13 @@ class AndroidBackgroundPlugin(private val activity: Activity) : Plugin(activity)
 
   @Command fun biometricStatus(invoke: Invoke) = activity.runOnUiThread {
     answer(invoke, org.json.JSONObject().put("available", biometric?.available() == true))
+  }
+  @Command fun presenceStatus(invoke: Invoke) = activity.runOnUiThread {
+    answer(invoke, org.json.JSONObject().put("available", biometric?.presenceAvailable() == true))
+  }
+  @Command fun presencePrompt(invoke: Invoke) = activity.runOnUiThread {
+    val engine = biometric ?: run { answer(invoke, org.json.JSONObject().put("verified", false).put("error", "unavailable")); return@runOnUiThread }
+    engine.presence(invoke.getArgs()) { answer(invoke, it) }
   }
   @Command fun biometricDelete(invoke: Invoke) = activity.runOnUiThread {
     biometric?.delete(invoke.getArgs().optString("alias")); shown(invoke, false)

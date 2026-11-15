@@ -685,6 +685,49 @@ fn references_round_trip_and_match_the_vector() {
     assert!(ChannelRefs::new(over).is_err());
 }
 
+/// #220: a reader without the reference fields (an older build) keeps the text
+/// as typed: the fields are even, so the unknown region decodes and is ignored.
+#[test]
+fn a_reader_without_the_reference_fields_shows_the_text_as_typed() {
+    #[derive(serde::Deserialize)]
+    #[allow(dead_code)]
+    struct OldPayload {
+        version: WireVersion,
+        text: Option<ChannelMessageText>,
+        attachments: ChannelMessageAttachmentRefs,
+        ext: hub_core::codec::OpaqueExtensions,
+    }
+    let value = with_refs(
+        "see #general and @Ana",
+        vec![channel_ref(4, 8, 0x21)],
+        vec![member_ref(17, 4, 0x22)],
+    );
+    let encoded = encode_canonical_body(&value).unwrap();
+    let old: OldPayload = postcard::from_bytes(&encoded).unwrap();
+    assert_eq!(old.text.unwrap().as_str(), "see #general and @Ana");
+    let fields: Vec<u16> = old.ext.unknown.iter().map(|(field, _)| field).collect();
+    assert_eq!(fields, vec![2, 4]);
+    assert_eq!(
+        hub_core::codec::ExtensionRegion::unknown_critical(&old.ext),
+        None,
+        "a reader without the references may ignore them"
+    );
+}
+
+/// #220: the reference payload vector stays byte for byte.
+#[test]
+fn the_channel_reference_vector_is_frozen() {
+    let value = with_refs(
+        "see #general and @Ana",
+        vec![channel_ref(4, 8, 0x21)],
+        vec![member_ref(17, 4, 0x22)],
+    );
+    assert_eq!(
+        encode_canonical_body(&value).unwrap(),
+        vector("payload.refs")
+    );
+}
+
 /// #220: every unusable reference is skipped and the rest kept: off a
 /// character boundary, not at its sigil, overlapping, out of order, past the
 /// end, too short, a zero id, and one kind overlapping another.

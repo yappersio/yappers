@@ -2617,6 +2617,7 @@ fn authority_view(app: &Arc<HubApp>, room_id: RoomId) -> AuthorityView {
             pinned_count: 0,
             mode: RoomChannelAccessMode::READ_WRITE,
             voice_standing: None,
+            chat_channel_id: None,
             unread_count: 0,
             ..channel
         })

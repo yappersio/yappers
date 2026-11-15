@@ -9,10 +9,10 @@ use crate::state::{
     ContentResourcePreviewResponse, ContentResourceSettingsResponse, ConversationAroundResponse,
     ConversationPageResponse, ConversationPlaceholderSnapshot, CurrentDeviceRevocationResponse,
     DeliveryActionResponse, DesktopState, DesktopStateError, DeviceRevokeResponse,
-    DiscardSpaceAttachmentSelectionResponse, FriendControlResponse, JoinerPairingAction,
-    JoinerPairingAttemptError, MarkConversationReadResponse, MessageDeliverySnapshot,
-    PacketDeliveryResponse, PickSpaceAttachmentsResponse, RecentActivityResponse,
-    StartedJoinerPairing,
+    DirectPinnedMessagesResponse, DiscardSpaceAttachmentSelectionResponse, FriendControlResponse,
+    JoinerPairingAction, JoinerPairingAttemptError, MarkConversationReadResponse,
+    MessageDeliverySnapshot, PacketDeliveryResponse, PickSpaceAttachmentsResponse,
+    RecentActivityResponse, StartedJoinerPairing,
 };
 
 #[derive(Debug, Serialize)]
@@ -47,7 +47,9 @@ pub async fn reveal_recovery_words(
     state: State<'_, DesktopState>,
 ) -> Result<hub_app::RecoveryWords, CommandError> {
     state
-        .reveal_recovery_words(password, move || confirm_reveal(app, language))
+        .reveal_recovery_words(password, language.presence_reason(), move || {
+            confirm_reveal(app, language)
+        })
         .await
 }
 
@@ -60,6 +62,14 @@ pub enum RecoveryConfirmLocale {
 }
 
 impl RecoveryConfirmLocale {
+    /// The reason a platform user-presence prompt shows.
+    const fn presence_reason(self) -> &'static str {
+        match self {
+            Self::En => "Show your account recovery words.",
+            Self::Tr => "Hesabının kurtarma kelimelerini göster.",
+        }
+    }
+
     /// Title, text, confirm button, cancel button.
     #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
     const fn copy(self) -> (&'static str, &'static str, &'static str, &'static str) {
@@ -178,6 +188,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::ClockUnavailable => "clock_unavailable",
             DesktopStateError::InvalidAccountId => "invalid_account_id",
             DesktopStateError::InvalidRequestId => "invalid_request_id",
+            DesktopStateError::DmHistoryShare(code) => code,
             DesktopStateError::InvalidDeliveryId => "invalid_delivery_id",
             DesktopStateError::InvalidArchiveSequence => "invalid_archive_sequence",
             DesktopStateError::InvalidPairingCode => "invalid_pairing_code",
@@ -234,6 +245,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::DirectMessageReactionAtCapacity => {
                 "direct_message_reaction_at_capacity"
             }
+            DesktopStateError::DmPinTargetMissing => "dm_pin_target_missing",
             DesktopStateError::ContentResourcePolicy => "content_resource_policy_failed",
             DesktopStateError::ContentResourcePolicyStale => "content_resource_policy_stale",
             DesktopStateError::ContentResourcePolicyRefreshPending => {
@@ -1623,6 +1635,33 @@ pub async fn react_to_direct_message(
         .react_to_direct_message(peer_account_id, delivery_id, emoji, present)
         .await;
     emit_dm_result(&app, &state, result)
+}
+
+/// #142: pins or unpins one DM of the conversation.
+#[tauri::command]
+pub async fn pin_direct_message(
+    peer_account_id: String,
+    delivery_id: String,
+    pinned: bool,
+    state: State<'_, DesktopState>,
+) -> Result<(), CommandError> {
+    state
+        .pin_direct_message(peer_account_id, delivery_id, pinned)
+        .await
+        .map_err(Into::into)
+}
+
+/// #142: one page of the conversation's shared pinned list.
+#[tauri::command]
+pub async fn pinned_direct_messages(
+    peer_account_id: String,
+    before: Option<String>,
+    state: State<'_, DesktopState>,
+) -> Result<DirectPinnedMessagesResponse, CommandError> {
+    state
+        .pinned_direct_messages(peer_account_id, before)
+        .await
+        .map_err(Into::into)
 }
 
 /// P-MULTI-DEVICE-DM, D4: deletes one of the local account's own DMs for

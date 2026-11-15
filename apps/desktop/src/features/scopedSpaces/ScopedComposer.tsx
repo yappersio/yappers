@@ -42,6 +42,7 @@ import { DropOverlay } from "../composer/DropOverlay";
 import { EmojiPicker } from "../composer/EmojiPicker";
 import { mentionCandidates } from "../composer/mentionModel";
 import { channelCandidates } from "../composer/channelModel";
+import { referencesForSend } from "../composer/referenceModel";
 import { insertText } from "../composer/pasteModel";
 import { composerReplies } from "../composer/replyStore";
 import { currentSelection, useDraftEditor } from "../composer/useDraftEditor";
@@ -585,6 +586,8 @@ export function ScopedComposer({
       return;
     }
     if (!(await wordFilter.passes(trimmed, submitted))) return;
+    // #220: the channel and member spans the pickers wrote, in the trimmed text's units.
+    const references = referencesForSend(submitted, trimmed, mention.references(submitted));
     if (editing !== null) {
       if (trimmed.length === 0 || editing.content.kind !== "available") return;
       setSendState("sending");
@@ -595,6 +598,7 @@ export function ScopedComposer({
         channelId,
         editing.createOperationId,
         trimmed,
+        references,
       );
       if (!result.ok) {
         setSendState("failed");
@@ -635,6 +639,7 @@ export function ScopedComposer({
           channelId,
           ...(answered === null ? {} : { replyTo: answered }),
           ...(mentions.length === 0 ? {} : { mentions }),
+          ...(references.length === 0 ? {} : { references }),
         }, trimmed);
       } catch (error) {
         if (lifetime.current(revision)) {
@@ -673,6 +678,7 @@ export function ScopedComposer({
       selection,
       answered?.targetId ?? null,
       mentions,
+      references,
       photos === "sendAnyway",
     );
     if (!result.ok) {

@@ -595,9 +595,9 @@ fn map_scope(scope: StateInvalidationScope) -> Option<InvalidationScope> {
         StateInvalidationScope::ProfilePhoto { account_id } => InvalidationScope::ProfilePhoto {
             account_id: encode_id(account_id.as_bytes()),
         },
-        StateInvalidationScope::DmHistory | StateInvalidationScope::DmHistoryPeerReady { .. } => {
-            InvalidationScope::DmHistory
-        }
+        StateInvalidationScope::DmHistory
+        | StateInvalidationScope::DmHistoryPeerReady { .. }
+        | StateInvalidationScope::DmHistoryShare { .. } => InvalidationScope::DmHistory,
         StateInvalidationScope::Conversation { peer_account_id } => {
             InvalidationScope::Conversation {
                 peer_account_id: encode_id(peer_account_id.as_bytes()),
