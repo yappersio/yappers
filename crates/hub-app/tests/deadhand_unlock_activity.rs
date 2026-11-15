@@ -143,7 +143,7 @@ async fn an_acknowledged_unlock_survives_crash_without_a_status_read_or_retry() 
     drop(app);
     for now in [T0 + 3 * DAY_MS, T0 + 4 * DAY_MS] {
         assert_eq!(
-            hub_app::deadhand_start(directory.path(), now, &[])
+            hub_app::deadhand_start(directory.path(), now, &[], None)
                 .await
                 .unwrap(),
             hub_app::DeadhandStart::Continue
@@ -259,7 +259,7 @@ async fn unreadable_settings_still_save_activity_and_allow_unlock() {
     std::fs::remove_dir(&settings).unwrap();
     std::fs::write(&settings, saved).unwrap();
     assert_eq!(
-        hub_app::deadhand_start(directory.path(), T0 + 4 * DAY_MS, &[])
+        hub_app::deadhand_start(directory.path(), T0 + 4 * DAY_MS, &[], None)
             .await
             .unwrap(),
         hub_app::DeadhandStart::Continue
