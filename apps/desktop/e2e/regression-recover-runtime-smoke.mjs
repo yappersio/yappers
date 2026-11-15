@@ -207,16 +207,12 @@ async function finishRecovery(f, setup) {
       for (const required of ["keys", "profile", "friends", "blocks", "spaces", "dm_history", "settings"]) {
         assert.equal(keys.has(required), true, `the scan has no ${required} category`);
       }
+      const outcomes = new Set([
+        "imported", "noted", "skipped", "failed", "not_found", "another_version", "unreadable",
+      ]);
       for (const category of scan.categories) {
-        const states = [
-          category.available,
-          category.done,
-          category.unreadable,
-          category.not_found,
-          category.another_version,
-        ].filter(Boolean);
-        assert.equal(states.length >= 1, true,
-          `${category.key} has no contract state`);
+        assert.ok(outcomes.has(category.outcome),
+          `${category.key} has outcome ${category.outcome}`);
         for (const field of ["read", "damaged", "skipped", "bytes"]) {
           assert.equal(typeof category[field], "number", `${category.key}.${field} is not a number`);
         }
