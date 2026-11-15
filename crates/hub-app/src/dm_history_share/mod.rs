@@ -35,6 +35,8 @@ pub use pull::DmHistoryShareRuntime;
 mod serve;
 pub use serve::DmHistoryShareHandler;
 #[cfg(test)]
+mod requester_tests;
+#[cfg(test)]
 mod serve_tests;
 
 /// A prompt a friend never answers disappears after this long.

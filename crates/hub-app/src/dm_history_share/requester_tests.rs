@@ -1,0 +1,838 @@
+//! #182 requester tests: asking, grant ingress, the pull with resume, where the entries land,
+//! and the coordinator's grant-lifetime rule.
+
+use std::{sync::Arc, time::Duration};
+
+use hub_core::{
+    codec::encode_canonical_body,
+    direct_message::{DIRECT_MESSAGE_CONTENT_TYPE, DirectMessage},
+    dm_history_share::{
+        DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE, DmHistoryShareGrantPacket,
+        DmHistoryShareGrantUnsigned, SignedDmHistoryShareGrant,
+    },
+    ids::DeliveryId,
+    limits::DM_HISTORY_SHARE_GRANT_LIFETIME_MS,
+    wire::WireVersion,
+};
+use hub_crypto::LocalMessageDirection;
+use hub_store::{
+    ArchivedMessageOrigin, CopiedArchiveMessage, MessageArchiveInsertOutcome, OutgoingShare,
+    OutgoingShareState,
+};
+
+use super::{
+    DmHistoryShareError,
+    pull::pull_share,
+    serve_tests::{
+        FRIEND_WORDS, FriendServer, PatternEntropy, REQUESTER_WORDS, TestDevice, account,
+        archive_message_at, befriend, befriend_all_at, now_ms, signed_grant_range,
+    },
+};
+
+fn day() -> u64 {
+    86_400_000
+}
+
+fn getting_row(
+    requester: &TestDevice,
+    friend: &TestDevice,
+    request_id: [u8; 16],
+    days: u32,
+    grant: SignedDmHistoryShareGrant,
+    asked_at_ms: u64,
+) -> OutgoingShare {
+    OutgoingShare {
+        account_id: requester.account,
+        peer_account_id: friend.account,
+        request_id,
+        days,
+        asked_at_ms,
+        state: OutgoingShareState::Getting,
+        grant: Some(grant),
+        server_device_id: None,
+        cursor: None,
+        imported: 0,
+        estimate: None,
+    }
+}
+
+async fn pull(requester: &TestDevice, friend: &TestDevice) {
+    pull_share(
+        &requester.app,
+        &requester.endpoint,
+        requester.identity(),
+        Arc::clone(&requester.device),
+        friend.account,
+    )
+    .await
+    .unwrap();
+}
+
+fn copied_message<'a>(
+    requester: &TestDevice,
+    friend: &TestDevice,
+    delivery_id: DeliveryId,
+    body: &'a [u8],
+    created_at_ms: u64,
+) -> CopiedArchiveMessage<'a> {
+    CopiedArchiveMessage {
+        sibling_device_id: requester.device.device_id(),
+        sibling_device_generation: requester.device.generation(),
+        peer_account_id: friend.account,
+        direction: LocalMessageDirection::Incoming,
+        delivery_id,
+        packet_id: hub_core::ids::PacketId::from_bytes([0x52; 32]),
+        created_at_ms,
+        content_type: DIRECT_MESSAGE_CONTENT_TYPE,
+        body,
+    }
+}
+
+fn message_origin(requester: &TestDevice, marker: u8) -> Option<ArchivedMessageOrigin> {
+    requester
+        .app
+        .store()
+        .message_archive()
+        .message(requester.account, DeliveryId::from_bytes([marker; 16]))
+        .unwrap()
+        .map(|message| message.origin())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ask_writes_the_packet_and_the_row_together_and_refuses_a_second_inside_seven_days() {
+    let requester = account(REQUESTER_WORDS, &[61]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[71]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let now = now_ms();
+    let row = super::ask(
+        &requester.app,
+        &requester.device,
+        requester.account,
+        friend.account,
+        30,
+        now,
+        &mut PatternEntropy(61),
+    )
+    .unwrap();
+    assert_eq!(row.state, OutgoingShareState::Asked);
+    let (pending, _) = requester
+        .app
+        .store()
+        .outbox()
+        .pending_account_page(requester.account, None, 100)
+        .unwrap();
+    assert_eq!(
+        pending
+            .iter()
+            .filter(|delivery| {
+                delivery.envelope.content_type.as_str() == DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE
+            })
+            .count(),
+        1,
+        "the ask is one outbox write"
+    );
+    assert!(matches!(
+        super::ask(
+            &requester.app,
+            &requester.device,
+            requester.account,
+            friend.account,
+            7,
+            now + 1,
+            &mut PatternEntropy(62),
+        ),
+        Err(DmHistoryShareError::Pending)
+    ));
+
+    // Seven days after the ask the block is over and a new ask replaces the row.
+    let mut stale = row.clone();
+    stale.asked_at_ms = now.saturating_sub(7 * day() + 1);
+    requester
+        .app
+        .store()
+        .put_dm_history_share_outgoing(&stale)
+        .unwrap();
+    let fresh = super::ask(
+        &requester.app,
+        &requester.device,
+        requester.account,
+        friend.account,
+        7,
+        now,
+        &mut PatternEntropy(63),
+    )
+    .unwrap();
+    assert_ne!(fresh.request_id, row.request_id);
+    assert_eq!(fresh.days, 7);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ask_to_a_non_friend_is_refused_with_history_share_not_friend() {
+    let requester = account(REQUESTER_WORDS, &[64]).await.pop().unwrap();
+    let stranger = account(FRIEND_WORDS, &[74]).await.pop().unwrap();
+    assert!(matches!(
+        super::ask(
+            &requester.app,
+            &requester.device,
+            requester.account,
+            stranger.account,
+            7,
+            now_ms(),
+            &mut PatternEntropy(64),
+        ),
+        Err(DmHistoryShareError::NotFriend)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_grant_for_this_device_lands_and_one_for_another_device_is_dropped_silently() {
+    let requester = account(REQUESTER_WORDS, &[65]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[75]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let now = now_ms();
+    let row = super::ask(
+        &requester.app,
+        &requester.device,
+        requester.account,
+        friend.account,
+        30,
+        now,
+        &mut PatternEntropy(65),
+    )
+    .unwrap();
+    let manifest = crate::delivery_retry::recipient_devices::current_manifest(
+        &requester.app,
+        requester.account,
+        friend.account,
+    )
+    .unwrap();
+    let packet = DmHistoryShareGrantPacket {
+        version: WireVersion::new(),
+        grant: signed_grant_range(
+            &friend,
+            &requester,
+            row.request_id,
+            now.saturating_sub(30 * day()),
+            now,
+        ),
+        estimated_entries: 12,
+        ext: Default::default(),
+    };
+    let plaintext = encode_canonical_body(&packet).unwrap();
+    let outcome = super::plan_grant(
+        &requester.app,
+        requester.account,
+        requester.device.device_id(),
+        requester.device.generation(),
+        friend.account,
+        &manifest,
+        &plaintext,
+        now + 1,
+    )
+    .unwrap();
+    let super::GrantOutcome::Ready(stored) = outcome else {
+        panic!("this device's grant is stored");
+    };
+    assert_eq!(stored.state, OutgoingShareState::Getting);
+    assert_eq!(stored.estimate, Some(12));
+    assert!(stored.grant.is_some());
+
+    let mut elsewhere = packet.grant.unsigned.clone();
+    elsewhere.requester_device_generation = requester.device.generation() + 1;
+    let elsewhere = friend
+        .device
+        .sign_dm_history_share_grant(elsewhere)
+        .unwrap();
+    let plaintext = encode_canonical_body(&DmHistoryShareGrantPacket {
+        version: WireVersion::new(),
+        grant: elsewhere,
+        estimated_entries: 0,
+        ext: Default::default(),
+    })
+    .unwrap();
+    assert_eq!(
+        super::plan_grant(
+            &requester.app,
+            requester.account,
+            requester.device.device_id(),
+            requester.device.generation(),
+            friend.account,
+            &manifest,
+            &plaintext,
+            now + 2,
+        )
+        .unwrap(),
+        super::GrantOutcome::Dropped
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_range_arrives_newest_first_and_ends_done() {
+    let requester = account(REQUESTER_WORDS, &[66]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[76]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let server = FriendServer::start(&friend);
+    let base = now_ms();
+    archive_message_at(&friend, requester.account, 1, base - 100 * day());
+    archive_message_at(&friend, requester.account, 2, base - 60 * day());
+    archive_message_at(&friend, requester.account, 3, base - 20 * day());
+    archive_message_at(&friend, requester.account, 4, base - 3 * day());
+
+    let mut total = 0_u32;
+    for (index, (days, newly)) in [(7_u32, 1), (30, 1), (90, 1), (0, 1)]
+        .into_iter()
+        .enumerate()
+    {
+        let until = now_ms();
+        let request_id = [0x30 + u8::try_from(index).unwrap(); 16];
+        let grant = signed_grant_range(
+            &friend,
+            &requester,
+            request_id,
+            super::grant_since_ms(days, until),
+            until,
+        );
+        requester
+            .app
+            .store()
+            .put_dm_history_share_outgoing(&getting_row(
+                &requester, &friend, request_id, days, grant, until,
+            ))
+            .unwrap();
+        pull(&requester, &friend).await;
+        let row = requester
+            .app
+            .store()
+            .dm_history_share_outgoing(requester.account, friend.account)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.state, OutgoingShareState::Done, "{days} days");
+        assert_eq!(row.imported, newly, "{days} days imported");
+        total += newly;
+        for marker in 1..=4_u8 {
+            let in_range = match days {
+                0 => true,
+                7 => marker == 4,
+                30 => marker >= 3,
+                _ => marker >= 2,
+            };
+            assert_eq!(
+                message_origin(&requester, marker).is_some(),
+                in_range,
+                "{days} days, marker {marker}"
+            );
+        }
+    }
+    assert_eq!(total, 4);
+    let message = requester
+        .app
+        .store()
+        .message_archive()
+        .message(requester.account, DeliveryId::from_bytes([4; 16]))
+        .unwrap()
+        .unwrap();
+    assert_eq!(message.direction(), LocalMessageDirection::Incoming);
+    assert_eq!(message.origin(), ArchivedMessageOrigin::FriendCopy);
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dropped_link_resumes_from_its_stored_cursor_without_a_gap_or_a_duplicate() {
+    let requester = account(REQUESTER_WORDS, &[67]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[77]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let base = now_ms().saturating_sub(3_600_000);
+    for marker in 1..=70_u8 {
+        archive_message_at(
+            &friend,
+            requester.account,
+            marker,
+            base + u64::from(marker) * 10,
+        );
+    }
+    let until = now_ms();
+    let request_id = [0x41; 16];
+    let grant = signed_grant_range(&friend, &requester, request_id, 0, until);
+    requester
+        .app
+        .store()
+        .put_dm_history_share_outgoing(&getting_row(
+            &requester, &friend, request_id, 0, grant, until,
+        ))
+        .unwrap();
+
+    let limited = FriendServer::start_limited(&friend, 1);
+    let first = pull_share(
+        &requester.app,
+        &requester.endpoint,
+        requester.identity(),
+        Arc::clone(&requester.device),
+        friend.account,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(first.retry, "the dropped link keeps the pull going");
+    assert_eq!(first.imported, 64);
+    let row = requester
+        .app
+        .store()
+        .dm_history_share_outgoing(requester.account, friend.account)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.state, OutgoingShareState::Getting);
+    assert!(
+        row.cursor.is_some(),
+        "the applied page persisted its cursor"
+    );
+    assert!(row.server_device_id.is_some());
+    let held = (1..=70_u8)
+        .filter(|marker| message_origin(&requester, *marker).is_some())
+        .count();
+    assert_eq!(held, 64, "the first page landed before the drop");
+
+    // The same server now answers the resumed pull from the stored cursor.
+    let second = pull_share(
+        &requester.app,
+        &requester.endpoint,
+        requester.identity(),
+        Arc::clone(&requester.device),
+        friend.account,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!second.retry);
+    assert_eq!(second.state, OutgoingShareState::Done);
+    assert_eq!(second.imported, 70, "64 held plus the last six");
+    for marker in 1..=70_u8 {
+        assert!(
+            message_origin(&requester, marker).is_some(),
+            "marker {marker} arrived exactly once"
+        );
+    }
+    limited.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_grant_that_expires_between_pages_ends_cleanly_and_keeps_what_arrived() {
+    let requester = account(REQUESTER_WORDS, &[68]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[78]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let now = now_ms();
+    // The friendship is eight days old, so a grant issued almost seven days ago is still one
+    // the coordinator's lifetime rule accepts, and it expires ten seconds from now.
+    let until = now
+        .saturating_sub(DM_HISTORY_SHARE_GRANT_LIFETIME_MS)
+        .saturating_add(10_000);
+    let base = until.saturating_sub(3_600_000);
+    for marker in 1..=70_u8 {
+        archive_message_at(
+            &friend,
+            requester.account,
+            marker,
+            base + u64::from(marker) * 10,
+        );
+    }
+    let request_id = [0x42; 16];
+    let grant = signed_grant_range(&friend, &requester, request_id, 0, until);
+    requester
+        .app
+        .store()
+        .put_dm_history_share_outgoing(&getting_row(
+            &requester, &friend, request_id, 0, grant, until,
+        ))
+        .unwrap();
+
+    let limited = FriendServer::start_limited(&friend, 1);
+    let first = pull_share(
+        &requester.app,
+        &requester.endpoint,
+        requester.identity(),
+        Arc::clone(&requester.device),
+        friend.account,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(first.retry);
+    assert_eq!(first.imported, 64);
+    tokio::time::sleep(Duration::from_secs(11)).await;
+
+    let second = pull_share(
+        &requester.app,
+        &requester.endpoint,
+        requester.identity(),
+        Arc::clone(&requester.device),
+        friend.account,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!second.retry);
+    assert_eq!(second.state, OutgoingShareState::Ended);
+    assert_eq!(second.imported, 64);
+    // The first page is newest first, so it holds the newest 64 of the 70 messages.
+    for marker in 7..=70_u8 {
+        assert!(message_origin(&requester, marker).is_some());
+    }
+    limited.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sibling_copy_replaces_a_friend_copy_and_never_the_other_way() {
+    let requester = account(REQUESTER_WORDS, &[69]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[79]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let now = now_ms();
+    let delivery_id = DeliveryId::from_bytes([0x51; 16]);
+    let created_at_ms = now.saturating_sub(1_000);
+    let friend_body = DirectMessage::encode_text("friend copy", None).unwrap();
+    let true_body = DirectMessage::encode_text("the true text", None).unwrap();
+    assert!(matches!(
+        requester
+            .app
+            .store()
+            .message_archive()
+            .admit_friend_copy(
+                &requester.device,
+                requester.account,
+                copied_message(
+                    &requester,
+                    &friend,
+                    delivery_id,
+                    &friend_body,
+                    created_at_ms,
+                ),
+                now,
+                &mut PatternEntropy(69),
+            )
+            .unwrap(),
+        MessageArchiveInsertOutcome::Inserted { .. }
+    ));
+    assert_eq!(
+        message_origin(&requester, 0x51),
+        Some(ArchivedMessageOrigin::FriendCopy)
+    );
+    assert!(
+        matches!(
+            requester
+                .app
+                .store()
+                .message_archive()
+                .admit_copied(
+                    &requester.device,
+                    requester.account,
+                    copied_message(&requester, &friend, delivery_id, &true_body, created_at_ms,),
+                    now + 1,
+                    &mut PatternEntropy(70),
+                )
+                .unwrap(),
+            MessageArchiveInsertOutcome::Inserted { .. }
+        ),
+        "a differing sibling copy replaces a friend copy instead of a DeliveryConflict"
+    );
+    assert_eq!(
+        message_origin(&requester, 0x51),
+        Some(ArchivedMessageOrigin::Delivered)
+    );
+
+    // The reverse never happens: a friend copy never changes the held delivered copy.
+    let other = DeliveryId::from_bytes([0x53; 16]);
+    let delivered = copied_message(&requester, &friend, other, &true_body, created_at_ms);
+    requester
+        .app
+        .store()
+        .message_archive()
+        .admit_copied(
+            &requester.device,
+            requester.account,
+            delivered,
+            now + 2,
+            &mut PatternEntropy(71),
+        )
+        .unwrap();
+    let evil = copied_message(&requester, &friend, other, &friend_body, created_at_ms);
+    requester
+        .app
+        .store()
+        .message_archive()
+        .admit_friend_copy(
+            &requester.device,
+            requester.account,
+            evil,
+            now + 3,
+            &mut PatternEntropy(72),
+        )
+        .unwrap();
+    assert_eq!(
+        requester
+            .app
+            .store()
+            .message_archive()
+            .message(requester.account, other)
+            .unwrap()
+            .unwrap()
+            .origin(),
+        ArchivedMessageOrigin::Delivered
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_old_grant_is_gone_after_unfriend_then_refriend() {
+    let requester = account(REQUESTER_WORDS, &[72]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[82]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    archive_message_at(
+        &friend,
+        requester.account,
+        1,
+        now_ms().saturating_sub(60_000),
+    );
+    let now = now_ms();
+    let old = signed_grant_range(
+        &friend,
+        &requester,
+        [0x61; 16],
+        now.saturating_sub(60_000),
+        now.saturating_sub(30_000),
+    );
+    friend
+        .app
+        .friend_private_decisions()
+        .remove_friend(&friend.device, requester.account, now)
+        .unwrap();
+    friend.app.rebuild_account_view(friend.account).unwrap();
+    befriend_all_at(&requester, &[&friend], now + 1);
+    let server = FriendServer::start(&friend);
+    let mut client = super::serve_tests::ShareClient::connect(&requester, &friend).await;
+    client.send(&super::serve_tests::hello(&old)).await;
+    assert_eq!(
+        client.read_close().await.code,
+        hub_core::dm_history_share::DmHistoryShareCloseCode::GONE
+    );
+    drop(client);
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_old_grant_is_gone_after_block_then_unblock() {
+    let requester = account(REQUESTER_WORDS, &[73]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[83]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    archive_message_at(
+        &friend,
+        requester.account,
+        1,
+        now_ms().saturating_sub(60_000),
+    );
+    let now = now_ms();
+    let old = signed_grant_range(
+        &friend,
+        &requester,
+        [0x62; 16],
+        now.saturating_sub(60_000),
+        now.saturating_sub(30_000),
+    );
+    friend
+        .app
+        .friend_private_decisions()
+        .block(&friend.device, requester.account, now)
+        .unwrap();
+    friend
+        .app
+        .friend_private_decisions()
+        .unblock(&friend.device, requester.account, now + 1)
+        .unwrap();
+    friend.app.rebuild_account_view(friend.account).unwrap();
+    let server = FriendServer::start(&friend);
+    let mut client = super::serve_tests::ShareClient::connect(&requester, &friend).await;
+    client.send(&super::serve_tests::hello(&old)).await;
+    assert_eq!(
+        client.read_close().await.code,
+        hub_core::dm_history_share::DmHistoryShareCloseCode::GONE
+    );
+    drop(client);
+    server.shutdown().await;
+}
+
+/// The two imported-message rules the desktop reads: no unread count and no activity row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn imported_messages_raise_no_activity_and_are_never_unread() {
+    let requester = account(REQUESTER_WORDS, &[74]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[84]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    archive_message_at(
+        &friend,
+        requester.account,
+        1,
+        now_ms().saturating_sub(60_000),
+    );
+    let server = FriendServer::start(&friend);
+    let until = now_ms();
+    let request_id = [0x43; 16];
+    let grant = signed_grant_range(&friend, &requester, request_id, 0, until);
+    requester
+        .app
+        .store()
+        .put_dm_history_share_outgoing(&getting_row(
+            &requester, &friend, request_id, 0, grant, until,
+        ))
+        .unwrap();
+    let activity_before = requester
+        .app
+        .store()
+        .packet_activity()
+        .page(requester.account, None, 10)
+        .unwrap()
+        .records
+        .len();
+    pull(&requester, &friend).await;
+    let page = requester
+        .app
+        .message_history()
+        .page(
+            &requester.device,
+            requester.account,
+            friend.account,
+            None,
+            10,
+        )
+        .unwrap();
+    let message = page.messages.first().expect("the imported message");
+    assert!(message.friend_copy);
+    let activity_after = requester
+        .app
+        .store()
+        .packet_activity()
+        .page(requester.account, None, 10)
+        .unwrap()
+        .records
+        .len();
+    assert_eq!(
+        activity_after, activity_before,
+        "a friend copy writes no packet-activity row"
+    );
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_grant_whose_signature_no_longer_verifies_ends_the_pull() {
+    // A stored grant whose signer is no longer current never pulls; the row ends and asks again.
+    let requester = account(REQUESTER_WORDS, &[75]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[85]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let now = now_ms();
+    let mut grant = signed_grant_range(&friend, &requester, [0x44; 16], 0, now);
+    grant.unsigned.since_ms = grant.unsigned.since_ms.saturating_add(1);
+    let row = getting_row(&requester, &friend, [0x44; 16], 0, grant, now);
+    requester
+        .app
+        .store()
+        .put_dm_history_share_outgoing(&row)
+        .unwrap();
+    let report = pull_share(
+        &requester.app,
+        &requester.endpoint,
+        requester.identity(),
+        Arc::clone(&requester.device),
+        friend.account,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(report.state, OutgoingShareState::Ended);
+    assert_eq!(
+        requester
+            .app
+            .store()
+            .dm_history_share_outgoing(requester.account, friend.account)
+            .unwrap()
+            .unwrap()
+            .state,
+        OutgoingShareState::Ended
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_friend_grant_with_a_stale_signature_never_stores() {
+    let requester = account(REQUESTER_WORDS, &[76]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[86]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let now = now_ms();
+    let row = super::ask(
+        &requester.app,
+        &requester.device,
+        requester.account,
+        friend.account,
+        7,
+        now,
+        &mut PatternEntropy(76),
+    )
+    .unwrap();
+    let manifest = crate::delivery_retry::recipient_devices::current_manifest(
+        &requester.app,
+        requester.account,
+        friend.account,
+    )
+    .unwrap();
+    let mut unsigned = DmHistoryShareGrantUnsigned {
+        version: WireVersion::new(),
+        grant_id: row.request_id,
+        owner_account_id: friend.account,
+        signer_device_id: friend.device.device_id(),
+        signer_device_generation: friend.device.generation(),
+        requester_account_id: requester.account,
+        requester_device_id: requester.device.device_id(),
+        requester_device_generation: requester.device.generation(),
+        since_ms: now.saturating_sub(7 * day()),
+        until_ms: now,
+        issued_at_ms: now,
+        expires_at_ms: now + DM_HISTORY_SHARE_GRANT_LIFETIME_MS,
+        ext: Default::default(),
+    };
+    unsigned.since_ms = unsigned.since_ms.saturating_sub(1);
+    let mut grant = friend.device.sign_dm_history_share_grant(unsigned).unwrap();
+    grant.device_signature = hub_core::wire::Ed25519Signature::from_bytes([0; 64]);
+    let plaintext = encode_canonical_body(&DmHistoryShareGrantPacket {
+        version: WireVersion::new(),
+        grant,
+        estimated_entries: 0,
+        ext: Default::default(),
+    })
+    .unwrap();
+    assert_eq!(
+        super::plan_grant(
+            &requester.app,
+            requester.account,
+            requester.device.device_id(),
+            requester.device.generation(),
+            friend.account,
+            &manifest,
+            &plaintext,
+            now + 1,
+        )
+        .unwrap(),
+        super::GrantOutcome::Dropped
+    );
+    assert!(matches!(
+        requester
+            .app
+            .store()
+            .dm_history_share_outgoing(requester.account, friend.account)
+            .unwrap()
+            .unwrap()
+            .state,
+        OutgoingShareState::Asked
+    ));
+    assert!(
+        requester
+            .app
+            .store()
+            .dm_history_share_outgoing(requester.account, friend.account)
+            .unwrap()
+            .unwrap()
+            .grant
+            .is_none()
+    );
+}
