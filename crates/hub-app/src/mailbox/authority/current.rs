@@ -10,7 +10,7 @@ use hub_core::hub_card::HubCard;
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_net::{IrohEndpoint, mailbox_catalog::MailboxCatalog};
 use hub_store::{
-    Store,
+    DeviceRouteInstallOutcome, Store,
     mailbox::{MailboxError, restore::DurablePublication},
 };
 use std::sync::Arc;
@@ -44,6 +44,15 @@ pub(crate) fn prepare_for_test(
     now_ms: u64,
 ) -> Result<Vec<DurablePublication>, AuthorityPublishError> {
     materialize::prepare(store, device, card, now_ms)
+}
+
+/// Whether an admitted sibling route is new enough to wake the account sync: the same card
+/// read again changes nothing, so it must not wake a pull.
+fn route_install_is_new(outcome: DeviceRouteInstallOutcome) -> bool {
+    matches!(
+        outcome,
+        DeviceRouteInstallOutcome::Inserted | DeviceRouteInstallOutcome::Updated
+    )
 }
 
 /// Admits the signed device route of a sibling whose card the mailbox authority record carries.
@@ -82,7 +91,7 @@ fn adopt_sibling_routes(
             continue;
         };
         match app.store().device_routes().admit(&authority, route, now_ms) {
-            Ok(_) => admitted = true,
+            Ok(outcome) => admitted |= route_install_is_new(outcome),
             Err(error) => {
                 tracing::debug!(
                     ?error,

@@ -52,6 +52,21 @@ async fn settle(app: &HubApp, node: &LocalDeviceNode) {
     .expect("all authority routes confirmed");
 }
 
+/// Only a route this device did not hold before wakes account sync; the same sibling card read
+/// again is `AlreadyCurrent` and must leave it asleep.
+#[test]
+fn only_an_inserted_or_updated_sibling_route_wakes_account_sync() {
+    for (outcome, expected) in [
+        (DeviceRouteInstallOutcome::Inserted, true),
+        (DeviceRouteInstallOutcome::Updated, true),
+        (DeviceRouteInstallOutcome::AlreadyCurrent, false),
+        (DeviceRouteInstallOutcome::Expired, false),
+        (DeviceRouteInstallOutcome::Conflicted, false),
+    ] {
+        assert_eq!(route_install_is_new(outcome), expected, "{outcome:?}");
+    }
+}
+
 #[tokio::test]
 async fn sibling_adopts_both_routes_and_pins_the_original_records_without_the_signer() {
     let service = CurrentService::pair().await;
@@ -82,6 +97,17 @@ async fn sibling_adopts_both_routes_and_pins_the_original_records_without_the_si
     assert!(
         *wakes.borrow() != before_wake,
         "adopting the sibling's route must wake account sync"
+    );
+    // The same sibling card read again admits nothing new, so the sync stays asleep.
+    let after_adoption = *wakes.borrow();
+    let report = turn(&sibling, &node).await;
+    assert_eq!(report.published, 2);
+    assert_eq!(report.authority_pages, 0);
+    assert!(!report.authority_changed);
+    assert_eq!(
+        *wakes.borrow(),
+        after_adoption,
+        "an unchanged sibling route must not wake account sync"
     );
     assert!(locator(&sibling) == original);
     let account = node.identity().account_id();
