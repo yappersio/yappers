@@ -295,12 +295,11 @@ pub use manifest_adoption::{
 pub use message_archive::{
     ArchivedAttachmentAudience, ArchivedAttachmentRef, ArchivedEdit, ArchivedMessage,
     ArchivedMessageBody, ArchivedMessageOrigin, ArchivedPin, ArchivedReaction,
-    AttachmentIndexBackfill,
-    CopiedArchiveMessage, DM_SIBLING_CARRIER_MAX_INTENTS, DmPinCursor, DmPinnedPage,
-    DmSiblingCarrierIntent, DmSiblingCarrierSubject, MAX_DM_REACTION_EMOJI, MAX_DM_REACTION_ROWS,
-    MAX_MESSAGE_ARCHIVE_PAGE, MessageArchiveCursor, MessageArchiveHistoryEntry,
-    MessageArchiveHistoryPage, MessageArchiveInsertOutcome, MessageArchivePage,
-    MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
+    AttachmentIndexBackfill, CopiedArchiveMessage, DM_SIBLING_CARRIER_MAX_INTENTS, DmPinCursor,
+    DmPinnedPage, DmSiblingCarrierIntent, DmSiblingCarrierSubject, MAX_DM_REACTION_EMOJI,
+    MAX_DM_REACTION_ROWS, MAX_MESSAGE_ARCHIVE_PAGE, MessageArchiveCursor,
+    MessageArchiveHistoryEntry, MessageArchiveHistoryPage, MessageArchiveInsertOutcome,
+    MessageArchivePage, MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
     PendingArchiveCleanupProgress, PinOutcome,
 };
 pub use mirror_bookkeeping::{

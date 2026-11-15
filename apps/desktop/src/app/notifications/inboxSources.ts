@@ -9,6 +9,9 @@ import { screenShareStore } from "../../features/screenShare/screenShareStore";
 import { updateStore } from "../../features/updates/updateStore";
 import { backupBuddyStore, refreshBackupBuddies } from "../../features/backup/backupBuddyStore";
 import { listenForInvalidations } from "../../bridge/stateEvents";
+import { readDmHistorySharePending } from "../../bridge/dmHistoryShareBridge";
+import { callMessages } from "../../i18n/callMessages";
+import { rangeText } from "../../features/messages/historyRequest/model";
 import { publishInboxEvent } from "./inboxPublisher";
 import { inboxStore } from "./inboxStore";
 import { inboxKindEnabled } from "./inboxRegistry";
@@ -60,6 +63,39 @@ export function startInboxSources(
     joinsFacts,
     content.readChannelMessages,
   );
+  let readingHistory = false;
+  async function readHistory() {
+    if (readingHistory || !alive) return;
+    readingHistory = true;
+    try {
+      const rows = await readDmHistorySharePending();
+      if (!alive) return;
+      const text = callMessages().messages.historyShare;
+      for (const row of rows) {
+        context.emit({
+          id: `history-request:${row.requestId}`,
+          kind: "historyRequest",
+          at: row.receivedAtMs,
+          actor: row.peerAccountId,
+          context: rangeText(text, row.days),
+          source: {
+            type: "status",
+            key: `history-request:${row.requestId}`,
+            route: `/messages/classic/${row.peerAccountId}`,
+          },
+          ext: {
+            days: row.days,
+            expiresAtMs: row.expiresAtMs,
+            deviceAddedAtMs: row.deviceAddedAtMs,
+          },
+        });
+      }
+    } catch {
+      // A stopped backend or a signed-out account leaves the bell as it was.
+    } finally {
+      readingHistory = false;
+    }
+  }
   function schedule() {
     if (scheduled === null && alive) scheduled = setTimeout(read, 250);
   }
@@ -83,6 +119,7 @@ export function startInboxSources(
     relationships.readRelated(now);
     content.read(now);
     relationships.reconcile({ ...spaceFacts, ...content.facts(), ...reports.read(now) });
+    void readHistory();
   }
   const subscriptions = [
     followChannelLooks(schedule),

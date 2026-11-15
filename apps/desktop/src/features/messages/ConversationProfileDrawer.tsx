@@ -21,6 +21,7 @@ import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { ProfileSummary } from "../profile/ProfileSummary";
 import { PersonProfileBadges } from "../people/PersonProfileBadges";
 import { isContactFriend, removeFriendRequest, runRemoveFriend } from "../people/removeFriend";
+import { HistoryRequestRow } from "./historyRequest/HistoryRequestRow";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { endPersonCallsAfter, personCallLinesNow } from "../calls/callImpact";
 import { markConversationClearOpener } from "./ClearConversationModal";
@@ -184,6 +185,11 @@ export function ConversationProfileDrawer({
             <dd><PersonProfileBadges key={profile.accountId} accountId={profile.accountId} name={name} /></dd>
           </div>
         }
+      />
+      <HistoryRequestRow
+        accountId={accountId}
+        peerAccountId={profile.accountId}
+        name={name}
       />
       <ProfileAdvanced key={profile.accountId}>
       <section
