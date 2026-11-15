@@ -54,10 +54,12 @@
 //! holder of a role a channel grant names, a removed Admin in a private
 //! channel -- each rotation chained after that channel's records, but only
 //! when the line's current epoch is older than ten minutes. A later loss
-//! inside that window, and a loss by anyone else, waits for the send path or
-//! the sweep (ADR 0055 plan slices S32 and S34d; see `super::epoch_rotation`
-//! and `super::sweep`), so nothing written there from then on is readable to
-//! the subject. Everything commits in one batch, so this device never holds a
+//! inside that window records a local owed rotation due a minute later
+//! (SEC-1; the row is written in the same commit), and a loss by anyone else
+//! waits for the send path or the sweep (ADR 0055 plan slices S32 and S34d;
+//! see `super::epoch_rotation` and `super::sweep`), so nothing written there
+//! from then on is readable to the subject. Everything commits in one batch,
+//! so this device never holds a
 //! revocation without the records and rotations it wrote for it.
 //!
 //! A role loss that takes only bits no channel judges -- kick, ban, unban,
@@ -185,6 +187,11 @@ pub(super) const MAX_LOSS_BATCH_OPERATIONS: usize = 5_000;
 /// later losses inside the window wait for a send or the sweep.
 const IN_BATCH_ROTATION_WINDOW_MS: u64 = 10 * 60 * 1_000;
 
+/// SEC-1: how long after a loss its skipped in-batch rotation stays owed. It
+/// keeps a raid clean-up's coalescing and is longer than the sweep's own wait,
+/// so the author's watcher still wins while that process lives.
+const OWED_ROTATION_DELAY_MS: u64 = 60_000;
+
 #[cfg(test)]
 thread_local! {
     /// Test-only: a bound this thread's loss batches use in place of
@@ -211,6 +218,16 @@ fn loss_batch_too_large(room_id: RoomId) -> ScopedRoomError {
     }
 }
 
+/// The line `revocations`' loss keys: the Space's for a Space-scope loss and
+/// the channel's own for a channel-scope one.
+fn loss_line(state: &GovernanceState, revocations: &[SignedRoomScopedOperation]) -> RoomChannelId {
+    revocations
+        .last()
+        .and_then(|revocation| revocation.unsigned.id_body.scope.channel_id)
+        .and_then(|channel| state.channel_line(channel))
+        .unwrap_or_else(|| state.space_line())
+}
+
 /// Whether `revocations`' line can rotate in this batch: its current epoch
 /// was announced more than [`IN_BATCH_ROTATION_WINDOW_MS`] before `now_ms`.
 /// The line is the Space's for a Space-scope loss and the channel's own for a
@@ -220,11 +237,12 @@ fn line_rotation_due(
     revocations: &[SignedRoomScopedOperation],
     now_ms: u64,
 ) -> bool {
-    let line = revocations
-        .last()
-        .and_then(|revocation| revocation.unsigned.id_body.scope.channel_id)
-        .and_then(|channel| state.channel_line(channel))
-        .unwrap_or_else(|| state.space_line());
+    line_rotation_due_for(state, loss_line(state, revocations), now_ms)
+}
+
+/// Whether `line`'s current epoch was announced more than
+/// [`IN_BATCH_ROTATION_WINDOW_MS`] before `now_ms`.
+fn line_rotation_due_for(state: &GovernanceState, line: RoomChannelId, now_ms: u64) -> bool {
     state
         .channel_key_epoch(line)
         .and_then(|current| state.created_at(current.operation_id))
@@ -643,7 +661,13 @@ impl ScopedRoomUseCases {
             .map(|revocation| revocation.unsigned.operation_id)
             .collect();
         let before = governance::state_before_authored(&self.app, room_id)?;
-        let rotate = rotate && line_rotation_due(&before, &revocations, now_ms);
+        let line = loss_line(&before, &revocations);
+        let rotate_requested = rotate;
+        let rotate = rotate_requested && line_rotation_due(&before, &revocations, now_ms);
+        // SEC-1: a loss that asked to rotate but could not in its batch leaves
+        // the row that makes the rotation owed, beside the loss in this write.
+        let owed_rotation = (rotate_requested && !rotate)
+            .then(|| (line, now_ms.saturating_add(OWED_ROTATION_DELAY_MS)));
         let channel_ids = match revocations
             .last()
             .and_then(|r| r.unsigned.id_body.scope.channel_id)
@@ -741,7 +765,19 @@ impl ScopedRoomUseCases {
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), author);
-        self.commit_operations(room_id, context, Vec::new(), &authorities, invalidations)?;
+        match owed_rotation {
+            Some((line, due_at_ms)) => self.commit_operations_owing_rotation(
+                room_id,
+                context,
+                &authorities,
+                invalidations,
+                line,
+                due_at_ms,
+            )?,
+            None => {
+                self.commit_operations(room_id, context, Vec::new(), &authorities, invalidations)?
+            }
+        }
         for (epoch_id, epoch_key) in rotated_keys {
             self.app
                 .scoped_room_runtime

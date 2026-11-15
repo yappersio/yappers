@@ -93,7 +93,7 @@ use hub_core::{
     },
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     ids::{
-        AccountId, ChannelObjectCommitmentDigest, DeviceId, RoomId, RoomOperationId,
+        AccountId, ChannelObjectCommitmentDigest, DeviceId, RoomChannelId, RoomId, RoomOperationId,
         RoomScopeGenerationId, RoomScopeId,
     },
     limits::{DOCUMENT_SYNC_HEADS, ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES},
@@ -858,6 +858,33 @@ impl Store {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// [`Self::commit_room_scoped_admission`] for a loss batch that skipped its in-batch
+    /// rotation (SEC-1): the same write records that `line` owes a rotation at `due_at_ms`, so a
+    /// restart does not lose it (`crate::room_scoped_owed_rotation`).
+    pub fn commit_room_scoped_admission_owing_rotation(
+        &self,
+        batch: &RoomScopedAdmissionBatch,
+        work_limit: u64,
+        line: RoomChannelId,
+        due_at_ms: u64,
+    ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
+        check_work_limit(batch, work_limit)?;
+        let prepared = prepare_admission_batch(batch)?;
+        let mut write = self.database().begin_write()?;
+        configure_durable_write(&mut write)?;
+        let outcome = commit_batch_in_transaction(&write, &prepared, AdmissionFault::None)?;
+        crate::room_scoped_owed_rotation::owe(&write, batch.room_id, line, due_at_ms)?;
+        commit_durable_write(self, write)?;
+        if outcome
+            .operations
+            .contains(&RoomScopedAdmissionItem::Inserted)
+            || !batch.index.is_empty()
+        {
+            self.note_mirror_source_change(Some(batch.room_id));
+        }
+        Ok(outcome)
     }
 
     /// [`Self::commit_room_scoped_admission`] for a join acceptance this device admits as the

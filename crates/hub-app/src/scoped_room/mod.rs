@@ -3943,6 +3943,7 @@ impl ScopedRoomUseCases {
                     },
                 )
             }),
+            None,
         )?;
 
         Ok(ScopedMessageSent {
@@ -5201,6 +5202,31 @@ impl ScopedRoomUseCases {
         )
     }
 
+    /// [`Self::commit_operations`] that also records, in the same write, that
+    /// `line` owes the room a channel-key rotation at `due_at_ms` (SEC-1):
+    /// the loss batch that skipped its in-batch rotation uses it, so the row
+    /// and the loss commit together.
+    fn commit_operations_owing_rotation(
+        &self,
+        room_id: RoomId,
+        operations: Vec<SignedRoomScopedOperation>,
+        authorities: &BTreeMap<(RoomId, AccountId), Arc<AcceptedRoomAccountAuthority>>,
+        invalidation_scopes: Vec<StateInvalidationScope>,
+        line: RoomChannelId,
+        due_at_ms: u64,
+    ) -> Result<(), ScopedRoomError> {
+        self.commit_operations_inner(
+            room_id,
+            operations,
+            Vec::new(),
+            authorities,
+            invalidation_scopes,
+            None,
+            None,
+            Some((line, due_at_ms)),
+        )
+    }
+
     fn commit_operations_with_custody(
         &self,
         room_id: RoomId,
@@ -5218,6 +5244,7 @@ impl ScopedRoomUseCases {
             invalidation_scopes,
             attachment_custody_at_ms,
             None,
+            None,
         )
     }
 
@@ -5234,6 +5261,7 @@ impl ScopedRoomUseCases {
         mut invalidation_scopes: Vec<StateInvalidationScope>,
         attachment_custody_at_ms: Option<u64>,
         completes: Option<(hub_store::PendingSendRequest, hub_store::SendReceipt)>,
+        owed_rotation: Option<(RoomChannelId, u64)>,
     ) -> Result<(), ScopedRoomError> {
         let Some(author_account_id) = operations
             .first()
@@ -5359,6 +5387,15 @@ impl ScopedRoomUseCases {
                     authoring::SCOPED_ROOM_WORK_LIMIT,
                     request,
                     receipt,
+                )?
+        } else if let Some((line, due_at_ms)) = owed_rotation {
+            self.app
+                .store()
+                .commit_room_scoped_admission_owing_rotation(
+                    &batch,
+                    authoring::SCOPED_ROOM_WORK_LIMIT,
+                    line,
+                    due_at_ms,
                 )?
         } else {
             self.app
