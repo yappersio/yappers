@@ -169,6 +169,19 @@ impl From<crate::mailbox::requests::RequestAuthorError> for AcceptFriendRequestE
 }
 
 impl AcceptFriendRequestError {
+    /// Whether an acceptance may read the view again after this refusal. Each such refusal
+    /// wrote nothing: another local write already changed the view it prepared from, or the
+    /// action reservation kept losing that race.
+    pub(super) fn acceptance_preparation_changed(&self) -> bool {
+        self.preparation_changed()
+            || matches!(
+                self,
+                Self::Rebuild(error)
+                    if crate::account_view_publication::lost_view_publication(error)
+            )
+            || matches!(self, Self::RequestCoordinationUnavailable)
+    }
+
     pub(super) fn preparation_changed(&self) -> bool {
         use hub_store::{RelationshipStoreError, mailbox::MailboxError};
         let mailbox_changed = |error: &MailboxError| {

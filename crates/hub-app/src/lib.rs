@@ -2017,12 +2017,6 @@ impl HubApp {
             .wake_where(tokio::time::Instant::now(), |_| true);
     }
 
-    /// Whether a system expiry paused running transfers.
-    #[must_use]
-    pub fn attachment_transfers_paused(&self) -> bool {
-        self.background_transfers.is_paused()
-    }
-
     pub(crate) fn background_transfers(&self) -> &Arc<background_transfer::BackgroundTransfers> {
         &self.background_transfers
     }

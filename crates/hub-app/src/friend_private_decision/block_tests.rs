@@ -3141,6 +3141,157 @@ async fn a_peer_removal_the_reduction_refuses_does_not_hide_an_owed_removal() {
     );
 }
 
+/// Arms `losses` unrelated private writes, one before each of `losses` acceptance attempts'
+/// decision writer, so each attempt's prepared account-view CAS loses.
+fn lose_acceptance_view_cas(
+    app: &HubApp,
+    device: Arc<DeviceKeyBundle>,
+    losses: u8,
+    seen: Arc<std::sync::atomic::AtomicUsize>,
+) {
+    let next_device = Arc::clone(&device);
+    let next_seen = Arc::clone(&seen);
+    crate::friend_test_hooks::arm(
+        crate::friend_test_hooks::Keyed::BeforeDecisionEnqueue,
+        crate::friend_test_hooks::app(app),
+        Box::new(move |app| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            app.friend_private_decisions()
+                .block(
+                    &device,
+                    AccountId::from_bytes([212_u8.wrapping_add(losses); 32]),
+                    1_150,
+                )
+                .unwrap();
+            if losses > 1 {
+                lose_acceptance_view_cas(app, next_device, losses - 1, next_seen);
+            }
+        }),
+    );
+}
+
+/// An acceptance that loses its prepared view CAS more than once reads the view again and
+/// still stands: a background write, not a refusal, may win more than once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_acceptance_retries_repeated_view_changes() {
+    let alice = local_account(ALICE_WORDS, "accept-retry-alice", 25).await;
+    let bob = local_account(BOB_WORDS, "accept-retry-bob", 55).await;
+    let requested = request(&bob, &alice, 1_100, 65);
+    crate::friend_test_support::admit_request(
+        &alice.app,
+        &alice.device,
+        &requested.request,
+        bob.authority.operations(),
+        1_101,
+    )
+    .unwrap();
+    trust_peer_authority(&alice.app, alice.account_id, &bob.authority);
+    let losses = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    lose_acceptance_view_cas(
+        &alice.app,
+        Arc::clone(&alice.device),
+        2,
+        Arc::clone(&losses),
+    );
+
+    let accepted = alice
+        .app
+        .friend_authoring()
+        .accept(
+            &*alice.device,
+            alice.authority.clone(),
+            &alice.card,
+            bob.account_id,
+            requested.request_id,
+            1_200,
+            &mut PatternEntropy(95),
+        )
+        .unwrap();
+
+    assert_eq!(losses.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_eq!(accepted.event.unsigned.id_body.lane_seq, 1);
+    assert_eq!(
+        contact_state(&alice, bob.account_id),
+        Some(AccountContactState::Accepted)
+    );
+}
+
+/// One account accepts many requests at once, again and again: every acceptance must stand.
+/// A refused attempt commits nothing, so a view race is read again, never a failed accept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_accepts_of_one_account_all_stand() {
+    const SENDERS: u8 = 4;
+    const ROUNDS: u8 = 20;
+    for round in 0..ROUNDS {
+        let alice = local_account(
+            ALICE_WORDS,
+            &format!("accept-many-alice-{round}"),
+            17 + round,
+        )
+        .await;
+        let mut senders = Vec::new();
+        let mut requests = Vec::new();
+        for index in 0..SENDERS {
+            let marker = 90 + round.wrapping_mul(SENDERS) + index;
+            let words = AccountMnemonic::generate(&mut PatternEntropy(marker))
+                .unwrap()
+                .expose_words()
+                .to_string();
+            let sender = local_account(
+                &words,
+                &format!("accept-many-sender-{round}-{index}"),
+                marker,
+            )
+            .await;
+            let requested = request(&sender, &alice, 1_100 + u64::from(index), marker);
+            crate::friend_test_support::admit_request(
+                &alice.app,
+                &alice.device,
+                &requested.request,
+                sender.authority.operations(),
+                1_101 + u64::from(index),
+            )
+            .unwrap();
+            trust_peer_authority(&alice.app, alice.account_id, &sender.authority);
+            requests.push(requested.request_id);
+            senders.push(sender);
+        }
+        let results = std::thread::scope(|scope| {
+            let handles = requests
+                .into_iter()
+                .enumerate()
+                .map(|(index, request_id)| {
+                    let app = &alice.app;
+                    let device = &alice.device;
+                    let authority = alice.authority.clone();
+                    let card = &alice.card;
+                    let peer = senders[index].account_id;
+                    scope.spawn(move || {
+                        app.friend_authoring().accept(
+                            device.as_ref(),
+                            authority,
+                            card,
+                            peer,
+                            request_id,
+                            2_000,
+                            &mut PatternEntropy(200 + u8::try_from(index).unwrap()),
+                        )
+                    })
+                })
+                .collect::<Vec<_>>();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        for result in &results {
+            if let Err(error) = result {
+                panic!("round {round}: concurrent accept failed: {error}");
+            }
+        }
+    }
+}
+
 /// AP-1: a block written without ending the friendship -- one that beat an acceptance it had
 /// not seen -- owes the removal: the next applied view writes it once, and never again.
 #[tokio::test]
