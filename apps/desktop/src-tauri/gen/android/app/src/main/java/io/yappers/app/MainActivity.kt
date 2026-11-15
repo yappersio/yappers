@@ -320,6 +320,17 @@ class MainActivity : TauriActivity() {
     notificationEngine?.foreground()
   }
 
+  override fun onStart() {
+    super.onStart()
+    // FT-08: on screen the quiet transfer service is not needed; onStop starts it again.
+    AndroidTransferService.appForeground(this, true)
+  }
+
+  override fun onStop() {
+    AndroidTransferService.appForeground(this, false)
+    super.onStop()
+  }
+
   override fun onConfigurationChanged(configuration: Configuration) {
     super.onConfigurationChanged(configuration)
     activeWebView?.settings?.textZoom = (configuration.fontScale * 100).toInt().coerceAtLeast(1)
@@ -327,6 +338,7 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onDestroy() {
+    AndroidTransferService.stop(this)
     networkMonitor?.close()
     fileEngine?.close()
     updateEngine?.close()

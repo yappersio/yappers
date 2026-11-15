@@ -1982,11 +1982,12 @@ impl HubApp {
         self.background_transfers.begin()
     }
 
-    /// Installs the platform's background-task assertion (iOS only; the desktop host calls
-    /// this). `true` begins the window, `false` ends it.
+    /// Installs the platform's background assertion: iOS's background task and Android's
+    /// `dataSync` foreground service both use it. `true` begins the window for the counted
+    /// transfers, `false` ends it.
     pub fn set_attachment_transfer_assertion(
         &self,
-        assertion: impl Fn(bool) + Send + Sync + 'static,
+        assertion: impl Fn(bool, usize) + Send + Sync + 'static,
     ) {
         self.background_transfers.set_assertion(Arc::new(assertion));
     }

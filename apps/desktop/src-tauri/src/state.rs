@@ -1806,6 +1806,9 @@ impl DesktopState {
             state.backup_exclusion_failed = backup_exclusion_failed;
             crate::ios_background::install(state.app());
         }
+        // FT-08: the same transfer assertion starts the `dataSync` service on Android.
+        #[cfg(target_os = "android")]
+        crate::android_background::install_transfer_assertion(state.app());
         Ok(state)
     }
 
