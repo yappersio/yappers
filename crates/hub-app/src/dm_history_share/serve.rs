@@ -27,8 +27,40 @@ use tokio::time::timeout;
 use crate::HubApp;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// The idle timeout: a session with no frame for this long ends. An approved transfer itself has
+/// no whole-session cap.
 const FRAME_TIMEOUT: Duration = Duration::from_secs(60);
-const SESSION_TIMEOUT: Duration = Duration::from_secs(60);
+
+pub(super) type SessionKey = (AccountId, AccountId, [u8; 16]);
+
+/// One device's reservation of a grant. Dropping it — a closed connection, an idle timeout or a
+/// dropped session future — frees the grant on this device.
+pub(super) struct SessionGuard<'a> {
+    sessions: &'a std::sync::Mutex<std::collections::BTreeSet<SessionKey>>,
+    key: SessionKey,
+}
+
+impl<'a> SessionGuard<'a> {
+    pub(super) fn reserve(
+        sessions: &'a std::sync::Mutex<std::collections::BTreeSet<SessionKey>>,
+        key: SessionKey,
+    ) -> Option<Self> {
+        let inserted = sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(key);
+        inserted.then_some(Self { sessions, key })
+    }
+}
+
+impl Drop for SessionGuard<'_> {
+    fn drop(&mut self) {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&self.key);
+    }
+}
 
 pub struct DmHistoryShareHandler {
     app: Arc<HubApp>,
@@ -56,20 +88,14 @@ impl std::fmt::Debug for DmHistoryShareHandler {
 
 impl HubProtocolHandler for DmHistoryShareHandler {
     async fn accept(&self, connection: HubConnection) -> Result<(), ProtocolAcceptError> {
-        timeout(
-            SESSION_TIMEOUT,
-            serve(&self.app, self.identity, &self.device, connection),
-        )
-        .await
-        .map_err(|_| ProtocolAcceptError::from_err(DmHistoryShareServeError::Timeout))?
-        .map_err(ProtocolAcceptError::from_err)
+        serve(&self.app, self.identity, &self.device, connection)
+            .await
+            .map_err(ProtocolAcceptError::from_err)
     }
 }
 
 #[derive(Debug, thiserror::Error)]
 enum DmHistoryShareServeError {
-    #[error("DM history share session timed out")]
-    Timeout,
     #[error("DM history share grant is not servable here")]
     Gone,
     #[error(transparent)]
@@ -140,35 +166,36 @@ async fn serve(
         hello.grant.unsigned.requester_account_id,
         hello.grant.unsigned.grant_id,
     );
-    let inserted = {
-        let mut sessions = app
-            .dm_history_share_sessions
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        sessions.insert(session_key)
-    };
-    if !inserted {
+    let now = hub_core::time::unix_now_ms().map_err(|_| DmHistoryShareServeError::Gone)?;
+    // The gate runs before this device reserves anything: a connection that fails it sees GONE,
+    // never RETRY_LATER, and an unauthorized caller cannot hold a live grant's slot.
+    if authorize(app, identity, device, peer.endpoint_id(), &hello.grant, now).is_err() {
+        return close(
+            &mut send,
+            hello_frame.grant_id,
+            DmHistoryShareCloseCode::GONE,
+        )
+        .await;
+    }
+    let Some(_session) = SessionGuard::reserve(&app.dm_history_share_sessions, session_key) else {
         return close(
             &mut send,
             hello_frame.grant_id,
             DmHistoryShareCloseCode::RETRY_LATER,
         )
         .await;
-    }
+    };
     let result = run(
         app,
         identity,
         device,
         peer.endpoint_id(),
         &hello,
+        now,
         &mut send,
         &mut recv,
     )
     .await;
-    app.dm_history_share_sessions
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .remove(&session_key);
     match result {
         Ok(()) => Ok(()),
         Err(DmHistoryShareServeError::Gone) => {
@@ -191,18 +218,18 @@ async fn serve(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run(
     app: &HubApp,
     identity: LocalIdentity,
     device: &DeviceKeyBundle,
     peer_endpoint: hub_core::ids::IrohEndpointId,
     hello: &DmHistoryShareHello,
+    now: u64,
     send: &mut hub_net::HubSendStream,
     recv: &mut hub_net::HubRecvStream,
 ) -> Result<(), DmHistoryShareServeError> {
     let grant = &hello.grant;
-    let now = hub_core::time::unix_now_ms().map_err(|_| DmHistoryShareServeError::Gone)?;
-    authorize(app, identity, device, peer_endpoint, grant, now)?;
     begin_serving(app, identity.account_id(), grant, now)?;
     let mut sent_done = false;
     loop {

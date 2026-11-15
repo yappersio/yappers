@@ -461,14 +461,19 @@ struct FriendServer {
 
 impl FriendServer {
     fn start(friend: &TestDevice) -> Self {
+        let mut limits = hub_net::ProtocolLimits::for_protocol(HubProtocol::DmHistoryShare);
+        // The session-key test holds one live connection while a second one from the same
+        // endpoint asks again.
+        limits.max_inbound_connections_per_endpoint = 2;
         let router = HubRouterBuilder::new(friend.endpoint.clone())
-            .accept_handler(
+            .accept_handler_with_limits(
                 HubProtocol::DmHistoryShare,
                 DmHistoryShareHandler::new(
                     Arc::clone(&friend.app),
                     friend.identity(),
                     Arc::clone(&friend.device),
                 ),
+                limits,
             )
             .unwrap()
             .spawn()
@@ -743,6 +748,78 @@ async fn pages_hold_whole_groups_up_to_the_entry_cap_and_end_done() {
     );
 
     drop(client);
+    server.shutdown().await;
+}
+
+fn session_count(app: &HubApp) -> usize {
+    app.dm_history_share_sessions
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .len()
+}
+
+async fn wait_for_sessions(app: &HubApp, expected: usize) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while session_count(app) != expected {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "session count never reached {expected}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[test]
+fn dropping_a_session_guard_frees_its_key() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let key = (
+        AccountId::from_bytes([0x81; 32]),
+        AccountId::from_bytes([0x82; 32]),
+        [0x83; 16],
+    );
+    {
+        let _guard = super::serve::SessionGuard::reserve(&app.dm_history_share_sessions, key)
+            .expect("the first reservation is free");
+        assert_eq!(session_count(&app), 1);
+    }
+    assert_eq!(session_count(&app), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unauthorized_second_session_is_gone_and_an_authorized_one_retries_later() {
+    let requesters = account(REQUESTER_WORDS, &[29, 30]).await;
+    let requester = &requesters[0];
+    let other_device = &requesters[1];
+    let friend = account(FRIEND_WORDS, &[39]).await.pop().unwrap();
+    befriend(requester, &friend);
+    let server = FriendServer::start(&friend);
+    let now = now_ms();
+    let grant = signed_grant(&friend, requester, now);
+
+    let mut first = ShareClient::connect(requester, &friend).await;
+    first.send(&hello(&grant)).await;
+    wait_for_sessions(&friend.app, 1).await;
+
+    let mut unauthorized = ShareClient::connect(other_device, &friend).await;
+    unauthorized.send(&hello(&grant)).await;
+    assert_eq!(
+        unauthorized.read_close().await.code,
+        hub_core::dm_history_share::DmHistoryShareCloseCode::GONE
+    );
+    assert_eq!(session_count(&friend.app), 1);
+    drop(unauthorized);
+
+    let mut authorized = ShareClient::connect(requester, &friend).await;
+    authorized.send(&hello(&grant)).await;
+    assert_eq!(
+        authorized.read_close().await.code,
+        hub_core::dm_history_share::DmHistoryShareCloseCode::RETRY_LATER
+    );
+    drop(authorized);
+
+    drop(first);
+    wait_for_sessions(&friend.app, 0).await;
     server.shutdown().await;
 }
 
