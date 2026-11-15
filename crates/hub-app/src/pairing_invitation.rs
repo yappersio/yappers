@@ -390,7 +390,11 @@ impl PairingInvitationRegistry {
         let mut inner = self.lock();
         prune(&mut inner, _now_monotonic_ms);
         let Some(current) = inner.live.as_ref() else {
-            return Err(PairingInvitationServiceFailure::Rejected);
+            return Err(if inner.terminal.contains_key(&offer.offer.session_id) {
+                PairingInvitationServiceFailure::Ended
+            } else {
+                PairingInvitationServiceFailure::Rejected
+            });
         };
         if current.invitation.session_id != offer.offer.session_id {
             return Err(if inner
