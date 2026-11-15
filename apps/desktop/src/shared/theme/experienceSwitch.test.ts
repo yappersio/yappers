@@ -26,6 +26,17 @@ import { EXPERIENCE_IDS, type LookId } from "./experiences";
 import { FEATURES } from "./featureSupport";
 import { FONT_SAMPLE, loadPackKits, packFonts } from "./packRegistry";
 import { STALL_BEAT_MS } from "./stallWatch";
+import { accountStorage } from "../storage/scopedStorage";
+
+// The open account's slot, mirrored before the stores load: the appearance store keeps its
+// document in that account's part of the page's storage.
+const SLOT = vi.hoisted(() => {
+  const slot = "0123456789abcdef";
+  const mirror = { getItem: (key: string) => (key === "yappers.active-slot.v1" ? slot : null) };
+  Object.defineProperty(globalThis, "localStorage", { value: mirror, configurable: true });
+  return slot;
+});
+const STORED_APPEARANCE_KEY = `a.${SLOT}.${APPEARANCE_STORAGE_KEY}`;
 
 const styleLoader = vi.hoisted(() => ({
   ready: (_id: string): boolean => true,
@@ -211,9 +222,9 @@ describe("essential theme readiness", () => {
       getItem: (key: string) => stored.get(key) ?? null,
       setItem: (key: string, value: string) => { stored.set(key, value); },
     } as Storage;
-    Object.defineProperty(window, "localStorage", { value: storage, configurable: true });
+    Object.defineProperty(globalThis, "localStorage", { value: storage, configurable: true });
     const before = JSON.stringify(appearanceStore.getState().committed);
-    storage.setItem(APPEARANCE_STORAGE_KEY, before);
+    storage.setItem(STORED_APPEARANCE_KEY, before);
     styleLoader.ready = (id) => id !== "relay" || ready;
     styleLoader.load = async () => {
       attempts += 1;
@@ -223,7 +234,7 @@ describe("essential theme readiness", () => {
     await expect(switchLook(fixed("relay-dark"), { commit: true })).rejects.toThrow("Styles unavailable");
     expect(lookOnScreen()).toBe("sky-light");
     expect(appearanceStore.getState().committed.selection).toEqual({ kind: "fixed", look: "sky-light" });
-    expect(storage.getItem(APPEARANCE_STORAGE_KEY)).toBe(before);
+    expect(storage.getItem(STORED_APPEARANCE_KEY)).toBe(before);
     expect(switchStatusStore.getState().phase).toBe("idle");
     await switchLook(fixed("relay-dark"), { commit: true });
     expect(attempts).toBe(2);
@@ -349,7 +360,7 @@ describe("experience switch requests", () => {
       removeItem: (key) => { items.delete(key); },
       clear: () => items.clear(),
     };
-    Object.defineProperty(window, "localStorage", { value: storage, configurable: true });
+    Object.defineProperty(globalThis, "localStorage", { value: storage, configurable: true });
     fonts.open();
     const choice = { selection: { kind: "fixed", look: "pixel-light" } as const, schemePreference: "light" as const };
     await commitPickedLook(choice);
@@ -364,8 +375,8 @@ describe("experience switch requests", () => {
     expect(lookOnScreen()).toBe("lens-light");
     expect(appearanceStore.getState().preview).toBeNull();
     expect(appearanceStore.getState().committed.selection).toEqual({ kind: "fixed", look: "lens-light" });
-    expect(items.has(APPEARANCE_STORAGE_KEY)).toBe(true);
-    const reopened = createAppearanceStore({ storage: () => storage, now: () => 1 });
+    expect(items.has(STORED_APPEARANCE_KEY)).toBe(true);
+    const reopened = createAppearanceStore({ storage: () => accountStorage, now: () => 1 });
     expect(reopened.getState().committed.selection).toEqual({ kind: "fixed", look: "lens-light" });
   });
 
