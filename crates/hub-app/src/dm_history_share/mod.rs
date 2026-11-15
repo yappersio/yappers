@@ -202,8 +202,8 @@ pub(crate) fn plan_grant(
         row.estimate = (packet.estimated_entries != 0).then_some(packet.estimated_entries);
         return Ok(GrantOutcome::Ready(Box::new(row)));
     }
-    // A grant naming another device of this account: the real owner sees a request they did
-    // not make. The security bell itself is a UI row in the next slice.
+    // A grant naming another device of this account. This device drops it silently: it cannot
+    // use a grant bound to another device, and the round keeps no security row for it.
     let own = app.current_manifest_authority(local_account)?;
     let named_here = own
         .manifest()
