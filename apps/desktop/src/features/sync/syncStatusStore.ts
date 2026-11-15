@@ -37,6 +37,8 @@ export function applySyncStatus(status: SyncStatus): void {
   const state = syncStatusStore.getState();
   if (state.accountId !== status.accountId) return;
   if (state.status !== null && state.status.sessionId !== status.sessionId) return;
+  // An event is newer than any read already in flight: its result must not land after this.
+  revision += 1;
   syncStatusStore.setState({ status, failed: false });
 }
 
