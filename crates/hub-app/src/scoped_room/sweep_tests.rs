@@ -1074,6 +1074,261 @@ async fn the_removed_member_notice_appears_and_goes_with_its_invalidation() {
     sweeps.shutdown().await;
 }
 
+/// SEC-1: a Space-scope loss inside the window exposes a public and a private
+/// channel the manager reads; one pay rotates both and clears the row.
+#[test]
+fn one_pay_rotates_a_public_and_a_private_exposed_channel() {
+    let owner = TestAccount::create("sec1-pay-both-owner");
+    let bob = TestAccount::create("sec1-pay-both-bob");
+    let carol = TestAccount::create("sec1-pay-both-carol");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let room_id = space_with_members(&owner, &[&bob, &carol], 1_000);
+    let general = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .expect("create a public channel");
+    let staff = owner
+        .app
+        .scoped_rooms()
+        .create_channel_with_access(
+            owner.device(),
+            room_id,
+            "staff",
+            &[(member_grantee(&owner, room_id, &carol), READ_WRITE)],
+            2_000,
+        )
+        .expect("create a private channel for carol");
+    assert!(
+        space_state(&owner, room_id)
+            .channel_lane_basis(staff, owner.account_id())
+            .is_some(),
+        "the owner reads the private channel"
+    );
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), now_ms - 1_000)
+        .expect("the first kick rotates in its batch");
+    let general_before = current_epoch(&owner, room_id, general);
+    let staff_before = current_epoch(&owner, room_id, staff);
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), now_ms)
+        .expect("the second kick leaves both channels exposed");
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id)
+            .expect("read the owed rotation"),
+        Some(now_ms + 60_000)
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .pay_owed_rotations(owner.device(), room_id, now_ms + 60_000)
+        .expect("pay the owed rotation");
+
+    assert_ne!(current_epoch(&owner, room_id, general), general_before);
+    assert_ne!(current_epoch(&owner, room_id, staff), staff_before);
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id)
+            .expect("read the owed rotation"),
+        None,
+        "the row is cleared once nothing is left exposed"
+    );
+}
+
+/// SEC-1: a private channel the manager does not read is not rotated and
+/// authors nothing; the public channel still rotates and the row clears.
+#[test]
+fn one_pay_skips_a_private_channel_the_manager_does_not_read() {
+    let owner = TestAccount::create("sec1-pay-skip-owner");
+    let manager = TestAccount::create("sec1-pay-skip-manager");
+    let carol = TestAccount::create("sec1-pay-skip-carol");
+    let dave = TestAccount::create("sec1-pay-skip-dave");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let room_id = space_with_members(&owner, &[&manager, &carol, &dave], 1_000);
+    let manager_role = owner
+        .app
+        .scoped_rooms()
+        .define_role(
+            owner.device(),
+            room_id,
+            "Manager",
+            RoomPermissions::MANAGE_CHANNELS,
+            Default::default(),
+            1_100,
+        )
+        .expect("define a manage-channels role");
+    owner
+        .app
+        .scoped_rooms()
+        .assign_role(
+            owner.device(),
+            room_id,
+            manager_role,
+            manager.account_id(),
+            1_200,
+        )
+        .expect("give the manager its role");
+    let general = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_300)
+        .expect("create a public channel");
+    let staff = owner
+        .app
+        .scoped_rooms()
+        .create_channel_with_access(
+            owner.device(),
+            room_id,
+            "staff",
+            &[(member_grantee(&owner, room_id, &carol), READ_WRITE)],
+            2_000,
+        )
+        .expect("create a private channel for carol");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, dave.account_id(), now_ms - 1_000)
+        .expect("the first kick rotates in its batch");
+    let general_before = current_epoch(&owner, room_id, general);
+    let staff_before = current_epoch(&owner, room_id, staff);
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), now_ms)
+        .expect("the second kick exposes both channels to the owner");
+    import_space(&owner, &manager, room_id);
+    import_channel(&owner, &manager, room_id, general);
+    import_lane(&owner, &manager, room_id, general);
+    import_channel(&owner, &manager, room_id, staff);
+    let manager_state = space_state(&manager, room_id);
+    assert!(
+        manager_state
+            .permission_of(manager.account_id())
+            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS)),
+        "the manager may rotate"
+    );
+    assert!(
+        manager_state.channels().any(|(id, _)| id == staff),
+        "the manager knows the private channel"
+    );
+    assert!(
+        manager_state
+            .channel_lane_basis(staff, manager.account_id())
+            .is_none(),
+        "the manager does not read the private channel"
+    );
+    manager
+        .app
+        .store()
+        .record_room_scoped_owed_rotation(room_id, manager_state.space_line(), now_ms + 60_000)
+        .expect("record a row on the manager's device");
+    let staff_epochs_before = space_state(&owner, room_id)
+        .channel_key_epochs(staff)
+        .count();
+
+    manager
+        .app
+        .scoped_rooms()
+        .pay_owed_rotations(manager.device(), room_id, now_ms + 60_000)
+        .expect("pay the owed rotation");
+
+    assert_ne!(
+        current_epoch(&manager, room_id, general),
+        general_before,
+        "the public channel rotates"
+    );
+    assert_eq!(
+        current_epoch(&owner, room_id, staff),
+        staff_before,
+        "nothing is authored in the private channel"
+    );
+    assert_eq!(
+        space_state(&owner, room_id)
+            .channel_key_epochs(staff)
+            .count(),
+        staff_epochs_before,
+        "the private channel gains no epoch"
+    );
+    assert_eq!(
+        manager
+            .app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id)
+            .expect("read the owed rotation"),
+        None,
+        "the row is cleared"
+    );
+}
+
+/// SEC-1: a rotation that fails leaves the row, and the next pass pays it.
+#[test]
+fn a_failed_pay_leaves_the_row_for_the_next_pass() {
+    let owner = TestAccount::create("sec1-pay-fail-owner");
+    let bob = TestAccount::create("sec1-pay-fail-bob");
+    let carol = TestAccount::create("sec1-pay-fail-carol");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let room_id = space_with_members(&owner, &[&bob, &carol], 1_000);
+    let general = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .expect("create a public channel");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), now_ms - 1_000)
+        .expect("the first kick rotates in its batch");
+    let before = current_epoch(&owner, room_id, general);
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), now_ms)
+        .expect("the second kick leaves an owed rotation");
+
+    owner.app.store().set_disk_full_for_test(true);
+    owner
+        .app
+        .scoped_rooms()
+        .pay_owed_rotations(owner.device(), room_id, now_ms + 60_000)
+        .expect("a failed rotation is kept for the next pass");
+    owner.app.store().set_disk_full_for_test(false);
+    assert_eq!(current_epoch(&owner, room_id, general), before);
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id)
+            .expect("read the owed rotation"),
+        Some(now_ms + 60_000),
+        "the row survives a failed pass"
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .pay_owed_rotations(owner.device(), room_id, now_ms + 120_000)
+        .expect("the next pass pays it");
+    assert_ne!(current_epoch(&owner, room_id, general), before);
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id)
+            .expect("read the owed rotation"),
+        None
+    );
+}
+
 /// SEC-1: a device without `manage_channels` cannot pay a row: its first pass
 /// clears every row of the room and authors nothing.
 #[tokio::test(start_paused = true)]

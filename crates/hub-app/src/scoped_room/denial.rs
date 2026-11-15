@@ -771,7 +771,7 @@ impl ScopedRoomUseCases {
                 context,
                 &authorities,
                 invalidations,
-                super::OwedRotationChange::Owe { line, due_at_ms },
+                super::OwedRotation { line, due_at_ms },
             )?,
             None => {
                 self.commit_operations(room_id, context, Vec::new(), &authorities, invalidations)?
