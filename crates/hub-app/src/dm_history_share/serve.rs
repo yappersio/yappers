@@ -447,7 +447,8 @@ fn authorize(
 }
 
 /// Adopts the row as this grant's once `authorize` passed. An older row of another request is
-/// replaced: this grant is the one this device is serving now.
+/// replaced by a fresh row: this grant is the one this device is serving now, and the old ask's
+/// days and receipt belong to a request this one never saw.
 fn begin_serving(
     app: &HubApp,
     account_id: AccountId,
@@ -458,8 +459,9 @@ fn begin_serving(
     let existing = app
         .store()
         .dm_history_share_incoming(account_id, unsigned.requester_account_id)?;
-    let mut row = existing.map_or(
-        IncomingShare {
+    let mut row = match existing {
+        Some(row) if row.request_id == unsigned.grant_id => row,
+        _ => IncomingShare {
             account_id,
             peer_account_id: unsigned.requester_account_id,
             request_id: unsigned.grant_id,
@@ -468,16 +470,14 @@ fn begin_serving(
             requester_device_generation: unsigned.requester_device_generation,
             received_at_ms: now_ms,
             state: IncomingShareState::Serving,
-            decided_at_ms: Some(now_ms),
+            decided_at_ms: None,
             grant_expires_at_ms: Some(unsigned.expires_at_ms),
         },
-        |row| row,
-    );
+    };
     row.request_id = unsigned.grant_id;
     row.requester_device_id = unsigned.requester_device_id;
     row.requester_device_generation = unsigned.requester_device_generation;
     row.state = IncomingShareState::Serving;
-    row.decided_at_ms = Some(now_ms);
     row.grant_expires_at_ms = Some(unsigned.expires_at_ms);
     app.store().put_dm_history_share_incoming(&row)?;
     Ok(row)

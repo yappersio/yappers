@@ -413,8 +413,9 @@ impl Store {
     }
 
     /// #182: applies a sibling's share decision to this device's row. A decision for another
-    /// request never replaces a newer one; a decision that arrives before its request leaves a
-    /// decided row the request then matches.
+    /// request never replaces a row that still blocks; a decision that arrives before its request
+    /// leaves a decided row the request then matches. A stop or decline for the row's own request
+    /// always applies, whatever its recorded time, so clock skew cannot keep a grant serving.
     pub fn admit_dm_history_share_decision(
         &self,
         account_id: AccountId,
@@ -451,26 +452,20 @@ pub(crate) fn admit_share_decision_in_write(
     };
     match existing {
         Some(mut row) if row.request_id == decision.request_id => {
-            // A stale decision changes nothing; the row already holds a newer decision.
-            if row
-                .decided_at_ms
-                .is_some_and(|decided| decision.decided_at_ms < decided)
-            {
+            // A stop or decline from a sibling always wins: clocks between devices may skew,
+            // so a decision's own time never orders it. `APPROVED` applies only to a request
+            // still waiting for an answer; a declined or stopped row never reopens.
+            let applies = match decision.decision {
+                DmHistoryShareDecisionCode::APPROVED => row.state == IncomingShareState::Pending,
+                _ => !matches!(
+                    row.state,
+                    IncomingShareState::Declined | IncomingShareState::Stopped
+                ),
+            };
+            if !applies {
                 return Ok(false);
             }
             if row.state == state && row.decided_at_ms == Some(decision.decided_at_ms) {
-                return Ok(false);
-            }
-            // A declined or stopped request is never reopened, and a served one only changes
-            // when the friend stops it. Every other transition follows the newer decision.
-            if matches!(
-                row.state,
-                IncomingShareState::Declined | IncomingShareState::Stopped
-            ) || (row.state == IncomingShareState::Served
-                && state != IncomingShareState::Stopped)
-                || (row.state == IncomingShareState::Serving
-                    && state == IncomingShareState::Approved)
-            {
                 return Ok(false);
             }
             row.state = state;
@@ -1058,24 +1053,50 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_or_terminal_decision_never_reopens_a_row() {
+    fn a_stale_time_never_saves_a_serving_row_from_a_siblings_stop() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(Some(directory.path())).unwrap();
+        let mut row = incoming();
+        row.state = IncomingShareState::Serving;
+        row.decided_at_ms = Some(200);
+        store.put_dm_history_share_incoming(&row).unwrap();
+        assert!(
+            store
+                .admit_dm_history_share_decision(
+                    account(1),
+                    account(2),
+                    &decision([3; 16], DmHistoryShareDecisionCode::STOPPED, 100),
+                )
+                .unwrap(),
+            "a stop decided earlier by a sibling's skewed clock still applies"
+        );
+        let stored = store
+            .dm_history_share_incoming(account(1), account(2))
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.state, IncomingShareState::Stopped);
+        assert_eq!(stored.decided_at_ms, Some(100));
+
         let mut row = incoming();
         row.state = IncomingShareState::Approved;
         row.decided_at_ms = Some(200);
         store.put_dm_history_share_incoming(&row).unwrap();
         assert!(
-            !store
+            store
                 .admit_dm_history_share_decision(
                     account(1),
                     account(2),
                     &decision([3; 16], DmHistoryShareDecisionCode::DECLINED, 100),
                 )
                 .unwrap(),
-            "an older decision changes nothing"
+            "a decline decided earlier still wins"
         );
+    }
 
+    #[test]
+    fn a_declined_or_stopped_row_never_reopens() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
         for finished in [IncomingShareState::Declined, IncomingShareState::Stopped] {
             let mut row = incoming();
             row.state = finished;

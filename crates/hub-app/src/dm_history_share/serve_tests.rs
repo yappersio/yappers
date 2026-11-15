@@ -14,9 +14,10 @@ use hub_core::{
     dm_history::{DmHistoryEdit, DmHistoryEditExt, DmHistoryReaction},
     dm_history_share::{
         DM_HISTORY_SHARE_GRANT_CONTENT_TYPE, DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE,
-        DmHistoryShareFrame, DmHistoryShareGrantPacket, DmHistoryShareGrantUnsigned,
-        DmHistoryShareHello, DmHistoryShareKind, DmHistorySharePayload, DmHistoryShareRequest,
-        DmHistoryShareWant, SignedDmHistoryShareGrant,
+        DmHistoryShareDecision, DmHistoryShareDecisionCode, DmHistoryShareFrame,
+        DmHistoryShareGrantPacket, DmHistoryShareGrantUnsigned, DmHistoryShareHello,
+        DmHistoryShareKind, DmHistorySharePayload, DmHistoryShareRequest, DmHistoryShareWant,
+        SignedDmHistoryShareGrant,
     },
     friend::FriendPacketBody,
     governance::GovernanceRefs,
@@ -1248,6 +1249,107 @@ async fn a_stop_during_a_transfer_ends_it_at_the_next_want_and_stays_stopped() {
     assert_eq!(row.state, IncomingShareState::Stopped);
     drop(client);
 
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_siblings_earlier_stop_ends_a_serving_transfer() {
+    let requester = account(REQUESTER_WORDS, &[82]).await.pop().unwrap();
+    let friends = account(FRIEND_WORDS, &[83, 84]).await;
+    let first = &friends[0];
+    let second = &friends[1];
+    befriend_all(&requester, &[first, second]);
+    archive_message(first, requester.account, 1);
+    archive_message(first, requester.account, 2);
+    let server = FriendServer::start(first);
+    let now = now_ms();
+    let grant = signed_grant(first, &requester, now);
+    // This device's row already carries a decision time ahead of the sibling's, as two
+    // devices' skewed clocks can leave it. The sibling's earlier stop still wins.
+    first
+        .app
+        .store()
+        .put_dm_history_share_incoming(&IncomingShare {
+            account_id: first.account,
+            peer_account_id: requester.account,
+            request_id: grant.unsigned.grant_id,
+            days: 7,
+            requester_device_id: requester.device.device_id(),
+            requester_device_generation: requester.device.generation(),
+            received_at_ms: now.saturating_sub(1_000),
+            state: IncomingShareState::Pending,
+            decided_at_ms: Some(now.saturating_add(10_000)),
+            grant_expires_at_ms: None,
+        })
+        .unwrap();
+    second
+        .app
+        .store()
+        .put_dm_history_share_incoming(&IncomingShare {
+            account_id: second.account,
+            peer_account_id: requester.account,
+            request_id: grant.unsigned.grant_id,
+            days: 7,
+            requester_device_id: requester.device.device_id(),
+            requester_device_generation: requester.device.generation(),
+            received_at_ms: now.saturating_sub(1_000),
+            state: IncomingShareState::Approved,
+            decided_at_ms: Some(now.saturating_add(5_000)),
+            grant_expires_at_ms: Some(grant.unsigned.expires_at_ms),
+        })
+        .unwrap();
+
+    let mut client = ShareClient::connect(&requester, first).await;
+    client.send(&hello(&grant)).await;
+    client.send(&want(None)).await;
+    let frame = client.read().await;
+    let DmHistorySharePayload::Page(page) = frame.payload().unwrap() else {
+        panic!("expected a page");
+    };
+    assert!(!page.done);
+    let cursor = page.next.expect("a first page has a cursor");
+
+    let stopped = super::stop(
+        &second.app,
+        second.account,
+        requester.account,
+        now.saturating_sub(1_000),
+    )
+    .unwrap();
+    assert_eq!(stopped.state, IncomingShareState::Stopped);
+    assert!(
+        first
+            .app
+            .store()
+            .admit_dm_history_share_decision(
+                first.account,
+                requester.account,
+                &DmHistoryShareDecision {
+                    request_id: grant.unsigned.grant_id,
+                    decision: DmHistoryShareDecisionCode::STOPPED,
+                    decided_at_ms: now.saturating_sub(1_000),
+                    ext: Default::default(),
+                },
+            )
+            .unwrap()
+    );
+
+    client.send(&want_with(Some(cursor), 64)).await;
+    assert_eq!(
+        client.read_close().await.code,
+        hub_core::dm_history_share::DmHistoryShareCloseCode::GONE
+    );
+    assert_eq!(
+        first
+            .app
+            .store()
+            .dm_history_share_incoming(first.account, requester.account)
+            .unwrap()
+            .unwrap()
+            .state,
+        IncomingShareState::Stopped
+    );
+    drop(client);
     server.shutdown().await;
 }
 
