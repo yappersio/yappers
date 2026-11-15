@@ -217,6 +217,16 @@ fixed_wire_bytes!(
     32
 );
 fixed_wire_bytes!(
+    /// T49 commitment to one fresh approver comparison nonce.
+    PairingComparisonCommitment,
+    32
+);
+fixed_wire_bytes!(
+    /// T49 role-, session- and transcript-bound comparison confirmation tag.
+    PairingComparisonTag,
+    32
+);
+fixed_wire_bytes!(
     /// HPKE-wrapped packet key ciphertext bytes.
     WrappedKeyCiphertext,
     48
@@ -1068,6 +1078,12 @@ open_u16_registry!(
         RECOVERY_BOOTSTRAP = 11,
         RECOVERY_INSTALLED = 12,
         MANIFEST_AUTHORITY_PAGE = 13,
+        // T49 comparison. Odd on purpose: a peer that does not know the human gate must fail,
+        // never skip it.
+        COMPARISON_COMMIT = 15,
+        COMPARISON_REVEAL = 17,
+        COMPARISON_CONFIRM = 19,
+        COMPARISON_PENDING = 21,
     }
 );
 open_u16_registry!(

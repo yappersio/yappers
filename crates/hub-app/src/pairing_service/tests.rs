@@ -21,7 +21,7 @@ use hub_core::{
     pairing::{
         PairingApproverChallenge, PairingAuthorizationRequest, PairingDirectAddresses,
         PairingPreAuthorizationTranscript, PairingQrPayload, PairingRelayUrls, PairingSessionOffer,
-        PairingSessionSecret,
+        PairingSessionSecret, derive_pairing_transcript_digest,
     },
     wire::{PairingConfirmationRole, PairingMode, PairingNonce, WireVersion},
 };
@@ -172,6 +172,522 @@ async fn authorization_reconnect_before_confirmation_is_rejected() {
 
     client.close().await;
     router.shutdown().await.unwrap();
+}
+
+/// DEV-03: a second approver of the same account, holding a code whose session already
+/// finished, is told the code was used rather than a generic refusal.
+#[tokio::test]
+#[cfg(windows)]
+async fn a_finished_session_refuses_the_next_approver_as_a_used_code() {
+    use hub_net::PairingServiceError;
+
+    let fixture = Fixture::new();
+    let service = fixture.service();
+    service.create_local(fixture.qr_payload()).unwrap();
+    let approver = live_authenticated_peer(fixture.approver_transport.clone()).await;
+    let exporter = PairingExporterSecret::try_from_bytes([72; 32]).unwrap();
+    let confirmation = fixture.approver_confirmation(&exporter);
+    let (_, pending) = service
+        .prepare_locked(
+            approver.peer(),
+            fixture.transcript.clone(),
+            exporter,
+            confirmation,
+        )
+        .unwrap();
+    PairingService::finalize(&service, pending, PairingResponseDelivery::Acknowledged).unwrap();
+
+    assert!(matches!(
+        PairingService::admit_pre_authorization(&service, approver.peer(), &fixture.transcript)
+            .await,
+        Err(PairingServiceError::SessionFinished)
+    ));
+}
+
+async fn authenticated_service(
+    fixture: &Fixture,
+) -> (
+    PairingConfirmationService<PatternEntropy, FixedClock>,
+    LiveAuthenticatedPeer,
+) {
+    authenticated_service_with(fixture, fixture.service()).await
+}
+
+/// The same C1 handoff on a service that holds a real bootstrap store, so the gate tests below
+/// reach the comparison check instead of `BootstrapDisabled`.
+async fn authenticated_service_with_store(
+    fixture: &Fixture,
+    store: Arc<Store>,
+) -> (
+    PairingConfirmationService<PatternEntropy, FixedClock>,
+    LiveAuthenticatedPeer,
+) {
+    let service = PairingConfirmationService::with_bootstrap_store(
+        Arc::clone(&fixture.initiator),
+        IrohEndpointSecret::from_bytes(fixture.initiator_transport.to_bytes()),
+        PatternEntropy(80),
+        FixedClock::new(PairingNow::new(0, 0)),
+        store,
+    );
+    authenticated_service_with(fixture, service).await
+}
+
+async fn authenticated_service_with(
+    fixture: &Fixture,
+    service: PairingConfirmationService<PatternEntropy, FixedClock>,
+) -> (
+    PairingConfirmationService<PatternEntropy, FixedClock>,
+    LiveAuthenticatedPeer,
+) {
+    service.manual_comparison_for_test();
+    service.create_local(fixture.qr_payload()).unwrap();
+    let peer = live_authenticated_peer(fixture.approver_transport.clone()).await;
+    let exporter = PairingExporterSecret::try_from_bytes([72; 32]).unwrap();
+    let confirmation = fixture.approver_confirmation(&exporter);
+    let (_, pending) = service
+        .prepare_locked(
+            peer.peer(),
+            fixture.transcript.clone(),
+            exporter,
+            confirmation,
+        )
+        .unwrap();
+    PairingService::finalize(&service, pending, PairingResponseDelivery::Acknowledged).unwrap();
+    (service, peer)
+}
+
+#[tokio::test]
+#[cfg(windows)]
+async fn joiner_refuses_an_authorization_request_before_any_comparison() {
+    let fixture = Fixture::new();
+    let (service, peer) = authenticated_service(&fixture).await;
+    let request = PairingAuthorizationRequest::for_transcript(&fixture.transcript).unwrap();
+    assert!(matches!(
+        service.authorization_proposal(peer.peer(), &request).await,
+        Err(PairingConfirmationServiceError::ComparisonNotConfirmed)
+    ));
+}
+
+#[tokio::test]
+#[cfg(windows)]
+async fn joiner_refuses_an_authorization_request_before_its_own_person_confirms() {
+    let fixture = Fixture::new();
+    let (service, peer) = authenticated_service(&fixture).await;
+    let _commit = begin_comparison(&service, &fixture.transcript, peer.peer()).await;
+    finish_comparison(&service, &fixture.transcript);
+    assert!(matches!(
+        service
+            .confirm_comparison(peer.peer(), approver_confirm(&service, &fixture.transcript))
+            .await
+            .unwrap(),
+        hub_net::PairingComparisonAnswer::Pending(_)
+    ));
+    let request = PairingAuthorizationRequest::for_transcript(&fixture.transcript).unwrap();
+    assert!(matches!(
+        service.authorization_proposal(peer.peer(), &request).await,
+        Err(PairingConfirmationServiceError::ComparisonNotConfirmed)
+    ));
+}
+
+#[tokio::test]
+#[cfg(windows)]
+async fn joiner_refuses_an_authorization_request_before_the_approver_confirms() {
+    let fixture = Fixture::new();
+    let (service, peer) = authenticated_service(&fixture).await;
+    begin_comparison(&service, &fixture.transcript, peer.peer()).await;
+    finish_comparison(&service, &fixture.transcript);
+    service
+        .answer_comparison(
+            fixture.transcript.offer.session_id,
+            crate::PairingComparisonDecision::Match,
+        )
+        .unwrap();
+    let request = PairingAuthorizationRequest::for_transcript(&fixture.transcript).unwrap();
+    assert!(matches!(
+        service.authorization_proposal(peer.peer(), &request).await,
+        Err(PairingConfirmationServiceError::ComparisonNotConfirmed)
+    ));
+}
+
+#[tokio::test]
+#[cfg(windows)]
+async fn joiner_withholds_its_tag_until_the_approver_tag_verifies() {
+    let fixture = Fixture::new();
+    let (service, peer) = authenticated_service(&fixture).await;
+    let _commit = begin_comparison(&service, &fixture.transcript, peer.peer()).await;
+    finish_comparison(&service, &fixture.transcript);
+    assert!(matches!(
+        service
+            .confirm_comparison(peer.peer(), approver_confirm(&service, &fixture.transcript))
+            .await
+            .unwrap(),
+        hub_net::PairingComparisonAnswer::Pending(_)
+    ));
+    service
+        .answer_comparison(
+            fixture.transcript.offer.session_id,
+            crate::PairingComparisonDecision::Match,
+        )
+        .unwrap();
+    assert!(matches!(
+        service
+            .confirm_comparison(peer.peer(), approver_confirm(&service, &fixture.transcript))
+            .await
+            .unwrap(),
+        hub_net::PairingComparisonAnswer::Confirmed(_)
+    ));
+}
+
+#[tokio::test]
+#[cfg(windows)]
+async fn joiner_refuses_a_bootstrap_for_a_session_without_a_confirmed_comparison() {
+    use hub_core::pairing_bootstrap::{
+        PairingBootstrapCiphertext, PairingBootstrapEnvelope, PairingBootstrapHash,
+    };
+    use hub_core::{ids::GovernanceOpId, wire::HpkeEncapsulation};
+
+    let fixture = Fixture::new();
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(Some(directory.path())).unwrap());
+    let (service, peer) = authenticated_service_with_store(&fixture, store).await;
+    let envelope = PairingBootstrapEnvelope {
+        version: WireVersion::new(),
+        session_id: fixture.transcript.offer.session_id,
+        transcript_digest: derive_pairing_transcript_digest(&fixture.transcript).unwrap(),
+        authorization_operation_id: GovernanceOpId::from_bytes([1; 32]),
+        bootstrap_hash: PairingBootstrapHash::from_bytes([2; 32]),
+        encapsulation: HpkeEncapsulation::from_bytes([3; 32]),
+        ciphertext: PairingBootstrapCiphertext::new(vec![4; 48]).unwrap(),
+        ext: Default::default(),
+    };
+
+    // Awaiting: C1 finished and X1 has not started.
+    assert!(matches!(
+        service.bootstrap_transcript_for_peer(peer.peer(), fixture.session_id()),
+        Err(PairingConfirmationServiceError::ComparisonNotConfirmed)
+    ));
+    assert!(matches!(
+        service.prepare_bootstrap_for_peer(
+            peer.peer(),
+            fixture.transcript.clone(),
+            PairingExporterSecret::try_from_bytes([72; 32]).unwrap(),
+            envelope.clone(),
+        ),
+        Err(PairingConfirmationServiceError::ComparisonNotConfirmed)
+    ));
+
+    // Ready: X1 finished, neither person has answered.
+    begin_comparison(&service, &fixture.transcript, peer.peer()).await;
+    finish_comparison(&service, &fixture.transcript);
+    assert!(matches!(
+        service.bootstrap_transcript_for_peer(peer.peer(), fixture.session_id()),
+        Err(PairingConfirmationServiceError::ComparisonNotConfirmed)
+    ));
+    assert!(matches!(
+        service.prepare_bootstrap_for_peer(
+            peer.peer(),
+            fixture.transcript.clone(),
+            PairingExporterSecret::try_from_bytes([72; 32]).unwrap(),
+            envelope,
+        ),
+        Err(PairingConfirmationServiceError::ComparisonNotConfirmed)
+    ));
+
+    // After the full matching comparison the same call answers the transcript. The bootstrap
+    // itself needs a real envelope and store; this test only owns the G-J2 gate.
+    service
+        .answer_comparison(
+            fixture.transcript.offer.session_id,
+            crate::PairingComparisonDecision::Match,
+        )
+        .unwrap();
+    service
+        .confirm_comparison(peer.peer(), approver_confirm(&service, &fixture.transcript))
+        .await
+        .unwrap();
+    assert_eq!(
+        service
+            .bootstrap_transcript_for_peer(peer.peer(), fixture.session_id())
+            .unwrap(),
+        fixture.transcript
+    );
+}
+
+#[tokio::test]
+#[cfg(windows)]
+async fn joiner_ends_the_session_on_local_mismatch() {
+    let fixture = Fixture::new();
+    let (service, peer) = authenticated_service(&fixture).await;
+    let _commit = begin_comparison(&service, &fixture.transcript, peer.peer()).await;
+    finish_comparison(&service, &fixture.transcript);
+    let confirm = approver_confirm(&service, &fixture.transcript);
+    service
+        .answer_comparison(
+            fixture.transcript.offer.session_id,
+            crate::PairingComparisonDecision::Mismatch,
+        )
+        .unwrap();
+    assert!(matches!(
+        service.confirm_comparison(peer.peer(), confirm).await,
+        Err(PairingServiceError::ComparisonEnded)
+    ));
+    let request = PairingAuthorizationRequest::for_transcript(&fixture.transcript).unwrap();
+    assert!(matches!(
+        service.authorization_proposal(peer.peer(), &request).await,
+        Err(PairingConfirmationServiceError::MissingAuthenticatedHandoff)
+    ));
+}
+
+#[tokio::test]
+#[cfg(windows)]
+async fn joiner_ends_the_session_on_a_wrong_commitment_opening() {
+    let fixture = Fixture::new();
+    let (service, peer) = authenticated_service(&fixture).await;
+    let mut events = service.subscribe_comparison_events();
+    let commit = comparison_commit(&fixture.transcript, PairingNonce::from_bytes([0x33; 32]));
+    service
+        .begin_comparison(
+            peer.peer(),
+            commit,
+            PairingExporterSecret::try_from_bytes([72; 32]).unwrap(),
+        )
+        .await
+        .unwrap();
+    // The reveal opens a different nonce than the commitment bound.
+    assert!(matches!(
+        service.finish_comparison(
+            fixture.transcript.offer.session_id,
+            hub_core::pairing::PairingComparisonReveal {
+                version: WireVersion::new(),
+                session_id: fixture.transcript.offer.session_id,
+                transcript_digest: derive_pairing_transcript_digest(&fixture.transcript).unwrap(),
+                role: PairingConfirmationRole::APPROVER,
+                nonce: PairingNonce::from_bytes([0x44; 32]),
+                ext: Default::default(),
+            },
+        ),
+        Err(PairingServiceError::ComparisonInvalid)
+    ));
+    assert_ended(
+        &mut events,
+        crate::pairing_service::PairingComparisonEndReason::InvalidProof,
+    );
+    assert_terminal_replay(&service, fixture.qr_payload());
+}
+
+#[tokio::test]
+#[cfg(windows)]
+async fn joiner_ends_the_session_on_a_second_comparison_commit() {
+    let fixture = Fixture::new();
+    let (service, peer) = authenticated_service(&fixture).await;
+    begin_comparison(&service, &fixture.transcript, peer.peer()).await;
+    assert!(matches!(
+        service
+            .begin_comparison(
+                peer.peer(),
+                comparison_commit(&fixture.transcript, PairingNonce::from_bytes([0x34; 32])),
+                PairingExporterSecret::try_from_bytes([73; 32]).unwrap(),
+            )
+            .await,
+        Err(PairingServiceError::ComparisonEnded)
+    ));
+}
+
+#[tokio::test]
+#[cfg(windows)]
+async fn joiner_ends_the_session_on_a_wrong_approver_tag() {
+    let fixture = Fixture::new();
+    let (service, peer) = authenticated_service(&fixture).await;
+    let mut events = service.subscribe_comparison_events();
+    let _commit = begin_comparison(&service, &fixture.transcript, peer.peer()).await;
+    finish_comparison(&service, &fixture.transcript);
+    service
+        .answer_comparison(
+            fixture.transcript.offer.session_id,
+            crate::PairingComparisonDecision::Match,
+        )
+        .unwrap();
+    let mut confirm = approver_confirm(&service, &fixture.transcript);
+    confirm.tag = hub_core::wire::PairingComparisonTag::from_bytes([0x99; 32]);
+    assert!(matches!(
+        service.confirm_comparison(peer.peer(), confirm).await,
+        Err(PairingServiceError::ComparisonEnded)
+    ));
+    assert_ended(
+        &mut events,
+        crate::pairing_service::PairingComparisonEndReason::InvalidProof,
+    );
+    assert_terminal_replay(&service, fixture.qr_payload());
+}
+
+#[tokio::test]
+#[cfg(windows)]
+async fn joiner_ends_the_session_on_a_wrong_tag_after_it_latched_confirmed() {
+    let fixture = Fixture::new();
+    let (service, peer) = authenticated_service(&fixture).await;
+    let mut events = service.subscribe_comparison_events();
+    let _commit = begin_comparison(&service, &fixture.transcript, peer.peer()).await;
+    finish_comparison(&service, &fixture.transcript);
+    service
+        .answer_comparison(
+            fixture.transcript.offer.session_id,
+            crate::PairingComparisonDecision::Match,
+        )
+        .unwrap();
+    let valid = approver_confirm(&service, &fixture.transcript);
+    let mut wrong = valid.clone();
+    wrong.tag = hub_core::wire::PairingComparisonTag::from_bytes([0x9a; 32]);
+    assert!(matches!(
+        service
+            .confirm_comparison(peer.peer(), valid)
+            .await
+            .unwrap(),
+        hub_net::PairingComparisonAnswer::Confirmed(_)
+    ));
+    assert!(matches!(
+        service.confirm_comparison(peer.peer(), wrong).await,
+        Err(PairingServiceError::ComparisonEnded)
+    ));
+    assert_ended(
+        &mut events,
+        crate::pairing_service::PairingComparisonEndReason::InvalidProof,
+    );
+    assert_terminal_replay(&service, fixture.qr_payload());
+}
+
+#[tokio::test]
+#[cfg(windows)]
+async fn joiner_refuses_a_second_approver_and_keeps_the_first_session() {
+    let fixture = Fixture::new();
+    let (service, _peer) = authenticated_service(&fixture).await;
+    let mut events = service.subscribe_comparison_events();
+    let second = live_authenticated_peer(SecretKey::from_bytes(&[43; 32])).await;
+    let exporter = PairingExporterSecret::try_from_bytes([72; 32]).unwrap();
+    let confirmation = fixture.approver_confirmation(&exporter);
+    let second_prepare = service.prepare_locked(
+        second.peer(),
+        fixture.transcript.clone(),
+        exporter,
+        confirmation,
+    );
+    // C1 completion terminally consumes the offer in the registry, so a second approver is
+    // refused there before it can reach the authenticated handoff. The code stays spent.
+    assert!(
+        matches!(
+            second_prepare,
+            Err(PairingConfirmationServiceError::Registry(
+                PairingSessionRegistryError::TerminalReplay
+            ))
+        ),
+        "a second approver must be refused: {second_prepare:?}"
+    );
+    assert!(
+        events.try_recv().is_err(),
+        "a second approver must not end the first session"
+    );
+    assert!(
+        service
+            .authenticated_claim(fixture.transcript.offer.session_id)
+            .unwrap()
+            .is_some(),
+        "the first approver's handoff must survive"
+    );
+}
+
+#[tokio::test]
+#[cfg(windows)]
+async fn joiner_keeps_the_session_when_the_same_approver_redials() {
+    let fixture = Fixture::new();
+    let (service, peer) = authenticated_service(&fixture).await;
+    let exporter = PairingExporterSecret::try_from_bytes([72; 32]).unwrap();
+    let confirmation = fixture.approver_confirmation(&exporter);
+    let redial = service.prepare_locked(
+        peer.peer(),
+        fixture.transcript.clone(),
+        exporter,
+        confirmation,
+    );
+    // The offered code is single-use after C1, and the first handoff is kept: a redial of the
+    // same authenticated approver changes nothing.
+    assert!(
+        matches!(
+            redial,
+            Err(PairingConfirmationServiceError::Registry(
+                PairingSessionRegistryError::TerminalReplay
+            ))
+        ),
+        "the same approver's redial must be refused: {redial:?}"
+    );
+    assert!(
+        service
+            .authenticated_claim(fixture.transcript.offer.session_id)
+            .unwrap()
+            .is_some(),
+        "the same approver's redial must keep the session"
+    );
+}
+
+#[tokio::test]
+#[cfg(windows)]
+async fn joiner_refuses_a_profile_card_not_signed_by_the_approver_device() {
+    use hub_core::{
+        codec::CanonicalBytes,
+        domain::ProfileDisplayName,
+        limits::PROFILE_CARD_BYTES,
+        profile_card::{ProfileCard, ProfileCardExt, ProfileCardUnsigned},
+    };
+
+    let fixture = Fixture::new();
+    let (service, peer) = authenticated_service(&fixture).await;
+    let mut events = service.subscribe_comparison_events();
+    let wrong_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(31)).unwrap();
+    let card = wrong_device
+        .sign_profile_card(ProfileCardUnsigned {
+            version: WireVersion::new(),
+            account_id: fixture.transcript.challenge.requested_account_id,
+            manifest_id: fixture.transcript.challenge.approver_manifest_id,
+            manifest_generation: 1,
+            signer_device_id: wrong_device.device_id(),
+            signer_device_generation: wrong_device.generation(),
+            signer_public_key: wrong_device.signing_key().public_key(),
+            profile_revision: 1,
+            display_name: ProfileDisplayName::new("Not the approver".to_owned()).unwrap(),
+            about: None,
+            status: None,
+            issued_at_ms: 1,
+            ext: ProfileCardExt::default(),
+        })
+        .unwrap();
+    let digest = derive_pairing_transcript_digest(&fixture.transcript).unwrap();
+    let commit = hub_core::pairing::PairingComparisonCommit {
+        version: WireVersion::new(),
+        session_id: fixture.transcript.offer.session_id,
+        transcript_digest: digest,
+        commitment: hub_crypto::pairing::pairing_comparison_commitment(
+            fixture.transcript.offer.session_id,
+            digest,
+            PairingNonce::from_bytes([0x35; 32]),
+        ),
+        approver_profile: Some(
+            CanonicalBytes::<ProfileCard, PROFILE_CARD_BYTES>::from_value(&card).unwrap(),
+        ),
+        ext: Default::default(),
+    };
+    assert!(matches!(
+        service
+            .begin_comparison(
+                peer.peer(),
+                commit,
+                PairingExporterSecret::try_from_bytes([74; 32]).unwrap(),
+            )
+            .await,
+        Err(PairingServiceError::ComparisonInvalid)
+    ));
+    assert_ended(
+        &mut events,
+        crate::pairing_service::PairingComparisonEndReason::InvalidProof,
+    );
+    assert_terminal_replay(&service, fixture.qr_payload());
 }
 
 #[tokio::test]
@@ -867,6 +1383,93 @@ where
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
     panic!("authenticated pairing handoff was not produced");
+}
+
+fn comparison_commit(
+    transcript: &PairingPreAuthorizationTranscript,
+    approver_nonce: hub_core::wire::PairingNonce,
+) -> hub_core::pairing::PairingComparisonCommit {
+    let digest = derive_pairing_transcript_digest(transcript).unwrap();
+    hub_core::pairing::PairingComparisonCommit {
+        version: hub_core::wire::WireVersion::new(),
+        session_id: transcript.offer.session_id,
+        transcript_digest: digest,
+        commitment: hub_crypto::pairing::pairing_comparison_commitment(
+            transcript.offer.session_id,
+            digest,
+            approver_nonce,
+        ),
+        approver_profile: None,
+        ext: Default::default(),
+    }
+}
+
+async fn begin_comparison(
+    service: &PairingConfirmationService<PatternEntropy, FixedClock>,
+    transcript: &PairingPreAuthorizationTranscript,
+    peer: AuthenticatedTransportPeer,
+) -> hub_core::pairing::PairingComparisonCommit {
+    let commit = comparison_commit(transcript, PairingNonce::from_bytes([0x33; 32]));
+    service
+        .begin_comparison(
+            peer,
+            commit.clone(),
+            PairingExporterSecret::try_from_bytes([72; 32]).unwrap(),
+        )
+        .await
+        .unwrap();
+    commit
+}
+
+fn finish_comparison(
+    service: &PairingConfirmationService<PatternEntropy, FixedClock>,
+    transcript: &PairingPreAuthorizationTranscript,
+) {
+    service
+        .finish_comparison(
+            transcript.offer.session_id,
+            hub_core::pairing::PairingComparisonReveal {
+                version: WireVersion::new(),
+                session_id: transcript.offer.session_id,
+                transcript_digest: derive_pairing_transcript_digest(transcript).unwrap(),
+                role: PairingConfirmationRole::APPROVER,
+                nonce: PairingNonce::from_bytes([0x33; 32]),
+                ext: Default::default(),
+            },
+        )
+        .unwrap();
+}
+
+fn approver_confirm(
+    service: &PairingConfirmationService<PatternEntropy, FixedClock>,
+    transcript: &PairingPreAuthorizationTranscript,
+) -> hub_core::pairing::PairingComparisonConfirm {
+    service.comparison_confirm_for_test(
+        transcript.offer.session_id,
+        PairingConfirmationRole::APPROVER,
+    )
+}
+
+fn assert_ended(
+    events: &mut tokio::sync::broadcast::Receiver<crate::pairing_service::PairingComparisonEvent>,
+    expected: crate::pairing_service::PairingComparisonEndReason,
+) {
+    loop {
+        match events.try_recv() {
+            Ok(crate::pairing_service::PairingComparisonEvent::Ended(reason)) => {
+                assert_eq!(reason, expected);
+                return;
+            }
+            Ok(_) => {}
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty) => {
+                panic!("no comparison-ended event was broadcast")
+            }
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
+            Err(tokio::sync::broadcast::error::TryRecvError::Closed) => {
+                panic!("the comparison event channel closed")
+            }
+        }
+    }
 }
 
 fn assert_terminal_replay(

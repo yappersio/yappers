@@ -505,6 +505,10 @@ pub(crate) async fn fetch_direct_message_attachment(
     let _content_operation = app
         .begin_content_operation()
         .map_err(|_| DirectMessageAttachmentFetchError::ContentUnavailable)?;
+    // FT-08: hold the phone's background window while the file crosses; this fetch has no
+    // retry book of its own, so a system expiry only suspends it and it carries on after
+    // resume while the process survives.
+    let _transfer = app.begin_attachment_transfer();
     let local_endpoint = IrohEndpointId::from_bytes(*endpoint.id().as_bytes());
     // The archived DM is opened and decrypted, and the contact and local device checked, off
     // the async worker (R-DESK-1).

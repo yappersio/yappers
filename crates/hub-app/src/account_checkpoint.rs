@@ -51,8 +51,8 @@ use hub_viewbase::{
     AppliedAccountCheckpoint, CompleteGovernanceError, DocumentCatalog, DocumentCatalogError,
     SourceReduction, SourceSelectorKey,
     checkpoint::{
-        RotationRetention, prepare_rotating_account_checkpoint, rotating_current_set,
-        rotation_backlog, rotation_retention, rotation_trails,
+        RotationDiagnostic, RotationRetention, prepare_rotating_account_checkpoint,
+        rotating_current_set, rotation_backlog, rotation_retention, rotation_trails,
     },
     domain::DecodedDomainBody,
     profile::ProfileRejectionReason,
@@ -122,6 +122,9 @@ pub enum AccountCheckpointDiagnostic {
     /// Rule G (AP-5): the next account-core generation lies beyond the device's anchor window, so
     /// this device stops applying newer checkpoints until it is paired again.
     CoreGenerationWindowExceeded,
+    /// Forward compatibility: a checkpoint carries a critical extension field this build does not
+    /// know, so this device stops rotating until it is updated.
+    CheckpointUnknownToThisBuild,
 }
 
 impl AccountCheckpointDiagnostic {
@@ -129,6 +132,7 @@ impl AccountCheckpointDiagnostic {
     pub const fn code(self) -> &'static str {
         match self {
             Self::CoreGenerationWindowExceeded => "account_core_generation_window_exceeded",
+            Self::CheckpointUnknownToThisBuild => "account_checkpoint_unknown_to_this_build",
         }
     }
 }
@@ -158,6 +162,8 @@ enum Step {
     Conflict,
     /// Rule G (AP-5): the next generation is beyond the anchor window.
     WindowExceeded,
+    /// A checkpoint this build cannot read blocks rotation until this build is updated.
+    UnknownToThisBuild,
 }
 
 pub struct AccountCheckpointUseCases<'app> {
@@ -398,6 +404,8 @@ impl<'app> AccountCheckpointUseCases<'app> {
             let step = self.rotate_if_due(selector, device, created_at_ms, policy, prepared)?;
             if matches!(step, Step::WindowExceeded) {
                 diagnostic = Some(AccountCheckpointDiagnostic::CoreGenerationWindowExceeded);
+            } else if matches!(step, Step::UnknownToThisBuild) {
+                diagnostic = Some(AccountCheckpointDiagnostic::CheckpointUnknownToThisBuild);
             }
             Ok(step)
         }) {
@@ -485,7 +493,7 @@ impl<'app> AccountCheckpointUseCases<'app> {
         let account_id = prepared.evidence.account_id();
         for _ in 0..MAX_SOURCE_HEAD_RETRIES {
             match step(prepared)? {
-                Step::Idle | Step::WindowExceeded => return Ok(None),
+                Step::Idle | Step::WindowExceeded | Step::UnknownToThisBuild => return Ok(None),
                 Step::Wrote(operation_id) => {
                     *prepared = self.app.prepare_rebuilt_account_view(account_id)?;
                     return Ok(Some(operation_id));
@@ -658,6 +666,21 @@ impl<'app> AccountCheckpointUseCases<'app> {
         prepared: &PreparedAccountViewPublication,
     ) -> Result<Step, AccountCheckpointError> {
         let account_id = selector.account_id;
+        let unknown_to_this_build = prepared
+            .rotation_diagnostics
+            .iter()
+            .filter(|diagnostic| {
+                matches!(diagnostic, RotationDiagnostic::UnknownToThisBuild { .. })
+            })
+            .count();
+        if unknown_to_this_build > 0 {
+            tracing::warn!(
+                code = AccountCheckpointDiagnostic::CheckpointUnknownToThisBuild.code(),
+                count = unknown_to_this_build,
+                "account core rotation is blocked by a checkpoint this build cannot read; update this build"
+            );
+            return Ok(Step::UnknownToThisBuild);
+        }
         let Some(rank) =
             rank_in_manifest(prepared, (selector.device_id, selector.device_generation))
         else {
@@ -1147,6 +1170,26 @@ fn build_operation(
         causal_parents: OperationCausalParents::new(Vec::new())?,
         operation_body: AccountOperationBody::new(body)?,
     };
+    build_operation_with_payload(
+        device,
+        manifest_id,
+        descriptor,
+        expected_head,
+        encode_canonical_body(&payload)?,
+        created_at_ms,
+    )
+}
+
+/// [`build_operation`] for account-operation payload bytes this build may not be able to encode
+/// itself, such as a checkpoint carrying a critical field it does not know.
+fn build_operation_with_payload(
+    device: &DeviceKeyBundle,
+    manifest_id: ManifestId,
+    descriptor: &AccountDocumentDescriptor,
+    expected_head: Option<SourceHead>,
+    payload: Vec<u8>,
+    created_at_ms: u64,
+) -> Result<SignedOp, AccountCheckpointError> {
     let source_seq = expected_head
         .map_or(Some(1), |head| head.source_seq.checked_add(1))
         .ok_or(AccountCheckpointError::SourceSequenceExhausted)?;
@@ -1164,7 +1207,7 @@ fn build_operation(
         created_at_ms,
         carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
         schema_version: 1,
-        payload: DomainOperationPayload::new(encode_canonical_body(&payload)?)?,
+        payload: DomainOperationPayload::new(payload)?,
     };
     Ok(device.sign_operation(SignedOpUnsigned {
         version: WireVersion::new(),

@@ -169,9 +169,6 @@ use std::{
     sync::{Mutex, MutexGuard, OnceLock, PoisonError},
 };
 
-#[cfg(any(test, feature = "internal-test-hooks"))]
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use crate::{
     EntropySource,
     provider::{SigningSecret, open_payload, seal_payload, verify_strict},
@@ -938,8 +935,19 @@ fn record_root_cache() -> MutexGuard<'static, VecDeque<CachedRecordRoot>> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Test-only count of record roots computed, per normalized code text, so a
+/// test counts only its own codes while other tests parse theirs in parallel.
 #[cfg(any(test, feature = "internal-test-hooks"))]
-static RECORD_ROOTS_COMPUTED: AtomicU64 = AtomicU64::new(0);
+type RootCounts = Vec<([u8; SHORT_CODE_CHARS], u64)>;
+
+#[cfg(any(test, feature = "internal-test-hooks"))]
+fn record_roots_computed() -> MutexGuard<'static, RootCounts> {
+    static COUNTS: OnceLock<Mutex<RootCounts>> = OnceLock::new();
+    COUNTS
+        .get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
 
 /// The record root of a typed code, computed once per normalized text while
 /// it stays in the small process-local cache: a preview then the resolve it
@@ -967,24 +975,41 @@ fn cached_record_root(
     Ok(root)
 }
 
+/// How many times the record root of `code` (as typed) was computed in this
+/// process; 0 for text that is not a code.
 #[cfg(any(test, feature = "internal-test-hooks"))]
 #[doc(hidden)]
-pub fn record_root_computations_for_test() -> u64 {
-    RECORD_ROOTS_COMPUTED.load(Ordering::Relaxed)
+pub fn record_root_computations_for_test(code: &str) -> u64 {
+    let Some(chars) = normalized_chars(code) else {
+        return 0;
+    };
+    record_roots_computed()
+        .iter()
+        .find(|(counted, _)| *counted == chars)
+        .map_or(0, |(_, count)| *count)
 }
 
+/// Drops `code`'s cached record root only, so the next parse of it computes
+/// the root again without disturbing the codes other tests cached.
 #[cfg(any(test, feature = "internal-test-hooks"))]
 #[doc(hidden)]
-pub fn reset_record_root_cache_for_test() {
-    record_root_cache().clear();
-    RECORD_ROOTS_COMPUTED.store(0, Ordering::Relaxed);
+pub fn forget_record_root_for_test(code: &str) {
+    if let Some(chars) = normalized_chars(code) {
+        record_root_cache().retain(|entry| *entry.chars != chars);
+    }
 }
 
 /// The short code's record root (see the module doc): Argon2id over the
 /// normalized code text with a fixed domain salt.
 fn record_root(chars: &[u8; SHORT_CODE_CHARS]) -> Result<Zeroizing<[u8; 32]>, ShortCodeError> {
     #[cfg(any(test, feature = "internal-test-hooks"))]
-    RECORD_ROOTS_COMPUTED.fetch_add(1, Ordering::Relaxed);
+    {
+        let mut counts = record_roots_computed();
+        match counts.iter_mut().find(|(counted, _)| counted == chars) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((*chars, 1)),
+        }
+    }
     let params = Params::new(
         SHORT_CODE_RECORD_MEMORY_KIB,
         SHORT_CODE_RECORD_PASSES,

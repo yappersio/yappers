@@ -47,6 +47,11 @@ impl DesktopState {
             }
             if let JoinerPairingState::Active(active) = &mut *pairing {
                 if active.stage != ActivePairingStage::Cancelling {
+                    if active.stage == ActivePairingStage::Comparing
+                        && let Some(comparison) = active.comparison.as_ref()
+                    {
+                        let _ = comparison.answer(hub_app::PairingComparisonDecision::Mismatch);
+                    }
                     if let Some(cancel) = active.cancel.take() {
                         let _ = cancel.send(());
                     }

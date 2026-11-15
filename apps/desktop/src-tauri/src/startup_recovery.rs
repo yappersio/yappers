@@ -17,8 +17,9 @@
 
 use hub_core::sync::LockExt;
 use std::{
-    ffi::OsString,
-    fs, io,
+    ffi::{OsStr, OsString},
+    fs,
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -26,7 +27,7 @@ use std::{
 use serde::Serialize;
 use std::sync::{
     OnceLock,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Mutex as AsyncMutex;
@@ -37,9 +38,15 @@ use crate::state::{DesktopStartupFailure, DesktopState};
 const MOVE_ASIDE_ATTEMPTS: u32 = 100;
 const FRESH_START_MARKER: &str = ".start-fresh-confirmed";
 const RECOVER_DATA_MARKER: &str = ".recover-data-confirmed";
+/// Beside the data folder: the WebView profile moves into the folder a Start fresh
+/// just moved for a start whose window still held it (Windows).
+const WEBVIEW_PENDING_SUFFIX: &str = ".webview-pending";
 
 pub(crate) static PHASE_APP: OnceLock<AppHandle> = OnceLock::new();
 static OPTIMIZING: AtomicBool = AtomicBool::new(false);
+/// The clock the desktop prepared its context with, so the deadhand's pending check
+/// and its start wipe read the same time.
+static STARTUP_NOW_MS: AtomicU64 = AtomicU64::new(0);
 
 #[tauri::command]
 pub(crate) fn get_startup_phase() -> Option<&'static str> {
@@ -379,6 +386,13 @@ pub(crate) fn recover_data_allowed(managed: bool, failure: Option<DesktopStartup
 }
 
 pub(crate) fn finish_pending_fresh_start(data_dir: &Path) -> io::Result<()> {
+    finish_pending_fresh_start_with_profile(data_dir, crate::webview_profile::current().as_deref())
+}
+
+fn finish_pending_fresh_start_with_profile(
+    data_dir: &Path,
+    webview_profile: Option<&Path>,
+) -> io::Result<()> {
     let recover = data_dir.join(RECOVER_DATA_MARKER).is_file();
     let marker = if recover {
         RECOVER_DATA_MARKER
@@ -387,6 +401,14 @@ pub(crate) fn finish_pending_fresh_start(data_dir: &Path) -> io::Result<()> {
     };
     match fs::metadata(data_dir.join(marker)) {
         Ok(_) => {
+            if let Some(profile) = webview_profile {
+                let _ = hub_app::stage_webview_profile(data_dir, profile).map_err(|source| {
+                    io::Error::new(
+                        source.kind(),
+                        format!("move the WebView profile into the data folder: {source}"),
+                    )
+                })?;
+            }
             let moved = move_data_aside(data_dir, unix_seconds())?;
             if recover {
                 crate::state::salvage::write_move_request(data_dir, &moved)?;
@@ -398,16 +420,181 @@ pub(crate) fn finish_pending_fresh_start(data_dir: &Path) -> io::Result<()> {
     }
 }
 
+/// The clock the desktop prepared its context with (see [`STARTUP_NOW_MS`]).
+pub(crate) fn startup_now_ms() -> Option<u64> {
+    let now = STARTUP_NOW_MS.load(Ordering::Acquire);
+    (now != 0).then_some(now)
+}
+
+pub(crate) fn record_startup_now_ms(now: u64) {
+    if now != 0 {
+        STARTUP_NOW_MS.store(now, Ordering::Release);
+    }
+}
+
+/// Before any window exists: a Start fresh or a pending wipe takes the WebView profile
+/// folder with the data folder, and a Start fresh whose window still held the profile
+/// (Windows) moves it into the folder that start moved aside. A wipe that could not
+/// take the profile left the profile-only marker; it is retried here alone and never
+/// touches the store. A profile that cannot move is logged: the owning start fails or
+/// retries rather than opening the old storage.
+pub(crate) fn prepare_webview_before_windows(data_dir: &Path, profile: Option<&Path>) {
+    let Some(profile) = profile else {
+        return;
+    };
+    if let Err(error) = finish_webview_pending_move(data_dir, profile) {
+        tracing::warn!(%error, "a Start fresh WebView profile move did not finish");
+    }
+    let now = startup_now_ms().unwrap_or_else(hub_core::time::unix_now_ms_saturating);
+    let pending = data_dir.join(FRESH_START_MARKER).is_file()
+        || data_dir.join(RECOVER_DATA_MARKER).is_file()
+        || hub_app::deadhand_wipe_pending(data_dir, now);
+    if pending {
+        if let Err(error) = hub_app::stage_webview_profile(data_dir, profile) {
+            tracing::warn!(%error, "the WebView profile could not be staged before the window opened");
+        }
+        return;
+    }
+    if let Err(error) = hub_app::retry_pending_webview_profile(data_dir, profile) {
+        tracing::warn!(%error, "the WebView profile a wipe left could not be taken before the window opened");
+    }
+}
+
+/// Moves the WebView profile into the folder a Start fresh moved aside for it: the
+/// marker beside the data folder names that folder, and only a real sibling directory
+/// with the moved-aside name is accepted.
+fn finish_webview_pending_move(data_dir: &Path, profile: &Path) -> io::Result<()> {
+    let Some(marker) = webview_pending_path(data_dir) else {
+        return Ok(());
+    };
+    match fs::symlink_metadata(&marker) {
+        Ok(metadata) if metadata.file_type().is_file() => {}
+        Ok(_) => {
+            tracing::warn!(path = %marker.display(), "a WebView move marker is not a file; removed");
+            return remove_webview_pending(data_dir);
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    let bytes = fs::read(&marker)?;
+    let Some((parent, data_name)) = data_dir.parent().zip(data_dir.file_name()) else {
+        return remove_webview_pending(data_dir);
+    };
+    let Ok(name) = std::str::from_utf8(&bytes) else {
+        tracing::warn!(path = %marker.display(), "a WebView move marker is not a name; removed");
+        return remove_webview_pending(data_dir);
+    };
+    let name = name.trim();
+    let target = parent.join(name);
+    if !hub_app::is_moved_aside_name(data_name, OsStr::new(name)) || !is_real_directory(&target) {
+        tracing::warn!(path = %marker.display(), "a WebView move marker names no moved-aside folder; removed");
+        return remove_webview_pending(data_dir);
+    }
+    let _ = hub_app::stage_webview_profile(&target, profile)?;
+    remove_webview_pending(data_dir)
+}
+
+fn webview_pending_path(data_dir: &Path) -> Option<PathBuf> {
+    let (parent, name) = data_dir.parent().zip(data_dir.file_name())?;
+    let mut marker = OsString::from(name);
+    marker.push(WEBVIEW_PENDING_SUFFIX);
+    Some(parent.join(marker))
+}
+
+/// Writes the marker for a profile that stays where it is until the next start, then
+/// syncs it: a crash must not leave a moved data folder with no word of the profile.
+fn write_webview_pending(data_dir: &Path, moved: &Path) -> io::Result<()> {
+    let marker = webview_pending_path(data_dir)
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let target = moved
+        .file_name()
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    match fs::remove_file(&marker) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&marker)?;
+    file.write_all(target.as_encoded_bytes())?;
+    file.sync_all()
+}
+
+fn remove_webview_pending(data_dir: &Path) -> io::Result<()> {
+    let Some(marker) = webview_pending_path(data_dir) else {
+        return Ok(());
+    };
+    match fs::remove_file(&marker) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn is_real_directory(path: &Path) -> bool {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    let file_type = metadata.file_type();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        file_type.is_dir() && !file_type.is_symlink() && !file_type.is_symlink_dir()
+    }
+    #[cfg(not(windows))]
+    {
+        file_type.is_dir() && !file_type.is_symlink()
+    }
+}
+
 /// D1: moves the data folder aside after releasing the process's log files; when the move fails
 /// the process continues, so its logs are reopened on the folder that stayed.
 fn move_aside_for_fresh_start(data_dir: &Path, seconds: u64) -> io::Result<PathBuf> {
+    move_aside_for_fresh_start_with_profile(
+        data_dir,
+        seconds,
+        crate::webview_profile::current().as_deref(),
+    )
+}
+
+fn move_aside_for_fresh_start_with_profile(
+    data_dir: &Path,
+    seconds: u64,
+    webview_profile: Option<&Path>,
+) -> io::Result<PathBuf> {
     crate::log_capture::release();
-    match move_path_aside(data_dir, seconds) {
+    match move_data_aside_with_profile(data_dir, seconds, webview_profile) {
         Ok(moved) => Ok(moved),
         Err(error) => {
             if crate::log_capture::persist(data_dir).is_err() {
                 tracing::warn!("persistent logs could not be reopened after a refused fresh start");
             }
+            Err(error)
+        }
+    }
+}
+
+/// [`move_data_aside`] with the WebView profile: it moves into the data folder when the
+/// window does not hold it (Linux, macOS), or a marker names the moved folder for the
+/// next start to move it into (Windows holds its profile until the process ends).
+fn move_data_aside_with_profile(
+    data_dir: &Path,
+    seconds: u64,
+    webview_profile: Option<&Path>,
+) -> io::Result<PathBuf> {
+    let target = next_moved_aside_target(data_dir, seconds)?;
+    if let Some(profile) = webview_profile
+        && let Err(error) = hub_app::stage_webview_profile(data_dir, profile)
+    {
+        write_webview_pending(data_dir, &target)?;
+        tracing::warn!(%error, "the WebView profile moves at the next start");
+    }
+    match fs::rename(data_dir, &target) {
+        Ok(()) => Ok(target),
+        Err(error) => {
+            let _ = remove_webview_pending(data_dir);
             Err(error)
         }
     }
@@ -424,6 +611,13 @@ fn move_data_aside(data_dir: &Path, seconds: u64) -> io::Result<PathBuf> {
 /// [`move_data_aside`] for any folder, such as the content store (D4): the same sibling name
 /// shape, prefix and stamp.
 pub(crate) fn move_path_aside(path: &Path, seconds: u64) -> io::Result<PathBuf> {
+    let target = next_moved_aside_target(path, seconds)?;
+    fs::rename(path, &target)?;
+    Ok(target)
+}
+
+/// The next free sibling name [`move_path_aside`] would use.
+fn next_moved_aside_target(path: &Path, seconds: u64) -> io::Result<PathBuf> {
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(io::ErrorKind::InvalidInput.into());
     };
@@ -437,10 +631,7 @@ pub(crate) fn move_path_aside(path: &Path, seconds: u64) -> io::Result<PathBuf> 
         let target = parent.join(sibling);
         match fs::symlink_metadata(&target) {
             Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                fs::rename(path, &target)?;
-                return Ok(target);
-            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(target),
             Err(error) => return Err(error),
         }
     }
@@ -465,6 +656,19 @@ fn unix_seconds() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The folders a staging put inside `data_dir`; their names carry a stamp.
+    fn staged_profiles(directory: &Path) -> Vec<PathBuf> {
+        fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with(hub_app::STAGED_WEBVIEW_PROFILE))
+            })
+            .collect()
+    }
 
     #[test]
     fn only_an_authenticated_unreadable_payload_enables_managed_recovery() {
@@ -651,6 +855,158 @@ mod tests {
                 moved.file_name().unwrap()
             ));
         }
+    }
+
+    #[test]
+    fn a_pending_fresh_start_moves_the_logs_and_the_webview_profile_aside() {
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("yappers");
+        fs::create_dir_all(data_dir.join("logs")).unwrap();
+        fs::write(data_dir.join("logs").join("app.log"), b"line").unwrap();
+        let profile = root.path().join("webview-profile-live");
+        fs::create_dir_all(profile.join("IndexedDB")).unwrap();
+        fs::write(
+            profile.join("IndexedDB").join("yappers-device-inbox"),
+            b"who",
+        )
+        .unwrap();
+        fs::write(data_dir.join(FRESH_START_MARKER), []).unwrap();
+
+        finish_pending_fresh_start_with_profile(&data_dir, Some(&profile)).unwrap();
+
+        assert!(!data_dir.exists());
+        let moved = fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .contains(".moved-")
+            })
+            .unwrap();
+        assert!(moved.join("logs").join("app.log").is_file());
+        let staged = staged_profiles(&moved);
+        assert_eq!(staged.len(), 1);
+        assert!(
+            staged[0]
+                .join("IndexedDB")
+                .join("yappers-device-inbox")
+                .is_file()
+        );
+        assert!(!profile.exists());
+    }
+
+    #[test]
+    fn the_window_free_step_stages_the_profile_before_a_pending_fresh_start() {
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("yappers");
+        fs::create_dir_all(&data_dir).unwrap();
+        let profile = root.path().join("webview-profile-live");
+        fs::create_dir_all(profile.join("Local Storage")).unwrap();
+        fs::write(profile.join("Local Storage").join("recents"), b"who").unwrap();
+        fs::write(data_dir.join(FRESH_START_MARKER), []).unwrap();
+
+        prepare_webview_before_windows(&data_dir, Some(&profile));
+
+        assert!(!profile.exists());
+        assert_eq!(staged_profiles(&data_dir).len(), 1);
+        finish_pending_fresh_start_with_profile(&data_dir, Some(&profile)).unwrap();
+        assert!(!data_dir.exists());
+        let moved = fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .contains(".moved-")
+            })
+            .unwrap();
+        assert_eq!(staged_profiles(&moved).len(), 1);
+    }
+
+    #[test]
+    fn a_normal_start_leaves_the_webview_profile_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("yappers");
+        fs::create_dir_all(&data_dir).unwrap();
+        let profile = root.path().join("webview-profile-live");
+        fs::create_dir_all(&profile).unwrap();
+
+        prepare_webview_before_windows(&data_dir, Some(&profile));
+
+        assert!(profile.exists());
+        assert!(staged_profiles(&data_dir).is_empty());
+    }
+
+    /// A wipe that could not take the profile leaves its own marker; the next
+    /// start, before any window, takes and deletes the profile and never the store.
+    #[test]
+    fn a_profile_left_by_a_failed_wipe_is_taken_before_any_window_and_never_the_store() {
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("yappers");
+        fs::create_dir_all(&data_dir).unwrap();
+        let profile = root.path().join("webview-profile-live");
+        fs::create_dir_all(profile.join("IndexedDB")).unwrap();
+        fs::write(
+            profile.join("IndexedDB").join("yappers-device-inbox"),
+            b"who",
+        )
+        .unwrap();
+        fs::write(data_dir.join(hub_app::WEBVIEW_PROFILE_PENDING_FILE), []).unwrap();
+        // A store the person made after the wipe survives the pre-window retry.
+        fs::write(data_dir.join("hub.redb"), b"new store").unwrap();
+
+        prepare_webview_before_windows(&data_dir, Some(&profile));
+
+        assert!(!profile.exists());
+        assert!(
+            !data_dir
+                .join(hub_app::WEBVIEW_PROFILE_PENDING_FILE)
+                .exists()
+        );
+        assert_eq!(fs::read(data_dir.join("hub.redb")).unwrap(), b"new store");
+        assert!(staged_profiles(&data_dir).is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_profile_the_window_still_holds_moves_at_the_next_start() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const FILE_SHARE_READ: u32 = 0x0000_0001;
+        const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("yappers");
+        fs::create_dir_all(&data_dir).unwrap();
+        let profile = root.path().join("webview-profile-live");
+        fs::create_dir_all(&profile).unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open({
+                let file = profile.join("IndexedDB");
+                fs::write(&file, b"who").unwrap();
+                file
+            })
+            .unwrap();
+
+        let moved =
+            move_aside_for_fresh_start_with_profile(&data_dir, MOVED_AT, Some(&profile)).unwrap();
+
+        assert!(profile.exists(), "the window still holds the profile");
+        let marker = root.path().join("yappers.webview-pending");
+        assert!(marker.is_file());
+        drop(held);
+        finish_webview_pending_move(&data_dir, &profile).unwrap();
+        assert!(!profile.exists());
+        assert!(!marker.exists());
+        let staged = staged_profiles(&moved);
+        assert_eq!(staged.len(), 1);
+        assert!(staged[0].join("IndexedDB").is_file());
     }
 
     #[test]

@@ -55,7 +55,7 @@ async fn staged_target(authorize: bool) -> AuthorizedTarget {
     .await
     .unwrap();
     let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
-    let joiner_task = tokio::spawn(pending.complete());
+    let joiner_task = tokio::spawn(pending.complete_with_match_for_test());
     let mailbox = EndpointConfig::new(SecretKey::from_bytes(&[0x5e; 32]), EndpointMode::LocalOnly)
         .bind()
         .await
@@ -91,6 +91,7 @@ async fn staged_target(authorize: bool) -> AuthorizedTarget {
     let approval = source.pairing_approval();
     let received = approval
         .request_authorization(
+            crate::pairing_comparison::confirmed_for_test(),
             node.endpoint(),
             prepared.destination(),
             prepared.transcript().clone(),
@@ -101,7 +102,8 @@ async fn staged_target(authorize: bool) -> AuthorizedTarget {
         let ceremony = approval.prepare_root_authorization(received).unwrap();
         let authorized = approval
             .authorize_with_root(source.unlock_local_root_windows().unwrap(), ceremony)
-            .unwrap();
+            .unwrap()
+            .0;
         assert_eq!(authorized.device_id(), qr.offer.initiator_device_id);
         source.activate_local_account().unwrap().unwrap();
     }

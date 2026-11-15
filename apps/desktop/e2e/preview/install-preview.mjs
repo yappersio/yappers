@@ -58,7 +58,7 @@ function isInstant(command) {
  * joined voice yet" moment (`ScenarioCatalogueEntry`'s own field). Answers
  * the route the scenario opens when the URL names none.
  */
-export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voiceIdle, salvage: salvageWorld }) {
+export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voiceIdle, salvage: salvageWorld, pairingApproval }) {
   if (!liveClock) anchorClock(BASE_TIME_MS);
   const world = buildPreviewWorld(scenario, {
     ...(delayMs === null ? {} : { delayMs }),
@@ -73,6 +73,7 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
   let scoped = null;
   installTauriMock({
     snapshot: world.snapshot,
+    pairingApproval,
     activity: world.activity,
     providerActivity: world.providerActivity,
     activityPages: [],

@@ -158,6 +158,16 @@ export const onboardingMessages = {
   pairDeviceDetail:
     "Scan with a device signed in to your account.",
   pairingQrCode: "Device pairing QR code",
+  comparisonTitle: "Check the words",
+  comparisonJoinerStep: "Your other device shows four words. Continue only if they are the same.",
+  comparisonJoinerAccount: "Joining",
+  comparisonNoName: "No name set",
+  comparisonMatch: "They match",
+  comparisonMismatch: "They don't match",
+  comparisonJoinerConfirmed: "Now confirm on your other device.",
+  comparisonWhy: "Why words?",
+  comparisonWhyBody:
+    "Matching words mean your two devices are talking to each other, not to someone who copied your code. No words on the other device? Choose \"They don't match\".",
   pairingCode: "Pairing code",
   copyPairingCode: "Copy",
   pairingCodeCopied: "Copied",
@@ -206,6 +216,10 @@ export const onboardingMessages = {
         return "Other device not found";
       case "device_limit":
         return "Device limit reached";
+      case "words_mismatch":
+      case "words_rejected":
+      case "words_timed_out":
+        return "Pairing stopped";
       case "interrupted":
         return "Pairing was interrupted";
       case "sync_refused":

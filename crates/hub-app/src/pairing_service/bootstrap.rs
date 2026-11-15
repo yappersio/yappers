@@ -198,7 +198,7 @@ where
     E: EntropySource,
     C: PairingClock,
 {
-    fn bootstrap_transcript_for_peer(
+    pub(super) fn bootstrap_transcript_for_peer(
         &self,
         peer: AuthenticatedTransportPeer,
         session_id: hub_core::ids::PairingSessionId,
@@ -216,10 +216,13 @@ where
             .or_else(|| state.installed_bootstraps.get(&session_id))
             .ok_or(PairingConfirmationServiceError::MissingAuthenticatedHandoff)?;
         validate_handoff(peer, &handoff.claim, handoff.claim.transcript())?;
+        if !handoff.comparison.is_confirmed() {
+            return Err(PairingConfirmationServiceError::ComparisonNotConfirmed);
+        }
         Ok(handoff.claim.transcript().clone())
     }
 
-    fn prepare_bootstrap_for_peer(
+    pub(super) fn prepare_bootstrap_for_peer(
         &self,
         peer: AuthenticatedTransportPeer,
         transcript: PairingPreAuthorizationTranscript,
@@ -248,6 +251,9 @@ where
                 })
                 .ok_or(PairingConfirmationServiceError::MissingAuthenticatedHandoff)?;
             validate_handoff(peer, &handoff.claim, &transcript)?;
+            if !handoff.comparison.is_confirmed() {
+                return Err(PairingConfirmationServiceError::ComparisonNotConfirmed);
+            }
             let mut nonce = [0_u8; 32];
             state
                 .entropy

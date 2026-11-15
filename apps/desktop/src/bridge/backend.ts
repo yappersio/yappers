@@ -100,6 +100,15 @@ export interface MailboxRecovery {
   reason: (typeof ACCOUNT_RESTORE_REASONS)[number] | null;
 }
 
+export interface PairingApprovalSnapshot {
+  sessionId: string;
+  words: [string, string, string, string];
+  accountId: string;
+  displayName: string | null;
+  expiresAtMs: number;
+  confirmed: boolean;
+}
+
 export type AccountSnapshot =
   | { state: "uninitialized"; pairing: JoinerPairingSnapshot | null }
   | {
@@ -115,6 +124,8 @@ export type AccountSnapshot =
       backupPending: boolean;
       /** Incomplete hosted recovery; local account actions remain available. */
       mailboxRecovery?: MailboxRecovery | null;
+      /** T49: the words this approving device is comparing, or null. */
+      pairingApproval?: PairingApprovalSnapshot | null;
     }
   | {
       state: "recovery_required";
@@ -131,6 +142,14 @@ export type JoinerPairingSnapshot = { session_id: string } & (
       pairing_code: string;
       expires_at_ms: number;
       replaced_previous_session: boolean;
+    }
+  | {
+      state: "comparing";
+      words: [string, string, string, string];
+      approver_account_id: string;
+      approver_display_name: string | null;
+      expires_at_ms: number;
+      confirmed: boolean;
     }
   | { state: "catching_up" }
   | { state: "installing" }
@@ -153,6 +172,9 @@ export type PairingFailure =
   | "timed_out"
   | "source_unavailable"
   | "device_limit"
+  | "words_mismatch"
+  | "words_rejected"
+  | "words_timed_out"
   | "interrupted"
   | "sync_refused"
   | "failed";
@@ -640,6 +662,10 @@ export function resumeDevicePairing(sessionId: string): Promise<AppSnapshot> {
 
 export function cancelDevicePairing(sessionId: string): Promise<AppSnapshot> {
   return invoke<unknown>("cancel_device_pairing", { sessionId }).then(parseAppSnapshot);
+}
+
+export function answerPairingWords(sessionId: string, matches: boolean): Promise<AppSnapshot> {
+  return invoke<unknown>("answer_pairing_words", { sessionId, matches }).then(parseAppSnapshot);
 }
 
 export function enableDeviceAdmin(words: string): Promise<AppSnapshot> {

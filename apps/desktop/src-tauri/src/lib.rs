@@ -44,6 +44,8 @@ mod invalidation;
 #[cfg(target_os = "ios")]
 mod ios_audio;
 #[cfg(any(target_os = "ios", test))]
+mod ios_background;
+#[cfg(any(target_os = "ios", test))]
 mod ios_backup;
 #[cfg(target_os = "ios")]
 mod ios_biometric;
@@ -109,6 +111,7 @@ mod voice_audio;
 #[cfg(any(target_os = "android", test))]
 mod voice_idle;
 mod webview_environment;
+mod webview_profile;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod window_bounds;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -425,6 +428,10 @@ pub fn run() {
             let resource_dir = app.path().resource_dir().ok();
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let startup_data_dir = Some(mobile_store_dir(&app.path().app_data_dir()?));
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            if let Some(profile) = webview_profile::mobile_profile(app) {
+                webview_profile::install(profile);
+            }
             let _ = startup_recovery::PHASE_APP.set(app.handle().clone());
             let startup = startup_recovery::DesktopStartup::new(startup_data_dir, resource_dir);
             app.manage(startup);
@@ -507,6 +514,7 @@ pub fn run() {
             commands::resume_device_pairing,
             commands::cancel_device_pairing,
             commands::approve_pairing,
+            commands::answer_pairing_words,
             commands::prepare_friend_invite,
             commands::request_friend,
             commands::accept_contact,

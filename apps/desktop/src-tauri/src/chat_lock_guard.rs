@@ -637,6 +637,7 @@ pub(crate) const FREE: &[&str] = &[
     "app_password_status",
     "app_unlock",
     "app_unlock_biometric",
+    "answer_pairing_words",
     "apply_server_link",
     "approve_pairing",
     "ask_friend_for_restore_backup",

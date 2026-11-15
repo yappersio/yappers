@@ -283,6 +283,59 @@ pub(super) fn subject_heads(
                 && (verdict.is_admitted() || *verdict == GovernanceVerdict::Held)
         })
         .collect();
+    let stored_ids: std::collections::BTreeSet<NodeId> = stored.iter().copied().collect();
+    let mut heads: Vec<NodeId> = stored
+        .iter()
+        .copied()
+        .filter(|node| {
+            // A record that superseded this one names it, so the dominating
+            // record is almost always one of its direct namers: try those
+            // first, and fall back to the whole bucket only when none is.
+            let named_by_a_dominant =
+                graph
+                    .namers
+                    .get(&graph.nodes[*node].id())
+                    .is_some_and(|namers| {
+                        namers.iter().any(|namer| {
+                            stored_ids.contains(namer) && ctx.dominates(*namer, subject, *node)
+                        })
+                    });
+            !named_by_a_dominant
+                && !stored
+                    .iter()
+                    .any(|other| other != node && ctx.dominates(*other, subject, *node))
+        })
+        .collect();
+    heads.sort_by_key(|node| {
+        let record = &graph.nodes[*node];
+        std::cmp::Reverse((record.body().created_at_ms, record.id()))
+    });
+    heads.truncate(limit);
+    heads.sort_by_key(|node| graph.nodes[*node].id());
+    heads
+}
+
+/// [`subject_heads`] before it tried the direct namers first: the whole-bucket
+/// scan, kept as the test oracle.
+#[cfg(test)]
+pub(super) fn subject_heads_pairwise(
+    ctx: &Ctx<'_>,
+    subject: SubjectId,
+    scope: &RoomScopeIdBody,
+    limit: usize,
+) -> Vec<NodeId> {
+    let graph = ctx.graph();
+    let stored: Vec<NodeId> = ctx
+        .bucket(Watch::Subject(subject))
+        .iter()
+        .copied()
+        .filter(|node| {
+            let record = &graph.nodes[*node];
+            let verdict = &record.verdict;
+            record.body().scope == *scope
+                && (verdict.is_admitted() || *verdict == GovernanceVerdict::Held)
+        })
+        .collect();
     let mut heads: Vec<NodeId> = stored
         .iter()
         .copied()
@@ -299,6 +352,26 @@ pub(super) fn subject_heads(
     heads.truncate(limit);
     heads.sort_by_key(|node| graph.nodes[*node].id());
     heads
+}
+
+/// Test-only access to the pairwise head answer, for the equality test.
+#[cfg(test)]
+impl GovernanceEvaluator {
+    /// The pairwise heads of `subject` in `scope`, ascending by id.
+    pub(crate) fn subject_heads_pairwise(
+        &self,
+        subject: &SubjectKey,
+        scope: &RoomScopeIdBody,
+    ) -> Vec<RoomOperationId> {
+        let ctx = self.quiet();
+        let id = SubjectId::of(subject);
+        let mut heads: Vec<RoomOperationId> = subject_heads_pairwise(&ctx, id, scope, usize::MAX)
+            .into_iter()
+            .map(|node| self.graph.nodes[node].id())
+            .collect();
+        heads.sort_unstable();
+        heads
+    }
 }
 
 /// The pointwise maximum of `heads`' clocks for `subject`, plus `own` when
@@ -417,10 +490,20 @@ impl GovernanceEvaluator {
             } else {
                 share
             };
+            let clock = clock_of(clock, Some(own), share);
+            #[cfg(test)]
+            {
+                use std::sync::atomic::Ordering::Relaxed;
+                let entries = clock.entries.as_slice().len() as u64;
+                self.graph.max_clock_entries.fetch_max(entries, Relaxed);
+                if clock.truncated {
+                    self.graph.truncated_clocks.fetch_add(1, Relaxed);
+                }
+            }
             written.push(SubjectWrite {
                 subject,
                 supersedes: ids_of(&ctx, &heads),
-                clock: clock_of(clock, Some(own), share),
+                clock,
             });
         }
         let mut read = Vec::with_capacity(reads.len());
@@ -428,10 +511,20 @@ impl GovernanceEvaluator {
             let id = SubjectId::of(&subject);
             let heads = subject_heads(&ctx, id, &draft.scope, GOVERNANCE_NAMED_IDS);
             let clock = joined(&ctx, &heads, id, None);
+            let clock = clock_of(clock, None, share);
+            #[cfg(test)]
+            {
+                use std::sync::atomic::Ordering::Relaxed;
+                let entries = clock.entries.as_slice().len() as u64;
+                self.graph.max_clock_entries.fetch_max(entries, Relaxed);
+                if clock.truncated {
+                    self.graph.truncated_clocks.fetch_add(1, Relaxed);
+                }
+            }
             read.push(SubjectRead {
                 subject,
                 seen: ids_of(&ctx, &heads),
-                clock: clock_of(clock, None, share),
+                clock,
             });
         }
         Ok(GovernanceHeader {

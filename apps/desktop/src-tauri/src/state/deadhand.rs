@@ -117,7 +117,14 @@ pub(super) async fn prepare_deadhand_start(
     now_ms: u64,
 ) -> Result<bool, DesktopOpenError> {
     let data_dir = DataDir::resolve(data_dir)?;
-    let start = hub_app::deadhand_start(data_dir.path(), now_ms, HELD_AT_START).await?;
+    let webview_profile = crate::webview_profile::current();
+    let start = hub_app::deadhand_start(
+        data_dir.path(),
+        now_ms,
+        HELD_AT_START,
+        webview_profile.as_deref(),
+    )
+    .await?;
     Ok(start != DeadhandStart::Continue)
 }
 

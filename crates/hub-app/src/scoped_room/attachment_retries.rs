@@ -121,6 +121,7 @@ pub(crate) fn waits_for_holder(error: &ScopedAttachmentFetchError) -> bool {
     use ScopedAttachmentTransferError as T;
     match error {
         E::NoConnectedPeer => true,
+        E::Paused => true,
         E::Stalled(phase) => matches!(
             phase,
             AttachmentFetchPhase::Connect | AttachmentFetchPhase::Transfer
@@ -151,6 +152,7 @@ pub(crate) fn interrupted(error: &ScopedAttachmentFetchError) -> bool {
     use ScopedAttachmentFetchError as E;
     use ScopedAttachmentTransferError as T;
     match error {
+        E::Paused => true,
         E::Stalled(phase) => *phase == AttachmentFetchPhase::Transfer,
         E::EveryPeerRefused(ScopedAttachmentPermitRequestError::Refused(reason)) => {
             *reason == RoomScopedAttachmentPermitRefusal::BUSY
@@ -642,9 +644,16 @@ impl AttachmentRetryRuntime {
         book: Arc<AttachmentRetryBook>,
         source: Arc<dyn RetrySource>,
         foreground: Arc<ForegroundFetches>,
+        transfers: Arc<crate::background_transfer::BackgroundTransfers>,
     ) -> Self {
         let stop = CancellationToken::new();
-        let join = tokio::spawn(run_retries(book, source, foreground, stop.clone()));
+        let join = tokio::spawn(run_retries(
+            book,
+            source,
+            foreground,
+            transfers,
+            stop.clone(),
+        ));
         Self {
             stop,
             join: Some(join),
@@ -711,15 +720,26 @@ enum Ran {
     Panicked(tokio::task::JoinError),
     Cancelled,
     Stopped,
+    /// The system took the background window: the fetch stops and stays due as it was.
+    Paused,
 }
 
 async fn run_retries(
     book: Arc<AttachmentRetryBook>,
     source: Arc<dyn RetrySource>,
     foreground: Arc<ForegroundFetches>,
+    transfers: Arc<crate::background_transfer::BackgroundTransfers>,
     stop: CancellationToken,
 ) {
     loop {
+        // A system expiry pauses the work; the next resume wakes this loop and the book's
+        // waits are due at once.
+        if transfers.is_paused() {
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = transfers.wait_resumed() => continue,
+            }
+        }
         let wake = book.wake.notified();
         tokio::pin!(wake);
         wake.as_mut().enable();
@@ -727,6 +747,7 @@ async fn run_retries(
         if next.is_none_or(|due| due > Instant::now()) {
             tokio::select! {
                 () = stop.cancelled() => return,
+                () = transfers.wait_paused() => continue,
                 () = &mut wake => {}
                 () = async {
                     match next {
@@ -771,6 +792,7 @@ async fn run_retries(
         let ran = tokio::select! {
             biased;
             () = stop.cancelled() => Ran::Stopped,
+            () = transfers.wait_paused() => Ran::Paused,
             () = cancel.cancelled() => Ran::Cancelled,
             // A person's fetch starting drops an automatic one; the ranges already here stay.
             () = async {
@@ -792,6 +814,11 @@ async fn run_retries(
             }
             // The cancel settled it; a newer wait of the file is not this one.
             Ran::Cancelled => {
+                attempt.finish(None, Instant::now());
+            }
+            Ran::Paused => {
+                // A dropped fetch leaves its wait due as it was: the resume path starts it
+                // again from the verified prefix.
                 attempt.finish(None, Instant::now());
             }
             Ran::Panicked(error) => {
@@ -1160,8 +1187,10 @@ mod tests {
             detail: "there is not enough space on the disk".into(),
         };
         let content = ContentId::from_bytes([7; 32]);
+        assert!(interrupted(&E::Paused));
         for waits in [
             E::NoConnectedPeer,
+            E::Paused,
             E::Stalled(Phase::Connect),
             E::Stalled(Phase::Transfer),
             refused(RoomScopedAttachmentPermitRefusal::NOT_CUSTODIED),
@@ -1436,6 +1465,35 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_system_expiry_pauses_the_running_retry_and_resume_rearms_it() {
+        let fixture = fixture();
+        let gate = Arc::new(Notify::new());
+        *fixture.holder.gate.lock().unwrap() = Some(Arc::clone(&gate));
+        fixture.book.wait_offline(
+            request(id(20), AttachmentFetchPurpose::Automatic),
+            Instant::now(),
+        );
+        wait_until(|| Holder::count(&fixture.holder.started) >= 1).await;
+        let attempts = fixture.book.stats().attempts;
+
+        fixture.transfers.pause();
+        wait_until(|| Holder::count(&fixture.holder.abandoned) >= 1).await;
+        tokio::time::advance(Duration::from_secs(10 * 60)).await;
+        assert_eq!(
+            fixture.book.stats().attempts,
+            attempts,
+            "a paused retry never starts"
+        );
+        assert_eq!(Holder::count(&fixture.holder.fetched), 0);
+
+        fixture.holder.online.store(true, Ordering::Release);
+        *fixture.holder.gate.lock().unwrap() = None;
+        fixture.transfers.resume();
+        wait_until(|| Holder::count(&fixture.holder.fetched) >= 1).await;
+        assert_eq!(fixture.book.stats().recovered, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_download_a_person_asked_for_is_retried_before_an_automatic_one() {
         let book = AttachmentRetryBook::default();
         let now = Instant::now();
@@ -1511,6 +1569,7 @@ mod tests {
         book: Arc<AttachmentRetryBook>,
         holder: Arc<Holder>,
         foreground: Arc<ForegroundFetches>,
+        transfers: Arc<crate::background_transfer::BackgroundTransfers>,
         runtime: AttachmentRetryRuntime,
     }
 
@@ -1518,15 +1577,18 @@ mod tests {
         let book = Arc::new(AttachmentRetryBook::default());
         let holder = Arc::new(Holder::default());
         let foreground = Arc::new(ForegroundFetches::default());
+        let transfers = Arc::new(crate::background_transfer::BackgroundTransfers::default());
         let runtime = AttachmentRetryRuntime::spawn(
             Arc::clone(&book),
             Arc::clone(&holder) as Arc<dyn RetrySource>,
             Arc::clone(&foreground),
+            Arc::clone(&transfers),
         );
         Fixture {
             book,
             holder,
             foreground,
+            transfers,
             runtime,
         }
     }

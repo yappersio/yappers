@@ -309,8 +309,11 @@ export type Harness = ReturnType<typeof createHarness>;
 export function channelScope(
   channelId = GENERAL,
   spaceId = SPACE,
+  mentionsReader = false,
 ): Extract<InvalidationScope, { kind: "spaceChannel" }> {
-  return { kind: "spaceChannel", spaceId, channelId };
+  return mentionsReader
+    ? { kind: "spaceChannel", spaceId, channelId, mentionsReader: true }
+    : { kind: "spaceChannel", spaceId, channelId };
 }
 
 export function conversationScope(peerAccountId = ALICE): InvalidationScope {

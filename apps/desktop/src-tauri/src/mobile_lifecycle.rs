@@ -27,7 +27,12 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
                         }
                     });
                 }
-                tauri::WindowEvent::Resumed => state.foreground_changed(true),
+                tauri::WindowEvent::Resumed => {
+                    state.foreground_changed(true);
+                    // FT-08: a transfer the system paused when the background window ran out
+                    // is due again at once.
+                    state.app().resume_attachment_transfers();
+                }
                 _ => {}
             }
         }

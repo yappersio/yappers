@@ -8,6 +8,7 @@ function render(props: {
   result?: string | null;
   tip?: boolean;
   content?: boolean;
+  stageContent?: boolean;
 } = {}): string {
   return renderToStaticMarkup(
     <HubStatusDialog
@@ -20,6 +21,7 @@ function render(props: {
       result={props.result}
       tip={props.tip === true ? { label: "Sync status", children: "Last tried just now" } : undefined}
       content={props.content === true ? <p>What this Space holds</p> : undefined}
+      stageContent={props.stageContent === true ? <p>What the words hold</p> : undefined}
       footer={<button type="button">Leave Space</button>}
     />,
   );
@@ -45,6 +47,13 @@ describe("HubStatusDialog", () => {
     expect(finished).toMatch(/data-part="result"[^>]*aria-live="polite"/);
     expect(finished).toContain("The Space arrived.");
     expect(finished).toMatch(/data-part="stage" data-state="result"/);
+  });
+
+  it("fills the same fixed stage with content that replaces the animation", () => {
+    const html = render({ stageContent: true });
+    expect(html).toContain("What the words hold");
+    expect(html).toMatch(/data-part="stage" data-state="content"/);
+    expect(html).not.toContain('data-part="running"');
   });
 
   it("keeps the task's own body below the one stage and above the actions", () => {

@@ -35,7 +35,8 @@ use tokio::sync::broadcast;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::pairing_service::{
-    PairingAuthorizationStaged, PairingDeviceLimitReached, PairingValidationStarted,
+    PairingAuthorizationStaged, PairingComparisonEndReason, PairingComparisonEvent,
+    PairingDeviceLimitReached, PairingValidationStarted,
 };
 use crate::{
     DeviceCatalogError, HubApp, PairingBootstrapInstalled, PairingCatchUpError,
@@ -102,10 +103,42 @@ pub struct DevicePairingReport {
     pub catch_up: PairingCatchUpReport,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DevicePairingProgress {
+    ComparingWords(crate::PairingComparisonPrompt),
+    WordsConfirmed,
     CatchingUp,
     Installing,
+}
+
+/// The joiner's comparison answers during a running attempt.
+#[derive(Clone)]
+pub struct PairingComparisonHandle {
+    service: PairingConfirmationService<OsEntropy, SystemPairingClock>,
+    session_id: PairingSessionId,
+}
+
+impl PairingComparisonHandle {
+    #[must_use]
+    pub const fn session_id(&self) -> PairingSessionId {
+        self.session_id
+    }
+
+    pub fn answer(
+        &self,
+        decision: crate::PairingComparisonDecision,
+    ) -> Result<(), PairingConfirmationServiceError> {
+        self.service.answer_comparison(self.session_id, decision)
+    }
+}
+
+impl fmt::Debug for PairingComparisonHandle {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PairingComparisonHandle")
+            .field("session_id", &self.session_id)
+            .finish_non_exhaustive()
+    }
 }
 
 pub struct PendingDevicePairing {
@@ -116,6 +149,8 @@ pub struct PendingDevicePairing {
     authorization_staged: broadcast::Receiver<PairingAuthorizationStaged>,
     bootstrap_installs: broadcast::Receiver<PairingBootstrapInstalled>,
     device_limit_refusals: broadcast::Receiver<PairingDeviceLimitReached>,
+    comparison_events: broadcast::Receiver<crate::pairing_service::PairingComparisonEvent>,
+    comparison_service: PairingConfirmationService<OsEntropy, SystemPairingClock>,
     session_id: PairingSessionId,
     expires_at_ms: u64,
     pairing_code: Zeroizing<String>,
@@ -205,6 +240,8 @@ impl PendingDevicePairing {
         let authorization_staged = service.subscribe_authorization_staged();
         let bootstrap_installs = service.subscribe_bootstrap_installs();
         let device_limit_refusals = service.subscribe_device_limit_refusals();
+        let comparison_events = service.subscribe_comparison_events();
+        let comparison_service = service.clone();
         service.create_local(payload)?;
         // The device's own endpoint key serves only pairing until it joins; the router
         // declines the rest as not served now, never refuses them as lacking (D7).
@@ -221,11 +258,37 @@ impl PendingDevicePairing {
             authorization_staged,
             bootstrap_installs,
             device_limit_refusals,
+            comparison_events,
+            comparison_service,
             session_id,
             expires_at_ms,
             pairing_code,
             started,
         })
+    }
+
+    /// Test-only: the served comparison service, for a fixture that keeps the words open
+    /// without running the attempt's own timers.
+    #[cfg(test)]
+    pub(crate) fn comparison_service_for_test(
+        &self,
+    ) -> PairingConfirmationService<OsEntropy, SystemPairingClock> {
+        self.comparison_service.clone()
+    }
+
+    /// Test-only: the person on this device answers explicitly, not through the fixture gate.
+    #[cfg(test)]
+    pub(crate) fn manual_comparison_for_test(&self) {
+        self.comparison_service.manual_comparison_for_test();
+    }
+
+    /// The live comparison handle; take it before [`Self::complete_until`] moves the attempt.
+    #[must_use]
+    pub fn comparison(&self) -> PairingComparisonHandle {
+        PairingComparisonHandle {
+            service: self.comparison_service.clone(),
+            session_id: self.session_id,
+        }
     }
 
     #[must_use]
@@ -247,6 +310,20 @@ impl PendingDevicePairing {
         self.complete_until(pending(), |_| {}).await
     }
 
+    /// Test-only joiner that answers the words as soon as its screen has them.
+    #[cfg(test)]
+    pub(crate) async fn complete_with_match_for_test(
+        self,
+    ) -> Result<DevicePairingReport, DevicePairingError> {
+        let comparison = self.comparison();
+        self.complete_until(pending(), move |progress| {
+            if matches!(progress, DevicePairingProgress::ComparingWords(_)) {
+                let _ = comparison.answer(crate::PairingComparisonDecision::Match);
+            }
+        })
+        .await
+    }
+
     pub async fn complete_until<C, F>(
         mut self,
         cancel: C,
@@ -263,13 +340,17 @@ impl PendingDevicePairing {
         let result = tokio::select! {
             biased;
             result = self.complete_inner(&mut on_progress) => match result {
-                // The approver refused: this attempt ends as a cancelled one does.
-                Err(DevicePairingError::DeviceLimitReached) => {
-                    match store.request_pairing_discard(session_id) {
-                        Ok(()) => Err(DevicePairingError::DeviceLimitReached),
-                        Err(error) => Err(error.into()),
-                    }
-                }
+                // The approver refused, or the comparison ended: this attempt ends as a
+                // cancelled one does, so the device can show onboarding with a fresh code.
+                Err(
+                    error @ (DevicePairingError::DeviceLimitReached
+                    | DevicePairingError::ComparisonMismatch
+                    | DevicePairingError::ComparisonRejected
+                    | DevicePairingError::ComparisonTimedOut),
+                ) => match store.request_pairing_discard(session_id) {
+                    Ok(()) => Err(error),
+                    Err(error) => Err(error.into()),
+                },
                 result => result,
             },
             () = &mut cancel => match store.request_pairing_discard(session_id) {
@@ -279,7 +360,11 @@ impl PendingDevicePairing {
         };
         let discarded = matches!(
             &result,
-            Err(DevicePairingError::Cancelled | DevicePairingError::DeviceLimitReached)
+            Err(DevicePairingError::Cancelled
+                | DevicePairingError::DeviceLimitReached
+                | DevicePairingError::ComparisonMismatch
+                | DevicePairingError::ComparisonRejected
+                | DevicePairingError::ComparisonTimedOut)
         );
         self.app
             .mailbox_resources
@@ -304,34 +389,41 @@ impl PendingDevicePairing {
         let control = Duration::from_millis(PAIRING_SESSION_CONTROL_TTL_MS);
         let authorized = match tokio::time::timeout_at(
             stage_deadline(self.started, self.started, control),
-            self.wait_for(true, true),
+            self.wait_for(true, true, false),
         )
         .await
         .map_err(|_| DevicePairingError::Timeout)??
         {
             PairingWait::Bootstrap(installed) => AuthorizedBootstrap::Installed(installed),
             // The approver's validation is bounded by the session control TTL from its start.
-            PairingWait::ValidationStarted => match tokio::time::timeout_at(
-                stage_deadline(self.started, tokio::time::Instant::now(), control),
-                self.wait_for(true, false),
-            )
-            .await
-            .map_err(|_| DevicePairingError::Timeout)??
-            {
-                PairingWait::Bootstrap(installed) => AuthorizedBootstrap::Installed(installed),
-                PairingWait::AuthorizationStaged => {
-                    Box::pin(self.wait_for_authorized_bootstrap()).await?
+            PairingWait::ValidationStarted => {
+                self.wait_for_comparison(on_progress).await?;
+                match tokio::time::timeout_at(
+                    stage_deadline(self.started, tokio::time::Instant::now(), control),
+                    self.wait_for_authorization_stage(),
+                )
+                .await
+                .map_err(|_| DevicePairingError::Timeout)??
+                {
+                    PairingWait::Bootstrap(installed) => AuthorizedBootstrap::Installed(installed),
+                    PairingWait::AuthorizationStaged => {
+                        Box::pin(self.wait_for_authorized_bootstrap()).await?
+                    }
+                    PairingWait::ComparisonEnded(reason) => {
+                        return Err(comparison_end_error(reason));
+                    }
+                    PairingWait::DeviceLimitReached => {
+                        return Err(DevicePairingError::DeviceLimitReached);
+                    }
+                    PairingWait::ValidationStarted => {
+                        unreachable!("validation wait excludes validation events")
+                    }
                 }
-                PairingWait::DeviceLimitReached => {
-                    return Err(DevicePairingError::DeviceLimitReached);
-                }
-                PairingWait::ValidationStarted => {
-                    unreachable!("validation wait excludes validation events")
-                }
-            },
+            }
             PairingWait::AuthorizationStaged => {
                 Box::pin(self.wait_for_authorized_bootstrap()).await?
             }
+            PairingWait::ComparisonEnded(reason) => return Err(comparison_end_error(reason)),
             PairingWait::DeviceLimitReached => return Err(DevicePairingError::DeviceLimitReached),
         };
         let installed = match authorized {
@@ -433,10 +525,13 @@ impl PendingDevicePairing {
         let wait = async {
             tokio::select! {
                 biased;
-                wait = self.wait_for(false, false) => {
+                wait = self.wait_for(false, false, true) => {
                     match wait.map_err(DevicePairingError::BootstrapEvent)? {
                         PairingWait::Bootstrap(installed) => {
                             Ok(AuthorizedBootstrap::Installed(installed))
+                        }
+                        PairingWait::ComparisonEnded(reason) => {
+                            Err(comparison_end_error(reason))
                         }
                         PairingWait::DeviceLimitReached => {
                             Err(DevicePairingError::DeviceLimitReached)
@@ -454,12 +549,122 @@ impl PendingDevicePairing {
             .map_err(|_| DevicePairingError::Timeout)?
     }
 
+    /// T49: waits for the comparison words, then for both people and the tag exchange.
+    async fn wait_for_comparison<F>(
+        &mut self,
+        on_progress: &mut F,
+    ) -> Result<(), DevicePairingError>
+    where
+        F: FnMut(DevicePairingProgress),
+    {
+        #[cfg(test)]
+        if self
+            .comparison_service
+            .auto_match_comparisons_for_test_enabled()
+        {
+            let deadline = stage_deadline(
+                self.started,
+                tokio::time::Instant::now(),
+                Duration::from_millis(PAIRING_SESSION_CONTROL_TTL_MS),
+            );
+            loop {
+                if self
+                    .comparison_service
+                    .comparison_is_auto_confirmed_for_test(self.session_id)
+                {
+                    return Ok(());
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(DevicePairingError::ComparisonTimedOut);
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+        let control = Duration::from_millis(PAIRING_SESSION_CONTROL_TTL_MS);
+        let deadline = stage_deadline(self.started, self.started, control);
+        let prompt = match tokio::time::timeout_at(deadline, self.comparison_events.recv()).await {
+            Err(_) => {
+                self.comparison_service
+                    .comparison_timed_out(self.session_id);
+                return Err(DevicePairingError::ComparisonTimedOut);
+            }
+            Ok(Err(error)) => return Err(DevicePairingError::BootstrapEvent(error)),
+            Ok(Ok(PairingComparisonEvent::Ready(prompt))) => prompt,
+            Ok(Ok(PairingComparisonEvent::Ended(reason))) => {
+                return Err(comparison_end_error(reason));
+            }
+            // The words were confirmed before this wait subscribed: there is no person left
+            // to ask on this device.
+            Ok(Ok(PairingComparisonEvent::Confirmed)) => return Ok(()),
+        };
+        on_progress(DevicePairingProgress::ComparingWords(prompt));
+        let ready_at = tokio::time::Instant::now();
+        let deadline = stage_deadline(
+            self.started,
+            ready_at,
+            Duration::from_millis(hub_core::limits::PAIRING_COMPARISON_TTL_MS),
+        );
+        loop {
+            match tokio::time::timeout_at(deadline, self.comparison_events.recv()).await {
+                Err(_) => {
+                    self.comparison_service
+                        .comparison_timed_out(self.session_id);
+                    return Err(DevicePairingError::ComparisonTimedOut);
+                }
+                Ok(Err(error)) => return Err(DevicePairingError::BootstrapEvent(error)),
+                Ok(Ok(PairingComparisonEvent::Confirmed)) => {
+                    on_progress(DevicePairingProgress::WordsConfirmed);
+                    return Ok(());
+                }
+                Ok(Ok(PairingComparisonEvent::Ended(reason))) => {
+                    return Err(comparison_end_error(reason));
+                }
+                Ok(Ok(PairingComparisonEvent::Ready(_))) => {}
+            }
+        }
+    }
+
+    /// The first event after the words were confirmed: the bootstrap, the authorization staging,
+    /// a device-limit refusal, or the approver ending the comparison before authorizing.
+    async fn wait_for_authorization_stage(
+        &mut self,
+    ) -> Result<PairingWait, broadcast::error::RecvError> {
+        loop {
+            tokio::select! {
+                event = self.bootstrap_installs.recv() => {
+                    let event = event?;
+                    if event.transcript.offer.session_id == self.session_id {
+                        return Ok(PairingWait::Bootstrap(Box::new(event)));
+                    }
+                }
+                event = self.authorization_staged.recv() => {
+                    if event?.session_id == self.session_id {
+                        return Ok(PairingWait::AuthorizationStaged);
+                    }
+                }
+                event = self.device_limit_refusals.recv() => {
+                    if event?.session_id == self.session_id {
+                        return Ok(PairingWait::DeviceLimitReached);
+                    }
+                }
+                event = self.comparison_events.recv() => {
+                    if let PairingComparisonEvent::Ended(reason) = event? {
+                        return Ok(PairingWait::ComparisonEnded(reason));
+                    }
+                }
+            }
+        }
+    }
+
     /// The first event of this session among the bootstrap install, the approver's device-limit
-    /// refusal and, when asked for, the authorization staging and the validation start.
+    /// refusal and, when asked for, the authorization staging, the validation start and the
+    /// comparison ending. A comparison-ended close after the words were confirmed means the
+    /// approver gave up before authorizing, so the joiner must not wait for a bootstrap.
     async fn wait_for(
         &mut self,
         staged: bool,
         validation: bool,
+        comparison: bool,
     ) -> Result<PairingWait, broadcast::error::RecvError> {
         loop {
             tokio::select! {
@@ -482,6 +687,11 @@ impl PendingDevicePairing {
                 event = self.device_limit_refusals.recv() => {
                     if event?.session_id == self.session_id {
                         return Ok(PairingWait::DeviceLimitReached);
+                    }
+                }
+                event = self.comparison_events.recv(), if comparison => {
+                    if let PairingComparisonEvent::Ended(reason) = event? {
+                        return Ok(PairingWait::ComparisonEnded(reason));
                     }
                 }
             }
@@ -624,6 +834,17 @@ fn stage_deadline(
     (now + window).min(overall)
 }
 
+fn comparison_end_error(reason: PairingComparisonEndReason) -> DevicePairingError {
+    match reason {
+        PairingComparisonEndReason::LocalMismatch => DevicePairingError::ComparisonMismatch,
+        PairingComparisonEndReason::TimedOut => DevicePairingError::ComparisonTimedOut,
+        PairingComparisonEndReason::Repeated
+        | PairingComparisonEndReason::InvalidProof
+        | PairingComparisonEndReason::Interrupted
+        | PairingComparisonEndReason::PeerRejected => DevicePairingError::ComparisonRejected,
+    }
+}
+
 enum AuthorizedBootstrap {
     Installed(Box<PairingBootstrapInstalled>),
     /// SW-17: the bootstrap came through pairing recovery, which finishes the session.
@@ -634,6 +855,8 @@ enum PairingWait {
     Bootstrap(Box<PairingBootstrapInstalled>),
     ValidationStarted,
     AuthorizationStaged,
+    /// T49: the comparison ended after the words were confirmed, before authorization.
+    ComparisonEnded(PairingComparisonEndReason),
     /// P-DEVICE-CAP: the approver's account already has its most devices.
     DeviceLimitReached,
 }
@@ -780,6 +1003,12 @@ pub enum DevicePairingError {
     Cancelled,
     #[error("the account already has its most devices; remove one there first")]
     DeviceLimitReached,
+    #[error("the comparison words did not match")]
+    ComparisonMismatch,
+    #[error("the comparison was rejected or its proof was invalid")]
+    ComparisonRejected,
+    #[error("the comparison words were not confirmed in time")]
+    ComparisonTimedOut,
     #[error("pairing router failed to shut down")]
     RouterShutdown,
     /// The new endpoint has no route a pairing code could name for an
