@@ -819,7 +819,6 @@ async fn member_fetches_reseeded_attachment_from_non_friend_after_author_goes_of
             "application/octet-stream",
             &bytes,
         )],
-        author.staging_dir.path(),
         base_ms + 230,
     ))
     .await
@@ -1079,7 +1078,6 @@ async fn member_fetches_from_a_peer_that_announced_the_attachment_before_its_aut
             "application/octet-stream",
             &bytes,
         )],
-        author.staging_dir.path(),
         base_ms + 230,
     ))
     .await
@@ -1321,7 +1319,6 @@ async fn member_fetches_a_large_attachment_in_ranges_from_two_holders() {
             "application/octet-stream",
             &bytes,
         )],
-        author.staging_dir.path(),
         base_ms + 230,
     ))
     .await
@@ -1549,7 +1546,6 @@ async fn member_fetches_owner_attachment_over_real_iroh_then_delete_wins() {
         channel_id,
         "here is the file",
         vec![attachment],
-        owner.staging_dir.path(),
         base_ms + 30,
     ))
     .await
@@ -1964,7 +1960,6 @@ async fn member_fetches_owner_attachment_through_a_targeted_dial_when_no_connect
         channel_id,
         "fetch me through a targeted dial",
         vec![attachment],
-        owner.staging_dir.path(),
         base_ms + 30,
     ))
     .await
@@ -2262,7 +2257,6 @@ async fn the_owner_serves_a_member_while_its_own_fetch_stalls_on_a_silent_peer()
         channel_id,
         "a file to serve",
         vec![attachment],
-        owner.staging_dir.path(),
         base_ms + 30,
     ))
     .await

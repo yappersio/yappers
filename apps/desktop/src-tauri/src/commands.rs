@@ -215,6 +215,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::FriendControl => "friend_control_failed",
             DesktopStateError::FriendRequestNotSynced => "friend_request_not_synced",
             DesktopStateError::FriendLimitReached => "friend_limit_reached",
+            DesktopStateError::FriendRouteUnavailable => "friend_route_unavailable",
             DesktopStateError::ContentTypeTooLong => "content_type_too_long",
             DesktopStateError::InvalidContentType => "invalid_content_type",
             DesktopStateError::PacketPayloadTooLarge => "packet_payload_too_large",
@@ -484,6 +485,8 @@ pub struct AttachmentTransferDiagnostic {
     transport: &'static str,
     rtt_ms: Option<u32>,
     mean_range_ms: u32,
+    retries: u32,
+    stalls: u32,
     complete: bool,
 }
 
@@ -504,6 +507,8 @@ fn attachment_transfer_diagnostic(
         },
         rtt_ms: transfer.rtt_ms,
         mean_range_ms: transfer.mean_range_ms,
+        retries: transfer.retries,
+        stalls: transfer.stalls,
         complete: transfer.complete,
     }
 }
@@ -968,7 +973,7 @@ pub fn import_account(
 ) -> BoxedCommandFuture<'_, AppSnapshot> {
     Box::pin(async move {
         let snapshot = state
-            .import_account_with_password(words, password)
+            .import_account_with_password(words, password.map(zeroize::Zeroizing::new))
             .await
             .map_err(CommandError::from)?;
         emit_revision(&app, snapshot.revision());
@@ -1455,23 +1460,36 @@ pub async fn get_dm_summary_pages(
     peer_account_ids: Vec<String>,
     state: State<'_, DesktopState>,
 ) -> Result<Vec<DmSummaryPageResponse>, CommandError> {
-    Ok(state
-        .dm_summary_pages(peer_account_ids)
-        .await
-        .into_iter()
-        .map(|(peer_account_id, page)| match page {
-            Ok(page) => DmSummaryPageResponse {
-                peer_account_id,
-                page: Some(page),
-                error_code: None,
-            },
-            Err(error) => DmSummaryPageResponse {
-                peer_account_id,
-                page: None,
-                error_code: Some(CommandError::from(error).code),
-            },
-        })
-        .collect())
+    match state.dm_summary_pages(peer_account_ids.clone()).await {
+        Ok(rows) => Ok(rows
+            .into_iter()
+            .map(|(peer_account_id, page)| match page {
+                Ok(page) => DmSummaryPageResponse {
+                    peer_account_id,
+                    page: Some(page),
+                    error_code: None,
+                },
+                Err(error) => DmSummaryPageResponse {
+                    peer_account_id,
+                    page: None,
+                    error_code: Some(CommandError::from(error).code),
+                },
+            })
+            .collect()),
+        // The list's one unlock failed: every row reads the same code, as each peer's own
+        // failed unlock did before the list unlocked once.
+        Err(error) => {
+            let code = CommandError::from(error).code;
+            Ok(peer_account_ids
+                .into_iter()
+                .map(|peer_account_id| DmSummaryPageResponse {
+                    peer_account_id,
+                    page: None,
+                    error_code: Some(code),
+                })
+                .collect())
+        }
+    }
 }
 
 /// P-FORWARD-COMPAT slice 3: the DMs of a conversation this build parked,
@@ -1823,7 +1841,7 @@ pub async fn remove_devices(
         Ok((response, follow_up)) => {
             emit_revision(&app, response.revision());
             let background = app.clone();
-            tauri::async_runtime::spawn(async move {
+            crate::crash_capture::spawn_logged(async move {
                 let state = background.state::<DesktopState>();
                 let revision = state.finish_device_removal(follow_up).await;
                 emit_revision(&background, revision);
@@ -2205,6 +2223,8 @@ mod tests {
                     transport: hub_app::AttachmentTransferTransport::Relay,
                     rtt_ms: Some(40),
                     mean_range_ms: 125,
+                    retries: 1,
+                    stalls: 0,
                     complete: true,
                 },
             )],
@@ -2257,6 +2277,8 @@ mod tests {
                 "transport": "relay",
                 "rttMs": 40,
                 "meanRangeMs": 125,
+                "retries": 1,
+                "stalls": 0,
                 "complete": true,
             }])
         );

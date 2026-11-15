@@ -42,7 +42,7 @@ pub(crate) fn init<R: Runtime>() -> TauriPlugin<R> {
             let app = app.clone();
             let _ = ACT.set(Box::new(move |call_id, action| {
                 let app = app.clone();
-                tauri::async_runtime::spawn(async move {
+                crate::crash_capture::spawn_logged(async move {
                     let Some(state) = app.try_state::<crate::state::DesktopState>() else {
                         refuse_answer(&call_id, action);
                         return;
@@ -88,7 +88,7 @@ fn send(command: &'static str, args: impl Serialize) {
     let Ok(args) = serde_json::to_value(args) else {
         return;
     };
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::crash_capture::spawn_blocking_logged(move || {
         if let Err(error) = call(command, args) {
             tracing::warn!(%error, command, "a native background call failed");
         }

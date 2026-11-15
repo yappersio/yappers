@@ -238,16 +238,83 @@ impl DesktopState {
         let local_account = device.identity().account_id();
         if before_seq.is_none() {
             // #58: the DM opened; a friend whose profile card is missing is asked for it.
+            #[cfg(test)]
+            self.dm_open_profile_card_asks
+                .fetch_add(1, Ordering::Relaxed);
             self.app
                 .ask_profile_card_on_dm_open(local_account, peer_account_id);
         }
+        self.read_conversation_page(
+            &device,
+            local_account,
+            peer_account_id,
+            before_seq.as_deref(),
+        )
+    }
+
+    /// The DM list's rows for `peer_account_ids`, in one call: one device unlock for the whole
+    /// list, then per peer its newest page cut to what a row shows
+    /// (`ConversationPageResponse::into_summary`), or the error its page read gave. Listing
+    /// never asks for a profile card; only opening the DM does (see [`Self::conversation_page`]).
+    pub async fn dm_summary_pages(
+        &self,
+        peer_account_ids: Vec<String>,
+    ) -> Result<Vec<(String, Result<ConversationPageResponse, DesktopStateError>)>, DesktopStateError>
+    {
+        let mut peers = Vec::with_capacity(peer_account_ids.len());
+        let mut valid = 0_usize;
+        for peer_account_id in peer_account_ids {
+            let peer = parse_account_id(&peer_account_id);
+            valid += usize::from(peer.is_ok());
+            peers.push((peer_account_id, peer));
+        }
+        // A list of malformed ids still reads nothing, so it does not unlock the vault.
+        if valid == 0 {
+            return Ok(peers
+                .into_iter()
+                .map(|(peer_account_id, peer)| {
+                    let page = match peer {
+                        Ok(_) => unreachable!("a valid peer made the list unlock"),
+                        Err(error) => Err(error),
+                    };
+                    (peer_account_id, page)
+                })
+                .collect());
+        }
+        let device = self
+            .bind_device_for_read(DesktopStateError::FriendNetworkUnavailable, || {
+                DesktopStateError::MessageHistory
+            })
+            .await?;
+        let local_account = device.identity().account_id();
+        Ok(peers
+            .into_iter()
+            .map(|(peer_account_id, peer)| {
+                let page = peer.and_then(|peer| {
+                    self.read_conversation_page(&device, local_account, peer, None)
+                        .map(ConversationPageResponse::into_summary)
+                });
+                (peer_account_id, page)
+            })
+            .collect())
+    }
+
+    /// One DM page read through an already unlocked device: the store work of
+    /// [`Self::conversation_page`], shared with the list so both unlock once.
+    fn read_conversation_page(
+        &self,
+        device: &hub_app::UnlockedLocalDevice,
+        local_account: hub_core::ids::AccountId,
+        peer_account_id: hub_core::ids::AccountId,
+        before_seq: Option<&str>,
+    ) -> Result<ConversationPageResponse, DesktopStateError> {
         // R-DESK-1: a page opens and decrypts archived DMs on the store.
         let page = hub_app::run_store_work(|| {
             self.app.message_history().page(
                 device.signing_device(),
-                device.identity().account_id(),
+                local_account,
                 peer_account_id,
-                before_seq.as_deref(),
+                before_seq,
                 CONVERSATION_PAGE_MESSAGES,
             )
         });
@@ -266,24 +333,6 @@ impl DesktopState {
             local_account,
             self.chat_lock_blocks(hub_store::ChatLockTarget::dm(peer_account_id)),
         ))
-    }
-
-    /// The DM list's rows for `peer_account_ids`, in one call: per peer its newest page cut to
-    /// what a row shows (`ConversationPageResponse::into_summary`), or the error its page read
-    /// gave.
-    pub async fn dm_summary_pages(
-        &self,
-        peer_account_ids: Vec<String>,
-    ) -> Vec<(String, Result<ConversationPageResponse, DesktopStateError>)> {
-        let mut pages = Vec::with_capacity(peer_account_ids.len());
-        for peer_account_id in peer_account_ids {
-            let page = self
-                .conversation_page(peer_account_id.clone(), None)
-                .await
-                .map(ConversationPageResponse::into_summary);
-            pages.push((peer_account_id, page));
-        }
-        pages
     }
 
     /// The page of the conversation with `peer_account_id` that holds the
@@ -862,6 +911,48 @@ mod tests {
             read_through_created_at_ms: None,
         };
         assert_eq!(read.into_summary().messages.len(), 1);
+    }
+
+    /// N1: a DM list reads every row under one device unlock, and never fires
+    /// the "DM opened" profile-card ask; opening one DM still does both.
+    #[tokio::test]
+    async fn listing_two_hundred_peers_unlocks_once_and_asks_no_profile_card() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        let unlocks = state.device_unlocks.load(Ordering::Relaxed);
+        let asks = state.dm_open_profile_card_asks.load(Ordering::Relaxed);
+        let peers: Vec<String> = (1..=200).map(|index| format!("{index:064x}")).collect();
+
+        let rows = state.dm_summary_pages(peers.clone()).await.unwrap();
+
+        assert_eq!(rows.len(), 200);
+        assert!(rows.iter().all(|(_, page)| page.is_ok()));
+        assert_eq!(
+            state.device_unlocks.load(Ordering::Relaxed) - unlocks,
+            1,
+            "the whole list takes one device unlock"
+        );
+        assert_eq!(
+            state.dm_open_profile_card_asks.load(Ordering::Relaxed) - asks,
+            0,
+            "listing DMs must not ask for profile cards"
+        );
+
+        state
+            .conversation_page(peers[0].clone(), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            state.device_unlocks.load(Ordering::Relaxed) - unlocks,
+            2,
+            "opening a DM unlocks its own page"
+        );
+        assert_eq!(
+            state.dm_open_profile_card_asks.load(Ordering::Relaxed) - asks,
+            1,
+            "opening a DM still asks for its profile card"
+        );
     }
 
     /// Test round 1, T20: a DM's reply crosses the snapshot flat, in both of

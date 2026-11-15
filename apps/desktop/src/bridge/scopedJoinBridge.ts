@@ -95,10 +95,12 @@ export interface ScopedJoinGuardResponse {
   recentJoins: number;
 }
 
-/** Mirrors `ScopedJoinLinkRedemption`'s own two outcomes. */
+/** Mirrors `ScopedJoinLinkRedemption`'s own three outcomes. */
 export type ScopedRedeemJoinLinkResponse =
   | { outcome: "joined"; spaceId: string }
-  | { outcome: "requestPending"; spaceId: string };
+  | { outcome: "requestPending"; spaceId: string }
+  /** #165: nobody answered; the join waits on this device for a member. */
+  | { outcome: "queued"; spaceId: string };
 
 export interface ScopedJoinRequestSummary {
   requesterAccountId: string;
@@ -214,7 +216,7 @@ function parseScopedJoinLinksResponse(value: unknown): ScopedJoinLinksResponse {
   return { links };
 }
 
-const SCOPED_REDEEM_JOIN_LINK_OUTCOMES = ["joined", "requestPending"] as const;
+const SCOPED_REDEEM_JOIN_LINK_OUTCOMES = ["joined", "requestPending", "queued"] as const;
 
 function parseScopedRedeemJoinLinkResponse(value: unknown): ScopedRedeemJoinLinkResponse {
   const response = record(value, "Scoped redeem join link response");
@@ -225,9 +227,9 @@ function parseScopedRedeemJoinLinkResponse(value: unknown): ScopedRedeemJoinLink
     "Scoped redeem join link response outcome",
   );
   assertScopedId(response.spaceId, "spaceId");
-  // `response.outcome` is narrowed to the two-member union here, not to one
+  // `response.outcome` is narrowed to the member union here, not to one
   // specific literal, so this object does not structurally line up against
-  // either single arm of `ScopedRedeemJoinLinkResponse` on its own; the
+  // any single arm of `ScopedRedeemJoinLinkResponse` on its own; the
   // `unknown` bridge is required for the same reason
   // `scopedMessageDto.ts`'s own identical-shape comment explains.
   return {
@@ -404,6 +406,8 @@ export interface ScopedPendingJoin {
   spaceName: string | null;
   requestedAtMs: number;
   status: "waiting" | "declined";
+  /** #165: no member answered the link yet, so it waits for one to come online. */
+  waitingForMember: boolean;
 }
 
 const SCOPED_PENDING_JOIN_STATUSES = ["waiting", "declined"] as const;
@@ -413,12 +417,19 @@ export function parseScopedPendingJoins(value: unknown): ScopedPendingJoin[] {
   exactKeys(response, ["joins"], "Scoped pending joins");
   return array(response.joins, "Scoped pending joins joins").map((raw) => {
     const join = record(raw, "Scoped pending join");
-    exactKeys(join, ["spaceId", "spaceName", "requestedAtMs", "status"], "Scoped pending join");
+    exactKeys(join, ["spaceId", "spaceName", "requestedAtMs", "status", "waitingForMember"], "Scoped pending join");
     assertScopedId(join.spaceId, "spaceId");
     assertOptionalString(join.spaceName, "Scoped pending join spaceName");
     assertSafeCount(join.requestedAtMs, "Scoped pending join requestedAtMs");
     assertClosedValue(join.status, SCOPED_PENDING_JOIN_STATUSES, "Scoped pending join status");
-    return { spaceId: join.spaceId, spaceName: join.spaceName, requestedAtMs: join.requestedAtMs, status: join.status };
+    assertBoolean(join.waitingForMember, "Scoped pending join waitingForMember");
+    return {
+      spaceId: join.spaceId,
+      spaceName: join.spaceName,
+      requestedAtMs: join.requestedAtMs,
+      status: join.status,
+      waitingForMember: join.waitingForMember,
+    };
   });
 }
 

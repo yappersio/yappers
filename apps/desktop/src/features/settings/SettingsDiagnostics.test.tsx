@@ -215,9 +215,11 @@ describe("DiagnosticsView", () => {
       ...SNAPSHOT,
       network: { kind: "ready", value: { ...NETWORK, attachmentTransfers: [
         { bytes: 2_048, elapsedMs: 450, bytesPerSecond: 4_551, ranges: 3, holders: 2,
-          transport: "direct", rttMs: 120, meanRangeMs: 150, complete: true },
+          transport: "direct", rttMs: 120, meanRangeMs: 150, retries: 0, stalls: 0,
+          complete: true },
         { bytes: 1_048_576, elapsedMs: 8_000, bytesPerSecond: 131_072, ranges: 9, holders: 1,
-          transport: "relay", rttMs: null, meanRangeMs: 900, complete: false },
+          transport: "relay", rttMs: null, meanRangeMs: 900, retries: 2, stalls: 1,
+          complete: false },
       ] } },
     };
     const html = render({ snapshot });

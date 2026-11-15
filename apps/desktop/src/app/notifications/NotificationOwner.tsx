@@ -1,6 +1,7 @@
 import { activateInbox, flushInboxWrites } from "./inboxStore";
 import { refreshInboxSources, startInboxSources } from "./inboxSources";
 import { InboxCentre } from "./InboxCentre";
+import { noteOldDataReminder } from "../../features/settings/oldDataReminder";
 import { BackupBuddyFlow } from "../../features/backup/BackupBuddyFlow";
 import { BackupBuddyNudge } from "../../features/backup/BackupBuddyNudge";
 import { activateBackupBuddies } from "../../features/backup/backupBuddyStore";
@@ -196,6 +197,7 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
           }),
           startedAt,
         );
+      if (alive) void noteOldDataReminder(accountId).catch(() => undefined);
     });
     return () => {
       alive = false;

@@ -24,8 +24,8 @@ use hub_store::{
     DocumentDescriptor, RelationshipDocumentDescriptor, SourceSelector, Store, VaultKey,
 };
 use hub_viewbase::{
-    ManifestCatalog, RelationshipDocument, RelationshipLaneInput, RelationshipLaneQuarantine,
-    RelationshipLaneSelector, reduce_relationship_lane, validate_complete_governance,
+    ManifestCatalog, RelationshipDocument, RelationshipLaneInput, RelationshipLaneSelector,
+    reduce_relationship_lane, validate_complete_governance,
 };
 
 use super::*;
@@ -594,7 +594,6 @@ fn revoke_atomically_publishes_accepted_relationship_lane_freeze() {
         events: std::slice::from_ref(&event),
         freeze_openings: &[],
         manifests: &manifests,
-        quarantine: RelationshipLaneQuarantine::default(),
     })
     .unwrap();
     app.store()

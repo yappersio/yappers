@@ -18,5 +18,5 @@ pub use protocol::{
     LiveAudioSession,
 };
 pub use ring::{
-    CALL_SIGNAL_WRITE_TIMEOUT, CallSignal, CallSignalError, read_call_signal, write_call_signal,
+    CALL_SIGNAL_WRITE_TIMEOUT, CallSignal, CallSignalError, CallSignalReader, write_call_signal,
 };

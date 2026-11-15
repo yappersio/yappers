@@ -381,12 +381,54 @@ async fn reconcile_inner(
     let now = runtime.route_reconcile.clock.map_or_else(now_ms, Ok)?;
     #[cfg(not(test))]
     let now = now_ms()?;
+    // AP-1: one read of the view's own relationship heads serves every blocked or ignored peer
+    // in this pass, so none reads the account view again to find what it owes.
+    let heads_by_peer =
+        crate::relationship_authoring::relationship_heads_by_peer(projection.checkpoint(), local);
     let (peers, _epoch) = runtime.route_reconcile.select(&runtime.app, local, now);
     let mut result = AccountNetworkReconcileReport {
         routes: runtime.route_report,
         ..AccountNetworkReconcileReport::default()
     };
     let mut maintenance_peers = Vec::new();
+    // AP-1 (REL-3): one evidence load and one batch of removals for every blocked or ignored
+    // peer of the pass, before any removal makes the pass's checkpoint's evidence stale.
+    let contacts = projection.checkpoint().snapshot.id_body.contacts.as_slice();
+    let owed_peers: Vec<_> = peers
+        .iter()
+        .filter_map(|(peer, _)| {
+            contacts
+                .binary_search_by_key(peer, |contact| contact.peer_account)
+                .ok()
+                .and_then(|index| contacts.get(index))
+                .filter(|contact| {
+                    contact.state == ContactState::BLOCKED || contact.state == ContactState::IGNORED
+                })
+                .map(|_| *peer)
+        })
+        .collect();
+    if !owed_peers.is_empty() {
+        match runtime
+            .app
+            .friend_private_decisions()
+            .author_owed_friendships_in_view(
+                &runtime.server.signing_device(),
+                projection.checkpoint(),
+                &heads_by_peer,
+                &owed_peers,
+                now,
+            ) {
+            Ok(0) => {}
+            Ok(written) => tracing::info!(
+                written,
+                "account network: ended friendships a block or an ignore owed"
+            ),
+            Err(error) => tracing::warn!(
+                %error,
+                "account network: owed friendship removals wait for the next pass"
+            ),
+        }
+    }
     for (peer, _) in &peers {
         runtime
             .route_reconcile

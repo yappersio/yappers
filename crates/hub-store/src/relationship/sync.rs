@@ -21,7 +21,7 @@ use crate::{
 };
 
 use super::{
-    RelationshipRepository, RelationshipStoreError, keys, quarantine,
+    RelationshipRepository, RelationshipStoreError, keys,
     repository::{
         append_verified_lane_in_write, persist_usage, read_account_usage, read_directory_usage,
     },
@@ -93,7 +93,6 @@ impl RelationshipRepository<'_> {
         expected_revision: Option<u64>,
         expected_authority: &PeerCommitAuthority,
         expected_peer_frontier: Option<&PeerGovernanceFrontier>,
-        expected_quarantine_frontier: &hub_core::relationship_store::RelationshipQuarantineFrontier,
         expected_reservation: Option<&AccountViewRelationshipReservation>,
         expected_usage: &(Vec<u8>, Vec<u8>),
         candidate: &mut RelationshipDocument,
@@ -105,7 +104,6 @@ impl RelationshipRepository<'_> {
             expected_revision,
             expected_authority,
             expected_peer_frontier,
-            expected_quarantine_frontier,
             expected_reservation,
             expected_usage,
             candidate,
@@ -124,7 +122,6 @@ impl RelationshipRepository<'_> {
         expected_revision: Option<u64>,
         expected_authority: &PeerCommitAuthority,
         expected_peer_frontier: Option<&PeerGovernanceFrontier>,
-        expected_quarantine_frontier: &hub_core::relationship_store::RelationshipQuarantineFrontier,
         expected_reservation: Option<&AccountViewRelationshipReservation>,
         expected_usage: &(Vec<u8>, Vec<u8>),
         candidate: &mut RelationshipDocument,
@@ -137,7 +134,6 @@ impl RelationshipRepository<'_> {
             expected_revision,
             expected_authority,
             expected_peer_frontier,
-            expected_quarantine_frontier,
             expected_reservation,
             expected_usage,
             candidate,
@@ -163,7 +159,6 @@ impl RelationshipRepository<'_> {
         expected_revision: Option<u64>,
         expected_authority: &PeerCommitAuthority,
         expected_peer_frontier: Option<&PeerGovernanceFrontier>,
-        expected_quarantine_frontier: &hub_core::relationship_store::RelationshipQuarantineFrontier,
         expected_reservation: Option<&AccountViewRelationshipReservation>,
         expected_usage: &(Vec<u8>, Vec<u8>),
         candidate: &mut RelationshipDocument,
@@ -175,7 +170,6 @@ impl RelationshipRepository<'_> {
             expected_revision,
             expected_authority,
             expected_peer_frontier,
-            expected_quarantine_frontier,
             expected_reservation,
             expected_usage,
             candidate,
@@ -193,7 +187,6 @@ impl RelationshipRepository<'_> {
         expected_revision: Option<u64>,
         expected_authority: &PeerCommitAuthority,
         expected_peer_frontier: Option<&PeerGovernanceFrontier>,
-        expected_quarantine_frontier: &hub_core::relationship_store::RelationshipQuarantineFrontier,
         expected_reservation: Option<&AccountViewRelationshipReservation>,
         expected_usage: &(Vec<u8>, Vec<u8>),
         candidate: &mut RelationshipDocument,
@@ -312,11 +305,6 @@ impl RelationshipRepository<'_> {
             {
                 return Err(RelationshipStoreError::PublicationCasConflict);
             }
-            if quarantine::validate_frontier_in_write(&write, descriptor.account_id())?
-                != *expected_quarantine_frontier
-            {
-                return Err(RelationshipStoreError::PublicationCasConflict);
-            }
             let account_usage = read_account_usage(&write, descriptor.account_id())?;
             let directory_usage = read_directory_usage(&write)?;
             if crate::repository_usage::encode_relationship_usage(&account_usage)?
@@ -356,8 +344,6 @@ impl RelationshipRepository<'_> {
                 .transpose()?;
             return Ok((document, peer_state, false));
         }
-        quarantine::ensure_empty_frontier(&write, descriptor.account_id())?;
-        let frontier = quarantine::validate_frontier_in_write(&write, descriptor.account_id())?;
         for reduction in reductions {
             append_verified_lane_in_write(
                 &write,
@@ -417,7 +403,6 @@ impl RelationshipRepository<'_> {
                 reservation_key.as_slice(),
                 reservation::encode(&reservation)?.as_slice(),
             )?;
-        quarantine::advance_frontier(&write, frontier)?;
         persist_usage(&write, &account_usage, &directory_usage)?;
         persist_prepared_peer_states_in_transaction(
             &write,
@@ -467,10 +452,15 @@ fn validate_reduction_coverage(
     let stored = index_records(&lane_records(baseline))?;
     let mut expected_records = Vec::new();
     let mut previous_selector = None;
+    // VB-4: an overflowed lane is denied in reduction, never refused here: its events commit
+    // with the union, so siblings converge, and none of them counts.
+    let mut overflowed = std::collections::BTreeSet::new();
     for reduction in reductions {
         let selector = reduction.selector();
+        if reduction.overflowed() {
+            overflowed.insert(selector);
+        }
         if previous_selector.is_some_and(|previous| previous >= selector)
-            || reduction.overflow_witness().is_some()
             || !pair_matches(
                 descriptor.owner_account,
                 descriptor.peer_account,
@@ -508,7 +498,13 @@ fn validate_reduction_coverage(
             "verified reductions name records the document lacks",
         ));
     }
-    if !added_records_within(&actual.0, &stored.0, &expected.0)
+    let mut covered_events = expected.0;
+    for (id, record) in &actual.0 {
+        if record_selector(record).is_some_and(|selector| overflowed.contains(&selector)) {
+            covered_events.insert(*id, record.clone());
+        }
+    }
+    if !added_records_within(&actual.0, &stored.0, &covered_events)
         || !added_records_within(&actual.1, &stored.1, &expected.1)
     {
         return Err(RelationshipStoreError::SyncedDocumentRejected(
@@ -516,6 +512,26 @@ fn validate_reduction_coverage(
         ));
     }
     Ok(())
+}
+
+/// The lane of a relationship event record.
+fn record_selector(
+    record: &RelationshipDocumentRecord,
+) -> Option<hub_viewbase::RelationshipLaneSelector> {
+    if record.record_kind != RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
+        return None;
+    }
+    let event = hub_core::codec::decode_canonical_body::<
+        hub_core::relationship::SignedRelationshipEvent,
+    >(record.value.as_slice())
+    .ok()?;
+    let body = &event.unsigned.id_body;
+    Some(hub_viewbase::RelationshipLaneSelector {
+        event_account: body.account_id,
+        peer_account: body.peer_account,
+        device_id: body.author_device_id,
+        device_generation: body.author_device_generation,
+    })
 }
 
 /// Whether every record of `inner` is in `outer`, byte for byte.
@@ -673,9 +689,8 @@ mod tests {
     };
     use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
     use hub_viewbase::{
-        ManifestCatalog, RelationshipDocument, RelationshipLaneInput, RelationshipLaneQuarantine,
-        RelationshipLaneReduction, RelationshipLaneSelector, reduce_relationship_lane,
-        validate_complete_governance,
+        ManifestCatalog, RelationshipLaneInput, RelationshipLaneReduction,
+        RelationshipLaneSelector, reduce_relationship_lane, validate_complete_governance,
     };
     use redb::ReadableTable;
 
@@ -775,7 +790,6 @@ mod tests {
                 events: std::slice::from_ref(&event),
                 freeze_openings: &[],
                 manifests: &manifests,
-                quarantine: RelationshipLaneQuarantine::default(),
             })
             .unwrap();
             store
@@ -864,7 +878,6 @@ mod tests {
                 expected_revision,
                 authority,
                 expected_peer_frontier,
-                evidence.quarantine_frontier(),
                 Some(reservation),
                 &usage,
                 &mut candidate,
@@ -1050,120 +1063,6 @@ mod tests {
             };
             assert!(result.is_err());
             assert_eq!(fixture.state(), before);
-        }
-    }
-
-    #[test]
-    fn reservation_quarantine_and_usage_races_leave_peer_state_unchanged() {
-        for conflict in 0..4 {
-            let fixture = Fixture::new();
-            let before = fixture.state();
-            let usage = fixture
-                .store
-                .relationships()
-                .prepare_sync_usage_guard(fixture.descriptor.account_id())
-                .unwrap();
-            let evidence = fixture
-                .store
-                .account_views()
-                .load_checkpoint_candidate(fixture.descriptor.account_id())
-                .unwrap();
-            let reservation = evidence
-                .reservations()
-                .iter()
-                .find(|reservation| reservation.document_id == fixture.descriptor.document_id)
-                .unwrap();
-            let write = fixture.store.database().begin_write().unwrap();
-            match conflict {
-                0 => {
-                    let key = keys::reservation_key(
-                        fixture.descriptor.account_id(),
-                        fixture.descriptor.document_id,
-                    );
-                    let mut current = write
-                        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-                        .unwrap()
-                        .get(key.as_slice())
-                        .unwrap()
-                        .map(|value| reservation::decode(value.value()).unwrap())
-                        .unwrap();
-                    current.publication_gate_count = 1;
-                    write
-                        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-                        .unwrap()
-                        .insert(
-                            key.as_slice(),
-                            reservation::encode(&current).unwrap().as_slice(),
-                        )
-                        .unwrap();
-                }
-                1 => {
-                    let frontier = quarantine::validate_frontier_in_write(
-                        &write,
-                        fixture.descriptor.account_id(),
-                    )
-                    .unwrap();
-                    quarantine::advance_frontier(&write, frontier).unwrap();
-                }
-                2 => {
-                    let mut current =
-                        read_account_usage(&write, fixture.descriptor.account_id()).unwrap();
-                    current.saved_document_bytes += 1;
-                    write
-                        .open_table(schema::RELATIONSHIP_USAGE)
-                        .unwrap()
-                        .insert(
-                            fixture.descriptor.account_id().as_bytes().as_slice(),
-                            crate::repository_usage::encode_relationship_usage(&current)
-                                .unwrap()
-                                .as_slice(),
-                        )
-                        .unwrap();
-                }
-                _ => {
-                    let mut current = read_directory_usage(&write).unwrap();
-                    current.saved_document_bytes += 1;
-                    write
-                        .open_table(schema::RELATIONSHIP_DIRECTORY_USAGE)
-                        .unwrap()
-                        .insert(
-                            crate::repository_usage::DIRECTORY_USAGE_KEY.as_slice(),
-                            crate::repository_usage::encode_relationship_directory_usage(&current)
-                                .unwrap()
-                                .as_slice(),
-                        )
-                        .unwrap();
-                }
-            }
-            write.commit().unwrap();
-            let snapshot = fixture
-                .store
-                .documents()
-                .get_relationship(&fixture.descriptor)
-                .unwrap()
-                .unwrap();
-            let mut candidate =
-                RelationshipDocument::load(fixture.descriptor.id_body.clone(), &snapshot.bytes)
-                    .unwrap();
-            let result = fixture.store.relationships().commit_synced_document(
-                &fixture.descriptor,
-                Some(snapshot.revision),
-                &fixture.authority,
-                None,
-                evidence.quarantine_frontier(),
-                Some(reservation),
-                &usage,
-                &mut candidate,
-                std::slice::from_ref(&fixture.reduction),
-                &PeerSyncStateUpdate {
-                    key: fixture.peer_key,
-                    expected_revision: None,
-                    bytes: vec![61],
-                },
-            );
-            assert!(result.is_err());
-            assert_eq!(fixture.state().0, before.0);
-            assert!(fixture.state().1.is_none());
         }
     }
 }

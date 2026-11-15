@@ -137,7 +137,6 @@ pub(crate) fn waits_for_holder(error: &ScopedAttachmentFetchError) -> bool {
                     | BlobStoreError::SpaceBlobFetchIdleTimeout
                     | BlobStoreError::SpaceBlobFetchInterrupted
             ) | T::Connect
-                | T::Slow(_)
                 | T::Endpoint(_)
         ),
         _ => false,
@@ -164,7 +163,6 @@ pub(crate) fn interrupted(error: &ScopedAttachmentFetchError) -> bool {
                     | BlobStoreError::SpaceBlobFetchIdleTimeout
                     | BlobStoreError::SpaceBlobFetchInterrupted
             ) | T::Connect
-                | T::Slow(_)
         ),
         _ => false,
     }
@@ -1038,7 +1036,6 @@ mod tests {
             refused(RoomScopedAttachmentPermitRefusal::BUSY),
             E::EveryPeerRefused(ScopedAttachmentPermitRequestError::TimedOut),
             transfer(T::Connect),
-            transfer(T::Slow(Duration::from_secs(10))),
             transfer(T::Blob(BlobStoreError::IncompleteDownload)),
             transfer(T::Blob(BlobStoreError::SpaceBlobFetchIdleTimeout)),
             transfer(T::Blob(BlobStoreError::SpaceBlobFetchInterrupted)),
@@ -1172,7 +1169,6 @@ mod tests {
             refused(RoomScopedAttachmentPermitRefusal::NOT_AN_ATTACHMENT),
             E::EveryPeerRefused(ScopedAttachmentPermitRequestError::TimedOut),
             transfer(T::Connect),
-            transfer(T::Slow(Duration::from_secs(30))),
             transfer(T::Endpoint(hub_net::EndpointHintError::InvalidRelayUrl)),
             transfer(T::Blob(BlobStoreError::IncompleteDownload)),
             transfer(T::Blob(BlobStoreError::SpaceBlobFetchIdleTimeout)),

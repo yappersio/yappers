@@ -17,7 +17,6 @@ fn diagnostic(marker: u64) -> LocalDiagnosticObservation {
         outcome: LocalDiagnosticOutcome::Rejected,
         byte_count: marker,
         provider_detail: None,
-        stream_detail: None,
     }
 }
 

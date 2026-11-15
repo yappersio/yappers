@@ -1,0 +1,3 @@
+# Hub pairing bootstrap extension vectors.
+anchor-core-generation=040102d209
+anchor-core-generation-absent=00

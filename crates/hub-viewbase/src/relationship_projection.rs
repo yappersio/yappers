@@ -1,7 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
-    ids::{AccountId, DeviceId, FriendRequestId, OperationId, RelationshipEventId},
+    ids::{AccountId, FriendRequestId, OperationId, RelationshipEventId},
     view::ContactView,
     wire::{ContactState, WireVersion},
 };
@@ -11,8 +11,8 @@ use crate::{
         AcceptedPairRelationshipEvent, PublicRelationshipEventKind, RelationshipPairReduction,
     },
     relationship_private::{
-        AcceptedPrivateRelationshipPolicy, PrivateRelationshipOverflowPolicy,
-        PrivateRelationshipPolicyKind, PrivateRelationshipPolicyReduction,
+        AcceptedPrivateRelationshipPolicy, PrivateRelationshipPolicyKind,
+        PrivateRelationshipPolicyReduction,
     },
 };
 
@@ -28,28 +28,12 @@ pub struct RelationshipContactProjectionInput<'a> {
     pub private_policies: &'a PrivateRelationshipPolicyReduction,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct DeniedRelationshipLane {
-    pub event_account: AccountId,
-    pub peer_account: AccountId,
-    pub device_id: DeviceId,
-    pub device_generation: u32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct DeniedRelationshipDirection {
-    pub event_account: AccountId,
-    pub peer_account: AccountId,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelationshipContactProjection {
     local_account: AccountId,
     peer_account: AccountId,
     contact: Option<ContactView>,
     pending_inbound: bool,
-    denied_lanes: Vec<DeniedRelationshipLane>,
-    denied_directions: Vec<DeniedRelationshipDirection>,
 }
 
 impl RelationshipContactProjection {
@@ -72,16 +56,6 @@ impl RelationshipContactProjection {
     #[must_use]
     pub fn pending_inbound(&self) -> bool {
         self.pending_inbound
-    }
-
-    #[must_use]
-    pub fn denied_lanes(&self) -> &[DeniedRelationshipLane] {
-        &self.denied_lanes
-    }
-
-    #[must_use]
-    pub fn denied_directions(&self) -> &[DeniedRelationshipDirection] {
-        &self.denied_directions
     }
 }
 
@@ -190,20 +164,14 @@ fn ignore_cooldown_end(
     peer_account: AccountId,
     public: &BTreeMap<RelationshipEventId, &AcceptedPairRelationshipEvent>,
     private: &BTreeMap<OperationId, &AcceptedPrivateRelationshipPolicy>,
-    inert: &BTreeSet<NodeId>,
 ) -> Option<u64> {
-    let live = |policy: &&&AcceptedPrivateRelationshipPolicy| {
-        !inert.contains(&NodeId::Private(policy.operation_id))
-    };
     let removed: BTreeSet<OperationId> = private
         .values()
-        .filter(live)
         .filter(|policy| policy.kind == PrivateRelationshipPolicyKind::Expire)
         .filter_map(|policy| policy.operation_reference)
         .collect();
     private
         .values()
-        .filter(live)
         .filter(|policy| {
             policy.kind == PrivateRelationshipPolicyKind::Ignore
                 && !removed.contains(&policy.operation_id)
@@ -222,7 +190,6 @@ pub fn project_relationship_contact(
     validate_input(&input)?;
     let local_account = input.public_pair.local_account();
     let peer_account = input.public_pair.peer_account();
-    let (denied_lanes, denied_directions) = collect_denials(input.private_policies);
     let public: BTreeMap<_, _> = input
         .public_pair
         .accepted()
@@ -236,12 +203,10 @@ pub fn project_relationship_contact(
         .map(|policy| (policy.operation_id, policy))
         .collect();
     let parents = collect_parents(&public, &private);
-    let mut inert = initial_inert_nodes(&public, &denied_lanes, &denied_directions);
-    propagate_inert(&parents, &private, &mut inert);
 
     let mut traversal_steps = 0_usize;
     let (contact, pending_inbound) =
-        match winning_active_block(&private, &parents, &inert, &mut traversal_steps)? {
+        match winning_active_block(&private, &parents, &mut traversal_steps)? {
             Some(block) => (
                 Some(ContactView {
                     version: WireVersion::new(),
@@ -260,7 +225,6 @@ pub fn project_relationship_contact(
                 &public,
                 &private,
                 &parents,
-                &inert,
                 &mut traversal_steps,
             )?,
         };
@@ -274,8 +238,6 @@ pub fn project_relationship_contact(
         peer_account,
         contact,
         pending_inbound,
-        denied_lanes,
-        denied_directions,
     })
 }
 
@@ -292,39 +254,6 @@ fn validate_input(
         return Err(RelationshipContactProjectionError::PairMismatch);
     }
     Ok(())
-}
-
-fn collect_denials(
-    policies: &PrivateRelationshipPolicyReduction,
-) -> (
-    Vec<DeniedRelationshipLane>,
-    Vec<DeniedRelationshipDirection>,
-) {
-    let mut lanes = BTreeSet::new();
-    let mut directions = BTreeSet::new();
-    for policy in policies.accepted() {
-        match &policy.overflow {
-            Some(PrivateRelationshipOverflowPolicy::Lane(body)) => {
-                lanes.insert(DeniedRelationshipLane {
-                    event_account: body.event_account,
-                    peer_account: body.peer_account,
-                    device_id: body.device_id,
-                    device_generation: body.device_generation,
-                });
-            }
-            Some(PrivateRelationshipOverflowPolicy::Selector(body)) => {
-                directions.insert(DeniedRelationshipDirection {
-                    event_account: body.event_account,
-                    peer_account: body.peer_account,
-                });
-            }
-            None => {}
-        }
-    }
-    (
-        lanes.into_iter().collect(),
-        directions.into_iter().collect(),
-    )
 }
 
 fn collect_parents(
@@ -367,90 +296,20 @@ fn collect_parents(
     parents
 }
 
-fn initial_inert_nodes(
-    public: &BTreeMap<RelationshipEventId, &AcceptedPairRelationshipEvent>,
-    denied_lanes: &[DeniedRelationshipLane],
-    denied_directions: &[DeniedRelationshipDirection],
-) -> BTreeSet<NodeId> {
-    let lane_index: BTreeSet<_> = denied_lanes.iter().copied().collect();
-    let direction_index: BTreeSet<_> = denied_directions.iter().copied().collect();
-    public
-        .values()
-        .filter(|event| {
-            direction_index.contains(&DeniedRelationshipDirection {
-                event_account: event.event_account,
-                peer_account: event_author_peer(event),
-            }) || lane_index.contains(&DeniedRelationshipLane {
-                event_account: event.event_account,
-                peer_account: event_author_peer(event),
-                device_id: event.author_device_id,
-                device_generation: event.author_device_generation,
-            })
-        })
-        .map(|event| NodeId::Public(event.event_id))
-        .collect()
-}
-
-fn event_author_peer(event: &AcceptedPairRelationshipEvent) -> AccountId {
-    event.peer_account
-}
-
-fn propagate_inert(
-    parents: &BTreeMap<NodeId, Vec<NodeId>>,
-    private: &BTreeMap<OperationId, &AcceptedPrivateRelationshipPolicy>,
-    inert: &mut BTreeSet<NodeId>,
-) {
-    let mut dependents = BTreeMap::<NodeId, Vec<NodeId>>::new();
-    for (node, node_parents) in parents {
-        for parent in node_parents {
-            dependents.entry(*parent).or_default().push(*node);
-        }
-    }
-    let mut pending: VecDeque<_> = inert.iter().copied().collect();
-    while let Some(node) = pending.pop_front() {
-        if let Some(children) = dependents.get(&node) {
-            for child in children {
-                let child_is_relationship_authority = match child {
-                    NodeId::Public(_) => true,
-                    NodeId::Private(operation_id) => {
-                        private.get(operation_id).is_some_and(|policy| {
-                            matches!(
-                                policy.kind,
-                                PrivateRelationshipPolicyKind::Ignore
-                                    | PrivateRelationshipPolicyKind::Expire
-                            )
-                        })
-                    }
-                };
-                if child_is_relationship_authority && inert.insert(*child) {
-                    pending.push_back(*child);
-                }
-            }
-        }
-    }
-}
-
 fn winning_active_block(
     private: &BTreeMap<OperationId, &AcceptedPrivateRelationshipPolicy>,
     parents: &BTreeMap<NodeId, Vec<NodeId>>,
-    inert: &BTreeSet<NodeId>,
     traversal_steps: &mut usize,
 ) -> Result<Option<OperationId>, RelationshipContactProjectionError> {
     let blocks: BTreeSet<_> = private
         .values()
-        .filter(|policy| {
-            !inert.contains(&NodeId::Private(policy.operation_id))
-                && matches!(policy.kind, PrivateRelationshipPolicyKind::Block)
-        })
+        .filter(|policy| matches!(policy.kind, PrivateRelationshipPolicyKind::Block))
         .map(|policy| policy.operation_id)
         .collect();
     let ancestors = block_ancestors(private, parents, traversal_steps)?;
     let unblocked: BTreeSet<_> = private
         .values()
-        .filter(|policy| {
-            !inert.contains(&NodeId::Private(policy.operation_id))
-                && policy.kind == PrivateRelationshipPolicyKind::Unblock
-        })
+        .filter(|policy| policy.kind == PrivateRelationshipPolicyKind::Unblock)
         .filter_map(|policy| policy.operation_reference)
         .collect();
     let winner = blocks
@@ -535,14 +394,10 @@ fn project_request_contact(
     public: &BTreeMap<RelationshipEventId, &AcceptedPairRelationshipEvent>,
     private: &BTreeMap<OperationId, &AcceptedPrivateRelationshipPolicy>,
     parents: &BTreeMap<NodeId, Vec<NodeId>>,
-    inert: &BTreeSet<NodeId>,
     traversal_steps: &mut usize,
 ) -> Result<(Option<ContactView>, bool), RelationshipContactProjectionError> {
     let mut requests = BTreeMap::<RequestKey, Vec<RequestEvent>>::new();
     for event in public.values() {
-        if inert.contains(&NodeId::Public(event.event_id)) {
-            continue;
-        }
         match event.kind {
             PublicRelationshipEventKind::Requested => requests
                 .entry(RequestKey {
@@ -616,9 +471,6 @@ fn project_request_contact(
         }
     }
     for policy in private.values() {
-        if inert.contains(&NodeId::Private(policy.operation_id)) {
-            continue;
-        }
         let Some(requested) = policy.relationship_reference else {
             continue;
         };
@@ -650,10 +502,10 @@ fn project_request_contact(
     // block saw, and only a later request starts a relationship again.
     for policy in private.values() {
         let node = NodeId::Private(policy.operation_id);
-        if policy.kind != PrivateRelationshipPolicyKind::Block || inert.contains(&node) {
+        if policy.kind != PrivateRelationshipPolicyKind::Block {
             continue;
         }
-        for requested in requested_ancestors(node, public, parents, inert, traversal_steps)? {
+        for requested in requested_ancestors(node, public, parents, traversal_steps)? {
             let request = public[&requested];
             requests
                 .entry(RequestKey {
@@ -665,7 +517,7 @@ fn project_request_contact(
         }
     }
 
-    let cooldown_end = ignore_cooldown_end(peer_account, public, private, inert);
+    let cooldown_end = ignore_cooldown_end(peer_account, public, private);
     let mut candidates = Vec::new();
     for (key, events) in requests {
         // A public closure is terminal for its request, whatever the causality: the pair
@@ -842,7 +694,6 @@ fn requested_ancestors(
     node: NodeId,
     public: &BTreeMap<RelationshipEventId, &AcceptedPairRelationshipEvent>,
     parents: &BTreeMap<NodeId, Vec<NodeId>>,
-    inert: &BTreeSet<NodeId>,
     traversal_steps: &mut usize,
 ) -> Result<BTreeSet<RelationshipEventId>, RelationshipContactProjectionError> {
     let mut requested = BTreeSet::new();
@@ -854,7 +705,6 @@ fn requested_ancestors(
         }
         bump_traversal(traversal_steps)?;
         if let NodeId::Public(event_id) = ancestor
-            && !inert.contains(&ancestor)
             && public
                 .get(&event_id)
                 .is_some_and(|event| event.kind == PublicRelationshipEventKind::Requested)

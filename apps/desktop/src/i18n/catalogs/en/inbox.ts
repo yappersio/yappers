@@ -107,6 +107,7 @@ export const inboxTitles = {
   downloadFailed: "Download failed",
   updateAvailable: "An update is ready",
   deliveryDegraded: "Delivery to offline friends may be delayed",
+  oldDataReminder: "Your old data is still on this device",
 };
 export const backupBuddyMessages = {
   title: "Trusted friend",

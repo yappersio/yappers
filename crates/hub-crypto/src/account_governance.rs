@@ -103,7 +103,7 @@ pub fn verify_account_governance_pages_for_bootstrap(
     for page in pages {
         verify_account_governance_page_signature(responder.signing_public_key, page)?;
     }
-    for operation in &assembled.envelopes {
+    for operation in assembled.envelopes.as_slice() {
         verify_governance_operation_crypto(request.unsigned.account_id, operation)?;
     }
     Ok(CryptographicallyVerifiedAccountGovernanceClosure(assembled))

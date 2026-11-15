@@ -43,7 +43,7 @@ pub async fn recovery_clipboard_copy(words: String) -> Result<bool, String> {
         return Err("the recovery words could not be put on the clipboard".to_owned());
     }
     let words = Zeroizing::new(words);
-    tokio::spawn(async move {
+    crate::crash_capture::spawn_logged(async move {
         tokio::time::sleep(CLEAR_AFTER).await;
         if COPY_GENERATION.load(Ordering::SeqCst) != generation {
             return;

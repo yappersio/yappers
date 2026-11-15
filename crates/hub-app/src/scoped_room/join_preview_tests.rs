@@ -650,6 +650,60 @@ async fn a_space_code_previews_as_its_link() {
     assert_eq!(down.link, None);
 }
 
+/// PM-3: answering whether an input is a Space code is a syntax check, not
+/// a parse that would compute the short code's record root.
+#[test]
+fn a_space_code_syntax_check_computes_no_record_root() {
+    hub_crypto::reset_record_root_cache_for_test();
+    assert!(is_space_code("4XH2K-9MQ7R"));
+    assert!(is_space_code("YAPPERS:HRGRGG6PDDQHTBVMOZM3YAGDRI"));
+    assert!(!is_space_code("not a code"));
+    assert_eq!(
+        hub_crypto::record_root_computations_for_test(),
+        0,
+        "is_space_code computes no record root"
+    );
+}
+
+/// PM-3: a typed short code is parsed once for the resolve a preview makes,
+/// and a cached preview answer does not parse it again.
+#[tokio::test(start_paused = true)]
+async fn a_short_code_preview_parses_once_and_a_cached_answer_parses_none() {
+    let now = test_now_ms();
+    let invitee = TestAccount::create("pm3-short-preview");
+    let mut entropy = hub_crypto::OsEntropy;
+    let publisher = hub_crypto::ShortCodePublisher::generate(&mut entropy).unwrap();
+    let secret = hub_crypto::generate_code_secret(&mut entropy).unwrap();
+    let code = hub_crypto::ShortCode::bind(
+        &publisher.public_key(),
+        &secret,
+        now + hub_crypto::SHORT_CODE_MAX_LIFETIME_MS,
+    )
+    .unwrap()
+    .display();
+    // No record was published: the resolve reads NotFound, which the preview
+    // keeps as an invalid code.
+    let registry = MemoryShortCodeRegistry::default();
+    let network = MemoryNetwork::new();
+    let dialer = network.dialer(endpoint_id_of(0x62));
+    let cache = ScopedJoinPreviewCache::default();
+    hub_crypto::reset_record_root_cache_for_test();
+    let preview = preview_over(&invitee, &*dialer, Some(&registry), &cache, &code).await;
+    assert_eq!(preview.status, ScopedJoinPreviewStatus::Invalid);
+    assert_eq!(
+        hub_crypto::record_root_computations_for_test(),
+        1,
+        "the preview's resolve pays the memory-hard step once"
+    );
+    let kept = preview_over(&invitee, &*dialer, Some(&registry), &cache, &code).await;
+    assert_eq!(kept.status, preview.status, "the answer is kept");
+    assert_eq!(
+        hub_crypto::record_root_computations_for_test(),
+        1,
+        "a cached preview answer parses nothing"
+    );
+}
+
 /// An asking endpoint is answered at most `PREVIEWS_PER_PEER` times a
 /// window, and again once the window ends; another asker is not held back.
 #[tokio::test(start_paused = true)]

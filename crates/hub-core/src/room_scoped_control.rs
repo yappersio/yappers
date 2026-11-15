@@ -14,7 +14,7 @@ pub use crate::room_permission_controls::{
     RoomChannelPermissionSyncSetAction, RoomPermissionOverrideTarget,
     RoomSpaceEveryonePermissionsSetAction,
 };
-use crate::wire::closed_u16_registry;
+use crate::wire::open_u16_registry;
 use std::fmt;
 
 use serde::{
@@ -591,7 +591,7 @@ impl CanonicalBody for RoomScopedGenesisIdBody {
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_GENESIS_ID_BODY_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
-            .map_err(|_| CanonicalShapeError::new("invalid space genesis id body"))
+            .map_err(|error| control_shape_error(error, "invalid space genesis id body"))
     }
 }
 /// Whether `action` may be a statement-free loss (P-SPACE-AUTHZ section 6):
@@ -698,6 +698,8 @@ pub enum RoomScopedControlShapeError {
     EmptyChannelUpdate,
     #[error("governance checkpoint covers no chain or holds no state row")]
     EmptyCheckpoint,
+    #[error("governance checkpoint names zero rules version")]
+    ZeroCheckpointRules,
     #[error("channel topic is padded or holds a control character other than a line feed")]
     InvalidChannelTopic,
     #[error("role colour is past 0xFFFFFF")]

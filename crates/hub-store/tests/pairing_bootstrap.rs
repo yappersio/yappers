@@ -250,6 +250,37 @@ impl Fixture {
     }
 }
 
+/// Rule G (AP-5): the joiner writes the approver's sticky anchor when it installs the bootstrap;
+/// an absent field means generation one.
+#[test]
+fn a_paired_device_takes_the_approvers_anchor() {
+    let mut fixture = Fixture::new();
+    fixture.bundle.ext.anchor_core_generation = Some(4);
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    fixture.install(&store);
+    assert_eq!(
+        store
+            .account_views()
+            .anchor_generation(fixture.account_id())
+            .unwrap(),
+        4
+    );
+
+    let fixture = Fixture::new();
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    fixture.install(&store);
+    assert_eq!(
+        store
+            .account_views()
+            .anchor_generation(fixture.account_id())
+            .unwrap(),
+        1,
+        "an absent anchor field means one"
+    );
+}
+
 #[test]
 fn atomic_install_survives_restart_and_exact_replay() {
     let fixture = Fixture::new();

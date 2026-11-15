@@ -500,7 +500,6 @@ fn every_logical_table_has_its_own_place() {
         T::GovFrontiers,
         T::GovChains,
         T::GovCheckpoints,
-        T::GovMemberCounts,
         T::GovAttestations,
         T::GovStubs,
     ];

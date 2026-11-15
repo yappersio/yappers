@@ -756,7 +756,7 @@ mod watcher {
         let mut calls = state.subscribe_dm_call();
         // The Lock setting the lock-screen call screen reads; Rust holds the truth.
         android_background::mirror_calls_require_unlock(state.lock_calls_require_unlock());
-        tauri::async_runtime::spawn(async move {
+        crate::crash_capture::spawn_logged(async move {
             let mut ringing: Option<String> = None;
             let mut current: Option<String> = None;
             loop {

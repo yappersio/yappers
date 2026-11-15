@@ -24,6 +24,9 @@ pub use account_state_import::{
 };
 mod account_checkpoint;
 mod account_core_recovery;
+mod salvage;
+pub use hub_store::salvage::dm::{SalvageDmError, SalvageDmReport};
+pub use salvage::{SalvageAccountBody, SalvageAccountError, build_account_body};
 mod account_friendship;
 mod action_limits;
 pub use action_limits::{FRIEND_SOFT_CAP, SPACE_SOFT_CAP};
@@ -58,6 +61,7 @@ mod attachment_downloads;
 mod attachment_fetch_deadline;
 mod attachment_fetch_intent;
 mod attachment_safety;
+mod attachment_swarm;
 mod attachment_thumbnail;
 mod audio_control_authoring;
 mod audio_runtime;
@@ -69,7 +73,6 @@ mod content_blocking;
 mod content_contact;
 mod content_gc;
 mod content_lifecycle;
-mod content_prepare;
 mod content_reconcile;
 mod content_resource_policy;
 mod content_serve;
@@ -144,10 +147,12 @@ mod pairing_session;
 mod parked_replay;
 mod peer_governance;
 mod photo_metadata;
+mod process_state;
 mod profile_authoring;
 mod profile_avatar;
 mod profile_card_asks;
 mod profile_photo;
+pub use process_state::{ProcessStateBusy, ProcessStateUsers, forget_process_state};
 mod profile_publication;
 pub mod push_registration;
 mod queued_friend_control;
@@ -180,9 +185,6 @@ mod short_codes;
 mod state_invalidation;
 mod store_audits;
 mod store_work;
-mod stream_control_authoring;
-mod stream_progress;
-mod stream_runtime;
 mod supported_friend_content;
 #[cfg(feature = "swarm-hooks")]
 pub mod swarm_hooks;
@@ -287,8 +289,7 @@ pub use activity::{
     LocalDiagnosticQueryError, LocalDiagnosticRecord, LocalDiagnosticRuntime,
     MAX_MESSAGE_DELIVERY_QUERY, MAX_RECENT_LOCAL_DIAGNOSTICS, MessageDelivery,
     NetworkActivityError, NetworkActivityItem, NetworkActivityReason, NetworkActivityState,
-    NetworkActivityUseCases, StreamActivityError, StreamActivityItem, StreamActivityObservation,
-    StreamActivityState, StreamActivityTransportPath,
+    NetworkActivityUseCases,
 };
 pub use app_password::{AppPasswordEntry, AppPasswordError, AppPasswordStatus};
 pub use audio_control_authoring::{AudioControlAuthoring, AudioControlAuthoringError};
@@ -321,7 +322,6 @@ pub use content_gc::{
     ContentGcReport, collect_content_gc_pass, collect_next_content_gc, recover_content_gc_claims,
 };
 pub use content_lifecycle::{ContentAdmissionError, ContentOperationLease};
-pub use content_prepare::ContentPreparationError;
 pub use content_reconcile::{
     ContentPinReconciliationError, ContentPinReconciliationReport, ContentPinReconciliationRuntime,
     reconcile_content_pins,
@@ -336,7 +336,7 @@ pub use content_serve::ContentServePolicyRuntime;
 pub use deadhand::{
     DEADHAND_INACTIVITY_DAYS, DeadhandError, DeadhandRecoveryProof, DeadhandSettings,
     DeadhandStart, MAX_PANIC_SHORTCUT_BYTES, deadhand_start, is_moved_aside_name,
-    remove_old_mobile_store,
+    remove_old_mobile_store, wipe_closed_data_dir, wipe_pending,
 };
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
 pub(crate) use delivery_retry::ExactDeliveryRetryOutcome;
@@ -604,19 +604,6 @@ pub use state_invalidation::{
     StateInvalidationPublishError, StateInvalidationScope,
 };
 pub use store_work::run_store_work;
-pub use stream_control_authoring::{StreamControlAuthoring, StreamControlAuthoringError};
-pub use stream_progress::{
-    STREAM_PROGRESS_MAX_INTERVAL_MS, STREAM_PROGRESS_MIN_BYTES, StreamProgressError,
-    StreamProgressPolicy,
-};
-pub use stream_runtime::{
-    HubStreamAuthority, HubStreamHandshakeAttempt, PreparedStreamSession, StreamControlEvent,
-    StreamControlLifecycle, StreamControlLifecycleError, StreamResumeAdmissionAttempt,
-    StreamResumeAdmissionError, StreamResumeControlError, StreamResumeCoordinator,
-    StreamResumeOffsetError, StreamResumeOffsetProvider, StreamRuntimeError,
-    StreamSessionInitiatorAuthService, StreamSessionResponderAuthService,
-    prepare_stream_session_resume, prepare_stream_session_start,
-};
 
 pub(crate) fn canonical_governance_set_matches(
     expected: &[hub_core::governance::GovernanceEnvelope],
@@ -677,6 +664,12 @@ pub struct HubApp {
     delivery_locks: Mutex<BTreeMap<hub_core::ids::DeliveryId, Weak<tokio::sync::Mutex<()>>>>,
     friend_request_locks: FriendRequestLocks,
     friend_request_admission_locks: friend_ingress::FriendRequestAdmissionLocks,
+    /// AP-1: one ending of standing friendships at a time, so the explicit block or unfriend and
+    /// the owed removal after an applied view never both author a removal of one friendship.
+    /// For a blocked peer whose evidence load found no standing friendship, the sorted head ids
+    /// it saw: the next pass skips its evidence load until a lane gains an event. Memory only.
+    friendship_endings:
+        Mutex<BTreeMap<hub_core::ids::AccountId, Vec<hub_core::ids::RelationshipEventId>>>,
     /// Backlog item 7h: who may send this account a friend request, and the work asked of
     /// strangers.
     friend_request_policy: friend_request_policy::FriendRequestPolicyState,
@@ -737,6 +730,9 @@ pub struct HubApp {
     /// per peer device while a conversation is active; the network that stops
     /// their endpoint closes them (`AccountProtocolServer::shutdown`).
     friend_packet_connections: hub_net::ConnectionPool,
+    /// P7 5.4: the blob connections an account's fetches reuse, one per holder
+    /// endpoint, idle-closed; Space and DM fetches share it.
+    blob_connections: hub_net::BlobConnectionPool,
     dm_typing: Arc<dm_typing::DmTypingRegistry>,
     /// Test round 0.0.1 #3: each friend's last direct answer ([`direct_contacts`]).
     direct_contacts: direct_contacts::DirectContacts,
@@ -887,6 +883,11 @@ impl HubApp {
         self.manual_attachment_fetches.epoch()
     }
 
+    /// P7 5.4: the blob connections this app's fetches reuse.
+    pub(crate) fn blob_connection_pool(&self) -> &hub_net::BlobConnectionPool {
+        &self.blob_connections
+    }
+
     pub fn open(data_dir: Option<&Path>) -> StoreResult<Self> {
         Self::open_with_compaction(data_dir, None)
     }
@@ -940,6 +941,7 @@ impl HubApp {
             delivery_locks: Mutex::new(BTreeMap::new()),
             friend_request_locks: Mutex::new(BTreeMap::new()),
             friend_request_admission_locks: friend_ingress::FriendRequestAdmissionLocks::default(),
+            friendship_endings: Mutex::new(BTreeMap::new()),
             friend_request_policy: friend_request_policy::FriendRequestPolicyState::default(),
             relationship_delivery: RelationshipDeliveryCoordinator::default(),
             relationship_publication_owners:
@@ -964,6 +966,7 @@ impl HubApp {
             own_devices: own_devices::OwnDevicesState::default(),
             sibling_wake: Default::default(),
             friend_packet_connections: hub_net::ConnectionPool::default(),
+            blob_connections: hub_net::BlobConnectionPool::default(),
             dm_typing: Arc::new(dm_typing::DmTypingRegistry::default()),
             direct_contacts: Default::default(),
             profile_card_asks: Default::default(),
@@ -1867,11 +1870,6 @@ impl HubApp {
     }
 
     #[must_use]
-    pub const fn stream_control_authoring(&self) -> StreamControlAuthoring<'_> {
-        StreamControlAuthoring::new(self)
-    }
-
-    #[must_use]
     pub const fn profile_authoring(&self) -> ProfileAuthoring<'_> {
         ProfileAuthoring::new(self)
     }
@@ -1933,9 +1931,8 @@ impl HubApp {
         &self.store
     }
 
-    /// What a suspended app must not lose and need not keep: writes the diagnostics held,
-    /// puts every commit on disk, and drops the closure cache. Blocking; call it off the
-    /// async workers.
+    /// What a suspended app must not lose: writes the diagnostics held and puts every
+    /// commit on disk. Blocking; call it off the async workers.
     pub fn prepare_for_background(&self) {
         if let Err(error) = self.store.flush_local_diagnostics() {
             tracing::warn!(%error, "background: held diagnostics could not be written");
@@ -1943,7 +1940,6 @@ impl HubApp {
         if let Err(error) = self.store.flush_all_to_disk() {
             tracing::warn!(%error, "background: committed writes could not be put on disk");
         }
-        self.store.release_room_scoped_closure_cache();
     }
 
     /// #37: this device's clock against our servers' (`message_clock`).

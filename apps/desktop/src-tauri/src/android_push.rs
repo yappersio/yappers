@@ -197,7 +197,7 @@ pub(crate) fn try_pending_accept(app: &AppHandle) {
         return;
     };
     let app = app.clone();
-    tauri::async_runtime::spawn(async move {
+    crate::crash_capture::spawn_logged(async move {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Receipt {

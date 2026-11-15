@@ -46,7 +46,6 @@ async fn a_mirror_member_gains_a_file_it_never_opened_from_its_holder() {
             "application/octet-stream",
             &bytes,
         )],
-        owner.staging_dir.path(),
         base_ms + 30,
     ))
     .await

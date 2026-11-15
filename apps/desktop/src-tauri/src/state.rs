@@ -216,6 +216,7 @@ mod storage_compaction;
 pub use storage_compaction::StorageCompactionResponse;
 mod app_lock;
 mod chat_lock;
+mod lock_indicators;
 mod recovery_words;
 pub use app_lock::AppLockStatusResponse;
 use app_lock::DesktopAppLock;
@@ -299,6 +300,7 @@ mod link_previews;
 pub use connection_privacy::{ConnectionPrivacy, ConnectionPrivacyResponse};
 use link_previews::DesktopLinkPreviews;
 pub use link_previews::LinkPreviewsResponse;
+pub use lock_indicators::LockIndicatorsResponse;
 mod last_resort_rebind;
 pub(crate) mod network_change;
 mod relay_settings;
@@ -332,10 +334,11 @@ pub use scoped_dashboard::ScopedSpacesDashboardResponse;
 mod scoped_targeted_invites;
 pub use scoped_targeted_invites::ScopedTargetedInvitesResponse;
 mod push_settings;
+pub(crate) mod salvage;
 mod scoped_voice;
 mod scoped_word_filter;
 mod screen_share;
-mod settings_file;
+pub(crate) mod settings_file;
 use push_settings::DesktopPushSettings;
 pub use push_settings::{PushSettingsResponse, PushWakeResponse};
 mod short_codes;
@@ -486,6 +489,14 @@ pub struct DesktopState {
     joiner_pairing_start_gates: AsyncMutex<NetworkOperationTestGates>,
     #[cfg(test)]
     device_unlock_gates: AsyncMutex<NetworkOperationTestGates>,
+    /// Every device-vault unlock this state's commands ran, for tests that
+    /// bound how often a list read unlocks.
+    #[cfg(test)]
+    device_unlocks: std::sync::atomic::AtomicUsize,
+    /// Every "DM opened" profile-card ask, for tests that require the DM list
+    /// never to fire one.
+    #[cfg(test)]
+    dm_open_profile_card_asks: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     account_export_gates: AsyncMutex<NetworkOperationTestGates>,
     #[cfg(test)]
@@ -837,6 +848,9 @@ pub enum DesktopStateError {
     FriendControl,
     FriendRequestNotSynced,
     FriendLimitReached,
+    /// Test 0.0.1 #84: the friend's current device route could not be used, so the action
+    /// did not reach them; their restored or changed device may still be syncing.
+    FriendRouteUnavailable,
     ContentTypeTooLong,
     InvalidContentType,
     PacketPayloadTooLarge,
@@ -1961,6 +1975,10 @@ impl DesktopState {
             #[cfg(test)]
             device_unlock_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
             #[cfg(test)]
+            device_unlocks: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            dm_open_profile_card_asks: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
             account_export_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
             #[cfg(test)]
             account_lifecycle_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
@@ -2670,13 +2688,15 @@ impl DesktopState {
     pub async fn import_account_with_password(
         &self,
         words: String,
-        password: Option<String>,
+        password: Option<Zeroizing<String>>,
     ) -> Result<AppSnapshot, DesktopStateError> {
         if words.len() > MAX_SEED_INPUT_BYTES {
             return Err(DesktopStateError::SeedInputTooLong);
         }
         let words = Zeroizing::new(words);
-        let password = password.map(app_lock::app_password_input).transpose()?;
+        let password = password
+            .map(app_lock::app_password_input_zeroizing)
+            .transpose()?;
         let _reservation = self
             .reserve_account_lifecycle(AccountLifecycleKind::Import)
             .await?;
@@ -4255,7 +4275,10 @@ mod restore_pending_tests {
         let directory = tempfile::tempdir().unwrap();
         let state = DesktopState::open(Some(directory.path())).unwrap();
         state
-            .import_account_with_password(SEED.to_owned(), Some("restore password".to_owned()))
+            .import_account_with_password(
+                SEED.to_owned(),
+                Some(zeroize::Zeroizing::new("restore password".to_owned())),
+            )
             .await
             .unwrap();
         let generation = state.network_generation_value.load(Ordering::Acquire);

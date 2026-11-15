@@ -12,10 +12,9 @@ use hub_store::{
 };
 use hub_viewbase::{
     CompleteGovernanceError, ManifestCatalog, ManifestCatalogError, RelationshipDocumentBaseline,
-    RelationshipDocumentError, RelationshipLaneInput, RelationshipLaneQuarantine,
-    RelationshipLaneReduceError, RelationshipLaneReduction, RelationshipLaneSelector,
-    prepare_relationship_document_publication, reduce_relationship_lane,
-    validate_complete_governance,
+    RelationshipDocumentError, RelationshipLaneInput, RelationshipLaneReduceError,
+    RelationshipLaneReduction, RelationshipLaneSelector, prepare_relationship_document_publication,
+    reduce_relationship_lane, validate_complete_governance,
 };
 
 use crate::account_view_publication::{
@@ -535,12 +534,6 @@ impl<'app> RelationshipPublicationRecovery<'app> {
             Err(error) => return Err(error),
         };
         let publication = staged_document_publication(&candidate)?;
-        #[cfg(test)]
-        crate::friend_test_hooks::reached(
-            crate::friend_test_hooks::Keyed::RecoveryBeforePublish,
-            crate::friend_test_hooks::packet(candidate.marker.packet_id),
-            self.app,
-        );
         let growth = staged_growth_admission(store, &candidate)?;
         #[cfg(test)]
         crate::friend_test_hooks::reached(
@@ -802,7 +795,6 @@ fn reconstruct_current_lane(
         events,
         freeze_openings,
         manifests: &catalog,
-        quarantine: RelationshipLaneQuarantine::default(),
     })?;
     // A later packet may have published more of this lane while this marker waited.
     let mut union = events
@@ -821,9 +813,6 @@ fn reconstruct_current_lane(
                 return Err(RelationshipPublicationError::TargetMismatch);
             }
         }
-    }
-    if union.len() > hub_core::limits::RELATIONSHIP_LANE_EVENTS {
-        return Err(RelationshipStoreError::LaneOverflowRequiresQuarantine.into());
     }
     let extends_proof = union.len() > events.len();
     let events = union.into_values().collect::<Vec<_>>();
@@ -846,7 +835,6 @@ fn reconstruct_current_lane(
             events: &events,
             freeze_openings,
             manifests: &catalog,
-            quarantine: RelationshipLaneQuarantine::default(),
         })?
     } else {
         proof_lane.clone()

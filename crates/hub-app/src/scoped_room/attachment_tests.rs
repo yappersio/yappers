@@ -195,7 +195,6 @@ async fn attachment_permit_requires_a_live_reference_in_the_requesters_history()
                 "application/octet-stream",
                 b"same epoch old attachment",
             )],
-            owner.staging_dir(),
             1100,
         )
         .await
@@ -425,7 +424,6 @@ async fn duplicate_and_over_quota_permit_requests_are_answered_not_errors() {
                 "application/octet-stream",
                 b"asked for more than once",
             )],
-            owner.staging_dir(),
             1_100,
         )
         .await
@@ -504,7 +502,6 @@ async fn book_full_and_not_held_are_told_apart_in_the_serve_stats() {
                 "application/octet-stream",
                 b"asked for by everyone at once",
             )],
-            owner.staging_dir(),
             1_100,
         )
         .await
@@ -583,7 +580,6 @@ async fn a_file_waiting_for_a_holder_reads_waiting_until_its_wait_is_cancelled()
                 "application/pdf",
                 b"waiting for a holder",
             )],
-            owner.staging_dir(),
             1_100,
         )
         .await
@@ -685,7 +681,6 @@ async fn released_copies_invalidate_the_channel_whose_cards_showed_them_once() {
                     "application/pdf",
                     name.as_bytes(),
                 )],
-                owner.staging_dir(),
                 at,
             )
             .await
@@ -937,7 +932,6 @@ async fn message_with_text_and_two_attachments_round_trips() {
             channel_id,
             "look at these files",
             vec![first.clone(), second.clone()],
-            owner.staging_dir(),
             1_100,
         )
         .await
@@ -1054,7 +1048,6 @@ async fn attachment_only_message_works() {
             channel_id,
             "",
             vec![attachment],
-            owner.staging_dir(),
             1_100,
         )
         .await
@@ -1139,7 +1132,6 @@ async fn preview_returns_exactly_the_attachment_plaintext() {
             channel_id,
             "look at this",
             vec![attachment],
-            owner.staging_dir(),
             1_100,
         )
         .await
@@ -1183,7 +1175,6 @@ async fn preview_over_the_cap_is_refused_and_at_the_cap_is_returned() {
             channel_id,
             "",
             vec![attachment],
-            owner.staging_dir(),
             1_100,
         )
         .await
@@ -1285,7 +1276,6 @@ async fn more_than_max_attachments_is_refused_before_any_work() {
             channel_id,
             "too many",
             attachments,
-            owner.staging_dir(),
             1_100,
         )
         .await;
@@ -1335,14 +1325,12 @@ async fn zero_and_over_maximum_files_are_refused_before_staging() {
                     file_name: ContentFileName::new("boundary.bin".to_owned()).unwrap(),
                     media_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
                 }],
-                owner.staging_dir(),
                 1_100,
             )
             .await;
         assert!(
             matches!(result, Err(ScopedRoomError::AttachmentFileSizeInvalid { max, actual: reported }) if max == maximum && reported == actual)
         );
-        assert_eq!(std::fs::read_dir(owner.staging_dir()).unwrap().count(), 0);
     }
 }
 
@@ -1397,7 +1385,6 @@ async fn attachment_reference_to_origin_in_another_channel_never_resolves() {
             other_channel_id,
             "",
             vec![attachment],
-            owner.staging_dir(),
             1_300,
         )
         .await
@@ -1482,7 +1469,6 @@ async fn deleting_the_message_hides_its_attachments() {
             channel_id,
             "going away",
             vec![attachment],
-            owner.staging_dir(),
             1_100,
         )
         .await
@@ -1542,7 +1528,6 @@ async fn a_tombstoned_message_drops_its_chips_and_references() {
             channel_id,
             "going away",
             vec![attachment],
-            owner.staging_dir(),
             1_100,
         )
         .await
@@ -1663,7 +1648,6 @@ async fn staged_attachments_commit_into_a_message_that_opens() {
             room_id,
             channel_id,
             vec![first, second],
-            owner.staging_dir(),
             1_100,
         )
         .await
@@ -1749,7 +1733,6 @@ async fn commit_after_another_message_in_the_same_lane_chains_after_it() {
             room_id,
             channel_id,
             vec![attachment],
-            owner.staging_dir(),
             1_100,
         )
         .await
@@ -1832,7 +1815,6 @@ async fn commit_after_the_channel_epoch_rotated_is_refused() {
             room_id,
             channel_id,
             vec![attachment],
-            owner.staging_dir(),
             1_100,
         )
         .await
@@ -2121,7 +2103,6 @@ async fn a_signed_message_edit_cannot_change_attachment_save_metadata() {
             channel_id,
             "source file",
             vec![attachment],
-            owner.staging_dir(),
             1100,
         )
         .await
@@ -2221,7 +2202,6 @@ async fn a_signed_message_edit_cannot_underreport_reference_sizes_or_the_immutab
             channel_id,
             "file",
             vec![file],
-            owner.staging_dir(),
             1100,
         )
         .await
@@ -2413,7 +2393,6 @@ async fn editing_a_message_keeps_its_attachments() {
             channel_id,
             "before",
             vec![attachment],
-            owner.staging_dir(),
             1_100,
         )
         .await
@@ -2496,7 +2475,6 @@ async fn a_stored_text_only_edit_still_shows_the_creates_attachments() {
             channel_id,
             "",
             vec![attachment],
-            owner.staging_dir(),
             1_100,
         )
         .await
@@ -2739,7 +2717,6 @@ async fn fetch_revalidates_the_message_after_the_real_content_guard() {
                 "text/plain",
                 b"reviewed file",
             )],
-            owner.staging_dir(),
             1100,
         )
         .await
@@ -2896,7 +2873,6 @@ async fn automatic_fetch_refuses_an_underreported_large_origin_before_local_avai
                 "application/octet-stream",
                 &bytes,
             )],
-            owner.staging_dir(),
             1100,
         )
         .await
@@ -3078,7 +3054,6 @@ async fn cached_mirror_proof_case(shared: bool) {
                 "text/plain",
                 b"actual complete attachment",
             )],
-            owner.staging_dir(),
             1100,
         )
         .await
@@ -3161,7 +3136,6 @@ async fn cached_mirror_proof_cannot_promote_after_real_message_delete_or_setting
                     "text/plain",
                     b"standing bytes",
                 )],
-                owner.staging_dir(),
                 1100,
             )
             .await
@@ -3254,7 +3228,6 @@ async fn cached_mirror_missing_local_bytes_never_become_custody_from_metadata() 
                 "text/plain",
                 b"not present in empty store",
             )],
-            owner.staging_dir(),
             1100,
         )
         .await
@@ -3329,7 +3302,6 @@ async fn cached_mirror_rejects_a_discovery_binding_different_from_original_signe
                 "text/plain",
                 b"signed exact bytes",
             )],
-            owner.staging_dir(),
             1100,
         )
         .await
@@ -3388,7 +3360,6 @@ async fn cached_mirror_final_identity_guard_refuses_removed_live_identity_marker
                 "text/plain",
                 b"pinned before identity change",
             )],
-            owner.staging_dir(),
             1100,
         )
         .await
@@ -3476,7 +3447,6 @@ async fn cached_runtime_pages_real_references_and_joins_on_off_without_removing_
                     "text/plain",
                     &[index as u8],
                 )],
-                owner.staging_dir(),
                 1100 + index,
             )
             .await
@@ -3604,7 +3574,6 @@ async fn cached_runtime_off_waits_for_actual_pinned_job_and_prevents_stale_promo
                 "text/plain",
                 b"actual pinned bytes",
             )],
-            owner.staging_dir(),
             1100,
         )
         .await
@@ -3695,7 +3664,6 @@ async fn cached_runtime_unknown_preferences_preserve_prior_good_until_explicit_e
                 "text/plain",
                 b"prior protected bytes",
             )],
-            owner.staging_dir(),
             1100,
         )
         .await
@@ -3815,7 +3783,6 @@ async fn dropped_cached_runtime_keeps_registration_until_the_actual_pinned_job_e
                 "text/plain",
                 b"job pin lifetime",
             )],
-            owner.staging_dir(),
             1100,
         )
         .await
@@ -3901,7 +3868,6 @@ async fn cached_runtime_missing_derived_reference_preserves_enabled_prior_good()
                 "text/plain",
                 b"must stay mirror protected",
             )],
-            owner.staging_dir(),
             1100,
         )
         .await
@@ -4016,7 +3982,6 @@ async fn cached_runtime_completes_under_steady_activity_without_decrypting_promo
                     "text/plain",
                     &[index as u8; 32],
                 )],
-                owner.staging_dir(),
                 1100 + index as u64,
             )
             .await
@@ -4113,17 +4078,10 @@ async fn unsigned_stage_failure_and_abandonment_release_full_size_holds_before_r
         "application/octet-stream",
         &vec![18; 256 * 1024],
     );
-    let old_path = second.source_path.clone();
-    let saved_path = old_path.with_extension("held");
-    let hook = super::attachment_authoring::set_stage_hook(Box::new({
-        let old_path = old_path.clone();
-        let saved_path = saved_path.clone();
-        move |count| {
-            if count == 1 {
-                std::fs::rename(&old_path, &saved_path).unwrap();
-            }
-        }
-    }));
+    // Fail after the first attachment is imported. A source-file race would
+    // depend on how the concurrent encryption tasks are scheduled, while this
+    // exercises the same release of the earlier temporary hold every time.
+    let hook = super::attachment_authoring::set_stage_hook(Box::new(|count| count == 1));
     let result = owner
         .app
         .scoped_rooms()
@@ -4133,7 +4091,6 @@ async fn unsigned_stage_failure_and_abandonment_release_full_size_holds_before_r
             room,
             channel,
             vec![first.clone(), second.clone()],
-            owner.staging_dir(),
             1100,
         )
         .await;
@@ -4147,7 +4104,6 @@ async fn unsigned_stage_failure_and_abandonment_release_full_size_holds_before_r
         "{result:?}"
     );
     drop(hook);
-    std::fs::rename(saved_path, old_path).unwrap();
     assert!(
         owner
             .app
@@ -4191,7 +4147,6 @@ async fn unsigned_stage_failure_and_abandonment_release_full_size_holds_before_r
             room,
             channel,
             vec![first.clone()],
-            owner.staging_dir(),
             1200,
         )
         .await
@@ -4217,7 +4172,6 @@ async fn unsigned_stage_failure_and_abandonment_release_full_size_holds_before_r
             channel,
             "retry",
             vec![first, second],
-            owner.staging_dir(),
             1300,
         )
         .await
@@ -4326,7 +4280,6 @@ async fn later_origin_failure_preserves_first_committed_origin_only_and_retry_cu
             room,
             channel,
             vec![first.clone(), second.clone()],
-            owner.staging_dir(),
             1100,
         )
         .await
@@ -4381,7 +4334,6 @@ async fn later_origin_failure_preserves_first_committed_origin_only_and_retry_cu
             channel,
             "retry",
             vec![first, second],
-            owner.staging_dir(),
             1300,
         )
         .await
@@ -4415,7 +4367,6 @@ async fn origin_custody_duplicate_foreign_identity_and_stale_governance_cannot_c
                 "application/octet-stream",
                 b"exact original bytes",
             )],
-            owner.staging_dir(),
             1100,
         )
         .await

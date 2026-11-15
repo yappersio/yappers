@@ -1,12 +1,13 @@
 use super::*;
 
-closed_u16_registry!(
+open_u16_registry!(
     /// Immutable product category, required in the signed identity preimage.
+    /// Open: a later kind reads as unknown, so its genesis is "update the app",
+    /// not a malformed operation.
     SpaceKind {
         SPACE = 1,
         GROUP = 2,
     }
-    error: RoomScopedControlShapeError = |code| RoomScopedControlShapeError::UnknownKind(code)
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +121,11 @@ impl RoomScopedGenesisIdBody {
         None
     }
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if !self.space_kind.is_known() {
+            return Err(RoomScopedControlShapeError::UnknownKind(
+                self.space_kind.code(),
+            ));
+        }
         match (self.space_kind, self.group_channels) {
             (SpaceKind::SPACE, None) => {}
             (SpaceKind::GROUP, Some(slots))

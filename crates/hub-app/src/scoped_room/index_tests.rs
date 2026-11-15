@@ -3678,7 +3678,6 @@ async fn attachment_permission_preflight_precedes_epoch_signing_and_actual_encry
                 room,
                 channel,
                 vec![outgoing()],
-                staging.path(),
                 1_210
             )
             .await,
@@ -3746,7 +3745,6 @@ async fn attachment_permission_preflight_precedes_epoch_signing_and_actual_encry
                 room,
                 channel,
                 vec![outgoing()],
-                staging.path(),
                 1_230
             )
             .await

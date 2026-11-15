@@ -21,7 +21,6 @@ fn all_governance_tables_invalidate_own_stamp_but_not_known_foreign_room() {
         T::GovFrontiers,
         T::GovChains,
         T::GovCheckpoints,
-        T::GovMemberCounts,
         T::GovAttestations,
         T::GovStubs,
     ] {

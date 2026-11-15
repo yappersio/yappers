@@ -174,6 +174,9 @@ pub struct LiveAudioSession<A> {
     control: Option<HubBiStream>,
     transcript: AudioSessionTranscript,
     authorization: A,
+    /// Holds files to the call share of the relay budget while this call or
+    /// voice session lives.
+    _audio_budget: crate::RelayAudioSessionClaim,
 }
 
 impl<A> fmt::Debug for LiveAudioSession<A> {
@@ -194,6 +197,7 @@ impl<A> LiveAudioSession<A> {
             control: Some(established.control),
             transcript: established.transcript,
             authorization: established.authorization,
+            _audio_budget: crate::RelayBudget::global().enter_audio_session(),
         }
     }
 

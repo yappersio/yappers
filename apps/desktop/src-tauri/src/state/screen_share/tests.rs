@@ -810,3 +810,19 @@ async fn stale_completions_and_retired_cancellation_preserve_newer_frames_and_ac
         assert!(lock(&state.screen_share.watch).is_empty());
     }
 }
+
+/// An app lock never keeps showing the user's screen: the webview's share
+/// slot goes, and a frame pushed after the lock is stale.
+#[tokio::test]
+async fn a_lock_ends_a_webview_share_and_its_frames_go_stale() {
+    let (_directory, state) = open_state();
+    hold_share(&state, 5);
+    state.screen_share_lock_stop().await;
+    assert!(lock(&state.screen_share.share).is_none());
+    assert_eq!(
+        state
+            .screen_share_push_frame(&frame_message(5, 1, true, b"frame"))
+            .unwrap(),
+        PushOutcomeDto::Stale
+    );
+}

@@ -7,7 +7,7 @@ use std::{
 
 use hub_core::{
     bounded::BoundedBytes,
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::encode_canonical_body,
     friend::{
         FRIEND_DECISION_CONTENT_TYPE, FriendDecisionBody, FriendDecisionPayload, FriendDisplayName,
         FriendRequestBody,
@@ -33,10 +33,7 @@ use hub_crypto::{
     seal_outbox_payload, verify_hub_card,
 };
 use hub_store::{OutboxDelivery, OutboxStoreError, SenderSelector};
-use hub_viewbase::{
-    RelationshipLaneInput, RelationshipLaneQuarantine, RelationshipLaneSelector,
-    reduce_relationship_lane,
-};
+use hub_viewbase::{RelationshipLaneInput, RelationshipLaneSelector, reduce_relationship_lane};
 
 use crate::{
     HubApp, LocalManifestAuthority, RebuildAccountViewError,
@@ -61,8 +58,11 @@ mod end;
 mod enqueue;
 mod helpers;
 mod types;
-pub(crate) use helpers::standing_friendships;
 use helpers::*;
+pub(crate) use helpers::{
+    relationship_heads_by_peer, standing_friendships, standing_friendships_for_peers,
+    standing_friendships_in_view,
+};
 pub use types::*;
 
 /// One friend decision [`FriendRequestAuthoring::enqueue_decision`] authors:

@@ -82,6 +82,34 @@ fn parsing_normalizes_as_crockford_reads() {
     );
 }
 
+/// PM-3: the syntax check answers without the memory-hard record root, and
+/// a parsed code's root is kept for the next parse of the same text; another
+/// text pays once more.
+#[test]
+fn code_syntax_checks_without_the_record_root_and_parses_are_cached() {
+    reset_record_root_cache_for_test();
+    assert!(ShortCode::is_code_text("4XH2K-9MQ7R"));
+    assert!(ShortCode::is_code_text(" 4xh2k 9mq7r "));
+    for bad in ["", "7K2P-9QXM", "4XH2K9MQ7U", "4XH2K_9MQ7R"] {
+        assert!(!ShortCode::is_code_text(bad), "{bad}");
+    }
+    assert_eq!(
+        record_root_computations_for_test(),
+        0,
+        "the syntax check computes no record root"
+    );
+    let first = ShortCode::parse("4XH2K-9MQ7R").unwrap();
+    assert_eq!(record_root_computations_for_test(), 1);
+    assert_eq!(ShortCode::parse("4xh2k 9mq7r").unwrap(), first);
+    assert_eq!(
+        record_root_computations_for_test(),
+        1,
+        "the same normalized text reuses its root"
+    );
+    ShortCode::parse("4XH2K-9MQ7S").unwrap();
+    assert_eq!(record_root_computations_for_test(), 2);
+}
+
 /// The code is the publisher key's fingerprint: the same key, secret and
 /// expiry day always make it, and it parses back; another key, secret or
 /// day makes another code.

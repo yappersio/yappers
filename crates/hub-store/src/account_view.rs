@@ -18,10 +18,7 @@ use hub_core::{
         derive_peer_governance_evidence_set_hash,
     },
     relationship_publication::{RelationshipPublication, RelationshipPublicationState},
-    relationship_store::{
-        RelationshipPeerHold, RelationshipQuarantineFrontier, RelationshipSelectorQuarantine,
-        StoredRelationshipLaneQuarantine,
-    },
+    relationship_store::RelationshipPeerHold,
     sender_authority::ArtifactSubject,
     wire::{ContactState, SyncDocumentDescriptorKind},
 };
@@ -37,7 +34,7 @@ use crate::{
     DocumentHead, DocumentStoreError, GovernanceStoreError, ManifestStoreError,
     RelationshipStoreError, SourceHead, SourceSelector, SourceStoreError, Store, StoreError,
     documents, governance, manifest, peer_governance,
-    relationship::{keys, quarantine, reservation},
+    relationship::{keys, reservation},
     schema, source_log,
 };
 
@@ -214,6 +211,9 @@ pub struct UntrustedAccountViewEvidence {
     growth_only: bool,
     prepared_cas: Option<prepared_cas::PreparedAccountEvidenceCas>,
     account_id: AccountId,
+    /// Rule G (AP-5): the sticky account-core generation this device applied or was seeded with;
+    /// one when it has none.
+    anchor_generation: u32,
     publication: Option<RelationshipPublication>,
     governance_frontier: Vec<GovernanceOpId>,
     governance: Vec<GovernanceEnvelope>,
@@ -221,9 +221,6 @@ pub struct UntrustedAccountViewEvidence {
     manifests: Vec<DeviceManifest>,
     documents: Vec<AccountViewDocumentEvidence>,
     origin_descriptors: Vec<hub_core::governance::DocumentIdBody>,
-    quarantine_frontier: RelationshipQuarantineFrontier,
-    lane_quarantine: Vec<StoredRelationshipLaneQuarantine>,
-    selector_quarantine: Vec<RelationshipSelectorQuarantine>,
     peer_governance: Vec<AccountViewPeerGovernanceEvidence>,
     reservations: Vec<AccountViewRelationshipReservation>,
 }
@@ -234,6 +231,10 @@ impl UntrustedAccountViewEvidence {
     }
     pub fn account_id(&self) -> AccountId {
         self.account_id
+    }
+    /// Rule G (AP-5): the sticky account-core generation this device applied or was seeded with.
+    pub fn anchor_generation(&self) -> u32 {
+        self.anchor_generation
     }
     pub fn publication(&self) -> Option<&RelationshipPublication> {
         self.publication.as_ref()
@@ -257,15 +258,6 @@ impl UntrustedAccountViewEvidence {
     /// These rows carry no signature or acceptance authority.
     pub fn origin_descriptors(&self) -> &[hub_core::governance::DocumentIdBody] {
         &self.origin_descriptors
-    }
-    pub fn quarantine_frontier(&self) -> &RelationshipQuarantineFrontier {
-        &self.quarantine_frontier
-    }
-    pub fn lane_quarantine(&self) -> &[StoredRelationshipLaneQuarantine] {
-        &self.lane_quarantine
-    }
-    pub fn selector_quarantine(&self) -> &[RelationshipSelectorQuarantine] {
-        &self.selector_quarantine
     }
     pub fn peer_governance(&self) -> &[AccountViewPeerGovernanceEvidence] {
         &self.peer_governance
@@ -358,7 +350,6 @@ impl UntrustedAccountViewEvidence {
             || projected_peer_frontier.peer_account != peer_account
             || checkpoint.account_id != self.account_id
             || checkpoint.frontier.account_id != self.account_id
-            || checkpoint.frontier.quarantine != self.quarantine_frontier
             || validated.evidence_token() != self.evidence_token
             || checkpoint.validate_integrity().is_err()
             || validate_checkpoint_candidate_shape(checkpoint, &self).is_err()
@@ -560,6 +551,7 @@ fn derive_revoke_target_head(
         &manifests,
         &documents,
         &rotations,
+        evidence.anchor_generation(),
     )
     .into_parts()
     .1;
@@ -786,6 +778,38 @@ impl<'store> AccountViewRepository<'store> {
     pub fn evidence_revision(&self, account_id: AccountId) -> Result<u64, StoreError> {
         let read = self.store.database().begin_read()?;
         crate::account_evidence::revision_in_read(&read, account_id)
+    }
+
+    /// Rule G (AP-5): the sticky account-core generation this device applied or was seeded with;
+    /// one when the account has no row.
+    pub fn anchor_generation(
+        &self,
+        account_id: AccountId,
+    ) -> Result<u32, AccountViewCheckpointStoreError> {
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::ACCOUNT_CORE_ANCHORS)?;
+        let Some(value) = table.get(account_id.as_bytes().as_slice())? else {
+            return Ok(1);
+        };
+        let bytes: [u8; 4] = value.value().try_into().map_err(|_| {
+            AccountViewCheckpointStoreError::Store(StoreError::Corrupt(
+                "account core anchor is not a generation",
+            ))
+        })?;
+        Ok(u32::from_be_bytes(bytes).max(1))
+    }
+
+    /// Rule G (AP-5): records a generation this device applied or was seeded with. The anchor
+    /// only rises, and a publication never removes it.
+    pub fn seed_core_anchor(
+        &self,
+        account_id: AccountId,
+        generation: u32,
+    ) -> Result<(), AccountViewCheckpointStoreError> {
+        let write = crate::durable_write(&self.store.database())?;
+        raise_core_anchor_in_write(&write, account_id, generation)?;
+        write.commit()?;
+        Ok(())
     }
 
     /// Compare exact process publication provenance and durable currentness
@@ -1137,12 +1161,6 @@ impl<'store> AccountViewRepository<'store> {
                 reservation::encode(&target_reservation)?.as_slice(),
             )?;
 
-        let next_quarantine =
-            quarantine::advance_frontier(&write, candidate.quarantine_frontier.clone())?;
-        if next_quarantine != checkpoint.frontier.quarantine {
-            return Err(AccountViewCheckpointStoreError::CandidateMismatch);
-        }
-
         let mut account_usage =
             crate::relationship::read_account_usage(&write, candidate.account_id)?;
         let mut directory_usage = crate::relationship::read_directory_usage(&write)?;
@@ -1221,7 +1239,6 @@ impl<'store> AccountViewRepository<'store> {
         if checkpoint.account_id != candidate.account_id
             || checkpoint.frontier.account_id != candidate.account_id
             || checkpoint.snapshot.id_body.account_id != candidate.account_id
-            || checkpoint.frontier.quarantine != candidate.quarantine_frontier
             || validated.evidence_token() != candidate.evidence_token
         {
             return Err(AccountViewCheckpointStoreError::CandidateMismatch);
@@ -1250,6 +1267,9 @@ impl<'store> AccountViewRepository<'store> {
             candidate.account_id.as_bytes().as_slice(),
             checkpoint_bytes.as_slice(),
         )?;
+        if let Some(generation) = validated.anchor_generation() {
+            raise_core_anchor_in_write(&write, candidate.account_id, generation)?;
+        }
         crate::account_blocks::replace_in_write(&write, candidate.account_id, validated.blocks())?;
         crate::account_blocks::record_intervals_in_write(
             &write,
@@ -1290,7 +1310,6 @@ impl<'store> AccountViewRepository<'store> {
         if checkpoint.account_id != candidate.account_id
             || checkpoint.frontier.account_id != candidate.account_id
             || checkpoint.snapshot.id_body.account_id != candidate.account_id
-            || checkpoint.frontier.quarantine != candidate.quarantine_frontier
             || validated.evidence_token() != candidate.evidence_token
         {
             return Err(AccountViewCheckpointStoreError::CandidateMismatch);
@@ -1442,6 +1461,28 @@ fn check_evidence_oracle(store: &Store, read: &redb::ReadTransaction, account_id
     );
 }
 
+/// Rule G (AP-5): `new = max(stored, generation)`, never lowered or removed.
+pub(crate) fn raise_core_anchor_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    generation: u32,
+) -> Result<(), StoreError> {
+    let mut table = write.open_table(schema::ACCOUNT_CORE_ANCHORS)?;
+    let stored = table
+        .get(account_id.as_bytes().as_slice())?
+        .and_then(|value| <[u8; 4]>::try_from(value.value()).ok())
+        .map(u32::from_be_bytes)
+        .unwrap_or(1);
+    let raised = stored.max(generation);
+    if table.get(account_id.as_bytes().as_slice())?.is_none() || raised > stored {
+        table.insert(
+            account_id.as_bytes().as_slice(),
+            raised.to_be_bytes().as_slice(),
+        )?;
+    }
+    Ok(())
+}
+
 fn load_evidence_in_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,
@@ -1460,6 +1501,13 @@ fn load_evidence_in_read_inner(
     sync_peer: Option<AccountId>,
     growth_only: bool,
 ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
+    let anchor_generation = read
+        .open_table(schema::ACCOUNT_CORE_ANCHORS)?
+        .get(account_id.as_bytes().as_slice())?
+        .and_then(|value| <[u8; 4]>::try_from(value.value()).ok())
+        .map(u32::from_be_bytes)
+        .unwrap_or(1)
+        .max(1);
     let governance = governance::snapshot_in_read(read, account_id)?;
     let sources = source_log::account_snapshot_in_read(read, account_id)?
         .into_iter()
@@ -1481,7 +1529,6 @@ fn load_evidence_in_read_inner(
         })
         .collect::<Vec<_>>();
     let origin_descriptors = documents::origins::snapshot_in_read(read, account_id)?;
-    let quarantine = quarantine::account_snapshot_in_read(read, account_id)?;
     let reservations = reservation::account_snapshot_in_read(read, account_id)?
         .into_iter()
         .map(|reservation| AccountViewRelationshipReservation {
@@ -1547,6 +1594,7 @@ fn load_evidence_in_read_inner(
         growth_only,
         prepared_cas: Some(prepared_cas),
         account_id,
+        anchor_generation,
         publication,
         governance_frontier: governance.frontier,
         governance: governance.operations,
@@ -1554,9 +1602,6 @@ fn load_evidence_in_read_inner(
         manifests,
         documents,
         origin_descriptors,
-        quarantine_frontier: quarantine.frontier,
-        lane_quarantine: quarantine.lanes,
-        selector_quarantine: quarantine.selectors,
         peer_governance,
         reservations,
     })
@@ -2044,15 +2089,6 @@ fn derive_evidence_token(
         }
         hasher.update(blake3::hash(&document.bytes).as_bytes());
     }
-    hash_canonical(&mut hasher, &evidence.quarantine_frontier)?;
-    hash_len(&mut hasher, evidence.lane_quarantine.len());
-    for lane in &evidence.lane_quarantine {
-        hash_canonical(&mut hasher, lane)?;
-    }
-    hash_len(&mut hasher, evidence.selector_quarantine.len());
-    for selector in &evidence.selector_quarantine {
-        hash_canonical(&mut hasher, selector)?;
-    }
     hash_len(&mut hasher, evidence.peer_governance.len());
     for peer in &evidence.peer_governance {
         hash_peer_governance(&mut hasher, peer)?;
@@ -2488,7 +2524,6 @@ mod audit_tests {
         bounded::BoundedVec,
         governance::{GovernanceEnvelope, GovernanceRefs},
         ids::{AccountId, IrohEndpointId},
-        relationship_store::RelationshipQuarantineFrontier,
         view::SpaceDirectoryViews,
         wire::WireVersion,
     };
@@ -2554,7 +2589,6 @@ mod audit_tests {
                     account_id: account,
                     governance_heads: AccountGovernanceHeads::new(governance_heads).unwrap(),
                     source_heads: BoundedVec::new(Vec::new()).unwrap(),
-                    quarantine: RelationshipQuarantineFrontier::empty(account).unwrap(),
                     documents: BoundedVec::new(Vec::new()).unwrap(),
                     peer_governance: AccountPeerGovernanceFrontiers::new(Vec::new()).unwrap(),
                 },

@@ -21,14 +21,12 @@ export const recoveryMessages: MessageCatalog["recovery"] = {
   startupDiskFullTitle: "Disk dolu",
   startupDiskFullDetail: "Biraz yer açıp tekrar dene. Hiçbir şey değişmedi.",
   startupCorruptTitle: "Verilerin bozuk",
-  startupCorruptDetail:
-    "Tekrar dene. Sürerse sıfırdan başla ve kurtarma kelimelerini kullan.",
+  startupCorruptDetail: "Tekrar dene. Sürerse verilerini kurtar.",
   startupPairingTitle: "Eşleştirmeye devam edilemedi",
   startupPairingDetail:
     "Yarım kalan eşleştirme okunamadı. Tekrar dene ya da günlükleri kaydet.",
   startupOpenTitle: "Yappers verilerini açamadı",
-  startupOpenDetail:
-    "Tekrar dene. Sürerse sıfırdan başla ve kurtarma kelimelerini kullan.",
+  startupOpenDetail: "Tekrar dene. Sürerse verilerini kurtar.",
   startupKeystoreTitle: "Anahtarlığını aç",
   startupKeystoreDetail:
     "Sistem anahtarlığı reddettiği ya da kullanılamadığı için Yappers cihaz anahtarını okuyamıyor. Anahtarlığı aç (Android'de keystore kurulumunu tamamla), sonra tekrar dene.",
@@ -49,6 +47,15 @@ export const recoveryMessages: MessageCatalog["recovery"] = {
   startupFreshFailedTitle: "Verilerin taşınamadı",
   startupFreshFailedDetail:
     "Veri klasörü kenara taşınamadı; hiçbir şey değişmedi. Klasörü kullanan uygulamaları kapatıp tekrar dene.",
+  recoverData: "Verileri kurtar",
+  recoverDataDetail:
+    "Bozuk verileri kenara alır, temiz başlar ve okunabilenleri geri getiririz. Hiçbir şey silinmez.",
+  recoverNewerConfirmTitle: "Daha yeni sürümün verileri kurtarılsın mı?",
+  recoverNewerConfirmDetail:
+    "Bu veriler daha yeni bir Yappers tarafından yazıldı. Kurtarma verileri kenara taşır; hiçbir şey silinmez. Bu sürüm yalnızca okuyabildiklerini geri getirir. Uygulamayı güncellemek daha iyi bir seçim.",
+  recoverNewerConfirm: "Kenara taşı ve kurtar",
+  recoverDataFailed: (code: string): string =>
+    commandErrorMessage("tr", code, "recovery.recoverDataFailed"),
   freshStart: "Sıfırdan başla",
   freshStartTitle: "Veriler kenara taşınsın mı?",
   freshStartDetail:

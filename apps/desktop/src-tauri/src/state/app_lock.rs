@@ -443,7 +443,13 @@ impl DesktopState {
 /// An app password as a command takes it: not empty and at most
 /// [`MAX_APP_PASSWORD_BYTES`]. Used as typed, without normalization.
 pub(super) fn app_password_input(value: String) -> Result<VaultPassword, DesktopStateError> {
-    let mut value = Zeroizing::new(value);
+    app_password_input_zeroizing(Zeroizing::new(value))
+}
+
+/// The same check for a password already held in a zeroizing string.
+pub(super) fn app_password_input_zeroizing(
+    mut value: Zeroizing<String>,
+) -> Result<VaultPassword, DesktopStateError> {
     if value.is_empty() {
         return Err(DesktopStateError::AppLock(AppLockErrorKind::PasswordEmpty));
     }

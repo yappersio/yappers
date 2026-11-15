@@ -5,7 +5,10 @@ use super::*;
 use crate::push::gateway::{BatchError, WakeSink};
 use hub_core::{
     bounded::BoundedBytes,
-    push::{PushGatewayKeyId, PushWake, PushWakeClass, PushWakeResult, SealedPushRegistration},
+    push::{
+        PushGatewayKeyId, PushWake, PushWakeClass, PushWakeResult,
+        SEALED_PUSH_REGISTRATION_CIPHERTEXT_BYTES, SealedPushRegistration,
+    },
     wire::WireVersion,
 };
 use std::{
@@ -55,7 +58,11 @@ async fn ten_thousand_wakes_reach_the_fake_gateway_before_the_original_deadline(
                             version: WireVersion::new(),
                             gateway_key_id: PushGatewayKeyId([4; 8]),
                             hpke_enc: enc,
-                            ciphertext: BoundedBytes::new(vec![6; 272]).unwrap(),
+                            ciphertext: BoundedBytes::new(vec![
+                                6;
+                                SEALED_PUSH_REGISTRATION_CIPHERTEXT_BYTES
+                            ])
+                            .unwrap(),
                             ext: Default::default(),
                         },
                     },

@@ -1,0 +1,13 @@
+# DM call signals on the live-audio control stream.
+# A known signal is one byte; a later signal is a code at or above 0x80,
+# a postcard varint body length and that many bytes, which this build skips.
+ringing=01
+busy=02
+accept=03
+decline=04
+connect=05
+cancel=06
+answered_elsewhere=07
+unknown-low=7f
+extension-header=80
+extension-body=80 03 aa bb cc

@@ -210,7 +210,7 @@ pub fn install(app: &mut App) -> tauri::Result<()> {
 }
 
 fn spawn_reveal_watchdog(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
+    crate::crash_capture::spawn_logged(async move {
         let latch = app.state::<RevealLatch>();
         let coordinator = app.state::<QuitCoordinator>();
         if !latch.watchdog(&coordinator).await {
@@ -402,7 +402,7 @@ pub(crate) fn spawn_dormancy_watch(app: AppHandle) {
             state.subscribe_group_calls(),
         )
     };
-    tauri::async_runtime::spawn(async move {
+    crate::crash_capture::spawn_logged(async move {
         loop {
             tokio::select! {
                 changed = call.changed() => if changed.is_err() { return; },
@@ -493,7 +493,7 @@ fn request_quit(app: &AppHandle) {
         return;
     }
     let app = app.clone();
-    tauri::async_runtime::spawn(async move {
+    crate::crash_capture::spawn_logged(async move {
         let outcome = finish_shutdown(
             &app.state::<QuitCoordinator>(),
             QUIT_SHUTDOWN_TIMEOUT,
@@ -587,7 +587,7 @@ mod tests {
                 < ready.find("spawn_startup_open(app.clone())").unwrap()
         );
         assert_eq!(worker.matches("startup.open().await").count(), 1);
-        assert!(worker.contains("tauri::async_runtime::spawn(async move"));
+        assert!(worker.contains("crash_capture::spawn_logged(async move"));
         assert!(
             worker.find("startup.open().await").unwrap()
                 < worker.find("startup.start_services_once(&app)").unwrap()

@@ -12,7 +12,6 @@ use hub_core::{
         PeerGovernanceEvidenceSetHashBody, PeerGovernanceFrontier,
         derive_peer_governance_evidence_set_hash,
     },
-    relationship_store::RelationshipQuarantineFrontier,
     view::{
         ContactView, RelationshipEventProvenance, RelationshipFreezeGovernanceIds,
         RelationshipGovernanceHeads, SpaceDirectoryViews, TrustedSourceHeads,
@@ -159,7 +158,6 @@ fn relationship_view(
             )
             .unwrap(),
             source_heads: TrustedSourceHeads::new(Vec::new()).unwrap(),
-            quarantine: RelationshipQuarantineFrontier::empty(local_account).unwrap(),
             documents: AccountDocumentFrontiers::new(vec![AccountDocumentFrontier {
                 document_id,
                 descriptor,

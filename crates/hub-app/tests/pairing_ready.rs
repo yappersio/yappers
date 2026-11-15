@@ -1083,7 +1083,7 @@ impl Fixture {
                 route_hash: derive_manifest_refresh_route_hash(&route_card).unwrap(),
                 record_count: governance.len() as u64,
             },
-            envelopes: governance,
+            envelopes: hub_core::bounded::BoundedVec::new(governance).unwrap(),
             route_card,
         };
         (target, refresh)

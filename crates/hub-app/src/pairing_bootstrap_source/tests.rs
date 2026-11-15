@@ -461,7 +461,8 @@ async fn authorization_builds_exact_bundle_hints_and_complete_signed_pages() {
         .unwrap();
     }
     let assembled = assemble_account_governance_pages(&signed_request, &pages).unwrap();
-    let complete = validate_complete_governance(account_id, &assembled.envelopes).unwrap();
+    let complete =
+        validate_complete_governance(account_id, assembled.envelopes.as_slice()).unwrap();
     assert_eq!(
         complete.authority_snapshot().unwrap().manifest(),
         authorization.manifest()

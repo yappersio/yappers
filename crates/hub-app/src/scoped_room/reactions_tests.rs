@@ -1535,8 +1535,6 @@ async fn send_attachment(
         file_name: ContentFileName::new("file.bin".to_owned()).expect("file name"),
         media_type: ContentType::new("application/octet-stream".to_owned()).expect("media type"),
     };
-    let staging = dir.join("staging");
-    std::fs::create_dir_all(&staging).expect("create the staging directory");
     let sent = owner
         .app
         .scoped_rooms()
@@ -1547,7 +1545,6 @@ async fn send_attachment(
             channel_id,
             "with a file",
             vec![attachment],
-            &staging,
             now_ms,
         )
         .await
@@ -2092,6 +2089,129 @@ fn a_fold_matches_the_local_accounts_current_name() {
             .count(),
         1,
         "the new name is mentioned"
+    );
+}
+/// PM-1: a message naming a role the local account holds raises the
+/// channel's mention flag, so the watcher reads it, and files no `Mentions`
+/// row: the mention list keeps its meaning.
+#[test]
+fn a_role_mention_raises_the_channels_mention_flag_without_a_mention_row() {
+    let owner = TestAccount::create("pm1-role-owner");
+    let member = TestAccount::create("pm1-role-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
+    let moderators = owner
+        .app
+        .scoped_rooms()
+        .define_role(
+            owner.device(),
+            room_id,
+            "Moderators",
+            hub_core::room_permissions::RoomPermissions::KICK,
+            Default::default(),
+            1_100,
+        )
+        .expect("define the role");
+    owner
+        .app
+        .scoped_rooms()
+        .assign_role(
+            owner.device(),
+            room_id,
+            moderators,
+            member.account_id(),
+            1_110,
+        )
+        .expect("assign the role");
+    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+    send(&owner, room_id, channel_id, "@Moderators please", 1_200);
+    catch_up(&owner, &member, room_id, channel_id);
+
+    let chunk = member
+        .app
+        .scoped_rooms()
+        .run_decrypt_chunk(member.device(), room_id)
+        .expect("run a worker transaction");
+    assert!(
+        chunk.mentioned.contains(&channel_id),
+        "the channel is in the mentioned set"
+    );
+    let mut invalidations = member.app.subscribe_state_invalidations();
+    derived::publish_channels(&member.app, room_id, &chunk.channels, &chunk.mentioned);
+    let mut flagged = false;
+    while let Ok(invalidation) = invalidations.try_recv() {
+        flagged |= invalidation.scopes.as_slice().contains(
+            &crate::StateInvalidationScope::SpaceChannelMention {
+                room_id,
+                channel_id,
+            },
+        );
+    }
+    assert!(flagged, "the invalidation names the mention");
+    let history = governance::state(&member.app, room_id)
+        .expect("read the member's governance")
+        .channel_history(member.account_id(), channel_id)
+        .expect("the member reads the channel");
+    assert_eq!(
+        member
+            .app
+            .scoped_rooms()
+            .unread_mentions(room_id, channel_id, member.account_id(), history)
+            .expect("count the mentions"),
+        (0, false),
+        "a role mention files no row"
+    );
+}
+
+/// PM-1: a message naming the local account's profile name still raises the
+/// flag and files its mention row.
+#[test]
+fn a_profile_name_mention_raises_the_flag() {
+    let owner = TestAccount::create("pm1-name-owner");
+    let member = TestAccount::create("pm1-name-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
+    member
+        .app
+        .profile_authoring()
+        .set(
+            member.device(),
+            crate::ProfileUpdate {
+                display_name: hub_core::domain::ProfileDisplayName::new("Deniz".to_owned())
+                    .expect("a display name"),
+                about: None,
+                status: None,
+                avatar: crate::ProfileAvatarUpdate::Keep,
+                banner: crate::ProfileBannerUpdate::Keep,
+            },
+            1_100,
+        )
+        .expect("rename the member");
+    member
+        .app
+        .rebuild_account_view(member.account_id())
+        .expect("rebuild the account view");
+    send(&owner, room_id, channel_id, "hello @Deniz", 1_200);
+    catch_up(&owner, &member, room_id, channel_id);
+    let chunk = member
+        .app
+        .scoped_rooms()
+        .run_decrypt_chunk(member.device(), room_id)
+        .expect("run a worker transaction");
+    assert!(
+        chunk.mentioned.contains(&channel_id),
+        "the channel is in the mentioned set"
+    );
+    let history = governance::state(&member.app, room_id)
+        .expect("read the member's governance")
+        .channel_history(member.account_id(), channel_id)
+        .expect("the member reads the channel");
+    assert_eq!(
+        member
+            .app
+            .scoped_rooms()
+            .unread_mentions(room_id, channel_id, member.account_id(), history)
+            .expect("count the mentions"),
+        (1, false),
+        "the profile name files its mention row"
     );
 }
 // ---------------------------------------------------------------------------

@@ -117,7 +117,7 @@ fn frozen_vectors() -> Vec<(&'static str, Vec<u8>)> {
 }
 
 fn event(
-    lane_seq: u16,
+    lane_seq: u32,
     previous_event_id: Option<RelationshipEventId>,
     created_at_ms: u64,
 ) -> SignedRelationshipEvent {
@@ -182,7 +182,7 @@ fn head(index: u32) -> RelationshipLaneHead {
         device_id: DeviceId::from_bytes(device),
         device_generation: 1,
         peer_account: AccountId::from_bytes([2; 32]),
-        lane_seq: u16::try_from(index % 64 + 1).unwrap(),
+        lane_seq: index % 64 + 1,
         event_id: RelationshipEventId::from_bytes(event),
     }
 }

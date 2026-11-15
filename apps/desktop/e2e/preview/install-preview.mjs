@@ -17,6 +17,7 @@ import { BASE_TIME_MS } from "./ids.mjs";
 import { createPairingBackend } from "./pairing-backend.mjs";
 import { createPendingSendsBackend } from "./pending-sends-backend.mjs";
 import { buildPreviewWorld } from "./scenarios.mjs";
+import { createSalvageBackend } from "./salvage-backend.mjs";
 import { createScopedBackend } from "./scoped-backend.mjs";
 import { installScreenShareFakes } from "./screen-share-page.mjs";
 
@@ -57,12 +58,13 @@ function isInstant(command) {
  * joined voice yet" moment (`ScenarioCatalogueEntry`'s own field). Answers
  * the route the scenario opens when the URL names none.
  */
-export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voiceIdle }) {
+export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voiceIdle, salvage: salvageWorld }) {
   if (!liveClock) anchorClock(BASE_TIME_MS);
   const world = buildPreviewWorld(scenario, {
     ...(delayMs === null ? {} : { delayMs }),
     crowd,
     voiceIdle,
+    salvage: salvageWorld,
   });
   // The restore step and the clock notice (#32/#34/#37): `?restore=`, `?unusedDevices=1`, `?clockOffset=`.
   const restoreParams = readRestoreParams(window.location.search);
@@ -101,6 +103,10 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
   const directMessages = createDirectMessageBackend(world, host, window.__HUB_TEST__);
   const pairing = createPairingBackend();
   const pendingSends = createPendingSendsBackend();
+  const salvage = createSalvageBackend(world);
+  if (world.salvage?.autoOffer === true) {
+    window.localStorage.setItem("hub.recovery.offer.v1", "pending");
+  }
   // The device's app password and lock (test round 1, T30); `?lock=` picks where it starts.
   const appLock = createAppLockBackend({
     emit: host.emit,
@@ -151,6 +157,7 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
       throw { code: startupError };
     }
     if (pendingSends.handles(command)) return pendingSends.invoke(command,args);
+    if (salvage.handles(command)) return salvage.invoke(command, args);
     if (world.delayMs > 0 && !isInstant(command)) {
       await new Promise((resolve) => window.setTimeout(resolve, world.delayMs));
     }
@@ -201,6 +208,6 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
   }
   // For poking at the preview from the devtools console, and for a
   // scenario's steps to pick a pairing script before starting one.
-  window.__HUB_PREVIEW__ = { scenario, backend: scoped, pairing, appLock, deadhand, restore };
+  window.__HUB_PREVIEW__ = { scenario, backend: scoped, pairing, appLock, deadhand, restore, salvage };
   return { defaultRoute: world.defaultRoute };
 }
