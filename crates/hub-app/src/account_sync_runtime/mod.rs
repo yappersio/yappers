@@ -212,6 +212,8 @@ pub enum AccountSyncTrigger {
 pub struct AccountSyncRuntimeSnapshot {
     pub trigger: AccountSyncTrigger,
     pub report: AccountSyncRuntimeReport,
+    /// When this pass finished, in Unix milliseconds.
+    pub completed_at_ms: u64,
 }
 
 pub struct AccountSyncRuntime {

@@ -664,6 +664,7 @@ async fn run_runtime(
                             snapshots.send_replace(Some(AccountSyncRuntimeSnapshot {
                                 trigger: completion.trigger,
                                 report: completion.report,
+                                completed_at_ms: hub_core::time::unix_now_ms_saturating(),
                             }));
                         }
                         resolve_route_waiters(
@@ -683,6 +684,7 @@ async fn run_runtime(
                                 snapshots.send_replace(Some(AccountSyncRuntimeSnapshot {
                                     trigger,
                                     report: runtime_task_failure_report(1),
+                                    completed_at_ms: hub_core::time::unix_now_ms_saturating(),
                                 }));
                             }
                             resolve_route_waiters(
@@ -711,6 +713,7 @@ async fn run_runtime(
                             snapshots.send_replace(Some(AccountSyncRuntimeSnapshot {
                                 trigger: AccountSyncTrigger::RecoveryCoalesced,
                                 report,
+                                completed_at_ms: hub_core::time::unix_now_ms_saturating(),
                             }));
                         }
                     }

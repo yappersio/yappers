@@ -755,6 +755,7 @@ impl DesktopState {
         let started = std::time::Instant::now();
         let files = lease.files.len();
         let bytes: u64 = lease.files.iter().map(|file| file.size_bytes).sum();
+        let upload = (!lease.files.is_empty()).then(|| self.sync_uploads.begin(bytes));
         tracing::info!(files, bytes, "scoped attachment send: preparing");
         // Held until the files are staged: photos go from their clean copies.
         let sources = super::outgoing_photos::outgoing_sources(
@@ -789,13 +790,16 @@ impl DesktopState {
             gate.enter().await;
         }
         let mut staged = match scoped
-            .stage_attachments(
+            .stage_attachments_with_progress(
                 device.signing_device(),
                 &blobs,
                 room_id,
                 channel_id,
                 outgoing,
                 now,
+                upload
+                    .as_ref()
+                    .map(super::sync_uploads::SyncUploadGuard::reporter),
             )
             .await
         {

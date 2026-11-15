@@ -214,6 +214,21 @@ impl Store {
         Ok(kept)
     }
 
+    /// How many unsent messages the owner keeps, without opening any intent:
+    /// the content-free count a status surface may show.
+    pub fn pending_send_count(&self, owner: PendingSendOwner) -> Result<usize, PendingSendError> {
+        validate_owner(owner)?;
+        let read = self.database().begin_read()?;
+        let rows = read.open_table(schema::PENDING_SENDS)?;
+        let (start, end) = seq_range(owner);
+        let mut count = 0;
+        for entry in rows.range(start.as_slice()..=end.as_slice())? {
+            entry?;
+            count += 1;
+        }
+        Ok(count)
+    }
+
     /// Records whether the owner's unsent `request_id` waits or failed, and
     /// why: whether the request is kept.
     pub fn mark_pending_send(

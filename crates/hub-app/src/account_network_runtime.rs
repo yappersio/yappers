@@ -926,6 +926,13 @@ impl AccountNetworkRuntime {
         *self.account_sync.subscribe().borrow()
     }
 
+    /// The mailbox's latest receive opportunity, without waking it.
+    pub fn mailbox_poll_snapshot(&self) -> Option<crate::MailboxPollRuntimeSnapshot> {
+        self.mailbox_poll
+            .as_ref()
+            .and_then(MailboxPollRuntime::snapshot)
+    }
+
     #[must_use]
     pub fn dm_history_snapshot(&self) -> crate::dm_history::DmHistoryRuntimeSnapshot {
         self.dm_history.snapshot()

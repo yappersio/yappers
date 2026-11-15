@@ -417,8 +417,8 @@ mod sync_trace;
 mod writer;
 
 pub use attachment_authoring::{
-    SCOPED_ATTACHMENT_MAX_FILE_BYTES, ScopedAttachmentPinRepair, ScopedOutgoingAttachment,
-    ScopedStagedAttachments, scoped_attachment_caption,
+    AttachmentUploadProgress, SCOPED_ATTACHMENT_MAX_FILE_BYTES, ScopedAttachmentPinRepair,
+    ScopedOutgoingAttachment, ScopedStagedAttachments, scoped_attachment_caption,
 };
 pub use attachment_export::{ScopedAttachmentExportOutcome, ScopedAttachmentInspection};
 pub use endpoint_hint::{ScopedEndpointHint, ScopedEndpointHintError};

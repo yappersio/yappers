@@ -59,8 +59,8 @@ use zeroize::Zeroizing;
 
 use crate::{
     AttachmentFetchIntent, AttachmentFetchIntentError, AttachmentFetchMetadata,
-    AttachmentFetchPhase, ContentContactError, ConversationAttachment, HubApp, MessageHistoryError,
-    StateInvalidationScope,
+    AttachmentFetchPhase, AttachmentUploadProgress, ContentContactError, ConversationAttachment,
+    HubApp, MessageHistoryError, StateInvalidationScope,
     attachment_fetch_deadline::{PERSIST_DEADLINE, PLAN_DEADLINE, transfer_deadline, within},
     content_blocking::BlockingContentTask,
     content_contact::require_accepted_contact,
@@ -278,13 +278,39 @@ pub async fn stage_direct_message_attachments(
     files: Vec<DirectMessageOutgoingAttachment>,
     now_ms: u64,
 ) -> Result<Vec<DirectMessageAttachment>, DirectMessageAttachmentError> {
+    stage_direct_message_attachments_with_progress(
+        app,
+        blobs,
+        device,
+        local_account,
+        peer_account_id,
+        files,
+        now_ms,
+        None,
+    )
+    .await
+}
+
+/// [`stage_direct_message_attachments`], reporting the plaintext bytes read
+/// for the files as deltas.
+#[allow(clippy::too_many_arguments)]
+pub async fn stage_direct_message_attachments_with_progress(
+    app: &HubApp,
+    blobs: &FilesystemBlobStore,
+    device: &DeviceKeyBundle,
+    local_account: AccountId,
+    peer_account_id: AccountId,
+    files: Vec<DirectMessageOutgoingAttachment>,
+    now_ms: u64,
+    progress: Option<AttachmentUploadProgress>,
+) -> Result<Vec<DirectMessageAttachment>, DirectMessageAttachmentError> {
     if files.is_empty() || files.len() > DIRECT_MESSAGE_ATTACHMENTS {
         return Err(DirectMessageAttachmentError::InvalidSelection);
     }
     require_contact(app, local_account, peer_account_id)?;
     let mut staged = Vec::with_capacity(files.len());
     for file in files {
-        match stage_one(app, blobs, device, file, now_ms).await {
+        match stage_one(app, blobs, device, file, now_ms, progress.clone()).await {
             Ok(attachment) => staged.push(attachment),
             Err(error) => {
                 release_direct_message_attachments(app, &staged, now_ms);
@@ -293,6 +319,20 @@ pub async fn stage_direct_message_attachments(
         }
     }
     Ok(staged)
+}
+
+/// Counts the plaintext bytes read from one outgoing file into `progress`.
+struct DmUploadProgressReader<'a> {
+    inner: std::fs::File,
+    progress: &'a AttachmentUploadProgress,
+}
+
+impl std::io::Read for DmUploadProgressReader<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let read = std::io::Read::read(&mut self.inner, buffer)?;
+        (self.progress)(read as u64);
+        Ok(read)
+    }
 }
 
 /// Encrypts one file straight into the blob store's import stream (P7 5.6):
@@ -305,12 +345,13 @@ async fn stage_one(
     device: &DeviceKeyBundle,
     file: DirectMessageOutgoingAttachment,
     now_ms: u64,
+    progress: Option<AttachmentUploadProgress>,
 ) -> Result<DirectMessageAttachment, DirectMessageAttachmentError> {
     let (sink, import) = blobs.stream_ciphertext_import()?;
     let source_path = file.source_path.clone();
     let task: BlockingContentTask<StreamedDirectMessageContent, DirectMessageAttachmentError> =
         BlockingContentTask::spawn(move |_cancelled| {
-            encrypt_direct_message_attachment_to_stream(&source_path, sink)
+            encrypt_direct_message_attachment_to_stream(&source_path, sink, progress)
         });
     let StreamedDirectMessageContent {
         encrypted,
@@ -381,19 +422,33 @@ struct StreamedDirectMessageContent {
 fn encrypt_direct_message_attachment_to_stream(
     source_path: &Path,
     mut sink: CiphertextSink,
+    progress: Option<AttachmentUploadProgress>,
 ) -> Result<StreamedDirectMessageContent, DirectMessageAttachmentError> {
     let mut source = ContentSourceFile::open(source_path)?;
     let plaintext_bytes = source.byte_len();
     let plaintext_blake3 = plaintext_content_hash(source.reader(), plaintext_bytes)?;
     source.reader().seek(SeekFrom::Start(0))?;
     let mut entropy = OsEntropy;
-    let encrypted = encrypt_content_container_stream(
-        source.reader(),
-        plaintext_bytes,
-        &mut sink,
-        plaintext_blake3,
-        &mut entropy,
-    )
+    let mut reader = source.reader();
+    let encrypted = match progress.as_ref() {
+        Some(progress) => encrypt_content_container_stream(
+            &mut DmUploadProgressReader {
+                inner: reader.try_clone()?,
+                progress,
+            },
+            plaintext_bytes,
+            &mut sink,
+            plaintext_blake3,
+            &mut entropy,
+        ),
+        None => encrypt_content_container_stream(
+            &mut reader,
+            plaintext_bytes,
+            &mut sink,
+            plaintext_blake3,
+            &mut entropy,
+        ),
+    }
     .map_err(streamed_content_error)?;
     Ok(StreamedDirectMessageContent {
         encrypted,

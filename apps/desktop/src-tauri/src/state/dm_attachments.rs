@@ -37,7 +37,7 @@ use hub_app::{
     SharedContentError, SharedContentKind, direct_message_attachment,
     export_direct_message_attachment_with_protection, preview_direct_message_attachment,
     release_direct_message_attachments, scoped_channel_shared_content,
-    stage_direct_message_attachments,
+    stage_direct_message_attachments_with_progress,
 };
 use hub_core::{
     direct_message::DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES,
@@ -327,10 +327,10 @@ pub struct DmFetchAttachmentResponse {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AttachmentDownloadProgress {
-    kind: &'static str,
-    id: String,
-    received_bytes: u64,
-    total_bytes: u64,
+    pub(super) kind: &'static str,
+    pub(super) id: String,
+    pub(super) received_bytes: u64,
+    pub(super) total_bytes: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -709,11 +709,13 @@ impl DesktopState {
                 media_type: scoped_attachment_media_type(file.file_name.as_str()),
             })
             .collect();
+        let upload_bytes: u64 = lease.files.iter().map(|file| file.size_bytes).sum();
+        let upload = (!lease.files.is_empty()).then(|| self.sync_uploads.begin(upload_bytes));
         let (device, _binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
         let local_account = device.identity().account_id();
-        let staged = stage_direct_message_attachments(
+        let staged = stage_direct_message_attachments_with_progress(
             &self.app,
             &blobs,
             device.signing_device(),
@@ -721,6 +723,9 @@ impl DesktopState {
             peer_account,
             outgoing,
             now,
+            upload
+                .as_ref()
+                .map(super::sync_uploads::SyncUploadGuard::reporter),
         )
         .await;
         device.lock();

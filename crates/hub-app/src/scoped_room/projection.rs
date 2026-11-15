@@ -1470,6 +1470,23 @@ impl ScopedRoomUseCases {
     /// [`ScopedRoomError::NoChannelAccess`] otherwise, and for a deleted
     /// channel or Space (ADR 0055 plan slice S41c); a text channel has
     /// nobody in it.
+    /// How many distinct people are in this device's live voice channel, by
+    /// account: a count only, never a name or a member row.
+    #[must_use]
+    pub fn local_voice_people(&self) -> Option<u32> {
+        let (room_id, channel_id) = self.local_voice_channel()?;
+        let participants = self
+            .app
+            .scoped_room_runtime
+            .voice_presence()
+            .participants(room_id, channel_id);
+        let accounts: BTreeSet<_> = participants
+            .iter()
+            .map(|participant| participant.account_id)
+            .collect();
+        Some(u32::try_from(accounts.len()).unwrap_or(u32::MAX))
+    }
+
     pub fn voice_participants(
         &self,
         room_id: RoomId,

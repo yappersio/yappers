@@ -24,7 +24,10 @@
 //! rotates a channel only once a member lost access to it (ADR 0055 plan
 //! slice S32).
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
@@ -164,6 +167,41 @@ fn outgoing_attachment(
         file_name: ContentFileName::new(name.to_owned()).unwrap(),
         media_type: ContentType::new(media_type.to_owned()).unwrap(),
     }
+}
+
+/// The sync status's file row: staging reports the plaintext bytes it reads,
+/// as deltas that add up to the file exactly.
+#[tokio::test]
+async fn staging_reports_the_file_bytes_it_reads() {
+    let owner = TestAccount::create("sync-upload-progress").await;
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let source = tempfile::tempdir().unwrap();
+    let bytes = vec![0x5a_u8; 256 * 1_024];
+    let progress = Arc::new(AtomicU64::new(0));
+    let reported = Arc::clone(&progress);
+    let staged = owner
+        .app
+        .scoped_rooms()
+        .stage_attachments_with_progress(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            vec![outgoing_attachment(
+                source.path(),
+                "clip.bin",
+                "application/octet-stream",
+                &bytes,
+            )],
+            1_100,
+            Some(Arc::new(move |delta| {
+                reported.fetch_add(delta, Ordering::Relaxed);
+            })),
+        )
+        .await
+        .unwrap();
+    assert_eq!(progress.load(Ordering::Relaxed), bytes.len() as u64);
+    drop(staged);
 }
 
 #[tokio::test]
