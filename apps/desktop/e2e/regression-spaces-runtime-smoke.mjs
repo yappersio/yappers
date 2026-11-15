@@ -17,6 +17,7 @@ import {
   pollUntil,
 } from "./runtime/harness.mjs";
 import { createCheckLog } from "./runtime/regression-checks.mjs";
+import { openProductRoute } from "./runtime/regression-fixture.mjs";
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const executable = process.env.HUB_DESKTOP_EXE ?? runtimeExecutable(repository);
@@ -183,23 +184,7 @@ async function inviteMember(owner, guest, spaceId) {
   return accountId;
 }
 async function openSpacesPage(app) {
-  const root = await app.page.evaluate(() => new URL("/", location.href).href);
-  await app.page.goto(root);
-  // The memory router ignores page.goto("/spaces"), and a click before the shell
-  // mounts stays on Home. Use the shell's own Spaces destination, wait for the
-  // dashboard it opens, and only then read the pending row.
-  const link = app.page.locator(
-    'a[data-scope="sysnav"][data-part="item"][data-kind="destination"][aria-label="Spaces"]',
-  ).first();
-  if (await link.isVisible().catch(() => false)) {
-    await link.click();
-  } else {
-    const more = app.page.locator('[data-scope="sysnav"] button[aria-haspopup="menu"]').last();
-    await more.click();
-    await app.page.getByRole("menuitem", { name: /^Spaces$/u }).click();
-  }
-  await app.page.locator('section[data-scope="spaces-dashboard"][data-part="root"]')
-    .first().waitFor({ state: "visible" });
+  await openProductRoute(app, "/spaces");
 }
 async function pendingJoins(app) {
   return (await invoke(app, "scoped_pending_joins")).joins;

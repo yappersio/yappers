@@ -50,12 +50,6 @@ async function check(issue, step, operation) {
 function marker(prefix) {
   return `${prefix}-${randomUUID().slice(0, 8)}`;
 }
-async function openRoute(app, route) {
-  const root = await app.page.evaluate(() => new URL("/", location.href).href);
-  await app.page.goto(`${root}${route.replace(/^\//u, "")}`);
-  await app.page.locator("body").waitFor();
-  await app.page.waitForTimeout(250);
-}
 async function prepareBroken(f, { block = false, sibling = false, readableDatabase = false } = {}) {
   const A = await f.start("a");
   const B = await f.start("b");

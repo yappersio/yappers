@@ -558,3 +558,33 @@ export async function noticeLines(file) {
     throw error;
   }
 }
+
+const ROUTES = {
+  "/home": { label: "Home", marker: 'section[data-scope="home"][data-part="root"]' },
+  "/messages": { label: "Messages", marker: '[data-scope="messages-nav"][data-part="root"]' },
+  "/people": { label: "People", marker: '[data-scope="people-stage"][data-part="body"]' },
+  "/spaces": { label: "Spaces", marker: 'section[data-scope="spaces-dashboard"][data-part="root"]' },
+};
+
+/**
+ * Opens a product route through the shell's own navigation. The app uses a
+ * memory router, so `page.goto("/messages")` reloads the app on Home; a nav
+ * click before the shell mounts also stays on Home. Wait for the link (the
+ * shell is up), click it, and wait for the route's own marker.
+ */
+export async function openProductRoute(app, route) {
+  const destination = ROUTES[route];
+  if (destination === undefined) throw new Error(`unknown product route ${route}`);
+  const link = app.page.locator(
+    'a[data-scope="sysnav"][data-part="item"][data-kind="destination"]' +
+    `[aria-label="${destination.label}"]`,
+  ).first();
+  if (await link.isVisible().catch(() => false)) {
+    await link.click();
+  } else {
+    const more = app.page.locator('[data-scope="sysnav"] button[aria-haspopup="menu"]').last();
+    await more.click();
+    await app.page.getByRole("menuitem", { name: new RegExp(`^${destination.label}$`, "u") }).click();
+  }
+  await app.page.locator(destination.marker).first().waitFor({ state: "visible" });
+}

@@ -9,7 +9,7 @@ import { chromium } from "playwright-core";
 import { assertBytesAbsentFromDirectory } from "./runtime/harness.mjs";
 import { runtimeExecutable } from "./runtime/runtime-feature.mjs";
 import { createCheckLog } from "./runtime/regression-checks.mjs";
-import { createRegressionFixture, noticeLines } from "./runtime/regression-fixture.mjs";
+import { createRegressionFixture, noticeLines, openProductRoute } from "./runtime/regression-fixture.mjs";
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const executable = process.env.HUB_DESKTOP_EXE ?? runtimeExecutable(repository);
@@ -39,13 +39,17 @@ function chatKey(accountId) {
   return `dm:${accountId}`;
 }
 async function openRoute(app, route) {
-  const root = await app.page.evaluate(() => new URL("/", location.href).href);
-  await app.page.goto(`${root}${route.replace(/^\//u, "")}`);
-  await app.page.locator("body").waitFor();
-  await app.page.waitForTimeout(250);
+  await openProductRoute(app, route);
 }
 async function openDm(app, peerAccountId) {
-  await openRoute(app, `/messages/classic/${peerAccountId}`);
+  await openRoute(app, "/messages");
+  const row = app.page.locator(`li[data-chat-key="dm:${peerAccountId}"] a`).first();
+  await row.waitFor();
+  await row.click();
+  await app.page
+    .locator('[data-scope="messages-header"][data-part="root"][data-view="classic"]')
+    .first()
+    .waitFor();
 }
 async function bodyText(app) {
   return app.page.locator("body").innerText();

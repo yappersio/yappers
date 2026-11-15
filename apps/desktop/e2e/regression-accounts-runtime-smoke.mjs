@@ -13,6 +13,7 @@ import { createCheckLog } from "./runtime/regression-checks.mjs";
 import {
   createRegressionFixture,
   noticeLines,
+  openProductRoute,
   pageTextWithoutSwitcher,
   webStorageText,
 } from "./runtime/regression-fixture.mjs";
@@ -54,10 +55,7 @@ async function addAccount(app) {
   return activeSlot(app);
 }
 async function openRoute(app, route) {
-  const root = await app.page.evaluate(() => new URL("/", location.href).href);
-  await app.page.goto(`${root}${route.replace(/^\//u, "")}`);
-  await app.page.locator("body").waitFor();
-  await app.page.waitForTimeout(250);
+  await openProductRoute(app, route);
 }
 async function wholeDocument(app) {
   return app.page.locator("body").innerText();
