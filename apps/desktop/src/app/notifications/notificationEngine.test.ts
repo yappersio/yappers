@@ -236,7 +236,7 @@ describe("a message in a Space channel", () => {
       harness.world.pages.set(KEY(), [role]);
       await harness.emit([channelScope()]);
       expect(harness.notifier.show).not.toHaveBeenCalled();
-      await harness.emit([{ ...channelScope(), mentionsReader: true }]);
+      await harness.emit([channelScope(undefined, undefined, true)]);
       expect(harness.notifier.show).toHaveBeenCalledExactlyOnceWith({
         title: "Atlas \u{203a} #general",
         body: "Alice mentioned you: for @Moderators",
