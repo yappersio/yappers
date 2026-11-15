@@ -5,15 +5,16 @@ use hub_core::{
 use hub_crypto::{LocalMessageDirection, MAX_SEALED_LOCAL_MESSAGE_BYTES, SealedLocalMessage};
 
 use super::model::{
-    ArchivedMessage, ArchivedMessageBody, ConversationUsage, GlobalUsage, LogMeta,
-    MessageArchiveStoreError,
+    ArchivedMessage, ArchivedMessageBody, ArchivedMessageOrigin, ConversationUsage, GlobalUsage,
+    LogMeta, MessageArchiveStoreError,
 };
 
 const VALUE_VERSION: u16 = 1;
 /// The row frame version (`crate::canonical_value`) of an archive record. A record's body is
-/// `flags (1) ++ header ++ [answered delivery id] ++ sealed length (4) ++ sealed ++ checksum`,
-/// the checksum covering everything before it.
-const RECORD_VERSION: u16 = 1;
+/// `flags (1) ++ origin (1) ++ header ++ [answered delivery id] ++ sealed length (4) ++ sealed
+/// ++ checksum`, the checksum covering everything before it. Version 2 adds the origin byte
+/// (#182); no older record shape is read (unreleased, fresh start).
+const RECORD_VERSION: u16 = 2;
 /// [`RECORD_VERSION`] flag: the record answers another DM (test round 1, T20), and carries the
 /// answered delivery's id after `admitted_at_ms`.
 const RECORD_FLAG_REPLY: u8 = 1;
@@ -22,6 +23,7 @@ const RECORD_FLAG_REPLY: u8 = 1;
 const RECORD_FLAG_ATTACHMENTS: u8 = 2;
 pub(super) const CHECKSUM_BYTES: usize = 32;
 const RECORD_HEADER_BYTES: usize = 1
+    + 1
     + DeviceId::BYTE_LEN
     + 4
     + AccountId::BYTE_LEN
@@ -84,6 +86,7 @@ pub(super) fn encode_record(
         flags |= RECORD_FLAG_ATTACHMENTS;
     }
     body.push(flags);
+    body.push(message.origin.code());
     body.extend_from_slice(message.device_id.as_bytes());
     body.extend_from_slice(&message.device_generation.to_be_bytes());
     body.extend_from_slice(message.peer_account_id.as_bytes());
@@ -124,6 +127,8 @@ pub(crate) fn decode_record(
     if flags & !(RECORD_FLAG_REPLY | RECORD_FLAG_ATTACHMENTS) != 0 || archive_seq == 0 {
         return Err(MessageArchiveStoreError::InvalidRecord);
     }
+    let origin = ArchivedMessageOrigin::from_code(reader.u8()?)
+        .ok_or(MessageArchiveStoreError::InvalidRecord)?;
     let has_reply = flags & RECORD_FLAG_REPLY != 0;
     let body = if flags & RECORD_FLAG_ATTACHMENTS == 0 {
         ArchivedMessageBody::Text
@@ -173,6 +178,7 @@ pub(crate) fn decode_record(
         archive_seq,
         reply_to,
         body,
+        origin,
         sealed,
     })
 }

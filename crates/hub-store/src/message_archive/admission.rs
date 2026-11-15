@@ -46,9 +46,9 @@ use super::{
         timeline_key, validate_conversation,
     },
     model::{
-        ArchivedAttachmentRef, ArchivedMessage, ArchivedMessageBody, GlobalUsage,
-        MessageArchiveInsertOutcome, MessageArchiveStoreError, PreparedMessageArchiveInsert,
-        PreparedRecord,
+        ArchivedAttachmentRef, ArchivedMessage, ArchivedMessageBody, ArchivedMessageOrigin,
+        GlobalUsage, MessageArchiveInsertOutcome, MessageArchiveStoreError,
+        PreparedMessageArchiveInsert, PreparedRecord,
     },
     usage::{
         load_conversation_usage_in_write, load_global_usage_in_read, load_global_usage_in_write,
@@ -389,6 +389,7 @@ pub(crate) fn prepare_insert(
         &body,
         admitted_at_ms,
         direction != LocalMessageDirection::Outgoing,
+        ArchivedMessageOrigin::Delivered,
         entropy,
     )
 }
@@ -405,6 +406,7 @@ fn prepare_validated_record(
     body: &ArchiveBody<'_>,
     admitted_at_ms: u64,
     apply_clear: bool,
+    origin: ArchivedMessageOrigin,
     entropy: &mut impl EntropySource,
 ) -> Result<PreparedMessageArchiveInsert, MessageArchiveStoreError> {
     let global = {
@@ -416,11 +418,17 @@ fn prepare_validated_record(
             identity.delivery_id,
         )?;
         if let Some((existing, encoded)) = existing {
-            require_same_message(device, identity, body, &existing)?;
-            let pending =
-                super::reactions::prepare_pending_reactions(store, device, &existing, false)?;
-            return PreparedMessageArchiveInsert::existing(existing, encoded)
-                .with_pending_reactions(pending);
+            return prepare_over_existing(
+                store,
+                device,
+                identity,
+                body,
+                admitted_at_ms,
+                origin,
+                existing,
+                encoded,
+                entropy,
+            );
         }
         load_global_usage_in_read(&read)?
     };
@@ -431,12 +439,80 @@ fn prepare_validated_record(
         body,
         global,
         admitted_at_ms,
+        origin,
         entropy,
     )?;
     let pending =
         super::reactions::prepare_pending_reactions(store, device, &message, apply_clear)?;
     PreparedMessageArchiveInsert::insert(global, message, encoded, body.attachments.clone())
         .with_pending_reactions(pending)
+}
+
+/// #182: what an incoming copy does when this device already holds its delivery. A friend copy
+/// never changes a held record; an authoritative copy replaces a held friend copy even when the
+/// text differs; every other mismatch keeps the old `DeliveryConflict`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one admission binds its held record, incoming body and origin"
+)]
+fn prepare_over_existing(
+    store: &Store,
+    device: &DeviceKeyBundle,
+    identity: ArchiveIdentity,
+    body: &ArchiveBody<'_>,
+    admitted_at_ms: u64,
+    origin: ArchivedMessageOrigin,
+    existing: ArchivedMessage,
+    encoded: Vec<u8>,
+    entropy: &mut impl EntropySource,
+) -> Result<PreparedMessageArchiveInsert, MessageArchiveStoreError> {
+    if origin.is_friend_copy() {
+        // A record this device already holds always wins; the entry counts as already here.
+        return Ok(PreparedMessageArchiveInsert::existing(existing, encoded));
+    }
+    if existing.is_friend_copy() {
+        let selectors_match = existing.device_id == device.device_id()
+            && existing.device_generation == device.generation()
+            && existing.peer_account_id == identity.peer_account_id
+            && existing.direction == identity.direction
+            && existing.delivery_id == identity.delivery_id
+            && existing.created_at_ms == identity.created_at_ms;
+        if !selectors_match {
+            return Err(MessageArchiveStoreError::DeliveryConflict);
+        }
+        let sealed = if body.matches(device, &existing)? {
+            existing.sealed.clone()
+        } else {
+            let binding = LocalMessageBinding::new(
+                device,
+                existing.account_id,
+                identity.peer_account_id,
+                identity.direction,
+                identity.delivery_id,
+                identity.packet_id,
+                identity.created_at_ms,
+                existing.admitted_at_ms.max(admitted_at_ms),
+                existing.archive_seq,
+            );
+            body.seal(device, &binding, entropy)?
+        };
+        let message = ArchivedMessage {
+            origin: ArchivedMessageOrigin::Delivered,
+            sealed,
+            packet_id: identity.packet_id,
+            admitted_at_ms: existing.admitted_at_ms.max(admitted_at_ms),
+            ..existing
+        };
+        let encoded = encode_record(&message)?;
+        return Ok(PreparedMessageArchiveInsert::replace(
+            message,
+            encoded,
+            body.attachments.clone(),
+        ));
+    }
+    require_same_message(device, identity, body, &existing)?;
+    let pending = super::reactions::prepare_pending_reactions(store, device, &existing, false)?;
+    PreparedMessageArchiveInsert::existing(existing, encoded).with_pending_reactions(pending)
 }
 
 /// [`prepare_validated_record`] against `write`, so a batch of inserts sees the sequence and
@@ -455,6 +531,7 @@ fn prepare_validated_record_in_write(
     body: &ArchiveBody<'_>,
     admitted_at_ms: u64,
     apply_clear: bool,
+    origin: ArchivedMessageOrigin,
     entropy: &mut impl EntropySource,
 ) -> Result<PreparedMessageArchiveInsert, MessageArchiveStoreError> {
     let existing = existing_record(
@@ -464,10 +541,17 @@ fn prepare_validated_record_in_write(
         identity.delivery_id,
     )?;
     if let Some((existing, encoded)) = existing {
-        require_same_message(device, identity, body, &existing)?;
-        let pending = super::reactions::prepare_pending_reactions(store, device, &existing, false)?;
-        return PreparedMessageArchiveInsert::existing(existing, encoded)
-            .with_pending_reactions(pending);
+        return prepare_over_existing(
+            store,
+            device,
+            identity,
+            body,
+            admitted_at_ms,
+            origin,
+            existing,
+            encoded,
+            entropy,
+        );
     }
     let global = load_global_usage_in_write(write)?;
     let (message, encoded) = seal_new_record(
@@ -477,6 +561,7 @@ fn prepare_validated_record_in_write(
         body,
         global,
         admitted_at_ms,
+        origin,
         entropy,
     )?;
     let pending =
@@ -506,6 +591,40 @@ fn apply_prepared_in_write(
     }
     if let Some(plan) = prepared.pending_reactions() {
         plan.validate_suppression_in_write(write)?;
+    }
+    if let Some(replacement) = prepared.replace_record() {
+        let message = replacement.message;
+        if message.direction == LocalMessageDirection::Incoming
+            && crate::account_blocks::sent_while_blocked_in_write(
+                write,
+                message.account_id,
+                message.peer_account_id,
+                message.created_at_ms,
+            )?
+        {
+            return Ok(MessageArchiveInsertOutcome::Deleted);
+        }
+        if super::sibling_changes::suppressed_in_write(
+            write,
+            message.account_id,
+            message.peer_account_id,
+            message.delivery_id,
+            message.created_at_ms,
+            message.admitted_at_ms,
+            true,
+        )? {
+            super::changes::discard_pending_in_write(
+                write,
+                message.account_id,
+                message.peer_account_id,
+                message.delivery_id,
+            )?;
+            return Ok(MessageArchiveInsertOutcome::Deleted);
+        }
+        apply_replacement_in_write(write, &replacement)?;
+        return Ok(MessageArchiveInsertOutcome::Inserted {
+            archive_seq: message.archive_seq,
+        });
     }
     if let Some((message, encoded)) = prepared.existing_record() {
         let outcome = apply_prepared_existing_in_write(write, message, encoded)?;
@@ -681,6 +800,67 @@ fn apply_prepared_in_write(
     })
 }
 
+/// #182: writes an authoritative copy over a held friend copy at the same archive sequence,
+/// keeping every index and the history row that already names the delivery.
+fn apply_replacement_in_write(
+    write: &redb::WriteTransaction,
+    replacement: &PreparedRecord<'_>,
+) -> Result<(), MessageArchiveStoreError> {
+    let message = replacement.message;
+    let key = record_key(message.account_id, message.archive_seq);
+    let previous = {
+        let records = write.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
+        let Some(previous) = records.get(key.as_slice())? else {
+            return Err(MessageArchiveStoreError::PreparedStateChanged);
+        };
+        previous.value().to_vec()
+    };
+    let previous_len = previous.len();
+    let previous = decode_record(message.account_id, message.archive_seq, &previous)?;
+    if previous.delivery_id != message.delivery_id || !previous.is_friend_copy() {
+        return Err(MessageArchiveStoreError::PreparedStateChanged);
+    }
+    let new_len = replacement.encoded.len();
+    super::attachments::remove_attachment_rows_in_write(
+        write,
+        message.account_id,
+        message.delivery_id,
+    )?;
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_RECORDS)?
+        .insert(key.as_slice(), replacement.encoded)?;
+    super::attachments::insert_attachment_rows_in_write(
+        write,
+        message.account_id,
+        message.peer_account_id,
+        message.delivery_id,
+        message.direction,
+        replacement.attachments,
+    )?;
+    let mut global = load_global_usage_in_write(write)?;
+    global.bytes = adjust_usage_bytes(global.bytes, previous_len, new_len)?;
+    let conversation = conversation_key(message.account_id, message.peer_account_id);
+    let mut conversation_usage = load_conversation_usage_in_write(write, conversation)?;
+    conversation_usage.bytes = adjust_usage_bytes(conversation_usage.bytes, previous_len, new_len)?;
+    persist_conversation_usage(write, conversation, conversation_usage)?;
+    persist_global_usage(write, global)?;
+    Ok(())
+}
+
+fn adjust_usage_bytes(
+    held: u64,
+    previous_len: usize,
+    new_len: usize,
+) -> Result<u64, MessageArchiveStoreError> {
+    let previous_len = u64::try_from(previous_len)
+        .map_err(|_| MessageArchiveStoreError::Corrupt("archive record size overflow"))?;
+    let new_len = u64::try_from(new_len)
+        .map_err(|_| MessageArchiveStoreError::Corrupt("archive record size overflow"))?;
+    held.saturating_sub(previous_len)
+        .checked_add(new_len)
+        .ok_or(MessageArchiveStoreError::Corrupt("archive usage overflow"))
+}
+
 fn apply_prepared_existing_in_write(
     write: &redb::WriteTransaction,
     expected: &ArchivedMessage,
@@ -763,6 +943,7 @@ fn seal_new_record(
     body: &ArchiveBody<'_>,
     global: GlobalUsage,
     admitted_at_ms: u64,
+    origin: ArchivedMessageOrigin,
     entropy: &mut impl EntropySource,
 ) -> Result<(ArchivedMessage, Vec<u8>), MessageArchiveStoreError> {
     let archive_seq = global.next_seq;
@@ -795,6 +976,7 @@ fn seal_new_record(
         archive_seq,
         reply_to: body.reply_to,
         body: body.kind,
+        origin,
         sealed,
     };
     let encoded = encode_record(&message)?;
@@ -835,6 +1017,7 @@ fn insert_validated_in_write(
         body,
         global,
         admitted_at_ms,
+        ArchivedMessageOrigin::Delivered,
         entropy,
     )?;
     let prepared =

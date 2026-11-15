@@ -23,6 +23,37 @@ pub enum ArchivedMessageBody {
     Attachments,
 }
 
+/// #182: where an archived DM came from: a delivery this device admitted as usual, or a copy a
+/// friend shared after a restore.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArchivedMessageOrigin {
+    Delivered,
+    FriendCopy,
+}
+
+impl ArchivedMessageOrigin {
+    /// Whether this record is a friend's shared copy.
+    #[must_use]
+    pub const fn is_friend_copy(self) -> bool {
+        matches!(self, Self::FriendCopy)
+    }
+
+    pub(super) const fn code(self) -> u8 {
+        match self {
+            Self::Delivered => 0,
+            Self::FriendCopy => 1,
+        }
+    }
+
+    pub(super) fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Delivered),
+            1 => Some(Self::FriendCopy),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArchivedMessage {
     pub(super) account_id: AccountId,
@@ -40,6 +71,8 @@ pub struct ArchivedMessage {
     pub(super) reply_to: Option<DeliveryId>,
     /// What `sealed` holds (test round 1, T29h).
     pub(super) body: ArchivedMessageBody,
+    /// #182: a delivered message, or a friend's shared copy.
+    pub(super) origin: ArchivedMessageOrigin,
     pub(super) sealed: SealedLocalMessage,
 }
 
@@ -87,6 +120,18 @@ impl ArchivedMessage {
     #[must_use]
     pub const fn admitted_at_ms(&self) -> u64 {
         self.admitted_at_ms
+    }
+
+    /// #182: whether this record is a friend's shared copy rather than a delivery.
+    #[must_use]
+    pub const fn origin(&self) -> ArchivedMessageOrigin {
+        self.origin
+    }
+
+    /// #182: whether this record is a friend's shared copy.
+    #[must_use]
+    pub const fn is_friend_copy(&self) -> bool {
+        self.origin.is_friend_copy()
     }
 
     #[must_use]
@@ -500,6 +545,12 @@ enum PreparedMessageArchiveInsertKind {
         encoded: Vec<u8>,
         attachments: Vec<ArchivedAttachmentRef>,
     },
+    /// #182: a held friend copy replaced in place by an authoritative delivery.
+    Replace {
+        message: ArchivedMessage,
+        encoded: Vec<u8>,
+        attachments: Vec<ArchivedAttachmentRef>,
+    },
 }
 
 /// What a prepared new record writes: the usage it expects, the record, its encoding and the
@@ -544,13 +595,34 @@ impl PreparedMessageArchiveInsert {
         }
     }
 
+    /// #182: a held friend copy replaced by the authoritative copy at the same archive sequence.
+    pub(super) fn replace(
+        message: ArchivedMessage,
+        encoded: Vec<u8>,
+        attachments: Vec<ArchivedAttachmentRef>,
+    ) -> Self {
+        let kind = PreparedMessageArchiveInsertKind::Replace {
+            message,
+            encoded,
+            attachments,
+        };
+        let digest = prepared_digest(&kind);
+        Self {
+            kind,
+            digest,
+            pending_reactions: None,
+            pending_digest: None,
+        }
+    }
+
     pub(super) fn with_pending_reactions(
         mut self,
         plan: super::reactions::PreparedPendingReactions,
     ) -> Result<Self, MessageArchiveStoreError> {
         let message = match &self.kind {
             PreparedMessageArchiveInsertKind::Existing { message, .. }
-            | PreparedMessageArchiveInsertKind::Insert { message, .. } => message,
+            | PreparedMessageArchiveInsertKind::Insert { message, .. }
+            | PreparedMessageArchiveInsertKind::Replace { message, .. } => message,
         };
         if !plan.matches_record(message) {
             return Err(MessageArchiveStoreError::PreparedStateChanged);
@@ -577,13 +649,37 @@ impl PreparedMessageArchiveInsert {
             PreparedMessageArchiveInsertKind::Existing { message, encoded } => {
                 Some((message, encoded))
             }
-            PreparedMessageArchiveInsertKind::Insert { .. } => None,
+            PreparedMessageArchiveInsertKind::Insert { .. }
+            | PreparedMessageArchiveInsertKind::Replace { .. } => None,
+        }
+    }
+
+    /// #182: the held record a replacement writes over, with its new encoding and files.
+    pub(super) fn replace_record(&self) -> Option<PreparedRecord<'_>> {
+        match &self.kind {
+            PreparedMessageArchiveInsertKind::Replace {
+                message,
+                encoded,
+                attachments,
+            } => Some(PreparedRecord {
+                expected_global: GlobalUsage {
+                    next_seq: 0,
+                    last_admitted_at_ms: 0,
+                    records: 0,
+                    bytes: 0,
+                },
+                message,
+                encoded,
+                attachments,
+            }),
+            _ => None,
         }
     }
 
     pub(super) fn insert_record(&self) -> Option<PreparedRecord<'_>> {
         match &self.kind {
-            PreparedMessageArchiveInsertKind::Existing { .. } => None,
+            PreparedMessageArchiveInsertKind::Existing { .. }
+            | PreparedMessageArchiveInsertKind::Replace { .. } => None,
             PreparedMessageArchiveInsertKind::Insert {
                 expected_global,
                 message,
@@ -625,6 +721,20 @@ fn prepared_digest(kind: &PreparedMessageArchiveInsertKind) -> [u8; 32] {
             hasher.update(&expected_global.bytes.to_be_bytes());
             update_prepared_message_digest(&mut hasher, message, encoded);
         }
+        PreparedMessageArchiveInsertKind::Replace {
+            message,
+            encoded,
+            attachments,
+        } => {
+            hasher.update(&[3]);
+            hasher.update(&(attachments.len() as u64).to_be_bytes());
+            for attachment in attachments {
+                hasher.update(attachment.ciphertext_blob_hash.as_bytes());
+                hasher.update(attachment.content_id.as_bytes());
+                hasher.update(&attachment.ciphertext_bytes.to_be_bytes());
+            }
+            update_prepared_message_digest(&mut hasher, message, encoded);
+        }
     }
     *hasher.finalize().as_bytes()
 }
@@ -647,6 +757,7 @@ fn update_prepared_message_digest(
     hasher.update(&message.created_at_ms.to_be_bytes());
     hasher.update(&message.admitted_at_ms.to_be_bytes());
     hasher.update(&message.archive_seq.to_be_bytes());
+    hasher.update(&[message.origin.code()]);
     match message.reply_to {
         Some(reply_to) => {
             hasher.update(&[1]);

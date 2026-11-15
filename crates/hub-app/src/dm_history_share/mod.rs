@@ -30,6 +30,8 @@ use crate::HubApp;
 
 mod policy;
 pub(crate) use policy::DmHistoryShareRate;
+pub(crate) mod pull;
+pub use pull::DmHistoryShareRuntime;
 mod serve;
 pub use serve::DmHistoryShareHandler;
 #[cfg(test)]
