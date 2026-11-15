@@ -139,6 +139,7 @@ export const messagesMessages = {
   pinnedLoading: "Loading pinned messages…",
   pinnedErrorTitle: "Couldn't load pins",
   pinnedMore: "Show more",
+  pinTimeline: (name: string) => `${name} pinned a message`,
   pinFailed: "Couldn't pin the message",
   unpinFailed: "Couldn't unpin the message",
   reactionQueued: "Reaction queued",

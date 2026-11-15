@@ -11,6 +11,8 @@ import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
 import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
 import { DmCallLine } from "./calls/DmCallLine";
+import { DmPinLine } from "./DmPinLine";
+import { isPinLineGroup, mergePinLines, pinLinesOf } from "./pinTimeline";
 import { conversationQueryAdapter } from "./ConversationQueryAdapter";
 import { DmMessageEditor } from "./DmMessageEditor";
 import { isPlaceholderLineGroup, mergePlaceholderLines } from "./placeholderTimeline";
@@ -276,16 +278,21 @@ export function MessageTimeline({
     previousGroups.current = next;
     return next;
   }, [newestFirst, rowKeys, unreadKey]);
-  // The calls' and parked DMs' lines among them, once the history reaches back to where they
-  // happened.
+  // The calls', pins' and parked DMs' lines among them, once the history reaches back to where
+  // they happened.
+  const pinLines = useMemo(() => pinLinesOf(history), [history]);
   const timelineGroups = useMemo(
     () =>
-      mergePlaceholderLines(
-        mergeCallLines(groups, calls, nextBeforeSeq !== null),
-        placeholders,
+      mergePinLines(
+        mergePlaceholderLines(
+          mergeCallLines(groups, calls, nextBeforeSeq !== null),
+          placeholders,
+          nextBeforeSeq !== null,
+        ),
+        pinLines,
         nextBeforeSeq !== null,
       ),
-    [groups, calls, placeholders, nextBeforeSeq],
+    [groups, calls, pinLines, placeholders, nextBeforeSeq],
   );
   // Read while rendering rows (the groups change whenever these do).
   const pendingIds = useMemo(() => new Set(pending.map(directMessageKey)), [pending]);
@@ -365,6 +372,12 @@ export function MessageTimeline({
     (group: DirectTimelineGroup, info: TimelineGroupInfo) =>
       isCallLineGroup(group) ? (
         <DmCallLine entry={group.call} timeLabel={timeFormat.format(group.startedAtMs)} />
+      ) : isPinLineGroup(group) ? (
+        <DmPinLine
+          label={text.pinTimeline(group.pinnedByMe ? selfName : peer.name)}
+          atMs={group.startedAtMs}
+          timeLabel={timeFormat.format(group.startedAtMs)}
+        />
       ) : isPlaceholderLineGroup(group) ? (
         <PlaceholderLine
           createdAtMs={group.startedAtMs}
@@ -374,7 +387,7 @@ export function MessageTimeline({
       ) : (
         renderMessageGroup(group, info)
       ),
-    [renderMessageGroup, text.needsNewerVersion, timeFormat],
+    [peer.name, renderMessageGroup, selfName, text.needsNewerVersion, text.pinTimeline, timeFormat],
   );
 
   // As in a channel: the label, and beside "Today" or "Yesterday" the date written out (where the look shows it).

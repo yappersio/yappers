@@ -838,8 +838,8 @@ impl ConversationMessageSnapshot {
                 .collect(),
             reply_to: message.reply_to.map(ConversationReplySnapshot::from),
             pinned: message.pinned,
-            pinned_at_ms: None,
-            pinned_by_me: None,
+            pinned_at_ms: message.pinned.then_some(message.pinned_at_ms),
+            pinned_by_me: message.pinned.then_some(message.pinned_by_me),
             attachments: message
                 .attachments
                 .into_iter()
@@ -920,6 +920,8 @@ mod tests {
             attachments: Vec::new(),
             reactions: Vec::new(),
             pinned: false,
+            pinned_at_ms: 0,
+            pinned_by_me: false,
         }
     }
 

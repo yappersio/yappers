@@ -100,6 +100,10 @@ pub struct ConversationMessage {
     pub reactions: Vec<ConversationReaction>,
     /// #142: whether the shared pin register says this DM is pinned.
     pub pinned: bool,
+    /// #142: when the newest pin action on this DM was stamped, 0 when it is not pinned.
+    pub pinned_at_ms: u64,
+    /// #142: whether this account made the newest pin action, false when it is not pinned.
+    pub pinned_by_me: bool,
 }
 
 /// One message of the shared pinned list (#142), with when it was pinned and
@@ -1045,11 +1049,12 @@ impl<'app> MessageHistoryUseCases<'app> {
                 )?),
                 None => None,
             };
-            let pinned = self.app.store().message_archive().is_pinned(
+            let pin = self.app.store().message_archive().pin(
                 local_account,
                 peer,
                 message.delivery_id(),
             )?;
+            let pinned = pin.is_some_and(|pin| pin.pinned);
             messages.push(ConversationMessage {
                 peer_account_id: message.peer_account_id(),
                 direction: message.direction(),
@@ -1075,6 +1080,10 @@ impl<'app> MessageHistoryUseCases<'app> {
                     message.delivery_id(),
                 )?,
                 pinned,
+                pinned_at_ms: pin
+                    .filter(|pin| pin.pinned)
+                    .map_or(0, |pin| pin.changed_at_ms),
+                pinned_by_me: pin.is_some_and(|pin| pin.pinned && pin.actor == local_account),
             });
         }
         Ok(ConversationHistoryPage {

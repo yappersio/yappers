@@ -136,6 +136,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   pinnedLoading: "Sabitlenen mesajlar yükleniyor…",
   pinnedErrorTitle: "Sabitlenenler yüklenemedi",
   pinnedMore: "Daha fazla göster",
+  pinTimeline: (name: string) => `${name} bir mesajı sabitledi`,
   pinFailed: "Mesaj sabitlenemedi",
   unpinFailed: "Sabitleme kaldırılamadı",
   reactionQueued: "Tepki sıraya alındı",
