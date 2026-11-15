@@ -667,7 +667,6 @@ mod tests {
     }
 
     fn admit(
-        from: &TestAccount,
         to: &TestAccount,
         room_id: RoomId,
         operations: Vec<hub_core::room_scoped_operation::SignedRoomScopedOperation>,
@@ -678,14 +677,13 @@ mod tests {
             .admit_batch(room_id, operations, Vec::new())
             .expect("admit the batch");
         assert!(report.rejected.is_empty(), "{report:?}");
-        let _ = from;
     }
 
     fn import_scope(from: &TestAccount, to: &TestAccount, room_id: RoomId, scope: RoomScopeIdBody) {
         let operations =
             crate::scoped_room::authoring::fetch_scope_operations(from.app.store(), scope)
                 .expect("read the source scope's operations");
-        admit(from, to, room_id, operations);
+        admit(to, room_id, operations);
     }
 
     fn import_space(from: &TestAccount, to: &TestAccount, room_id: RoomId) {
@@ -1182,5 +1180,196 @@ mod tests {
             assert_eq!(closed.reason, reason);
             assert_eq!(pool.counts.lock().unwrap().total, 0);
         }
+    }
+
+    #[test]
+    fn the_incremental_endpoint_book_equals_a_full_rebuild() {
+        let owner = TestAccount::create("ep-book-owner");
+        let member = TestAccount::create("ep-book-member");
+        let first = new_space(&owner, &[&member], 1_000);
+        let second = new_space(&owner, &[&member], 2_000);
+        join(&owner, &member, first, 1_020);
+        join(&owner, &member, second, 2_020);
+        let local = owner.account_id();
+        let directory = SharedDirectory::default();
+        let mut book = KnownInboundEndpoints::default();
+        let mut receiver = owner.app.subscribe_state_invalidations();
+        book.refresh(&owner.app, local, &directory);
+        assert_eq!(book.rooms_walked, 2, "the first read scans both rooms");
+        assert_equals_full_rebuild(&book, &owner.app, local, &directory);
+
+        let known_rooms = owner.app.store().room_scoped_known_rooms().unwrap().len();
+        let check = |book: &mut KnownInboundEndpoints| {
+            book.refresh(&owner.app, local, &directory);
+            assert_equals_full_rebuild(book, &owner.app, local, &directory);
+            assert!(
+                book.rooms_walked < known_rooms,
+                "one room's change read {} of {known_rooms} rooms",
+                book.rooms_walked
+            );
+        };
+
+        // The member leaves the first Space.
+        member
+            .app
+            .scoped_rooms()
+            .leave_space(member.device(), first, 3_000)
+            .expect("the member leaves");
+        import_space(&member, &owner, first);
+        note_published_scopes(&mut receiver, &mut book, local);
+        check(&mut book);
+        assert!(book.account_rooms[&member.account_id()].contains(&second));
+
+        // The owner kicks the member from the second: it is in no room now.
+        owner
+            .app
+            .scoped_rooms()
+            .kick_member(owner.device(), second, member.account_id(), 4_000)
+            .expect("the owner kicks the member");
+        note_published_scopes(&mut receiver, &mut book, local);
+        check(&mut book);
+        assert!(!book.accounts.contains_key(&member.account_id()));
+        assert!(!book.account_rooms.contains_key(&member.account_id()));
+        assert!(
+            book.index
+                .accounts
+                .values()
+                .flatten()
+                .all(|account| *account != member.account_id()),
+            "the kicked member is in no endpoint's accounts"
+        );
+
+        // The member joins the first Space again.
+        join(&owner, &member, first, 5_000);
+        note_published_scopes(&mut receiver, &mut book, local);
+        check(&mut book);
+        assert!(book.account_rooms[&member.account_id()].contains(&first));
+
+        // The owner archives the second Space.
+        owner
+            .app
+            .scoped_rooms()
+            .archive_space(owner.device(), second, 6_000)
+            .expect("the owner archives the Space");
+        note_published_scopes(&mut receiver, &mut book, local);
+        book.refresh(&owner.app, local, &directory);
+        assert_equals_full_rebuild(&book, &owner.app, local, &directory);
+        assert!(!book.room_members.contains_key(&second));
+    }
+
+    /// SW-16: forces the store to open its database again in place, as after
+    /// a disk that was full for a moment.
+    fn reopen_after_a_full_disk(account: &TestAccount) {
+        let store = account.app.store();
+        let reopens = store.database_reopens();
+        store.set_disk_full_for_test(true);
+        assert!(
+            store.sync_room_scoped_last_seen().is_err(),
+            "the disk is full"
+        );
+        store.set_disk_full_for_test(false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while store.database_reopens() == reopens {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the database never opened again: {:?}",
+                store.database_reopen_error()
+            );
+            let _ = store.relayed_dirty_since();
+            let _ = store.database_generation();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_room_that_does_not_read_leaves_the_book_and_is_read_again() {
+        use hub_core::{
+            room_channel::RoomChannelName, room_permissions::RoomPermissions,
+            room_scoped_control::RoomRoleDefinedAction,
+        };
+
+        let owner = TestAccount::create("ep-failed-read-owner");
+        let room = new_space(&owner, &[], 1_000);
+        let local = owner.account_id();
+        let directory = SharedDirectory::default();
+        let mut book = KnownInboundEndpoints::default();
+        book.refresh(&owner.app, local, &directory);
+        assert!(book.room_members.contains_key(&room));
+
+        // A writer's changes that did not land, then a store reopen: the
+        // room's next read fails with StoreReopened, as an I/O error would.
+        let author = owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room)
+            .expect("the local authority");
+        let control = hub_core::room_scoped_control::RoomScopedControlAction::role_defined(
+            &RoomRoleDefinedAction {
+                version: hub_core::wire::WireVersion::new(),
+                name: RoomChannelName::new("unreadable role".to_owned()).expect("a role name"),
+                permissions: RoomPermissions::VIEW_CHANNEL,
+                color: None,
+                badge: None,
+                hoist: false,
+                ext: Default::default(),
+            },
+        )
+        .expect("encode the role");
+        governance::sign(
+            &owner.app,
+            owner.device(),
+            crate::scoped_room::authoring::space_scope(room),
+            &author,
+            &control,
+            &[],
+            2_000,
+        )
+        .expect("sign an uncommitted record");
+        reopen_after_a_full_disk(&owner);
+
+        // A room id the store does not know reads as empty, and the real room
+        // now fails: both leave the book, and the one that failed stays due.
+        let unknown = RoomId::from_bytes([77; 32]);
+        book.invalidate_room(room);
+        book.invalidate_room(unknown);
+        book.refresh(&owner.app, local, &directory);
+        assert!(!book.room_members.contains_key(&unknown));
+        assert!(!book.room_members.contains_key(&room));
+        assert!(
+            book.dirty_rooms.contains(&room),
+            "the room that did not read stays due"
+        );
+        assert!(!book.dirty);
+        book.rooms_walked = 0;
+        book.invalidate_authority(local);
+        book.refresh(&owner.app, local, &directory);
+        assert!(
+            book.rooms_walked >= 1,
+            "the next invalidation reads the failed room again"
+        );
+        assert!(!book.room_members.contains_key(&room));
+    }
+
+    #[test]
+    fn a_failed_registry_read_keeps_the_full_scan_due() {
+        let mut book = KnownInboundEndpoints::default();
+        // `room_scoped_known_rooms` has no test failure hook; this is the
+        // flag state its `Err` arm leaves before returning to `refresh_with`.
+        book.refresh_with(|book| {
+            book.scan_all_rooms = true;
+            book.dirty_rooms.insert(RoomId::from_bytes([78; 32]));
+        });
+        assert!(!book.dirty);
+        assert!(
+            book.scan_all_rooms,
+            "a failed registry read keeps the full scan due"
+        );
+        book.dirty_rooms.clear();
+        book.dirty = true;
+        book.refresh_with(|book| {
+            book.scan_all_rooms = false;
+            book.dirty_rooms.clear();
+        });
+        assert!(!book.scan_all_rooms);
     }
 }
