@@ -476,4 +476,7 @@ async fn a_failing_authority_read_refuses() {
 mod timeout_tests;
 
 #[cfg(test)]
+mod reverse_tests;
+
+#[cfg(test)]
 mod spec_tests;
