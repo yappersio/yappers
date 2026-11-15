@@ -1,7 +1,7 @@
-// This device's lock choices (test round 1, T30): the idle timeout of the automatic lock. Device-local
-// like the notification preferences: one strict JSON document in `hub.app-lock.v1`, read
-// synchronously when this module loads and written on every change. Nothing is stored per account
-// or synced; the app password itself lives in the backend.
+// This device's lock choices (test round 1, T30): the idle timeout of the automatic lock. Kept in the
+// open account's storage like the notification preferences: one strict JSON document in
+// `hub.app-lock.v1`, read synchronously when this module loads and written on every change.
+// Nothing is synced; the app password itself lives in the backend.
 
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
@@ -11,6 +11,7 @@ import {
   isIdleLockMinutes,
   type IdleLockMinutes,
 } from "./lockModel";
+import { accountStorage } from "../../shared/storage/scopedStorage";
 
 const LOCK_PREFERENCES_VERSION = 1;
 export const LOCK_PREFERENCES_STORAGE_KEY = "hub.app-lock.v1";
@@ -86,13 +87,7 @@ export function createLockPreferencesStore(getStorage: () => Storage | null): Lo
   }));
 }
 
-export const lockPreferencesStore: LockPreferencesStore = createLockPreferencesStore(() => {
-  try {
-    return typeof window === "undefined" ? null : window.localStorage;
-  } catch {
-    return null;
-  }
-});
+export const lockPreferencesStore: LockPreferencesStore = createLockPreferencesStore(() => accountStorage);
 
 export function useLockPreferences<Selected>(
   selector: (state: LockPreferencesState) => Selected,
