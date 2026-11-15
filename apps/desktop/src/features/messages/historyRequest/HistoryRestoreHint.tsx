@@ -13,7 +13,7 @@ const DISMISSED_PREFIX = "hub.history-restore-hint.v1:";
 
 function readDismissed(key: string): boolean {
   try {
-    return globalThis.sessionStorage?.getItem(key) === "1";
+    return globalThis.localStorage?.getItem(key) === "1";
   } catch {
     return false;
   }
@@ -21,7 +21,7 @@ function readDismissed(key: string): boolean {
 
 function rememberDismissed(key: string): void {
   try {
-    globalThis.sessionStorage?.setItem(key, "1");
+    globalThis.localStorage?.setItem(key, "1");
   } catch {
     // A browser without storage still dismisses for this render.
   }
@@ -40,7 +40,8 @@ export function HistoryRestoreHint({
 }) {
   const { messages } = useI18n();
   const text = messages.messages.historyShare;
-  const key = `${DISMISSED_PREFIX}${accountId}:${peerAccountId}`;
+  // A later restore has a new mark and offers the hint again.
+  const key = `${DISMISSED_PREFIX}${accountId}:${peerAccountId}:${restoredAtMs ?? 0}`;
   const [dismissed, setDismissed] = useState(() => readDismissed(key));
   const state = useHistoryShare(accountId, peerAccountId);
   const show = useHistoryRequestUi((store) => store.show);
