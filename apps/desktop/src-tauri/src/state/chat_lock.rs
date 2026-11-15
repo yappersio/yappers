@@ -620,7 +620,8 @@ impl DesktopState {
             return Ok(());
         }
         let snapshot = self.snapshot().map_err(CommandError::from)?;
-        let super::AccountSnapshot::Ready(ready) = snapshot.account else {
+        use super::snapshot::AccountSnapshot;
+        let AccountSnapshot::Ready(ready) = snapshot.account else {
             return Ok(());
         };
         let Ok(groups) = self.app.scoped_rooms().list_groups() else {

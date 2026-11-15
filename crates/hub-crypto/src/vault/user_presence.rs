@@ -11,6 +11,26 @@ pub enum UserPresence {
     Unavailable,
 }
 
+/// Whether this device has a device credential the platform can prompt for. A device without
+/// one cannot open the chat lock through the platform; the app password is the fallback.
+#[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
+pub async fn user_presence_available() -> bool {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    {
+        unsafe extern "C" {
+            fn hub_user_presence_available() -> std::ffi::c_int;
+        }
+        // SAFETY: the bridge reads nothing and returns one integer.
+        tokio::task::spawn_blocking(|| unsafe { hub_user_presence_available() })
+            .await
+            .is_ok_and(|available| available == 1)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    {
+        false
+    }
+}
+
 /// Fresh platform user authentication, with `reason` shown by the platform prompt.
 pub async fn user_presence(reason: &str) -> Result<UserPresence, VaultError> {
     #[cfg(any(target_os = "macos", target_os = "ios"))]

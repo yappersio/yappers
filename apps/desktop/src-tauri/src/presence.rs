@@ -24,9 +24,8 @@ pub(crate) async fn available() -> bool {
     }
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
-        // The platform always has the API; whether a device credential is configured is known
-        // when the prompt runs, and an unavailable prompt falls back to the app password.
-        true
+        // A device with no passcode or biometrics leaves the app password as the only way in.
+        hub_crypto::vault::user_presence_available().await
     }
     #[cfg(not(any(windows, target_os = "android", target_os = "macos", target_os = "ios")))]
     {

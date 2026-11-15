@@ -2,6 +2,17 @@
 #import <LocalAuthentication/LocalAuthentication.h>
 #import <dispatch/dispatch.h>
 
+// 1 = a device credential is configured, 0 = this device cannot prompt.
+int hub_user_presence_available(void) {
+    @autoreleasepool {
+        LAContext *context = [[LAContext alloc] init];
+        NSError *error = nil;
+        BOOL available = [context canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:&error];
+        [context invalidate];
+        return available ? 1 : 0;
+    }
+}
+
 // Called only on a Rust blocking worker. A new context prevents reuse of a previous unlock.
 // 1 = authenticated, 0 = refused/cancelled, 2 = this platform cannot prompt.
 int hub_user_presence(const char *reason_text) {
