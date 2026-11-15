@@ -301,6 +301,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["salvage_keystore_unavailable", "The system key store could not be opened. Unlock it, then try again.", "Sistem anahtar deposu açılamadı. Kilidini açıp tekrar dene."],
   ["salvage_restore_failed", "The account could not be restored from the old keys. Try again.", "Hesap eski anahtarlardan geri yüklenemedi. Tekrar dene."],
   ["salvage_restore_timeout", "Restoring the account timed out. Try again.", "Hesabı geri yükleme zaman aşımına uğradı. Tekrar dene."],
+  ["salvage_cancelled", "Recovery was cancelled. Nothing that finished was lost.", "Kurtarma iptal edildi. Tamamlananlar kaybolmadı."],
   ["salvage_device_unreadable", "The old device key could not be opened. DM history cannot be recovered without it.", "Eski cihaz anahtarı açılamadı. O olmadan DM geçmişi kurtarılamaz."],
   ["salvage_device_locked", "This device's key is locked. Unlock Yappers and try again.", "Bu cihazın anahtarı kilitli. Yappers'ın kilidini açıp tekrar dene."],
   ["salvage_dm_import_failed", "DM history could not be imported. Other categories are kept.", "DM geçmişi içe aktarılamadı. Diğer bölümler korunur."],

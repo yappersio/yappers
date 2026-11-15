@@ -237,6 +237,8 @@ impl SalvageCommandError {
         Self { code }
     }
 
+    /// The swarm's headless commands answer with this code.
+    #[cfg(feature = "swarm-hooks")]
     pub(crate) const fn code(&self) -> &'static str {
         self.code
     }
@@ -742,7 +744,9 @@ impl DesktopState {
         tauri::async_runtime::spawn(async move {
             let _job = job;
             let directory = data_dir(&state);
-            if let Err(error) = run_import_state(&state, password).await
+            let mut start_network =
+                || crate::swarm_hooks::spawn_network_start(std::sync::Arc::clone(&state));
+            if let Err(error) = run_import_state(&state, password, &mut start_network).await
                 && let Some(mut journal) = load_journal(&directory)
             {
                 journal.error = Some(error.to_owned());
@@ -790,12 +794,15 @@ async fn run_import(
     password: Option<Zeroizing<String>>,
 ) -> Result<(), &'static str> {
     let state = app.state::<DesktopState>();
-    run_import_state(state.inner(), password).await
+    let task_app = app.clone();
+    let mut start_network = move || crate::spawn_network_start(task_app.clone());
+    run_import_state(state.inner(), password, &mut start_network).await
 }
 
 async fn run_import_state(
     state: &DesktopState,
     password: Option<Zeroizing<String>>,
+    start_network: &mut (dyn FnMut() + Send),
 ) -> Result<(), &'static str> {
     let directory = data_dir(state);
     let mut journal = load_journal(&directory).ok_or("salvage_unavailable")?;
@@ -843,7 +850,9 @@ async fn run_import_state(
         } else {
             match category {
                 SalvageCategory::Keys => {
-                    match import_keys(state, &source, &work, &keys, password_text).await {
+                    match import_keys(state, &source, &work, &keys, password_text, start_network)
+                        .await
+                    {
                         Ok((done, created)) => {
                             created_account = created;
                             Ok(done)
@@ -930,7 +939,6 @@ async fn run_import_state(
     // A recovered account is usable as soon as its device is installed: start the account
     // network that would otherwise wait for the person's next app start. The job still reads
     // importing while it starts, so a finished status always means a running account.
-    let state = app.state::<DesktopState>();
     if matches!(*state.account.lock_unpoisoned(), StartupAccount::Ready(_)) {
         let _ = state.start_network().await;
     }
@@ -947,6 +955,7 @@ async fn import_keys(
     work: &Path,
     keys: &SalvageKeys,
     password: Option<&str>,
+    start_network: &mut (dyn FnMut() + Send),
 ) -> Result<(SalvageCategoryDone, bool), &'static str> {
     if state
         .app
@@ -986,14 +995,18 @@ async fn import_keys(
         .await
         .map_err(|_| "salvage_restore_failed")?;
     // The command path starts the network for a staged restore; salvage must do the same, or
-    // nothing ever drives the restore driver and the account stays pending.
-    let _ = state.start_network().await;
+    // nothing ever drives the restore driver and the account stays pending. Spawned, not
+    // awaited: the driver may wait for a source indefinitely, and the job's own wait is bounded.
+    start_network();
     wait_for_identity(state).await?;
     Ok((SalvageCategoryDone::imported(), true))
 }
 
 async fn wait_for_identity(state: &DesktopState) -> Result<(), &'static str> {
     for _ in 0..1_200 {
+        if SALVAGE_CANCEL.load(Ordering::Acquire) {
+            return Err("salvage_cancelled");
+        }
         if state
             .app
             .store()
@@ -1985,6 +1998,7 @@ mod tests {
             &directory.path().join("work"),
             &keys,
             None,
+            &mut || {},
         )
         .await
         .unwrap();
@@ -1995,6 +2009,116 @@ mod tests {
             done.note_code,
             Some(SalvageNoteCode::AccountAlreadyRestored)
         );
+    }
+
+    const IMPORT_TEST_PASSWORD: &str = "salvage import wait";
+
+    /// Resets the process-wide cancel flag when a test that sets it ends, even on a panic.
+    struct CancelFlagReset;
+
+    impl Drop for CancelFlagReset {
+        fn drop(&mut self) {
+            SALVAGE_CANCEL.store(false, Ordering::Release);
+        }
+    }
+
+    /// An old data folder whose root vault holds the standard test words behind a password.
+    fn old_account_vault() -> (tempfile::TempDir, SalvageKeys) {
+        const WORDS: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let source = tempfile::tempdir().unwrap();
+        let mnemonic = hub_crypto::AccountMnemonic::import(WORDS).unwrap();
+        let mut entropy = hub_crypto::OsEntropy;
+        let record = hub_crypto::VaultRecord::seal_root_password(
+            &mnemonic,
+            &hub_crypto::VaultPassword::new(IMPORT_TEST_PASSWORD),
+            &mut entropy,
+        )
+        .unwrap();
+        let store = hub_store::Store::open(Some(source.path())).unwrap();
+        store
+            .vault()
+            .create(&record, hub_crypto::UnlockThrottle::default())
+            .unwrap();
+        drop(store);
+        let keys = SalvageKeys::read(source.path()).unwrap();
+        (source, keys)
+    }
+
+    /// The journal an import resumes: the old folder's keys, not yet completed.
+    fn write_import_journal(directory: &Path, source: &Path, keys: &SalvageKeys) {
+        let journal = SalvageJournal {
+            source: source.to_string_lossy().into_owned(),
+            state: SalvageState::Importing,
+            selected: vec![SalvageCategory::Keys.as_str().to_owned()],
+            completed: BTreeMap::new(),
+            failed: BTreeSet::new(),
+            created_account: false,
+            report: None,
+            account_id: keys.account_id().map(hex_account),
+            old_device_id: None,
+            old_device_generation: None,
+            root_readable: keys.has_root(),
+            root_needs_password: keys.root_needs_password(),
+            device_readable: keys.has_device(),
+            error: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        };
+        save_journal(directory, &journal).unwrap();
+    }
+
+    /// The job never waits on the restore driver itself: a restore no source answers ends the
+    /// import with `salvage_restore_timeout` after the bounded wait instead of holding the job.
+    #[tokio::test(start_paused = true)]
+    async fn a_salvage_import_whose_restore_never_answers_times_out_instead_of_holding_the_job() {
+        let _cancel = CancelFlagReset;
+        SALVAGE_CANCEL.store(false, Ordering::Release);
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let (source, keys) = old_account_vault();
+        write_import_journal(directory.path(), source.path(), &keys);
+        let began = tokio::time::Instant::now();
+
+        let result = run_import_state(
+            &state,
+            Some(Zeroizing::new(IMPORT_TEST_PASSWORD.to_owned())),
+            &mut || {},
+        )
+        .await;
+
+        assert_eq!(result, Err("salvage_restore_timeout"));
+        let waited = began.elapsed();
+        assert!(
+            waited >= std::time::Duration::from_secs(120)
+                && waited < std::time::Duration::from_secs(121),
+            "the import waited {waited:?}, not its 120 s bound"
+        );
+        let journal = load_journal(directory.path()).expect("journal");
+        assert_eq!(journal.state, SalvageState::Failed);
+        assert_eq!(journal.error.as_deref(), Some("salvage_restore_timeout"));
+    }
+
+    /// A cancel that arrives while the job waits for the restored device ends the job there.
+    #[tokio::test(start_paused = true)]
+    async fn a_cancel_during_the_restore_wait_ends_cancelled() {
+        let _cancel = CancelFlagReset;
+        SALVAGE_CANCEL.store(false, Ordering::Release);
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let (source, keys) = old_account_vault();
+        write_import_journal(directory.path(), source.path(), &keys);
+        let mut start_network = || SALVAGE_CANCEL.store(true, Ordering::Release);
+
+        let result = run_import_state(
+            &state,
+            Some(Zeroizing::new(IMPORT_TEST_PASSWORD.to_owned())),
+            &mut start_network,
+        )
+        .await;
+
+        assert_eq!(result, Ok(()));
+        let journal = load_journal(directory.path()).expect("journal");
+        assert_eq!(journal.state, SalvageState::Cancelled);
     }
 
     #[tokio::test]
