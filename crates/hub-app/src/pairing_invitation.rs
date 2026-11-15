@@ -4,6 +4,7 @@ use std::{
     collections::BTreeMap,
     fmt,
     sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
 use hub_core::{
@@ -134,13 +135,29 @@ impl PairingInvitationHandle {
     pub async fn claimed(&self) -> Result<ClaimedPairingInvitation, PairingInvitationEnd> {
         loop {
             let notified = self.notify.notified();
+            tokio::pin!(notified);
+            // Registered before the state read, so a `notify_waiters` between the two is
+            // never lost.
+            notified.as_mut().enable();
             if let Some(claimed) = self.registry.claimed(self.session_id) {
                 return Ok(claimed);
             }
             if let Some(end) = self.registry.end_reason(self.session_id) {
                 return Err(end);
             }
-            notified.await;
+            match self.registry.shown_remaining_ms(self.session_id) {
+                // The registry has no timer of its own: an unclaimed code ends here at its
+                // own deadline even when no X0 ever arrives.
+                Some(remaining) => {
+                    tokio::select! {
+                        () = &mut notified => {}
+                        () = tokio::time::sleep(Duration::from_millis(remaining)) => {
+                            self.registry.expire_if_due(self.session_id);
+                        }
+                    }
+                }
+                None => notified.await,
+            }
         }
     }
 
@@ -148,13 +165,25 @@ impl PairingInvitationHandle {
     pub async fn ended(&self) -> PairingInvitationEnd {
         loop {
             let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if let Some(end) = self.registry.end_reason(self.session_id) {
                 return end;
             }
             if self.registry.is_confirmed(self.session_id) {
                 return std::future::pending().await;
             }
-            notified.await;
+            match self.registry.shown_remaining_ms(self.session_id) {
+                Some(remaining) => {
+                    tokio::select! {
+                        () = &mut notified => {}
+                        () = tokio::time::sleep(Duration::from_millis(remaining)) => {
+                            self.registry.expire_if_due(self.session_id);
+                        }
+                    }
+                }
+                None => notified.await,
+            }
         }
     }
 
@@ -309,6 +338,33 @@ impl PairingInvitationRegistry {
         })
     }
 
+    /// How long the code may still be shown, or `None` once it is claimed, confirmed or gone.
+    fn shown_remaining_ms(&self, session_id: PairingSessionId) -> Option<u64> {
+        let inner = self.lock();
+        let live = inner.live.as_ref()?;
+        if live.invitation.session_id != session_id || live.state != InvitationState::Shown {
+            return None;
+        }
+        Some(
+            live.local_deadline_ms
+                .saturating_sub(self.clock.now().monotonic_ms()),
+        )
+    }
+
+    /// Ends a still-shown code whose own deadline passed, as `Expired`.
+    fn expire_if_due(&self, session_id: PairingSessionId) {
+        let now_monotonic_ms = self.clock.now().monotonic_ms();
+        let mut inner = self.lock();
+        let due = inner.live.as_ref().is_some_and(|live| {
+            live.invitation.session_id == session_id
+                && live.state == InvitationState::Shown
+                && now_monotonic_ms >= live.local_deadline_ms
+        });
+        if due {
+            self.end_live(&mut inner, PairingInvitationEnd::Expired, now_monotonic_ms);
+        }
+    }
+
     fn end_reason(&self, session_id: PairingSessionId) -> Option<PairingInvitationEnd> {
         let mut inner = self.lock();
         prune(&mut inner, self.clock.now().monotonic_ms());
@@ -324,7 +380,7 @@ impl PairingInvitationRegistry {
             return false;
         }
         live.state = InvitationState::Confirmed;
-        live.notify.notify_one();
+        live.notify.notify_waiters();
         true
     }
 
@@ -485,7 +541,7 @@ impl PairingInvitationRegistry {
         live.offer = Some(offer.offer);
         live.joiner_endpoint_id = Some(peer_endpoint_id);
         live.state = InvitationState::Claimed;
-        live.notify.notify_one();
+        live.notify.notify_waiters();
         inner.live = Some(live);
         Ok(accepted)
     }
@@ -509,7 +565,7 @@ impl PairingInvitationRegistry {
                 end,
             ),
         );
-        live.notify.notify_one();
+        live.notify.notify_waiters();
     }
 }
 
@@ -982,6 +1038,46 @@ mod tests {
         );
         assert!(opened.handle.end_reason().is_none());
         assert!(!opened.handle.mark_confirmed());
+    }
+
+    /// The registry has no timer: the handle's own wait ends an unclaimed code at its deadline,
+    /// with no X0 ever arriving and no other wake.
+    #[tokio::test(start_paused = true)]
+    async fn an_unclaimed_code_ends_as_expired_without_any_offer() {
+        let (first_registry, clock) = registry(EndpointMode::LocalOnly);
+        let opened = open(&first_registry, None);
+        let ended = tokio::spawn({
+            let handle = opened.handle.clone();
+            async move { handle.ended().await }
+        });
+        tokio::task::yield_now().await;
+        clock.set(
+            1_000 + PAIRING_SESSION_CONTROL_TTL_MS,
+            PAIRING_SESSION_CONTROL_TTL_MS,
+        );
+        tokio::time::advance(Duration::from_millis(PAIRING_SESSION_CONTROL_TTL_MS)).await;
+        assert_eq!(ended.await.unwrap(), PairingInvitationEnd::Expired);
+        assert_eq!(
+            opened.handle.end_reason(),
+            Some(PairingInvitationEnd::Expired)
+        );
+
+        let (second_registry, clock) = registry(EndpointMode::LocalOnly);
+        let opened = open(&second_registry, None);
+        let claimed = tokio::spawn({
+            let handle = opened.handle.clone();
+            async move { handle.claimed().await }
+        });
+        tokio::task::yield_now().await;
+        clock.set(
+            1_000 + PAIRING_SESSION_CONTROL_TTL_MS,
+            PAIRING_SESSION_CONTROL_TTL_MS,
+        );
+        tokio::time::advance(Duration::from_millis(PAIRING_SESSION_CONTROL_TTL_MS)).await;
+        assert_eq!(
+            claimed.await.unwrap().unwrap_err(),
+            PairingInvitationEnd::Expired
+        );
     }
 
     #[tokio::test]
