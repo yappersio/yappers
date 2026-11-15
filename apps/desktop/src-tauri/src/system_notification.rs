@@ -138,7 +138,7 @@ pub fn show_system_notification(
     body: String,
     target: Option<String>,
     history: Option<NotificationHistory>,
-    copy: Option<crate::background_notify::ChatLockNoticeCopy>,
+    copy: crate::background_notify::ChatLockNoticeCopy,
 ) {
     let mut title = clip(&title);
     let mut body = clip(&body);
@@ -162,10 +162,7 @@ pub fn show_system_notification(
         let hidden = app
             .try_state::<DesktopState>()
             .is_some_and(|state| state.chat_lock_entry_hidden());
-        let words = copy
-            .or_else(crate::background_notify::chat_lock_notice_copy)
-            .unwrap_or_default();
-        (title, body, target) = locked_notice(title, body, target, hidden, &words.notice_one);
+        (title, body, target) = locked_notice(target, hidden, &copy.notice_one);
     }
     // This entire branch (including its env name and plaintext writer) is
     // absent from product builds, rather than relying on an unset env var.
@@ -234,8 +231,6 @@ fn clip(text: &str) -> String {
 /// #173: a locked chat's notice, whatever the webview asked for; its click target survives only
 /// while the Locked chats entry is visible.
 fn locked_notice(
-    _title: String,
-    _body: String,
     target: Option<String>,
     entry_hidden: bool,
     notice_one: &str,
@@ -524,19 +519,12 @@ mod tests {
     #[test]
     fn a_locked_chat_notice_replaces_the_words_and_drops_a_hidden_target() {
         let target = Some("{\"kind\":\"direct\",\"peerAccountId\":\"peer\"}".to_owned());
-        let (title, body, kept) = locked_notice(
-            "Elif".to_owned(),
-            "MARKER secret words".to_owned(),
-            target.clone(),
-            false,
-            "Yeni mesaj",
-        );
+        let (title, body, kept) = locked_notice(target.clone(), false, "Yeni mesaj");
         assert_eq!(title, "Yappers");
         assert_eq!(body, "Yeni mesaj");
         assert!(!body.contains("MARKER"));
         assert_eq!(kept, target);
-        let (_, _, hidden) =
-            locked_notice("x".to_owned(), "y".to_owned(), target, true, "New message");
+        let (_, _, hidden) = locked_notice(target, true, "New message");
         assert_eq!(hidden, None);
     }
 

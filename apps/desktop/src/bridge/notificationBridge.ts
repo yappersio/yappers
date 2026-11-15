@@ -19,7 +19,7 @@ export interface SystemNotificationRequest {
   target: string | null;
   history?: NotificationHistory;
   /** #173: the localized words a locked chat's notice uses, whatever the caller sent. */
-  copy?: ChatLockNoticeCopy;
+  copy: ChatLockNoticeCopy;
 }
 
 /** Asks the desktop to show a system notification; it never rejects for one it could not show. */
@@ -29,7 +29,7 @@ export function showSystemNotification(request: SystemNotificationRequest): Prom
     body: request.body,
     target: request.target,
     ...(request.history ? { history: request.history } : {}),
-    ...(request.copy ? { copy: request.copy } : {}),
+    copy: request.copy,
   });
 }
 

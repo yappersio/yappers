@@ -31,6 +31,7 @@ import { CHANNEL_PAGE_LIMIT } from "./channelMessages";
 import { createNotificationEngine, type NotificationEngine } from "./notificationEngine";
 import { notificationPreferencesStore } from "./notificationPreferences";
 import { createNotificationSounds, soundPlayer } from "./notificationSounds";
+import { chatLockCopy } from "../../features/lock/lockCopy";
 import { createOsNotifier } from "./osNotifier";
 import { createTaskbarBadge, usesOverlayIcon, type BadgeTarget } from "./taskbarBadge";
 import type { NotificationEnvironment } from "./watcherContext";
@@ -52,7 +53,9 @@ export function createDesktopNotificationEngine(
     experience: () => appliedAppearanceStore.getState().effective.experience,
     now: () => Date.now(),
   });
-  const notifier = isMobileRuntime() ? createAndroidOsNotifier() : createOsNotifier();
+  const notifier = isMobileRuntime()
+    ? createAndroidOsNotifier()
+    : createOsNotifier(environment.chatLockCopy ?? chatLockCopy);
   const sounds = {
     play: (kind: Parameters<typeof localSounds.play>[0]) => {
       if (

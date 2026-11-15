@@ -42,8 +42,6 @@ export interface Notice {
   history?: NotificationHistory;
   /** #173: the chat is locked; the bell keeps no row and the OS notice is content-free. */
   locked?: boolean;
-  /** #173: the localized content-free words the host uses when it rewrites a locked notice. */
-  chatLockCopy?: ChatLockNoticeCopy;
 }
 
 /** The longest body, in characters; a system notification shows about three lines. */
@@ -138,6 +136,5 @@ export function chatLockedNotice(
     body: chatLockCopy.noticeOne,
     target,
     locked: true,
-    chatLockCopy,
   };
 }

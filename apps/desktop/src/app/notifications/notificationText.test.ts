@@ -271,7 +271,6 @@ describe("a locked chat's notice", () => {
       );
       expect(notice.title).toBe(copy.lockedTitle);
       expect(notice.body).toBe(one);
-      expect(notice.chatLockCopy).toEqual({ noticeOne: one, noticeMany: many });
       expect(notice.locked).toBe(true);
       expect(notice.target).toEqual({ kind: "direct", peerAccountId: "p".repeat(64) });
       expect(JSON.stringify(notice)).not.toContain("MARKER");

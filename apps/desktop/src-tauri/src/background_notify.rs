@@ -519,17 +519,6 @@ fn locked_notice(policy: &Policy) -> Notice {
     }
 }
 
-/// #173: the words of a locked chat's notice, from the last policy the webview pushed.
-pub(crate) fn chat_lock_notice_copy() -> Option<ChatLockNoticeCopy> {
-    POLICY
-        .lock_unpoisoned()
-        .as_ref()
-        .map(|policy| ChatLockNoticeCopy {
-            notice_one: policy.copy.notice_one.clone(),
-            notice_many: policy.copy.notice_many.clone(),
-        })
-}
-
 /// #173: the fixed notice a chat-locked conversation shows, whatever the session's state. `target`
 /// is kept only when the Locked chats entry is visible, so a hidden entry leaves nothing to open.
 pub(crate) fn chat_locked_notice(policy: &Policy, target: Option<String>, count: u32) -> Notice {
