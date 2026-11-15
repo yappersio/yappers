@@ -7,9 +7,11 @@
 use std::{collections::BTreeMap, fmt::Write as _};
 
 use hub_core::{
-    audio_media::{MediaKeyGrantAad, MediaKeyGrantUnsigned, SignedMediaKeyGrant},
+    audio_media::{
+        MediaControlMessage, MediaKeyGrantAad, MediaKeyGrantUnsigned, SignedMediaKeyGrant,
+    },
     bounded::BoundedVec,
-    codec::encode_canonical_body,
+    codec::{CanonicalBody, encode_canonical_body},
     ids::{AccountId, AudioSessionId, DeviceId, EncryptionKeyId, RoomChannelId, RoomId},
     limits::MEDIA_KEY_GRANT_LIFETIME_MS,
     video_media::*,
@@ -347,6 +349,18 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
     ));
     vectors.push(("video_frame.header", header().encode().unwrap().to_vec()));
     vectors.push((
+        "media_control.video_key",
+        encode_canonical_body(&MediaControlMessage::VideoKey(grant())).unwrap(),
+    ));
+    vectors.push((
+        "media_control.stream",
+        encode_canonical_body(&MediaControlMessage::Stream(StreamControl::Report {
+            track: TrackKind::CAMERA,
+            report: report(),
+        }))
+        .unwrap(),
+    ));
+    vectors.push((
         "voice_link.video_key",
         encode_canonical_body(&video_key()).unwrap(),
     ));
@@ -414,6 +428,40 @@ fn print_media_wire_vectors() {
     } else {
         print!("{output}");
     }
+}
+
+#[test]
+fn media_control_video_key_and_stream_round_trip_within_the_body_bound() {
+    for (name, message) in [
+        (
+            "media_control.video_key",
+            MediaControlMessage::VideoKey(grant()),
+        ),
+        (
+            "media_control.stream",
+            MediaControlMessage::Stream(StreamControl::Report {
+                track: TrackKind::CAMERA,
+                report: report(),
+            }),
+        ),
+    ] {
+        let encoded = encode_canonical_body(&message).unwrap();
+        assert!(
+            encoded.len() <= <MediaControlMessage as CanonicalBody>::MAX_BODY_BYTES,
+            "{name} fits the media control body"
+        );
+        assert_eq!(
+            hub_core::codec::decode_canonical_body::<MediaControlMessage>(&encoded).unwrap(),
+            message
+        );
+    }
+    // Tag 4 is a later control: this build reads only its tag and skips it.
+    assert!(matches!(
+        hub_core::codec::decode_canonical_body::<MediaControlMessage>(&[4]),
+        Err(hub_core::codec::CanonicalWireError::Unknown(
+            hub_core::codec::UnknownPart::Kind(4)
+        ))
+    ));
 }
 
 #[test]
