@@ -254,6 +254,22 @@ describe("scopedSpaceChannels", () => {
     expect(response.channels[0]).toMatchObject({ topic: null, pinnedCount: 0 });
   });
 
+  it("reads a voice channel's chat channel, which the host sends only when set (#214)", async () => {
+    const voice = { ...channel, channelType: "voice", chatChannelId: CATEGORY_ID };
+    vi.mocked(invoke).mockResolvedValue({ channels: [voice, channel], categories: [] });
+    const response = await scopedSpaceChannels(SPACE_ID);
+    expect(response.channels[0]?.chatChannelId).toBe(CATEGORY_ID);
+    expect(response.channels[1]).not.toHaveProperty("chatChannelId");
+  });
+
+  it("refuses an invalid chat channel id", async () => {
+    vi.mocked(invoke).mockResolvedValue({
+      channels: [{ ...channel, chatChannelId: "nope" }],
+      categories: [],
+    });
+    await expect(scopedSpaceChannels(SPACE_ID)).rejects.toThrow("chatChannelId");
+  });
+
   it("accepts a channel with no icon", async () => {
     vi.mocked(invoke).mockResolvedValue({ channels: [{ ...channel, icon: null }], categories: [] });
     const response = await scopedSpaceChannels(SPACE_ID);
