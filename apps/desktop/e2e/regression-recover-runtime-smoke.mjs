@@ -64,10 +64,6 @@ async function prepareBroken(f, { block = false, sibling = false } = {}) {
   const alice = await createAccount(A, "Alice");
   const bob = await createAccount(B, "Bob");
   const carol = C ? await createAccount(C, "Carol") : null;
-  if (D) {
-    await harness.pairDevice(A, D);
-    await harness.settle(D);
-  }
   await friend(A, B);
   if (C) {
     await friend(A, C);
@@ -94,6 +90,19 @@ async function prepareBroken(f, { block = false, sibling = false } = {}) {
     shareStatus: false,
     typingIndicators: false,
   });
+  if (D) {
+    await harness.pairDevice(A, D);
+    await harness.settle(D);
+    // The restore reads a complete sibling: wait until D holds the friend and
+    // the Space this fixture just made.
+    await wait(async () => {
+      const value = await snapshot(D);
+      const spaces = await invoke(D, "scoped_list_spaces").catch(() => ({ spaces: [] }));
+      return value.account.contacts.some(
+        (item) => item.accountId === bob.account.accountId && item.state === "accepted") &&
+        spaces.spaces.some((item) => item.spaceId === space.spaceId) ? value : null;
+    }, "the sibling device did not receive the fixture's account state", 120_000);
+  }
   const before = await snapshot(A);
   if (C) await f.stop("c");
   await f.stop("a");

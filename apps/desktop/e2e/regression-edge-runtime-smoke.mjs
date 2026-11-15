@@ -39,7 +39,7 @@ const harness = createRegressionFixture({
   log,
 });
 const {
-  wait, clean, invoke, tryInvoke, snapshot, settle, createAccount, fixture,
+  wait, clean, invoke, tryInvoke, snapshot, settle, preferences, createAccount, fixture,
   relaunch, remoteDevices, pairDevice, friend, createSpace, inviteToSpace, sendDm,
   restoreFromWords, removeDevices, describe, hardStop, dmTexts, spaceTexts, logicalState,
   corruptStore, startupCode, screenText,
