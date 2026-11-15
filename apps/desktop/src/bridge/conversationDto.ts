@@ -10,7 +10,9 @@ const PAGE_KEYS = ["revision", "messages", "nextBeforeSeq", "readThroughSeq",
   "readThroughCreatedAtMs"];
 const MESSAGE_KEYS = ["direction", "peerAccountId", "deliveryId", "packetId", "createdAtMs",
   "admittedAtMs", "archiveSeq", "pageCursor", "text", "editedAtMs", "unreadable", "replyTo",
-  "attachments", "reactions", "pinned", "pinnedAtMs", "pinnedByMe"];
+  "attachments", "reactions"];
+/** Native leaves each of these out when it is false or absent (#142 pins, #182 friend copy). */
+const OPTIONAL_MESSAGE_KEYS = ["pinned", "pinnedAtMs", "pinnedByMe", "friendCopy"] as const;
 
 export function parseConversationPage(value: unknown): ConversationPageResponse {
   const page = record(value, "Conversation page");
@@ -51,7 +53,14 @@ export function parsePinnedConversationPage(value: unknown): DirectPinnedMessage
 
 function parseMessage(value: unknown): ConversationMessageSnapshot {
   const message = record(value, "Conversation message");
-  exactKeys(message, MESSAGE_KEYS, "Conversation message");
+  exactKeys(
+    message,
+    [
+      ...MESSAGE_KEYS,
+      ...OPTIONAL_MESSAGE_KEYS.filter((key) => Object.hasOwn(message, key)),
+    ],
+    "Conversation message",
+  );
   assertClosedValue(message.direction, ["incoming", "outgoing"], "Message direction");
   assertScopedId(message.peerAccountId, "Message peer");
   assertShortId(message.deliveryId, "Message delivery");
@@ -76,11 +85,13 @@ function parseMessage(value: unknown): ConversationMessageSnapshot {
   if (message.pinned !== undefined) assertBoolean(message.pinned, "Message pinned marker");
   if (message.pinnedAtMs !== undefined) assertSafeCount(message.pinnedAtMs, "Pin time");
   if (message.pinnedByMe !== undefined) assertBoolean(message.pinnedByMe, "Pin author");
+  if (message.friendCopy !== undefined) assertBoolean(message.friendCopy, "Friend copy mark");
   return {
     ...message,
     replyTo,
     attachments,
     pinned: message.pinned === true,
+    friendCopy: message.friendCopy === true,
   } as unknown as ConversationMessageSnapshot;
 }
 

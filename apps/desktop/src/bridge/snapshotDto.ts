@@ -114,7 +114,11 @@ export function parseAppSnapshot(value: unknown): AppSnapshot {
   }
   const ready = account.state === "ready";
   const keys = ready
-    ? withOptional(account, READY_ACCOUNT_KEYS, "mailboxRecovery")
+    ? withOptional(
+        account,
+        withOptional(account, READY_ACCOUNT_KEYS, "mailboxRecovery"),
+        "restoredAtMs",
+      )
     : withOptional(account, RECOVERY_ACCOUNT_KEYS, "restoreStatus");
   exactKeys(account, keys, "Snapshot account");
   assertBoolean(account.backupPending, "Backup pending");
@@ -135,6 +139,7 @@ export function parseAppSnapshot(value: unknown): AppSnapshot {
     assertBoolean(account.isAdmin, "Account admin");
     parseDevices(account.devices);
     if (account.pairingApproval != null) parsePairingApproval(account.pairingApproval);
+    if (account.restoredAtMs != null) assertSafeCount(account.restoredAtMs, "Restore time");
   }
   return validateRestoreSnapshot(snapshot as unknown as AppSnapshot);
 }
