@@ -1,11 +1,12 @@
 // The persistent art cache (design-system 5.3.4): sized artwork variants and
-// baked place bitmaps as WebP blobs in the IndexedDB database
-// `hub-art-cache`, device-scoped, capped at 96 MB and evicted least recently
+// baked place bitmaps as WebP blobs in the open account's IndexedDB database
+// `hub-art-cache@<slot>`, capped at 96 MB and evicted least recently
 // used, so the large artworks decode at full size once per install and
 // device pixel ratio, not once per launch. Every call fails soft: without
 // IndexedDB (or on any error) the cache is simply empty.
 
-const DB_NAME = "hub-art-cache";
+import { ART_CACHE_DATABASE, openAccountDatabase } from "../../storage/scopedStorage";
+
 const DB_VERSION = 1;
 const STORE = "art";
 const BY_USE = "used";
@@ -42,19 +43,21 @@ function done(tx: IDBTransaction): Promise<void> {
   });
 }
 
-export function createArtCacheDb(factory: () => IDBFactory | null, capBytes = ART_CACHE_CAP_BYTES): ArtCacheDb {
+export function createArtCacheDb(
+  openDatabase: (version: number) => IDBOpenDBRequest | null,
+  capBytes = ART_CACHE_CAP_BYTES,
+): ArtCacheDb {
   let opening: Promise<IDBDatabase | null> | null = null;
   let clock = 0;
 
   const open = (): Promise<IDBDatabase | null> => {
     opening ??= new Promise((resolve) => {
-      const idb = factory();
-      if (idb === null) {
-        resolve(null);
-        return;
-      }
       try {
-        const req = idb.open(DB_NAME, DB_VERSION);
+        const req = openDatabase(DB_VERSION);
+        if (req === null) {
+          resolve(null);
+          return;
+        }
         req.onupgradeneeded = () => {
           const store = req.result.createObjectStore(STORE, { keyPath: "key" });
           store.createIndex(BY_USE, "used");
@@ -131,6 +134,6 @@ export function createArtCacheDb(factory: () => IDBFactory | null, capBytes = AR
 }
 
 /** The app's persistent art cache. */
-export const artCacheDb: ArtCacheDb = createArtCacheDb(() =>
-  typeof indexedDB === "undefined" ? null : indexedDB,
+export const artCacheDb: ArtCacheDb = createArtCacheDb((version) =>
+  openAccountDatabase(ART_CACHE_DATABASE, version),
 );
