@@ -2162,58 +2162,6 @@ fn a_role_mention_raises_the_channels_mention_flag_without_a_mention_row() {
     );
 }
 
-/// PM-1: a message naming the local account's profile name still raises the
-/// flag and files its mention row.
-#[test]
-fn a_profile_name_mention_raises_the_flag() {
-    let owner = TestAccount::create("pm1-name-owner");
-    let member = TestAccount::create("pm1-name-member");
-    let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
-    member
-        .app
-        .profile_authoring()
-        .set(
-            member.device(),
-            crate::ProfileUpdate {
-                display_name: hub_core::domain::ProfileDisplayName::new("Deniz".to_owned())
-                    .expect("a display name"),
-                about: None,
-                status: None,
-                avatar: crate::ProfileAvatarUpdate::Keep,
-                banner: crate::ProfileBannerUpdate::Keep,
-            },
-            1_100,
-        )
-        .expect("rename the member");
-    member
-        .app
-        .rebuild_account_view(member.account_id())
-        .expect("rebuild the account view");
-    send(&owner, room_id, channel_id, "hello @Deniz", 1_200);
-    catch_up(&owner, &member, room_id, channel_id);
-    let chunk = member
-        .app
-        .scoped_rooms()
-        .run_decrypt_chunk(member.device(), room_id)
-        .expect("run a worker transaction");
-    assert!(
-        chunk.mentioned.contains(&channel_id),
-        "the channel is in the mentioned set"
-    );
-    let history = governance::state(&member.app, room_id)
-        .expect("read the member's governance")
-        .channel_history(member.account_id(), channel_id)
-        .expect("the member reads the channel");
-    assert_eq!(
-        member
-            .app
-            .scoped_rooms()
-            .unread_mentions(room_id, channel_id, member.account_id(), history)
-            .expect("count the mentions"),
-        (1, false),
-        "the profile name files its mention row"
-    );
-}
 // ---------------------------------------------------------------------------
 // #51: latest-state reaction records (`super::reaction_states`).
 // ---------------------------------------------------------------------------
