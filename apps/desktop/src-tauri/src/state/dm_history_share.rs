@@ -87,9 +87,15 @@ impl DesktopState {
             .store()
             .dm_history_share_pending(account)
             .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let blocked = self.chat_lock_blocked_targets();
         let mut pending = Vec::new();
         for row in rows {
             if !share::prompt_is_live(&row, now) {
+                continue;
+            }
+            // #173: a locked chat's request stays out of the bell while the session is
+            // closed, exactly as its page and summary do.
+            if blocked.contains(&hub_store::ChatLockTarget::dm(row.peer_account_id)) {
                 continue;
             }
             if !share::contact_is_friend(&self.app, account, row.peer_account_id)
@@ -273,4 +279,109 @@ fn share_state_error(error: share::DmHistoryShareError) -> DesktopStateError {
         _ => "state_unavailable",
     };
     DesktopStateError::DmHistoryShare(code)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::time::Duration;
+
+    use crate::state::friend_control_tests::FriendPair;
+
+    /// #173: a locked peer's history request stays out of the bell while the Locked chats
+    /// session is closed, and shows again once it is open.
+    #[tokio::test]
+    async fn a_locked_peer_is_left_out_of_the_pending_share_list() {
+        let pair = FriendPair::open().await;
+        tokio::time::timeout(Duration::from_secs(120), async {
+            let requested = pair
+                .state_a
+                .request_friend(pair.friend_invite_b.clone(), "Account A".to_owned())
+                .await
+                .unwrap();
+            assert_eq!(
+                crate::state::mailbox_test_support::wait_pending_request(&pair.state_b).await,
+                requested.request_id
+            );
+            pair.state_b
+                .accept_contact(requested.request_id.clone())
+                .await
+                .unwrap();
+            crate::state::mailbox_test_support::wait_accepted(&pair.state_a).await;
+
+            let account = pair
+                .state_a
+                .app
+                .store()
+                .local_identity()
+                .unwrap()
+                .unwrap()
+                .account_id();
+            let peer = pair
+                .state_b
+                .app
+                .store()
+                .local_identity()
+                .unwrap()
+                .unwrap()
+                .account_id();
+            pair.state_a
+                .app
+                .store()
+                .put_dm_history_share_incoming(&hub_store::IncomingShare {
+                    account_id: account,
+                    peer_account_id: peer,
+                    request_id: [9; 16],
+                    days: 30,
+                    requester_device_id: hub_core::ids::DeviceId::from_bytes([8; 32]),
+                    requester_device_generation: 1,
+                    received_at_ms: hub_core::time::unix_now_ms().unwrap(),
+                    state: hub_store::IncomingShareState::Pending,
+                    decided_at_ms: None,
+                    grant_expires_at_ms: None,
+                })
+                .unwrap();
+            assert_eq!(
+                pair.state_a.dm_history_share_pending().await.unwrap().len(),
+                1
+            );
+
+            let key = format!("dm:{}", crate::state::encode_id(peer.as_bytes()));
+            // Locking from a closed session needs the app password or a platform prompt; open
+            // the session for this test so the lock itself is not the thing under test.
+            pair.state_a.chat_lock_set_session_for_test(true);
+            pair.state_a
+                .chat_lock_set(
+                    &key,
+                    true,
+                    crate::state::ChatLockGate {
+                        password: None,
+                        use_password: true,
+                        reason: String::new(),
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                pair.state_a.dm_history_share_pending().await.unwrap().len(),
+                1
+            );
+
+            pair.state_a.chat_lock_set_session_for_test(false);
+            assert!(
+                pair.state_a
+                    .dm_history_share_pending()
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            pair.state_a.chat_lock_set_session_for_test(true);
+            assert_eq!(
+                pair.state_a.dm_history_share_pending().await.unwrap().len(),
+                1
+            );
+        })
+        .await
+        .unwrap();
+        pair.shutdown().await;
+    }
 }

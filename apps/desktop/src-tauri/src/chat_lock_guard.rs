@@ -89,6 +89,35 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
         TargetSpec::Field("peerAccountId", DM),
     ),
     ("dm_shared_content", TargetSpec::Field("peerAccountId", DM)),
+    (
+        "dm_history_share_state",
+        TargetSpec::Field("peerAccountId", DM),
+    ),
+    (
+        "dm_history_share_ask",
+        TargetSpec::Field("peerAccountId", DM),
+    ),
+    (
+        "dm_history_share_cancel",
+        TargetSpec::Field("peerAccountId", DM),
+    ),
+    (
+        "dm_history_share_approve",
+        TargetSpec::Field("peerAccountId", DM),
+    ),
+    (
+        "dm_history_share_decline",
+        TargetSpec::Field("peerAccountId", DM),
+    ),
+    (
+        "dm_history_share_stop",
+        TargetSpec::Field("peerAccountId", DM),
+    ),
+    ("pin_direct_message", TargetSpec::Field("peerAccountId", DM)),
+    (
+        "pinned_direct_messages",
+        TargetSpec::Field("peerAccountId", DM),
+    ),
     ("retry_delivery", TargetSpec::Field("peerAccountId", DM)),
     ("dm_call_start", TargetSpec::Field("peerAccountId", DM)),
     (
@@ -489,6 +518,10 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
         "relay settings only; no message content.",
     ),
     (
+        "scoped_set_voice_chat",
+        "Space and channel settings only; it names a text channel but reads no message content.",
+    ),
+    (
         "scoped_set_word_filter",
         "word-filter settings and the caller's own draft only; no stored message.",
     ),
@@ -582,6 +615,7 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const REDACTED: &[&str] = &[
     "dm_call_log",
+    "dm_history_share_pending",
     "get_activity_page",
     "get_conversation_page",
     "get_conversation_page_around",
@@ -846,6 +880,7 @@ pub(crate) const FREE: &[&str] = &[
     "scoped_set_space_avatar",
     "scoped_set_space_relay_trust",
     "scoped_set_space_relays",
+    "scoped_set_voice_chat",
     "scoped_set_word_filter",
     "scoped_shared_spaces",
     "scoped_space_avatar_image",

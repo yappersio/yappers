@@ -555,8 +555,12 @@ impl DesktopState {
         let messages = messages
             .into_iter()
             .map(|pinned| {
-                let mut snapshot =
-                    ConversationMessageSnapshot::new(pinned.message, &transfers, local_account);
+                let mut snapshot = ConversationMessageSnapshot::new(
+                    pinned.message,
+                    &transfers,
+                    local_account,
+                    self.chat_lock_blocks(hub_store::ChatLockTarget::dm(peer)),
+                );
                 snapshot.pinned_at_ms = Some(pinned.pinned_at_ms);
                 snapshot.pinned_by_me = Some(pinned.pinned_by_me);
                 snapshot
@@ -861,6 +865,9 @@ impl ConversationMessageSnapshot {
                 unreadable: message.unreadable,
                 reactions: Vec::new(),
                 reply_to: None,
+                pinned: false,
+                pinned_at_ms: None,
+                pinned_by_me: None,
                 attachments: Vec::new(),
             };
         }
