@@ -170,6 +170,33 @@ impl PairingGovernanceProvider for CurrentPairingGovernanceProvider<'_, '_> {
     }
 }
 
+/// Runs the comparison exchange with `gate` and then asks the joiner for its authorization
+/// proposal. This is the product path for a caller that finished C1 and keeps the remaining
+/// approval steps itself; the confirmed comparison never leaves the crate.
+pub async fn request_pairing_authorization(
+    app: &Arc<HubApp>,
+    endpoint: &IrohEndpoint,
+    destination: IrohEndpointAddr,
+    transcript: PairingPreAuthorizationTranscript,
+    device: Arc<DeviceKeyBundle>,
+    now_ms: u64,
+    gate: &dyn crate::PairingComparisonGate,
+) -> Result<ReceivedPairingAuthorization, PairingApprovalError> {
+    let confirmed = crate::pairing_comparison::compare_and_confirm(
+        Arc::clone(app),
+        endpoint,
+        destination.clone(),
+        &transcript,
+        device,
+        now_ms,
+        gate,
+    )
+    .await?;
+    app.pairing_approval()
+        .request_authorization(confirmed, endpoint, destination, transcript)
+        .await
+}
+
 impl<'app> PairingApprovalUseCases<'app> {
     pub(crate) fn new(app: &'app HubApp) -> Self {
         Self {
@@ -651,6 +678,8 @@ pub enum PairingApprovalError {
     DeadlineOverflow,
     #[error(transparent)]
     Network(PairingClientError),
+    #[error(transparent)]
+    Comparison(#[from] crate::PairingComparisonError),
     #[error(transparent)]
     Authorization(#[from] PairingRootAuthorizationError),
     #[error(transparent)]

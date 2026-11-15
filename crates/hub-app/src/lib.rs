@@ -443,6 +443,7 @@ pub use pairing_admission::{PairingApproverAdmissionError, VerifiedPairingApprov
 pub use pairing_approval::{
     AuthorizedPairingDevice, PairingApprovalError, PairingApprovalUseCases, PairingBootstrapReport,
     PreparedPairingAuthorization, PreparedPairingBootstrapDelivery, ReceivedPairingAuthorization,
+    request_pairing_authorization,
 };
 pub use pairing_approver::{PairingApproverError, PairingApproverServer};
 pub use pairing_authorization::PairingRootAuthorizationError;
@@ -451,9 +452,8 @@ pub use pairing_catch_up::{
     PairingCatchUpError, PairingCatchUpReport, PairingCatchUpUseCases, PairingDocumentSyncReport,
 };
 pub use pairing_comparison::{
-    ConfirmedPairingComparison, PairingApprovalAuthority, PairingComparisonDecision,
-    PairingComparisonError, PairingComparisonFuture, PairingComparisonGate,
-    PairingComparisonPrompt,
+    ConfirmedPairingComparison, PairingComparisonDecision, PairingComparisonError,
+    PairingComparisonFuture, PairingComparisonGate, PairingComparisonPrompt,
 };
 pub use pairing_confirmation::{
     AuthenticatedPairingClaim, PairingConfirmationError, PreparedPairingClaim,

@@ -423,54 +423,18 @@ async fn inline_to_paged_authorization_restart_recovers_and_finalizes_device_onl
             )
             .await
             .unwrap();
-        let mut comparison_entropy = OsEntropy;
-        let secret = PairingClient::new()
-            .compare(
-                approver_node.endpoint(),
-                destination.clone(),
-                &transcript,
-                None,
-                &mut comparison_entropy,
-            )
-            .await
-            .unwrap();
-        let joiner_confirm = tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                match PairingClient::new()
-                    .confirm_comparison(
-                        approver_node.endpoint(),
-                        destination.clone(),
-                        &transcript,
-                        &secret,
-                    )
-                    .await
-                    .unwrap()
-                {
-                    hub_net::PairingComparisonPoll::Confirmed(confirm) => break confirm,
-                    hub_net::PairingComparisonPoll::Pending(_) => {
-                        tokio::time::sleep(Duration::from_millis(20)).await;
-                    }
-                }
-            }
-        })
+        let received = hub_app::request_pairing_authorization(
+            &approver,
+            approver_node.endpoint(),
+            destination,
+            transcript,
+            Arc::clone(&approver_device),
+            now_ms,
+            &pairing_match::MatchGate,
+        )
         .await
         .unwrap();
-        let confirmed = hub_app::ConfirmedPairingComparison::verify(
-            &secret,
-            &transcript,
-            &joiner_confirm,
-            hub_app::PairingApprovalAuthority::current(
-                &approver,
-                transcript.challenge.requested_account_id,
-            )
-            .unwrap(),
-        )
-        .unwrap();
         let approval = approver.pairing_approval();
-        let received = approval
-            .request_authorization(confirmed, approver_node.endpoint(), destination, transcript)
-            .await
-            .unwrap();
         let prepared_authorization = approval.prepare_root_authorization(received).unwrap();
         let authorized = approval
             .authorize_with_root(

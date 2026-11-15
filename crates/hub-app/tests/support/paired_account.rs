@@ -73,7 +73,7 @@ pub(super) async fn join(
 }
 
 async fn authorize(
-    owner: &HubApp,
+    owner: &Arc<HubApp>,
     node: &hub_app::LocalDeviceNode,
     qr: &hub_core::pairing::PairingQrPayload,
     password: &VaultPassword,
@@ -100,49 +100,18 @@ async fn authorize(
         )
         .await
         .unwrap();
-    let mut comparison_entropy = Entropy(213);
-    let secret = PairingClient::new()
-        .compare(
-            node.endpoint(),
-            destination.clone(),
-            &transcript,
-            None,
-            &mut comparison_entropy,
-        )
-        .await
-        .unwrap();
-    let joiner_confirm = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        loop {
-            match PairingClient::new()
-                .confirm_comparison(node.endpoint(), destination.clone(), &transcript, &secret)
-                .await
-                .unwrap()
-            {
-                hub_net::PairingComparisonPoll::Confirmed(confirm) => break confirm,
-                hub_net::PairingComparisonPoll::Pending(_) => {
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-            }
-        }
-    })
+    let received = hub_app::request_pairing_authorization(
+        owner,
+        node.endpoint(),
+        destination.clone(),
+        transcript,
+        Arc::clone(&approver),
+        now,
+        &pairing_match::MatchGate,
+    )
     .await
     .unwrap();
-    let confirmed = hub_app::ConfirmedPairingComparison::verify(
-        &secret,
-        &transcript,
-        &joiner_confirm,
-        hub_app::PairingApprovalAuthority::current(
-            owner,
-            transcript.challenge.requested_account_id,
-        )
-        .unwrap(),
-    )
-    .unwrap();
     let approval = owner.pairing_approval();
-    let received = approval
-        .request_authorization(confirmed, node.endpoint(), destination.clone(), transcript)
-        .await
-        .unwrap();
     let prepared = approval.prepare_root_authorization(received).unwrap();
     let root = owner
         .store()

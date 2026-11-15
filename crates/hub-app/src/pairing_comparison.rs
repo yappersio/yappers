@@ -52,7 +52,10 @@ pub struct PairingApprovalAuthority {
 
 impl PairingApprovalAuthority {
     /// Reads the account's current authority. A failed read is an error, never a usable value.
-    pub fn current(app: &HubApp, account_id: AccountId) -> Result<Self, PairingComparisonError> {
+    pub(crate) fn current(
+        app: &HubApp,
+        account_id: AccountId,
+    ) -> Result<Self, PairingComparisonError> {
         let authority = app
             .current_manifest_authority(account_id)
             .map_err(|_| PairingComparisonError::Rejected)?;
@@ -107,7 +110,7 @@ pub struct ConfirmedPairingComparison {
 impl ConfirmedPairingComparison {
     /// Verifies the joiner's role tag. The approver reaches this only after its own person
     /// answered Match and exchange X2 returned a confirmation.
-    pub fn verify(
+    fn verify(
         secret: &PairingComparisonSecret,
         transcript: &PairingPreAuthorizationTranscript,
         joiner_confirm: &PairingComparisonConfirm,
