@@ -4935,7 +4935,7 @@ impl<'a> IndexBatch<'a> {
                     .note_permission_chains(chains.len());
                 for (chain_key, value) in chains {
                     let (chain, old) = ChainState::decode(&chain_key, &value)?;
-                    for loss in deferred_chain_losses(&*state, &chain) {
+                    for loss in deferred_chain_losses(&state, &chain) {
                         let caught_up = self.app.scoped_room_runtime.permission_receipt_caught_up(
                             self.room_id,
                             loss,
