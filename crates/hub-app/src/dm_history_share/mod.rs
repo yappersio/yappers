@@ -21,7 +21,9 @@ use hub_core::{
     wire::{ContentType, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource};
-use hub_store::{IncomingShare, IncomingShareState, OutgoingShare, OutgoingShareState};
+use hub_store::{
+    IncomingShare, IncomingShareState, OutgoingShare, OutgoingShareState, incoming_share_blocks,
+};
 
 use crate::HubApp;
 
@@ -32,8 +34,6 @@ pub use serve::DmHistoryShareHandler;
 #[cfg(test)]
 mod serve_tests;
 
-/// A request or declined row blocks a new request for this long (coordinator decision).
-const REQUEST_BLOCK_MS: u64 = 72 * 60 * 60 * 1_000;
 /// A prompt a friend never answers disappears after this long.
 pub const PROMPT_LIFETIME_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 /// The requester's own ask expires with no grant after this long.
@@ -46,23 +46,6 @@ pub fn grant_since_ms(days: u32, until_ms: u64) -> u64 {
         0
     } else {
         until_ms.saturating_sub(u64::from(days).saturating_mul(86_400_000))
-    }
-}
-
-/// Whether `row` still blocks a new request from the same contact.
-#[must_use]
-pub fn incoming_blocks(row: &IncomingShare, now_ms: u64) -> bool {
-    match row.state {
-        IncomingShareState::Pending | IncomingShareState::Declined => {
-            now_ms < row.received_at_ms.saturating_add(REQUEST_BLOCK_MS)
-        }
-        IncomingShareState::Approved | IncomingShareState::Serving => {
-            now_ms
-                < row
-                    .grant_expires_at_ms
-                    .unwrap_or_else(|| row.received_at_ms.saturating_add(PROMPT_LIFETIME_MS))
-        }
-        IncomingShareState::Served | IncomingShareState::Stopped => false,
     }
 }
 
@@ -103,7 +86,7 @@ pub(crate) fn plan_request(
         .store()
         .dm_history_share_incoming(local_account, from_account)?;
     if let Some(row) = &incoming
-        && (row.request_id == request.request_id || incoming_blocks(row, now_ms))
+        && (row.request_id == request.request_id || incoming_share_blocks(row, now_ms))
     {
         return Ok(None);
     }

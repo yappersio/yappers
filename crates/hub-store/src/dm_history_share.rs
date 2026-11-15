@@ -652,9 +652,11 @@ fn decided_row(
     }
 }
 
-/// The coordinator's 72-hour block for a pending or declined request, and the prompt's
-/// seven-day life for an approved one, as the store sees them for a sibling decision.
-fn incoming_share_blocks(row: &IncomingShare, at_ms: u64) -> bool {
+/// Whether `row` still blocks a new request from the same contact at `at_ms`: the coordinator's
+/// 72-hour block for a pending or declined request, and the prompt's seven-day life for an
+/// approved one.
+#[must_use]
+pub fn incoming_share_blocks(row: &IncomingShare, at_ms: u64) -> bool {
     const REQUEST_BLOCK_MS: u64 = 72 * 60 * 60 * 1_000;
     const PROMPT_LIFETIME_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
     match row.state {
@@ -1535,6 +1537,18 @@ mod tests {
                 .as_slice(),
             )
             .unwrap();
+        write
+            .open_table(schema::PEER_DEVICE_FIRST_SEEN)
+            .unwrap()
+            .insert(
+                first_seen_key(account(1), account(3), device, 2).as_slice(),
+                encode_first_seen(FirstSeenDevice {
+                    first_seen_ms: 1_000,
+                    baseline: false,
+                })
+                .as_slice(),
+            )
+            .unwrap();
         write.commit().unwrap();
         assert!(
             store
@@ -1598,6 +1612,13 @@ mod tests {
                     entry,
                     crate::MessageArchiveHistoryEntry::ShareDecision { .. }
                 ))
+        );
+        assert!(
+            store
+                .dm_history_share_first_seen(account(1), account(3), device, 2)
+                .unwrap()
+                .is_some(),
+            "another contact's first-seen rows stay"
         );
     }
 
