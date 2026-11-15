@@ -2788,3 +2788,66 @@ async fn accepting_without_latest_authority_is_retryable_and_preserves_the_pendi
     target.shutdown().await.unwrap();
     mailbox.close().await;
 }
+
+/// Without a restore service, a route publication that cannot prepare still fails the start.
+#[tokio::test]
+async fn route_publication_failure_without_a_restore_service_fails_the_start() {
+    let account = TestAccount::new();
+    let account_id = account
+        .app
+        .store()
+        .local_identity()
+        .unwrap()
+        .unwrap()
+        .account_id();
+    crate::route_publication_runtime::fail_next_prepare(account_id);
+
+    let started =
+        AccountNetworkRuntime::start(Arc::clone(&account.app), EndpointMode::LocalOnly).await;
+
+    assert!(
+        started.is_err(),
+        "a failed route publication still fails a start with no restore service"
+    );
+}
+
+/// A local handoff leaves the restore service retrying the mailbox part. Its route publication
+/// failing must not end the start: `finish_restore_service` retries it once the service is ready.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_pending_restore_keeps_the_network_started_when_route_publication_cannot_prepare() {
+    use tokio::time::{Duration, timeout};
+    timeout(Duration::from_secs(180), async {
+        let fixture = crate::account_restore_tests::joined_friend_restore_fixture().await;
+        let identity = fixture.restored.store().local_identity().unwrap().unwrap();
+        let restore_runtime = fixture.runtime;
+        let handoff = restore_runtime.shutdown_into_local_handoff().await.unwrap();
+        fixture
+            .restored
+            .consume_account_restore_local_handoff(handoff)
+            .unwrap();
+        crate::route_publication_runtime::fail_next_prepare(identity.account_id());
+
+        let network =
+            AccountNetworkRuntime::start(Arc::clone(&fixture.restored), EndpointMode::LocalOnly)
+                .await
+                .expect("a restore service keeps the start alive when route publication fails");
+
+        assert!(network.restore_service.is_some());
+        assert!(network.route_publication.is_none());
+        let publication = network
+            .degraded_subsystems()
+            .into_iter()
+            .find(|degraded| degraded.child == AccountNetworkChildRuntime::RoutePublication)
+            .expect("the failed route publication is reported");
+        assert!(
+            publication.retrying,
+            "finish_restore_service retries the publication"
+        );
+        network.shutdown().await.unwrap();
+        fixture.holder_router.shutdown().await.unwrap();
+        fixture.holder_node.shutdown().await;
+    })
+    .await
+    .expect("the restore handoff network start finishes");
+}

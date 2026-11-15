@@ -268,6 +268,12 @@ async fn optional_deadline(deadline: Option<Instant>) {
 async fn prepare_publication(
     inputs: &RuntimeInputs,
 ) -> Result<PreparedPublication, RoutePublicationRuntimeError> {
+    #[cfg(test)]
+    if crate::route_publication_runtime::take_prepare_failure(inputs.identity.account_id()) {
+        return Err(RoutePublicationRuntimeError::LocalHubCard(
+            crate::LocalHubCardError::LocalRouteUnavailable,
+        ));
+    }
     let now_ms = system_now_ms()?;
     let minimum_selection_expires_at_ms = now_ms
         .checked_add(ROUTE_PUBLICATION_REFRESH_HORIZON_MS)
