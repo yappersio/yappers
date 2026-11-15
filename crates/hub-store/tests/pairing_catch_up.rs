@@ -267,7 +267,6 @@ impl Fixture {
                 initiator_endpoint_id: self.second_endpoint,
                 responder_endpoint_id: self.first_endpoint,
                 request_nonce: CatalogRequestNonce::from_bytes([41; 32]),
-                known_catalog_id: None,
                 limit: 256,
             })
             .unwrap();
