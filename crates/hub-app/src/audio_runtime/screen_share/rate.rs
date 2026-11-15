@@ -29,6 +29,29 @@ use super::EncoderTargets;
 /// Conservative advisory startup budget, enough for one 1080p30 child with
 /// video's 80% reserve. This is not a measured upload or physical ceiling.
 pub(crate) const DEFAULT_UPLOAD_ESTIMATE_BPS: u64 = 4_000_000;
+/// The camera's low encoding target: 320x180 at 15 fps, for small tiles and
+/// relayed viewers.
+pub(crate) const CAMERA_LOW_BITRATE_BPS: u32 = 150_000;
+/// The camera's low encoding size and frame rate.
+pub(crate) const CAMERA_LOW_WIDTH: u16 = 320;
+pub(crate) const CAMERA_LOW_HEIGHT: u16 = 180;
+pub(crate) const CAMERA_LOW_FPS: u8 = 15;
+
+/// The camera's low encoding: 320x180 at 15 fps.
+pub(super) const fn camera_low_encoding(_width: u16, _height: u16) -> CameraSize {
+    CameraSize {
+        width: CAMERA_LOW_WIDTH,
+        height: CAMERA_LOW_HEIGHT,
+        fps: CAMERA_LOW_FPS,
+    }
+}
+
+/// One camera size: its pixels and frame rate.
+pub(super) struct CameraSize {
+    pub(super) width: u16,
+    pub(super) height: u16,
+    pub(super) fps: u8,
+}
 /// The share of a node's upload its video children may take; the rest stays
 /// for voice, control and the node's own streams.
 const UPLOAD_SHARE_PERCENT: u64 = 80;
@@ -413,20 +436,27 @@ impl LinkSample {
     }
 }
 
-/// At most one forced keyframe a second across every viewer, and that one
-/// serves everyone waiting (see the module doc).
+/// At most one forced keyframe per encoding interval across every viewer of
+/// it, and that one serves everyone waiting (see the module doc).
 #[derive(Default)]
 pub(super) struct KeyframeLimiter {
     last_asked: Option<Instant>,
     /// A keyframe is wanted as soon as the limit allows.
     pending: bool,
+    /// The least time between two forced keyframes of this encoding. It
+    /// grows with the audience (MD-11).
+    interval: Option<Duration>,
 }
 
 impl KeyframeLimiter {
+    fn interval(&self) -> Duration {
+        self.interval.unwrap_or(KEYFRAME_INTERVAL)
+    }
+
     /// A viewer needs a keyframe: `true` when the encoder is to be asked
     /// now; otherwise it is asked at [`Self::due`].
     pub(super) fn request(&mut self, now: Instant) -> bool {
-        if elapsed(self.last_asked, now, KEYFRAME_INTERVAL) {
+        if elapsed(self.last_asked, now, self.interval()) {
             self.last_asked = Some(now);
             self.pending = false;
             return true;
@@ -438,7 +468,7 @@ impl KeyframeLimiter {
     /// When a waiting request is to be asked, if one waits.
     pub(super) fn due(&self) -> Option<Instant> {
         self.pending
-            .then(|| self.last_asked.map(|last| last + KEYFRAME_INTERVAL))
+            .then(|| self.last_asked.map(|last| last + self.interval()))
             .flatten()
     }
 

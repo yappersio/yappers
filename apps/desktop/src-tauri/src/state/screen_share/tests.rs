@@ -66,6 +66,7 @@ fn frame_message(generation: u64, sequence: u64, keyframe: bool, payload: &[u8])
 fn hold_share(state: &DesktopState, generation: u64) {
     *lock(&state.screen_share.share) = Some(ShareSlot {
         gate: PushGate::new(generation),
+        track: hub_app::TrackKind::SCREEN,
         sound: None,
         #[cfg(target_os = "macos")]
         native: None,
@@ -333,9 +334,8 @@ async fn sound_is_refused_until_the_platform_said_it_captures_it() {
         kind_of(state.screen_share_start(settings_with_sound(), sink).await),
         ScreenShareErrorKind::SoundUnavailable
     );
-    assert_eq!(
-        state.app.screen_share().state().live,
-        None,
+    assert!(
+        state.app.screen_share().state().live.is_empty(),
         "the share never went live"
     );
     // Outside a share, turning sound on reaches hub-app, which is in no

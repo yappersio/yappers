@@ -20,7 +20,7 @@ use std::{
 
 use clap::Args;
 use hub_app::{
-    AnnouncedStream, LiveAudioMediaHandle, ScreenShareState, ScreenShareUseCases, StreamInfo,
+    LiveAudioMediaHandle, ScreenShareState, ScreenShareUseCases, StreamInfo, StreamPeer, TrackKind,
     VideoDecoders, ViewerEvent, ViewerFrame, ViewerNotice, WatchEnd, WatchParent, WatchSession,
     WatchStatus,
 };
@@ -261,17 +261,19 @@ fn decoders_for(codec: AudioCodecProfile) -> VideoDecoders {
 
 /// The stream to watch among those announced: `wanted`'s, by the start of
 /// its sharer's account id, else the first.
-fn pick_stream(state: &ScreenShareState, wanted: Option<&str>) -> Option<AnnouncedStream> {
+fn pick_stream(
+    state: &ScreenShareState,
+    wanted: Option<&str>,
+) -> Option<(StreamPeer, TrackKind, StreamInfo)> {
     state
         .streams
         .iter()
-        .find(|stream| {
+        .find(|((sharer, _), _)| {
             wanted.is_none_or(|wanted| {
-                encode_id(stream.sharer.account_id.as_bytes())
-                    .starts_with(&wanted.to_ascii_lowercase())
+                encode_id(sharer.account_id.as_bytes()).starts_with(&wanted.to_ascii_lowercase())
             })
         })
-        .cloned()
+        .map(|((sharer, track), info)| (*sharer, *track, info.clone()))
 }
 
 pub async fn run_watch(args: WatchArgs) -> Result<(), G4Error> {
@@ -397,13 +399,8 @@ impl Recorder {
             else {
                 break;
             };
-            let decoders = decoders_for(
-                stream
-                    .info
-                    .codec()
-                    .unwrap_or(AudioCodecProfile::H264_ANNEXB),
-            );
-            let session = match screen.watch(stream.sharer, decoders).await {
+            let decoders = decoders_for(stream.2.codec().unwrap_or(AudioCodecProfile::H264_ANNEXB));
+            let session = match screen.watch(stream.0, stream.1, decoders).await {
                 Ok(session) => session,
                 Err(error) => {
                     eprintln!("g4: the watch did not start ({error})");
@@ -414,7 +411,7 @@ impl Recorder {
                     continue;
                 }
             };
-            let sharer = encode_id(stream.sharer.account_id.as_bytes());
+            let sharer = encode_id(stream.0.account_id.as_bytes());
             println!("g4: watching {sharer}");
             self.sharer = Some(sharer.clone());
             let attempt = Attempt {
@@ -646,7 +643,7 @@ async fn wait_stream(
     wanted: Option<&str>,
     stop: &mut watch::Receiver<bool>,
     deadline: Instant,
-) -> Option<AnnouncedStream> {
+) -> Option<(StreamPeer, TrackKind, StreamInfo)> {
     let mut waiting = false;
     loop {
         if let Some(stream) = pick_stream(&streams.borrow_and_update(), wanted) {
@@ -740,14 +737,14 @@ mod tests {
 
     use super::*;
 
-    fn announced(mark: u8, codec: AudioCodecProfile) -> AnnouncedStream {
-        AnnouncedStream {
-            sharer: StreamPeer {
+    fn announced(mark: u8, codec: AudioCodecProfile) -> (StreamPeer, TrackKind, StreamInfo) {
+        (
+            StreamPeer {
                 account_id: AccountId::from_bytes([mark; 32]),
                 device_id: DeviceId::from_bytes([mark; 32]),
             },
-            track: hub_app::TrackKind::SCREEN,
-            info: StreamInfo {
+            TrackKind::SCREEN,
+            StreamInfo {
                 generation: 1,
                 sound: false,
                 encodings: hub_core::bounded::BoundedVec::new(vec![
@@ -765,22 +762,31 @@ mod tests {
                 .unwrap(),
                 ext: Default::default(),
             },
-        }
+        )
     }
 
     #[test]
     fn g4_watch_picks_the_wanted_stream_or_the_first() {
         let state = ScreenShareState {
-            streams: vec![
-                announced(0x1a, AudioCodecProfile::H264_ANNEXB),
-                announced(0x2b, AudioCodecProfile::VP8),
-            ],
+            streams: std::collections::BTreeMap::from([
+                (
+                    (
+                        announced(0x1a, AudioCodecProfile::H264_ANNEXB).0,
+                        TrackKind::SCREEN,
+                    ),
+                    announced(0x1a, AudioCodecProfile::H264_ANNEXB).2,
+                ),
+                (
+                    (announced(0x2b, AudioCodecProfile::VP8).0, TrackKind::SCREEN),
+                    announced(0x2b, AudioCodecProfile::VP8).2,
+                ),
+            ]),
             ..ScreenShareState::default()
         };
         let first = pick_stream(&state, None).unwrap();
-        assert_eq!(first.sharer.account_id, AccountId::from_bytes([0x1a; 32]));
+        assert_eq!(first.0.account_id, AccountId::from_bytes([0x1a; 32]));
         let wanted = pick_stream(&state, Some("2B2B")).unwrap();
-        assert_eq!(wanted.sharer.account_id, AccountId::from_bytes([0x2b; 32]));
+        assert_eq!(wanted.0.account_id, AccountId::from_bytes([0x2b; 32]));
         assert!(pick_stream(&state, Some("ff")).is_none());
         assert!(pick_stream(&ScreenShareState::default(), None).is_none());
     }

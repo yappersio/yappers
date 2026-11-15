@@ -1,7 +1,7 @@
-//! The sharer's side of a hub (`docs/design/screen-share.md`): going live,
-//! signing and fanning out each frame of video and sound, admitting and
-//! placing viewers, repairing the tree, and adapting to what the sharer's own
-//! children keep up with.
+//! The publisher's side of a hub (`docs/design/screen-share.md`): going live,
+//! signing and fanning out each publication's frames, admitting and placing
+//! viewers, repairing each publication's tree, and adapting to what the
+//! publisher's own children keep up with.
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -15,8 +15,9 @@ use hub_core::{
     video_media::{
         ChildAction, EncodingInfo, ReparentReason, StreamCapacity, StreamChild, StreamControl,
         StreamInfo, StreamParent, StreamPeer, StreamProgress, StreamRefusal, StreamReparent,
-        StreamReport, StreamSubscribe, TrackKind, VideoDecoders,
+        StreamReport, StreamServing, StreamSubscribe, TrackKind, VideoDecoders,
     },
+    voice_state::PublishedTracks,
 };
 use hub_crypto::{EntropySource, OsEntropy};
 use hub_net::{HubTransportPath, voice_link::VoiceLinkStats};
@@ -28,12 +29,12 @@ use super::{
     frame::ShareFrame,
     hub::ShareHub,
     rate::{
-        KeyframeLimiter, LinkReading, LinkSample, RateChange, RateControl, relayed_children_for,
+        CAMERA_LOW_BITRATE_BPS, KeyframeLimiter, LinkReading, LinkSample, RateChange, RateControl,
+        camera_low_encoding, relayed_children_for,
     },
-    sender::Pushed,
+    sender::{LaneKey, Pushed},
     tree::{Capacity, Placement, RelayTree},
     upload_estimate::UploadBudget,
-    viewer::CAMERA_FRAME_MAX_BYTES,
 };
 
 /// A queue never holds less than this, whatever the bitrate.
@@ -44,40 +45,54 @@ const ADMISSION_QUEUE: usize = 16;
 /// How long a viewer waits for a place before it is refused as full: less
 /// than the viewer's own wait for an answer to its watch.
 const ADMISSION_WAIT: Duration = Duration::from_secs(10);
-const CAMERA_VIEWERS: u8 = 4;
+/// The most temporal layers a viewer may ask for. The design's encoders make
+/// two; a later viewer naming more is held to the publisher's product limit.
+pub(super) const MAX_TEMPORAL: u8 = 2;
 
 /// A viewer in the admission queue: no node had a place for it yet.
 struct Queued {
     viewer: StreamPeer,
     decoders: VideoDecoders,
+    encoding: u8,
+    max_temporal: u8,
     paused: bool,
     since: Instant,
 }
 
-/// This device's live share.
+/// One publication this device sends: a camera or a screen, with one or two
+/// encodings.
 pub(super) struct Sharer {
     pub(super) generation: u64,
     pub(super) settings: ShareSettings,
     events: mpsc::Sender<SharerEvent>,
-    next_sequence: u64,
+    /// The next sequence of each encoding.
+    next_sequence: BTreeMap<u8, u64>,
+    /// The newest sequence of each encoding.
+    last_sequence: BTreeMap<u8, u64>,
     pub(super) rate: RateControl,
-    pub(super) keyframes: KeyframeLimiter,
+    /// At most one forced keyframe per encoding, and that one serves
+    /// everyone waiting on it.
+    keyframes: BTreeMap<u8, KeyframeLimiter>,
     pub(super) tree: RelayTree,
-    last_keyframe_bytes: usize,
-    /// The last sequence a progress control named.
-    progress_sent: Option<u64>,
+    last_keyframe_bytes: BTreeMap<u8, usize>,
+    /// The last sequence a progress control named, per encoding.
+    progress_sent: BTreeMap<u8, u64>,
     viewers_shown: Vec<StreamPeer>,
     /// Each viewer's decoders.
     decoders: BTreeMap<StreamPeer, VideoDecoders>,
+    /// The encoding each viewer gets now.
+    encoding: BTreeMap<StreamPeer, u8>,
+    /// The most temporal layers each viewer decodes.
+    max_temporal: BTreeMap<StreamPeer, u8>,
     /// The viewers whose stage is hidden.
     paused: BTreeSet<StreamPeer>,
-    /// The sharer's children that reported skipped frames since the last
+    /// The publisher's children that reported skipped frames since the last
     /// check.
     lagging: BTreeSet<StreamPeer>,
-    /// Each of the sharer's children's links as last read, which the next
+    /// Each of the publisher's children's links as last read, which the next
     /// reading is measured against.
     links: BTreeMap<StreamPeer, LinkSample>,
-    /// The share's sound, while it carries sound.
+    /// The screen's sound, while it carries sound.
     audio: Option<ShareAudio>,
     /// Audio numbering lasts for the generation, even while its encoder is off.
     next_audio_sequence: u64,
@@ -86,35 +101,75 @@ pub(super) struct Sharer {
 }
 
 impl Sharer {
-    fn is_camera(&self) -> bool {
-        self.settings.stream.source.is_camera()
-    }
-
-    /// M2: the publication's track; today's one-stream share has one.
     pub(super) const fn track(&self) -> TrackKind {
         self.settings.stream.source
     }
 
-    pub(super) fn info(&self) -> StreamInfo {
+    fn is_camera(&self) -> bool {
+        self.track().is_camera()
+    }
+
+    /// The encodings this publication offers: a camera's main and low, a
+    /// screen's one.
+    fn encoding_ids(&self) -> Vec<u8> {
+        if self.is_camera() {
+            vec![0, 1]
+        } else {
+            vec![0]
+        }
+    }
+
+    /// The bitrate of encoding `id` now.
+    fn encoding_bitrate_bps(&self, id: u8) -> u32 {
+        if self.is_camera() && id == 1 {
+            CAMERA_LOW_BITRATE_BPS
+        } else {
+            self.rate.bitrate_bps()
+        }
+    }
+
+    fn encoding_info(&self, id: u8) -> Option<EncodingInfo> {
         let stream = self.settings.stream;
+        let (width, height, fps, bitrate) = if self.is_camera() && id == 1 {
+            let low = camera_low_encoding(stream.width, stream.height);
+            (low.width, low.height, low.fps, CAMERA_LOW_BITRATE_BPS)
+        } else {
+            (
+                stream.width,
+                stream.height,
+                stream.fps,
+                self.rate.bitrate_bps(),
+            )
+        };
+        Some(EncodingInfo {
+            id,
+            codec: stream.codec,
+            width,
+            height,
+            fps,
+            bitrate_kbps: u16::try_from(bitrate / 1_000).unwrap_or(u16::MAX),
+            temporal_layers: 0,
+            ext: Default::default(),
+        })
+    }
+
+    pub(super) fn info(&self) -> StreamInfo {
+        let encodings = self
+            .encoding_ids()
+            .into_iter()
+            .filter_map(|id| self.encoding_info(id))
+            .collect::<Vec<_>>();
         StreamInfo {
             generation: self.generation,
-            sound: stream.audio,
-            // M2: the camera lists main and low encodings from its two
-            // encoders, and the screen one.
-            encodings: BoundedVec::new(vec![EncodingInfo {
-                id: 0,
-                codec: stream.codec,
-                width: stream.width,
-                height: stream.height,
-                fps: stream.fps,
-                bitrate_kbps: u16::try_from(self.rate.bitrate_bps() / 1_000).unwrap_or(u16::MAX),
-                temporal_layers: 0,
-                ext: Default::default(),
-            }])
-            .expect("one encoding fits"),
+            sound: self.settings.stream.audio && !self.is_camera(),
+            encodings: BoundedVec::new(encodings)
+                .expect("a publication names one to three encodings"),
             ext: Default::default(),
         }
+    }
+
+    fn encoding_exists(&self, id: u8) -> bool {
+        id == 0 || (self.is_camera() && id == 1)
     }
 
     fn emit(&self, event: SharerEvent) {
@@ -123,17 +178,36 @@ impl Sharer {
         }
     }
 
-    /// A link's queue bound: half a second of the bitrate, or two keyframes.
-    fn bound(&self) -> usize {
-        let half_second = usize::try_from(self.rate.bitrate_bps() / 16).unwrap_or(usize::MAX);
+    /// A lane's queue bound: half a second of the encoding's bitrate, or two
+    /// keyframes.
+    fn bound(&self, encoding: u8) -> usize {
+        let half_second =
+            usize::try_from(self.encoding_bitrate_bps(encoding) / 16).unwrap_or(usize::MAX);
         half_second
-            .max(self.last_keyframe_bytes.saturating_mul(2))
+            .max(
+                self.last_keyframe_bytes
+                    .get(&encoding)
+                    .copied()
+                    .unwrap_or(0)
+                    .saturating_mul(2),
+            )
             .max(MIN_QUEUE_BYTES)
+    }
+
+    pub(super) fn keyframes_due(&self) -> Option<Instant> {
+        self.keyframes
+            .values()
+            .filter_map(KeyframeLimiter::due)
+            .min()
+    }
+
+    fn targets(&self) -> super::EncoderTargets {
+        self.rate.targets()
     }
 }
 
-/// What the sharer's upload carries before its own children: the video it
-/// relays of another share, and the voice it forwards in a large call,
+/// What the publisher's upload carries before its own children: the video it
+/// relays of other publications, and the voice it forwards in a large call,
 /// which spends its relay budget first too (P-VOICE-FORWARDERS section
 /// 3.12).
 #[derive(Clone, Copy)]
@@ -142,21 +216,11 @@ struct Reserved {
     voice_relay_bps: u64,
 }
 
-/// The sharer's own capacity at `bitrate_bps`: what its upload feeds, at
+/// The publisher's own capacity at `bitrate_bps`: what its upload feeds, at
 /// least one child.
-fn root_capacity(
-    bitrate_bps: u32,
-    budget: UploadBudget,
-    reserved: Reserved,
-    camera: bool,
-) -> Capacity {
+fn root_capacity(bitrate_bps: u32, budget: UploadBudget, reserved: Reserved) -> Capacity {
     let bitrate = u64::from(bitrate_bps);
-    let available = budget.children(bitrate, reserved.upload_bps, false).max(1);
-    let children = if camera {
-        available.min(CAMERA_VIEWERS)
-    } else {
-        available
-    };
+    let children = budget.children(bitrate, reserved.upload_bps, false).max(1);
     Capacity {
         children,
         relayed: relayed_children_for(bitrate, reserved.voice_relay_bps).min(children),
@@ -173,11 +237,23 @@ fn fresh_generation() -> u64 {
 }
 
 impl ShareHub {
-    /// M2: the one publication today's shim serves; a hub then has a map.
-    pub(super) fn share_track(&self) -> TrackKind {
-        self.sharer
-            .as_ref()
-            .map_or(TrackKind::SCREEN, Sharer::track)
+    /// The tracks this device publishes now, for presence.
+    fn published_tracks(&self) -> PublishedTracks {
+        let mut tracks = PublishedTracks::NONE;
+        for (track, sharer) in &self.published {
+            tracks = tracks
+                | if track.is_camera() {
+                    PublishedTracks::CAMERA
+                } else {
+                    PublishedTracks::SCREEN
+                        | if sharer.settings.stream.audio {
+                            PublishedTracks::SCREEN_SOUND
+                        } else {
+                            PublishedTracks::NONE
+                        }
+                };
+        }
+        tracks
     }
 
     fn root_reserved(&self) -> Reserved {
@@ -189,12 +265,25 @@ impl ShareHub {
         }
     }
 
+    /// Runs `action` on the publication of `track`, out of the map.
+    fn with_publication<T>(
+        &mut self,
+        track: TrackKind,
+        action: impl FnOnce(&mut Self, &mut Sharer) -> T,
+    ) -> Option<T> {
+        let mut sharer = self.published.remove(&track)?;
+        let result = action(self, &mut sharer);
+        self.published.insert(track, sharer);
+        Some(result)
+    }
+
     pub(super) fn start_share(
         &mut self,
         settings: ShareSettings,
         events: mpsc::Sender<SharerEvent>,
     ) -> Result<u64, ScreenShareError> {
-        if self.sharer.is_some() {
+        let track = settings.stream.source;
+        if self.published.contains_key(&track) {
             return Err(ScreenShareError::AlreadyLive);
         }
         if !self.may_share {
@@ -203,96 +292,115 @@ impl ShareHub {
         let generation = fresh_generation();
         let rate = RateControl::new(settings.quality);
         let bitrate = rate.bitrate_bps();
-        let track = super::log::track_label(settings.stream.source.is_camera());
-        super::log::local_start(track, track);
+        let label = super::log::track_label(track.is_camera());
+        super::log::local_start(label, label);
+        let is_camera = track.is_camera();
         let sharer = Sharer {
             generation,
             settings,
             events,
-            next_sequence: 0,
+            next_sequence: BTreeMap::new(),
+            last_sequence: BTreeMap::new(),
             tree: RelayTree::new(
                 root_capacity(
-                    bitrate,
+                    if is_camera {
+                        CAMERA_LOW_BITRATE_BPS
+                    } else {
+                        bitrate
+                    },
                     self.upload.budget(),
                     self.root_reserved(),
-                    settings.stream.source.is_camera(),
                 ),
-                bitrate,
+                if is_camera {
+                    CAMERA_LOW_BITRATE_BPS
+                } else {
+                    bitrate
+                },
             ),
             rate,
-            keyframes: KeyframeLimiter::default(),
-            last_keyframe_bytes: 0,
-            progress_sent: None,
+            keyframes: BTreeMap::new(),
+            last_keyframe_bytes: BTreeMap::new(),
+            progress_sent: BTreeMap::new(),
             viewers_shown: Vec::new(),
             decoders: BTreeMap::new(),
+            encoding: BTreeMap::new(),
+            max_temporal: BTreeMap::new(),
             paused: BTreeSet::new(),
             lagging: BTreeSet::new(),
             links: BTreeMap::new(),
-            audio: settings.stream.audio.then(ShareAudio::new).flatten(),
+            audio: (settings.stream.audio && !is_camera)
+                .then(ShareAudio::new)
+                .flatten(),
             next_audio_sequence: 0,
             queue: VecDeque::new(),
         };
-        sharer.emit(SharerEvent::Targets(sharer.rate.targets()));
+        sharer.emit(SharerEvent::Targets(sharer.targets()));
         let info = sharer.info();
-        let track = sharer.track();
-        self.sharer = Some(sharer);
-        super::log::publish_start(super::log::track_label(track.is_camera()), generation);
+        self.published.insert(track, sharer);
+        super::log::publish_start(label, generation);
         for link in self.links.values() {
             link.send(StreamControl::Info {
                 track,
                 info: info.clone(),
             });
         }
-        (self.scope.on_live)(Some(track));
+        (self.scope.on_live)(self.published_tracks());
         Ok(generation)
     }
 
-    /// The sharer changed its quality or source, or turned its sound on or
+    /// The publisher changed its quality or stream, or turned its sound on or
     /// off: new targets, and the new stream info to every peer. A viewer
-    /// that cannot decode a new codec is refused.
+    /// that cannot decode an encoding is refused.
     pub(super) fn update_share(
         &mut self,
+        track: TrackKind,
         generation: u64,
         settings: ShareSettings,
     ) -> Result<(), ScreenShareError> {
-        let sharer = self
-            .sharer
-            .as_mut()
-            .filter(|sharer| sharer.generation == generation)
-            .ok_or(ScreenShareError::NotLive)?;
-        // Switching capture kinds starts a new generation and a new placement policy.
-        if sharer.settings.stream.source != settings.stream.source {
+        if settings.stream.source != track {
             return Err(ScreenShareError::InvalidSettings);
         }
-        let quality_changed = sharer.settings.quality != settings.quality;
-        sharer.settings = settings;
-        if quality_changed {
-            sharer.rate.set_quality(settings.quality);
+        if self
+            .published
+            .get(&track)
+            .is_none_or(|sharer| sharer.generation != generation)
+        {
+            return Err(ScreenShareError::NotLive);
         }
-        if !settings.stream.audio {
-            sharer.audio = None;
-        } else if sharer.audio.is_none() {
-            sharer.audio = ShareAudio::new();
-        }
-        let codec = settings.stream.codec;
-        let track = super::log::track_label(sharer.settings.stream.source.is_camera());
-        super::log::publish_replace(track, generation);
-        let unsupported: Vec<StreamPeer> = sharer
-            .decoders
-            .iter()
-            .chain(
-                sharer
-                    .queue
+        let Some((quality_changed, unsupported, info)) =
+            self.with_publication(track, |_, sharer| {
+                let quality_changed = sharer.settings.quality != settings.quality;
+                let sound_changed = sharer.settings.stream.audio != settings.stream.audio;
+                sharer.settings = settings;
+                if quality_changed {
+                    sharer.rate.set_quality(settings.quality);
+                }
+                if sound_changed {
+                    if !settings.stream.audio {
+                        sharer.audio = None;
+                    } else if sharer.audio.is_none() && !track.is_camera() {
+                        sharer.audio = ShareAudio::new();
+                    }
+                }
+                let unsupported: Vec<StreamPeer> = sharer
+                    .decoders
                     .iter()
-                    .map(|queued| (&queued.viewer, &queued.decoders)),
-            )
-            .filter(|(_, decoders)| !decoders.decodes(codec))
-            .map(|(viewer, _)| *viewer)
-            .collect();
-        let info = sharer.info();
-        let track = sharer.track();
+                    .filter(|(viewer, decoders)| {
+                        let id = sharer.encoding.get(*viewer).copied().unwrap_or(0);
+                        sharer
+                            .encoding_info(id)
+                            .is_some_and(|encoding| !decoders.decodes(encoding.codec))
+                    })
+                    .map(|(viewer, _)| *viewer)
+                    .collect();
+                (quality_changed, unsupported, sharer.info())
+            })
+        else {
+            return Err(ScreenShareError::NotLive);
+        };
+        super::log::publish_replace(super::log::track_label(track.is_camera()), generation);
         if quality_changed {
-            self.apply_bitrate();
+            self.apply_bitrate(track);
         }
         for link in self.links.values() {
             link.send(StreamControl::Info {
@@ -308,49 +416,94 @@ impl ShareHub {
                     reason: StreamRefusal::UNSUPPORTED_CODEC,
                 },
             );
-            self.remove_viewer(viewer);
+            self.remove_viewer(track, viewer);
         }
         Ok(())
     }
 
-    /// Ends the share with `end`: every peer hears it ended.
-    pub(super) fn stop_share(&mut self, end: ShareEnd) -> Result<(), ScreenShareError> {
-        let sharer = self.sharer.take().ok_or(ScreenShareError::NotLive)?;
-        let track = sharer.track();
+    /// Ends the publication of `track` with `end`: every peer hears it ended.
+    pub(super) fn stop_share(
+        &mut self,
+        track: TrackKind,
+        end: ShareEnd,
+    ) -> Result<(), ScreenShareError> {
+        let sharer = self
+            .published
+            .remove(&track)
+            .ok_or(ScreenShareError::NotLive)?;
         let label = super::log::track_label(track.is_camera());
         let reason = super::log::share_reason(end);
         super::log::publish_stop(label, sharer.generation, reason);
         super::log::local_stop(label, label, reason);
+        for viewer in sharer.tree.viewers() {
+            let lane = LaneKey::own(track, sharer.encoding.get(&viewer).copied().unwrap_or(0));
+            self.stop_lane(viewer, lane);
+        }
         for link in self.links.values_mut() {
             link.send(StreamControl::Ended {
                 track,
                 generation: sharer.generation,
             });
-            link.share_sender = None;
         }
         sharer.emit(SharerEvent::Ended(end));
-        (self.scope.on_live)(None);
+        (self.scope.on_live)(self.published_tracks());
         Ok(())
     }
 
-    /// Signs one encoded frame and hands it to each of the sharer's own
-    /// children; a child that cannot take it skips to a keyframe.
+    pub(super) fn stop_all_shares(&mut self, end: ShareEnd) -> Result<(), ScreenShareError> {
+        let tracks: Vec<_> = self.published.keys().copied().collect();
+        if tracks.is_empty() {
+            return Err(ScreenShareError::NotLive);
+        }
+        for track in tracks {
+            let _ = self.stop_share(track, end);
+        }
+        Ok(())
+    }
+
+    /// Signs one encoded frame and hands it to each of the publisher's own
+    /// children that gets this encoding and temporal layer; a child that
+    /// cannot take it skips to a keyframe.
     pub(super) fn push_local(&mut self, frame: EncodedVideoFrame) {
-        let scope = (self.scope.room_id, self.scope.channel_id);
-        let Some(sharer) = self.sharer.as_mut() else {
-            return;
-        };
-        if frame.codec != sharer.settings.stream.codec {
+        let track = frame.track;
+        let _ = self.with_publication(track, |hub, sharer| {
+            hub.push_publication_frame(sharer, frame);
+        });
+    }
+
+    fn push_publication_frame(&mut self, sharer: &mut Sharer, frame: EncodedVideoFrame) {
+        if frame.track != sharer.track() || !sharer.encoding_exists(frame.encoding) {
             return;
         }
-        let sequence = sharer.next_sequence;
-        let track = sharer.track();
+        let Some(encoding_info) = sharer.encoding_info(frame.encoding) else {
+            return;
+        };
+        if frame.codec != encoding_info.codec {
+            return;
+        }
+        let sequence = sharer
+            .next_sequence
+            .get(&frame.encoding)
+            .copied()
+            .unwrap_or(0);
+        let depends_on = if frame.keyframe {
+            sequence
+        } else {
+            sharer
+                .last_sequence
+                .get(&frame.encoding)
+                .copied()
+                .unwrap_or(0)
+        };
         let signed = match ShareFrame::sign(
             &self.scope.device,
-            scope,
-            track,
+            (self.scope.room_id, self.scope.channel_id),
+            sharer.track(),
             sharer.generation,
+            frame.encoding,
+            frame.temporal,
             sequence,
+            depends_on,
             frame,
         ) {
             Ok(signed) => signed,
@@ -360,101 +513,117 @@ impl ShareHub {
                 return;
             }
         };
-        // Every camera watch would drop it on arrival, so it is not sent at all.
-        if sharer.is_camera() && signed.len() > CAMERA_FRAME_MAX_BYTES {
-            super::log::media_error("local", "camera-frame-cap");
-            tracing::debug!("screen share: a camera frame is past the camera cap");
-            return;
-        }
-        sharer.next_sequence = sequence.saturating_add(1);
+        sharer
+            .next_sequence
+            .insert(signed.origin.encoding, sequence.saturating_add(1));
+        sharer
+            .last_sequence
+            .insert(signed.origin.encoding, sequence);
         let frame = Arc::new(signed);
         if frame.is_keyframe() {
-            sharer.keyframes.keyframe_sent();
-            sharer.last_keyframe_bytes = frame.len();
+            sharer
+                .keyframes
+                .entry(frame.origin.encoding)
+                .or_default()
+                .keyframe_sent();
+            sharer
+                .last_keyframe_bytes
+                .insert(frame.origin.encoding, frame.len());
         }
-        let bound = sharer.bound();
+        let bound = sharer.bound(frame.origin.encoding);
         let generation = sharer.generation;
         let track = sharer.track();
+        let encoding = frame.origin.encoding;
         let children = sharer.tree.root_children();
         let mut lagging = false;
         for child in children {
+            let allowed = sharer.encoding.get(&child).copied() == Some(encoding)
+                && sharer.max_temporal.get(&child).copied().unwrap_or(0) >= frame.origin.temporal;
+            if !allowed {
+                continue;
+            }
             let Some(link) = self.link_of(child) else {
                 continue;
             };
-            if let Some(sender) = &link.share_sender
-                && sender.push(&frame, bound) == Pushed::StartedSkipping
+            if let Some(mux) = &link.mux
+                && mux.push(LaneKey::own(track, encoding), &frame, bound) == Pushed::StartedSkipping
             {
                 link.send(StreamControl::CatchingUp {
                     track,
                     generation,
-                    encoding: 0,
+                    encoding,
                 });
                 lagging = true;
             }
         }
         if lagging {
-            self.request_keyframe();
+            self.request_keyframe(track, encoding);
         }
     }
 
-    /// Encodes and signs one captured sound frame, while the share carries
-    /// sound, and hands it to each of the sharer's own children, paused ones
+    /// Encodes and signs one captured sound frame, while the screen carries
+    /// sound, and hands it to each of the screen's own children, paused ones
     /// too: a hidden stage still plays the sound.
     pub(super) fn push_local_audio(&mut self, frame: &StreamAudioFrame) {
-        let scope = (self.scope.room_id, self.scope.channel_id);
-        let Some(sharer) = self.sharer.as_mut() else {
-            return;
-        };
-        let generation = sharer.generation;
-        let Some(encoded) = sharer.audio.as_mut().and_then(|audio| audio.encode(frame)) else {
-            return;
-        };
-        let sequence = sharer.next_audio_sequence;
-        sharer.next_audio_sequence = sequence.saturating_add(1);
-        let device = &self.scope.device;
-        let signed = match ShareFrame::sign(
-            device,
-            scope,
-            TrackKind::SCREEN,
-            generation,
-            sequence,
-            encoded,
-        ) {
-            Ok(signed) => Arc::new(signed),
-            Err(error) => {
-                super::log::media_error("local", "sound-signature");
-                tracing::debug!(?error, "screen share: a sound frame did not sign");
+        let _ = self.with_publication(TrackKind::SCREEN, |hub, sharer| {
+            let generation = sharer.generation;
+            let Some(encoded) = sharer.audio.as_mut().and_then(|audio| audio.encode(frame)) else {
                 return;
+            };
+            let sequence = sharer.next_audio_sequence;
+            sharer.next_audio_sequence = sequence.saturating_add(1);
+            let signed = match ShareFrame::sign(
+                &hub.scope.device,
+                (hub.scope.room_id, hub.scope.channel_id),
+                TrackKind::SCREEN,
+                generation,
+                0,
+                0,
+                sequence,
+                sequence,
+                encoded,
+            ) {
+                Ok(signed) => Arc::new(signed),
+                Err(error) => {
+                    super::log::media_error("local", "sound-signature");
+                    tracing::debug!(?error, "screen share: a sound frame did not sign");
+                    return;
+                }
+            };
+            for child in sharer.tree.root_children() {
+                if let Some(mux) = hub.link_of(child).and_then(|link| link.mux.as_ref()) {
+                    mux.push_audio(LaneKey::own(TrackKind::SCREEN, 0), &signed);
+                }
             }
-        };
-        for child in sharer.tree.root_children() {
-            if let Some(sender) = self
-                .link_of(child)
-                .and_then(|link| link.share_sender.as_ref())
-            {
-                sender.push_audio(&signed);
-            }
-        }
+        });
     }
 
-    /// Asks the encoder for a keyframe, at once or once the one-a-second
-    /// limit allows.
-    pub(super) fn request_keyframe(&mut self) {
-        let Some(sharer) = self.sharer.as_mut() else {
-            return;
-        };
-        if sharer.keyframes.request(Instant::now()) {
-            sharer.emit(SharerEvent::KeyframeWanted);
-        }
+    /// Asks the encoder for a keyframe of `track`'s `encoding`, at once or
+    /// once that encoding's limit allows.
+    pub(super) fn request_keyframe(&mut self, track: TrackKind, encoding: u8) {
+        let _ = self.with_publication(track, |_, sharer| {
+            let now = Instant::now();
+            let limiter = sharer.keyframes.entry(encoding).or_default();
+            if limiter.request(now) {
+                sharer.emit(SharerEvent::KeyframeWanted);
+            }
+        });
     }
 
-    /// A waiting keyframe request fell due.
-    pub(super) fn fire_keyframe(&mut self) {
-        let Some(sharer) = self.sharer.as_mut() else {
-            return;
-        };
-        if sharer.keyframes.fire(Instant::now()) {
-            sharer.emit(SharerEvent::KeyframeWanted);
+    /// A waiting keyframe request of any encoding fell due.
+    pub(super) fn fire_keyframes(&mut self) {
+        let tracks: Vec<_> = self.published.keys().copied().collect();
+        for track in tracks {
+            let _ = self.with_publication(track, |_, sharer| {
+                let now = Instant::now();
+                let mut wanted = false;
+                for limiter in sharer.keyframes.values_mut() {
+                    wanted |= limiter.fire(now);
+                }
+                if wanted {
+                    sharer.emit(SharerEvent::KeyframeWanted);
+                }
+            });
         }
     }
 
@@ -467,38 +636,43 @@ impl ShareHub {
         })
     }
 
-    /// The bitrate changed: the tree's places and the encoder's targets
-    /// follow.
-    fn apply_bitrate(&mut self) {
+    fn apply_bitrate(&mut self, track: TrackKind) {
         let budget = self.upload.budget();
         let reserved = self.root_reserved();
-        let Some(sharer) = self.sharer.as_mut() else {
-            return;
-        };
-        let bitrate = sharer.rate.bitrate_bps();
-        sharer.tree.set_bitrate(bitrate);
-        let capacity = root_capacity(bitrate, budget, reserved, sharer.is_camera());
-        sharer.tree.set_root(capacity);
-        sharer.emit(SharerEvent::Targets(sharer.rate.targets()));
+        let _ = self.with_publication(track, |_, sharer| {
+            let tree_bitrate = if sharer.is_camera() {
+                CAMERA_LOW_BITRATE_BPS
+            } else {
+                sharer.rate.bitrate_bps()
+            };
+            sharer.tree.set_bitrate(tree_bitrate);
+            let capacity = root_capacity(tree_bitrate, budget, reserved);
+            sharer.tree.set_root(capacity);
+            sharer.emit(SharerEvent::Targets(sharer.targets()));
+        });
     }
 
-    /// A watch from `from`. One no node has a place for yet waits in the
-    /// admission queue; its watch sent again while it waits is the same
-    /// request.
-    pub(super) fn sharer_watch(&mut self, from: StreamPeer, watch: StreamSubscribe) {
+    /// A watch of `track` from `from`. One no node has a place for yet waits
+    /// in the admission queue; its watch sent again while it waits is the
+    /// same request.
+    pub(super) fn sharer_watch(
+        &mut self,
+        from: StreamPeer,
+        track: TrackKind,
+        watch: StreamSubscribe,
+    ) {
         let peer = super::log::short_peer(from);
-        let Some(sharer) = self.sharer.as_ref() else {
+        let Some(sharer) = self.published.get(&track) else {
             super::log::refused("unknown", &peer, "not-live");
             self.send_to(
                 from,
                 StreamControl::Refused {
-                    track: TrackKind::SCREEN,
+                    track,
                     reason: StreamRefusal::NOT_LIVE,
                 },
             );
             return;
         };
-        let track = sharer.track();
         let label = super::log::track_label(track.is_camera());
         super::log::subscribe(label, &peer);
         if self.is_blocked(from) {
@@ -512,10 +686,22 @@ impl ShareHub {
             );
             return;
         }
-        if !watch.decoders.decodes(sharer.settings.stream.codec) {
-            if let Some(sharer) = self.sharer.as_mut() {
+        let requested = watch.encoding.unwrap_or(0);
+        let Some(encoding) = sharer.encoding_info(requested) else {
+            super::log::refused(label, &peer, "unsupported-codec");
+            self.send_to(
+                from,
+                StreamControl::Refused {
+                    track,
+                    reason: StreamRefusal::UNSUPPORTED_CODEC,
+                },
+            );
+            return;
+        };
+        if !watch.decoders.decodes(encoding.codec) {
+            let _ = self.with_publication(track, |_, sharer| {
                 sharer.queue.retain(|queued| queued.viewer != from);
-            }
+            });
             super::log::refused(label, &peer, "unsupported-codec");
             self.send_to(
                 from,
@@ -527,19 +713,46 @@ impl ShareHub {
             return;
         }
         let paused = watch.encoding.is_none();
-        if sharer.tree.contains(from) {
-            self.sharer_pause(from, paused);
+        let max_temporal = watch.max_temporal.min(MAX_TEMPORAL);
+        let already = self
+            .published
+            .get(&track)
+            .is_some_and(|sharer| sharer.tree.contains(from));
+        if already {
+            self.update_subscription(track, from, encoding.id, max_temporal, paused);
             return;
         }
-        let Some(sharer) = self.sharer.as_mut() else {
+        let Some((is_camera, queue_len, queued)) = self.published.get(&track).map(|sharer| {
+            (
+                sharer.is_camera(),
+                sharer.queue.len(),
+                sharer.queue.iter().any(|queued| queued.viewer == from),
+            )
+        }) else {
             return;
         };
-        if let Some(queued) = sharer.queue.iter_mut().find(|queued| queued.viewer == from) {
-            queued.decoders = watch.decoders;
-            queued.paused = paused;
+        if queued {
+            let _ = self.with_publication(track, |_, sharer| {
+                if let Some(queued) = sharer.queue.iter_mut().find(|queued| queued.viewer == from) {
+                    queued.decoders = watch.decoders;
+                    queued.encoding = encoding.id;
+                    queued.max_temporal = max_temporal;
+                    queued.paused = paused;
+                }
+            });
             return;
         }
-        if sharer.is_camera() && sharer.tree.viewers().len() >= usize::from(CAMERA_VIEWERS) {
+        let admitted = self.admit(
+            track,
+            from,
+            watch.decoders,
+            encoding.id,
+            max_temporal,
+            paused,
+        );
+        if admitted {
+            self.viewers_changed(track);
+        } else if queue_len >= ADMISSION_QUEUE {
             super::log::refused(label, &peer, "full");
             self.send_to(
                 from,
@@ -548,78 +761,105 @@ impl ShareHub {
                     reason: StreamRefusal::FULL,
                 },
             );
-            return;
-        }
-        if self.admit(from, watch.decoders, paused) {
-            self.viewers_changed();
         } else {
-            self.enqueue(from, watch.decoders, paused);
+            let _ = is_camera;
+            let _ = self.with_publication(track, |_, sharer| {
+                sharer.queue.push_back(Queued {
+                    viewer: from,
+                    decoders: watch.decoders,
+                    encoding: encoding.id,
+                    max_temporal,
+                    paused,
+                    since: Instant::now(),
+                });
+            });
         }
     }
 
-    /// Adds `viewer` to the tree and places it, telling it the stream and
-    /// its place; `false`, with the tree as it was, when no node has a
+    /// Adds `viewer` to the publication and places it, telling it the stream
+    /// and its place; `false`, with the tree as it was, when no node has a
     /// place for it.
-    fn admit(&mut self, viewer: StreamPeer, decoders: VideoDecoders, paused: bool) -> bool {
+    fn admit(
+        &mut self,
+        track: TrackKind,
+        viewer: StreamPeer,
+        decoders: VideoDecoders,
+        encoding: u8,
+        max_temporal: u8,
+        paused: bool,
+    ) -> bool {
         let (relayed, rtt) = self.path_of(viewer);
-        let Some(sharer) = self.sharer.as_mut() else {
+        let info = self.published.get(&track).map(Sharer::info);
+        let Some(info) = info else {
             return false;
         };
-        let info = sharer.info();
-        let track = sharer.track();
-        sharer.tree.add(viewer, relayed, rtt);
-        sharer.decoders.insert(viewer, decoders);
-        if paused {
-            sharer.paused.insert(viewer);
-            sharer.tree.set_paused(viewer, true);
-        }
-        if let Some(placement) = self.place_viewer(viewer) {
-            self.send_to(viewer, StreamControl::Info { track, info });
-            self.assign(viewer, placement);
-            return true;
-        }
-        if let Some(sharer) = self.sharer.as_mut() {
-            sharer.tree.remove(viewer);
-            sharer.decoders.remove(&viewer);
-            sharer.paused.remove(&viewer);
-        }
-        false
-    }
-
-    /// Puts `viewer`, which no node has a place for yet, in the admission
-    /// queue; with the queue full it is refused as full at once.
-    fn enqueue(&mut self, viewer: StreamPeer, decoders: VideoDecoders, paused: bool) {
-        let Some(sharer) = self.sharer.as_mut() else {
-            return;
-        };
-        if sharer.queue.len() < ADMISSION_QUEUE {
-            sharer.queue.push_back(Queued {
-                viewer,
-                decoders,
-                paused,
-                since: Instant::now(),
+        let budget = self.upload.budget();
+        let reserved = self.root_reserved();
+        let bitrate_before = self
+            .published
+            .get(&track)
+            .map(|sharer| sharer.rate.bitrate_bps());
+        let placed = self.with_publication(track, |_, sharer| {
+            sharer.tree.add(viewer, relayed, rtt);
+            sharer.decoders.insert(viewer, decoders);
+            sharer.encoding.insert(viewer, encoding);
+            sharer.max_temporal.insert(viewer, max_temporal);
+            if paused {
+                sharer.paused.insert(viewer);
+                sharer.tree.set_paused(viewer, true);
+            }
+            loop {
+                if let Some(placement) = sharer.tree.place(viewer) {
+                    return Some(placement);
+                }
+                if !sharer.rate.step_down_for_room(Instant::now()) {
+                    return None;
+                }
+                let bitrate = if sharer.is_camera() {
+                    CAMERA_LOW_BITRATE_BPS
+                } else {
+                    sharer.rate.bitrate_bps()
+                };
+                sharer.tree.set_bitrate(bitrate);
+                sharer
+                    .tree
+                    .set_root(root_capacity(bitrate, budget, reserved));
+            }
+        });
+        let Some(placement) = placed.flatten() else {
+            let _ = self.with_publication(track, |_, sharer| {
+                sharer.tree.remove(viewer);
+                sharer.decoders.remove(&viewer);
+                sharer.encoding.remove(&viewer);
+                sharer.max_temporal.remove(&viewer);
+                sharer.paused.remove(&viewer);
             });
-            return;
+            return false;
+        };
+        if bitrate_before
+            != self
+                .published
+                .get(&track)
+                .map(|sharer| sharer.rate.bitrate_bps())
+        {
+            self.apply_bitrate(track);
         }
-        self.send_to(
-            viewer,
-            StreamControl::Refused {
-                track: self.share_track(),
-                reason: StreamRefusal::FULL,
-            },
-        );
+        self.send_to(viewer, StreamControl::Info { track, info });
+        self.assign(track, viewer, placement);
+        true
     }
 
-    /// Places the viewers of the admission queue, the oldest first; one
-    /// that waited [`ADMISSION_WAIT`] without a place is refused as full.
-    fn admit_queued(&mut self) {
+    /// Places the viewers of every publication's admission queue, the oldest
+    /// first; one that waited [`ADMISSION_WAIT`] without a place is refused
+    /// as full.
+    fn admit_queued(&mut self, track: TrackKind) {
         let now = Instant::now();
-        let track = self.share_track();
-        let Some(sharer) = self.sharer.as_mut() else {
-            return;
-        };
-        let queue = std::mem::take(&mut sharer.queue);
-        for queued in queue {
+        let queued: Vec<Queued> = self
+            .with_publication(track, |_, sharer| std::mem::take(&mut sharer.queue))
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        for queued in queued {
             if now.duration_since(queued.since) >= ADMISSION_WAIT {
                 self.send_to(
                     queued.viewer,
@@ -628,46 +868,40 @@ impl ShareHub {
                         reason: StreamRefusal::FULL,
                     },
                 );
-            } else if !self.admit(queued.viewer, queued.decoders, queued.paused)
-                && let Some(sharer) = self.sharer.as_mut()
-            {
-                sharer.queue.push_back(queued);
+            } else if !self.admit(
+                track,
+                queued.viewer,
+                queued.decoders,
+                queued.encoding,
+                queued.max_temporal,
+                queued.paused,
+            ) {
+                let _ = self.with_publication(track, |_, sharer| {
+                    sharer.queue.push_back(queued);
+                });
             }
         }
-    }
-
-    /// Places `viewer`, which waits for a place, lowering the bitrate a
-    /// step at a time while no node has one; `None` at the lowest bitrate.
-    fn place_viewer(&mut self, viewer: StreamPeer) -> Option<Placement> {
-        loop {
-            let sharer = self.sharer.as_mut()?;
-            if let Some(placement) = sharer.tree.place(viewer) {
-                return Some(placement);
-            }
-            if !sharer.rate.step_down_for_room(Instant::now()) {
-                return None;
-            }
-            self.apply_bitrate();
-        }
+        self.viewers_changed(track);
     }
 
     /// Tells `viewer` and its new parent where it was placed, and asks for
     /// the keyframe it starts at.
-    fn assign(&mut self, viewer: StreamPeer, placement: Placement) {
-        let Some(sharer) = self.sharer.as_ref() else {
+    fn assign(&mut self, track: TrackKind, viewer: StreamPeer, placement: Placement) {
+        let Some((generation, encoding, paused)) = self.published.get(&track).map(|sharer| {
+            (
+                sharer.generation,
+                sharer.encoding.get(&viewer).copied().unwrap_or(0),
+                sharer.paused.contains(&viewer),
+            )
+        }) else {
             return;
         };
-        let generation = sharer.generation;
-        let track = sharer.track();
-        let paused = sharer.paused.contains(&viewer);
         match placement.parent {
             None => {
-                self.start_sender(viewer, false, paused);
+                self.start_lane(viewer, LaneKey::own(track, encoding), paused);
             }
             Some(parent) => {
-                if let Some(link) = self.link_of_mut(viewer) {
-                    link.share_sender = None;
-                }
+                self.stop_lane(viewer, LaneKey::own(track, encoding));
                 self.send_to(
                     parent,
                     StreamControl::Child {
@@ -694,6 +928,22 @@ impl ShareHub {
                 }
             }
         }
+        // The encoding and pause state travel before any frame of the new
+        // subscription.
+        if placement.parent.is_none() {
+            self.send_to(
+                viewer,
+                StreamControl::Serving {
+                    track,
+                    serving: StreamServing {
+                        generation,
+                        encoding: Some(encoding),
+                        reason: StreamServing::UPLOAD,
+                        ext: Default::default(),
+                    },
+                },
+            );
+        }
         self.send_to(
             viewer,
             StreamControl::Parent {
@@ -705,89 +955,122 @@ impl ShareHub {
                 },
             },
         );
-        self.request_keyframe();
+        self.request_keyframe(track, encoding);
     }
 
-    /// `viewer`'s stage is hidden (`paused`) or shown again. A node that
-    /// feeds children keeps getting frames for them; a hidden one takes no
-    /// new children.
-    fn sharer_pause(&mut self, viewer: StreamPeer, paused: bool) {
-        let Some(sharer) = self.sharer.as_mut() else {
+    /// A viewer changed its encoding or temporal layers, or hid or showed its
+    /// stage. A switch starts at a keyframe of the new encoding.
+    fn update_subscription(
+        &mut self,
+        track: TrackKind,
+        viewer: StreamPeer,
+        encoding: u8,
+        max_temporal: u8,
+        paused: bool,
+    ) {
+        let Some((changed, generation, placement, feeds)) =
+            self.published.get(&track).map(|sharer| {
+                let changed = sharer.encoding.get(&viewer).copied() != Some(encoding);
+                (
+                    changed,
+                    sharer.generation,
+                    sharer.tree.placement(viewer),
+                    !sharer.tree.children_of(Some(viewer)).is_empty(),
+                )
+            })
+        else {
             return;
         };
-        let changed = if paused {
-            sharer.paused.insert(viewer)
-        } else {
-            sharer.paused.remove(&viewer)
-        };
-        if !changed {
-            return;
+        let _ = self.with_publication(track, |_, sharer| {
+            sharer.encoding.insert(viewer, encoding);
+            sharer.max_temporal.insert(viewer, max_temporal);
+            if paused {
+                sharer.paused.insert(viewer);
+            } else {
+                sharer.paused.remove(&viewer);
+            }
+            sharer.tree.set_paused(viewer, paused);
+        });
+        if changed {
+            let Some(placement) = placement else {
+                return;
+            };
+            if placement.parent.is_none() {
+                self.start_lane(viewer, LaneKey::own(track, encoding), paused);
+            } else {
+                self.stop_lane(viewer, LaneKey::own(track, encoding));
+            }
+            self.send_to(
+                viewer,
+                StreamControl::Serving {
+                    track,
+                    serving: StreamServing {
+                        generation,
+                        encoding: Some(encoding),
+                        reason: StreamServing::UPLOAD,
+                        ext: Default::default(),
+                    },
+                },
+            );
+            self.request_keyframe(track, encoding);
         }
-        sharer.tree.set_paused(viewer, paused);
-        let feeds = !sharer.tree.children_of(Some(viewer)).is_empty();
-        let generation = sharer.generation;
-        let track = sharer.track();
-        let Some(placement) = sharer.tree.placement(viewer) else {
-            return;
-        };
         if paused && feeds {
             return;
         }
-        match placement.parent {
-            None => {
-                if let Some(sender) = self
-                    .link_of(viewer)
-                    .and_then(|link| link.share_sender.as_ref())
-                {
-                    sender.set_paused(paused);
-                }
-                self.prime_upload_sender(viewer, false);
-            }
-            Some(parent) => self.send_to(
-                parent,
-                StreamControl::Child {
-                    track,
-                    child: StreamChild {
-                        generation,
-                        child: viewer,
-                        action: if paused {
-                            ChildAction::PAUSE
-                        } else {
-                            ChildAction::RESUME
+        if let Some(placement) = placement {
+            if placement.parent.is_none() {
+                self.start_lane(viewer, LaneKey::own(track, encoding), paused);
+            } else {
+                self.send_to(
+                    placement.parent.unwrap_or(viewer),
+                    StreamControl::Child {
+                        track,
+                        child: StreamChild {
+                            generation,
+                            child: viewer,
+                            action: if paused {
+                                ChildAction::PAUSE
+                            } else {
+                                ChildAction::RESUME
+                            },
                         },
                     },
-                },
-            ),
+                );
+            }
         }
         if !paused {
-            self.request_keyframe();
+            self.request_keyframe(track, encoding);
         }
     }
 
-    /// Takes `viewer` out of the share, or out of the admission queue: its
-    /// feed stops, its children, each with its subtree, are placed again,
-    /// and the queue gets the place it left.
-    pub(super) fn remove_viewer(&mut self, viewer: StreamPeer) {
-        let Some(sharer) = self.sharer.as_mut() else {
+    /// Takes `viewer` out of the publication, or out of its admission queue:
+    /// its feed stops, its children, each with its subtree, are placed
+    /// again, and the queue gets the place it left.
+    pub(super) fn remove_viewer(&mut self, track: TrackKind, viewer: StreamPeer) {
+        let Some((generation, parent, orphans, parents_encoding)) = self
+            .with_publication(track, |_, sharer| {
+                sharer.queue.retain(|queued| queued.viewer != viewer);
+                if !sharer.tree.contains(viewer) {
+                    return None;
+                }
+                let parent = sharer
+                    .tree
+                    .placement(viewer)
+                    .and_then(|placement| placement.parent);
+                let encoding = sharer.encoding.get(&viewer).copied().unwrap_or(0);
+                let orphans = sharer.tree.remove(viewer);
+                sharer.decoders.remove(&viewer);
+                sharer.encoding.remove(&viewer);
+                sharer.max_temporal.remove(&viewer);
+                sharer.paused.remove(&viewer);
+                sharer.lagging.remove(&viewer);
+                Some((sharer.generation, parent, orphans, (encoding, parent)))
+            })
+            .flatten()
+        else {
             return;
         };
-        sharer.queue.retain(|queued| queued.viewer != viewer);
-        if !sharer.tree.contains(viewer) {
-            return;
-        }
-        let generation = sharer.generation;
-        let track = sharer.track();
-        let parent = sharer
-            .tree
-            .placement(viewer)
-            .and_then(|placement| placement.parent);
-        let orphans = sharer.tree.remove(viewer);
-        sharer.decoders.remove(&viewer);
-        sharer.paused.remove(&viewer);
-        sharer.lagging.remove(&viewer);
-        if let Some(link) = self.link_of_mut(viewer) {
-            link.share_sender = None;
-        }
+        self.stop_lane(viewer, LaneKey::own(track, parents_encoding.0));
         if let Some(parent) = parent {
             self.send_to(
                 parent,
@@ -801,35 +1084,67 @@ impl ShareHub {
                 },
             );
         }
-        self.place_again(orphans);
-        self.admit_queued();
-        self.viewers_changed();
+        self.place_again(track, orphans);
+        self.admit_queued(track);
+        self.viewers_changed(track);
     }
 
     /// Places each of `waiting` again, with its subtree; one no node has a
     /// place for waits in the admission queue, and its own children wait in
     /// turn.
-    fn place_again(&mut self, mut waiting: Vec<StreamPeer>) {
+    fn place_again(&mut self, track: TrackKind, mut waiting: Vec<StreamPeer>) {
         while let Some(viewer) = waiting.pop() {
-            if let Some(placement) = self.place_viewer(viewer) {
-                self.assign(viewer, placement);
+            let mut placement = self
+                .with_publication(track, |_, sharer| sharer.tree.place(viewer))
+                .flatten();
+            while placement.is_none() {
+                let lowered = self
+                    .with_publication(track, |_, sharer| {
+                        sharer.rate.step_down_for_room(Instant::now())
+                    })
+                    .unwrap_or(false);
+                if !lowered {
+                    break;
+                }
+                self.apply_bitrate(track);
+                placement = self
+                    .with_publication(track, |_, sharer| sharer.tree.place(viewer))
+                    .flatten();
+            }
+            if let Some(placement) = placement {
+                self.assign(track, viewer, placement);
                 continue;
             }
-            let Some(sharer) = self.sharer.as_mut() else {
-                return;
+            let Some((orphans, decoders, encoding, max_temporal, paused)) =
+                self.with_publication(track, |_, sharer| {
+                    let orphans = sharer.tree.remove(viewer);
+                    let decoders = sharer.decoders.remove(&viewer);
+                    let encoding = sharer.encoding.remove(&viewer);
+                    let max_temporal = sharer.max_temporal.remove(&viewer);
+                    let paused = sharer.paused.remove(&viewer);
+                    (orphans, decoders, encoding, max_temporal, paused)
+                })
+            else {
+                break;
             };
-            waiting.extend(sharer.tree.remove(viewer));
-            let decoders = sharer.decoders.remove(&viewer);
-            let paused = sharer.paused.remove(&viewer);
-            if let Some(link) = self.link_of_mut(viewer) {
-                link.share_sender = None;
-            }
+            waiting.extend(orphans);
             match decoders {
-                Some(decoders) => self.enqueue(viewer, decoders, paused),
+                Some(decoders) => {
+                    let _ = self.with_publication(track, |_, sharer| {
+                        sharer.queue.push_back(Queued {
+                            viewer,
+                            decoders,
+                            encoding: encoding.unwrap_or(0),
+                            max_temporal: max_temporal.unwrap_or(0),
+                            paused,
+                            since: Instant::now(),
+                        });
+                    });
+                }
                 None => self.send_to(
                     viewer,
                     StreamControl::Refused {
-                        track: self.share_track(),
+                        track,
                         reason: StreamRefusal::FULL,
                     },
                 ),
@@ -837,34 +1152,35 @@ impl ShareHub {
         }
     }
 
-    /// `viewer` stopped watching; its children are placed again first.
-    pub(super) fn sharer_stop(&mut self, viewer: StreamPeer) {
-        let track = self.sharer.as_ref().map_or("unknown", |sharer| {
+    /// `viewer` stopped watching `track`; its children are placed again
+    /// first.
+    pub(super) fn sharer_stop(&mut self, viewer: StreamPeer, track: TrackKind) {
+        let label = self.published.get(&track).map_or("unknown", |sharer| {
             super::log::track_label(sharer.is_camera())
         });
-        super::log::unsubscribe(track, &super::log::short_peer(viewer));
-        self.remove_viewer(viewer);
+        super::log::unsubscribe(label, &super::log::short_peer(viewer));
+        self.remove_viewer(track, viewer);
     }
 
-    /// `peer`'s link is gone: it leaves the share.
-    pub(super) fn sharer_peer_gone(&mut self, peer: StreamPeer) {
-        self.remove_viewer(peer);
+    /// `peer`'s link is gone: it leaves every publication.
+    pub(super) fn publication_peer_gone(&mut self, track: TrackKind, peer: StreamPeer) {
+        self.remove_viewer(track, peer);
     }
 
-    /// Accounts this device's account blocked from now on leave the share,
-    /// told only that it is unavailable.
-    pub(super) fn sharer_blocked(&mut self, newly: &BTreeSet<AccountId>) {
-        let track = self.share_track();
-        let Some(sharer) = self.sharer.as_ref() else {
+    /// Accounts this device's account blocked from now on leave every
+    /// publication, told only that it is unavailable.
+    pub(super) fn publication_blocked(&mut self, track: TrackKind, newly: &BTreeSet<AccountId>) {
+        let Some(blocked) = self.published.get(&track).map(|sharer| {
+            sharer
+                .tree
+                .viewers()
+                .into_iter()
+                .chain(sharer.queue.iter().map(|queued| queued.viewer))
+                .filter(|viewer| newly.contains(&viewer.account_id))
+                .collect::<Vec<_>>()
+        }) else {
             return;
         };
-        let blocked: Vec<StreamPeer> = sharer
-            .tree
-            .viewers()
-            .into_iter()
-            .chain(sharer.queue.iter().map(|queued| queued.viewer))
-            .filter(|viewer| newly.contains(&viewer.account_id))
-            .collect();
         for viewer in blocked {
             self.send_to(
                 viewer,
@@ -873,60 +1189,83 @@ impl ShareHub {
                     reason: StreamRefusal::UNAVAILABLE,
                 },
             );
-            self.remove_viewer(viewer);
+            self.remove_viewer(track, viewer);
         }
     }
 
-    pub(super) fn sharer_keyframe_request(&mut self, generation: u64, _encoding: u8) {
-        if self
-            .sharer
-            .as_ref()
-            .is_some_and(|sharer| sharer.generation == generation)
-        {
-            self.request_keyframe();
+    pub(super) fn publication_keyframe_request(
+        &mut self,
+        track: TrackKind,
+        generation: u64,
+        encoding: u8,
+    ) {
+        let matches = self.published.get(&track).is_some_and(|sharer| {
+            sharer.generation == generation && sharer.encoding_exists(encoding)
+        });
+        if matches {
+            self.request_keyframe(track, encoding);
         }
     }
 
-    pub(super) fn sharer_report(&mut self, from: StreamPeer, report: StreamReport) {
-        let Some(sharer) = self.sharer.as_mut() else {
+    pub(super) fn publication_report(
+        &mut self,
+        from: StreamPeer,
+        track: TrackKind,
+        report: StreamReport,
+    ) {
+        let _ = self.with_publication(track, |_, sharer| {
+            if sharer.generation == report.generation
+                && sharer.encoding.get(&from).copied() == Some(report.encoding)
+                && report.skipped_frames > 0
+            {
+                sharer.lagging.insert(from);
+            }
+        });
+    }
+
+    pub(super) fn publication_capacity(
+        &mut self,
+        from: StreamPeer,
+        track: TrackKind,
+        capacity: StreamCapacity,
+    ) {
+        let Some((generation, bitrate)) = self
+            .published
+            .get(&track)
+            .map(|sharer| (sharer.generation, sharer.encoding_bitrate_bps(1)))
+        else {
             return;
         };
-        if sharer.generation == report.generation && report.skipped_frames > 0 {
-            sharer.lagging.insert(from);
-        }
-    }
-
-    pub(super) fn sharer_capacity(&mut self, from: StreamPeer, capacity: StreamCapacity) {
-        let Some(sharer) = self.sharer.as_mut() else {
-            return;
-        };
-        if sharer.is_camera() || sharer.generation != capacity.generation {
+        if generation != capacity.generation {
             return;
         }
-        // A node's own limits are its product, not a malformed control: a
-        // value past the tree's fan-out is held to it.
         let children = capacity.children.min(hub_core::limits::STREAM_MAX_CHILDREN);
-        let bitrate = sharer.rate.bitrate_bps();
-        sharer.tree.set_capacity(
-            from,
-            Capacity {
-                children,
-                relayed: capacity.relayed_children.min(children),
-            },
-            bitrate,
-        );
-        let allowed = usize::from(sharer.tree.capacity(Some(from)).children);
-        let excess: Vec<_> = sharer
-            .tree
-            .children_of(Some(from))
-            .into_iter()
-            .skip(allowed)
-            .collect();
-        let generation = sharer.generation;
-        let track = sharer.track();
-        for viewer in &excess {
-            sharer.tree.detach(*viewer);
-        }
+        let excess = self
+            .with_publication(track, |_, sharer| {
+                sharer.tree.set_capacity(
+                    from,
+                    Capacity {
+                        children,
+                        relayed: capacity.relayed_children.min(children),
+                    },
+                    bitrate,
+                );
+                let allowed = usize::from(sharer.tree.capacity(Some(from)).children);
+                let excess: Vec<_> = sharer
+                    .tree
+                    .children_of(Some(from))
+                    .into_iter()
+                    .skip(allowed)
+                    .collect();
+                for viewer in &excess {
+                    sharer.tree.detach(*viewer);
+                }
+                excess
+            })
+            .unwrap_or_default();
+        let Some(generation) = self.published.get(&track).map(|sharer| sharer.generation) else {
+            return;
+        };
         for viewer in &excess {
             self.send_to(
                 from,
@@ -940,33 +1279,43 @@ impl ShareHub {
                 },
             );
         }
-        self.place_again(excess);
-        self.admit_queued();
-        self.viewers_changed();
+        self.place_again(track, excess);
+        self.admit_queued(track);
+        self.viewers_changed(track);
     }
 
     /// `from` asks for another parent than the relaying viewer it names,
-    /// which never feeds it again. A request the sharer's own repair already
-    /// answered -- `from` is under another node by now -- changes nothing.
-    pub(super) fn sharer_reparent(&mut self, from: StreamPeer, reparent: StreamReparent) {
+    /// which never feeds it again. A request the publisher's own repair
+    /// already answered -- `from` is under another node by now -- changes
+    /// nothing.
+    pub(super) fn publication_reparent(
+        &mut self,
+        from: StreamPeer,
+        track: TrackKind,
+        reparent: StreamReparent,
+    ) {
         // A reason this build does not know is ignored.
         if !reparent.reason.is_known() {
             return;
         }
-        let Some(sharer) = self.sharer.as_mut() else {
+        let Some((generation, current)) = self.published.get(&track).map(|sharer| {
+            (
+                sharer.generation,
+                sharer
+                    .tree
+                    .placement(from)
+                    .is_some_and(|placement| placement.parent == Some(reparent.parent)),
+            )
+        }) else {
             return;
         };
-        let current = sharer
-            .tree
-            .placement(from)
-            .is_some_and(|placement| placement.parent == Some(reparent.parent));
-        if sharer.generation != reparent.generation || !current {
+        if generation != reparent.generation || !current {
             return;
         }
-        let generation = sharer.generation;
-        let track = sharer.track();
-        sharer.tree.detach(from);
-        sharer.tree.exclude(from, reparent.parent);
+        let _ = self.with_publication(track, |_, sharer| {
+            sharer.tree.detach(from);
+            sharer.tree.exclude(from, reparent.parent);
+        });
         if reparent.reason != ReparentReason::PARENT_GONE {
             self.send_to(
                 reparent.parent,
@@ -980,162 +1329,190 @@ impl ShareHub {
                 },
             );
         }
-        self.place_again(vec![from]);
-        self.viewers_changed();
+        self.place_again(track, vec![from]);
+        self.viewers_changed(track);
     }
 
     /// A relaying viewer refuses, or dropped, `child.child`: it is placed
     /// elsewhere.
-    pub(super) fn sharer_child_refused(&mut self, from: StreamPeer, child: StreamChild) {
+    pub(super) fn publication_child_refused(
+        &mut self,
+        from: StreamPeer,
+        track: TrackKind,
+        child: StreamChild,
+    ) {
         if child.action != ChildAction::REMOVE {
             return;
         }
-        let Some(sharer) = self.sharer.as_mut() else {
-            return;
-        };
         let viewer = child.child;
-        let under_from = sharer
-            .tree
-            .placement(viewer)
-            .is_some_and(|placement| placement.parent == Some(from));
+        let under_from = self.published.get(&track).is_some_and(|sharer| {
+            sharer
+                .tree
+                .placement(viewer)
+                .is_some_and(|placement| placement.parent == Some(from))
+        });
         if !under_from {
             return;
         }
-        sharer.tree.detach(viewer);
-        sharer.tree.exclude(viewer, from);
-        self.place_again(vec![viewer]);
-        self.viewers_changed();
+        let _ = self.with_publication(track, |_, sharer| {
+            sharer.tree.detach(viewer);
+            sharer.tree.exclude(viewer, from);
+        });
+        self.place_again(track, vec![viewer]);
+        self.viewers_changed(track);
     }
 
-    /// Tells the sharer who watches, when that changed.
-    fn viewers_changed(&mut self) {
-        let Some(sharer) = self.sharer.as_mut() else {
-            return;
-        };
-        let viewers = sharer.tree.viewers();
-        if viewers != sharer.viewers_shown {
-            sharer.viewers_shown = viewers.clone();
-            sharer.emit(SharerEvent::Viewers(viewers));
-        }
+    /// Tells the publisher who watches, when that changed.
+    fn viewers_changed(&mut self, track: TrackKind) {
+        let _ = self.with_publication(track, |_, sharer| {
+            let viewers = sharer.tree.viewers();
+            if viewers != sharer.viewers_shown {
+                sharer.viewers_shown = viewers.clone();
+                sharer.emit(SharerEvent::Viewers(viewers));
+            }
+        });
     }
 
     pub(super) fn reconsider_upload_room(&mut self) {
         let budget = self.upload.budget();
         let reserved = self.root_reserved();
-        let Some(sharer) = self.sharer.as_mut() else {
-            return;
-        };
-        let capacity = root_capacity(
-            sharer.rate.bitrate_bps(),
-            budget,
-            reserved,
-            sharer.is_camera(),
-        );
-        sharer.tree.set_root(capacity);
-        let excess: Vec<_> = sharer
-            .tree
-            .root_children()
-            .into_iter()
-            .skip(usize::from(capacity.children))
-            .collect();
-        // place() admits only detached nodes. Keep each subtree and its existing
-        // exclusions/authority while removing the old root ownership once.
-        for viewer in &excess {
-            sharer.tree.detach(*viewer);
+        let tracks: Vec<_> = self.published.keys().copied().collect();
+        for track in tracks {
+            let bitrate = self
+                .published
+                .get(&track)
+                .map(|sharer| {
+                    if sharer.is_camera() {
+                        CAMERA_LOW_BITRATE_BPS
+                    } else {
+                        sharer.rate.bitrate_bps()
+                    }
+                })
+                .unwrap_or(1);
+            let capacity = root_capacity(bitrate, budget, reserved);
+            let excess = self
+                .with_publication(track, |_, sharer| {
+                    sharer.tree.set_root(capacity);
+                    let excess: Vec<_> = sharer
+                        .tree
+                        .root_children()
+                        .into_iter()
+                        .skip(usize::from(capacity.children))
+                        .collect();
+                    for viewer in &excess {
+                        sharer.tree.detach(*viewer);
+                    }
+                    excess
+                })
+                .unwrap_or_default();
+            self.place_again(track, excess);
         }
-        // Existing repair keeps authority/generation/lineage and fallback rules.
-        self.place_again(excess);
     }
 
-    /// The sharer's one-second check (see `rate`'s module doc): paths and
-    /// the relay budget, what the sharer's children kept up with, and the
-    /// stream's progress to every viewer.
-    pub(super) fn sharer_tick(&mut self) {
+    /// Every publication's one-second check (see `rate`'s module doc).
+    pub(super) fn publications_tick(&mut self) {
+        let tracks: Vec<_> = self.published.keys().copied().collect();
+        for track in tracks {
+            self.publication_tick(track);
+        }
+    }
+
+    fn publication_tick(&mut self, track: TrackKind) {
         let now = Instant::now();
         let budget = self.upload.budget();
         let reserved = self.root_reserved();
-        let Some(sharer) = self.sharer.as_ref() else {
+        let Some(viewers) = self
+            .published
+            .get(&track)
+            .map(|sharer| sharer.tree.viewers())
+        else {
             return;
         };
-        let viewers = sharer.tree.viewers();
         let paths: Vec<(StreamPeer, (bool, Option<Duration>))> = viewers
             .iter()
             .map(|viewer| (*viewer, self.path_of(*viewer)))
             .collect();
-        let Some(sharer) = self.sharer.as_mut() else {
-            return;
-        };
-        for (viewer, (relayed, rtt)) in paths {
-            sharer.tree.set_path(viewer, relayed, rtt);
-        }
-
-        // The relay budget: children the sharer feeds over a relay past it
-        // are placed elsewhere, at a lower bitrate if need be.
-        let over = sharer.tree.over_relay_budget(None);
-        let track = sharer.track();
-        let bitrate_before = sharer.rate.bitrate_bps();
-        for viewer in over {
-            let Some(sharer) = self.sharer.as_mut() else {
-                return;
-            };
-            sharer.tree.detach(viewer);
-            match self.place_viewer(viewer) {
-                Some(placement) => self.assign(viewer, placement),
-                None => {
-                    if self.sharer.as_ref().is_some_and(Sharer::is_camera) {
-                        self.send_to(
-                            viewer,
-                            StreamControl::Refused {
-                                track,
-                                reason: StreamRefusal::FULL,
-                            },
-                        );
-                        self.remove_viewer(viewer);
-                    } else if let Some(sharer) = self.sharer.as_mut() {
-                        sharer.tree.place_under_sharer(viewer);
-                    }
-                }
+        let _ = self.with_publication(track, |_, sharer| {
+            for (viewer, (relayed, rtt)) in paths {
+                sharer.tree.set_path(viewer, relayed, rtt);
             }
+        });
+        let over = self
+            .published
+            .get(&track)
+            .map(|sharer| sharer.tree.over_relay_budget(None))
+            .unwrap_or_default();
+        let bitrate_before = self
+            .published
+            .get(&track)
+            .map(|sharer| sharer.rate.bitrate_bps())
+            .unwrap_or(0);
+        for viewer in over {
+            let placement = self
+                .with_publication(track, |_, sharer| {
+                    sharer.tree.detach(viewer);
+                    sharer.tree.place(viewer)
+                })
+                .flatten();
+            if let Some(placement) = placement {
+                self.assign(track, viewer, placement);
+                continue;
+            }
+            let lowered = self
+                .with_publication(track, |_, sharer| {
+                    sharer.rate.step_down_for_room(Instant::now())
+                })
+                .unwrap_or(false);
+            if lowered {
+                self.apply_bitrate(track);
+            }
+            let _ = self.with_publication(track, |_, sharer| {
+                sharer.tree.place_under_sharer(viewer);
+            });
         }
-        let Some(sharer) = self.sharer.as_mut() else {
-            return;
-        };
-        if sharer.rate.bitrate_bps() < bitrate_before {
+        if self
+            .published
+            .get(&track)
+            .is_some_and(|sharer| sharer.rate.bitrate_bps() < bitrate_before)
+            && let Some(sharer) = self.published.get(&track)
+        {
             sharer.emit(SharerEvent::Notice(SharerNotice::RelayBudget));
         }
+        self.admit_queued(track);
 
-        // The viewers waiting for a place.
-        self.admit_queued();
-        let Some(sharer) = self.sharer.as_mut() else {
+        let Some(children) = self
+            .published
+            .get(&track)
+            .map(|sharer| sharer.tree.root_children())
+        else {
             return;
         };
-
-        // What the sharer's own children kept up with: their queues, the
-        // frames they reported skipped, and their links' losses and round
-        // trips.
-        let children = sharer.tree.root_children();
-        let lagging = std::mem::take(&mut sharer.lagging);
+        let lagging = self
+            .with_publication(track, |_, sharer| std::mem::take(&mut sharer.lagging))
+            .unwrap_or_default();
         let readings: Vec<(StreamPeer, bool, Option<LinkReading>)> = children
             .iter()
             .map(|child| {
                 let link = self.link_of(*child);
                 let queue = link
-                    .and_then(|link| link.share_sender.as_ref())
-                    .is_some_and(|sender| sender.take_congested());
+                    .and_then(|link| link.mux.as_ref())
+                    .is_some_and(|mux| mux.take_congested());
                 let reading = link.map(|link| link_reading(link.carrier.stats()));
                 (*child, queue || lagging.contains(child), reading)
             })
             .collect();
-        let Some(sharer) = self.sharer.as_mut() else {
-            return;
-        };
-        sharer.links.retain(|peer, _| children.contains(peer));
         let mut congested = 0;
         for (child, behind, reading) in &readings {
             let lossy = reading.is_some_and(|reading| {
-                let sample = sharer.links.entry(*child).or_default();
+                let sample = self
+                    .published
+                    .get(&track)
+                    .and_then(|sharer| sharer.links.get(child).copied())
+                    .unwrap_or_default();
                 let (lossy, next) = sample.read(reading);
-                *sample = next;
+                let _ = self.with_publication(track, |_, sharer| {
+                    sharer.links.insert(*child, next);
+                });
                 lossy
             });
             if *behind || lossy {
@@ -1143,48 +1520,72 @@ impl ShareHub {
             }
         }
         let majority = !children.is_empty() && congested * 2 >= children.len();
-        // No climb while viewers wait: it would only take their places; nor
-        // past what a child's congestion window carries.
-        let may_climb = sharer.queue.is_empty()
-            && sharer.rate.bitrate_after_climb().is_none_or(|next| {
-                readings
-                    .iter()
-                    .all(|(_, _, reading)| reading.is_none_or(|reading| reading.carries(next)))
-                    && sharer.tree.fits_at(
-                        next,
-                        root_capacity(next, budget, reserved, sharer.is_camera()),
-                    )
-            });
-        match sharer.rate.tick(majority, may_climb, now) {
+        let may_climb = self.published.get(&track).is_some_and(|sharer| {
+            sharer.queue.is_empty()
+                && sharer.rate.bitrate_after_climb().is_none_or(|next| {
+                    readings
+                        .iter()
+                        .all(|(_, _, reading)| reading.is_none_or(|reading| reading.carries(next)))
+                        && sharer
+                            .tree
+                            .fits_at(next, root_capacity(next, budget, reserved))
+                })
+        });
+        let change = self
+            .with_publication(track, |_, sharer| {
+                sharer.rate.tick(majority, may_climb, now)
+            })
+            .flatten();
+        match change {
             Some(RateChange::Down) => {
-                sharer.emit(SharerEvent::Notice(SharerNotice::SlowUpload));
-                self.apply_bitrate();
+                if let Some(sharer) = self.published.get(&track) {
+                    sharer.emit(SharerEvent::Notice(SharerNotice::SlowUpload));
+                }
+                self.apply_bitrate(track);
             }
-            Some(RateChange::Up) => self.apply_bitrate(),
+            Some(RateChange::Up) => self.apply_bitrate(track),
             None => {}
         }
 
-        // The stream's progress, so a viewer tells a stalled parent from a
-        // still screen.
-        let Some(sharer) = self.sharer.as_mut() else {
-            return;
-        };
-        let newest = sharer.next_sequence.checked_sub(1);
-        if newest.is_some() && newest != sharer.progress_sent {
-            sharer.progress_sent = newest;
-            let progress = StreamControl::Progress {
-                track: sharer.track(),
+        let progresses: Vec<(u8, u64)> = self
+            .published
+            .get(&track)
+            .map(|sharer| {
+                sharer
+                    .encoding_ids()
+                    .into_iter()
+                    .filter_map(|encoding| {
+                        let newest = sharer.last_sequence.get(&encoding).copied()?;
+                        (sharer.progress_sent.get(&encoding).copied() != Some(newest))
+                            .then_some((encoding, newest))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let generation = self
+            .published
+            .get(&track)
+            .map(|sharer| sharer.generation)
+            .unwrap_or(0);
+        for (encoding, newest) in progresses {
+            let _ = self.with_publication(track, |_, sharer| {
+                sharer.progress_sent.insert(encoding, newest);
+            });
+            let control = StreamControl::Progress {
+                track,
                 progress: StreamProgress {
-                    generation: sharer.generation,
-                    encoding: 0,
-                    sequence: newest.unwrap_or(0),
+                    generation,
+                    encoding,
+                    sequence: newest,
                 },
             };
-            for viewer in sharer.tree.viewers() {
-                self.send_to(viewer, progress.clone());
+            if let Some(sharer) = self.published.get(&track) {
+                for viewer in sharer.tree.viewers() {
+                    self.send_to(viewer, control.clone());
+                }
             }
         }
-        self.viewers_changed();
+        self.viewers_changed(track);
     }
 }
 
@@ -1196,43 +1597,5 @@ fn link_reading(stats: VoiceLinkStats) -> LinkReading {
         congestion_window_bytes: stats.congestion_window_bytes,
         lost_packets: stats.lost_packets,
         sent_bytes: stats.sent_bytes,
-    }
-}
-
-#[cfg(test)]
-mod camera_budget_tests {
-    use super::super::{
-        rate::DEFAULT_UPLOAD_ESTIMATE_BPS,
-        upload_estimate::{UploadEstimate, UploadWindow},
-    };
-    use super::*;
-
-    #[test]
-    fn default_camera_target_admits_three_and_loss_keeps_one() {
-        let now = Instant::now();
-        let mut estimate = UploadEstimate::new(DEFAULT_UPLOAD_ESTIMATE_BPS, now);
-        let reserved = Reserved {
-            upload_bps: 0,
-            voice_relay_bps: 0,
-        };
-        let capacity = |budget| root_capacity(900_000, budget, reserved, true).children;
-        assert_eq!(capacity(estimate.budget()), 3);
-        estimate.record(
-            UploadWindow {
-                transport_losses: 1,
-                ..UploadWindow::default()
-            },
-            now + Duration::from_secs(1),
-        );
-        assert_eq!(estimate.admission_bps(), 2_000_000);
-        assert_eq!(capacity(estimate.budget()), 1);
-        estimate.record(
-            UploadWindow {
-                transport_losses: 1,
-                ..UploadWindow::default()
-            },
-            now + Duration::from_secs(2),
-        );
-        assert_eq!(capacity(estimate.budget()), 1);
     }
 }

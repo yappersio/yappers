@@ -217,18 +217,6 @@ pub async fn screen_share_watch(
 }
 
 #[tauri::command]
-pub async fn screen_share_prepare_cameras(
-    join_id: String,
-    peers: Vec<StreamPeerDto>,
-    state: State<'_, DesktopState>,
-) -> Result<(), CommandError> {
-    state
-        .screen_share_prepare_cameras(join_id, peers)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
 pub async fn screen_share_watch_video(
     video: bool,
     channel: u32,

@@ -1,6 +1,6 @@
 //! Controlled local writers, not a real network or a delivery acknowledgement.
 use super::super::{
-    sender::{LinkSender, UploadSnapshot},
+    sender::{LaneKey, LinkMux, UploadSnapshot},
     upload_estimate::{UploadBinding, UploadEstimate, UploadSampler},
 };
 use super::*;
@@ -132,7 +132,7 @@ impl VideoSend for ControlledWrite {
 struct SenderFixture {
     signer: RawPeer,
     carrier: Arc<ControlledCarrier>,
-    sender: LinkSender,
+    sender: LinkMux,
     _controls: mpsc::Receiver<hub_core::audio_media::SignedMediaKeyGrant>,
 }
 impl SenderFixture {
@@ -161,7 +161,7 @@ impl SenderFixture {
             VideoSealer::new(keys, 1, runtime_time_ms().expect("clock")).expect("video key");
         let (controls, receiver) = mpsc::channel(8);
         let transport: Arc<dyn StreamCarrier> = carrier.clone();
-        let sender = LinkSender::spawn(transport, sealer, Arc::new(AtomicU32::new(2)), controls);
+        let sender = LinkMux::spawn(transport, sealer, Arc::new(AtomicU32::new(2)), controls);
         Self {
             signer,
             carrier,
@@ -174,10 +174,20 @@ impl SenderFixture {
             ShareFrame::sign(
                 &self.signer.device,
                 (ROOM, CHANNEL),
-                hub_core::video_media::TrackKind::SCREEN,
+                TrackKind::SCREEN,
                 7,
+                0,
+                0,
                 sequence,
+                if keyframe {
+                    sequence
+                } else {
+                    sequence.saturating_sub(1)
+                },
                 EncodedVideoFrame {
+                    track: TrackKind::SCREEN,
+                    encoding: 0,
+                    temporal: 0,
                     keyframe,
                     capture_timestamp_us: 1 + sequence * 40_000,
                     codec: AudioCodecProfile::H264_ANNEXB,
@@ -190,10 +200,8 @@ impl SenderFixture {
     fn binding(&self, snapshot: &UploadSnapshot) -> UploadBinding {
         UploadBinding {
             serial: 1,
-            relay: true,
             peer: self.carrier.peer.peer,
             session: self.carrier.session,
-            generation: 7,
             sender: Arc::clone(&snapshot.sender),
             activity: Arc::clone(&snapshot.activity),
         }
@@ -208,9 +216,11 @@ async fn settle() {
 
 async fn offer_second(fixture: &SenderFixture, first: u64) {
     for sequence in first..first + 25 {
-        fixture
-            .sender
-            .push(&fixture.frame(sequence, sequence == 0), 256 * 1024);
+        fixture.sender.push(
+            LaneKey::own(TrackKind::SCREEN, 0),
+            &fixture.frame(sequence, sequence == 0),
+            256 * 1024,
+        );
         settle().await;
         // Let the distinct header and payload writes poll at their deadlines
         // within the same 40-ms frame period; no extra elapsed time or frames.
@@ -407,7 +417,11 @@ async fn successful_discard_completion_is_not_delivery_and_missing_feedback_neve
 #[tokio::test(start_paused = true)]
 async fn blocked_open_times_out_as_stall_but_pause_and_resume_do_not_credit_old_activity() {
     let fixture = SenderFixture::new(WriterMode::Blocked);
-    fixture.sender.push(&fixture.frame(0, true), 256 * 1024);
+    fixture.sender.push(
+        LaneKey::own(TrackKind::SCREEN, 0),
+        &fixture.frame(0, true),
+        256 * 1024,
+    );
     settle().await;
     let before = fixture.sender.upload_snapshot(Instant::now());
     assert_eq!(before.pending_video, 1);
@@ -416,11 +430,17 @@ async fn blocked_open_times_out_as_stall_but_pause_and_resume_do_not_credit_old_
     let stalled = fixture.sender.upload_snapshot(Instant::now());
     assert_eq!(stalled.counters.stalls, 1);
     assert_eq!(stalled.counters.completed_bytes, 0);
-    fixture.sender.set_paused(true);
+    fixture
+        .sender
+        .set_paused(LaneKey::own(TrackKind::SCREEN, 0), true);
     let paused = fixture.sender.upload_snapshot(Instant::now());
     assert!(!Arc::ptr_eq(&before.activity, &paused.activity));
     assert!(paused.paused);
-    fixture.sender.push(&fixture.frame(1, false), 256 * 1024);
+    fixture.sender.push(
+        LaneKey::own(TrackKind::SCREEN, 0),
+        &fixture.frame(1, false),
+        256 * 1024,
+    );
     assert_eq!(
         fixture
             .sender
@@ -430,8 +450,14 @@ async fn blocked_open_times_out_as_stall_but_pause_and_resume_do_not_credit_old_
         0
     );
     lock(&fixture.carrier.state).mode = WriterMode::SuccessfulDiscard;
-    fixture.sender.set_paused(false);
-    fixture.sender.push(&fixture.frame(2, true), 256 * 1024);
+    fixture
+        .sender
+        .set_paused(LaneKey::own(TrackKind::SCREEN, 0), false);
+    fixture.sender.push(
+        LaneKey::own(TrackKind::SCREEN, 0),
+        &fixture.frame(2, true),
+        256 * 1024,
+    );
     settle().await;
     let resumed = fixture.sender.upload_snapshot(Instant::now());
     assert!(!Arc::ptr_eq(&paused.activity, &resumed.activity));

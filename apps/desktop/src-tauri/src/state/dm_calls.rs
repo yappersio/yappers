@@ -880,7 +880,7 @@ impl DesktopState {
         };
         let mut view = ringing()?;
         if self.app.scoped_rooms().local_voice_channel().is_some() {
-            if self.app.screen_share().state().live.is_some() {
+            if !self.app.screen_share().state().live.is_empty() {
                 self.screen_share_stop().await?;
             }
             self.scoped_voice_leave().await?;

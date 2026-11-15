@@ -28,7 +28,10 @@ use hub_audio::{
     MediaDatagram, PeerVolume, STREAM_AUDIO_FRAME_SAMPLES, StreamAudioEncoder, downmix_to_mono,
     is_digital_silence,
 };
-use hub_core::{video_media::StreamPeer, wire::AudioCodecProfile};
+use hub_core::{
+    video_media::{StreamPeer, TrackKind},
+    wire::AudioCodecProfile,
+};
 use tokio::time::Instant;
 
 use super::{EncodedVideoFrame, ScreenShareError, frame::ShareFrame};
@@ -96,6 +99,9 @@ impl ShareAudio {
             }
         };
         Some(EncodedVideoFrame {
+            track: TrackKind::SCREEN,
+            encoding: 0,
+            temporal: 0,
             keyframe: false,
             capture_timestamp_us: frame.capture_timestamp_us,
             codec: AudioCodecProfile::OPUS_STEREO_48K_20MS,

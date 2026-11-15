@@ -1187,35 +1187,26 @@ async fn camera_presence_is_atomic_source_aware_and_guarded_by_join_incarnation(
     assert_eq!(presence.live_participations(room, voice), identity);
     rooms.set_voice_video(current, true).unwrap();
     assert!(rooms.set_voice_video(old, false).is_err());
-    voice_presence::set_streaming(&owner.app, old, None);
+    voice_presence::set_streaming(&owner.app, old, PublishedTracks::NONE);
     assert!(rooms.voice_participants(room, voice).unwrap()[0].video);
-    voice_presence::set_streaming(
-        &owner.app,
-        current,
-        Some(hub_core::video_media::TrackKind::SCREEN),
-    );
+    voice_presence::set_streaming(&owner.app, current, PublishedTracks::SCREEN);
     assert!(!rooms.voice_participants(room, voice).unwrap()[0].video);
     assert_eq!(rooms.voice_streamers(room, voice).len(), 1);
     rooms.set_voice_video(current, true).unwrap();
-    voice_presence::set_streaming(&owner.app, current, None);
-    assert!(rooms.voice_participants(room, voice).unwrap()[0].video);
+    voice_presence::set_streaming(&owner.app, current, PublishedTracks::NONE);
+    assert!(!rooms.voice_participants(room, voice).unwrap()[0].video);
     assert!(rooms.voice_streamers(room, voice).is_empty());
-    voice_presence::set_streaming(
-        &owner.app,
-        current,
-        Some(hub_core::video_media::TrackKind::CAMERA),
-    );
+    voice_presence::set_streaming(&owner.app, current, PublishedTracks::CAMERA);
     rooms.set_voice_flags(true, false).unwrap();
     rooms.set_voice_video(current, false).unwrap();
-    assert!(rooms.voice_participants(room, voice).unwrap()[0].video);
+    assert!(!rooms.voice_participants(room, voice).unwrap()[0].video);
     assert!(rooms.voice_streamers(room, voice).is_empty());
-    voice_presence::set_streaming(&owner.app, current, None);
+    voice_presence::set_streaming(&owner.app, current, PublishedTracks::NONE);
     assert!(!rooms.voice_participants(room, voice).unwrap()[0].video);
 }
 
 #[tokio::test(start_paused = true)]
 async fn camera_and_screen_changes_coalesce_with_flags_in_the_pending_heartbeat_path() {
-    use hub_core::video_media::TrackKind;
     let owner = TestAccount::create("media-throttle-owner").await;
     let member = TestAccount::create("media-throttle-member").await;
     let (room, _) = space_with_members(&owner, &[&member], 1_000);
@@ -1237,7 +1228,7 @@ async fn camera_and_screen_changes_coalesce_with_flags_in_the_pending_heartbeat_
     let join = first.unsigned.join_id;
     rooms.set_voice_video(join, true).unwrap();
     rooms.set_voice_flags(true, true).unwrap();
-    voice_presence::set_streaming(&owner.app, join, Some(TrackKind::SCREEN));
+    voice_presence::set_streaming(&owner.app, join, PublishedTracks::SCREEN);
     assert_eq!(presence.own_state(room).unwrap().1, first);
     assert!(!presence.local_participation().unwrap().video);
     assert_eq!(rooms.voice_streamers(room, voice).len(), 1);
@@ -1258,7 +1249,7 @@ async fn camera_and_screen_changes_coalesce_with_flags_in_the_pending_heartbeat_
     assert!(next.unsigned.flags.contains(VoiceStateFlags::SELF_MUTED));
     assert!(next.unsigned.flags.contains(VoiceStateFlags::SELF_DEAFENED));
     assert!(!next.unsigned.ext.tracks().contains(PublishedTracks::CAMERA));
-    voice_presence::set_streaming(&owner.app, join, Some(TrackKind::CAMERA));
+    voice_presence::set_streaming(&owner.app, join, PublishedTracks::CAMERA);
     assert_eq!(presence.own_state(room).unwrap().1, next);
     assert!(
         eventually(LIVE_BOUND, &sessions, || presence

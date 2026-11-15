@@ -16,7 +16,6 @@
 //! every 20 ms, and a viewer's mix that takes the stream's sound every 20 ms
 //! as a voice session does.
 
-mod cameras;
 mod upload_capacity;
 
 use std::{
@@ -68,8 +67,7 @@ use crate::audio_runtime::runtime_time_ms;
 
 const ROOM: RoomId = RoomId::from_bytes([0x51; 32]);
 const CHANNEL: RoomChannelId = RoomChannelId::from_bytes([0x52; 32]);
-/// M2: today's shim publishes or watches one track; these tests exercise the
-/// screen track unless they say camera.
+/// Most tests exercise the screen track unless they say camera.
 const TRACK: hub_core::video_media::TrackKind = hub_core::video_media::TrackKind::SCREEN;
 
 fn info_control(track: hub_core::video_media::TrackKind, info: StreamInfo) -> StreamControl {
@@ -511,8 +509,12 @@ impl Node {
     }
 
     async fn watch(&self, sharer: &Node) -> WatchSession {
+        self.watch_track(sharer, TrackKind::SCREEN).await
+    }
+
+    async fn watch_track(&self, sharer: &Node, track: TrackKind) -> WatchSession {
         self.runtime
-            .watch(sharer.peer, both())
+            .watch(sharer.peer, track, both())
             .await
             .expect("the watch starts")
     }
@@ -597,7 +599,18 @@ impl Encoder {
     /// Pushes `bytes`-byte frames at `fps` into `node`'s share, whose events
     /// are `events`.
     fn start(node: &Node, events: mpsc::Receiver<SharerEvent>, fps: u64, bytes: usize) -> Self {
-        Self::spawn(node, events, fps, bytes, None)
+        Self::spawn(node, events, fps, bytes, None, None)
+    }
+
+    /// A synthetic encoder for `track`, beside any other publication.
+    fn start_track(
+        node: &Node,
+        events: mpsc::Receiver<SharerEvent>,
+        fps: u64,
+        bytes: usize,
+        track: TrackKind,
+    ) -> Self {
+        Self::spawn(node, events, fps, bytes, None, Some(track))
     }
 
     /// As [`Self::start`], and a keyframe every `keyframe_every` frames too,
@@ -609,7 +622,7 @@ impl Encoder {
         bytes: usize,
         keyframe_every: u64,
     ) -> Self {
-        Self::spawn(node, events, fps, bytes, Some(keyframe_every))
+        Self::spawn(node, events, fps, bytes, Some(keyframe_every), None)
     }
 
     fn spawn(
@@ -618,8 +631,17 @@ impl Encoder {
         fps: u64,
         bytes: usize,
         keyframe_every: Option<u64>,
+        track: Option<TrackKind>,
     ) -> Self {
         let runtime = Arc::clone(&node.runtime);
+        let track = track.unwrap_or_else(|| {
+            node.state()
+                .live
+                .keys()
+                .next()
+                .copied()
+                .unwrap_or(TrackKind::SCREEN)
+        });
         let log = Arc::new(Mutex::new(EncoderLog::default()));
         let written = Arc::clone(&log);
         let (seen, events_seen) = watch::channel(0_u64);
@@ -659,6 +681,9 @@ impl Encoder {
                             keyframe = true;
                         }
                         let frame = EncodedVideoFrame {
+                            track,
+                            encoding: 0,
+                            temporal: 0,
                             keyframe,
                             capture_timestamp_us: captured,
                             codec: AudioCodecProfile::H264_ANNEXB,
@@ -706,12 +731,24 @@ async fn go_live(node: &Node, bytes: usize) -> (u64, Encoder) {
 }
 
 async fn go_live_at(node: &Node, fps: u64, bytes: usize) -> (u64, Encoder) {
+    go_live_track_at(node, TrackKind::SCREEN, fps, bytes).await
+}
+
+/// `node` goes live on `track`, a 30 fps encoder of `bytes`-byte frames
+/// behind it.
+async fn go_live_track(node: &Node, track: TrackKind, bytes: usize) -> (u64, Encoder) {
+    go_live_track_at(node, track, 30, bytes).await
+}
+
+async fn go_live_track_at(node: &Node, track: TrackKind, fps: u64, bytes: usize) -> (u64, Encoder) {
+    let mut settings = settings(AudioCodecProfile::H264_ANNEXB);
+    settings.stream.source = track;
     let share = node
         .runtime
-        .start(settings(AudioCodecProfile::H264_ANNEXB))
+        .start(settings)
         .await
         .expect("the share starts");
-    let encoder = Encoder::start(node, share.events, fps, bytes);
+    let encoder = Encoder::start_track(node, share.events, fps, bytes, track);
     (share.generation, encoder)
 }
 
@@ -818,7 +855,7 @@ async fn until_encoder(encoder: &Encoder, done: impl Fn(&Encoder) -> bool) {
 fn placement_in(state: &ScreenShareState, viewer: &Node) -> Option<LiveViewer> {
     state
         .live
-        .as_ref()?
+        .get(&TRACK)?
         .viewers
         .iter()
         .copied()
@@ -865,8 +902,8 @@ async fn a_viewer_gets_the_stream_in_order_from_a_keyframe_within_a_second() {
     until_state(&viewer, |state| {
         state
             .streams
-            .iter()
-            .any(|stream| stream.sharer == sharer.peer && stream.info.generation == generation)
+            .get(&(sharer.peer, TRACK))
+            .is_some_and(|info| info.generation == generation)
     })
     .await;
 
@@ -891,7 +928,7 @@ async fn a_viewer_gets_the_stream_in_order_from_a_keyframe_within_a_second() {
     in_order(&mut watch, 30).await;
 
     until_state(&sharer, |state| {
-        state.live.as_ref().is_some_and(|live| {
+        state.live.get(&TRACK).is_some_and(|live| {
             live.viewers
                 == [LiveViewer {
                     peer: viewer.peer,
@@ -901,7 +938,7 @@ async fn a_viewer_gets_the_stream_in_order_from_a_keyframe_within_a_second() {
         })
     })
     .await;
-    assert_eq!(viewer.state().watching, Some(sharer.peer));
+    assert!(viewer.state().watching.contains(&(sharer.peer, TRACK)));
 }
 
 #[tokio::test(start_paused = true)]
@@ -918,14 +955,13 @@ async fn a_camera_share_is_announced_and_watched_as_a_camera() {
         .expect("the camera starts");
     let _encoder = Encoder::start(&sharer, share.events, 15, 1_000);
     until_state(&viewer, |state| {
-        state.streams.iter().any(|stream| {
-            stream.sharer == sharer.peer
-                && stream.info.generation == share.generation
-                && stream.track == hub_core::video_media::TrackKind::CAMERA
-        })
+        state
+            .streams
+            .get(&(sharer.peer, hub_core::video_media::TrackKind::CAMERA))
+            .is_some_and(|info| info.generation == share.generation)
     })
     .await;
-    let mut watch = viewer.watch(&sharer).await;
+    let mut watch = viewer.watch_track(&sharer, TrackKind::CAMERA).await;
     match next_event(&mut watch).await {
         ViewerEvent::Info(info) => assert_eq!(info.generation, share.generation),
         other => panic!("the stream info comes first, not {other:?}"),
@@ -963,11 +999,12 @@ async fn fifty_live_viewers_with_capacity_eight_get_frames_within_depth_three() 
     until_state(&sharer, |state| {
         state
             .live
-            .as_ref()
+            .get(&TRACK)
             .is_some_and(|live| live.viewers.len() == 50)
     })
     .await;
-    let live = sharer.state().live.expect("the share is live");
+    let state = sharer.state();
+    let live = state.live.get(&TRACK).expect("the share is live");
     let direct = live
         .viewers
         .iter()
@@ -1053,7 +1090,7 @@ async fn ten_viewers_watching_at_once_before_any_capacity_report_are_all_placed(
     until_state(&sharer, |state| {
         state
             .live
-            .as_ref()
+            .get(&TRACK)
             .is_some_and(|live| live.viewers.len() == 10)
     })
     .await;
@@ -1080,7 +1117,7 @@ async fn a_restarted_share_takes_back_ten_viewers_rewatching_at_once_without_ful
     until_state(&sharer, |state| {
         state
             .live
-            .as_ref()
+            .get(&TRACK)
             .is_some_and(|live| live.viewers.len() == 10)
     })
     .await;
@@ -1089,7 +1126,7 @@ async fn a_restarted_share_takes_back_ten_viewers_rewatching_at_once_without_ful
     // all of them come back the moment the new one is announced.
     sharer
         .runtime
-        .stop(ShareEnd::Stopped)
+        .stop(TrackKind::SCREEN, ShareEnd::Stopped)
         .await
         .expect("the share stops");
     for watch in &mut watches {
@@ -1100,8 +1137,8 @@ async fn a_restarted_share_takes_back_ten_viewers_rewatching_at_once_without_ful
         until_state(viewer, |state| {
             state
                 .streams
-                .iter()
-                .any(|stream| stream.sharer == sharer.peer && stream.info.generation == generation)
+                .get(&(sharer.peer, TRACK))
+                .is_some_and(|info| info.generation == generation)
         })
         .await;
     }
@@ -1218,7 +1255,7 @@ async fn a_relaying_viewer_leaving_reparents_its_children_with_one_keyframe() {
     leave(&relayer, &everyone);
     // Both keep watching, each with its subtree, from one new keyframe.
     until_state(&sharer, |state| {
-        state.live.as_ref().is_some_and(|live| {
+        state.live.get(&TRACK).is_some_and(|live| {
             live.viewers.len() == 2
                 && live
                     .viewers
@@ -1453,7 +1490,11 @@ async fn resealed_origin_replay_cannot_forward_refresh_stall_or_poison_parent_ad
     let to_parent = connect_raw(&viewer, &parent);
     let to_child = connect_raw(&viewer, &child);
     let to_stranger = connect_raw(&viewer, &stranger);
-    let mut watch = viewer.runtime.watch(sharer.peer, both()).await.unwrap();
+    let mut watch = viewer
+        .runtime
+        .watch(sharer.peer, TrackKind::SCREEN, both())
+        .await
+        .unwrap();
     assert!(matches!(
         to_sharer.next_control().await,
         StreamControl::Subscribe { .. }
@@ -1498,8 +1539,18 @@ async fn resealed_origin_replay_cannot_forward_refresh_stall_or_poison_parent_ad
             (ROOM, CHANNEL),
             TRACK,
             generation,
+            0,
+            0,
             sequence,
+            if keyframe {
+                sequence
+            } else {
+                sequence.saturating_sub(1)
+            },
             EncodedVideoFrame {
+                track: TrackKind::SCREEN,
+                encoding: 0,
+                temporal: 0,
                 keyframe,
                 capture_timestamp_us: 1 + sequence * 33_333,
                 codec: AudioCodecProfile::H264_ANNEXB,
@@ -1543,7 +1594,13 @@ async fn resealed_origin_replay_cannot_forward_refresh_stall_or_poison_parent_ad
         TRACK,
         generation,
         0,
+        0,
+        0,
+        0,
         EncodedVideoFrame {
+            track: TrackKind::SCREEN,
+            encoding: 0,
+            temporal: 0,
             keyframe: false,
             capture_timestamp_us: 1,
             codec: AudioCodecProfile::OPUS_STEREO_48K_20MS,
@@ -1687,7 +1744,7 @@ async fn a_changed_frame_is_dropped_and_its_relay_left() {
 
     let mut watch = viewer
         .runtime
-        .watch(sharer.peer, both())
+        .watch(sharer.peer, TrackKind::SCREEN, both())
         .await
         .expect("the watch starts");
     assert!(matches!(
@@ -1720,14 +1777,27 @@ async fn a_changed_frame_is_dropped_and_its_relay_left() {
         VideoSealer::new(keys, 1, runtime_time_ms().expect("a clock")).expect("a video key");
     to_forger.inbox.deliver_video_key(grant);
     let encoded = |keyframe| EncodedVideoFrame {
+        track: TrackKind::SCREEN,
+        encoding: 0,
+        temporal: 0,
         keyframe,
         capture_timestamp_us: 5,
         codec: AudioCodecProfile::H264_ANNEXB,
         payload: vec![0x33; 100],
     };
     let scope = (ROOM, CHANNEL);
-    let genuine = ShareFrame::sign(&sharer.device, scope, TRACK, generation, 0, encoded(true))
-        .expect("the sharer signs");
+    let genuine = ShareFrame::sign(
+        &sharer.device,
+        scope,
+        TRACK,
+        generation,
+        0,
+        0,
+        0,
+        0,
+        encoded(true),
+    )
+    .expect("the sharer signs");
     to_forger
         .send_frame(&sealer.seal(&genuine, Instant::now()).expect("sealed"))
         .await;
@@ -1743,7 +1813,10 @@ async fn a_changed_frame_is_dropped_and_its_relay_left() {
             scope,
             TRACK,
             generation,
+            0,
+            0,
             sequence,
+            sequence.saturating_sub(1),
             encoded(false),
         )
         .expect("the sharer signs");
@@ -1855,7 +1928,8 @@ async fn the_bitrate_steps_down_before_a_watch_is_refused_full() {
 
     let mut third = viewers[2].watch(&sharer).await;
     assert_eq!(ended(&mut third).await, WatchEnd::Full);
-    let live = sharer.state().live.expect("still live");
+    let state = sharer.state();
+    let live = state.live.get(&TRACK).expect("still live");
     assert_eq!(live.viewers.len(), 2);
 }
 
@@ -1937,7 +2011,7 @@ async fn a_blocked_account_is_refused_as_unavailable() {
     until_state(&sharer, |state| {
         state
             .live
-            .as_ref()
+            .get(&TRACK)
             .is_some_and(|live| live.viewers.is_empty())
     })
     .await;
@@ -1947,7 +2021,11 @@ async fn a_blocked_account_is_refused_as_unavailable() {
     viewer.block(&[&sharer]);
     sleep(Duration::from_millis(10)).await;
     assert_eq!(
-        viewer.runtime.watch(sharer.peer, both()).await.err(),
+        viewer
+            .runtime
+            .watch(sharer.peer, TrackKind::SCREEN, both())
+            .await
+            .err(),
         Some(ScreenShareError::Blocked)
     );
     viewer.block(&[]);
@@ -1971,7 +2049,7 @@ async fn stopping_the_share_ends_every_watch_and_a_late_watch_is_refused() {
 
     sharer
         .runtime
-        .stop(ShareEnd::Stopped)
+        .stop(TrackKind::SCREEN, ShareEnd::Stopped)
         .await
         .expect("the share stops");
     assert_eq!(ended(&mut first_watch).await, WatchEnd::StreamEnded);
@@ -1980,14 +2058,17 @@ async fn stopping_the_share_ends_every_watch_and_a_late_watch_is_refused() {
         encoder.ended() == Some(ShareEnd::Stopped)
     })
     .await;
-    assert_eq!(sharer.state().live, None);
+    assert!(sharer.state().live.is_empty());
     until_state(&first, |state| {
-        state.streams.is_empty() && state.watching.is_none()
+        state.streams.is_empty() && state.watching.is_empty()
     })
     .await;
     // A second stop does nothing; a late watch hears the share is over.
     assert_eq!(
-        sharer.runtime.stop(ShareEnd::Stopped).await,
+        sharer
+            .runtime
+            .stop(TrackKind::SCREEN, ShareEnd::Stopped)
+            .await,
         Err(ScreenShareError::NotLive)
     );
     let mut late = first.watch(&sharer).await;
@@ -2007,7 +2088,7 @@ async fn a_lost_link_ends_the_watch_and_leaves_the_share() {
     until_state(&sharer, |state| {
         state
             .live
-            .as_ref()
+            .get(&TRACK)
             .is_some_and(|live| live.viewers.is_empty())
     })
     .await;
@@ -2073,7 +2154,7 @@ async fn a_viewer_that_cannot_decode_the_stream_is_refused() {
     let (generation, _encoder) = go_live(&sharer, 1_000).await;
     let mut vp8_only = viewer
         .runtime
-        .watch(sharer.peer, VideoDecoders::VP8)
+        .watch(sharer.peer, TrackKind::SCREEN, VideoDecoders::VP8)
         .await
         .expect("the watch starts");
     assert_eq!(ended(&mut vp8_only).await, WatchEnd::UnsupportedCodec);
@@ -2081,13 +2162,17 @@ async fn a_viewer_that_cannot_decode_the_stream_is_refused() {
     // A codec change mid-watch the viewer cannot decode ends it too.
     let mut h264_only = viewer
         .runtime
-        .watch(sharer.peer, VideoDecoders::H264_ANNEXB)
+        .watch(sharer.peer, TrackKind::SCREEN, VideoDecoders::H264_ANNEXB)
         .await
         .expect("the watch starts");
     next_frame(&mut h264_only).await;
     sharer
         .runtime
-        .update_share(generation, settings(AudioCodecProfile::VP8))
+        .update_share(
+            TrackKind::SCREEN,
+            generation,
+            settings(AudioCodecProfile::VP8),
+        )
         .await
         .expect("the share changes");
     assert_eq!(ended(&mut h264_only).await, WatchEnd::UnsupportedCodec);
@@ -2110,19 +2195,34 @@ async fn a_second_start_or_watch_is_the_same_action_and_nonsense_is_refused() {
     );
     let mut watch = viewer.watch(&sharer).await;
     assert_eq!(
-        viewer.runtime.watch(sharer.peer, both()).await.err(),
+        viewer
+            .runtime
+            .watch(sharer.peer, TrackKind::SCREEN, both())
+            .await
+            .err(),
         Some(ScreenShareError::AlreadyWatching)
     );
     next_frame(&mut watch).await;
     assert_eq!(
-        sharer.runtime.watch(sharer.peer, both()).await.err(),
+        sharer
+            .runtime
+            .watch(sharer.peer, TrackKind::SCREEN, both())
+            .await
+            .err(),
         Some(ScreenShareError::OwnStream)
     );
     assert_eq!(
-        viewer.runtime.watch(stranger.peer, both()).await.err(),
+        viewer
+            .runtime
+            .watch(stranger.peer, TrackKind::SCREEN, both())
+            .await
+            .err(),
         Some(ScreenShareError::SharerUnreachable)
     );
     let invalid = EncodedVideoFrame {
+        track: TrackKind::SCREEN,
+        encoding: 0,
+        temporal: 0,
         keyframe: true,
         capture_timestamp_us: 1,
         codec: AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS,
@@ -2151,10 +2251,9 @@ async fn a_link_that_cannot_keep_up_skips_to_a_keyframe_and_the_encoder_slows() 
     let mut watch = viewer.watch(&sharer).await;
     let last = next_frame(&mut watch).await.sequence;
 
-    // The link takes nothing more: the queue fills, the viewer is caught
-    // up, and the only viewer's lag lowers the quality.
+    // The link takes nothing more: the queue fills, the viewer skips to a
+    // keyframe, and the only viewer's lag lowers the quality.
     sharer.end_to(&viewer).set_flow(Flow::Blocked);
-    assert!(notified(&mut watch, ViewerNotice::CatchingUp).await);
     until_encoder(&encoder, |encoder| {
         encoder.noticed(SharerNotice::SlowUpload)
     })
@@ -2200,7 +2299,7 @@ async fn a_hidden_stage_pauses_the_video_until_it_shows_again_from_a_keyframe() 
 }
 
 #[tokio::test(start_paused = true)]
-async fn watching_another_stream_stops_the_first() {
+async fn subscriptions_are_independent_per_publication() {
     let first = Node::new(0, relay(WIDE_UPLOAD));
     let second = Node::new(1, relay(WIDE_UPLOAD));
     let viewer = Node::new(2, relay(WIDE_UPLOAD));
@@ -2210,16 +2309,75 @@ async fn watching_another_stream_stops_the_first() {
     let mut first_watch = viewer.watch(&first).await;
     next_frame(&mut first_watch).await;
     let mut second_watch = viewer.watch(&second).await;
+    next_frame(&mut second_watch).await;
+    // Both subscriptions stand side by side.
+    assert!(viewer.state().watching.contains(&(first.peer, TRACK)));
+    assert!(viewer.state().watching.contains(&(second.peer, TRACK)));
+    viewer
+        .runtime
+        .unwatch(first_watch.id, WatchEnd::Stopped)
+        .await
+        .expect("unwatch");
     assert_eq!(ended(&mut first_watch).await, WatchEnd::Stopped);
+    // Stopping one leaves the other's stream running.
     next_frame(&mut second_watch).await;
     until_state(&first, |state| {
         state
             .live
-            .as_ref()
+            .get(&TRACK)
             .is_some_and(|live| live.viewers.is_empty())
     })
     .await;
-    assert_eq!(viewer.state().watching, Some(second.peer));
+    assert!(viewer.state().watching.contains(&(second.peer, TRACK)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_device_publishes_and_watches_both_tracks_for_three_minutes() {
+    let a = Node::new(0, relay(WIDE_UPLOAD));
+    let b = Node::new(1, relay(WIDE_UPLOAD));
+    connect(&a, &b);
+    let (_, _camera_a) = go_live_track(&a, TrackKind::CAMERA, 1_000).await;
+    let (screen_a, _screen_encoder_a) = go_live_track(&a, TrackKind::SCREEN, 1_000).await;
+    let (_, _camera_b) = go_live_track(&b, TrackKind::CAMERA, 1_000).await;
+    let (_, _screen_encoder_b) = go_live_track(&b, TrackKind::SCREEN, 1_000).await;
+    let mut a_camera = a.watch_track(&b, TrackKind::CAMERA).await;
+    let mut a_screen = a.watch_track(&b, TrackKind::SCREEN).await;
+    let mut b_camera = b.watch_track(&a, TrackKind::CAMERA).await;
+    let mut b_screen = b.watch_track(&a, TrackKind::SCREEN).await;
+    for watch in [&mut a_camera, &mut a_screen, &mut b_camera, &mut b_screen] {
+        next_frame(watch).await;
+    }
+
+    // Three minutes, two key rotations: both publications and both
+    // subscriptions on each device stay up.
+    sleep(Duration::from_secs(180)).await;
+    for watch in [&mut a_camera, &mut a_screen, &mut b_camera, &mut b_screen] {
+        next_frame(watch).await;
+    }
+    for node in [&a, &b] {
+        let state = node.state();
+        assert!(state.live.contains_key(&TrackKind::CAMERA), "{state:?}");
+        assert!(state.live.contains_key(&TrackKind::SCREEN), "{state:?}");
+        assert!(state.watching.contains(&(a.peer, TrackKind::CAMERA)) || node.peer == a.peer);
+        assert!(state.watching.contains(&(b.peer, TrackKind::CAMERA)) || node.peer == b.peer);
+        assert!(state.watching.contains(&(a.peer, TrackKind::SCREEN)) || node.peer == a.peer);
+        assert!(state.watching.contains(&(b.peer, TrackKind::SCREEN)) || node.peer == b.peer);
+    }
+
+    // The peer stops and starts its other track; the subscription to this
+    // one is untouched and keeps delivering.
+    a.runtime
+        .stop(TrackKind::SCREEN, ShareEnd::Stopped)
+        .await
+        .expect("the screen stops");
+    sleep(Duration::from_secs(2)).await;
+    next_frame(&mut b_camera).await;
+    let (_, _restarted) = go_live_track(&a, TrackKind::SCREEN, 1_000).await;
+    sleep(Duration::from_secs(2)).await;
+    next_frame(&mut b_camera).await;
+    assert!(b.state().watching.contains(&(a.peer, TrackKind::CAMERA)));
+    assert!(b.state().live.contains_key(&TrackKind::CAMERA));
+    let _ = screen_a;
 }
 
 #[tokio::test(start_paused = true)]
@@ -2437,7 +2595,11 @@ async fn sound_goes_out_only_while_the_share_carries_it_and_silence_is_not_sent(
     // Sound turned on while live: the viewer hears it.
     sharer
         .runtime
-        .update_share(generation, with_sound(AudioCodecProfile::H264_ANNEXB))
+        .update_share(
+            TrackKind::SCREEN,
+            generation,
+            with_sound(AudioCodecProfile::H264_ANNEXB),
+        )
         .await
         .expect("the share changes");
     mix.hears(10).await;
@@ -2456,7 +2618,11 @@ async fn sound_goes_out_only_while_the_share_carries_it_and_silence_is_not_sent(
     // Turned off, nothing more goes out.
     sharer
         .runtime
-        .update_share(generation, settings(AudioCodecProfile::H264_ANNEXB))
+        .update_share(
+            TrackKind::SCREEN,
+            generation,
+            settings(AudioCodecProfile::H264_ANNEXB),
+        )
         .await
         .expect("the share changes");
     sleep(Duration::from_millis(500)).await;
@@ -2467,7 +2633,11 @@ async fn sound_goes_out_only_while_the_share_carries_it_and_silence_is_not_sent(
     // Recreating the encoder in the same generation must not reuse old frame numbers.
     sharer
         .runtime
-        .update_share(generation, with_sound(AudioCodecProfile::H264_ANNEXB))
+        .update_share(
+            TrackKind::SCREEN,
+            generation,
+            with_sound(AudioCodecProfile::H264_ANNEXB),
+        )
         .await
         .expect("sound resumes");
     timeout(Duration::from_millis(500), mix.hears(5))
@@ -2540,7 +2710,7 @@ async fn a_links_sound_lane_keeps_the_newest_500_ms_even_while_paused() {
         VideoSealer::new(keys, 1, runtime_time_ms().expect("a clock")).expect("a video key");
     let (controls, _controls) = mpsc::channel(8);
     let carrier: Arc<dyn StreamCarrier> = end.clone();
-    let sender = super::sender::LinkSender::spawn(
+    let sender = super::sender::LinkMux::spawn(
         carrier,
         sealer,
         Arc::new(std::sync::atomic::AtomicU32::new(2)),
@@ -2548,30 +2718,52 @@ async fn a_links_sound_lane_keeps_the_newest_500_ms_even_while_paused() {
     );
     let sound = |sequence: u64| {
         let encoded = EncodedVideoFrame {
+            track: TrackKind::SCREEN,
+            encoding: 0,
+            temporal: 0,
             keyframe: false,
             capture_timestamp_us: 1 + sequence * 20_000,
             codec: AudioCodecProfile::OPUS_STEREO_48K_20MS,
             payload: vec![0x11; 200],
         };
         Arc::new(
-            ShareFrame::sign(&sharer.device, (ROOM, CHANNEL), TRACK, 7, sequence, encoded)
-                .expect("the sharer signs"),
+            ShareFrame::sign(
+                &sharer.device,
+                (ROOM, CHANNEL),
+                TRACK,
+                7,
+                0,
+                0,
+                sequence,
+                sequence,
+                encoded,
+            )
+            .expect("the sharer signs"),
         )
     };
 
     for sequence in 0..40 {
-        sender.push_audio(&sound(sequence));
+        sender.push_audio(super::sender::LaneKey::own(TRACK, 0), &sound(sequence));
     }
-    assert_eq!(sender.sound_waiting(), (15..40).collect::<Vec<u64>>());
+    assert_eq!(
+        sender.sound_waiting(super::sender::LaneKey::own(TRACK, 0)),
+        (15..40).collect::<Vec<u64>>()
+    );
     // The 25 waiting go into flight and stay there: the link takes nothing.
     sleep(Duration::from_millis(100)).await;
     for sequence in 40..80 {
-        sender.push_audio(&sound(sequence));
+        sender.push_audio(super::sender::LaneKey::own(TRACK, 0), &sound(sequence));
     }
-    assert_eq!(sender.sound_waiting(), (55..80).collect::<Vec<u64>>());
+    assert_eq!(
+        sender.sound_waiting(super::sender::LaneKey::own(TRACK, 0)),
+        (55..80).collect::<Vec<u64>>()
+    );
     // A hidden stage pauses the video only.
-    sender.set_paused(true);
-    assert_eq!(sender.sound_waiting(), (55..80).collect::<Vec<u64>>());
+    sender.set_paused(super::sender::LaneKey::own(TRACK, 0), true);
+    assert_eq!(
+        sender.sound_waiting(super::sender::LaneKey::own(TRACK, 0)),
+        (55..80).collect::<Vec<u64>>()
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -2582,7 +2774,7 @@ async fn a_sound_frame_its_sharer_did_not_sign_is_never_played() {
     let _watch = keeping_up(
         viewer
             .runtime
-            .watch(sharer.peer, both())
+            .watch(sharer.peer, TrackKind::SCREEN, both())
             .await
             .expect("the watch starts"),
     );
@@ -2619,6 +2811,9 @@ async fn a_sound_frame_its_sharer_did_not_sign_is_never_played() {
         .expect("a packet");
     let signed = |sequence: u64| {
         let encoded = EncodedVideoFrame {
+            track: TrackKind::SCREEN,
+            encoding: 0,
+            temporal: 0,
             keyframe: false,
             capture_timestamp_us: 1 + sequence * 20_000,
             codec: AudioCodecProfile::OPUS_STEREO_48K_20MS,
@@ -2629,6 +2824,9 @@ async fn a_sound_frame_its_sharer_did_not_sign_is_never_played() {
             (ROOM, CHANNEL),
             TRACK,
             generation,
+            0,
+            0,
+            sequence,
             sequence,
             encoded,
         )
@@ -2824,7 +3022,11 @@ async fn an_old_capture_update_cannot_change_a_replacement_share() {
         .start(settings(AudioCodecProfile::H264_ANNEXB))
         .await
         .unwrap();
-    sharer.runtime.stop(ShareEnd::Stopped).await.unwrap();
+    sharer
+        .runtime
+        .stop(TrackKind::SCREEN, ShareEnd::Stopped)
+        .await
+        .unwrap();
     let current = sharer
         .runtime
         .start(settings(AudioCodecProfile::VP8))
@@ -2836,7 +3038,7 @@ async fn an_old_capture_update_cannot_change_a_replacement_share() {
     assert_eq!(
         sharer
             .runtime
-            .update_share(old.generation, replacement_settings)
+            .update_share(TrackKind::SCREEN, old.generation, replacement_settings)
             .await,
         Err(ScreenShareError::NotLive)
     );
@@ -2847,10 +3049,13 @@ async fn an_old_capture_update_cannot_change_a_replacement_share() {
     );
     sharer
         .runtime
-        .update_share(current.generation, replacement_settings)
+        .update_share(TrackKind::SCREEN, current.generation, replacement_settings)
         .await
         .unwrap();
-    assert_eq!(sharer.state().live.unwrap().settings, replacement_settings);
+    assert_eq!(
+        sharer.state().live.get(&TRACK).unwrap().settings,
+        replacement_settings
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -2868,12 +3073,17 @@ async fn a_control_of_an_unknown_track_is_ignored() {
     until_state(&sharer, |state| {
         state
             .live
-            .as_ref()
+            .get(&TRACK)
             .is_some_and(|live| live.viewers.iter().any(|viewer| viewer.peer == known.peer))
     })
     .await;
     let state = sharer.state();
-    let viewers = state.live.expect("the share still runs").viewers;
+    let viewers = state
+        .live
+        .get(&TRACK)
+        .expect("the share still runs")
+        .viewers
+        .clone();
     assert!(
         viewers.iter().all(|viewer| viewer.peer != unknown.peer),
         "the unknown track started no watch"

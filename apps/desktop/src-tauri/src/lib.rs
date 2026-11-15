@@ -784,7 +784,6 @@ pub fn run() {
             screen_share_commands::screen_share_stop,
             screen_share_commands::screen_share_watch,
             screen_share_commands::screen_share_watch_video,
-            screen_share_commands::screen_share_prepare_cameras,
             screen_share_commands::screen_share_request_keyframe,
             screen_share_commands::screen_share_report_decoder,
             screen_share_commands::screen_share_ack_frames,

@@ -514,6 +514,32 @@ mod tests {
     }
 
     #[test]
+    fn one_sealer_counts_every_lane_of_a_link_direction() {
+        // SEC-9: one sealer per link direction owns the hop sequence, so two
+        // interleaving lanes never repeat a nonce.
+        let (alice, bob) = (device(0x51), device(0x52));
+        let now = Instant::now();
+        let (mut sealer, _grant) = VideoSealer::new(link(&alice, &bob, 7), 1, now_ms()).unwrap();
+        let mut sequences = Vec::new();
+        for (index, (track, encoding)) in [
+            (hub_core::video_media::TrackKind::SCREEN, 0),
+            (hub_core::video_media::TrackKind::CAMERA, 0),
+            (hub_core::video_media::TrackKind::CAMERA, 1),
+            (hub_core::video_media::TrackKind::SCREEN, 0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut frame = frame(index as u64);
+            frame.origin.track = track;
+            frame.origin.encoding = encoding;
+            let sealed = sealer.seal(&frame, now).unwrap();
+            sequences.push(sealed.header.sequence);
+        }
+        assert_eq!(sequences, [0, 1, 2, 3]);
+    }
+
+    #[test]
     fn a_rotation_whose_grant_never_left_never_seals() {
         let (alice, bob) = (device(0x41), device(0x42));
         let now = Instant::now();

@@ -121,7 +121,6 @@ use hub_core::{
     room_scoped_control::RoomChannelType,
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{RoomScopedFrame, RoomScopedFrameKind, RoomScopedVoiceStates},
-    video_media::TrackKind,
     voice_state::{
         PublishedTracks, SignedVoiceState, VoiceFeatures, VoiceJoinId, VoiceStateExt,
         VoiceStateFlags, VoiceStateUnsigned,
@@ -320,7 +319,6 @@ struct LocalJoin {
     /// since `state`, authored once it has.
     pending: Option<(VoiceStateFlags, VoiceStateExt)>,
     camera_requested: bool,
-    share_source: Option<TrackKind>,
 }
 
 impl LocalJoin {
@@ -780,7 +778,6 @@ impl ScopedVoicePresence {
             state: joined,
             pending: None,
             camera_requested: video,
-            share_source: None,
         });
         Ok(effects)
     }
@@ -839,26 +836,17 @@ impl ScopedVoicePresence {
             .ok_or(ScopedRoomError::NotInVoiceChannel)?;
         let mut ext = join.ext().clone();
         let flags = join.flags();
-        let flags = match change {
+        let tracks = match change {
             MediaPresence::CameraRequest(video) => {
                 join.camera_requested = video;
-                flags
-            }
-            MediaPresence::ShareSource(source) => {
-                join.share_source = source;
-                if source.is_some() {
-                    join.camera_requested = false;
+                if video {
+                    PublishedTracks::CAMERA
+                } else {
+                    PublishedTracks::NONE
                 }
-                flags
             }
-        };
-        // M2: the hub reports every published track, the screen's sound too.
-        let tracks = if join.camera_requested || join.share_source == Some(TrackKind::CAMERA) {
-            PublishedTracks::CAMERA
-        } else if join.share_source == Some(TrackKind::SCREEN) {
-            PublishedTracks::SCREEN
-        } else {
-            PublishedTracks::NONE
+            // The hub reports every published track, the screen's sound too.
+            MediaPresence::PublishedTracks(tracks) => tracks,
         };
         ext.tracks = (!tracks.is_empty()).then_some(tracks);
         if ext == *join.ext() && flags == join.flags() {
@@ -1501,7 +1489,8 @@ impl SessionVoice {
 
 enum MediaPresence {
     CameraRequest(bool),
-    ShareSource(Option<TrackKind>),
+    /// The tracks the hub publishes now; presence follows the hub.
+    PublishedTracks(PublishedTracks),
 }
 
 fn publish_local_change(
@@ -1745,15 +1734,15 @@ impl ScopedRoomUseCases {
     }
 }
 
-/// T13: this device's participation shows it shares its screen, or no
-/// longer; nothing when it takes part nowhere.
-pub(super) fn set_streaming(app: &HubApp, join_id: VoiceJoinId, track: Option<TrackKind>) {
+/// T13: this device's participation shows the tracks its hub publishes now,
+/// or none; nothing when it takes part nowhere.
+pub(super) fn set_streaming(app: &HubApp, join_id: VoiceJoinId, tracks: PublishedTracks) {
     let Some(now_ms) = presence_now_ms() else {
         return;
     };
     match app.scoped_room_runtime.voice_presence().media_state(
         join_id,
-        MediaPresence::ShareSource(track),
+        MediaPresence::PublishedTracks(tracks),
         now_ms,
     ) {
         Ok(effects) => effects.apply(app),

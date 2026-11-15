@@ -24,14 +24,18 @@ pub(super) struct ShareFrame {
 }
 
 impl ShareFrame {
-    /// The sharer's frame `sequence` of share `generation` in the scope
-    /// `room_id` and `channel_id` names, signed by `device`.
+    /// The publisher's frame `sequence` of publication `generation` in the
+    /// scope `room_id` and `channel_id` names, signed by `device`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn sign(
         device: &DeviceKeyBundle,
         (room_id, channel_id): (RoomId, RoomChannelId),
         track: TrackKind,
         generation: u64,
+        encoding: u8,
+        temporal: u8,
         sequence: u64,
+        depends_on: u64,
         frame: EncodedVideoFrame,
     ) -> Result<Self, ShareFrameError> {
         let origin = VideoFrameOrigin {
@@ -42,16 +46,10 @@ impl ShareFrame {
             sharer_device_id: device.device_id(),
             generation,
             track,
-            // M2: the encoding and temporal layer come from the encoder that
-            // produced the frame; today there is one encoding, with no layers.
-            encoding: 0,
-            temporal: 0,
+            encoding,
+            temporal,
             sequence,
-            depends_on: if frame.keyframe {
-                sequence
-            } else {
-                sequence.saturating_sub(1)
-            },
+            depends_on,
             capture_timestamp_us: frame.capture_timestamp_us,
             capture_unix_us: crate::audio_runtime::runtime_time_ms()
                 .unwrap_or(0)

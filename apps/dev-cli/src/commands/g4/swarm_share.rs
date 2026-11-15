@@ -296,7 +296,7 @@ async fn measure(
             .await;
         record.measured_ms = ms_since(start);
         if record.end.is_none() {
-            let _ = screen.stop().await;
+            let _ = screen.stop(TrackKind::SCREEN).await;
         }
         log.flush()?;
         fed
@@ -390,6 +390,9 @@ impl Feed<'_> {
             .saturating_mul(factor)
             .clamp(MIN_FRAME_BYTES, VIDEO_FRAME_PAYLOAD_MAX_BYTES);
         let frame = EncodedVideoFrame {
+            track: TrackKind::SCREEN,
+            encoding: 0,
+            temporal: 0,
             keyframe,
             capture_timestamp_us: unix_us(),
             codec: AudioCodecProfile::H264_ANNEXB,
@@ -422,6 +425,7 @@ impl Feed<'_> {
             .screen
             .state()
             .live
+            .get(&hub_app::TrackKind::SCREEN)
             .map(|live| live.viewers.iter().map(TreeViewer::new).collect())
             .unwrap_or_default();
         record.max_viewers = record.max_viewers.max(viewers.len());

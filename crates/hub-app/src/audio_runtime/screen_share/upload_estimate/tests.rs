@@ -11,10 +11,8 @@ fn peer() -> StreamPeer {
 fn binding() -> UploadBinding {
     UploadBinding {
         serial: 11,
-        relay: true,
         peer: peer(),
         session: AudioSessionId::from_bytes([3; 16]),
-        generation: 7,
         sender: Arc::new(()),
         activity: Arc::new(()),
     }
@@ -271,10 +269,6 @@ fn exact_child_session_generation_activity_and_local_window_bind_feedback() {
             ..child.clone()
         },
         UploadBinding {
-            generation: 8,
-            ..child.clone()
-        },
-        UploadBinding {
             serial: 12,
             ..child.clone()
         },
@@ -401,7 +395,7 @@ fn old_publishers_and_settings_tokens_cannot_overwrite_new_ram_history() {
 }
 
 #[test]
-fn explicit_priming_invalidates_changed_stream_generation_and_session_but_not_a_new_probe_child() {
+fn explicit_priming_invalidates_changed_session_but_not_a_new_probe_child() {
     let start = Instant::now();
     let old = binding();
     let mut sampler = UploadSampler::default();
@@ -434,24 +428,6 @@ fn explicit_priming_invalidates_changed_stream_generation_and_session_but_not_a_
             new_session.clone(),
             HubTransportPath::Direct,
             snapshot(&new_session, 2),
-        )],
-        start,
-    );
-    assert!(next.reset && next.invalidate_proof);
-    let new_generation = UploadBinding {
-        generation: 8,
-        ..new_session
-    };
-    sampler.prime(
-        new_generation.clone(),
-        HubTransportPath::Direct,
-        snapshot(&new_generation, 2),
-    );
-    let next = sampler.sample(
-        vec![(
-            new_generation.clone(),
-            HubTransportPath::Direct,
-            snapshot(&new_generation, 3),
         )],
         start,
     );

@@ -39,9 +39,11 @@
 //! then seals it again for each child: it can drop frames, never change
 //! them. A DM call has one viewer and no tree.
 //!
-//! A camera never relays: its sharer feeds at most `CAMERA_VIEWERS` viewers from the root. A
-//! viewer watches up to [`cameras::CAMERA_LIMIT`] cameras at once, each its own watch id, and
-//! the camera page and the one screen watch replace each other.
+//! A device publishes its camera and its screen at the same time, each as its own
+//! publication with its own viewers, tree and encodings. A viewer subscribes to
+//! each publication on its own, keyed by publisher and track; starting or
+//! stopping one never touches another, local or remote. One key chain serves
+//! every lane a link carries.
 //!
 //! ## Who may take part
 //!
@@ -55,7 +57,6 @@
 //! and every watch ([`ScreenShareUseCases::lock_stop`]).
 
 mod audio;
-mod cameras;
 mod carrier;
 mod frame;
 mod hub;
@@ -73,7 +74,7 @@ mod viewer;
 mod tests;
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
@@ -86,7 +87,7 @@ pub use hub_core::video_media::{StreamInfo, StreamPeer, TrackKind, VideoDecoders
 use hub_core::{
     ids::{AccountId, AudioSessionId, RoomChannelId, RoomId},
     limits::{VIDEO_FRAME_PAYLOAD_MAX_BYTES, VIDEO_MAX_DIMENSION, VIDEO_MAX_FPS},
-    voice_state::VoiceJoinId,
+    voice_state::{PublishedTracks, VoiceJoinId},
     wire::AudioCodecProfile,
 };
 use hub_crypto::DeviceKeyBundle;
@@ -152,6 +153,12 @@ pub struct ShareSettings {
 /// One encoded frame, as the encoder hands it over.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EncodedVideoFrame {
+    /// The publication the frame belongs to.
+    pub track: TrackKind,
+    /// `0` is the main encoding, `1` a camera's low one.
+    pub encoding: u8,
+    /// This frame's temporal layer inside its encoding; `0` is the base.
+    pub temporal: u8,
     pub keyframe: bool,
     pub capture_timestamp_us: u64,
     pub codec: AudioCodecProfile,
@@ -317,6 +324,8 @@ pub struct WatchTotals {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WatchStatus {
     pub sharer: StreamPeer,
+    /// The publication this watch follows.
+    pub track: TrackKind,
     /// The share's generation, once its stream info arrived.
     pub generation: Option<u64>,
     /// `None` until the sharer placed this device, and while it repairs.
@@ -355,23 +364,15 @@ pub struct LiveViewer {
     pub depth: u8,
 }
 
-/// A peer of the call that announced it is live.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AnnouncedStream {
-    pub sharer: StreamPeer,
-    pub track: TrackKind,
-    pub info: StreamInfo,
-}
-
 /// Screen sharing in this device's call now.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScreenShareState {
-    pub live: Option<LiveShare>,
-    /// The singleton watch; cameras use their independent session handles.
-    pub watching: Option<StreamPeer>,
-    /// The call's peers that are live, as they announced it over their
-    /// links, in (account id, device id) order.
-    pub streams: Vec<AnnouncedStream>,
+    /// This device's publications, by track.
+    pub live: BTreeMap<TrackKind, LiveShare>,
+    /// The publications this device watches, by publisher and track.
+    pub watching: BTreeSet<(StreamPeer, TrackKind)>,
+    /// The call's peers that are live, by publisher and track.
+    pub streams: BTreeMap<(StreamPeer, TrackKind), StreamInfo>,
 }
 
 /// How this device takes part in relay trees, and what its upload carries.
@@ -492,9 +493,9 @@ pub(crate) struct ShareScope {
     /// Whether this device may go live until told otherwise: a Space's
     /// standing is read and told to the hub as its links manager starts.
     pub(crate) may_share: bool,
-    /// Told whenever this device goes live or stops: a Space shows it in
-    /// its presence.
-    pub(crate) on_live: Arc<dyn Fn(Option<TrackKind>) + Send + Sync>,
+    /// Told the set of tracks this device publishes whenever it changes: a
+    /// Space shows it in its presence.
+    pub(crate) on_live: Arc<dyn Fn(PublishedTracks) + Send + Sync>,
 }
 
 impl ShareScope {
@@ -730,11 +731,13 @@ impl ScreenShareRuntime {
 
     async fn update_share(
         &self,
+        track: TrackKind,
         generation: u64,
         settings: ShareSettings,
     ) -> Result<(), ScreenShareError> {
         settings.stream.validate()?;
         self.ask(|reply| HubCommand::UpdateStream {
+            track,
             generation,
             settings,
             reply,
@@ -742,31 +745,24 @@ impl ScreenShareRuntime {
         .await
     }
 
-    async fn stop(&self, end: ShareEnd) -> Result<(), ScreenShareError> {
-        self.ask(|reply| HubCommand::Stop { end, reply }).await
+    async fn stop(&self, track: TrackKind, end: ShareEnd) -> Result<(), ScreenShareError> {
+        self.ask(|reply| HubCommand::Stop { track, end, reply })
+            .await
     }
 
     async fn watch(
         &self,
         sharer: StreamPeer,
+        track: TrackKind,
         decoders: VideoDecoders,
-    ) -> Result<WatchSession, ScreenShareError> {
-        self.open_watch(sharer, decoders, false).await
-    }
-
-    async fn open_watch(
-        &self,
-        sharer: StreamPeer,
-        decoders: VideoDecoders,
-        camera: bool,
     ) -> Result<WatchSession, ScreenShareError> {
         static NEXT_WATCH: AtomicU64 = AtomicU64::new(1);
         let id = NEXT_WATCH.fetch_add(1, Ordering::Relaxed);
         let (events, receiver) = mpsc::channel(VIEWER_EVENT_CAPACITY);
         self.ask(|reply| HubCommand::Watch {
             id,
-            camera,
             sharer,
+            track,
             decoders,
             events,
             reply,
@@ -822,7 +818,13 @@ impl ScreenShareRuntime {
 
     async fn lock_stop(&self) -> LockStopped {
         LockStopped {
-            share: self.stop(ShareEnd::AppLocked).await.is_ok(),
+            share: self
+                .ask(|reply| HubCommand::StopAll {
+                    end: ShareEnd::AppLocked,
+                    reply,
+                })
+                .await
+                .is_ok(),
             watch: self
                 .ask(|reply| HubCommand::StopWatches {
                     end: WatchEnd::AppLocked,
@@ -867,47 +869,37 @@ impl ScreenShareUseCases {
         self.runtime().push_audio(frame)
     }
 
-    /// The sharer changed its quality, or what the encoder produces changed:
-    /// a new source, size or frame rate, or sound turned on or off. The
+    /// The publisher changed its quality, or what the encoder produces
+    /// changed: a new size or frame rate, or sound turned on or off. The
     /// targets follow a new quality, and every viewer gets the new stream
-    /// info. Refused if `generation` is no longer the live share.
+    /// info. Refused if `generation` is no longer that track's publication.
     pub async fn update_share(
         &self,
+        track: TrackKind,
         generation: u64,
         settings: ShareSettings,
     ) -> Result<(), ScreenShareError> {
-        self.runtime().update_share(generation, settings).await
+        self.runtime()
+            .update_share(track, generation, settings)
+            .await
     }
 
-    /// Stops the share. Refused while this device is not live.
-    pub async fn stop(&self) -> Result<(), ScreenShareError> {
-        self.runtime().stop(ShareEnd::Stopped).await
+    /// Stops the publication of `track`. Refused while this device does not
+    /// publish it.
+    pub async fn stop(&self, track: TrackKind) -> Result<(), ScreenShareError> {
+        self.runtime().stop(track, ShareEnd::Stopped).await
     }
 
-    /// Watches `sharer`'s stream, stopping any other this device watches.
-    /// Refused without a link to it, for this device's own stream, or for
-    /// an account this device blocked.
+    /// Watches `sharer`'s `track`, each publication on its own.
+    /// Refused without a link to it, for this device's own stream, or for an
+    /// account this device blocked.
     pub async fn watch(
         &self,
         sharer: StreamPeer,
+        track: TrackKind,
         decoders: VideoDecoders,
     ) -> Result<WatchSession, ScreenShareError> {
-        self.runtime().watch(sharer, decoders).await
-    }
-
-    /// Prepare only a selected scoped camera page, including peers not linked for audio.
-    pub async fn prepare_cameras(
-        &self,
-        join_id: hub_core::voice_state::VoiceJoinId,
-        peers: Vec<StreamPeer>,
-    ) -> Result<(), ScreenShareError> {
-        self.runtime()
-            .ask(|reply| HubCommand::PrepareCameras {
-                join_id,
-                peers,
-                reply,
-            })
-            .await
+        self.runtime().watch(sharer, track, decoders).await
     }
 
     /// Pauses (`false`) or resumes the video of the stream this device
@@ -947,15 +939,6 @@ impl ScreenShareUseCases {
                 reply,
             })
             .await
-    }
-
-    /// Opens an additional root-only camera watch, up to the device's camera limit.
-    pub async fn watch_camera(
-        &self,
-        sharer: StreamPeer,
-        decoders: VideoDecoders,
-    ) -> Result<WatchSession, ScreenShareError> {
-        self.runtime().open_watch(sharer, decoders, true).await
     }
 
     /// Takes `settings` from now on, in this call and the next.

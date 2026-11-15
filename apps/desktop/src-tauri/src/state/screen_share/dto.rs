@@ -6,10 +6,9 @@
 //! mirrors and checks every one of them.
 
 use hub_app::{
-    AnnouncedStream, EncoderTargets, LiveShare, LiveViewer, PeerVolume, RelaySettings,
-    ScreenShareState, ShareEnd, ShareFrameRate, ShareQuality, ShareResolution, ShareSettings,
-    SharerEvent, SharerNotice, StreamInfo, StreamPeer, StreamSettings, TrackKind, VideoDecoders,
-    ViewerNotice, WatchEnd,
+    EncoderTargets, LiveShare, LiveViewer, PeerVolume, RelaySettings, ScreenShareState, ShareEnd,
+    ShareFrameRate, ShareQuality, ShareResolution, ShareSettings, SharerEvent, SharerNotice,
+    StreamInfo, StreamPeer, StreamSettings, TrackKind, VideoDecoders, ViewerNotice, WatchEnd,
 };
 use hub_core::{
     ids::{AccountId, DeviceId},
@@ -547,10 +546,10 @@ struct AnnouncedStreamDto {
 }
 
 impl AnnouncedStreamDto {
-    fn of(stream: &AnnouncedStream) -> Self {
+    fn of(sharer: StreamPeer, track: TrackKind, info: &StreamInfo) -> Self {
         Self {
-            sharer: StreamPeerDto::of(stream.sharer),
-            info: StreamInfoDto::of(&stream.info, stream.track),
+            sharer: StreamPeerDto::of(sharer),
+            info: StreamInfoDto::of(info, track),
         }
     }
 }
@@ -567,11 +566,26 @@ pub struct ScreenShareStateResponse {
 }
 
 impl ScreenShareStateResponse {
+    /// M4: the page gets every publication and subscription; until then it
+    /// shows this device's screen when it has one, else its camera, and the
+    /// first subscription.
     pub(super) fn of(state: &ScreenShareState) -> Self {
+        let live = state
+            .live
+            .get(&TrackKind::SCREEN)
+            .or_else(|| state.live.values().next());
         Self {
-            live: state.live.as_ref().map(LiveShareDto::of),
-            watching: state.watching.map(StreamPeerDto::of),
-            streams: state.streams.iter().map(AnnouncedStreamDto::of).collect(),
+            live: live.map(LiveShareDto::of),
+            watching: state
+                .watching
+                .iter()
+                .next()
+                .map(|(sharer, _)| StreamPeerDto::of(*sharer)),
+            streams: state
+                .streams
+                .iter()
+                .map(|((sharer, track), info)| AnnouncedStreamDto::of(*sharer, *track, info))
+                .collect(),
         }
     }
 }
@@ -801,6 +815,7 @@ impl ViewerEventDto {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use super::*;
 
@@ -1062,21 +1077,20 @@ mod tests {
     #[test]
     fn the_state_names_a_generation_as_text() {
         let state = ScreenShareState {
-            live: Some(LiveShare {
-                generation: u64::MAX,
-                settings: settings_input_hub(),
-                viewers: vec![LiveViewer {
-                    peer: peer(1),
-                    parent: Some(peer(2)),
-                    depth: 2,
-                }],
-            }),
-            watching: Some(peer(3)),
-            streams: vec![AnnouncedStream {
-                sharer: peer(4),
-                track: TrackKind::SCREEN,
-                info: info(),
-            }],
+            live: BTreeMap::from([(
+                TrackKind::SCREEN,
+                LiveShare {
+                    generation: u64::MAX,
+                    settings: settings_input_hub(),
+                    viewers: vec![LiveViewer {
+                        peer: peer(1),
+                        parent: Some(peer(2)),
+                        depth: 2,
+                    }],
+                },
+            )]),
+            watching: BTreeSet::from([(peer(3), TrackKind::SCREEN)]),
+            streams: BTreeMap::from([((peer(4), TrackKind::SCREEN), info())]),
         };
         let value = serde_json::to_value(ScreenShareStateResponse::of(&state)).unwrap();
         assert_eq!(value["live"]["generation"], json!("18446744073709551615"));
