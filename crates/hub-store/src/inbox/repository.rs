@@ -779,6 +779,57 @@ impl<'store> InboxRepository<'store> {
         )
     }
 
+    /// #182: applies a friend's DM-history request row in the packet receipt's own commit. The
+    /// caller plans the row after the accepted-contact and signature gates; the write re-checks
+    /// the stored row, so a concurrent request or a blocking row still wins.
+    pub fn receive_dm_history_share_request_with_prepared_authority<F>(
+        &self,
+        verified: &VerifiedPacket,
+        prepared_authority: &crate::PreparedAcceptedArtifactIngress,
+        row: Option<crate::IncomingShare>,
+        now_ms: u64,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        self.receive_with_prepared_authority_hook(
+            verified,
+            prepared_authority,
+            build_receipt,
+            move |write| {
+                if let Some(row) = row.as_ref() {
+                    crate::dm_history_share::apply_share_request_in_write(write, row, now_ms)?;
+                }
+                Ok(())
+            },
+        )
+    }
+
+    /// #182: applies the requester's grant row in the packet receipt's own commit.
+    pub fn receive_dm_history_share_grant_with_prepared_authority<F>(
+        &self,
+        verified: &VerifiedPacket,
+        prepared_authority: &crate::PreparedAcceptedArtifactIngress,
+        row: Option<crate::OutgoingShare>,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        self.receive_with_prepared_authority_hook(
+            verified,
+            prepared_authority,
+            build_receipt,
+            move |write| {
+                if let Some(row) = row.as_ref() {
+                    crate::dm_history_share::apply_share_grant_in_write(write, row)?;
+                }
+                Ok(())
+            },
+        )
+    }
+
     /// P-ACCOUNT-BACKUP restore locators: records a restore rendezvous grant packet from an
     /// accepted contact and keeps the grant (`crate::restore_rendezvous_grants`), sealed to
     /// `local_device`, in the same commit, replacing an older one of that contact. Only the

@@ -67,6 +67,13 @@ impl fmt::Display for Scopes<'_> {
                     write!(formatter, "photo:{}", Short(account_id.as_bytes()))?;
                 }
                 StateInvalidationScope::DmHistory => formatter.write_str("dmHistory")?,
+                StateInvalidationScope::DmHistoryShare { peer_account_id } => {
+                    write!(
+                        formatter,
+                        "dmHistoryShare:{}",
+                        Short(peer_account_id.as_bytes())
+                    )?;
+                }
                 StateInvalidationScope::DmHistoryPeerReady {
                     device_id,
                     device_generation,

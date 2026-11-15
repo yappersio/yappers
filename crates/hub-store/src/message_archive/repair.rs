@@ -1067,6 +1067,8 @@ fn subject_held(
                 .get(conversation_key(account_id, peer_account_id).as_slice())?
                 .is_some_and(|value| value.value() > 0)
         }
+        // The share decision is the log row itself; its row table keeps it.
+        LogSubject::ShareDecision { .. } => true,
     })
 }
 

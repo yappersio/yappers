@@ -238,6 +238,9 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::PARKED_UNKNOWN)?;
     write.open_table(schema::ROOM_SCOPED_GOV_STUBS)?;
     write.open_table(schema::ACCOUNT_BLOCKS)?;
+    write.open_table(schema::DM_HISTORY_SHARE_INCOMING)?;
+    write.open_table(schema::DM_HISTORY_SHARE_OUTGOING)?;
+    write.open_table(schema::PEER_DEVICE_FIRST_SEEN)?;
     write.open_table(schema::ROOM_SCOPED_LANE_FLOORS)?;
     write.open_table(schema::ROOM_SCOPED_OUTGOING_JOINS)?;
     write.open_table(schema::ROOM_SCOPED_OWED_JOIN_SEALS)?;

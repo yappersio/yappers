@@ -8,9 +8,9 @@ use std::{
 
 use hub_core::{
     ALPN_ACCOUNT_BACKUP, ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC, ALPN_DM_HISTORY,
-    ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO, ALPN_MAILBOX, ALPN_MANIFEST_REFRESH,
-    ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_PROFILE_PHOTO, ALPN_ROOM_SCOPED_PREVIEW,
-    ALPN_ROOM_SCOPED_SESSION, ALPN_VOICE_LINK,
+    ALPN_DM_HISTORY_SHARE, ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO, ALPN_MAILBOX,
+    ALPN_MANIFEST_REFRESH, ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_PROFILE_PHOTO,
+    ALPN_ROOM_SCOPED_PREVIEW, ALPN_ROOM_SCOPED_SESSION, ALPN_VOICE_LINK,
 };
 use iroh::{
     Endpoint,
@@ -244,6 +244,8 @@ pub enum HubProtocol {
     FriendPacket,
     DeviceSync,
     DmHistory,
+    /// #182: an approved DM-history share from a friend's device.
+    DmHistoryShare,
     Pairing,
     Mailbox,
     DeviceCatalog,
@@ -259,11 +261,12 @@ pub enum HubProtocol {
 
 impl HubProtocol {
     /// Every Hub protocol.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::FriendRequest,
         Self::FriendPacket,
         Self::DeviceSync,
         Self::DmHistory,
+        Self::DmHistoryShare,
         Self::Pairing,
         Self::Mailbox,
         Self::DeviceCatalog,
@@ -284,6 +287,7 @@ impl HubProtocol {
             Self::FriendPacket => ALPN_FRIEND_PACKET,
             Self::DeviceSync => ALPN_DEVICE_SYNC,
             Self::DmHistory => ALPN_DM_HISTORY,
+            Self::DmHistoryShare => ALPN_DM_HISTORY_SHARE,
             Self::Pairing => ALPN_PAIRING,
             Self::Mailbox => ALPN_MAILBOX,
             Self::DeviceCatalog => ALPN_DEVICE_CATALOG,
@@ -305,6 +309,7 @@ impl HubProtocol {
             Self::FriendPacket => "friend-packet",
             Self::DeviceSync => "device-sync",
             Self::DmHistory => "dm-history",
+            Self::DmHistoryShare => "dm-history-share",
             Self::Pairing => "pairing",
             Self::Mailbox => "mailbox",
             Self::DeviceCatalog => "device-catalog",

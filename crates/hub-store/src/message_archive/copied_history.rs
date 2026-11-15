@@ -47,6 +47,8 @@ enum Effect {
     },
     Delete(DmHistoryDelete),
     Read(u64),
+    /// #182: a friend device's local share decision.
+    ShareDecision(hub_core::dm_history_share::DmHistoryShareDecision),
 }
 
 /// Durable semantic outcome; caller publishes notifications only after its commit.
@@ -173,6 +175,7 @@ fn prepare_copied_history_with(
                     .min(source.admitted_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS)),
             }
         }
+        DecodedDmHistoryEntry::ShareDecision(decision) => Effect::ShareDecision(decision.clone()),
     };
     Ok(PreparedCopiedHistory { source, effect })
 }
@@ -247,6 +250,13 @@ pub(crate) fn apply_copied_history_in_write(
                 max,
             )?
         }
+        Effect::ShareDecision(decision) => crate::dm_history_share::admit_share_decision_in_write(
+            write,
+            source.account,
+            source.peer,
+            decision,
+        )
+        .map_err(MessageArchiveStoreError::from)?,
     };
     Ok(CopiedHistoryCommit { changed, cancelled })
 }

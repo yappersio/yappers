@@ -45,7 +45,8 @@ fn logged(store: &Store, account: AccountId) -> Vec<(u64, u64)> {
             | MessageArchiveHistoryEntry::Edit { .. }
             | MessageArchiveHistoryEntry::Delete { .. }
             | MessageArchiveHistoryEntry::Read { .. }
-            | MessageArchiveHistoryEntry::Pin { .. } => None,
+            | MessageArchiveHistoryEntry::Pin { .. }
+            | MessageArchiveHistoryEntry::ShareDecision { .. } => None,
         })
         .collect()
 }

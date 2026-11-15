@@ -40,7 +40,10 @@ use crate::{Store, schema};
 use super::{
     insert_in_write,
     keys::record_key,
-    model::{ArchivedMessageBody, MessageArchiveInsertOutcome, MessageArchiveStoreError},
+    model::{
+        ArchivedMessageBody, MessageArchiveCursor, MessageArchiveInsertOutcome,
+        MessageArchiveStoreError,
+    },
 };
 
 #[test]
@@ -1059,4 +1062,67 @@ pub(crate) fn salvage_messages_fixture(
 #[cfg(test)]
 pub(crate) fn salvage_device(seed: u8) -> DeviceKeyBundle {
     test_device(seed)
+}
+
+/// #182: a switched-device resume sends `seq = u64::MAX`; the grant's `until_ms` still caps the
+/// range, so the requester never reads messages newer than the approval.
+#[test]
+fn a_share_cursor_past_until_ms_never_reads_newer_messages() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(61);
+    let account = test_account(61);
+    let peer = test_account(62);
+    for marker in 1..=3 {
+        insert(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Outgoing,
+            &envelope(
+                &device,
+                account,
+                peer,
+                LocalMessageDirection::Outgoing,
+                marker,
+            ),
+            &text_body("share range message"),
+            20_000,
+        )
+        .unwrap();
+    }
+
+    let page = store
+        .message_archive()
+        .timeline_history_entries(
+            account,
+            peer,
+            0,
+            10_002,
+            Some(MessageArchiveCursor {
+                created_at_ms: u64::MAX,
+                archive_seq: u64::MAX,
+            }),
+            64,
+        )
+        .unwrap();
+    assert!(page.exhausted);
+    let messages = page
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            super::model::MessageArchiveHistoryEntry::Message { message, .. } => Some(message),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        messages.len(),
+        2,
+        "only the two messages at or before until_ms"
+    );
+    assert!(
+        messages
+            .iter()
+            .all(|message| message.created_at_ms() <= 10_002)
+    );
 }

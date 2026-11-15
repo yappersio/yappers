@@ -62,7 +62,7 @@ export async function scopedHistoryPolicy(spaceId: string): Promise<ScopedHistor
 }
 
 /** `scoped_choose_join_history`'s values (P-RANGED-HISTORY): how far back this device holds a Space it joins. */
-export const SCOPED_JOIN_HISTORY_CHOICES = ["last_7_days", "last_30_days", "all"] as const;
+export const SCOPED_JOIN_HISTORY_CHOICES = ["last_7_days", "last_30_days", "last_90_days", "all"] as const;
 
 export type ScopedJoinHistoryChoice = (typeof SCOPED_JOIN_HISTORY_CHOICES)[number];
 

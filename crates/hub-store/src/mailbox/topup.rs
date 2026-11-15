@@ -99,7 +99,8 @@ fn matches_subject(source: &crate::MessageArchiveHistoryEntry, semantic: Deliver
         MessageArchiveHistoryEntry::Delete { target, .. } => *target == semantic,
         // Conversation markers have no delivery subject. Their exact current
         // log sequence is the source binding; do not invent a message identity.
-        MessageArchiveHistoryEntry::Read { .. } => true,
+        MessageArchiveHistoryEntry::Read { .. }
+        | MessageArchiveHistoryEntry::ShareDecision { .. } => true,
         MessageArchiveHistoryEntry::Pin { target, .. } => *target == semantic,
     }
 }

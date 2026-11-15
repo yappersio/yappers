@@ -35,6 +35,7 @@ use crate::{
         encode_canonical_body, extensions,
     },
     direct_message::{DIRECT_MESSAGE_BODY_BYTES, DIRECT_MESSAGE_TEXT_BYTES, DirectMessageText},
+    dm_history_share::{DmHistoryMessageExt, DmHistoryShareDecision},
     ids::{AccountId, DeliveryId, PacketId},
     limits::{
         DM_HISTORY_HELLO_BODY_BYTES, DM_HISTORY_PAGE_BODY_BYTES, DM_HISTORY_PAGE_ENTRIES,
@@ -241,6 +242,8 @@ impl DmHistoryEntryKind {
     pub const DELETE: Self = Self(3);
     pub const READ: Self = Self(5);
     pub const REACTION: Self = Self(6);
+    /// #182: a friend device's local share decision. Even, so an older sibling skips it.
+    pub const SHARE_DECISION: Self = Self(8);
     /// #142: a DM pin or unpin. Even, so an older sibling keeps the row's
     /// payload as received and moves its cursor past it.
     pub const PIN: Self = Self(10);
@@ -253,7 +256,7 @@ impl DmHistoryEntryKind {
     /// Whether this build knows the kind.
     #[must_use]
     pub const fn is_known(self) -> bool {
-        matches!(self.0, 1..=3 | 5 | 6 | 10)
+        matches!(self.0, 1..=3 | 5 | 6 | 8 | 10)
     }
 }
 
@@ -303,6 +306,10 @@ impl DmHistoryEntry {
             DecodedDmHistoryEntry::Reaction(body) => {
                 (DmHistoryEntryKind::REACTION, encode_canonical_body(body)?)
             }
+            DecodedDmHistoryEntry::ShareDecision(body) => (
+                DmHistoryEntryKind::SHARE_DECISION,
+                encode_canonical_body(body)?,
+            ),
             DecodedDmHistoryEntry::Pin(body) => {
                 (DmHistoryEntryKind::PIN, encode_canonical_body(body)?)
             }
@@ -340,6 +347,9 @@ impl DmHistoryEntry {
             DmHistoryEntryKind::REACTION => {
                 decode_canonical_body(payload).map(DecodedDmHistoryEntry::Reaction)
             }
+            DmHistoryEntryKind::SHARE_DECISION => {
+                decode_canonical_body(payload).map(DecodedDmHistoryEntry::ShareDecision)
+            }
             DmHistoryEntryKind::PIN => {
                 decode_canonical_body(payload).map(DecodedDmHistoryEntry::Pin)
             }
@@ -369,6 +379,8 @@ pub enum DecodedDmHistoryEntry {
     Read(DmHistoryRead),
     Reaction(DmHistoryReaction),
     Pin(DmHistoryPin),
+    /// #182: a friend device's local share decision, never sent to the requester.
+    ShareDecision(DmHistoryShareDecision),
 }
 
 /// One account's add/removal of one emoji. Conversation/actor authority,
@@ -437,10 +449,16 @@ pub struct DmHistoryMessage {
     pub created_at_ms: u64,
     pub content_type: ContentType,
     pub body: DmHistoryMessageBody,
-    pub ext: OpaqueExtensions,
+    pub ext: DmHistoryMessageExt,
 }
 
 impl DmHistoryMessage {
+    /// #182: whether this message is a copy a friend shared, not a delivered message.
+    #[must_use]
+    pub fn is_friend_copy(&self) -> bool {
+        self.ext.is_friend_copy()
+    }
+
     pub fn validate_shape(&self) -> Result<(), DmHistoryShapeError> {
         if all_zero(self.delivery_id.as_bytes())
             || all_zero(self.packet_id.as_bytes())

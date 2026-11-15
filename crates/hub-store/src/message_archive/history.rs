@@ -39,8 +39,11 @@ const EDIT_KIND: u8 = 2;
 const DELETE_KIND: u8 = 3;
 const READ_KIND: u8 = 5;
 const REACTION_KIND: u8 = 6;
+const SHARE_DECISION_KIND: u8 = 8;
 const PIN_KIND: u8 = 10;
 const SUBJECT_HEADER_BYTES: usize = 1 + ACCOUNT_BYTES * 2;
+/// The decision fields after a share decision's subject header: request id, code and time.
+const SHARE_DECISION_BODY_BYTES: usize = 16 + 2 + 8;
 
 /// What one history log row is about. Its encoding is the row's value and, behind a tag, its
 /// subject index key: the kind, the account and the peer, then the delivery for a subject about
@@ -84,6 +87,15 @@ pub(super) enum LogSubject {
         peer_account_id: AccountId,
         target: DeliveryId,
     },
+    /// #182: the newest share decision for one conversation. The body is local; a newer
+    /// decision replaces the older one, as a read marker does.
+    ShareDecision {
+        account_id: AccountId,
+        peer_account_id: AccountId,
+        request_id: [u8; 16],
+        decision: u16,
+        decided_at_ms: u64,
+    },
 }
 
 impl LogSubject {
@@ -94,7 +106,8 @@ impl LogSubject {
             | Self::Edit { account_id, .. }
             | Self::Delete { account_id, .. }
             | Self::Read { account_id, .. }
-            | Self::Pin { account_id, .. } => *account_id,
+            | Self::Pin { account_id, .. }
+            | Self::ShareDecision { account_id, .. } => *account_id,
         }
     }
 
@@ -130,6 +143,11 @@ impl LogSubject {
                 peer_account_id,
                 target,
             } => (PIN_KIND, account_id, peer_account_id, Some(target)),
+            Self::ShareDecision {
+                account_id,
+                peer_account_id,
+                ..
+            } => (SHARE_DECISION_KIND, account_id, peer_account_id, None),
         };
         let mut encoded = Vec::with_capacity(SUBJECT_HEADER_BYTES + DELIVERY_BYTES);
         encoded.push(kind);
@@ -142,7 +160,28 @@ impl LogSubject {
             encoded.extend_from_slice(reactor.as_bytes());
             encoded.extend_from_slice(index);
         }
+        if let Self::ShareDecision {
+            request_id,
+            decision,
+            decided_at_ms,
+            ..
+        } = self
+        {
+            encoded.extend_from_slice(request_id);
+            encoded.extend_from_slice(&decision.to_be_bytes());
+            encoded.extend_from_slice(&decided_at_ms.to_be_bytes());
+        }
         encoded
+    }
+
+    /// The subject index key bytes. Every subject keys on its header; a share decision's
+    /// details stay in the row value so a newer decision replaces the older one per contact.
+    fn key_bytes(&self) -> Vec<u8> {
+        let encoded = self.encode();
+        match self {
+            Self::ShareDecision { .. } => encoded[..SUBJECT_HEADER_BYTES].to_vec(),
+            _ => encoded,
+        }
     }
 
     pub(super) fn decode(encoded: &[u8]) -> Result<Self, MessageArchiveStoreError> {
@@ -170,6 +209,35 @@ impl LogSubject {
                 }),
                 _ => Err(MessageArchiveStoreError::InvalidRecord),
             };
+        }
+        if encoded[0] == SHARE_DECISION_KIND {
+            if encoded.len() != SUBJECT_HEADER_BYTES + SHARE_DECISION_BODY_BYTES {
+                return Err(MessageArchiveStoreError::InvalidRecord);
+            }
+            let body = &encoded[SUBJECT_HEADER_BYTES..];
+            let request_id = body[..16]
+                .try_into()
+                .map_err(|_| MessageArchiveStoreError::InvalidRecord)?;
+            let decision = u16::from_be_bytes(
+                body[16..18]
+                    .try_into()
+                    .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+            );
+            let decided_at_ms = u64::from_be_bytes(
+                body[18..26]
+                    .try_into()
+                    .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+            );
+            if request_id == [0; 16] || decided_at_ms == 0 {
+                return Err(MessageArchiveStoreError::InvalidRecord);
+            }
+            return Ok(Self::ShareDecision {
+                account_id,
+                peer_account_id,
+                request_id,
+                decision,
+                decided_at_ms,
+            });
         }
         if encoded[0] == REACTION_KIND {
             if encoded.len() != SUBJECT_HEADER_BYTES + DELIVERY_BYTES + ACCOUNT_BYTES + 32 {
@@ -283,7 +351,7 @@ pub(super) fn append_log_in_write(
         .checked_add(1)
         .ok_or(MessageArchiveStoreError::SequenceExhausted)?;
     let encoded = subject.encode();
-    let subject_key = log_subject_key(&encoded);
+    let subject_key = log_subject_key(&subject.key_bytes());
     let mut log = write.open_table(schema::MESSAGE_ARCHIVE_LOG)?;
     let replaced = log
         .insert(subject_key.as_slice(), history_seq.to_be_bytes().as_slice())?
@@ -306,7 +374,7 @@ pub(super) fn remove_log_subject_in_write(
     let encoded = subject.encode();
     let mut log = write.open_table(schema::MESSAGE_ARCHIVE_LOG)?;
     let history_seq = log
-        .remove(log_subject_key(&encoded).as_slice())?
+        .remove(log_subject_key(&subject.key_bytes()).as_slice())?
         .map(|previous| decode_sequence(previous.value()))
         .transpose()?
         .ok_or(MessageArchiveStoreError::Corrupt(
@@ -594,8 +662,79 @@ impl HistoryEntryTables {
                     8,
                 )
             }
+            LogSubject::ShareDecision {
+                peer_account_id,
+                request_id,
+                decision,
+                decided_at_ms,
+                ..
+            } => (
+                MessageArchiveHistoryEntry::ShareDecision {
+                    history_seq,
+                    peer_account_id,
+                    decision: hub_core::dm_history_share::DmHistoryShareDecision {
+                        request_id,
+                        decision:
+                            hub_core::dm_history_share::DmHistoryShareDecisionCode::from_code(
+                                decision,
+                            )
+                            .ok_or(MessageArchiveStoreError::InvalidRecord)?,
+                        decided_at_ms,
+                        ext: Default::default(),
+                    },
+                },
+                SUBJECT_HEADER_BYTES + SHARE_DECISION_BODY_BYTES,
+            ),
         }))
     }
+}
+
+/// #182: removes the share-decision log row of one conversation if this device holds one. A
+/// contact that ends keeps no decision that a sibling's later read could turn back into a row.
+pub(crate) fn remove_dm_history_share_decision_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    peer_account_id: AccountId,
+) -> Result<(), MessageArchiveStoreError> {
+    let subject = LogSubject::ShareDecision {
+        account_id,
+        peer_account_id,
+        request_id: [0; 16],
+        decision: 0,
+        decided_at_ms: 0,
+    };
+    let mut log = write.open_table(schema::MESSAGE_ARCHIVE_LOG)?;
+    let Some(history_seq) = log
+        .remove(log_subject_key(&subject.key_bytes()).as_slice())?
+        .map(|previous| decode_sequence(previous.value()))
+        .transpose()?
+    else {
+        return Ok(());
+    };
+    log.remove(log_row_key(history_seq).as_slice())?;
+    Ok(())
+}
+
+/// #182: appends a share decision inside a caller's write, beside its incoming row.
+pub(crate) fn append_dm_history_share_decision_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    peer_account_id: AccountId,
+    decision: &hub_core::dm_history_share::DmHistoryShareDecision,
+) -> Result<u64, MessageArchiveStoreError> {
+    decision
+        .validate_shape()
+        .map_err(|_| MessageArchiveStoreError::InvalidHistoryRequest)?;
+    append_log_in_write(
+        write,
+        LogSubject::ShareDecision {
+            account_id,
+            peer_account_id,
+            request_id: decision.request_id,
+            decision: decision.decision.code(),
+            decided_at_ms: decision.decided_at_ms,
+        },
+    )
 }
 
 impl MessageArchiveRepository<'_> {

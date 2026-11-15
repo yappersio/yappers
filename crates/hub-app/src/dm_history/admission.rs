@@ -184,6 +184,23 @@ pub(super) async fn apply_entry(
                 pin.actor,
             )? == hub_store::PinOutcome::Applied
         }
+        DecodedDmHistoryEntry::ShareDecision(decision) => {
+            let changed = app
+                .store()
+                .admit_dm_history_share_decision(identity.account_id(), entry.peer, &decision)
+                .map_err(|error| {
+                    DmHistoryError::Store(hub_store::MessageArchiveStoreError::from(error))
+                })?;
+            if changed {
+                let _ = app.publish_state_invalidation(
+                    identity.account_id(),
+                    [crate::StateInvalidationScope::DmHistoryShare {
+                        peer_account_id: entry.peer,
+                    }],
+                );
+            }
+            changed
+        }
     };
     Ok(changed)
 }
