@@ -403,7 +403,7 @@ export function ChatList({ accountId, contacts, active = null }: {
         actions={<><HubButton variant="primary" icon={<MessageCirclePlus aria-hidden="true" size={16} />} onClick={startChat}>{copy.startChat}</HubButton>
           <HubButton variant="secondary" icon={<UserPlus aria-hidden="true" size={16} />} onClick={() => addPerson()}>{messages.people.addFriend}</HubButton></>} />
         : lockedView && shown.length === 0 ? <p className="group-list-empty" data-type="caption">{query === "" ? lockCopy.empty : lockCopy.noMatch}</p>
-        : !data.loading && shown.length === 0 && <p className="group-list-empty" data-type="caption">{copy.noMatch}</p>}
+        : chatLock.status !== null && !data.loading && shown.length === 0 && <p className="group-list-empty" data-type="caption">{copy.noMatch}</p>}
       {shown.length > 0 && <ul ref={body} className={mobile ? "group-chat-rows" : "group-chat-rows hub-has-scope hub-scope-messages-nav hub-has-part hub-part-list"}
         data-scope={mobile ? undefined : "messages-nav"} data-part={mobile ? undefined : "list"} style={virtual ? { position: "relative", height: list.getTotalSize() } : undefined}>
         {items.map(({ row, item }) => <li key={row.key} className="group-chat-row" data-chat-key={row.key} data-index={item?.index}
