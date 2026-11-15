@@ -27,8 +27,6 @@ use tauri::{AppHandle, Manager};
 use crate::state::DesktopState;
 use hub_store::ChatLockTarget;
 
-
-
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NotificationHistory {
@@ -167,8 +165,7 @@ pub fn show_system_notification(
         let words = copy
             .or_else(crate::background_notify::chat_lock_notice_copy)
             .unwrap_or_default();
-        (title, body, target) =
-            locked_notice(title, body, target, hidden, &words.notice_one);
+        (title, body, target) = locked_notice(title, body, target, hidden, &words.notice_one);
     }
     // This entire branch (including its env name and plaintext writer) is
     // absent from product builds, rather than relying on an unset env var.
