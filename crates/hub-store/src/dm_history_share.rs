@@ -144,6 +144,51 @@ pub(crate) fn put_approval_in_write(
     Ok(())
 }
 
+/// #182: applies a planned request row in its receipt's own commit. The stored row wins: a
+/// concurrent request that already owns the contact, or a row that still blocks, leaves the
+/// planned row out.
+pub(crate) fn apply_share_request_in_write(
+    write: &redb::WriteTransaction,
+    row: &IncomingShare,
+    now_ms: u64,
+) -> Result<(), StoreError> {
+    let key = share_key(row.account_id, row.peer_account_id);
+    let mut table = write.open_table(schema::DM_HISTORY_SHARE_INCOMING)?;
+    let existing = table
+        .get(key.as_slice())?
+        .map(|value| decode_incoming(row.account_id, row.peer_account_id, value.value()))
+        .transpose()?;
+    if let Some(stored) = existing
+        && (stored.request_id == row.request_id || incoming_share_blocks(&stored, now_ms))
+    {
+        return Ok(());
+    }
+    table.insert(key.as_slice(), encode_incoming(row)?.as_slice())?;
+    Ok(())
+}
+
+/// #182: applies a planned grant row in its receipt's own commit. Only the request this device
+/// still holds as asked takes the grant; a concurrent cancel or newer request keeps its row.
+pub(crate) fn apply_share_grant_in_write(
+    write: &redb::WriteTransaction,
+    row: &OutgoingShare,
+) -> Result<(), StoreError> {
+    let key = share_key(row.account_id, row.peer_account_id);
+    let mut table = write.open_table(schema::DM_HISTORY_SHARE_OUTGOING)?;
+    let existing = table
+        .get(key.as_slice())?
+        .map(|value| decode_outgoing(row.account_id, row.peer_account_id, value.value()))
+        .transpose()?;
+    let Some(stored) = existing else {
+        return Ok(());
+    };
+    if stored.request_id != row.request_id || stored.state != OutgoingShareState::Asked {
+        return Ok(());
+    }
+    table.insert(key.as_slice(), encode_outgoing(row)?.as_slice())?;
+    Ok(())
+}
+
 /// Where this device's own request stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutgoingShareState {

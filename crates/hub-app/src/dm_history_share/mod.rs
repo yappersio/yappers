@@ -86,8 +86,9 @@ pub fn outgoing_state_at(row: &OutgoingShare, now_ms: u64) -> OutgoingShareState
     }
 }
 
-/// Applies a decoded friend request that already passed the accepted-contact gates.
-pub(crate) fn receive_request(
+/// Plans the row for a decoded friend request that already passed the accepted-contact gates.
+/// The row is applied in the packet receipt's own commit; a row that appeared meanwhile wins.
+pub(crate) fn plan_request(
     app: &HubApp,
     local_account: AccountId,
     from_account: AccountId,
@@ -95,7 +96,7 @@ pub(crate) fn receive_request(
     from_device_generation: u32,
     plaintext: &[u8],
     now_ms: u64,
-) -> Result<bool, DmHistoryShareError> {
+) -> Result<Option<IncomingShare>, DmHistoryShareError> {
     let request = decode_canonical_body::<DmHistoryShareRequest>(plaintext)?;
     request.validate_shape()?;
     let incoming = app
@@ -104,9 +105,9 @@ pub(crate) fn receive_request(
     if let Some(row) = &incoming
         && (row.request_id == request.request_id || incoming_blocks(row, now_ms))
     {
-        return Ok(false);
+        return Ok(None);
     }
-    let row = IncomingShare {
+    Ok(Some(IncomingShare {
         account_id: local_account,
         peer_account_id: from_account,
         request_id: request.request_id,
@@ -117,15 +118,13 @@ pub(crate) fn receive_request(
         state: IncomingShareState::Pending,
         decided_at_ms: None,
         grant_expires_at_ms: None,
-    };
-    app.store().put_dm_history_share_incoming(&row)?;
-    publish(app, local_account, from_account);
-    Ok(true)
+    }))
 }
 
-/// Applies a decoded grant packet after the packet's contact and signature gates.
+/// Plans the row for a decoded grant packet after the packet's contact and signature gates. The
+/// row is applied in the packet receipt's own commit; a cancel or newer request wins.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn receive_grant(
+pub(crate) fn plan_grant(
     app: &HubApp,
     local_account: AccountId,
     local_device: DeviceId,
@@ -176,9 +175,7 @@ pub(crate) fn receive_grant(
         row.grant = Some(packet.grant.clone());
         row.state = OutgoingShareState::Getting;
         row.estimate = (packet.estimated_entries != 0).then_some(packet.estimated_entries);
-        app.store().put_dm_history_share_outgoing(&row)?;
-        publish(app, local_account, from_account);
-        return Ok(GrantOutcome::Ready);
+        return Ok(GrantOutcome::Ready(Box::new(row)));
     }
     // A grant naming another device of this account: the real owner sees a request they did
     // not make. The security bell itself is a UI row in the next slice.
@@ -201,10 +198,10 @@ pub(crate) fn receive_grant(
 }
 
 /// What a verified grant means for this device.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum GrantOutcome {
-    /// This device may pull the range.
-    Ready,
+    /// This device may pull the range; the row commits with the receipt.
+    Ready(Box<OutgoingShare>),
     /// Another device of this account was named; the owner should be told.
     ElsewhereDevice(DeviceId),
     Dropped,

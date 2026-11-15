@@ -13,10 +13,10 @@ use hub_core::{
     direct_message::{DIRECT_MESSAGE_CONTENT_TYPE, DirectMessage, DirectMessageText},
     dm_history::{DmHistoryEdit, DmHistoryEditExt, DmHistoryReaction},
     dm_history_share::{
-        DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE, DmHistoryShareFrame, DmHistoryShareGrantPacket,
-        DmHistoryShareGrantUnsigned, DmHistoryShareHello, DmHistoryShareKind,
-        DmHistorySharePayload, DmHistoryShareRequest, DmHistoryShareWant,
-        SignedDmHistoryShareGrant,
+        DM_HISTORY_SHARE_GRANT_CONTENT_TYPE, DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE,
+        DmHistoryShareFrame, DmHistoryShareGrantPacket, DmHistoryShareGrantUnsigned,
+        DmHistoryShareHello, DmHistoryShareKind, DmHistorySharePayload, DmHistoryShareRequest,
+        DmHistoryShareWant, SignedDmHistoryShareGrant,
     },
     friend::FriendPacketBody,
     governance::GovernanceRefs,
@@ -441,6 +441,46 @@ fn archive_edit_and_reactions(
     }
 }
 
+/// `from` queues one friend packet to `to`, as its outbox holds it.
+fn queue_share_payload(
+    from: &TestDevice,
+    to: &TestDevice,
+    content_type: &str,
+    plaintext: &[u8],
+    at_ms: u64,
+    expires_at_ms: Option<u64>,
+    entropy: u8,
+) -> OutboxDelivery {
+    let content_type = ContentType::new(content_type.to_owned()).unwrap();
+    let authoring = from.app.friend_packet_authoring();
+    if let Some(expires_at_ms) = expires_at_ms {
+        authoring
+            .enqueue_expiring(
+                &from.device,
+                from.authority(),
+                to.account,
+                content_type,
+                plaintext,
+                at_ms,
+                expires_at_ms,
+                &mut PatternEntropy(entropy),
+            )
+            .unwrap()
+    } else {
+        authoring
+            .enqueue(
+                Arc::clone(&from.device),
+                from.authority(),
+                to.account,
+                content_type,
+                plaintext,
+                at_ms,
+                &mut PatternEntropy(entropy),
+            )
+            .unwrap()
+    }
+}
+
 /// `from` queues one history request to `to`, as its outbox holds it.
 fn queue_share_request(
     from: &TestDevice,
@@ -457,18 +497,15 @@ fn queue_share_request(
         ext: Default::default(),
     })
     .unwrap();
-    from.app
-        .friend_packet_authoring()
-        .enqueue(
-            Arc::clone(&from.device),
-            from.authority(),
-            to.account,
-            ContentType::new(DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE.to_owned()).unwrap(),
-            &plaintext,
-            at_ms,
-            &mut PatternEntropy(entropy),
-        )
-        .unwrap()
+    queue_share_payload(
+        from,
+        to,
+        DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE,
+        &plaintext,
+        at_ms,
+        None,
+        entropy,
+    )
 }
 
 /// Hands `delivery` from `from` to `to`'s packet ingress as a direct packet.
@@ -1548,6 +1585,90 @@ async fn twenty_requests_in_a_minute_leave_one_row_and_one_prompt() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_malformed_share_request_is_receipted_without_a_row() {
+    let requester = account(REQUESTER_WORDS, &[72]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[73]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let now = now_ms();
+    let delivery = queue_share_payload(
+        &requester,
+        &friend,
+        DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE,
+        b"not a request",
+        now,
+        None,
+        74,
+    );
+    deliver_share_request(&requester, &friend, &delivery, now).unwrap();
+    assert!(
+        friend
+            .app
+            .store()
+            .dm_history_share_incoming(friend.account, requester.account)
+            .unwrap()
+            .is_none(),
+        "a malformed request receipts and leaves no row"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_share_grant_row_commits_with_its_receipt() {
+    let requester = account(REQUESTER_WORDS, &[76]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[77]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let now = now_ms();
+    let request_id = [0x92; 16];
+    requester
+        .app
+        .store()
+        .put_dm_history_share_outgoing(&OutgoingShare {
+            account_id: requester.account,
+            peer_account_id: friend.account,
+            request_id,
+            days: 7,
+            asked_at_ms: now,
+            state: OutgoingShareState::Asked,
+            grant: None,
+            server_device_id: None,
+            cursor: None,
+            imported: 0,
+            estimate: None,
+        })
+        .unwrap();
+    let grant = signed_grant_range(&friend, &requester, request_id, 0, now);
+    let expires_at_ms = grant.unsigned.expires_at_ms;
+    let plaintext = encode_canonical_body(&DmHistoryShareGrantPacket {
+        version: WireVersion::new(),
+        grant,
+        estimated_entries: 9,
+        ext: Default::default(),
+    })
+    .unwrap();
+    let delivery = queue_share_payload(
+        &friend,
+        &requester,
+        DM_HISTORY_SHARE_GRANT_CONTENT_TYPE,
+        &plaintext,
+        now,
+        Some(expires_at_ms),
+        75,
+    );
+    deliver_share_request(&friend, &requester, &delivery, now).unwrap();
+    let row = requester
+        .app
+        .store()
+        .dm_history_share_outgoing(requester.account, friend.account)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.state, OutgoingShareState::Getting);
+    assert_eq!(row.estimate, Some(9));
+    assert!(
+        row.grant.is_some(),
+        "the grant row committed with the receipt"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_grant_signed_by_a_removed_device_is_dropped_and_the_row_stays_asked() {
     let requester = account(REQUESTER_WORDS, &[55]).await.pop().unwrap();
     let friend = account(FRIEND_WORDS, &[56]).await.pop().unwrap();
@@ -1597,7 +1718,7 @@ async fn a_grant_signed_by_a_removed_device_is_dropped_and_the_row_stays_asked()
     };
     let plaintext = encode_canonical_body(&packet).unwrap();
 
-    let outcome = super::receive_grant(
+    let outcome = super::plan_grant(
         &requester.app,
         requester.account,
         requester.device.device_id(),
@@ -1903,7 +2024,7 @@ async fn a_grant_for_another_device_needs_the_matching_generation() {
         ext: Default::default(),
     })
     .unwrap();
-    let outcome = super::receive_grant(
+    let outcome = super::plan_grant(
         &local.app,
         local.account,
         local.device.device_id(),
