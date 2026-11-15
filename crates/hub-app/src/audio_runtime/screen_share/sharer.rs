@@ -896,7 +896,7 @@ impl ShareHub {
         });
         let Some(placement) = placed.flatten() else {
             let _ = self.with_publication(track, |_, sharer| {
-                sharer.tree.remove(viewer);
+                sharer.tree.orphan(viewer);
                 sharer.decoders.remove(&viewer);
                 sharer.encoding.remove(&viewer);
                 sharer.max_temporal.remove(&viewer);
@@ -1214,7 +1214,7 @@ impl ShareHub {
             }
             let Some((orphans, decoders, encoding, max_temporal, paused)) =
                 self.with_publication(track, |_, sharer| {
-                    let orphans = sharer.tree.remove(viewer);
+                    let orphans = sharer.tree.orphan(viewer);
                     let decoders = sharer.decoders.remove(&viewer);
                     let encoding = sharer.encoding.remove(&viewer);
                     let max_temporal = sharer.max_temporal.remove(&viewer);

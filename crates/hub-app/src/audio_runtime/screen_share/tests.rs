@@ -1059,7 +1059,14 @@ async fn ten_viewers_watching_at_once_before_any_capacity_report_are_all_placed(
     let mut everyone: Vec<&Node> = vec![&sharer];
     everyone.extend(viewers.iter());
     mesh(&everyone);
-    let (_, _encoder) = go_live(&sharer, 1_000).await;
+    let share = sharer
+        .runtime
+        .start(settings(AudioCodecProfile::H264_ANNEXB))
+        .await
+        .expect("the share starts");
+    // A real encoder sends a regular keyframe; a joining viewer of a large
+    // audience waits for it (MD-11).
+    let _encoder = Encoder::with_keyframe_every(&sharer, share.events, 30, 1_000, 30);
 
     // Nobody measured the stream yet, so no viewer offers a place: the
     // ones the sharer cannot feed itself wait for one rather than hear
@@ -1827,7 +1834,9 @@ async fn privacy_mode_viewers_feed_no_children() {
 
 #[tokio::test(start_paused = true)]
 async fn blocks_keep_blocked_pairs_apart_in_the_tree() {
-    let sharer = Node::new(0, relay(NARROW_UPLOAD));
+    // The upload feeds one 1080p30 child at the start and two after the
+    // admission step-down to 40 %.
+    let sharer = Node::new(0, relay(5_000_000));
     let relayer = Node::new(1, relay(WIDE_UPLOAD));
     let blocker = Node::new(2, relay(WIDE_UPLOAD));
     let blocked = Node::new(3, relay(WIDE_UPLOAD));
