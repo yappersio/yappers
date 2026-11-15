@@ -334,7 +334,26 @@ pub(crate) fn admit_share_decision_in_write(
     };
     match existing {
         Some(mut row) if row.request_id == decision.request_id => {
+            // A stale decision changes nothing; the row already holds a newer decision.
+            if row
+                .decided_at_ms
+                .is_some_and(|decided| decision.decided_at_ms < decided)
+            {
+                return Ok(false);
+            }
             if row.state == state && row.decided_at_ms == Some(decision.decided_at_ms) {
+                return Ok(false);
+            }
+            // A declined or stopped request is never reopened, and a served one only changes
+            // when the friend stops it. Every other transition follows the newer decision.
+            if matches!(
+                row.state,
+                IncomingShareState::Declined | IncomingShareState::Stopped
+            ) || (row.state == IncomingShareState::Served
+                && state != IncomingShareState::Stopped)
+                || (row.state == IncomingShareState::Serving
+                    && state == IncomingShareState::Approved)
+            {
                 return Ok(false);
             }
             row.state = state;
@@ -343,26 +362,61 @@ pub(crate) fn admit_share_decision_in_write(
             Ok(true)
         }
         Some(row) => {
-            // A decision for an older request never replaces the current one.
-            let _ = row;
-            Ok(false)
-        }
-        None => {
-            let row = IncomingShare {
-                account_id,
-                peer_account_id,
-                request_id: decision.request_id,
-                days: 0,
-                requester_device_id: DeviceId::from_bytes([0; DeviceId::BYTE_LEN]),
-                requester_device_generation: 0,
-                received_at_ms: decision.decided_at_ms,
-                state,
-                decided_at_ms: Some(decision.decided_at_ms),
-                grant_expires_at_ms: None,
-            };
+            // Another request's decision never replaces a row that still blocks. Once the row is
+            // finished or no longer blocks, keep the decided row so the request that follows
+            // matches it and shows no prompt (spec test 18).
+            if incoming_share_blocks(&row, decision.decided_at_ms) {
+                return Ok(false);
+            }
+            let row = decided_row(account_id, peer_account_id, decision, state);
             table.insert(key.as_slice(), encode_incoming(&row)?.as_slice())?;
             Ok(true)
         }
+        None => {
+            let row = decided_row(account_id, peer_account_id, decision, state);
+            table.insert(key.as_slice(), encode_incoming(&row)?.as_slice())?;
+            Ok(true)
+        }
+    }
+}
+
+/// The row a sibling decision leaves when this device holds none for its request.
+fn decided_row(
+    account_id: AccountId,
+    peer_account_id: AccountId,
+    decision: &DmHistoryShareDecision,
+    state: IncomingShareState,
+) -> IncomingShare {
+    IncomingShare {
+        account_id,
+        peer_account_id,
+        request_id: decision.request_id,
+        days: 0,
+        requester_device_id: DeviceId::from_bytes([0; DeviceId::BYTE_LEN]),
+        requester_device_generation: 0,
+        received_at_ms: decision.decided_at_ms,
+        state,
+        decided_at_ms: Some(decision.decided_at_ms),
+        grant_expires_at_ms: None,
+    }
+}
+
+/// The coordinator's 72-hour block for a pending or declined request, and the prompt's
+/// seven-day life for an approved one, as the store sees them for a sibling decision.
+fn incoming_share_blocks(row: &IncomingShare, at_ms: u64) -> bool {
+    const REQUEST_BLOCK_MS: u64 = 72 * 60 * 60 * 1_000;
+    const PROMPT_LIFETIME_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
+    match row.state {
+        IncomingShareState::Pending | IncomingShareState::Declined => {
+            at_ms < row.received_at_ms.saturating_add(REQUEST_BLOCK_MS)
+        }
+        IncomingShareState::Approved | IncomingShareState::Serving => {
+            at_ms
+                < row
+                    .grant_expires_at_ms
+                    .unwrap_or_else(|| row.received_at_ms.saturating_add(PROMPT_LIFETIME_MS))
+        }
+        IncomingShareState::Served | IncomingShareState::Stopped => false,
     }
 }
 
@@ -865,6 +919,148 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    fn decision(
+        request_id: [u8; 16],
+        decision: DmHistoryShareDecisionCode,
+        decided_at_ms: u64,
+    ) -> DmHistoryShareDecision {
+        DmHistoryShareDecision {
+            request_id,
+            decision,
+            decided_at_ms,
+            ext: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_stale_or_terminal_decision_never_reopens_a_row() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let mut row = incoming();
+        row.state = IncomingShareState::Approved;
+        row.decided_at_ms = Some(200);
+        store.put_dm_history_share_incoming(&row).unwrap();
+        assert!(
+            !store
+                .admit_dm_history_share_decision(
+                    account(1),
+                    account(2),
+                    &decision([3; 16], DmHistoryShareDecisionCode::DECLINED, 100),
+                )
+                .unwrap(),
+            "an older decision changes nothing"
+        );
+
+        for finished in [IncomingShareState::Declined, IncomingShareState::Stopped] {
+            let mut row = incoming();
+            row.state = finished;
+            row.decided_at_ms = Some(100);
+            store.put_dm_history_share_incoming(&row).unwrap();
+            assert!(
+                !store
+                    .admit_dm_history_share_decision(
+                        account(1),
+                        account(2),
+                        &decision([3; 16], DmHistoryShareDecisionCode::APPROVED, 200),
+                    )
+                    .unwrap(),
+                "{finished:?} is never reopened by APPROVED"
+            );
+            assert_eq!(
+                store
+                    .dm_history_share_incoming(account(1), account(2))
+                    .unwrap()
+                    .unwrap()
+                    .state,
+                finished
+            );
+        }
+    }
+
+    #[test]
+    fn a_served_row_changes_only_to_stopped() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let mut row = incoming();
+        row.state = IncomingShareState::Served;
+        row.decided_at_ms = Some(100);
+        store.put_dm_history_share_incoming(&row).unwrap();
+        assert!(
+            !store
+                .admit_dm_history_share_decision(
+                    account(1),
+                    account(2),
+                    &decision([3; 16], DmHistoryShareDecisionCode::APPROVED, 200),
+                )
+                .unwrap()
+        );
+        assert!(
+            store
+                .admit_dm_history_share_decision(
+                    account(1),
+                    account(2),
+                    &decision([3; 16], DmHistoryShareDecisionCode::STOPPED, 300),
+                )
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .dm_history_share_incoming(account(1), account(2))
+                .unwrap()
+                .unwrap()
+                .state,
+            IncomingShareState::Stopped
+        );
+    }
+
+    #[test]
+    fn another_requests_decision_replaces_only_a_finished_or_expired_row() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let mut blocking = incoming();
+        blocking.received_at_ms = 10_000;
+        store.put_dm_history_share_incoming(&blocking).unwrap();
+        assert!(
+            !store
+                .admit_dm_history_share_decision(
+                    account(1),
+                    account(2),
+                    &decision([8; 16], DmHistoryShareDecisionCode::DECLINED, 10_001),
+                )
+                .unwrap(),
+            "a pending row still blocks the other request's decision"
+        );
+
+        for (state, received_at_ms) in [
+            (IncomingShareState::Served, 10_000),
+            (IncomingShareState::Stopped, 10_000),
+            (IncomingShareState::Declined, 1),
+        ] {
+            let mut row = incoming();
+            row.state = state;
+            row.received_at_ms = received_at_ms;
+            row.decided_at_ms = Some(received_at_ms + 1);
+            store.put_dm_history_share_incoming(&row).unwrap();
+            assert!(
+                store
+                    .admit_dm_history_share_decision(
+                        account(1),
+                        account(2),
+                        &decision([8; 16], DmHistoryShareDecisionCode::DECLINED, 1_000_000_000),
+                    )
+                    .unwrap(),
+                "{state:?} no longer blocks, so the sibling's decision is kept"
+            );
+            let stored = store
+                .dm_history_share_incoming(account(1), account(2))
+                .unwrap()
+                .unwrap();
+            assert_eq!(stored.request_id, [8; 16]);
+            assert_eq!(stored.state, IncomingShareState::Declined);
+            assert_eq!(stored.decided_at_ms, Some(1_000_000_000));
+        }
     }
 
     #[test]
