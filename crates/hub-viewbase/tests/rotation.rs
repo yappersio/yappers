@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     bounded::{BoundedString, BoundedVec},
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     domain::{
         AccountCheckpoint, AccountCheckpointCoveredHead, AccountOperationBody,
         AccountOperationPayload, OperationCausalParents, ProfileSet, SpaceDirectoryJoined,
@@ -989,6 +989,142 @@ fn a_checkpoint_this_build_cannot_read_is_reported_not_skipped() {
             .diagnostics
             .iter()
             .any(|diagnostic| matches!(diagnostic, RotationDiagnostic::UnknownToThisBuild { .. }))
+    );
+}
+
+/// AP-5 coverage lifetime: a checkpoint whose author is frozen out by revocation is a silent skip
+/// even when this build cannot read it, so one compromised device cannot block its siblings.
+#[test]
+fn a_frozen_out_authors_unreadable_checkpoint_does_not_block_rotation() {
+    let mut world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    devices[0].edit_profile(&world, "alice");
+    let bob = devices[1].edit_profile(&world, "bob");
+    settle(&world, &mut devices, &[(0, 1)]);
+    let lower = devices[0].rotate(&world);
+    sync(&world, &mut devices, 0, 1);
+
+    let before = devices[0].view(&world);
+    let heads = before.reduction.profile().heads.clone();
+    let (mut unreadable, _) =
+        prepare_rotating_account_checkpoint(before.applied.as_ref(), &before.sources, &heads)
+            .unwrap();
+    unreadable.ext = Default::default();
+    let mut body = encode_canonical_body(&unreadable).unwrap();
+    body.extend([0x02, 0x03, 0x00]);
+    devices[1].author_payload_into(&world, 3, checkpoint_payload(body));
+    sync(&world, &mut devices, 0, 1);
+
+    // While its author is active, the unreadable checkpoint is loud and the lower one applies.
+    let active = devices[0].view(&world);
+    assert!(
+        active
+            .diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, RotationDiagnostic::UnknownToThisBuild { .. }))
+    );
+    assert_eq!(
+        active
+            .rotating()
+            .map(AppliedAccountCheckpoint::operation_id),
+        Some(lower.unsigned.operation_id)
+    );
+
+    // Revoking the author below its unreadable checkpoint freezes that checkpoint out. The
+    // diagnostic is gone and the sibling writes the next rotation.
+    world.revoke(1, &bob);
+    let frozen = devices[0].view(&world);
+    assert_eq!(
+        frozen
+            .rotating()
+            .map(AppliedAccountCheckpoint::operation_id),
+        Some(lower.unsigned.operation_id)
+    );
+    assert!(
+        !frozen
+            .diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, RotationDiagnostic::UnknownToThisBuild { .. })),
+        "a frozen-out author's unreadable checkpoint is a silent skip"
+    );
+    let next = devices[0].rotate(&world);
+    let rotated = devices[0].view(&world);
+    assert_eq!(
+        rotated
+            .rotating()
+            .map(AppliedAccountCheckpoint::operation_id),
+        Some(next.unsigned.operation_id),
+        "the next rotation is written and applies"
+    );
+}
+
+/// AP-5 coverage lifetime: only an unknown critical field is loud. A truncated checkpoint body and
+/// a non-canonical encoding stay silent skips and do not stop the next rotation.
+#[test]
+fn a_malformed_checkpoint_body_is_not_reported_and_does_not_block_rotation() {
+    let world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    let alice = devices[0].edit_profile(&world, "alice");
+    devices[1].edit_profile(&world, "bob");
+    settle(&world, &mut devices, &[(0, 1)]);
+    let lower = devices[0].rotate(&world);
+    sync(&world, &mut devices, 0, 1);
+
+    let before = devices[0].view(&world);
+    let heads = before.reduction.profile().heads.clone();
+    let (checkpoint, _) =
+        prepare_rotating_account_checkpoint(before.applied.as_ref(), &before.sources, &heads)
+            .unwrap();
+    let mut truncated = encode_canonical_body(&checkpoint).unwrap();
+    truncated.pop();
+    devices[1].author_payload_into(&world, 3, checkpoint_payload(truncated));
+
+    let minimal = AccountCheckpoint {
+        version: WireVersion::new(),
+        previous: None,
+        covered: BoundedVec::new(vec![AccountCheckpointCoveredHead {
+            device_id: world.keys[0].device_id(),
+            device_generation: world.keys[0].generation(),
+            source_seq: 1,
+            operation_id: alice.unsigned.operation_id,
+        }])
+        .unwrap(),
+        current_count: 0,
+        current_digest: derive_account_checkpoint_current_digest(&BTreeSet::new()),
+        ext: Default::default(),
+    };
+    let mut noncanonical = encode_canonical_body(&minimal).unwrap();
+    assert_eq!(noncanonical[2], 0x01, "the one-head length prefix");
+    noncanonical.splice(2..3, [0x81, 0x00]);
+    assert!(matches!(
+        decode_canonical_body::<AccountCheckpoint>(&noncanonical),
+        Err(CanonicalWireError::NonCanonical)
+    ));
+    devices[1].author_payload_into(&world, 3, checkpoint_payload(noncanonical));
+    sync(&world, &mut devices, 0, 1);
+
+    let after = devices[0].view(&world);
+    assert_eq!(
+        after.rotating().map(AppliedAccountCheckpoint::operation_id),
+        Some(lower.unsigned.operation_id),
+        "the lower checkpoint stays applied"
+    );
+    assert!(
+        !after
+            .diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, RotationDiagnostic::UnknownToThisBuild { .. })),
+        "a malformed checkpoint body is not an unreadable checkpoint"
+    );
+
+    let next = devices[0].rotate(&world);
+    let rotated = devices[0].view(&world);
+    assert_eq!(
+        rotated
+            .rotating()
+            .map(AppliedAccountCheckpoint::operation_id),
+        Some(next.unsigned.operation_id),
+        "the malformed checkpoint does not stop the next rotation"
     );
 }
 

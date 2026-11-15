@@ -8,7 +8,10 @@ use hub_core::{
     account_state_export::ExportPreferences,
     bounded::{BoundedString, BoundedVec},
     codec::decode_canonical_body,
-    domain::{ProfileSet, SpaceDirectoryJoined},
+    domain::{
+        AccountCheckpointCoveredHead, ProfileSet, SpaceDirectoryJoined,
+        derive_account_checkpoint_current_digest,
+    },
     governance::{GovernanceEnvelope, GovernanceRefs},
     ids::{AccountId, DeviceId, IrohEndpointId, RoomId, RoomOperationId},
 };
@@ -405,7 +408,7 @@ impl Fixture {
         assert_eq!(merge.refused, 0);
     }
 
-    fn declare_sibling(&self, sibling: &mut Sibling) {
+    fn declare_sibling(&self, sibling: &mut Sibling) -> SignedOp {
         let declaration = self.sibling_operation(
             sibling,
             1,
@@ -417,7 +420,8 @@ impl Fixture {
             })
             .unwrap(),
         );
-        self.deliver(1, &[declaration]);
+        self.deliver(1, std::slice::from_ref(&declaration));
+        declaration
     }
 
     /// The sibling's rotation of the account as this store holds it now: its checkpoint, the
@@ -786,6 +790,145 @@ fn a_device_does_not_rotate_past_a_checkpoint_it_cannot_read() {
             .core_generation(),
         4,
         "the held unreadable container makes four the next free generation"
+    );
+}
+
+/// AP-5 coverage lifetime: an unreadable checkpoint whose author a revocation froze out is a
+/// silent skip, so one compromised device cannot block its siblings' rotation.
+#[test]
+fn a_frozen_out_author_does_not_block_rotation_with_an_unreadable_checkpoint() {
+    let fixture = Fixture::new("al6-frozen-unreadable-checkpoint");
+    let mut sibling = fixture.authorize_sibling();
+    let declaration = fixture.declare_sibling(&mut sibling);
+    let unlocked = fixture.unlock();
+    let device = unlocked.signing_device();
+    fixture.edit(device, "one");
+    fixture.edit(device, "two");
+    fixture.edit(device, "three");
+    fixture
+        .maintain(device)
+        .rotated
+        .expect("the first rotation is due");
+
+    let prepared = fixture.prepared();
+    let (mut unreadable, _) = prepare_rotating_account_checkpoint(
+        prepared.applied_checkpoint.as_ref(),
+        &prepared.sources,
+        &prepared.base.profile().heads,
+    )
+    .unwrap();
+    unreadable.ext = Default::default();
+    let mut body = encode_canonical_body(&unreadable).unwrap();
+    body.extend([0x02, 0x03, 0x00]);
+    fixture.sibling_payload_operation(&mut sibling, 3, checkpoint_payload(body));
+
+    // Freeze the sibling at its declaration: the unreadable checkpoint above it is FreezeExcluded
+    // and the current manifest no longer lists the author.
+    fixture.revoke(&sibling, &declaration);
+    let prepared = fixture.prepared();
+    assert!(
+        !prepared
+            .rotation_diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, RotationDiagnostic::UnknownToThisBuild { .. })),
+        "a frozen-out author's unreadable checkpoint is a silent skip"
+    );
+    fixture.edit(device, "four");
+    fixture.edit(device, "five");
+    let report = fixture.maintain(device);
+    assert_eq!(report.diagnostic, None);
+    let rotated = report
+        .rotated
+        .expect("the frozen-out checkpoint does not block the next rotation");
+    assert_eq!(
+        fixture
+            .prepared()
+            .applied_checkpoint
+            .as_ref()
+            .unwrap()
+            .operation_id(),
+        rotated
+    );
+}
+
+/// AP-5 coverage lifetime: only an unknown critical field is loud. A truncated checkpoint body and
+/// a non-canonical encoding stay silent skips and do not stop the next rotation.
+#[test]
+fn a_malformed_checkpoint_body_does_not_stop_rotation() {
+    let fixture = Fixture::new("al6-malformed-checkpoint");
+    let mut sibling = fixture.authorize_sibling();
+    fixture.declare_sibling(&mut sibling);
+    let unlocked = fixture.unlock();
+    let device = unlocked.signing_device();
+    fixture.edit(device, "one");
+    fixture.edit(device, "two");
+    let head = fixture.edit(device, "three");
+    fixture
+        .maintain(device)
+        .rotated
+        .expect("the first rotation is due");
+
+    let prepared = fixture.prepared();
+    let (checkpoint, _) = prepare_rotating_account_checkpoint(
+        prepared.applied_checkpoint.as_ref(),
+        &prepared.sources,
+        &prepared.base.profile().heads,
+    )
+    .unwrap();
+    let mut truncated = encode_canonical_body(&checkpoint).unwrap();
+    truncated.pop();
+    let truncated =
+        fixture.sibling_payload_operation(&mut sibling, 3, checkpoint_payload(truncated));
+
+    let minimal = AccountCheckpoint {
+        version: WireVersion::new(),
+        previous: None,
+        covered: BoundedVec::new(vec![AccountCheckpointCoveredHead {
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            source_seq: 3,
+            operation_id: head,
+        }])
+        .unwrap(),
+        current_count: 0,
+        current_digest: derive_account_checkpoint_current_digest(&BTreeSet::new()),
+        ext: Default::default(),
+    };
+    let mut noncanonical = encode_canonical_body(&minimal).unwrap();
+    assert_eq!(noncanonical[2], 0x01, "the one-head length prefix");
+    noncanonical.splice(2..3, [0x81, 0x00]);
+    assert!(matches!(
+        decode_canonical_body::<AccountCheckpoint>(&noncanonical),
+        Err(hub_core::codec::CanonicalWireError::NonCanonical)
+    ));
+    let noncanonical =
+        fixture.sibling_payload_operation(&mut sibling, 3, checkpoint_payload(noncanonical));
+    fixture.deliver(3, &[truncated, noncanonical]);
+    fixture.edit(device, "seven");
+    fixture.edit(device, "eight");
+    fixture.edit(device, "nine");
+
+    let prepared = fixture.prepared();
+    assert!(
+        !prepared
+            .rotation_diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, RotationDiagnostic::UnknownToThisBuild { .. })),
+        "malformed checkpoint bodies are not unreadable checkpoints"
+    );
+    let report = fixture.maintain(device);
+    assert_eq!(report.diagnostic, None);
+    let rotated = report
+        .rotated
+        .expect("a malformed checkpoint body does not stop the next rotation");
+    assert_eq!(
+        fixture
+            .prepared()
+            .applied_checkpoint
+            .as_ref()
+            .unwrap()
+            .operation_id(),
+        rotated
     );
 }
 

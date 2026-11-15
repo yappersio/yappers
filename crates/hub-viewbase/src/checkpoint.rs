@@ -1053,18 +1053,13 @@ fn checkpoint_candidates(
             if payload.operation_kind != AccountOperationKind::ACCOUNT_CHECKPOINT {
                 continue;
             }
-            let checkpoint =
-                match decode_canonical_body::<AccountCheckpoint>(payload.operation_body.as_slice())
-                {
-                    Ok(checkpoint) => checkpoint,
-                    Err(CanonicalWireError::Unknown(_)) => {
-                        diagnostics.push(RotationDiagnostic::UnknownToThisBuild {
-                            checkpoint: operation.unsigned.operation_id,
-                        });
-                        continue;
-                    }
-                    Err(_) => continue,
-                };
+            // The payload decode above already validated this nested body, so an unknown critical
+            // field reaches the arm above, never here; every error here is malformed.
+            let Ok(checkpoint) =
+                decode_canonical_body::<AccountCheckpoint>(payload.operation_body.as_slice())
+            else {
+                continue;
+            };
             let generation = descriptor.generation;
             candidates
                 .entry(operation.unsigned.operation_id)
