@@ -14,7 +14,7 @@ use hub_core::{
 use hub_net::{KnownPeerEndpoints, KnownPeerGroup, ScopedLink};
 use hub_store::RoomAccountAuthorityStamp;
 
-use crate::HubApp;
+use crate::{HubApp, StateInvalidationScope};
 
 use super::super::session::{PendingScopedLink, SCOPED_SESSION_ACCEPT_DEADLINE};
 use super::{
@@ -191,13 +191,26 @@ impl PendingInboundAccept {
 /// handshake still validates account, device generation and room authority.
 pub(super) struct KnownInboundEndpoints {
     dirty: bool,
+    /// A full rebuild over every known room, not only the dirty ones.
+    scan_all_rooms: bool,
+    /// The rooms whose membership changed since the last refresh (SP-09):
+    /// a join, a leave or a channel-scope change diff one room alone.
+    dirty_rooms: BTreeSet<RoomId>,
     accounts: AccountEndpoints,
+    /// Every account each room listed at the last refresh, the room ->
+    /// account book a change diffs against.
+    room_members: BTreeMap<RoomId, BTreeSet<AccountId>>,
+    /// Its reverse: every room each account is known in.
+    account_rooms: BTreeMap<AccountId, BTreeSet<RoomId>>,
     all_authorities_dirty: bool,
     changed_authorities: BTreeSet<AccountId>,
     index: EndpointIndex,
     /// S5: whether this runtime has replaced the router's member group with
     /// its own set, at start; later passes send only deltas.
     known_peers_replaced: bool,
+    /// Test-only: how many rooms the last refresh read.
+    #[cfg(test)]
+    rooms_walked: usize,
 }
 
 type AccountEndpoints = BTreeMap<AccountId, CachedAccountEndpoints>;
@@ -268,8 +281,8 @@ fn set_account(
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
 struct CachedAccountEndpoints {
-    rooms: Vec<RoomId>,
     endpoints: Vec<IrohEndpointId>,
     stamp: RoomAccountAuthorityStamp,
 }
@@ -278,18 +291,27 @@ impl Default for KnownInboundEndpoints {
     fn default() -> Self {
         Self {
             dirty: true,
+            scan_all_rooms: true,
+            dirty_rooms: BTreeSet::new(),
             accounts: BTreeMap::new(),
+            room_members: BTreeMap::new(),
+            account_rooms: BTreeMap::new(),
             all_authorities_dirty: true,
             changed_authorities: BTreeSet::new(),
             index: EndpointIndex::default(),
             known_peers_replaced: false,
+            #[cfg(test)]
+            rooms_walked: 0,
         }
     }
 }
 
 impl KnownInboundEndpoints {
+    /// A policy read changed (the Space directory, a block): rebuild every
+    /// room's membership from the store.
     pub(super) fn invalidate(&mut self) {
         self.dirty = true;
+        self.scan_all_rooms = true;
     }
 
     pub(super) fn invalidate_authority(&mut self, account: AccountId) {
@@ -297,8 +319,21 @@ impl KnownInboundEndpoints {
         self.changed_authorities.insert(account);
     }
 
+    /// A room's membership changed: read that room alone.
+    pub(super) fn invalidate_room(&mut self, room: RoomId) {
+        self.dirty = true;
+        self.dirty_rooms.insert(room);
+    }
+
+    /// A member of `room` joined, left, or had its authority change.
+    pub(super) fn invalidate_member(&mut self, room: RoomId, account: AccountId) {
+        self.invalidate_room(room);
+        self.invalidate_authority(account);
+    }
+
     pub(super) fn invalidate_all(&mut self) {
         self.dirty = true;
+        self.scan_all_rooms = true;
         self.all_authorities_dirty = true;
     }
 
@@ -359,37 +394,45 @@ impl KnownInboundEndpoints {
         local_account: AccountId,
         directory: &SharedDirectory,
     ) {
-        self.refresh_with(|accounts, index, all_changed, changed| {
+        self.refresh_with(|book| {
             let directory = directory
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone();
-            collect_known_endpoints(
-                app,
-                local_account,
-                directory.as_deref(),
-                accounts,
-                index,
-                all_changed,
-                changed,
-            );
+            book.collect_known_endpoints(app, local_account, directory.as_deref());
         });
     }
 
-    fn refresh_with(
-        &mut self,
-        load: impl FnOnce(&mut AccountEndpoints, &mut EndpointIndex, bool, &BTreeSet<AccountId>),
-    ) {
+    fn refresh_with(&mut self, load: impl FnOnce(&mut Self)) {
         if self.dirty {
-            load(
-                &mut self.accounts,
-                &mut self.index,
-                self.all_authorities_dirty,
-                &self.changed_authorities,
-            );
+            #[cfg(test)]
+            {
+                self.rooms_walked = 0;
+            }
+            load(self);
             self.dirty = false;
-            self.all_authorities_dirty = false;
-            self.changed_authorities.clear();
+        }
+    }
+
+    /// Maps state invalidation scopes to the book's own marks. A named member
+    /// or Space diffs that room alone; a Space-list change rebuilds the book.
+    pub(super) fn note_scopes(&mut self, scopes: &[StateInvalidationScope]) {
+        let mut whole_book = false;
+        for scope in scopes {
+            match scope {
+                StateInvalidationScope::SpaceMember {
+                    room_id,
+                    account_id,
+                } => {
+                    self.invalidate_member(*room_id, *account_id);
+                }
+                StateInvalidationScope::Space { room_id } => self.invalidate_room(*room_id),
+                StateInvalidationScope::SpaceList => whole_book = true,
+                _ => {}
+            }
+        }
+        if whole_book {
+            self.invalidate();
         }
     }
 
@@ -444,91 +487,295 @@ fn account_stamp(
     }
 }
 
-fn collect_known_endpoints(
-    app: &Arc<HubApp>,
-    local_account: AccountId,
-    directory: Option<&hub_viewbase::SpaceDirectoryReduction>,
-    cached: &mut AccountEndpoints,
-    index: &mut EndpointIndex,
-    all_changed: bool,
-    changed: &BTreeSet<AccountId>,
-) {
-    let Ok(rooms) = app.store().room_scoped_known_rooms() else {
-        let gone: Vec<AccountId> = cached.keys().copied().collect();
-        for account in gone {
-            set_account(cached, index, account, None);
-        }
-        return;
-    };
-    let blocked = blocks::blocked_accounts(app);
-    let mut accounts: BTreeMap<AccountId, Vec<RoomId>> = BTreeMap::new();
-    for room in rooms {
-        let Ok(state) = governance::state(app, room) else {
-            continue;
+impl KnownInboundEndpoints {
+    /// Diffs the room -> account book: every known room on a full scan, only
+    /// the rooms that changed otherwise (SP-09), then resolves the endpoints
+    /// of the accounts whose membership or authority changed. Each room's
+    /// members come from that room's governance alone.
+    fn collect_known_endpoints(
+        &mut self,
+        app: &Arc<HubApp>,
+        local_account: AccountId,
+        directory: Option<&hub_viewbase::SpaceDirectoryReduction>,
+    ) {
+        let mut rooms = if self.scan_all_rooms {
+            let mut rooms: BTreeSet<RoomId> = self.room_members.keys().copied().collect();
+            match app.store().room_scoped_known_rooms() {
+                Ok(known) => rooms.extend(known),
+                Err(_) => {
+                    // The registry did not read: drop the book now and keep the
+                    // full scan due, so the next invalidation of any kind reads
+                    // it again.
+                    let gone: Vec<AccountId> = self.accounts.keys().copied().collect();
+                    for account in gone {
+                        set_account(&mut self.accounts, &mut self.index, account, None);
+                    }
+                    self.room_members.clear();
+                    self.account_rooms.clear();
+                    return;
+                }
+            }
+            // The scan covers every room it enumerated, every dirty room
+            // included. A room whose read fails below is put back.
+            self.scan_all_rooms = false;
+            self.dirty_rooms.clear();
+            rooms
+        } else {
+            std::mem::take(&mut self.dirty_rooms)
         };
-        if state.is_archived()
-            || !state.is_member(local_account)
-            || directory.is_some_and(|directory| {
-                space_directory::space_hidden(directory, &state, local_account)
-            })
-        {
-            continue;
-        }
-        for (account, _) in state.members() {
-            if !blocked.contains(&account) {
-                accounts.entry(account).or_default().push(room);
+        let blocked = blocks::blocked_accounts(app);
+        let mut changed_accounts = BTreeSet::new();
+        for room in std::mem::take(&mut rooms) {
+            #[cfg(test)]
+            {
+                self.rooms_walked += 1;
+            }
+            let members = match governance::state(app, room) {
+                Ok(state)
+                    if !state.is_archived()
+                        && state.is_member(local_account)
+                        && !directory.is_some_and(|directory| {
+                            space_directory::space_hidden(directory, &state, local_account)
+                        }) =>
+                {
+                    state
+                        .members()
+                        .map(|(account, _)| account)
+                        .filter(|account| !blocked.contains(account))
+                        .collect::<BTreeSet<_>>()
+                }
+                Ok(_) => BTreeSet::new(),
+                // A room that does not read drops what the book has of it now
+                // and stays due, so the next invalidation of any kind reads it
+                // again rather than keeping stale members until a full scan.
+                Err(_) => {
+                    self.dirty_rooms.insert(room);
+                    BTreeSet::new()
+                }
+            };
+            let previous = self.room_members.remove(&room).unwrap_or_default();
+            for account in previous.difference(&members) {
+                let Some(rooms) = self.account_rooms.get_mut(account) else {
+                    continue;
+                };
+                rooms.remove(&room);
+                let empty = rooms.is_empty();
+                if empty {
+                    self.account_rooms.remove(account);
+                }
+                changed_accounts.insert(*account);
+            }
+            for account in members.difference(&previous) {
+                self.account_rooms.entry(*account).or_default().insert(room);
+                changed_accounts.insert(*account);
+            }
+            if !members.is_empty() {
+                self.room_members.insert(room, members);
             }
         }
-    }
-    // Resolve each account once where possible, including the local account's
-    // active siblings. These existing helpers use root-validated authority,
-    // never arrival-ordered endpoint hints from directory records or HubCards.
-    let gone: Vec<AccountId> = cached
-        .keys()
-        .filter(|account| !accounts.contains_key(account))
-        .copied()
-        .collect();
-    for account in gone {
-        set_account(cached, index, account, None);
-    }
-    for (account, rooms) in accounts {
-        if !all_changed
-            && !changed.contains(&account)
-            && cached
-                .get(&account)
-                .is_some_and(|previous| previous.rooms == rooms)
-        {
-            continue;
+        let all_authorities_dirty = std::mem::take(&mut self.all_authorities_dirty);
+        if all_authorities_dirty {
+            changed_accounts.extend(self.account_rooms.keys().copied());
+        } else {
+            changed_accounts.extend(std::mem::take(&mut self.changed_authorities));
         }
-        let Ok(before) = account_stamp(app, local_account, account) else {
-            set_account(cached, index, account, None);
-            continue;
+        for account in changed_accounts {
+            self.resolve_account(app, local_account, account);
+        }
+    }
+
+    /// Resolves `account`'s endpoints from its rooms once more, dropping the
+    /// entry when it is in none or its authority moved while it was read.
+    /// The existing helpers use root-validated authority, never
+    /// arrival-ordered endpoint hints from directory records or HubCards.
+    fn resolve_account(&mut self, app: &Arc<HubApp>, local_account: AccountId, account: AccountId) {
+        let Some(rooms) = self.account_rooms.get(&account) else {
+            set_account(&mut self.accounts, &mut self.index, account, None);
+            return;
         };
-        let mut current = Vec::new();
-        for room in &rooms {
+        let Ok(before) = account_stamp(app, local_account, account) else {
+            set_account(&mut self.accounts, &mut self.index, account, None);
+            self.changed_authorities.insert(account);
+            return;
+        };
+        let mut endpoints = Vec::new();
+        for room in rooms {
             if let Ok(active) = app.scoped_rooms().peer_active_endpoint_ids(*room, account)
                 && !active.is_empty()
             {
-                current = active;
+                endpoints = active;
                 break;
             }
         }
         let entry = account_stamp(app, local_account, account)
             .is_ok_and(|after| after == before)
             .then_some(CachedAccountEndpoints {
-                rooms,
-                endpoints: current,
+                endpoints,
                 stamp: before,
             });
-        set_account(cached, index, account, entry);
+        if entry.is_none() {
+            self.changed_authorities.insert(account);
+        }
+        set_account(&mut self.accounts, &mut self.index, account, entry);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use hub_core::room_scope::RoomScopeIdBody;
+    use hub_crypto::{DeviceKeyBundle, VaultPassword};
     use hub_net::{MemoryNetwork, ScopedDialer, ScopedListener, endpoint_addr_from_id};
+    use hub_store::LocalIdentity;
 
     use super::*;
+    use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
+
+    struct TestAccount {
+        _dir: tempfile::TempDir,
+        app: Arc<HubApp>,
+        identity: LocalIdentity,
+        unlocked: UnlockedLocalDevice,
+    }
+
+    impl TestAccount {
+        fn create(password: &str) -> Self {
+            let dir = tempfile::tempdir().expect("create test data directory");
+            let app = Arc::new(HubApp::open(Some(dir.path())).expect("open app"));
+            let vault_password = VaultPassword::new(password);
+            let outcome = app
+                .create_account(InitialVaultProtector::Password(&vault_password))
+                .expect("create account");
+            let identity = outcome.account().identity();
+            let unlocked = app
+                .unlock_local_device_password(&vault_password, 1)
+                .expect("unlock device");
+            Self {
+                _dir: dir,
+                app,
+                identity,
+                unlocked,
+            }
+        }
+
+        fn device(&self) -> &DeviceKeyBundle {
+            self.unlocked.signing_device()
+        }
+
+        fn account_id(&self) -> AccountId {
+            self.identity.account_id()
+        }
+    }
+
+    fn admit(
+        to: &TestAccount,
+        room_id: RoomId,
+        operations: Vec<hub_core::room_scoped_operation::SignedRoomScopedOperation>,
+    ) {
+        let report = to
+            .app
+            .scoped_rooms()
+            .admit_batch(room_id, operations, Vec::new())
+            .expect("admit the batch");
+        assert!(report.rejected.is_empty(), "{report:?}");
+    }
+
+    fn import_scope(from: &TestAccount, to: &TestAccount, room_id: RoomId, scope: RoomScopeIdBody) {
+        let operations =
+            crate::scoped_room::authoring::fetch_scope_operations(from.app.store(), scope)
+                .expect("read the source scope's operations");
+        admit(to, room_id, operations);
+    }
+
+    fn import_space(from: &TestAccount, to: &TestAccount, room_id: RoomId) {
+        import_scope(
+            from,
+            to,
+            room_id,
+            crate::scoped_room::authoring::space_scope(room_id),
+        );
+    }
+
+    fn new_space(owner: &TestAccount, accounts: &[&TestAccount], at_ms: u64) -> RoomId {
+        let room_id = owner
+            .app
+            .scoped_rooms()
+            .create_space(owner.device(), "Space", at_ms)
+            .expect("create space")
+            .room_id;
+        let mut everyone: Vec<&TestAccount> = vec![owner];
+        everyone.extend(accounts.iter().copied());
+        for a in &everyone {
+            for b in &everyone {
+                if a.account_id() != b.account_id() {
+                    a.app.scoped_rooms().register_account_authority(
+                        b.app
+                            .scoped_rooms()
+                            .local_account_authority(room_id)
+                            .expect("peer local authority"),
+                    );
+                }
+            }
+        }
+        room_id
+    }
+
+    fn join(owner: &TestAccount, member: &TestAccount, room_id: RoomId, at_ms: u64) {
+        let owner_rooms = owner.app.scoped_rooms();
+        let member_rooms = member.app.scoped_rooms();
+        let ticket = owner_rooms
+            .invite(owner.device(), room_id, member.account_id(), at_ms)
+            .expect("invite member");
+        import_space(owner, member, room_id);
+        let request = member_rooms
+            .request_join(member.device(), &ticket, at_ms + 10)
+            .expect("build join request");
+        let acceptance = member_rooms
+            .accept_join(member.device(), &ticket, request, at_ms + 20)
+            .expect("member accepts the invite");
+        let acceptance_id = acceptance.unsigned.operation_id;
+        let report = owner_rooms
+            .admit_batch(room_id, vec![acceptance], Vec::new())
+            .expect("admit the acceptance");
+        assert!(report.admitted.contains(&acceptance_id), "{report:?}");
+        import_space(owner, member, room_id);
+    }
+
+    /// Feed the book the scopes of every invalidation the app published for
+    /// its local account, as the session runtime does.
+    fn note_published_scopes(
+        receiver: &mut tokio::sync::broadcast::Receiver<crate::StateInvalidation>,
+        book: &mut KnownInboundEndpoints,
+        local: AccountId,
+    ) {
+        while let Ok(event) = receiver.try_recv() {
+            if event.account_id == local {
+                book.note_scopes(event.scopes.as_slice());
+            }
+        }
+    }
+
+    fn assert_equals_full_rebuild(
+        book: &KnownInboundEndpoints,
+        app: &Arc<HubApp>,
+        local: AccountId,
+        directory: &SharedDirectory,
+    ) {
+        let mut full = KnownInboundEndpoints::default();
+        full.refresh(app, local, directory);
+        assert_eq!(book.accounts, full.accounts, "accounts differ");
+        assert_eq!(
+            book.index.accounts, full.index.accounts,
+            "endpoint index differs"
+        );
+        assert_eq!(
+            book.room_members, full.room_members,
+            "room membership differs"
+        );
+        assert_eq!(
+            book.account_rooms, full.account_rooms,
+            "account rooms differ"
+        );
+    }
 
     fn endpoint(marker: u8) -> IrohEndpointId {
         IrohEndpointId::from_bytes(
@@ -660,14 +907,13 @@ mod tests {
         let stamp = store.local_account_authority_stamp(account).unwrap();
         let mut reads = 0;
         for _ in 0..100 {
-            known.refresh_with(|accounts, index, _, _| {
+            known.refresh_with(|book| {
                 reads += 1;
                 set_account(
-                    accounts,
-                    index,
+                    &mut book.accounts,
+                    &mut book.index,
                     account,
                     Some(CachedAccountEndpoints {
-                        rooms: vec![RoomId::from_bytes([94; 32])],
                         endpoints: vec![endpoint(1)],
                         stamp: stamp.clone(),
                     }),
@@ -681,14 +927,13 @@ mod tests {
             Some((BTreeSet::from([endpoint(1)]), BTreeSet::new()))
         );
         known.invalidate();
-        known.refresh_with(|accounts, index, _, _| {
+        known.refresh_with(|book| {
             reads += 1;
             set_account(
-                accounts,
-                index,
+                &mut book.accounts,
+                &mut book.index,
                 account,
                 Some(CachedAccountEndpoints {
-                    rooms: vec![RoomId::from_bytes([94; 32])],
                     endpoints: vec![endpoint(2)],
                     stamp,
                 }),
@@ -714,15 +959,13 @@ mod tests {
         let store = hub_store::Store::open(Some(directory.path())).unwrap();
         let first = AccountId::from_bytes([95; 32]);
         let second = AccountId::from_bytes([96; 32]);
-        let room_id = RoomId::from_bytes([97; 32]);
-        known.refresh_with(|accounts, index, _, _| {
+        known.refresh_with(|book| {
             for account in [first, second] {
                 set_account(
-                    accounts,
-                    index,
+                    &mut book.accounts,
+                    &mut book.index,
                     account,
                     Some(CachedAccountEndpoints {
-                        rooms: vec![room_id],
                         endpoints: vec![endpoint(1)],
                         stamp: store.local_account_authority_stamp(account).unwrap(),
                     }),
@@ -739,8 +982,8 @@ mod tests {
         );
 
         known.invalidate();
-        known.refresh_with(|accounts, index, _, _| {
-            set_account(accounts, index, first, None);
+        known.refresh_with(|book| {
+            set_account(&mut book.accounts, &mut book.index, first, None);
         });
         assert_eq!(
             known.index.accounts.get(&endpoint(1)),
@@ -754,8 +997,8 @@ mod tests {
         );
 
         known.invalidate();
-        known.refresh_with(|accounts, index, _, _| {
-            set_account(accounts, index, second, None);
+        known.refresh_with(|book| {
+            set_account(&mut book.accounts, &mut book.index, second, None);
         });
         assert!(!known.index.accounts.contains_key(&endpoint(1)));
         assert_eq!(
@@ -777,13 +1020,12 @@ mod tests {
         let publish = |known_inbound: &mut KnownInboundEndpoints,
                        endpoints: Vec<IrohEndpointId>| {
             known_inbound.invalidate();
-            known_inbound.refresh_with(|accounts, index, _, _| {
+            known_inbound.refresh_with(|book| {
                 set_account(
-                    accounts,
-                    index,
+                    &mut book.accounts,
+                    &mut book.index,
                     account,
                     Some(CachedAccountEndpoints {
-                        rooms: vec![RoomId::from_bytes([99; 32])],
                         endpoints,
                         stamp: stamp.clone(),
                     }),
@@ -807,6 +1049,46 @@ mod tests {
         publish(&mut restarted, vec![endpoint(3)]);
         assert!(!known.contains(&id(2)));
         assert!(known.contains(&id(3)));
+    }
+
+    /// SC-05/SP-09: a member's change in one room diffs that room alone, not
+    /// every known room, and the account keeps its other rooms.
+    #[test]
+    fn an_endpoint_book_update_after_a_member_change_walks_one_room() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        let password = hub_crypto::VaultPassword::new("endpoint book delta");
+        app.create_account(crate::InitialVaultProtector::Password(&password))
+            .unwrap();
+        let unlocked = app.unlock_local_device_password(&password, 1).unwrap();
+        let device = unlocked.signing_device();
+        let local = app.store().local_identity().unwrap().unwrap().account_id();
+        let rooms = app.scoped_rooms();
+        let first = rooms.create_space(device, "first", 1_000).unwrap().room_id;
+        let second = rooms.create_space(device, "second", 2_000).unwrap().room_id;
+        let shared = SharedDirectory::default();
+        let mut book = KnownInboundEndpoints::default();
+
+        book.refresh(&app, local, &shared);
+        assert_eq!(
+            book.rooms_walked, 2,
+            "the first read scans every known room"
+        );
+        assert!(book.accounts.contains_key(&local));
+
+        book.rooms_walked = 0;
+        // A join publishes `SpaceMember` for its one room (`admission.rs`).
+        book.invalidate_member(second, local);
+        book.refresh(&app, local, &shared);
+        assert_eq!(
+            book.rooms_walked, 1,
+            "one room's member change reads one room"
+        );
+        assert_eq!(
+            book.account_rooms.get(&local),
+            Some(&BTreeSet::from([first, second])),
+            "the account keeps its other rooms"
+        );
     }
 
     async fn pending_link(pool: &InboundAcceptPool) -> (Arc<dyn ScopedLink>, PendingInboundAccept) {
@@ -898,5 +1180,196 @@ mod tests {
             assert_eq!(closed.reason, reason);
             assert_eq!(pool.counts.lock().unwrap().total, 0);
         }
+    }
+
+    #[test]
+    fn the_incremental_endpoint_book_equals_a_full_rebuild() {
+        let owner = TestAccount::create("ep-book-owner");
+        let member = TestAccount::create("ep-book-member");
+        let first = new_space(&owner, &[&member], 1_000);
+        let second = new_space(&owner, &[&member], 2_000);
+        join(&owner, &member, first, 1_020);
+        join(&owner, &member, second, 2_020);
+        let local = owner.account_id();
+        let directory = SharedDirectory::default();
+        let mut book = KnownInboundEndpoints::default();
+        let mut receiver = owner.app.subscribe_state_invalidations();
+        book.refresh(&owner.app, local, &directory);
+        assert_eq!(book.rooms_walked, 2, "the first read scans both rooms");
+        assert_equals_full_rebuild(&book, &owner.app, local, &directory);
+
+        let known_rooms = owner.app.store().room_scoped_known_rooms().unwrap().len();
+        let check = |book: &mut KnownInboundEndpoints| {
+            book.refresh(&owner.app, local, &directory);
+            assert_equals_full_rebuild(book, &owner.app, local, &directory);
+            assert!(
+                book.rooms_walked < known_rooms,
+                "one room's change read {} of {known_rooms} rooms",
+                book.rooms_walked
+            );
+        };
+
+        // The member leaves the first Space.
+        member
+            .app
+            .scoped_rooms()
+            .leave_space(member.device(), first, 3_000)
+            .expect("the member leaves");
+        import_space(&member, &owner, first);
+        note_published_scopes(&mut receiver, &mut book, local);
+        check(&mut book);
+        assert!(book.account_rooms[&member.account_id()].contains(&second));
+
+        // The owner kicks the member from the second: it is in no room now.
+        owner
+            .app
+            .scoped_rooms()
+            .kick_member(owner.device(), second, member.account_id(), 4_000)
+            .expect("the owner kicks the member");
+        note_published_scopes(&mut receiver, &mut book, local);
+        check(&mut book);
+        assert!(!book.accounts.contains_key(&member.account_id()));
+        assert!(!book.account_rooms.contains_key(&member.account_id()));
+        assert!(
+            book.index
+                .accounts
+                .values()
+                .flatten()
+                .all(|account| *account != member.account_id()),
+            "the kicked member is in no endpoint's accounts"
+        );
+
+        // The member joins the first Space again.
+        join(&owner, &member, first, 5_000);
+        note_published_scopes(&mut receiver, &mut book, local);
+        check(&mut book);
+        assert!(book.account_rooms[&member.account_id()].contains(&first));
+
+        // The owner archives the second Space.
+        owner
+            .app
+            .scoped_rooms()
+            .archive_space(owner.device(), second, 6_000)
+            .expect("the owner archives the Space");
+        note_published_scopes(&mut receiver, &mut book, local);
+        book.refresh(&owner.app, local, &directory);
+        assert_equals_full_rebuild(&book, &owner.app, local, &directory);
+        assert!(!book.room_members.contains_key(&second));
+    }
+
+    /// SW-16: forces the store to open its database again in place, as after
+    /// a disk that was full for a moment.
+    fn reopen_after_a_full_disk(account: &TestAccount) {
+        let store = account.app.store();
+        let reopens = store.database_reopens();
+        store.set_disk_full_for_test(true);
+        assert!(
+            store.sync_room_scoped_last_seen().is_err(),
+            "the disk is full"
+        );
+        store.set_disk_full_for_test(false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while store.database_reopens() == reopens {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the database never opened again: {:?}",
+                store.database_reopen_error()
+            );
+            let _ = store.relayed_dirty_since();
+            let _ = store.database_generation();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_room_that_does_not_read_leaves_the_book_and_is_read_again() {
+        use hub_core::{
+            room_channel::RoomChannelName, room_permissions::RoomPermissions,
+            room_scoped_control::RoomRoleDefinedAction,
+        };
+
+        let owner = TestAccount::create("ep-failed-read-owner");
+        let room = new_space(&owner, &[], 1_000);
+        let local = owner.account_id();
+        let directory = SharedDirectory::default();
+        let mut book = KnownInboundEndpoints::default();
+        book.refresh(&owner.app, local, &directory);
+        assert!(book.room_members.contains_key(&room));
+
+        // A writer's changes that did not land, then a store reopen: the
+        // room's next read fails with StoreReopened, as an I/O error would.
+        let author = owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room)
+            .expect("the local authority");
+        let control = hub_core::room_scoped_control::RoomScopedControlAction::role_defined(
+            &RoomRoleDefinedAction {
+                version: hub_core::wire::WireVersion::new(),
+                name: RoomChannelName::new("unreadable role".to_owned()).expect("a role name"),
+                permissions: RoomPermissions::VIEW_CHANNEL,
+                color: None,
+                badge: None,
+                hoist: false,
+                ext: Default::default(),
+            },
+        )
+        .expect("encode the role");
+        governance::sign(
+            &owner.app,
+            owner.device(),
+            crate::scoped_room::authoring::space_scope(room),
+            &author,
+            &control,
+            &[],
+            2_000,
+        )
+        .expect("sign an uncommitted record");
+        reopen_after_a_full_disk(&owner);
+
+        // A room id the store does not know reads as empty, and the real room
+        // now fails: both leave the book, and the one that failed stays due.
+        let unknown = RoomId::from_bytes([77; 32]);
+        book.invalidate_room(room);
+        book.invalidate_room(unknown);
+        book.refresh(&owner.app, local, &directory);
+        assert!(!book.room_members.contains_key(&unknown));
+        assert!(!book.room_members.contains_key(&room));
+        assert!(
+            book.dirty_rooms.contains(&room),
+            "the room that did not read stays due"
+        );
+        assert!(!book.dirty);
+        book.rooms_walked = 0;
+        book.invalidate_authority(local);
+        book.refresh(&owner.app, local, &directory);
+        assert!(
+            book.rooms_walked >= 1,
+            "the next invalidation reads the failed room again"
+        );
+        assert!(!book.room_members.contains_key(&room));
+    }
+
+    #[test]
+    fn a_failed_registry_read_keeps_the_full_scan_due() {
+        let mut book = KnownInboundEndpoints::default();
+        // `room_scoped_known_rooms` has no test failure hook; this is the
+        // flag state its `Err` arm leaves before returning to `refresh_with`.
+        book.refresh_with(|book| {
+            book.scan_all_rooms = true;
+            book.dirty_rooms.insert(RoomId::from_bytes([78; 32]));
+        });
+        assert!(!book.dirty);
+        assert!(
+            book.scan_all_rooms,
+            "a failed registry read keeps the full scan due"
+        );
+        book.dirty_rooms.clear();
+        book.dirty = true;
+        book.refresh_with(|book| {
+            book.scan_all_rooms = false;
+            book.dirty_rooms.clear();
+        });
+        assert!(!book.scan_all_rooms);
     }
 }

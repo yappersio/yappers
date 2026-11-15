@@ -9,8 +9,8 @@ use hub_core::{
     ids::{ChainRef, RoomOperationId},
     room_scoped_control::RoomScopedControlKind,
     room_scoped_governance::{
-        RoomScopedChainRefIdBody, SubjectClock, SubjectKey, SubjectWrite, decode_governance_record,
-        derive_room_scoped_chain_ref,
+        GovernanceRecord, RoomScopedChainRefIdBody, SubjectClock, SubjectKey, SubjectWrite,
+        decode_governance_record, derive_room_scoped_chain_ref,
     },
     room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
     wire::WireVersion,
@@ -67,6 +67,15 @@ impl GovernanceInput {
     ) -> Result<Self, GovernanceRefusal> {
         let record =
             decode_governance_record(&operation).map_err(|_| GovernanceRefusal::InvalidHeader)?;
+        Self::from_record(operation, record)
+    }
+
+    /// [`Self::from_operation`] with the operation's body already decoded, so
+    /// a reader that decoded it for its own checks decodes it once.
+    pub fn from_record(
+        operation: Arc<SignedRoomScopedOperation>,
+        record: GovernanceRecord,
+    ) -> Result<Self, GovernanceRefusal> {
         let mut header = record.header;
         let kind = record.action.kind;
         let operation_id = operation.unsigned.operation_id;
