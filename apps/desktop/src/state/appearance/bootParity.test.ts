@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   applyAppearanceToDocument,
@@ -13,7 +13,28 @@ import {
   type AppearanceDocument,
 } from "./appearanceSchema";
 import { readAppearanceWithState } from "./appearanceStorage";
+import { ACTIVE_SLOT_KEY } from "../../shared/storage/scopedStorage";
 import { resolveLook } from "./resolveLook";
+
+/**
+ * The open account's slot, mirrored before the app's modules load, as the host
+ * mirrors it before it loads the page: the app reads its appearance through
+ * `accountStorage` (`a.<slot>.hub.appearance.v3`) and the boot script must read
+ * the same key.
+ */
+const SLOT = vi.hoisted(() => {
+  const slot = "0123456789abcdef";
+  const mirror = { getItem: (key: string) => (key === "yappers.active-slot.v1" ? slot : null) };
+  Object.defineProperty(globalThis, "localStorage", { value: mirror, configurable: true, writable: true });
+  return slot;
+});
+const MIRROR = { [ACTIVE_SLOT_KEY]: SLOT };
+const STORED_KEY = `a.${SLOT}.${APPEARANCE_STORAGE_KEY}`;
+
+/** The page's storage holding the slot mirror and, when given, the account's appearance document. */
+function pageStorage(stored: string | null, key = STORED_KEY): FakeStorage {
+  return new FakeStorage(stored === null ? MIRROR : { ...MIRROR, [key]: stored });
+}
 
 /** Node's file reader, typed locally (the desktop app has no Node type definitions). */
 const nodeFs: string = "node:fs";
@@ -111,9 +132,11 @@ function runBoot(storage: FakeStorage, env: AppearanceEnv): FakeRoot {
   return root;
 }
 
+/** The app's own read, through the open account's storage over `storage`. */
 function runApp(storage: FakeStorage, env: AppearanceEnv): FakeRoot {
   const root = fakeRoot();
-  const { document } = readAppearanceWithState(storage);
+  globalThis.localStorage = storage;
+  const { document } = readAppearanceWithState();
   const effective = applyAppearanceToDocument(document, env, root.element);
   expect(effective.look).toBe(resolveLook(document.selection, env.prefersDark));
   return root;
@@ -211,9 +234,8 @@ describe("boot-appearance.js parity with the app", () => {
   for (const [name, stored] of STORED) {
     it(`applies the same look for "${name}" under every media combination and scale`, () => {
       for (const env of ENVS) {
-        const entries: Record<string, string> = stored === null ? {} : { [APPEARANCE_STORAGE_KEY]: stored };
-        const boot = snapshot(runBoot(new FakeStorage(entries), env));
-        const app = snapshot(runApp(new FakeStorage(entries), env));
+        const boot = snapshot(runBoot(pageStorage(stored), env));
+        const app = snapshot(runApp(pageStorage(stored), env));
         expect(boot, `${name} ${JSON.stringify(env)}`).toEqual(app);
         expect(boot.classes).toContain("legacy-class");
       }
@@ -230,11 +252,8 @@ describe("boot-appearance.js parity with the app", () => {
         parsed = null;
       }
       const lightEnv: AppearanceEnv = { ...ENVS[0], prefersDark: false };
-      const boot = runBoot(new FakeStorage({ [APPEARANCE_STORAGE_KEY]: stored }), lightEnv);
-      const expected = runApp(
-        new FakeStorage(parsed === null ? {} : { [APPEARANCE_STORAGE_KEY]: JSON.stringify(parsed) }),
-        lightEnv,
-      );
+      const boot = runBoot(pageStorage(stored), lightEnv);
+      const expected = runApp(pageStorage(parsed === null ? null : JSON.stringify(parsed)), lightEnv);
       expect(snapshot(boot)).toEqual(snapshot(expected));
     }
   });
@@ -242,24 +261,52 @@ describe("boot-appearance.js parity with the app", () => {
   it("does not read a version 1 document under its old key", () => {
     const v1 = { ...DEFAULT_APPEARANCE, version: 1, relayLabels: undefined,
       selection: { kind: "fixed", look: "relay-dark" } };
-    const storage = new FakeStorage({ "hub.appearance.v1": JSON.stringify(v1) });
-    const defaults = snapshot(runApp(new FakeStorage({}), ENVS[0]));
+    const storage = pageStorage(JSON.stringify(v1), `a.${SLOT}.hub.appearance.v1`);
+    const defaults = snapshot(runApp(pageStorage(null), ENVS[0]));
     expect(snapshot(runBoot(storage, ENVS[0]))).toEqual(defaults);
   });
 
   it("does not read the frozen v2 document or overwrite its key", () => {
     const stored = JSON.stringify({ ...DEFAULT_APPEARANCE, version: 2 });
-    const storage = new FakeStorage({ "hub.appearance.v2": stored });
+    const storage = pageStorage(stored, `a.${SLOT}.hub.appearance.v2`);
     expect(snapshot(runBoot(storage, ENVS[0])))
-      .toEqual(snapshot(runBoot(new FakeStorage({}), ENVS[0])));
-    expect(storage.getItem("hub.appearance.v2")).toBe(stored);
+      .toEqual(snapshot(runBoot(pageStorage(null), ENVS[0])));
+    expect(storage.getItem(`a.${SLOT}.hub.appearance.v2`)).toBe(stored);
   });
 
   it("never writes the document itself", () => {
-    const storage = new FakeStorage({});
+    const storage = pageStorage(null);
     runBoot(storage, ENVS[0]);
-    expect(storage.entries()).toEqual({});
+    expect(storage.entries()).toEqual(MIRROR);
   });
+
+  const terminal = doc({ selection: { kind: "fixed", look: "terminal-dark" } });
+  const terminalOnScreen = () => snapshot(runApp(pageStorage(terminal), ENVS[0]));
+  const defaultsOnScreen = () => snapshot(runApp(pageStorage(null), ENVS[0]));
+
+  it("reads the open account's document, as the app does", () => {
+    expect(snapshot(runBoot(pageStorage(terminal), ENVS[0]))).toEqual(terminalOnScreen());
+    expect(terminalOnScreen()).not.toEqual(defaultsOnScreen());
+  });
+
+  it("never reads a document under the shared, unprefixed key", () => {
+    const storage = pageStorage(terminal, APPEARANCE_STORAGE_KEY);
+    expect(snapshot(runBoot(storage, ENVS[0]))).toEqual(defaultsOnScreen());
+  });
+
+  it("never reads another account's document", () => {
+    const storage = pageStorage(terminal, `a.fedcba9876543210.${APPEARANCE_STORAGE_KEY}`);
+    expect(snapshot(runBoot(storage, ENVS[0]))).toEqual(defaultsOnScreen());
+  });
+
+  it.each(["0123456789abcde", "0123456789ABCDEF", "../x", null])(
+    "paints the default look under the mirror value %j",
+    (mirror) => {
+      const entries: Record<string, string> = { [`a.${mirror}.${APPEARANCE_STORAGE_KEY}`]: terminal };
+      if (mirror !== null) entries[ACTIVE_SLOT_KEY] = mirror;
+      expect(snapshot(runBoot(new FakeStorage(entries), ENVS[0]))).toEqual(defaultsOnScreen());
+    },
+  );
 });
 
 describe("boot-appearance.js against a hostile platform", () => {
@@ -268,7 +315,7 @@ describe("boot-appearance.js against a hostile platform", () => {
     new Function("window", "document", BOOT_SOURCE)(fakeWindow, { documentElement: root.element });
     return root;
   }
-  const defaults = () => snapshot(runApp(new FakeStorage({}), ENVS[0]));
+  const defaults = () => snapshot(runApp(pageStorage(null), ENVS[0]));
 
   it("a localStorage getter that throws gives the defaults", () => {
     const root = bootWith({
@@ -283,7 +330,7 @@ describe("boot-appearance.js against a hostile platform", () => {
 
   it("a matchMedia that throws reads every query as not matching", () => {
     const root = bootWith({
-      localStorage: new FakeStorage({}),
+      localStorage: pageStorage(null),
       matchMedia: () => {
         throw new Error("unsupported");
       },
