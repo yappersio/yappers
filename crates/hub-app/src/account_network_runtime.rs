@@ -859,6 +859,10 @@ impl AccountNetworkRuntime {
         self.server.endpoint()
     }
 
+    pub(crate) fn invitation_registry(&self) -> Arc<crate::PairingInvitationRegistry> {
+        self.server.invitation_registry()
+    }
+
     /// Queue a trusted local signal; each child coalesces it before granting a re-probe.
     pub(crate) async fn reprobe_siblings(&self) -> Result<(), AccountNetworkRuntimeError> {
         self.account_sync.reprobe_parked().await?;

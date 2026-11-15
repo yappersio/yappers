@@ -3571,7 +3571,9 @@ async fn run(
                                     // Successful and unrelated rooms keep the separate audit cadence.
                                     for room in retries.route_changed_rooms(){room_work.mark(room);}
                                 } else {
-                                    inbound_endpoints.invalidate();
+                                    // SP-09: a membership change diffs its room alone; only a
+                                    // directory change rebuilds the whole book.
+                                    inbound_endpoints.note_scopes(event.scopes.as_slice());
                                 }
                                 // Message/unread/profile Space invalidations refresh only the
                                 // admission cache; normal session planning keeps its 1 Hz cadence.

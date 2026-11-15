@@ -690,7 +690,7 @@ async fn paired_contact_pair_prepare_phase() -> Result<Box<PairedContactPairPrep
         Ok(pending) => pending,
         Err(code) => return Err(finish_failed_setup(*setup, code, false)),
     };
-    let qr = match decode_pairing_qr(pending.pairing_code()) {
+    let qr = match decode_pairing_qr(pending.pairing_code().expect("forward pairing code")) {
         Ok(qr) => qr,
         _ => {
             drop(pending);

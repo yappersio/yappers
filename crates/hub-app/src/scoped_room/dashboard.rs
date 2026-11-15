@@ -57,7 +57,9 @@ impl ScopedRoomUseCases {
     }
 
     /// Refreshes only the named Spaces. Missing, departed and archived entries are omitted so
-    /// clients can remove those entries while retaining every unrelated cached Space.
+    /// clients can remove those entries while retaining every unrelated cached Space; a Space
+    /// that is only settling permissions is served from the last entry read for it, and one that
+    /// is unreadable is omitted. One Space that cannot be read does not fail the others.
     pub fn spaces_dashboard_for(
         &self,
         device: &DeviceKeyBundle,
@@ -67,141 +69,188 @@ impl ScopedRoomUseCases {
         let directory = self.space_directory().ok();
         let mut dashboard = Vec::new();
         for room in rooms {
-            let state = governance::state(&self.app, *room)?;
-            if state.space_kind() != Some(hub_core::room_scoped_control::SpaceKind::SPACE)
-                || !state.is_member(local)
-                || state.is_archived()
-                || directory.as_deref().is_some_and(|directory| {
-                    super::space_directory::space_hidden(directory, &state, local)
-                })
-            {
-                continue;
-            }
-            self.settle_permissions(*room, super::index::PermissionTarget::All)?;
-            super::index::ensure_index_ready(&self.app, *room)?;
-            let member_count = state.member_count().min(u32::MAX as usize) as u32;
-            let online_count = if self.presence_sharing() {
-                self.space_online_count(*room)?
-            } else {
-                None
-            };
-            let mut channels = Vec::new();
-            let mut unread_count = 0u32;
-            let mut mention_count = 0u32;
-            let mut mentions_partial = false;
-            let mut last_activity_ms = None;
-            for (channel, _) in state.channels() {
-                let Some(history) = state.channel_history(local, channel) else {
-                    continue;
-                };
-                let marker = self
-                    .app
-                    .store()
-                    .room_scoped_read_marker(local, *room, channel)
-                    .map_err(super::ScopedRoomError::from)?;
-                let (ticket, cached) = self
-                    .app
-                    .scoped_room_runtime
-                    .dashboard
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .lookup(*room, channel, &state, marker);
-                if let Some(cached) = cached {
-                    unread_count = unread_count.saturating_add(cached.summary.unread_count);
-                    mention_count = mention_count.saturating_add(cached.mention_count);
-                    mentions_partial |= cached.mentions_partial;
-                    last_activity_ms = last_activity_ms.max(cached.last_activity_ms);
-                    channels.push(cached);
-                    continue;
-                }
-                let Some(summary) = self.project_channel_summary(*room, channel, local, &state)?
-                else {
-                    continue;
-                };
-                #[cfg(test)]
-                {
+            match self.space_dashboard(device, *room, local, directory.as_deref()) {
+                Ok(Some(space)) => {
                     self.app
                         .scoped_room_runtime
                         .dashboard
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
-                        .channel_builds += 1;
+                        .serve(*room, space.clone());
+                    dashboard.push(space);
                 }
-                let text =
-                    summary.channel_type == hub_core::room_scoped_control::RoomChannelType::TEXT;
-                // The existing mention query and its counting semantics are unchanged.
-                let (channel_mentions, channel_partial) = if text {
-                    let (mentions, partial) =
-                        self.unread_mentions(*room, summary.channel_id, local, history)?;
-                    (
-                        mentions,
-                        partial || summary.unread_count >= super::MAX_SCOPED_CHANNEL_UNREAD_COUNT,
-                    )
-                } else {
-                    (0, false)
-                };
-                let activity = if text {
-                    self.dashboard_activity(device, *room, &summary, history)?
-                } else {
-                    None
-                };
-                let mut participants: BTreeMap<AccountId, ScopedDashboardParticipant> =
-                    BTreeMap::new();
-                if !text {
-                    for person in self.voice_participants(*room, summary.channel_id)? {
-                        if !state.is_member(person.account_id) {
-                            continue;
-                        }
-                        participants
-                            .entry(person.account_id)
-                            .and_modify(|held| {
-                                held.muted &= person.muted;
-                                held.deafened &= person.deafened;
-                            })
-                            .or_insert(ScopedDashboardParticipant {
-                                account_id: person.account_id,
-                                display_name: person.display_name,
-                                blocked: person.blocked,
-                                muted: person.muted,
-                                deafened: person.deafened,
-                            });
+                Ok(None) => {
+                    self.app
+                        .scoped_room_runtime
+                        .dashboard
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .forget_served(*room);
+                }
+                Err(ScopedProjectionError::Room(super::ScopedRoomError::Pending { .. })) => {
+                    tracing::debug!(
+                        room = ?room,
+                        "scoped dashboard: a Space is settling; its last entry is served"
+                    );
+                    if let Some(space) = self
+                        .app
+                        .scoped_room_runtime
+                        .dashboard
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .served(*room)
+                    {
+                        dashboard.push(space);
                     }
                 }
-                unread_count = unread_count.saturating_add(summary.unread_count);
-                mention_count = mention_count.saturating_add(channel_mentions);
-                mentions_partial |= channel_partial;
-                last_activity_ms = last_activity_ms.max(activity);
-                let channel = ScopedDashboardChannel {
-                    summary,
-                    mention_count: channel_mentions,
-                    mentions_partial: channel_partial,
-                    last_activity_ms: activity,
-                    participants: participants.into_values().collect(),
-                };
+                Err(error) => tracing::warn!(
+                    room = ?room,
+                    ?error,
+                    "scoped dashboard: a Space could not be read; the rest are returned"
+                ),
+            }
+        }
+        Ok(dashboard)
+    }
+
+    /// One Space's dashboard entry, `None` when it is not one to list (not a
+    /// Space, not a membership, archived or hidden).
+    fn space_dashboard(
+        &self,
+        device: &DeviceKeyBundle,
+        room: RoomId,
+        local: AccountId,
+        directory: Option<&hub_viewbase::SpaceDirectoryReduction>,
+    ) -> Result<Option<ScopedSpaceDashboard>, ScopedProjectionError> {
+        let state = governance::state(&self.app, room)?;
+        if state.space_kind() != Some(hub_core::room_scoped_control::SpaceKind::SPACE)
+            || !state.is_member(local)
+            || state.is_archived()
+            || directory.is_some_and(|directory| {
+                super::space_directory::space_hidden(directory, &state, local)
+            })
+        {
+            return Ok(None);
+        }
+        self.settle_permissions(room, super::index::PermissionTarget::All)?;
+        super::index::ensure_index_ready(&self.app, room)?;
+        let member_count = state.member_count().min(u32::MAX as usize) as u32;
+        let online_count = if self.presence_sharing() {
+            self.space_online_count(room)?
+        } else {
+            None
+        };
+        let mut channels = Vec::new();
+        let mut unread_count = 0u32;
+        let mut mention_count = 0u32;
+        let mut mentions_partial = false;
+        let mut last_activity_ms = None;
+        for (channel, _) in state.channels() {
+            let Some(history) = state.channel_history(local, channel) else {
+                continue;
+            };
+            let marker = self
+                .app
+                .store()
+                .room_scoped_read_marker(local, room, channel)
+                .map_err(super::ScopedRoomError::from)?;
+            let (ticket, cached) = self
+                .app
+                .scoped_room_runtime
+                .dashboard
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .lookup(room, channel, &state, marker);
+            if let Some(cached) = cached {
+                unread_count = unread_count.saturating_add(cached.summary.unread_count);
+                mention_count = mention_count.saturating_add(cached.mention_count);
+                mentions_partial |= cached.mentions_partial;
+                last_activity_ms = last_activity_ms.max(cached.last_activity_ms);
+                channels.push(cached);
+                continue;
+            }
+            let Some(summary) = self.project_channel_summary(room, channel, local, &state)? else {
+                continue;
+            };
+            #[cfg(test)]
+            {
                 self.app
                     .scoped_room_runtime
                     .dashboard
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .store(*room, channel.summary.channel_id, ticket, channel.clone());
-                channels.push(channel);
+                    .channel_builds += 1;
             }
-            channels.sort_by_key(|channel| {
-                super::projection::channel_sort_key(&state, &channel.summary)
-            });
-
-            dashboard.push(ScopedSpaceDashboard {
-                room_id: *room,
-                member_count,
-                online_count,
-                unread_count,
-                mention_count,
-                mentions_partial,
-                last_activity_ms,
-                channels,
-            });
+            let text = summary.channel_type == hub_core::room_scoped_control::RoomChannelType::TEXT;
+            // The existing mention query and its counting semantics are unchanged.
+            let (channel_mentions, channel_partial) = if text {
+                let (mentions, partial) =
+                    self.unread_mentions(room, summary.channel_id, local, history)?;
+                (
+                    mentions,
+                    partial || summary.unread_count >= super::MAX_SCOPED_CHANNEL_UNREAD_COUNT,
+                )
+            } else {
+                (0, false)
+            };
+            let activity = if text {
+                self.dashboard_activity(device, room, &summary, history)?
+            } else {
+                None
+            };
+            let mut participants: BTreeMap<AccountId, ScopedDashboardParticipant> = BTreeMap::new();
+            if !text {
+                for person in self.voice_participants(room, summary.channel_id)? {
+                    if !state.is_member(person.account_id) {
+                        continue;
+                    }
+                    participants
+                        .entry(person.account_id)
+                        .and_modify(|held| {
+                            held.muted &= person.muted;
+                            held.deafened &= person.deafened;
+                        })
+                        .or_insert(ScopedDashboardParticipant {
+                            account_id: person.account_id,
+                            display_name: person.display_name,
+                            blocked: person.blocked,
+                            muted: person.muted,
+                            deafened: person.deafened,
+                        });
+                }
+            }
+            unread_count = unread_count.saturating_add(summary.unread_count);
+            mention_count = mention_count.saturating_add(channel_mentions);
+            mentions_partial |= channel_partial;
+            last_activity_ms = last_activity_ms.max(activity);
+            let channel = ScopedDashboardChannel {
+                summary,
+                mention_count: channel_mentions,
+                mentions_partial: channel_partial,
+                last_activity_ms: activity,
+                participants: participants.into_values().collect(),
+            };
+            self.app
+                .scoped_room_runtime
+                .dashboard
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .store(room, channel.summary.channel_id, ticket, channel.clone());
+            channels.push(channel);
         }
-        Ok(dashboard)
+        channels
+            .sort_by_key(|channel| super::projection::channel_sort_key(&state, &channel.summary));
+
+        Ok(Some(ScopedSpaceDashboard {
+            room_id: room,
+            member_count,
+            online_count,
+            unread_count,
+            mention_count,
+            mentions_partial,
+            last_activity_ms,
+            channels,
+        }))
     }
 
     fn dashboard_activity(

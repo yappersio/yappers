@@ -54,7 +54,7 @@ async fn staged_target(authorize: bool) -> AuthorizedTarget {
     )
     .await
     .unwrap();
-    let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
+    let qr = decode_pairing_qr(pending.pairing_code().expect("forward pairing code")).unwrap();
     let joiner_task = tokio::spawn(pending.complete_with_match_for_test());
     let mailbox = EndpointConfig::new(SecretKey::from_bytes(&[0x5e; 32]), EndpointMode::LocalOnly)
         .bind()
@@ -523,7 +523,8 @@ async fn unapproved_staged_joiner_preserves_keys_until_explicit_return_to_setup(
         )
         .await
         .unwrap();
-        let fresh_qr = decode_pairing_qr(fresh.pairing_code()).unwrap();
+        let fresh_qr =
+            decode_pairing_qr(fresh.pairing_code().expect("forward pairing code")).unwrap();
         assert_ne!(fresh_qr.offer.session_id, session);
         let cancel = tokio::sync::oneshot::channel::<()>();
         cancel.0.send(()).unwrap();

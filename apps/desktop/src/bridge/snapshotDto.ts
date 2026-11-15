@@ -17,7 +17,8 @@ export const ACCOUNT_RESTORE_REASONS = [
 ] as const;
 
 const READY_ACCOUNT_KEYS = ["state", "accountId", "deviceId", "deviceGeneration", "profile",
-  "friendInvite", "contacts", "devices", "isAdmin", "backupPending", "pairingApproval"];
+  "friendInvite", "contacts", "devices", "isAdmin", "backupPending", "pairingApproval",
+  "pairingInvitation"];
 const RECOVERY_ACCOUNT_KEYS = ["state", "accountId", "deviceId", "deviceGeneration",
   "backupPending"];
 const DEVICE_KEYS = ["deviceId", "deviceGeneration", "status", "isLocal", "irohEndpointId", "name",
@@ -27,6 +28,7 @@ const PAIRING_FIELDS = {
   waiting: ["pairing_code", "expires_at_ms", "replaced_previous_session"],
   comparing: ["words", "approver_account_id", "approver_display_name", "expires_at_ms",
     "confirmed"],
+  connecting: [],
   catching_up: [],
   installing: [],
   cancelling: [],
@@ -135,6 +137,7 @@ export function parseAppSnapshot(value: unknown): AppSnapshot {
     assertBoolean(account.isAdmin, "Account admin");
     parseDevices(account.devices);
     if (account.pairingApproval != null) parsePairingApproval(account.pairingApproval);
+    if (account.pairingInvitation != null) parsePairingInvitation(account.pairingInvitation);
   }
   return validateRestoreSnapshot(snapshot as unknown as AppSnapshot);
 }
@@ -177,7 +180,8 @@ function parsePairing(value: unknown): void {
   if (state === "recovery" || state === "discard_required" || state === "failed") {
     assertClosedValue(pairing.reason,
       ["timed_out", "source_unavailable", "device_limit", "words_mismatch", "words_rejected",
-        "words_timed_out", "interrupted", "sync_refused", "failed"],
+        "words_timed_out", "invitation_ended", "invitation_expired", "invitation_unreachable",
+        "interrupted", "sync_refused", "failed"],
       "Pairing failure");
   }
   if (state === "recovery") {
@@ -189,16 +193,41 @@ function parsePairing(value: unknown): void {
 
 function parsePairingApproval(value: unknown): void {
   const approval = record(value, "Pairing approval");
-  exactKeys(approval, ["sessionId", "words", "accountId", "displayName", "expiresAtMs",
+  exactKeys(approval, ["sessionId", "words", "decoys", "accountId", "displayName", "expiresAtMs",
     "confirmed"], "Pairing approval");
   assertNonEmptyString(approval.sessionId, "Pairing approval session");
   const words = array(approval.words, "Pairing approval words");
   if (words.length !== 4) throw new BridgeValidationError("Pairing approval words length");
   words.forEach((word) => assertNonEmptyString(word, "Pairing approval word"));
+  if (approval.decoys !== null) {
+    const decoys = array(approval.decoys, "Pairing approval decoys");
+    if (decoys.length !== 3) throw new BridgeValidationError("Pairing approval decoy length");
+    decoys.forEach((word) => {
+      assertNonEmptyString(word, "Pairing approval decoy");
+      if (words.includes(word)) {
+        throw new BridgeValidationError("Pairing approval decoy repeats a word");
+      }
+    });
+  }
   assertScopedId(approval.accountId, "Pairing approval account");
   assertOptionalString(approval.displayName, "Pairing approval name");
   assertSafeCount(approval.expiresAtMs, "Pairing approval expiry");
   assertBoolean(approval.confirmed, "Pairing approval confirmation");
+}
+
+function parsePairingInvitation(value: unknown): void {
+  const invitation = record(value, "Pairing invitation");
+  exactKeys(invitation, ["sessionId", "state", "pairingCode", "expiresAtMs", "errorCode"],
+    "Pairing invitation");
+  assertNonEmptyString(invitation.sessionId, "Pairing invitation session");
+  assertClosedValue(invitation.state, ["shown", "connecting", "approved", "failed"],
+    "Pairing invitation state");
+  assertOptionalString(invitation.pairingCode, "Pairing invitation code");
+  if (invitation.state === "shown" && invitation.pairingCode === null) {
+    throw new BridgeValidationError("Pairing invitation has no code while shown");
+  }
+  assertSafeCount(invitation.expiresAtMs, "Pairing invitation expiry");
+  assertOptionalString(invitation.errorCode, "Pairing invitation error");
 }
 
 function parseDevices(value: unknown): void {

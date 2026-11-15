@@ -1633,6 +1633,14 @@ pub const ERROR_DETAIL_BYTES: usize = 1_024;
 pub const PAIRING_DIRECT_ADDRESSES: usize = 1;
 pub const PAIRING_RELAY_URLS: usize = 1;
 pub const PAIRING_SESSION_OFFER_BYTES: usize = 992;
+pub const PAIRING_INVITATION_BYTES: usize = 896 + crate::limits::SMALL_EXTENSION_BYTES;
+pub const PAIRING_INVITATION_OFFER_BYTES: usize =
+    PAIRING_SESSION_OFFER_BYTES + 8 + crate::limits::SMALL_EXTENSION_BYTES;
+pub const PAIRING_INVITATION_ACCEPTED_BYTES: usize = 52 + crate::limits::SMALL_EXTENSION_BYTES;
+/// Local policy: one X0 delivery attempt is retried for this long before the joiner gives up.
+pub const PAIRING_INVITATION_DELIVERY_WINDOW_MS: u64 = 30_000;
+/// Local policy: malformed X0 offers for one live code before it ends.
+pub const PAIRING_INVITATION_OFFER_ATTEMPTS: u8 = 3;
 pub const PAIRING_QR_PAYLOAD_BYTES: usize = 1_024 + crate::limits::SMALL_EXTENSION_BYTES;
 pub const PAIRING_APPROVER_CHALLENGE_BYTES: usize = MANIFEST_PROOF_BYTES + 4_608 + 512;
 pub const PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES: usize =

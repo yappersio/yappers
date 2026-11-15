@@ -339,10 +339,20 @@ export function installTauriMock(initial) {
     return {
       sessionId: "51".repeat(16),
       words: ["merge", "live", "lumber", "hard"],
+      decoys: ["acoustic", "across", "action"],
       accountId: snapshot.account.accountId,
       displayName: snapshot.account.profile?.displayName ?? null,
       expiresAtMs: Date.now() + 120_000,
       confirmed,
+    };
+  }
+  function previewInvitation(state) {
+    return {
+      sessionId: "52".repeat(16),
+      state,
+      pairingCode: state === "shown" ? `hubjoin:${"y".repeat(52)}` : null,
+      expiresAtMs: Date.now() + 300_000,
+      errorCode: null,
     };
   }
   function readyAccount() {
@@ -504,6 +514,32 @@ export function installTauriMock(initial) {
             account: { ...snapshot.account, isAdmin: true },
           };
           return structuredClone(snapshot);
+        case "show_pairing_code": {
+          const state = initial.pairingInvitation ?? "shown";
+          snapshot = {
+            ...snapshot,
+            revision: snapshot.revision + 1,
+            account: {
+              ...snapshot.account,
+              pairingInvitation: previewInvitation(state),
+              pairingApproval:
+                state === "connecting" && initial.pairingApproval !== undefined
+                  ? previewComparison(initial.pairingApproval === "confirmed")
+                  : null,
+            },
+          };
+          emitSnapshotChanged();
+          return structuredClone(snapshot);
+        }
+        case "cancel_pairing_code": {
+          snapshot = {
+            ...snapshot,
+            revision: snapshot.revision + 1,
+            account: { ...snapshot.account, pairingInvitation: null, pairingApproval: null },
+          };
+          emitSnapshotChanged();
+          return structuredClone(snapshot);
+        }
         case "approve_pairing": {
           governanceCalls.push({
             command,

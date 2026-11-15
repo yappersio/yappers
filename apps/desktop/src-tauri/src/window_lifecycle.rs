@@ -493,6 +493,8 @@ fn request_quit(app: &AppHandle) {
         return;
     }
     let app = app.clone();
+    // Shutdown ends a shown pairing code; restore the standing cover before the window goes.
+    crate::commands::restore_pairing_code_capture(&app, &app.state::<DesktopState>());
     crate::crash_capture::spawn_logged(async move {
         let outcome = finish_shutdown(
             &app.state::<QuitCoordinator>(),
