@@ -99,6 +99,7 @@ impl From<NetworkStatus> for NetworkSnapshot {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn account_snapshot(
     app: &HubApp,
     account: StartupAccount,

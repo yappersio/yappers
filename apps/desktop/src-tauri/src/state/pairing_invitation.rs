@@ -243,10 +243,10 @@ impl DesktopState {
     }
 
     pub(crate) fn set_pairing_invitation_task(&self, task: tokio::task::JoinHandle<()>) {
-        if let Ok(mut slot) = self.pairing_invitation_task.lock() {
-            if let Some(previous) = slot.replace(task) {
-                previous.abort();
-            }
+        if let Ok(mut slot) = self.pairing_invitation_task.lock()
+            && let Some(previous) = slot.replace(task)
+        {
+            previous.abort();
         }
     }
 

@@ -3497,7 +3497,7 @@ impl DesktopState {
                 return Err(self.pairing_context_unavailable("before_transport"));
             }
             let result = network
-                .begin_pairing_approval(Arc::clone(&self.app), &qr, origin)
+                .begin_pairing_approval(Arc::clone(&self.app), qr, origin)
                 .await;
             // A live comparison behind a transport the approval no longer owns would leave the
             // joiner waiting: end it before refusing.
