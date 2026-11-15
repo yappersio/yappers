@@ -1,5 +1,6 @@
 //! APNs over HTTP/2 with a provider token: an alert push for a message, a
-//! PushKit VoIP push for a call (the app reports every one to CallKit).
+//! PushKit VoIP push for a call (the app reports every one to CallKit). A
+//! registration's route tag rides along as `t` and in the alert collapse id.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::Instant;
@@ -69,27 +70,33 @@ pub fn build_request(
     // The same choice of token the device's rate counts.
     let target = push_target(registration, class);
     let token = HEXLOWER.encode(target.token);
+    let route = registration
+        .ext
+        .route
+        .as_ref()
+        .map(|route| HEXLOWER.encode(route));
     match target.class {
-        PushWakeClass::CALL => ApnsRequest {
-            url: format!("{base}/3/device/{token}"),
-            headers: vec![
-                ("apns-push-type", "voip".to_owned()),
-                ("apns-topic", format!("{}.voip", config.bundle_id)),
-                ("apns-priority", "10".to_owned()),
-                ("apns-expiration", "0".to_owned()),
-            ],
-            body: serde_json::json!({ "w": 2 }),
-        },
-        _ => ApnsRequest {
-            url: format!("{base}/3/device/{token}"),
-            headers: vec![
-                ("apns-push-type", "alert".to_owned()),
-                ("apns-topic", config.bundle_id.clone()),
-                ("apns-priority", "10".to_owned()),
-                ("apns-expiration", (now_secs + 3_600).to_string()),
-                ("apns-collapse-id", "wake".to_owned()),
-            ],
-            body: serde_json::json!({
+        PushWakeClass::CALL => {
+            let mut body = serde_json::json!({ "w": 2 });
+            if let Some(route) = route {
+                body["t"] = route.into();
+            }
+            ApnsRequest {
+                url: format!("{base}/3/device/{token}"),
+                headers: vec![
+                    ("apns-push-type", "voip".to_owned()),
+                    ("apns-topic", format!("{}.voip", config.bundle_id)),
+                    ("apns-priority", "10".to_owned()),
+                    ("apns-expiration", "0".to_owned()),
+                ],
+                body,
+            }
+        }
+        _ => {
+            let collapse_id = route
+                .as_ref()
+                .map_or_else(|| "wake".to_owned(), |route| format!("wake-{route}"));
+            let mut body = serde_json::json!({
                 "aps": {
                     "alert": { "loc-key": "WAKE_MESSAGE" },
                     "sound": "default",
@@ -98,8 +105,22 @@ pub fn build_request(
                     "thread-id": "wake",
                 },
                 "w": 1,
-            }),
-        },
+            });
+            if let Some(route) = route {
+                body["t"] = route.into();
+            }
+            ApnsRequest {
+                url: format!("{base}/3/device/{token}"),
+                headers: vec![
+                    ("apns-push-type", "alert".to_owned()),
+                    ("apns-topic", config.bundle_id.clone()),
+                    ("apns-priority", "10".to_owned()),
+                    ("apns-expiration", (now_secs + 3_600).to_string()),
+                    ("apns-collapse-id", collapse_id),
+                ],
+                body,
+            }
+        }
     }
 }
 
@@ -287,6 +308,37 @@ mod tests {
                 .contains(&("apns-topic", "io.yappers.app.voip".to_owned()))
         );
         assert_eq!(call.body, serde_json::json!({ "w": 2 }));
+    }
+
+    /// B2: a tagged registration echoes its route in the body and the alert
+    /// collapse id; a call's VoIP body carries it too.
+    #[test]
+    fn a_route_tag_is_echoed_in_the_body_and_the_alert_collapse_id() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let mut tagged = registration(PushEnvironment::PRODUCTION);
+        tagged.ext.route = Some([0xab; 8]);
+        let message = build_request(&config(), &tagged, PushWakeClass::MESSAGE, now);
+        assert_eq!(message.body["t"], "abababababababab");
+        assert_eq!(
+            message.body["aps"]["alert"]["loc-key"],
+            serde_json::Value::from("WAKE_MESSAGE")
+        );
+        assert!(
+            message
+                .headers
+                .contains(&("apns-collapse-id", "wake-abababababababab".to_owned()))
+        );
+
+        let call = build_request(&config(), &tagged, PushWakeClass::CALL, now);
+        assert_eq!(
+            call.body,
+            serde_json::json!({ "w": 2, "t": "abababababababab" })
+        );
+        assert!(
+            !call
+                .headers
+                .contains(&("apns-collapse-id", "wake-abababababababab".to_owned()))
+        );
     }
 
     fn apns() -> Apns {

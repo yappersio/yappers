@@ -70,6 +70,13 @@ impl DataDir {
     }
 }
 
+/// Takes an existing data directory's store instance lock without waiting, so
+/// a wipe can refuse while a store owns the directory. The lock lives until the
+/// returned guard drops.
+pub fn lock_instance(path: &Path) -> StoreResult<InstanceLock> {
+    DataDir(path.to_path_buf()).lock()
+}
+
 /// Restrict only directories created by this call; existing user-owned parents stay untouched.
 pub(crate) fn create_private_dir_all(path: &Path) -> std::io::Result<()> {
     let mut builder = fs::DirBuilder::new();
@@ -119,7 +126,7 @@ fn try_lock_instance(file: &File) -> Result<(), std::fs::TryLockError> {
     }
 }
 
-pub(crate) struct InstanceLock {
+pub struct InstanceLock {
     _file: File,
 }
 

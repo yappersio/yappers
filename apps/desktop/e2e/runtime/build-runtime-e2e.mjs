@@ -36,6 +36,7 @@ const env = {
   CARGO_BUILD_JOBS: "3",
   CARGO_NET_OFFLINE: "true",
   HUB_RUNTIME_E2E_BUILD: "1",
+  HUB_SWARM_HOOKS_BUILD: "1",
   TAURI_CONFIG: JSON.stringify(config),
 };
 function run(executable, args, cwd = repository) {

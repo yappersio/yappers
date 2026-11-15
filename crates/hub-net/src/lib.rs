@@ -172,7 +172,8 @@ pub use room_branding::{RoomAvatarValidationError, ValidatedRoomAvatar, validate
 pub use room_gossip::{
     ROOM_GOSSIP_DISPATCH_TIMEOUT, ROOM_GOSSIP_DUPLICATE_WINDOW, ROOM_GOSSIP_GRAFT_RETRY,
     ROOM_GOSSIP_GRAFT_TIMEOUT, ROOM_GOSSIP_MAX_ROUND, RoomGossipAction, RoomGossipAnnouncement,
-    RoomGossipCore, RoomGossipTimer, RoomGossipTopicStats, room_gossip_layout_broken,
+    RoomGossipCore, RoomGossipTimer, RoomGossipTopicStats,
+    forget_process_state as forget_room_gossip_state, room_gossip_layout_broken,
 };
 pub use router::{
     HandshakeAdmissionPolicy, HubProtocol, HubProtocolHandler, HubRouterBuildError,

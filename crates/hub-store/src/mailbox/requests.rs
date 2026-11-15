@@ -107,4 +107,4 @@ pub(in crate::mailbox) fn control_identity(kind: ClientControlKind, body: &[u8])
 }
 
 mod anchor;
-pub use anchor::RequestAnchorResolution;
+pub use anchor::{RequestAnchorResolution, forget_process_state as forget_anchor_cache};

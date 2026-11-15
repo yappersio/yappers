@@ -604,6 +604,47 @@ pub fn deadhand_wipe_pending(data_dir: &Path, now_ms: u64) -> bool {
         || inactivity_wipe_pending(data_dir, now_ms)
 }
 
+/// Wipes a data directory whose store is already closed, as removing an
+/// account slot does: the keys go first, then every file, every folder Start
+/// fresh moved aside beside it, and finally the directory itself. The wipe
+/// marker makes it crash-safe: a start that finds the marker finishes the
+/// wipe through [`deadhand_start`], and a directory that cannot be removed
+/// keeps its incomplete marker for that start to retry.
+///
+/// A missing directory is already wiped. Anything that is not a real
+/// directory -- a file, a symlink or a junction -- is refused and never
+/// followed. A store still open in this process or another one is refused
+/// before anything changes: the directory's instance lock is held until its
+/// keys are gone, so no open store can lose its credentials.
+pub async fn wipe_closed_data_dir(data_dir: &Path) -> Result<(), DeadhandError> {
+    match fs::symlink_metadata(data_dir) {
+        Ok(metadata) if is_real_directory(&metadata) => {}
+        Ok(_) => {
+            return Err(io_error(
+                "wipe a closed data directory",
+                data_dir,
+                std::io::Error::new(ErrorKind::InvalidInput, "not a real directory"),
+            ));
+        }
+        Err(source) if source.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(source) => return Err(io_error("read a closed data directory", data_dir, source)),
+    }
+    let instance_lock = hub_store::lock_instance(data_dir).map_err(DeadhandError::Store)?;
+    write_wipe_marker(data_dir)?;
+    destroy_keys(data_dir).await?;
+    drop(instance_lock);
+    finish_wipe_after_keys(data_dir, &[], false).await?;
+    match fs::remove_dir(data_dir) {
+        Ok(()) => {}
+        Err(source) if source.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(source) => return Err(io_error("remove a wiped data directory", data_dir, source)),
+    }
+    if let Some(parent) = data_dir.parent() {
+        sync_directory(parent).map_err(|source| io_error("sync directory", parent, source))?;
+    }
+    Ok(())
+}
+
 /// Runs at the start of a process, before the store in `data_dir` opens: it
 /// retries a wipe that could not delete everything after the keys were gone,
 /// finishes a wipe that was begun (by any trigger, or cut short by a crash),
@@ -673,6 +714,24 @@ fn unique_staged_profile(data_dir: &Path) -> PathBuf {
         }
     }
     base
+}
+
+/// Whether a start must finish a wipe of `data_dir`: the wipe marker or the
+/// incomplete marker is present. A directory a removal left behind is never
+/// adopted as an account again; an unreadable marker counts as present.
+#[must_use]
+pub fn wipe_pending(data_dir: &Path) -> bool {
+    match (
+        wipe_marker_present(data_dir),
+        wipe_incomplete_present(data_dir),
+    ) {
+        (Ok(true), _) | (_, Ok(true)) => true,
+        (Err(error), _) | (_, Err(error)) => {
+            tracing::warn!(%error, "a wipe marker could not be read; treating the directory as pending a wipe");
+            true
+        }
+        (Ok(false), Ok(false)) => false,
+    }
 }
 
 /// Whether `password` is the duress password set in `data_dir`: derives the
@@ -1159,17 +1218,27 @@ async fn finish_wipe(
     keep: &[&str],
     webview_profile: Option<&Path>,
 ) -> Result<(), DeadhandError> {
-    let mut incomplete = false;
-    if let Some(profile) = webview_profile
-        && let Err(error) = stage_webview_profile(data_dir, profile)
-    {
-        tracing::warn!(
-            %error,
-            "the WebView profile could not be staged for the wipe; the next start retries"
-        );
-        incomplete = true;
-    }
+    let profile_incomplete = webview_profile.is_some_and(|profile| {
+        stage_webview_profile(data_dir, profile)
+            .inspect_err(|error| {
+                tracing::warn!(
+                    %error,
+                    "the WebView profile could not be staged for the wipe; the next start retries"
+                );
+            })
+            .is_err()
+    });
     destroy_keys(data_dir).await?;
+    finish_wipe_after_keys(data_dir, keep, profile_incomplete).await
+}
+
+/// [`finish_wipe`] once the live directory's keys are gone: the remaining
+/// moved-aside keys, every file and sibling, and the marker.
+async fn finish_wipe_after_keys(
+    data_dir: &Path,
+    keep: &[&str],
+    mut incomplete: bool,
+) -> Result<(), DeadhandError> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     if let Some(old) = old_mobile_store_root(data_dir) {
         // T3: the keys of the old root's vault records, then the known entries.

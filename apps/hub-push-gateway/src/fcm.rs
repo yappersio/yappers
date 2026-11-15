@@ -1,11 +1,13 @@
 //! FCM's HTTP v1 API with a service account: a high-priority data message,
-//! `{"w": "1"}` for a message and `{"w": "2"}` for a call.
+//! `{"w": "1"}` for a message and `{"w": "2"}` for a call. A registration's
+//! route tag rides along as `t` and in the message collapse key.
 
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use data_encoding::HEXLOWER;
 use hub_core::push::{PushRegistrationPlain, PushWakeClass, PushWakeResult};
 use serde::Deserialize;
 use tokio::{sync::watch, time::Instant};
@@ -46,6 +48,11 @@ struct TokenState {
 /// The message waking `registration` for `class`.
 pub fn message(registration: &PushRegistrationPlain, class: PushWakeClass) -> serde_json::Value {
     let token = String::from_utf8_lossy(registration.token.as_slice()).into_owned();
+    let route = registration
+        .ext
+        .route
+        .as_ref()
+        .map(|route| HEXLOWER.encode(route));
     let (wake, ttl) = if class == PushWakeClass::CALL {
         ("2", "30s")
     } else {
@@ -53,11 +60,17 @@ pub fn message(registration: &PushRegistrationPlain, class: PushWakeClass) -> se
     };
     let mut android = serde_json::json!({ "priority": "HIGH", "ttl": ttl });
     if class != PushWakeClass::CALL {
-        android["collapse_key"] = "wake".into();
+        android["collapse_key"] = route
+            .as_ref()
+            .map_or_else(|| "wake".into(), |route| format!("wake-{route}").into());
     }
-    serde_json::json!({
+    let mut body = serde_json::json!({
         "message": { "token": token, "data": { "w": wake }, "android": android }
-    })
+    });
+    if let Some(route) = route {
+        body["message"]["data"]["t"] = route.into();
+    }
+    body
 }
 
 /// What FCM's answer means for the registration. Only an unregistered token
@@ -291,6 +304,34 @@ mod tests {
         assert_eq!(
             message(&registration(), PushWakeClass::CALL)["message"]["android"],
             serde_json::json!({ "priority": "HIGH", "ttl": "30s" })
+        );
+    }
+
+    /// B2: a tagged registration echoes its route in `data.t`, and a
+    /// message's collapse key carries the same tag.
+    #[test]
+    fn a_route_tag_is_echoed_in_the_data_and_the_message_collapse_key() {
+        let mut tagged = registration();
+        tagged.ext.route = Some([0xab; 8]);
+        assert_eq!(
+            message(&tagged, PushWakeClass::MESSAGE),
+            serde_json::json!({ "message": {
+                "token": "fcm-token",
+                "data": { "w": "1", "t": "abababababababab" },
+                "android": {
+                    "priority": "HIGH",
+                    "ttl": "3600s",
+                    "collapse_key": "wake-abababababababab",
+                },
+            }})
+        );
+        assert_eq!(
+            message(&tagged, PushWakeClass::CALL),
+            serde_json::json!({ "message": {
+                "token": "fcm-token",
+                "data": { "w": "2", "t": "abababababababab" },
+                "android": { "priority": "HIGH", "ttl": "30s" },
+            }})
         );
     }
 
