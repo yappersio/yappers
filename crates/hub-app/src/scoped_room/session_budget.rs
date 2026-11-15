@@ -344,19 +344,22 @@ impl SessionPriorityBook {
     /// Space with a call in progress, within [`BACKGROUND_BUDGET`]. No Space is on screen and
     /// nothing outside the plan is visited.
     fn background_plan(&self) -> BudgetPlan {
-        let mut remaining = BACKGROUND_BUDGET;
+        // A call is never cut by the switch: every room with a call keeps its link first,
+        // and only then do "every message" Spaces fill what is left of the reduced budget.
+        let calls = self.priorities.iter().filter(|key| {
+            self.rooms
+                .get(&key.room)
+                .is_some_and(|(input, _)| input.call_active)
+        });
+        let every_message = self.priorities.iter().filter(|key| {
+            self.rooms.get(&key.room).is_some_and(|(input, _)| {
+                !input.call_active && input.notification == NotificationPriority::All
+            })
+        });
+        let call_count = calls.clone().count();
+        let kept = calls.chain(every_message.take(BACKGROUND_BUDGET.saturating_sub(call_count)));
         let mut allocations = BTreeMap::new();
-        for key in &self.priorities {
-            if remaining == 0 {
-                break;
-            }
-            let Some((input, _)) = self.rooms.get(&key.room) else {
-                continue;
-            };
-            if input.notification != NotificationPriority::All && !input.call_active {
-                continue;
-            }
-            remaining -= 1;
+        for key in kept {
             allocations.insert(
                 key.room,
                 RoomAllocation {
@@ -372,7 +375,7 @@ impl SessionPriorityBook {
         }
         BudgetPlan {
             headless: false,
-            off_screen_limit: BACKGROUND_BUDGET,
+            off_screen_limit: BACKGROUND_BUDGET.max(allocations.len()),
             allow_visits: false,
             rooms: allocations,
         }
@@ -650,6 +653,23 @@ mod tests {
             !plan.headless && plan.rooms.len() == 5,
             "a phone that never told the runtime its screen still gets the reduced profile"
         );
+    }
+
+    #[test]
+    fn a_background_plan_keeps_a_call_beyond_the_reduced_budget() {
+        let mut book = SessionPriorityBook::default();
+        for value in 0..10 {
+            let mut entry = input(value);
+            entry.notification = NotificationPriority::All;
+            entry.call_active = value == 9;
+            book.upsert(entry).unwrap();
+        }
+        let mut background = context();
+        background.background = true;
+        let plan = book.plan(background).unwrap();
+        assert!(plan.rooms.contains_key(&room(9)), "the call keeps its link");
+        assert_eq!(plan.rooms.len(), BACKGROUND_BUDGET);
+        assert!(!plan.allow_visits);
     }
 
     #[test]
