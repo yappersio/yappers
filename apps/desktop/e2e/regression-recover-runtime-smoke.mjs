@@ -321,6 +321,11 @@ async function finishRecovery(f, setup) {
       // The DOM row must agree: only an imported row says Recovered.
       const categoryRows = recovered.page.locator('[data-scope="salvage"][data-part="category"]');
       await categoryRows.first().waitFor();
+      await wait(async () =>
+        (await recovered.page
+          .locator('[data-scope="salvage"][data-part="category"][data-outcome="imported"]')
+          .count()) > 0,
+      "the completed import did not show an imported row", 30_000);
       const rows = await categoryRows.evaluateAll((nodes) => nodes.map((node) => ({
         outcome: node.getAttribute("data-outcome"),
         text: node.textContent ?? "",
