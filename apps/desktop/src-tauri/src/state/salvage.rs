@@ -2022,6 +2022,14 @@ mod tests {
         }
     }
 
+    /// The tests that observe the process-wide cancel flag must not overlap with a test that
+    /// sets it, or one sees the other's cancel.
+    static CANCEL_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    async fn cancel_test_lock() -> tokio::sync::MutexGuard<'static, ()> {
+        CANCEL_TEST_LOCK.lock().await
+    }
+
     /// An old data folder whose root vault holds the standard test words behind a password.
     fn old_account_vault() -> (tempfile::TempDir, SalvageKeys) {
         const WORDS: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -2071,6 +2079,7 @@ mod tests {
     /// import with `salvage_restore_timeout` after the bounded wait instead of holding the job.
     #[tokio::test(start_paused = true)]
     async fn a_salvage_import_whose_restore_never_answers_times_out_instead_of_holding_the_job() {
+        let _serialized = cancel_test_lock().await;
         let _cancel = CancelFlagReset;
         SALVAGE_CANCEL.store(false, Ordering::Release);
         let directory = tempfile::tempdir().unwrap();
@@ -2101,6 +2110,7 @@ mod tests {
     /// A cancel that arrives while the job waits for the restored device ends the job there.
     #[tokio::test(start_paused = true)]
     async fn a_cancel_during_the_restore_wait_ends_cancelled() {
+        let _serialized = cancel_test_lock().await;
         let _cancel = CancelFlagReset;
         SALVAGE_CANCEL.store(false, Ordering::Release);
         let directory = tempfile::tempdir().unwrap();
