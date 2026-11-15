@@ -16,6 +16,8 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(),
 }));
 
+const copy = { noticeOne: "New message", noticeMany: "{count} new messages" };
+
 beforeEach(() => {
   vi.mocked(invoke).mockReset();
   vi.mocked(listen).mockReset();
@@ -42,28 +44,42 @@ function fakeEvents() {
 describe("showSystemNotification", () => {
   it("passes the words and the target to the desktop's command, and nothing else", async () => {
     vi.mocked(invoke).mockResolvedValue(undefined);
-    await showSystemNotification({ title: "Atlas", body: "hello", target: '{"kind":"direct"}' });
+    await showSystemNotification({ title: "Atlas", body: "hello", target: '{"kind":"direct"}', copy });
     expect(invoke).toHaveBeenCalledExactlyOnceWith("show_system_notification", {
       title: "Atlas",
       body: "hello",
       target: '{"kind":"direct"}',
+      copy,
     });
   });
 
   it("passes no target for a notification that opens nothing", async () => {
     vi.mocked(invoke).mockResolvedValue(undefined);
-    await showSystemNotification({ title: "Yappers", body: "New activity", target: null });
+    await showSystemNotification({ title: "Yappers", body: "New activity", target: null, copy });
     expect(invoke).toHaveBeenCalledWith("show_system_notification", {
       title: "Yappers",
       body: "New activity",
       target: null,
+      copy,
+    });
+  });
+
+  it("passes the reader's locked-chat words with a notice", async () => {
+    vi.mocked(invoke).mockResolvedValue(undefined);
+    const turkish = { noticeOne: "Yeni mesaj", noticeMany: "{count} yeni mesaj" };
+    await showSystemNotification({ title: "Elif", body: "Merhaba", target: null, copy: turkish });
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("show_system_notification", {
+      title: "Elif",
+      body: "Merhaba",
+      target: null,
+      copy: turkish,
     });
   });
 
   it("rejects when the desktop refuses the call, for the caller to ignore", async () => {
     vi.mocked(invoke).mockRejectedValue(new Error("no native side"));
     await expect(
-      showSystemNotification({ title: "a", body: "b", target: null }),
+      showSystemNotification({ title: "a", body: "b", target: null, copy }),
     ).rejects.toThrow("no native side");
   });
 });

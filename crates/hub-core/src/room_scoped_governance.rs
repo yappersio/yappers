@@ -158,6 +158,8 @@ pub enum ChannelField {
     Icon,
     Checkpoint,
     SlowMode,
+    /// #214: a voice channel's own text chat, written by `CHANNEL_UPDATED`.
+    Chat,
     /// ADR 0061: `CHANNEL_PERMISSION_SYNC_SET`, an odd code.
     PermissionSync,
     /// A field this build does not know, by its code.
@@ -173,6 +175,7 @@ open_field!(
     Checkpoint = 4,
     SlowMode = 5,
     PermissionSync = 7,
+    Chat = 9,
 );
 
 /// The body of a subject this build does not know, kept byte for byte so a

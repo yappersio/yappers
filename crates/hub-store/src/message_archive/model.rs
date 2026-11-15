@@ -338,6 +338,16 @@ pub enum MessageArchiveHistoryEntry {
         peer_account_id: AccountId,
         through_created_at_ms: u64,
     },
+    /// #142: one target's pin register, as its own devices replay it.
+    Pin {
+        history_seq: u64,
+        peer_account_id: AccountId,
+        target: DeliveryId,
+        pin_delivery_id: DeliveryId,
+        actor: AccountId,
+        pinned: bool,
+        changed_at_ms: u64,
+    },
     /// #182: a friend device's local share decision.
     ShareDecision {
         history_seq: u64,
@@ -355,6 +365,7 @@ impl MessageArchiveHistoryEntry {
             | Self::Edit { history_seq, .. }
             | Self::Delete { history_seq, .. }
             | Self::Read { history_seq, .. }
+            | Self::Pin { history_seq, .. }
             | Self::ShareDecision { history_seq, .. } => *history_seq,
         }
     }

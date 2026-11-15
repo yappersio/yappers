@@ -167,6 +167,8 @@ export interface ScopedChannelSummary {
   topic: string | null;
   /** The icon id shown before the channel's name (`isScopedIconId`); `null` for none. */
   icon: string | null;
+  /** #214: the text channel a voice channel names as its chat, absent for none. */
+  chatChannelId?: string;
   /** How many of the channel's messages show as pinned on this device. */
   pinnedCount: number;
 }

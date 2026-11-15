@@ -30,6 +30,36 @@ pub const MAX_ROUTE_PUBLICATION_ATTEMPTS: u8 = 9;
 
 const COMMAND_CAPACITY: usize = 1;
 
+/// Test seam: an account's next publication preparation fails before it reads the local card,
+/// so a startup can be exercised without a broken store.
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::{
+        collections::BTreeSet,
+        sync::{Mutex, MutexGuard, OnceLock},
+    };
+
+    use hub_core::ids::AccountId;
+
+    static FAIL_NEXT_PREPARE: OnceLock<Mutex<BTreeSet<AccountId>>> = OnceLock::new();
+
+    fn failures() -> MutexGuard<'static, BTreeSet<AccountId>> {
+        FAIL_NEXT_PREPARE
+            .get_or_init(|| Mutex::new(BTreeSet::new()))
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn fail_next(account_id: AccountId) {
+        failures().insert(account_id);
+    }
+
+    /// Whether this account's next preparation was asked to fail; taken once.
+    pub(crate) fn take_failure(account_id: AccountId) -> bool {
+        failures().remove(&account_id)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoutePublicationTrigger {
     Startup,

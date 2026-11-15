@@ -41,6 +41,8 @@ export interface GroupInfo {
   syncing: boolean;
   archived: boolean;
   updateRequired: boolean;
+  /** #173: the group is locked and the Locked chats session is closed. */
+  locked: boolean;
 }
 /** A member a group's list row shows before its page loads; `displayName` is the profile name this device holds, if any. */
 export interface GroupPreviewMember { accountId: string; displayName: string | null }

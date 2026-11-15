@@ -15,7 +15,7 @@ static APP: Mutex<Option<Arc<HubApp>>> = Mutex::new(None);
 /// Installs the Swift assertion hook; called when the desktop state opens on iOS.
 pub(crate) fn install(app: &Arc<HubApp>) {
     *APP.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(app));
-    app.set_attachment_transfer_assertion(|running| {
+    app.set_attachment_transfer_assertion(|running, _count| {
         // SAFETY: `IOSBackgroundTransfers` in `IOSNativeBridge.swift` defines this C
         // function, hops to the main queue and keeps its own task id.
         unsafe { hub_ios_set_transfer_assertion(u8::from(running)) }

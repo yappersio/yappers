@@ -24,7 +24,8 @@ export type GateReason =
   | "permission_denied"
   | "not_current"
   | "decision_null"
-  | "group_silent";
+  | "group_silent"
+  | "chat_locked";
 
 const KNOWN_KINDS = new Set([
   "directMessage",

@@ -15,7 +15,7 @@ use hub_core::{
     direct_message::{
         DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_CONTENT_TYPE,
         DIRECT_MESSAGE_DELETE_CONTENT_TYPE, DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
-        DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
+        DIRECT_MESSAGE_PIN_CONTENT_TYPE, DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
     },
     dm_history_share::{
         DM_HISTORY_SHARE_GRANT_CONTENT_TYPE, DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE,
@@ -75,6 +75,8 @@ pub(crate) enum SupportedFriendPacketContent {
     /// applied from slice MD6 on.
     DirectMessageDelete,
     DirectMessageReaction,
+    /// #142: a pin or unpin of one DM, shared by both people.
+    DirectMessagePin,
     ProfileCard,
     /// A friend asking for this account's profile card (#58): receipted, kept nowhere, and
     /// answered with the card.
@@ -145,6 +147,7 @@ impl SupportedFriendPacketContent {
             DIRECT_MESSAGE_EDIT_CONTENT_TYPE => Self::DirectMessageEdit,
             DIRECT_MESSAGE_DELETE_CONTENT_TYPE => Self::DirectMessageDelete,
             DIRECT_MESSAGE_REACTION_CONTENT_TYPE => Self::DirectMessageReaction,
+            DIRECT_MESSAGE_PIN_CONTENT_TYPE => Self::DirectMessagePin,
             PROFILE_CARD_CONTENT_TYPE => Self::ProfileCard,
             PROFILE_CARD_REQUEST_CONTENT_TYPE => Self::ProfileCardRequest,
             RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE => Self::RestoreRendezvousGrant,
@@ -170,6 +173,7 @@ impl SupportedFriendPacketContent {
             Self::DirectMessageEdit
             | Self::DirectMessageDelete
             | Self::DirectMessageReaction
+            | Self::DirectMessagePin
             | Self::ProfileCard
             | Self::ProfileCardRequest
             | Self::RestoreRendezvousGrant
@@ -192,6 +196,7 @@ impl SupportedFriendPacketContent {
             | Self::DirectMessageEdit
             | Self::DirectMessageDelete
             | Self::DirectMessageReaction
+            | Self::DirectMessagePin
             | Self::ProfileCard
             | Self::ProfileCardRequest
             | Self::RestoreRendezvousGrant
@@ -249,6 +254,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// #173 L2: a wake carries only its [`PushWakeClass`], never a sender or content, so a
+    /// locked chat's push path has no plaintext to hide.
+    #[test]
+    fn a_wake_carries_only_its_class() {
+        for (content_type, expected) in [
+            (DIRECT_MESSAGE_CONTENT_TYPE, PushWakeClass::MESSAGE),
+            (AUDIO_OFFER_CONTENT_TYPE, PushWakeClass::CALL),
+        ] {
+            let class = mailbox_wake_class(PacketKind::GENERIC, content_type);
+            assert_eq!(class, expected);
+            let encoded = postcard::to_allocvec(&class).unwrap();
+            assert_eq!(encoded, [expected.0]);
+        }
+        assert_eq!(
+            mailbox_wake_class(PacketKind::GENERIC, DIRECT_MESSAGE_EDIT_CONTENT_TYPE),
+            PushWakeClass::NONE
+        );
     }
 
     #[test]
@@ -344,6 +368,27 @@ mod tests {
                 Err(UnsupportedFriendPacketContent::PayloadClass)
             );
         }
+    }
+
+    /// #142: the pin type is hyphenated, not under the direct-message type
+    /// prefix, so a reader without it parks it and shows no placeholder row.
+    #[test]
+    fn the_pin_content_type_shows_no_placeholder_on_a_reader_without_it() {
+        let pin = hub_core::direct_message::DIRECT_MESSAGE_PIN_CONTENT_TYPE;
+        assert!(!shows_placeholder(pin));
+        assert!(!pin.starts_with(VISIBLE_UNKNOWN_PREFIX));
+    }
+
+    /// #142: a pin is a silent state change, like an edit or a reaction.
+    #[test]
+    fn a_pin_wakes_nobody() {
+        assert_eq!(
+            mailbox_wake_class(
+                PacketKind::GENERIC,
+                hub_core::direct_message::DIRECT_MESSAGE_PIN_CONTENT_TYPE
+            ),
+            PushWakeClass::NONE
+        );
     }
 
     /// R5: a new DM and a friend request wake as mail, a call offer rings, and every other packet

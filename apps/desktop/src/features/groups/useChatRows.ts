@@ -25,11 +25,11 @@ export function useChatRows(accountId: string, contacts: readonly ContactSnapsho
       return { key: `dm:${c.accountId}`, name: friendName(c, messages),
         preview: summary?.preview == null ? null : withoutPreviewSecrets(summary.preview, previewLabels, true),
         updatedAt: summary?.updatedAt ?? null,
-        unread: summary?.unread ?? null, partial: summary?.unreadPartial ?? true };
+        unread: summary?.unread ?? null, partial: summary?.unreadPartial ?? true, locked: summary?.locked === true };
     }),
     ...data.groups.map<ChatRow>(g => { const message = data.previews[g.groupId]; return { key: `group:${g.groupId}`,
       name: label(g), preview: message?.content.kind === "available" && message.content.text !== null
         ? withoutPreviewSecrets(message.content.text, previewLabels, false) : null,
-      updatedAt: g.lastActivityMs, unread: g.unreadCount, partial: g.unreadPartial }; }),
+      updatedAt: g.lastActivityMs, unread: g.unreadCount, partial: g.unreadPartial, locked: g.locked }; }),
   ], [contacts, messages, summaries, data, label, previewLabels]);
 }

@@ -30,6 +30,9 @@ pub use salvage::{SalvageAccountBody, SalvageAccountError, build_account_body};
 mod account_friendship;
 mod action_limits;
 pub use action_limits::{FRIEND_SOFT_CAP, SPACE_SOFT_CAP};
+pub use chat_lock::{
+    CHAT_LOCK_CODE_MAX_CHARS, CHAT_LOCK_CODE_MIN_CHARS, ChatLockError, normalise_chat_lock_code,
+};
 mod account_initialization;
 mod recovery_words;
 pub use recovery_words::{HostConfirmation, RecoveryWords, RecoveryWordsError};
@@ -65,6 +68,7 @@ mod audio_runtime;
 mod background_transfer;
 mod backoff;
 mod biometric_unlock;
+mod chat_lock;
 mod clean_image;
 mod content_blocking;
 mod content_contact;
@@ -1982,11 +1986,12 @@ impl HubApp {
         self.background_transfers.begin()
     }
 
-    /// Installs the platform's background-task assertion (iOS only; the desktop host calls
-    /// this). `true` begins the window, `false` ends it.
+    /// Installs the platform's background assertion: iOS's background task and Android's
+    /// `dataSync` foreground service both use it. `true` begins the window for the counted
+    /// transfers, `false` ends it.
     pub fn set_attachment_transfer_assertion(
         &self,
-        assertion: impl Fn(bool) + Send + Sync + 'static,
+        assertion: impl Fn(bool, usize) + Send + Sync + 'static,
     ) {
         self.background_transfers.set_assertion(Arc::new(assertion));
     }

@@ -38,7 +38,9 @@
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     ids::{AccountId, CiphertextBlobHash, RoomId},
-    room_member_profile_card::{MemberPhoto, RoomMemberProfileCard, RoomMemberProfileCardUnsigned},
+    room_member_profile_card::{
+        MemberInvite, MemberPhoto, RoomMemberProfileCard, RoomMemberProfileCardUnsigned,
+    },
 };
 use std::ops::Bound;
 
@@ -52,12 +54,15 @@ const KEY_BYTES: usize = RoomId::BYTE_LEN + AccountId::BYTE_LEN;
 const VALUE_VERSION: u16 = 2;
 /// The version; the canonical signed card fills the rest of the value.
 const VALUE_FIXED_BYTES: usize = size_of::<u16>();
-const NAME_VALUE_VERSION: u16 = 2;
+const NAME_VALUE_VERSION: u16 = 3;
 /// A names row's version, manifest generation, profile revision and photo
-/// flag; the photo's hash and length follow when the flag is set, then the
-/// display name's UTF-8.
+/// flag; the photo's hash and length follow when the photo flag is set, then
+/// the invite flag, its seal time and code when set, then the display name's
+/// UTF-8.
 const NAME_FIXED_BYTES: usize = size_of::<u16>() + size_of::<u32>() + size_of::<u64>() + 1;
 const NAME_PHOTO_BYTES: usize = 32 + size_of::<u32>();
+const NAME_INVITE_BYTES: usize = size_of::<u64>() + 16;
+const NAME_MIN_BYTES: usize = NAME_FIXED_BYTES + 1;
 
 /// The member cards this store keeps before it evicts the oldest (see the
 /// module doc): the members of every Space it holds cards of, together.
@@ -69,8 +74,13 @@ const EVICTION_BATCH: usize = ROOM_SCOPED_MEMBER_PROFILE_CACHE_ROWS / 16;
 /// What a put did with its card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoomScopedMemberProfilePut {
-    /// The card is its member's newest: it was stored.
+    /// The card is its member's newest: it was stored with a new
+    /// `(generation, revision)`.
     Stored,
+    /// The card names the same `(generation, revision)` but a newer invite
+    /// seal: it was stored for its invite alone. Nothing shown changed, so it
+    /// is neither forwarded nor invalidated.
+    StoredInviteOnly,
     /// The row held a card this one does not supersede: nothing changed.
     Unchanged,
 }
@@ -94,6 +104,8 @@ pub struct RoomScopedMemberName {
     pub profile_revision: u64,
     pub display_name: String,
     pub photo: Option<MemberPhoto>,
+    /// #150: the member code on the stored card, if it carries one.
+    pub invite: Option<MemberInvite>,
 }
 
 impl RoomScopedMemberName {
@@ -106,6 +118,7 @@ impl RoomScopedMemberName {
             profile_revision: card.profile_revision,
             display_name: card.display_name.as_str().to_owned(),
             photo: card.ext.photo,
+            invite: card.ext.invite,
         }
     }
 }
@@ -156,8 +169,21 @@ impl Store {
                     .get(key.as_slice())?
                     .map(|row| decode_row(key.as_slice(), row.value()).ok());
                 let put = match held {
-                    Some(Some(held)) if !supersedes(unsigned, &held.unsigned) => {
-                        RoomScopedMemberProfilePut::Unchanged
+                    Some(Some(held)) => {
+                        let put = classify(unsigned, &held.unsigned);
+                        if put == RoomScopedMemberProfilePut::Unchanged {
+                            put
+                        } else {
+                            table.insert(key.as_slice(), value.as_slice())?;
+                            names.insert(key.as_slice(), name.as_slice())?;
+                            if put == RoomScopedMemberProfilePut::Stored
+                                && let Some(old) = held.unsigned.ext.photo
+                                && unsigned.ext.photo.is_none_or(|new| new.hash != old.hash)
+                            {
+                                replaced_photos.push((unsigned.account_id, old));
+                            }
+                            put
+                        }
                     }
                     held => {
                         if held.is_none()
@@ -167,21 +193,19 @@ impl Store {
                         }
                         table.insert(key.as_slice(), value.as_slice())?;
                         names.insert(key.as_slice(), name.as_slice())?;
-                        if let Some(old) = held.flatten().and_then(|held| held.unsigned.ext.photo)
-                            && unsigned.ext.photo.is_none_or(|new| new.hash != old.hash)
-                        {
-                            replaced_photos.push((unsigned.account_id, old));
-                        }
                         RoomScopedMemberProfilePut::Stored
                     }
                 };
                 outcomes.push(Ok(put));
             }
         }
-        if outcomes
-            .iter()
-            .any(|outcome| matches!(outcome, Ok(RoomScopedMemberProfilePut::Stored)))
-        {
+        if outcomes.iter().any(|outcome| {
+            matches!(
+                outcome,
+                Ok(RoomScopedMemberProfilePut::Stored
+                    | RoomScopedMemberProfilePut::StoredInviteOnly)
+            )
+        }) {
             write.commit()?;
         }
         Ok(RoomScopedMemberProfilePuts {
@@ -243,6 +267,22 @@ impl Store {
             names.extend(decode_name(key.value(), value.value()).ok());
         }
         Ok(names)
+    }
+
+    /// #150: the member code on the stored card of `account_id` in `room_id`,
+    /// if it carries one. One point read of the names row.
+    pub fn room_scoped_member_invite(
+        &self,
+        room_id: RoomId,
+        account_id: AccountId,
+    ) -> Result<Option<MemberInvite>, RoomScopedMemberProfileError> {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_MEMBER_NAMES)?;
+        let key = encode_key(room_id, account_id);
+        Ok(table
+            .get(key.as_slice())?
+            .and_then(|row| decode_name(key.as_slice(), row.value()).ok())
+            .and_then(|name| name.invite))
     }
 
     /// The stored cards of those of `accounts` that have one in `room_id`,
@@ -346,24 +386,48 @@ fn evict_oldest(
     Ok(())
 }
 
-/// Whether `card` replaces `held` (see the module doc): a newer manifest
-/// generation, or at the same generation a higher profile revision, or at the
-/// same generation and revision a names row that sorts after the held one's --
-/// a total order on what the cards name, so devices that receive two such
-/// cards in either order keep the same, and a card naming the same as the held
-/// one (a re-greeting) never replaces it.
-fn supersedes(card: &RoomMemberProfileCardUnsigned, held: &RoomMemberProfileCardUnsigned) -> bool {
-    match card.manifest_generation.cmp(&held.manifest_generation) {
-        std::cmp::Ordering::Greater => return true,
-        std::cmp::Ordering::Less => return false,
-        std::cmp::Ordering::Equal => {}
-    }
-    match card.profile_revision.cmp(&held.profile_revision) {
-        std::cmp::Ordering::Greater => true,
-        std::cmp::Ordering::Less => false,
-        std::cmp::Ordering::Equal => {
-            encode_name(&RoomScopedMemberName::of(card))
+/// What `card` does to `held` (see the module doc): #150 orders cards by
+/// `(manifest_generation, profile_revision, invite.sealed_at_ms)`, an absent
+/// invite counting as 0, compared lexicographically. A card of a lower
+/// manifest generation never replaces its member's card, whatever its
+/// revision or invite seal. A card newer on generation, or within one on
+/// revision, is `Stored`; one newer only on the invite seal is
+/// `StoredInviteOnly`. At an equal triple the names row that sorts after the
+/// held one's wins, the total order that settles concurrent profile edits,
+/// and a card naming the same as the held one (a re-greeting) never replaces
+/// it.
+fn classify(
+    card: &RoomMemberProfileCardUnsigned,
+    held: &RoomMemberProfileCardUnsigned,
+) -> RoomScopedMemberProfilePut {
+    let sealed = |card: &RoomMemberProfileCardUnsigned| {
+        card.ext.invite.map_or(0, |invite| invite.sealed_at_ms)
+    };
+    match (
+        card.manifest_generation.cmp(&held.manifest_generation),
+        card.profile_revision.cmp(&held.profile_revision),
+        sealed(card).cmp(&sealed(held)),
+    ) {
+        (std::cmp::Ordering::Less, _, _)
+        | (std::cmp::Ordering::Equal, std::cmp::Ordering::Less, _)
+        | (std::cmp::Ordering::Equal, std::cmp::Ordering::Equal, std::cmp::Ordering::Less) => {
+            RoomScopedMemberProfilePut::Unchanged
+        }
+        (std::cmp::Ordering::Greater, _, _)
+        | (std::cmp::Ordering::Equal, std::cmp::Ordering::Greater, _) => {
+            RoomScopedMemberProfilePut::Stored
+        }
+        (std::cmp::Ordering::Equal, std::cmp::Ordering::Equal, std::cmp::Ordering::Greater) => {
+            RoomScopedMemberProfilePut::StoredInviteOnly
+        }
+        (std::cmp::Ordering::Equal, std::cmp::Ordering::Equal, std::cmp::Ordering::Equal) => {
+            if encode_name(&RoomScopedMemberName::of(card))
                 > encode_name(&RoomScopedMemberName::of(held))
+            {
+                RoomScopedMemberProfilePut::Stored
+            } else {
+                RoomScopedMemberProfilePut::Unchanged
+            }
         }
     }
 }
@@ -415,8 +479,9 @@ fn decode_row(
 }
 
 fn encode_name(name: &RoomScopedMemberName) -> Vec<u8> {
-    let mut value =
-        Vec::with_capacity(NAME_FIXED_BYTES + NAME_PHOTO_BYTES + name.display_name.len());
+    let mut value = Vec::with_capacity(
+        NAME_FIXED_BYTES + NAME_PHOTO_BYTES + NAME_INVITE_BYTES + name.display_name.len(),
+    );
     value.extend_from_slice(&NAME_VALUE_VERSION.to_be_bytes());
     value.extend_from_slice(&name.manifest_generation.to_be_bytes());
     value.extend_from_slice(&name.profile_revision.to_be_bytes());
@@ -425,6 +490,14 @@ fn encode_name(name: &RoomScopedMemberName) -> Vec<u8> {
             value.push(1);
             value.extend_from_slice(photo.hash.as_bytes());
             value.extend_from_slice(&photo.bytes.to_be_bytes());
+        }
+        None => value.push(0),
+    }
+    match &name.invite {
+        Some(invite) => {
+            value.push(1);
+            value.extend_from_slice(&invite.sealed_at_ms.to_be_bytes());
+            value.extend_from_slice(&invite.code);
         }
         None => value.push(0),
     }
@@ -438,7 +511,7 @@ fn decode_name(
     value: &[u8],
 ) -> Result<RoomScopedMemberName, RoomScopedMemberProfileError> {
     let corrupt = || RoomScopedMemberProfileError::Corrupt;
-    if key.len() != KEY_BYTES || value.len() < NAME_FIXED_BYTES {
+    if key.len() != KEY_BYTES || value.len() < NAME_MIN_BYTES {
         return Err(corrupt());
     }
     if value[..2] != NAME_VALUE_VERSION.to_be_bytes() {
@@ -462,6 +535,18 @@ fn decode_name(
         }
         _ => return Err(corrupt()),
     };
+    let (invite, rest) = match rest.first() {
+        Some(0) => (None, &rest[1..]),
+        Some(1) if rest.len() > NAME_INVITE_BYTES => {
+            let sealed_at_ms = u64::from_be_bytes(rest[1..9].try_into().map_err(|_| corrupt())?);
+            let code: [u8; 16] = rest[9..25].try_into().map_err(|_| corrupt())?;
+            (
+                Some(MemberInvite { sealed_at_ms, code }),
+                &rest[1 + NAME_INVITE_BYTES..],
+            )
+        }
+        _ => return Err(corrupt()),
+    };
     let display_name = std::str::from_utf8(rest).map_err(|_| corrupt())?.to_owned();
     let account: [u8; 32] = key[RoomId::BYTE_LEN..].try_into().map_err(|_| corrupt())?;
     Ok(RoomScopedMemberName {
@@ -470,6 +555,7 @@ fn decode_name(
         profile_revision,
         display_name,
         photo,
+        invite,
     })
 }
 
@@ -545,6 +631,21 @@ mod tests {
             },
             device_signature: Ed25519Signature::from_bytes([9; 64]),
         }
+    }
+
+    /// #150: a card with `sealed_at_ms`'s member invite and code byte.
+    fn card_with_invite(
+        room: u8,
+        account: u8,
+        revision: u64,
+        sealed_at_ms: u64,
+    ) -> RoomMemberProfileCard {
+        let mut card = card(room, account, revision, "Ada");
+        card.unsigned.ext.invite = Some(MemberInvite {
+            sealed_at_ms,
+            code: [0x11; 16],
+        });
+        card
     }
 
     fn card_of_generation(
@@ -703,6 +804,39 @@ mod tests {
         );
     }
 
+    /// A card of an older manifest generation never replaces the held one,
+    /// even when it carries a higher revision and a newer invite seal: both
+    /// arrival orders end on the card of the newer generation.
+    #[test]
+    fn a_member_card_under_an_older_manifest_generation_never_replaces() {
+        let account = AccountId::from_bytes([3; 32]);
+        let room = RoomId::from_bytes([1; 32]);
+        let mut older = card_with_invite(1, 3, MAX_JS_SAFE_INTEGER, 900);
+        older.unsigned.manifest_generation = 1;
+        let mut newer = card_with_invite(1, 3, 1, 100);
+        newer.unsigned.manifest_generation = 2;
+
+        for (first, second, second_outcome) in [
+            (&older, &newer, RoomScopedMemberProfilePut::Stored),
+            (&newer, &older, RoomScopedMemberProfilePut::Unchanged),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let store = Store::open(Some(temp.path())).unwrap();
+            assert_eq!(
+                store.put_room_scoped_member_profile(first).unwrap(),
+                RoomScopedMemberProfilePut::Stored
+            );
+            assert_eq!(
+                store.put_room_scoped_member_profile(second).unwrap(),
+                second_outcome
+            );
+            assert_eq!(
+                store.room_scoped_member_cards(room, &[account]).unwrap(),
+                vec![newer.clone()]
+            );
+        }
+    }
+
     #[test]
     fn a_names_row_of_the_old_version_does_not_decode() {
         let source = card(1, 3, 2, "Ada");
@@ -798,6 +932,7 @@ mod tests {
                 profile_revision: 2,
                 display_name: "Grace".to_owned(),
                 photo: Some(photo),
+                invite: None,
             }
         );
         drop(store);
@@ -900,6 +1035,89 @@ mod tests {
         );
         assert!(names(&store, 1).is_empty());
         assert_eq!(names(&store, 2).len(), 1);
+    }
+
+    /// #150: a card of the same revision with a newer invite seal is stored
+    /// for its invite alone; the invite read names it.
+    #[test]
+    fn a_card_with_a_newer_invite_replaces_one_of_the_same_revision() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let room = RoomId::from_bytes([1; 32]);
+        let account = AccountId::from_bytes([3; 32]);
+        assert_eq!(
+            store
+                .put_room_scoped_member_profile(&card_with_invite(1, 3, 2, 100))
+                .unwrap(),
+            RoomScopedMemberProfilePut::Stored
+        );
+        let newer = card_with_invite(1, 3, 2, 200);
+        assert_eq!(
+            store.put_room_scoped_member_profile(&newer).unwrap(),
+            RoomScopedMemberProfilePut::StoredInviteOnly
+        );
+        assert_eq!(
+            store.room_scoped_member_invite(room, account).unwrap(),
+            Some(MemberInvite {
+                sealed_at_ms: 200,
+                code: [0x11; 16],
+            })
+        );
+        assert_eq!(
+            store.room_scoped_member_cards(room, &[account]).unwrap(),
+            vec![newer]
+        );
+    }
+
+    /// #150: an older or equal invite seal never replaces its card.
+    #[test]
+    fn a_card_with_an_older_or_equal_invite_is_not_newer() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let held = card_with_invite(1, 3, 2, 200);
+        store.put_room_scoped_member_profile(&held).unwrap();
+        for stale in [
+            card_with_invite(1, 3, 2, 100),
+            card_with_invite(1, 3, 2, 200),
+        ] {
+            assert_eq!(
+                store.put_room_scoped_member_profile(&stale).unwrap(),
+                RoomScopedMemberProfilePut::Unchanged
+            );
+        }
+        assert_eq!(
+            store
+                .room_scoped_member_cards(
+                    RoomId::from_bytes([1; 32]),
+                    &[AccountId::from_bytes([3; 32])]
+                )
+                .unwrap(),
+            vec![held]
+        );
+    }
+
+    /// #150: a higher revision wins whatever the invite seal says.
+    #[test]
+    fn a_higher_revision_wins_whatever_the_invite() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        store
+            .put_room_scoped_member_profile(&card_with_invite(1, 3, 2, 999))
+            .unwrap();
+        let higher = card_with_invite(1, 3, 3, 1);
+        assert_eq!(
+            store.put_room_scoped_member_profile(&higher).unwrap(),
+            RoomScopedMemberProfilePut::Stored
+        );
+        assert_eq!(
+            store
+                .room_scoped_member_cards(
+                    RoomId::from_bytes([1; 32]),
+                    &[AccountId::from_bytes([3; 32])]
+                )
+                .unwrap(),
+            vec![higher]
+        );
     }
 
     #[test]

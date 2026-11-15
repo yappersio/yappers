@@ -194,7 +194,7 @@ pub use dm_history_status::DmHistorySyncStatusResponse;
 pub(crate) use dm_history_status::spawn_status_forwarder;
 pub use message::{
     ClearConversationHistoryResponse, ConversationAroundResponse, ConversationPageResponse,
-    ConversationPlaceholderSnapshot, MarkConversationReadResponse,
+    ConversationPlaceholderSnapshot, DirectPinnedMessagesResponse, MarkConversationReadResponse,
 };
 mod packet;
 #[cfg(test)]
@@ -220,11 +220,19 @@ pub use app_health::AppHealthResponse;
 mod storage_compaction;
 pub use storage_compaction::StorageCompactionResponse;
 mod app_lock;
+mod chat_lock;
 mod lock_indicators;
 mod recovery_words;
 pub use app_lock::AppLockStatusResponse;
 use app_lock::DesktopAppLock;
 pub(crate) use app_lock::{AppLockErrorKind, AppUnlock};
+#[cfg(test)]
+pub(crate) use chat_lock::CHAT_LOCK_IDLE_MS;
+pub(crate) use chat_lock::ChatLockGate;
+use chat_lock::DesktopChatLock;
+#[cfg(target_os = "android")]
+pub(crate) use chat_lock::parse_chat_key;
+pub use chat_lock::{ChatLockSession, ChatLockStatus};
 mod deadhand;
 pub(crate) use deadhand::DeadhandTick;
 use deadhand::DesktopDeadhand;
@@ -374,7 +382,7 @@ pub use scoped_spaces::{
     ScopedMarkChannelReadResponse, ScopedMarkSpaceReadResponse, ScopedMessagePageResponse,
     ScopedMessageReactorsResponse, ScopedMessageSentResponse, ScopedMessagesAroundResponse,
     ScopedPinnedMessagesResponse, ScopedRedeemInviteLinkResponse, ScopedSpaceChannelsResponse,
-    ScopedSpaceListResponse, ScopedSyncingSpaceLeaveResponse,
+    ScopedSpaceListResponse, ScopedSyncingSpaceLeaveResponse, ScopedTextReferenceInput,
 };
 use scoped_voice::DesktopVoice;
 pub use scoped_voice::{
@@ -605,6 +613,8 @@ pub struct DesktopState {
     device_book: DeviceBook,
     /// The app password's lock (test round 1, T30; see `state/app_lock.rs`).
     app_lock: DesktopAppLock,
+    /// #173: the locked chats and their open session (see `state/chat_lock.rs`).
+    chat_lock: Arc<DesktopChatLock>,
     /// The deadhand's wipe and timer (test round 1, T44; see
     /// `state/deadhand.rs`).
     deadhand: DesktopDeadhand,
@@ -946,6 +956,8 @@ pub enum DesktopStateError {
     DirectMessageEditEmpty,
     DirectMessageReactionUnavailable,
     DirectMessageReactionAtCapacity,
+    /// #142: the DM to pin is not held in this conversation.
+    DmPinTargetMissing,
     ContentResourcePolicy,
     ContentResourcePolicyStale,
     ContentResourcePolicyRefreshPending,
@@ -1804,6 +1816,9 @@ impl DesktopState {
             state.backup_exclusion_failed = backup_exclusion_failed;
             crate::ios_background::install(state.app());
         }
+        // FT-08: the same transfer assertion starts the `dataSync` service on Android.
+        #[cfg(target_os = "android")]
+        crate::android_background::install_transfer_assertion(state.app());
         Ok(state)
     }
 
@@ -2084,6 +2099,7 @@ impl DesktopState {
             space_relay_trust,
             device_book,
             app_lock,
+            chat_lock: Arc::new(DesktopChatLock::open()),
             deadhand: DesktopDeadhand::new(false),
             screen_share,
         };

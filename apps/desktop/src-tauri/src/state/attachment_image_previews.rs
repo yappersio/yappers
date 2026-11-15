@@ -614,6 +614,7 @@ mod tests {
                     Some("gif".into()),
                     None,
                     Vec::new(),
+                    None,
                     selection,
                 )
                 .await

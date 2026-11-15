@@ -2863,6 +2863,34 @@ fn channel_icon_updated(icon: Option<&str>) -> RoomChannelUpdatedAction {
     }
 }
 
+/// #214: a channel update setting the chat to `chat`, or clearing it with
+/// `None`.
+fn channel_chat_updated(chat: Option<RoomChannelId>) -> RoomChannelUpdatedAction {
+    RoomChannelUpdatedAction {
+        ext: ChannelUpdatedExt {
+            chat: Some(chat),
+            ..ChannelUpdatedExt::default()
+        },
+        ..channel_updated(None, None)
+    }
+}
+
+/// #214: prints the update that sets and the one that clears the chat.
+#[test]
+#[ignore = "manual golden fixture regeneration"]
+fn print_channel_chat_update_vectors() {
+    let set = channel_chat_updated(Some(RoomChannelId::from_bytes([2; 32])));
+    let clear = channel_chat_updated(None);
+    println!(
+        "channel_chat_set={}",
+        hex(&encode_canonical_body(&set).unwrap())
+    );
+    println!(
+        "channel_chat_clear={}",
+        hex(&encode_canonical_body(&clear).unwrap())
+    );
+}
+
 fn space_updated(name: &str) -> RoomSpaceUpdatedAction {
     RoomSpaceUpdatedAction {
         version: WireVersion::new(),
@@ -3079,6 +3107,109 @@ fn channel_settings_and_pins_live_in_the_channel_scope_and_space_settings_in_the
             Err(RoomScopedControlDecodeError::WrongScope)
         ));
     }
+}
+
+/// #214: a channel update carries its chat in odd field 1, a set id or a
+/// clear, and only that field makes an otherwise empty update nonempty.
+#[test]
+fn a_channel_update_carries_the_chat_in_odd_field_one() {
+    let set = channel_chat_updated(Some(RoomChannelId::from_bytes([2; 32])));
+    set.validate_shape().unwrap();
+    let encoded = encode_canonical_body(&set).unwrap();
+    assert_eq!(encoded, vector("channel_chat_set"));
+    // Core fields are absent, then the region's one entry: field 1 (odd),
+    // length 33, the Option set tag and the 32-byte id.
+    assert_eq!(&encoded[4..6], &[35, 1]);
+    assert_eq!(encoded[6], 33);
+    assert_eq!(encoded[7], 1);
+    assert_eq!(
+        decode_canonical_body::<RoomChannelUpdatedAction>(&encoded).unwrap(),
+        set
+    );
+    let clear = channel_chat_updated(None);
+    assert_eq!(
+        encode_canonical_body(&clear).unwrap(),
+        vector("channel_chat_clear")
+    );
+    assert_eq!(
+        decode_canonical_body::<RoomChannelUpdatedAction>(&encode_canonical_body(&clear).unwrap())
+            .unwrap()
+            .ext
+            .chat,
+        Some(None)
+    );
+}
+
+#[test]
+fn an_update_with_only_the_chat_is_not_empty() {
+    let set = channel_chat_updated(Some(RoomChannelId::from_bytes([2; 32])));
+    set.validate_shape().unwrap();
+    channel_chat_updated(None).validate_shape().unwrap();
+    assert!(RoomScopedControlAction::channel_updated(&set).is_ok());
+}
+
+#[test]
+fn a_chat_naming_the_zero_channel_is_invalid() {
+    let zero = channel_chat_updated(Some(RoomChannelId::from_bytes([0; 32])));
+    assert_eq!(
+        zero.validate_shape(),
+        Err(RoomScopedControlShapeError::ZeroIdentifier)
+    );
+    assert!(RoomScopedControlAction::channel_updated(&zero).is_err());
+}
+
+/// #214: an update without the field encodes exactly as it did before it.
+#[test]
+fn an_update_without_the_chat_keeps_its_bytes() {
+    let mut expected = vec![0x01, 0x01];
+    expected.extend(prefixed(b"lobby"));
+    expected.push(0x01);
+    expected.extend(prefixed(b"Rules:\nbe kind"));
+    expected.push(0x00);
+    assert_eq!(
+        encode_canonical_body(&channel_updated(Some("lobby"), Some("Rules:\nbe kind"))).unwrap(),
+        expected
+    );
+}
+
+/// #214: field 1 is odd, so a reader without it must refuse the update rather
+/// than fold a state it does not understand.
+#[test]
+fn a_reader_without_the_chat_field_refuses_the_update_as_unknown() {
+    #[derive(serde::Deserialize)]
+    #[allow(dead_code)]
+    struct OldUpdate {
+        version: WireVersion,
+        name: Option<RoomChannelName>,
+        topic: Option<RoomChannelTopic>,
+        icon: Option<Option<RoomIconId>>,
+        ext: hub_core::codec::OpaqueExtensions,
+    }
+    let encoded = vector("channel_chat_set");
+    let old: OldUpdate = postcard::from_bytes(&encoded).unwrap();
+    let entries: Vec<_> = old.ext.unknown.iter().collect();
+    // The region's only entry names field 1, which is odd.
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].0, 1);
+    let mut set = vec![1];
+    set.extend([2; 32]);
+    assert_eq!(entries[0].1, set.as_slice());
+    // The rule a reader applies to that region: the lowest unknown odd field
+    // is the critical one, so a reader that does not know field 1 refuses.
+    assert_eq!(
+        hub_core::codec::ExtensionRegion::unknown_critical(&old.ext),
+        Some(1)
+    );
+    // End to end: a second unknown odd field (3, empty) after the known one
+    // makes the whole update unknown to this build, not just to the test type.
+    let mut tampered = encoded;
+    assert_eq!(tampered[4], 0x23, "the chat vector's region length");
+    tampered[4] = 0x25;
+    tampered.extend([0x03, 0x00]);
+    assert!(matches!(
+        decode_canonical_body::<RoomChannelUpdatedAction>(&tampered),
+        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(3)))
+    ));
 }
 
 #[test]

@@ -38,6 +38,13 @@ enum Effect {
     Message(Box<admission::PreparedCopiedMessage>),
     Edit(Box<sibling_changes::PreparedCopiedEdit>),
     Reaction(Box<reactions::PreparedCopiedReaction>),
+    Pin {
+        target: DeliveryId,
+        pin_delivery_id: DeliveryId,
+        actor: AccountId,
+        pinned: bool,
+        changed_at_ms: u64,
+    },
     Delete(DmHistoryDelete),
     Read(u64),
     /// #182: a friend device's local share decision.
@@ -152,6 +159,22 @@ fn prepare_copied_history_with(
         }
         DecodedDmHistoryEntry::Delete(delete) => Effect::Delete(delete.clone()),
         DecodedDmHistoryEntry::Read(read) => Effect::Read(read.through_created_at_ms),
+        DecodedDmHistoryEntry::Pin(pin) => {
+            if (pin.actor != source.account && pin.actor != source.peer)
+                || pin.target == pin.pin_delivery_id
+            {
+                return Err(MessageArchiveStoreError::InvalidPlaintext);
+            }
+            Effect::Pin {
+                target: pin.target,
+                pin_delivery_id: pin.pin_delivery_id,
+                actor: pin.actor,
+                pinned: pin.pinned,
+                changed_at_ms: pin
+                    .changed_at_ms
+                    .min(source.admitted_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS)),
+            }
+        }
         DecodedDmHistoryEntry::ShareDecision(decision) => Effect::ShareDecision(decision.clone()),
     };
     Ok(PreparedCopiedHistory { source, effect })
@@ -182,6 +205,26 @@ pub(crate) fn apply_copied_history_in_write(
         ),
         Effect::Edit(effect) => sibling_changes::apply_copied_edit_in_write(write, effect)?,
         Effect::Reaction(effect) => reactions::apply_copied_reaction_in_write(write, effect)?,
+        Effect::Pin {
+            target,
+            pin_delivery_id,
+            actor,
+            pinned,
+            changed_at_ms,
+        } => {
+            super::pins::apply_pin_in_write(
+                write,
+                source.account,
+                source.peer,
+                super::pins::ArchivedPin {
+                    target: *target,
+                    pinned: *pinned,
+                    changed_at_ms: *changed_at_ms,
+                    pin_delivery_id: *pin_delivery_id,
+                    actor: *actor,
+                },
+            )? == super::pins::PinOutcome::Applied
+        }
         Effect::Delete(body) => {
             let (changed, was_cancelled) = store
                 .message_archive()

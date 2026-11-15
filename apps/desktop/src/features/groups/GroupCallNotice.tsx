@@ -6,6 +6,7 @@ import { useNavigate } from "react-router";
 import { Phone, PhoneOff } from "lucide-react";
 import { windowAttention } from "../../app/notifications/windowAttention";
 import { createOsNotifier } from "../../app/notifications/osNotifier";
+import { chatLockCopy } from "../lock/lockCopy";
 import { createAndroidOsNotifier } from "../../mobile/androidNotifications";
 import { createDmCallRinger, incomingCallToast } from "../messages/calls/dmCallAlerts";
 import { dmCallStore } from "../messages/calls/dmCallStore";
@@ -49,7 +50,7 @@ export function GroupCallNotice({ accountId }: { accountId: string }) {
   }), []);
   const notified = useRef(new Map<string, boolean>());
   const notifier = useMemo(() => isMobileRuntime()
-    ? createAndroidOsNotifier() : createOsNotifier(), []);
+    ? createAndroidOsNotifier() : createOsNotifier(chatLockCopy), []);
   const deadline = group ? data.calls[group.groupId]?.ringUntilMs : null;
   const video = group !== null && data.calls[group.groupId]?.video === true;
   useEffect(() => {

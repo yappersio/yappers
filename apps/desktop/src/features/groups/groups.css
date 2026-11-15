@@ -13,7 +13,14 @@
      the search, then the rows. In the Messages drawer the rows are nav items under the drawer's own
      insets; on the phone they are its list rows. */
   .group-chat-list { display: grid; gap: var(--hub-space-2); padding: var(--hub-space-2) var(--hub-space-2) var(--hub-space-4); min-inline-size: 0; }
-  .group-list-toolbar { display: flex; align-items: center; gap: var(--hub-space-1); min-block-size: var(--hub-control-sm); padding-inline: var(--hub-space-2); }
+  /* #173: a header action with an unread badge keeps its glyph readable; the badge sits outside
+   the button's corner instead of over the icon. */
+.group-list-toolbar .hub-scope-icon-button > .hub-part-badge {
+  inset-block-start: calc(-1 * var(--hub-space-2));
+  inset-inline-end: calc(-1 * var(--hub-space-2));
+}
+
+.group-list-toolbar { display: flex; align-items: center; gap: var(--hub-space-1); min-block-size: var(--hub-control-sm); padding-inline: var(--hub-space-2); }
   .chat-list-title { flex: 1; min-inline-size: 0; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--hub-text-tertiary); }
   /* The archive toggle swaps the list in this same box: the new view fades in on the compositor
      (instant when motion is reduced, the tokens being 0 then). */
@@ -262,4 +269,23 @@
   .group-settings { display: grid; gap: var(--hub-space-4); }
   .group-settings-identity { display: flex; align-items: center; gap: var(--hub-space-4); }
   .group-settings-rules { display: grid; gap: var(--hub-space-3); padding-block-end: var(--hub-space-4); }
+}
+
+@layer hub.features {
+  /* #173: the Locked view's two settings rows: words left, control right, in every look. */
+  .chat-lock-settings { display: grid; inline-size: 34ch; max-inline-size: 100%; gap: var(--hub-space-3); padding-block: var(--hub-space-2); }
+  .chat-lock-setting-row { display: flex; align-items: center; justify-content: space-between; gap: var(--hub-space-3); min-block-size: var(--hub-control-sm); }
+  .chat-lock-setting-copy { display: flex; flex: 1; align-items: center; gap: var(--hub-space-2); min-inline-size: 0; color: var(--hub-text-primary);
+    font: var(--hub-type-body); font-stretch: var(--hub-type-body-stretch); letter-spacing: var(--hub-type-body-tracking); }
+  .chat-lock-setting-control { display: flex; align-items: center; gap: var(--hub-space-2); flex: none; }
+  .chat-lock-setting-row > .hub-scope-switch.hub-part-root { inline-size: auto; flex: none; }
+}
+
+@layer hub.mobile-skins {
+  /* #173: in the Locked chats settings the switch is the row's control, not a full-width
+     settings row of its own; on a phone the shell's switch rule would otherwise squeeze the
+     words to one character per line. */
+  :root[data-mobile-runtime] .chat-lock-setting-row > .hub-scope-switch.hub-part-root {
+    inline-size: auto;
+  }
 }

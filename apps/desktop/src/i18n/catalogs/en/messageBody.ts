@@ -5,6 +5,8 @@ import { commandErrorMessage } from "../../commandErrors";
  * links and previews.
  */
 export const messageBodyMessages = {
+  unknownChannelChip: "#unknown-channel",
+  unknownChannelLabel: "A channel you can't see",
   markup: {
     spoilerHidden: "Spoiler, hidden. Press to reveal.",
     codeLabel: (language: string | null) => (language === null ? "Code" : `Code, ${language}`),

@@ -8,16 +8,13 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 import { registerShortcut } from "../../app/shell/shortcuts";
 import { layerStack, returnFocus } from "../../shared/ui/overlay/layerStack";
 import { appLockStore, type AppLockPhase } from "./appLockStore";
-import { createIdleTimer } from "./idleTimer";
+import { ACTIVITY_EVENTS, createIdleTimer } from "./idleTimer";
 import { runAnswerAfterUnlock } from "./lockedCalls";
 import { answerAfterUnlock, answerRingNow, liveNow, subscribeLive } from "./lockCallRuntime";
 import { isLive } from "./lockedCalls";
 import { closeLayersWhileLocked, coverApp, LOCK_ROOT_ID } from "./lockDom";
 import { useLockPreferences } from "./lockPreferences";
 import { lockByHand, lockNow } from "./lockRuntime";
-
-/** The input that keeps the app awake: any of these in the window restarts the idle period. */
-const ACTIVITY_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"] as const;
 
 /** Whether `element` is one of the app's own (not the body, not the lock screen's). */
 function isAppElement(element: unknown): element is HTMLElement {

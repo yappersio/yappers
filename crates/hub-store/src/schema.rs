@@ -418,6 +418,12 @@ pub(crate) const MESSAGE_ARCHIVE_CURSORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_cursors");
 pub(crate) const MESSAGE_ARCHIVE_REACTIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_reactions");
+// #142: one pin register row per (account, peer, target), and the pinned
+// targets by change time for the newest-first page.
+pub(crate) const MESSAGE_ARCHIVE_DM_PINS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_dm_pins");
+pub(crate) const MESSAGE_ARCHIVE_DM_PINNED_BY_TIME: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_dm_pinned_by_time");
 pub(crate) const MESSAGE_ARCHIVE_EDITS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_edits");
 pub(crate) const MESSAGE_ARCHIVE_TOMBSTONES: TableDefinition<&[u8], &[u8]> =
@@ -575,3 +581,10 @@ pub(crate) const DM_FILE_REFERENCES: TableDefinition<&[u8], &[u8]> =
 
 pub(crate) const CONTENT_PIN_RECONCILIATION: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("content_pin_reconciliation");
+
+// #173: the device-local chat lock (`crate::chat_locks`). A row is the account, the target's
+// kind (1 DM, 2 room) and its id, holding when it was locked; the settings row is the account's
+// hidden-entry flag and salted secret-code hash. Never synced, backed up or exported.
+pub(crate) const CHAT_LOCKS: TableDefinition<&[u8], u64> = TableDefinition::new("chat_locks");
+pub(crate) const CHAT_LOCK_SETTINGS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("chat_lock_settings");

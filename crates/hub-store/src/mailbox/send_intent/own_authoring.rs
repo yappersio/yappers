@@ -177,6 +177,7 @@ fn prepare_draft(
         | MessageArchiveHistoryEntry::Delete { history_seq, .. }
         | MessageArchiveHistoryEntry::Reaction { history_seq, .. }
         | MessageArchiveHistoryEntry::Read { history_seq, .. }
+        | MessageArchiveHistoryEntry::Pin { history_seq, .. }
         | MessageArchiveHistoryEntry::ShareDecision { history_seq, .. } => *history_seq,
     };
     if sequence != intent.history_seq {
@@ -209,6 +210,7 @@ fn prepare_draft(
         MessageArchiveHistoryEntry::Reaction { reaction, .. } => reaction.target(),
         MessageArchiveHistoryEntry::Read { .. }
         | MessageArchiveHistoryEntry::ShareDecision { .. } => intent.delivery_id,
+        MessageArchiveHistoryEntry::Pin { target, .. } => *target,
     };
     CompactSend::own_history(
         &composed.packet,

@@ -5,6 +5,7 @@ import { Ban, ChevronRight } from "lucide-react";
 import { useI18n } from "../../i18n/I18nProvider";
 import { DeadhandGroups } from "../deadhand/DeadhandGroups";
 import { AppPasswordGroups } from "../lock/AppPasswordGroups";
+import { ChatLockResetGroup } from "../chatLock/ChatLockResetGroup";
 import { SettingsLinkPreviewsGroup } from "./SettingsLinkPreviewsGroup";
 import { SettingsPage } from "./SettingsPage";
 import { SettingsAccountBackupGroup } from "./SettingsAccountBackupGroup";
@@ -35,6 +36,7 @@ export function SettingsPrivacySection({ accountId, onOpenBlocked }: { accountId
       <SettingsFriendRequestsGroup />
       <SettingsLinkPreviewsGroup accountId={accountId} />
       <AppPasswordGroups />
+      <ChatLockResetGroup />
       <SettingsAccountBackupGroup accountId={accountId} />
       <DeadhandGroups />
     </SettingsPage>

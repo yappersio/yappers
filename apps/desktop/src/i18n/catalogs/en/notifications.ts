@@ -23,6 +23,10 @@ export const notificationsMessages = {
   mobileHiddenBody: "You have new activity in Yappers.",
   mobileSilentChannelName: "Silent messages and friend requests",
   mobileCallChannelName: "Incoming calls",
+  mobileTransferChannel: "File transfers",
+  mobileTransferTitle: "Transferring files",
+  mobileTransferBody: (count: string): string =>
+    count === "1" ? "1 transfer in progress" : `${count} transfers in progress`,
   backgroundConnection: "Stay connected in the background",
   backgroundConnectionDescription: "Faster delivery while Yappers is in the background. Keeps a notification showing and uses more battery.",
   batteryOptimized: "Android may stop Yappers in the background to save battery.",

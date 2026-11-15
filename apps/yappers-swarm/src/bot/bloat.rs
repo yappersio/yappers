@@ -101,7 +101,7 @@ async fn send(bot: &Bot, args: &Value) -> CmdResult {
     if !has_files {
         let sent = to_json(
             &bot.state
-                .scoped_send_text_for_request(space, channel, text, reply_to, mentions, None)
+                .scoped_send_text_for_request(space, channel, text, reply_to, mentions, None, None)
                 .await?,
         )?;
         return Ok(json!({
@@ -133,6 +133,7 @@ async fn send(bot: &Bot, args: &Value) -> CmdResult {
                 Some(text),
                 reply_to,
                 mentions,
+                None,
                 selection,
             )
             .await;

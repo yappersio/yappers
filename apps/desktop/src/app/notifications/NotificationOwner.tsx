@@ -21,6 +21,7 @@ import { useLocation } from "react-router";
 import { isTauri } from "@tauri-apps/api/core";
 
 import { followAppLock } from "../../bridge/appLockBridge";
+import { chatLockRouteChanged, startChatLockRuntime } from "../../features/chatLock/chatLockRuntime";
 import { followNotificationClicks } from "../../bridge/notificationBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { parseNoticeTarget } from "./noticeTarget";
@@ -46,9 +47,11 @@ import type { MessageCatalog } from "../../i18n/types";
 
 /** The wording Rust fills while the webview is paused (#3), as templates. */
 function backgroundCopy(
-  toast: MessageCatalog["notifications"]["toast"],
+  notifications: MessageCatalog["notifications"],
   calls: MessageCatalog["calls"],
+  chatLock: MessageCatalog["chatLock"],
 ): BackgroundCopy {
+  const { toast } = notifications;
   return {
     newMessage: toast.newMessage,
     newMention: toast.newMention,
@@ -65,21 +68,38 @@ function backgroundCopy(
     callBody: calls.notificationBody,
     lockedTitle: toast.lockedTitle,
     lockedBody: toast.lockedBody,
+    noticeOne: chatLock.noticeOne,
+    noticeMany: chatLock.noticeMany,
     untitledGroup: toast.untitledGroup,
+    transferChannel: notifications.mobileTransferChannel,
+    transferTitle: notifications.mobileTransferTitle,
+    transferBody: notifications.mobileTransferBody("{count}"),
   };
 }
 
 export function NotificationOwner({ accountId }: { accountId: string }) {
   const { messages } = useI18n();
   const { pathname } = useLocation();
-  const latest = useRef({ copy: messages.notifications.toast, pathname, accountId });
-  latest.current = { copy: messages.notifications.toast, pathname, accountId };
+  const latest = useRef({
+    copy: messages.notifications.toast,
+    chatLock: messages.chatLock,
+    pathname,
+    accountId,
+  });
+  latest.current = {
+    copy: messages.notifications.toast,
+    chatLock: messages.chatLock,
+    pathname,
+    accountId,
+  };
   const locked = useRef(true);
   const openTarget = useNoticeTargetOpener(accountId, locked);
   const mobileCopy = useRef(messages.notifications);
   mobileCopy.current = messages.notifications;
   const callCopy = useRef(messages.calls);
   callCopy.current = messages.calls;
+  const chatLockCopy = useRef(messages.chatLock);
+  chatLockCopy.current = messages.chatLock;
   const openTargetRef = useRef(openTarget);
   openTargetRef.current = openTarget;
 
@@ -99,6 +119,7 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
           return () => document.removeEventListener("visibilitychange", onVisibility);
         },
         copy: () => latest.current.copy,
+        chatLockCopy: () => latest.current.chatLock,
       }),
     [],
   );
@@ -152,6 +173,9 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
       }),
     [],
   );
+
+  useEffect(() => startChatLockRuntime(accountId), [accountId]);
+  useEffect(() => chatLockRouteChanged(pathname), [pathname]);
 
   useEffect(
     () =>
@@ -229,7 +253,7 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
         channelName: mobileCopy.current.mobileChannelName,
         silentChannelName: mobileCopy.current.mobileSilentChannelName,
         callChannelName: mobileCopy.current.mobileCallChannelName,
-        background: backgroundCopy(mobileCopy.current.toast, callCopy.current),
+        background: backgroundCopy(mobileCopy.current, callCopy.current, chatLockCopy.current),
       }),
       (target) => openTargetRef.current(target),
     );

@@ -17,7 +17,7 @@ import {
   type SystemNotificationRequest,
 } from "../../bridge/notificationBridge";
 import { encodeNoticeTarget } from "./noticeTarget";
-import type { Notice } from "./notificationText";
+import type { ChatLockNoticeCopy, Notice } from "./notificationText";
 import { logSuppressed } from "./notificationGateLog";
 
 /** The functions the notifier uses; tests pass fakes. */
@@ -37,7 +37,15 @@ const nativeApi: NotificationApi = {
   sendNotification: showSystemNotification,
 };
 
-export function createOsNotifier(api: NotificationApi = nativeApi): OsNotifier {
+/**
+ * The desktop notifier. `chatLockCopy` gives the reader's two content-free words; every notice
+ * carries them, so the host can rewrite a locked chat's toast even when the page did not know
+ * the chat is locked.
+ */
+export function createOsNotifier(
+  chatLockCopy: () => ChatLockNoticeCopy,
+  api: NotificationApi = nativeApi,
+): OsNotifier {
   let permission: Promise<boolean> | null = null;
 
   /** Whether notifications are allowed; a refusal or a failure is asked again next time. */
@@ -67,6 +75,7 @@ export function createOsNotifier(api: NotificationApi = nativeApi): OsNotifier {
           body: notice.body,
           target: notice.target === undefined ? null : encodeNoticeTarget(notice.target),
           ...(notice.history ? { history: notice.history } : {}),
+          copy: chatLockCopy(),
         };
         try {
           void Promise.resolve(api.sendNotification(request)).catch(() => undefined);

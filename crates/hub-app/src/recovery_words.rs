@@ -73,6 +73,7 @@ impl HubApp {
         &self,
         password: Option<Zeroizing<String>>,
         now_ms: u64,
+        presence_reason: &str,
         host_confirmation: F,
     ) -> Result<RecoveryWords, RecoveryWordsError>
     where
@@ -97,15 +98,24 @@ impl HubApp {
 
         // The host's prompt may wait on the person: it runs before the password lock. A
         // password set meanwhile is still required below.
-        if !self.app_password_status()?.password_set()
-            && !hub_crypto::vault::recovery_user_presence()
+        if !self.app_password_status()?.password_set() {
+            match hub_crypto::vault::user_presence(presence_reason)
                 .await
                 .map_err(|_| RootUnavailable)?
-        {
-            match host_confirmation().await {
-                HostConfirmation::Confirmed => {}
-                HostConfirmation::Declined => return Err(RecoveryWordsError::ConfirmationRequired),
-                HostConfirmation::Unavailable => return Err(RecoveryWordsError::PasswordRequired),
+            {
+                hub_crypto::vault::UserPresence::Verified => {}
+                hub_crypto::vault::UserPresence::Cancelled => {
+                    return Err(RecoveryWordsError::ConfirmationRequired);
+                }
+                hub_crypto::vault::UserPresence::Unavailable => match host_confirmation().await {
+                    HostConfirmation::Confirmed => {}
+                    HostConfirmation::Declined => {
+                        return Err(RecoveryWordsError::ConfirmationRequired);
+                    }
+                    HostConfirmation::Unavailable => {
+                        return Err(RecoveryWordsError::PasswordRequired);
+                    }
+                },
             }
         }
         // Serializes password changes with this check and open, without taking any UI/network lock.

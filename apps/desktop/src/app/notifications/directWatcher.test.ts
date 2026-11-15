@@ -7,6 +7,8 @@ import { conversationKey } from "../../features/messages/conversationStore";
 import { NOW, conversationScope, createHarness, type Harness } from "./notificationHarness";
 import { ALICE, BOB, ME, contact, directMessage } from "./notificationFixtures";
 import { CATCH_UP_LAG_MS, createAwayWindows } from "./awayNews";
+import { chatLockStore } from "../../features/chatLock/chatLockStore";
+import { enCatalog } from "../../i18n/catalogs/en";
 
 /** A message the friend sent that this device admitted after the run started. */
 function newMessage(seq: number, text = "hi", overrides: Partial<ConversationMessageSnapshot> = {}) {
@@ -25,6 +27,26 @@ async function arrive(
 }
 
 describe("a direct message", () => {
+  it("keeps a locked chat's notice content-free while the Locked view is open", async () => {
+    const harness = createHarness();
+    await harness.start();
+    harness.world.focused = false;
+    chatLockStore.getState().applyStatus({
+      canLock: true, deviceAuth: true, appPassword: false, entryVisible: true,
+      entryUnread: null, codeSet: false, locked: [`dm:${ALICE}`], sessionOpen: true, seq: 10,
+    });
+    await arrive(harness, [newMessage(5, "MARKER secret")]);
+    const shown = harness.notifier.show.mock.calls.at(-1)?.[0];
+    expect(shown?.title).not.toBe("Alice");
+    expect(shown?.body).toBe(enCatalog.chatLock.noticeOne);
+    expect(JSON.stringify(shown)).not.toContain("MARKER");
+    chatLockStore.getState().applyStatus({
+      canLock: true, deviceAuth: true, appPassword: false, entryVisible: false,
+      entryUnread: null, codeSet: false, locked: [], sessionOpen: false, seq: 11,
+    });
+    harness.engine.stop();
+  });
+
   it("notes quiet away news for a push-hint tap to open (m12)", async () => {
     const awayArrival = vi.fn();
     const harness = createHarness({ awayNews: () => true, awayArrival });

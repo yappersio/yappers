@@ -135,7 +135,7 @@ describe("the conversation a notification names", () => {
 async function withSystemNotifier() {
   const harness = createHarness({ contacts: [friend(ALICE, "Alice")] });
   const sent: SystemNotificationRequest[] = [];
-  const notifier = createOsNotifier({
+  const notifier = createOsNotifier(() => ({ noticeOne: "New message", noticeMany: "{count} new messages" }), {
     isPermissionGranted: () => Promise.resolve(true),
     requestPermission: () => Promise.resolve("granted"),
     sendNotification: (request) => {
@@ -245,6 +245,7 @@ describe("a click on the notification the desktop showed", () => {
       title: "Yappers",
       body: "You have new activity. Unlock Yappers to see it.",
       target: null,
+      copy: { noticeOne: "New message", noticeMany: "{count} new messages" },
     });
     stop();
   });

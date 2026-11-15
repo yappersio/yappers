@@ -68,6 +68,22 @@ pub(crate) struct NoticeCopy {
     call_body: String,
     locked_title: String,
     locked_body: String,
+    /// The Android `dataSync` notice while files cross in the background.
+    transfer_channel: String,
+    transfer_title: String,
+    /// `{count}` transfers running.
+    transfer_body: String,
+    /// #173: the content-free notice of a locked chat, one message or several.
+    notice_one: String,
+    notice_many: String,
+}
+
+/// #173: the localized words a locked chat's content-free notice uses.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ChatLockNoticeCopy {
+    pub notice_one: String,
+    pub notice_many: String,
 }
 
 /// What the device knows of a Space or a group: its name, its channels' names, whether it is a
@@ -274,6 +290,27 @@ pub(crate) fn wake_interests(policy: &Policy) -> WakeInterests {
 
 fn policy() -> Option<Arc<Policy>> {
     POLICY.lock_unpoisoned().clone()
+}
+
+/// The words of Android's `dataSync` notice for `count` running transfers.
+pub(crate) struct TransferNotice {
+    pub channel: String,
+    pub title: String,
+    pub body: String,
+}
+
+/// The Android transfer notice's wording; none until the webview pushed its policy.
+pub(crate) fn transfer_notice(count: usize) -> Option<TransferNotice> {
+    Some(transfer_notice_for(policy()?.as_ref(), count))
+}
+
+fn transfer_notice_for(policy: &Policy, count: usize) -> TransferNotice {
+    let copy = &policy.copy;
+    TransferNotice {
+        channel: copy.transfer_channel.clone(),
+        title: copy.transfer_title.clone(),
+        body: render(&copy.transfer_body, &[("count", &count.to_string())]),
+    }
 }
 
 /// The caller's name a call notice or call screen may show: only while the user's setting
@@ -508,6 +545,20 @@ fn locked_notice(policy: &Policy) -> Notice {
     }
 }
 
+/// #173: the fixed notice a chat-locked conversation shows, whatever the session's state. `target`
+/// is kept only when the Locked chats entry is visible, so a hidden entry leaves nothing to open.
+pub(crate) fn chat_locked_notice(policy: &Policy, target: Option<String>, count: u32) -> Notice {
+    Notice {
+        title: policy.copy.locked_title.clone(),
+        body: if count <= 1 {
+            policy.copy.notice_one.clone()
+        } else {
+            render(&policy.copy.notice_many, &[("count", &count.to_string())])
+        },
+        target,
+    }
+}
+
 fn direct_target(peer: &str) -> String {
     serde_json::json!({ "kind": "direct", "peerAccountId": peer }).to_string()
 }
@@ -705,8 +756,8 @@ mod watcher {
 
     use super::{
         ChannelMessage, PAGE_MESSAGES, call_notice, channel_level, channel_notice, channel_subject,
-        count_told, direct_message_open, direct_notice, direct_open, first_tell, level_admits,
-        news_from, policy, shown_caller, summarized,
+        chat_locked_notice, count_told, direct_message_open, direct_notice, direct_open,
+        first_tell, level_admits, news_from, policy, shown_caller, summarized,
     };
     use crate::{
         android_background,
@@ -818,7 +869,18 @@ mod watcher {
         }
         let count = count_told(&key, fresh);
         tracing::info!(count, "background notice: direct message posted");
-        let notice = direct_notice(&policy, peer, text, locked(app));
+        let app_locked = locked(app);
+        let chat_locked = crate::state::parse_chat_key(&format!("dm:{peer}"))
+            .is_some_and(|target| state.chat_lock_is_locked(target));
+        let notice = if chat_locked {
+            chat_locked_notice(
+                &policy,
+                (!app_locked && !state.chat_lock_entry_hidden()).then(|| direct_target(peer)),
+                count,
+            )
+        } else {
+            direct_notice(&policy, peer, text, app_locked)
+        };
         android_background::notify(account, &summarized(&policy, notice, count));
     }
 
@@ -836,6 +898,8 @@ mod watcher {
             return;
         };
         let state = app.state::<DesktopState>();
+        let chat_locked = crate::state::parse_chat_key(&format!("group:{space}"))
+            .is_some_and(|target| state.chat_lock_is_locked(target));
         let Ok(page) = state
             .scoped_channel_messages(space.to_owned(), channel.to_owned(), None, PAGE_MESSAGES)
             .await
@@ -844,12 +908,25 @@ mod watcher {
         };
         let views = page.notice_views();
         let key = format!("{space}/{channel}");
-        let Some((newest, subject, mention)) =
-            channel_subject(&views, account, news_from(&key, since), &policy.own_names)
-        else {
+        let from = news_from(&key, since);
+        let subject = if chat_locked {
+            // A locked page carries no content, but its author and receive time stay: the
+            // content-free notice still tells of news, never what it is.
+            views
+                .iter()
+                .filter(|view| {
+                    view.author_account_id != account
+                        && !view.blocked_author
+                        && view.received_at_ms >= from
+                })
+                .max_by_key(|view| view.received_at_ms)
+                .map(|view| (view.received_at_ms, view, false))
+        } else {
+            channel_subject(&views, account, from, &policy.own_names)
+        };
+        let Some((newest, subject, mention)) = subject else {
             return;
         };
-        let from = news_from(&key, since);
         let fresh = views
             .iter()
             .filter(|view| {
@@ -863,15 +940,24 @@ mod watcher {
             return;
         }
         let count = count_told(&key, fresh);
-        let message = ChannelMessage {
-            sender: policy
-                .contacts
-                .get(subject.author_account_id)
-                .map(String::as_str),
-            text: subject.text,
-            mention,
+        let app_locked = locked(app);
+        let notice = if chat_locked {
+            let target = (!app_locked && !state.chat_lock_entry_hidden()).then(|| {
+                serde_json::json!({ "kind": "channel", "spaceId": space, "channelId": channel })
+                    .to_string()
+            });
+            chat_locked_notice(&policy, target, count)
+        } else {
+            let message = ChannelMessage {
+                sender: policy
+                    .contacts
+                    .get(subject.author_account_id)
+                    .map(String::as_str),
+                text: subject.text,
+                mention,
+            };
+            channel_notice(&policy, space, channel, &message, app_locked)
         };
-        let notice = channel_notice(&policy, space, channel, &message, locked(app));
         tracing::info!(mention, count, "background notice: channel message posted");
         android_background::notify(account, &summarized(&policy, notice, count));
     }

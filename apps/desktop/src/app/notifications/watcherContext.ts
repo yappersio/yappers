@@ -15,7 +15,7 @@ import type {
   NotificationPreferencesStore,
 } from "./notificationPreferences";
 import type { NotificationSounds } from "./notificationSounds";
-import type { Notice, NotificationCopy } from "./notificationText";
+import type { ChatLockNoticeCopy, Notice, NotificationCopy } from "./notificationText";
 import type { NoticeTarget } from "./noticeTarget";
 import type { OpenConversation } from "./openConversation";
 import type { OsNotifier } from "./osNotifier";
@@ -35,6 +35,8 @@ export interface NotificationEnvironment {
   onWindowShown(handler: () => void): () => void;
   /** The wording of the current language. */
   copy(): NotificationCopy;
+  /** #173: the locked-chat notice words, when the UI has them. */
+  chatLockCopy?(): ChatLockNoticeCopy;
 }
 
 export interface NotificationEngineDeps {

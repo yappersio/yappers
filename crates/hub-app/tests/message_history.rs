@@ -209,6 +209,19 @@ impl Fixture {
         marker: u8,
         now_ms: u64,
     ) -> hub_core::ids::PacketId {
+        self.try_receive_from(sender, content_type, payload, marker, now_ms)
+            .await
+            .unwrap()
+    }
+
+    async fn try_receive_from(
+        &self,
+        sender: &LocalAccount,
+        content_type: &str,
+        payload: &[u8],
+        marker: u8,
+        now_ms: u64,
+    ) -> Result<hub_core::ids::PacketId, hub_app::FriendPacketIngressError> {
         let packet = encrypt_packet(
             &sender.device,
             &sender.manifest,
@@ -246,8 +259,7 @@ impl Fixture {
         )
         .unwrap()
         .receive_with_finalized_authority(live.peer(), body, &evidence)
-        .unwrap();
-        packet_id
+        .map(|_| packet_id)
     }
 }
 
@@ -367,6 +379,8 @@ mod attachments;
 mod content;
 #[path = "message_history/paging.rs"]
 mod paging;
+#[path = "message_history/pins.rs"]
+mod pins;
 #[path = "message_history/reactions.rs"]
 mod reactions;
 #[path = "message_history/replay.rs"]

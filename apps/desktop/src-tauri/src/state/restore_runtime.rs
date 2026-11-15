@@ -223,6 +223,16 @@ mod tests {
             assert!(matches!(*state.account.lock().unwrap(), StartupAccount::Ready(current) if current == identity));
             assert!(state.restore_owner.lock().unwrap().is_none());
             assert_eq!(state.network.lock().await.running_identity(), Some(identity));
+            assert!(
+                state
+                    .app
+                    .store()
+                    .hub_cards()
+                    .local_route_for_authority_refresh(identity.account_id())
+                    .unwrap()
+                    .is_some(),
+                "a locally handed-off account still publishes its route"
+            );
             let status = state.app.account_restore_status().unwrap().unwrap();
             assert_ne!(status.phase, AccountRestorePhase::Ready);
             let AccountSnapshot::Ready(ready) = state.snapshot().unwrap().account else { panic!("local account must be usable"); };

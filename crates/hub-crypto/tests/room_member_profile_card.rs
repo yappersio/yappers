@@ -1,9 +1,14 @@
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
+    domain::ProfileDisplayName,
+    domains::{SignatureDomain, signature_preimage},
     governance::GovernanceRefs,
     ids::{AccountId, IrohEndpointId, ManifestId, RoomId},
     manifest::{ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody},
-    room_member_profile_card::RoomMemberProfileCard,
+    room_member_profile_card::{
+        MemberCardExt, MemberInvite, MemberPhoto, RoomMemberProfileCard,
+        RoomMemberProfileCardUnsigned,
+    },
     wire::{Ed25519PublicKey, WireVersion},
 };
 use hub_crypto::{
@@ -57,6 +62,56 @@ fn named_manifest(author: &DeviceKeyBundle) -> DeviceManifest {
     }
 }
 
+/// #150: prints the card with its photo and its member invite, to append to
+/// `room-member-profile-card-vectors.txt` as the `invite.*` vector.
+#[test]
+#[ignore = "manual golden fixture regeneration"]
+fn print_member_invite_card_vector() {
+    let author = DeviceKeyBundle::generate(1, &mut FixedEntropy(5)).unwrap();
+    let photo = MemberPhoto::of(&vector("avatar_png")).unwrap();
+    let card = author
+        .sign_room_member_profile_card(RoomMemberProfileCardUnsigned {
+            version: WireVersion::new(),
+            room_id: RoomId::from_bytes([1; 32]),
+            account_id: AccountId::from_bytes([3; 32]),
+            manifest_id: ManifestId::from_bytes([4; 32]),
+            manifest_generation: 2,
+            signer_device_id: author.device_id(),
+            signer_device_generation: author.generation(),
+            signer_public_key: author.signing_key().public_key(),
+            profile_revision: 10,
+            display_name: ProfileDisplayName::new("Ada".to_owned()).unwrap(),
+            issued_at_ms: 1_790_000_000_000 + 90_000,
+            ext: MemberCardExt {
+                photo: Some(photo),
+                invite: Some(MemberInvite {
+                    sealed_at_ms: 1_790_000_100_000,
+                    code: [0x12; 16],
+                }),
+                ..MemberCardExt::default()
+            },
+        })
+        .unwrap();
+    let unsigned = encode_canonical_body(&card.unsigned).unwrap();
+    let signature = card.device_signature.as_bytes();
+    let hex = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    println!("invite.unsigned={}", hex(&unsigned));
+    println!(
+        "invite.preimage={}",
+        hex(&signature_preimage(SignatureDomain::RoomMemberProfileCard, &unsigned).unwrap())
+    );
+    println!("invite.signature={}", hex(signature));
+    println!(
+        "invite.signed={}",
+        hex(&encode_canonical_body(&card).unwrap())
+    );
+}
+
 #[test]
 fn room_member_profile_card_matches_independent_vectors() {
     let public_key = Ed25519PublicKey::from_bytes(vector("public_key").try_into().unwrap());
@@ -85,6 +140,46 @@ fn room_member_profile_card_matches_independent_vectors() {
         replayed.unsigned.room_id = RoomId::from_bytes([2; 32]);
         assert!(matches!(
             verify_room_member_profile_card(&replayed, &manifest),
+            Err(CryptoError::InvalidSignature)
+        ));
+    }
+}
+
+/// #150: the device signature covers the member invite; changing the code or
+/// its seal time breaks the signature.
+#[test]
+fn a_signed_member_card_covers_its_invite() {
+    let author = DeviceKeyBundle::generate(1, &mut FixedEntropy(5)).unwrap();
+    let manifest = named_manifest(&author);
+    let signed = author
+        .sign_room_member_profile_card(RoomMemberProfileCardUnsigned {
+            ext: MemberCardExt {
+                invite: Some(MemberInvite {
+                    sealed_at_ms: 1_790_000_100_000,
+                    code: [0x12; 16],
+                }),
+                ..MemberCardExt::default()
+            },
+            ..decode_canonical_body::<RoomMemberProfileCard>(&vector("invite.signed"))
+                .unwrap()
+                .unsigned
+        })
+        .unwrap();
+    verify_room_member_profile_card(&signed, &manifest).unwrap();
+    for changed in [
+        MemberInvite {
+            code: [0x13; 16],
+            ..signed.unsigned.ext.invite.unwrap()
+        },
+        MemberInvite {
+            sealed_at_ms: signed.unsigned.ext.invite.unwrap().sealed_at_ms + 1,
+            ..signed.unsigned.ext.invite.unwrap()
+        },
+    ] {
+        let mut forged = signed.clone();
+        forged.unsigned.ext.invite = Some(changed);
+        assert!(matches!(
+            verify_room_member_profile_card(&forged, &manifest),
             Err(CryptoError::InvalidSignature)
         ));
     }
