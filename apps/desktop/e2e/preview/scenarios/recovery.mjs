@@ -84,6 +84,8 @@ export const RECOVERY_SCENARIOS = [
         keys: { done: true },
         profile: { done: true },
         friends: { done: true },
+        blocks: { outcome: "failed" },
+        settings: { done: true, outcome: "skipped" },
       },
     },
   },

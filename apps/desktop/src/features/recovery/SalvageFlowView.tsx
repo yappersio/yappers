@@ -142,6 +142,10 @@ export function categoryState(
   const parts: string[] = [];
   if (category.key === "keys") parts.push(text.requiredLabel);
   const blocked = categoryBlockedReason(category, status, accountReady);
+  // The row is still on offer only until it is done or the job ends; after that its scan counts
+  // describe data it did not bring back.
+  const onOffer =
+    outcome === "skipped" && !category.done && status.state !== "completed";
   if (outcome === "imported") {
     parts.push(text.stateRecovered);
   } else if (outcome === "noted") {
@@ -153,7 +157,7 @@ export function categoryState(
   } else if (outcome === "skipped") {
     // A finished job leaves an unselected category behind; before that the row is still on offer.
     parts.push(
-      status.state === "completed"
+      category.done || status.state === "completed"
         ? text.stateNotImported
         : blocked === null
           ? text.stateAvailable
@@ -162,9 +166,11 @@ export function categoryState(
   } else {
     parts.push(text[OUTCOME_COPY[outcome]]);
   }
-  if (category.read > 0) parts.push(text.stateRead(formatNumber(category.read, localeTag, 0)));
-  if (category.damaged > 0) {
-    parts.push(text.stateDamaged(formatNumber(category.damaged, localeTag, 0)));
+  if (onOffer || outcome === "imported") {
+    if (category.read > 0) parts.push(text.stateRead(formatNumber(category.read, localeTag, 0)));
+    if (category.damaged > 0) {
+      parts.push(text.stateDamaged(formatNumber(category.damaged, localeTag, 0)));
+    }
   }
   if (category.skipped > 0) {
     parts.push(text.stateSkipped(formatNumber(category.skipped, localeTag, 0)));

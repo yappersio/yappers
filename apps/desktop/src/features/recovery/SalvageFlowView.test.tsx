@@ -300,6 +300,8 @@ describe("the recovery screen", () => {
     expect(html).not.toContain("Recovered");
     expect(html).toContain("Not recovered");
     expect(html).toContain("0 items recovered.");
+    expect(html).not.toContain("48,120 read");
+    expect(html).not.toContain("213 read");
   });
 
   it("words a noted category's code in Turkish too", () => {
@@ -321,6 +323,7 @@ describe("the recovery screen", () => {
     expect(html).toContain("Eski veritabanı okunamadı");
     expect(html).not.toContain("The old database");
     expect(html).not.toContain("Kurtarıldı");
+    expect(html).not.toContain("okundu");
   });
 
   it("keeps the finished screen without a Settings button before an account exists", () => {
@@ -366,58 +369,52 @@ describe("the recovery screen", () => {
 });
 
 describe("a category's state line", () => {
+  const text = {
+    requiredLabel: "Required",
+    stateAvailable: "Available",
+    stateRecovered: "Recovered",
+    stateNotImported: "Not recovered",
+    stateFailed: "Couldn't be recovered",
+    stateAnotherVersion: "Another version",
+    stateUnreadable: "Unreadable",
+    stateNotFound: "Not found",
+    noteAccountAlreadyRestored: "Already on this device",
+    noteDatabaseUnreadable: "The old database couldn't be read",
+    noteFileIndexUnreadable: "The old file list couldn't be read",
+    noteFileStoreMissing: "The old files are missing",
+    noteReissuedAfterDeviceChange: "Re-issued automatically",
+    stateRead: (count: string) => `${count} read`,
+    stateDamaged: (count: string) => `${count} damaged`,
+    stateSkipped: (count: string) => `${count} skipped`,
+    stateNeedsAccountKey: "Needs the account key",
+    stateNeedsOldDeviceKey: "Needs the old device key",
+    stateAfterAccountRestored: "After the account is restored",
+  } as Parameters<typeof categoryState>[3];
+  const units = {
+    byte: "B",
+    kibibyte: "KiB",
+    mebibyte: "MiB",
+    gibibyte: "GiB",
+    mebibytesPerSecond: "MiB/s",
+    day: "days",
+  };
+
+  function state(
+    row: SalvageCategory,
+    value: SalvageStatus = status(),
+  ): string {
+    return categoryState(row, value, true, text, "en", units);
+  }
+
   it("puts the required mark first and the counts after the state", () => {
-    const text = {
-      requiredLabel: "Required",
-      stateAvailable: "Available",
-      stateRecovered: "Recovered",
-      stateNotImported: "Not recovered",
-      stateFailed: "Couldn't be recovered",
-      stateAnotherVersion: "Another version",
-      stateUnreadable: "Unreadable",
-      stateNotFound: "Not found",
-      noteAccountAlreadyRestored: "Already on this device",
-      noteDatabaseUnreadable: "The old database couldn't be read",
-      noteFileIndexUnreadable: "The old file list couldn't be read",
-      noteFileStoreMissing: "The old files are missing",
-      noteReissuedAfterDeviceChange: "Re-issued automatically",
-      stateRead: (count: string) => `${count} read`,
-      stateDamaged: (count: string) => `${count} damaged`,
-      stateSkipped: (count: string) => `${count} skipped`,
-      stateNeedsAccountKey: "Needs the account key",
-      stateNeedsOldDeviceKey: "Needs the old device key",
-      stateAfterAccountRestored: "After the account is restored",
-    } as Parameters<typeof categoryState>[3];
-    const units = {
-      byte: "B",
-      kibibyte: "KiB",
-      mebibyte: "MiB",
-      gibibyte: "GiB",
-      mebibytesPerSecond: "MiB/s",
-      day: "days",
-    };
     expect(
-      categoryState(
-        category({ key: "keys", read: 1, damaged: 2, skipped: 3, bytes: 2048 }),
-        status(),
-        true,
-        text,
-        "en",
-        units,
-      ),
+      state(category({ key: "keys", read: 1, damaged: 2, skipped: 3, bytes: 2048 })),
     ).toBe("Required · Available · 1 read · 2 damaged · 3 skipped · 2 KiB");
     expect(
-      categoryState(
-        category({ key: "keys", done: true, outcome: "imported", read: 1 }),
-        status(),
-        true,
-        text,
-        "en",
-        units,
-      ),
+      state(category({ key: "keys", done: true, outcome: "imported", read: 1 })),
     ).toBe("Required · Recovered · 1 read");
     expect(
-      categoryState(
+      state(
         category({
           key: "settings",
           done: true,
@@ -425,32 +422,41 @@ describe("a category's state line", () => {
           noteCode: "file_index_unreadable",
           read: 4,
         }),
-        status(),
-        true,
-        text,
-        "en",
-        units,
       ),
-    ).toBe("The old file list couldn't be read · 4 read");
+    ).toBe("The old file list couldn't be read");
+    expect(state(category({ outcome: "failed" }), status({ state: "failed" }))).toBe(
+      "Couldn't be recovered",
+    );
+    expect(state(category({ outcome: "skipped" }), status({ state: "completed" }))).toBe(
+      "Not recovered",
+    );
+  });
+
+  it("keeps the import's own skipped count on a noted row", () => {
     expect(
-      categoryState(
-        category({ outcome: "failed" }),
-        status({ state: "failed" }),
-        true,
-        text,
-        "en",
-        units,
-      ),
-    ).toBe("Couldn't be recovered · 2 read");
-    expect(
-      categoryState(
-        category({ outcome: "skipped" }),
+      state(
+        category({
+          key: "dm_history",
+          done: true,
+          outcome: "noted",
+          noteCode: "database_unreadable",
+          read: 48_120,
+          skipped: 3,
+        }),
         status({ state: "completed" }),
-        true,
-        text,
-        "en",
-        units,
       ),
-    ).toBe("Not recovered · 2 read");
+    ).toBe("The old database couldn't be read · 3 skipped");
+  });
+
+  it("calls a finished skipped row not recovered even when the job failed", () => {
+    expect(
+      state(category({ done: true, outcome: "skipped" }), status({ state: "failed" })),
+    ).toBe("Not recovered");
+    expect(
+      state(
+        category({ done: false, outcome: "skipped", read: 0 }),
+        status({ state: "failed" }),
+      ),
+    ).toBe("Available");
   });
 });
