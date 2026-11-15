@@ -240,6 +240,28 @@ mod isolation_tests {
         assert_eq!(fixture_plan(&smoke, 19).accounts.len(), 2);
     }
     #[test]
+    fn ownership_and_recovery_fixtures_have_the_accounts_their_probes_need() {
+        let full = crate::orch::plan::generate(&crate::config::Config::default());
+        let ownership = fixture_plan(&full, 34);
+        assert_eq!(ownership.accounts.len(), 3);
+        assert!(
+            ownership
+                .accounts
+                .iter()
+                .all(|account| account.devices.len() == 1)
+        );
+        let recovery = fixture_plan(&full, 35);
+        assert_eq!(recovery.accounts.len(), 5);
+        assert!(
+            recovery
+                .accounts
+                .iter()
+                .all(|account| account.devices.len() == 1)
+        );
+        assert_eq!(recovery.friendships.len(), 10);
+    }
+
+    #[test]
     fn offline_signup_starts_two_single_devices_with_a_deferred_friendship() {
         let base = crate::orch::plan::generate(&crate::config::Config::default());
         let plan = fixture_plan(&base, 30);
