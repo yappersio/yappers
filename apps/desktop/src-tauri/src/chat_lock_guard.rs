@@ -925,6 +925,30 @@ pub(crate) const FREE: &[&str] = &[
     "voice_devices_changed",
 ];
 
+/// The guard's whole decision for one command, so a test can run a command through it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Decision {
+    Refused,
+    Pass,
+}
+
+/// Whether `command` with `payload` may run now.
+pub(crate) fn before_command(
+    state: &DesktopState,
+    command: &str,
+    payload: &InvokeBody,
+) -> Decision {
+    if let Some(spec) = TARGETS
+        .iter()
+        .find(|(name, _)| *name == command)
+        .map(|(_, spec)| spec)
+        && refuses(state, spec, payload)
+    {
+        return Decision::Refused;
+    }
+    Decision::Pass
+}
+
 /// `handler` behind the chat-lock guard.
 pub(crate) fn guarded<R: Runtime>(
     handler: impl Fn(Invoke<R>) -> bool + Send + Sync + 'static,
@@ -934,11 +958,8 @@ pub(crate) fn guarded<R: Runtime>(
         let Some(state) = webview.try_state::<DesktopState>() else {
             return handler(invoke);
         };
-        if let Some(spec) = TARGETS
-            .iter()
-            .find(|(name, _)| *name == invoke.message.command())
-            .map(|(_, spec)| spec)
-            && refuses(&state, spec, invoke.message.payload())
+        if before_command(&state, invoke.message.command(), invoke.message.payload())
+            == Decision::Refused
         {
             invoke
                 .resolver
@@ -1282,6 +1303,62 @@ mod tests {
                 .expect("the channel target")
                 .kind(),
             ChatLockKind::Room
+        );
+    }
+
+    /// #173 B2, C-3: background commands do not keep the session alive. The old guard recorded
+    /// activity on every command, so a status read every few minutes kept the view open for ever.
+    #[tokio::test(start_paused = true)]
+    async fn background_commands_do_not_keep_the_session_alive() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state
+            .create_account_with_password(Some("gate-pass".to_owned()))
+            .await
+            .unwrap();
+        let peer = crate::state::encode_id(&[7; 32]);
+        state
+            .chat_lock_set(
+                &format!("dm:{peer}"),
+                true,
+                crate::state::ChatLockGate {
+                    password: Some("gate-pass".to_owned()),
+                    use_password: true,
+                    reason: String::new(),
+                },
+            )
+            .await
+            .unwrap();
+        state.chat_lock_set_session_for_test(true);
+        let free = InvokeBody::Json(serde_json::json!({}));
+        let target = InvokeBody::Json(serde_json::json!({ "peerAccountId": peer }));
+
+        assert_eq!(
+            before_command(&state, "chat_lock_status", &free),
+            Decision::Pass
+        );
+        assert_eq!(
+            before_command(&state, "send_direct_message", &target),
+            Decision::Pass,
+            "the session is open"
+        );
+        tokio::time::advance(std::time::Duration::from_secs(4 * 60)).await;
+        assert_eq!(
+            before_command(&state, "chat_lock_status", &free),
+            Decision::Pass
+        );
+        assert_eq!(
+            before_command(&state, "send_direct_message", &target),
+            Decision::Pass
+        );
+        tokio::time::advance(std::time::Duration::from_millis(
+            crate::state::CHAT_LOCK_IDLE_MS - 4 * 60 * 1_000 + 1,
+        ))
+        .await;
+
+        assert!(
+            !state.chat_lock_session_open(),
+            "background commands must not extend the session"
         );
     }
 }

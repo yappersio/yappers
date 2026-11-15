@@ -912,17 +912,6 @@ mod tests {
         assert!(!state.chat_lock_status().await.unwrap().session_open);
     }
 
-    /// #173 B2: background reads keep no session alive; only `chat_lock_touch` does.
-    #[tokio::test]
-    async fn background_commands_do_not_keep_the_session_alive() {
-        let (_directory, state) = ready_state(Some("gate-pass")).await;
-        state.chat_lock_open(gate("gate-pass")).await.unwrap();
-        assert!(state.chat_lock.is_open(&state.app));
-        // A status read is a background command; it must not move the last touch.
-        let _ = state.chat_lock_status().await.unwrap();
-        assert!(state.chat_lock.is_open(&state.app));
-    }
-
     /// #173 C-1: the armed task closes an untouched session at the limit and announces it once.
     #[tokio::test(start_paused = true)]
     async fn an_idle_session_closes_by_itself_and_is_announced_once() {

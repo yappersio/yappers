@@ -221,6 +221,8 @@ mod recovery_words;
 pub use app_lock::AppLockStatusResponse;
 use app_lock::DesktopAppLock;
 pub(crate) use app_lock::{AppLockErrorKind, AppUnlock};
+#[cfg(test)]
+pub(crate) use chat_lock::CHAT_LOCK_IDLE_MS;
 pub(crate) use chat_lock::ChatLockGate;
 use chat_lock::DesktopChatLock;
 #[cfg(target_os = "android")]
