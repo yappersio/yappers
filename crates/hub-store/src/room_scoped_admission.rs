@@ -1382,14 +1382,11 @@ impl Store {
                         #[cfg(test)]
                         KNOWN_ROOMS_ROWS_READ.with(|rows| rows.set(rows.get() + 1));
                         let bytes = key.value().to_vec();
-                        let room = (bytes.len() == 64)
-                            .then(|| {
-                                bytes
-                                    .get(..32)
-                                    .and_then(|prefix| <[u8; 32]>::try_from(prefix).ok())
-                                    .map(RoomId::from_bytes)
-                            })
-                            .flatten();
+                        let room = bytes.get(..32).and_then(|prefix| {
+                            (bytes.len() == 64)
+                                .then(|| <[u8; 32]>::try_from(prefix).ok().map(RoomId::from_bytes))
+                                .flatten()
+                        });
                         Some((bytes, room))
                     }
                 }
@@ -1398,7 +1395,7 @@ impl Store {
                 break;
             };
             match room {
-                Some(room_id) if key.len() == 64 => {
+                Some(room_id) => {
                     // A malformed key the scan stepped over may leave a valid
                     // one of the same room behind it; the skip scan normally
                     // passes a room whole, so only that case repeats one.
@@ -1410,14 +1407,17 @@ impl Store {
                     past = Some(last_key.to_vec());
                 }
                 _ => {
-                    // One bad row must not hide every Space: leave it out,
-                    // say so once, and carry on after it. A key that at least
-                    // starts with a room id still names that room.
-                    tracing::warn!(
-                        room = ?room,
-                        key_len = key.len(),
-                        "skipping a malformed known-rooms registry key"
-                    );
+                    // One bad row must not hide every Space: leave it out and
+                    // carry on after it. The row stays in the table, so a
+                    // repair can still fix it. Say so once per process, not on
+                    // every read this registry has many callers.
+                    static WARNED: std::sync::Once = std::sync::Once::new();
+                    WARNED.call_once(|| {
+                        tracing::warn!(
+                            key_len = key.len(),
+                            "skipping a malformed known-rooms registry key"
+                        );
+                    });
                     past = Some(key);
                 }
             }
