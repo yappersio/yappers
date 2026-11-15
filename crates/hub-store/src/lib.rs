@@ -50,8 +50,9 @@ pub use account_backup_adoption::{
     PendingAccountBackupAdoption,
 };
 pub use dm_history_share::{
-    DmHistoryShareApproval, FirstSeenDevice, IncomingShare, IncomingShareState, OutgoingShare,
-    OutgoingShareState, incoming_share_blocks,
+    DmHistoryShareApproval, DmHistoryShareCommit, FirstSeenDevice, IncomingShare,
+    IncomingShareState, OutgoingShare, OutgoingShareState, SHARE_ASK_LIFETIME_MS,
+    incoming_share_blocks, outgoing_share_blocks,
 };
 mod account_backup_buddies;
 pub use account_backup_buddies::{

@@ -190,8 +190,8 @@ struct EnqueueEffects<'message> {
         &'message crate::mailbox::tickets::PreparedRequestAcceptance,
         &'message hub_core::relationship::SignedRelationshipEvent,
     )>,
-    /// #182: an approved share's row and decision commit with the grant packet.
-    dm_history_share_approval: Option<crate::DmHistoryShareApproval<'message>>,
+    /// #182: the share row that commits with its packet (an approval or an ask).
+    dm_history_share: Option<crate::DmHistoryShareCommit<'message>>,
 }
 
 pub struct OutboxRepository<'store> {

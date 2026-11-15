@@ -22,7 +22,8 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource};
 use hub_store::{
-    IncomingShare, IncomingShareState, OutgoingShare, OutgoingShareState, incoming_share_blocks,
+    IncomingShare, IncomingShareState, OutgoingShare, OutgoingShareState, SHARE_ASK_LIFETIME_MS,
+    incoming_share_blocks, outgoing_share_blocks,
 };
 
 use crate::HubApp;
@@ -37,7 +38,7 @@ mod serve_tests;
 /// A prompt a friend never answers disappears after this long.
 pub const PROMPT_LIFETIME_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 /// The requester's own ask expires with no grant after this long.
-pub const ASK_LIFETIME_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
+pub const ASK_LIFETIME_MS: u64 = SHARE_ASK_LIFETIME_MS;
 
 /// The range a grant covers, from the approving device's clock.
 #[must_use]
@@ -104,6 +105,40 @@ pub(crate) fn plan_request(
     }))
 }
 
+/// #182: a grant must start after the standing friendship and after the last block this
+/// account lifted; an old grant from before an unfriend, a re-friend or a block cycle is dead.
+/// Compared strictly and failed closed.
+pub(crate) fn grant_after_friendship(
+    app: &HubApp,
+    local_account: AccountId,
+    peer_account: AccountId,
+    issued_at_ms: u64,
+) -> Result<bool, DmHistoryShareError> {
+    let friendships =
+        crate::relationship_authoring::standing_friendships(app, local_account, peer_account)
+            .map_err(|_| DmHistoryShareError::Gone)?;
+    if friendships.is_empty() {
+        return Ok(false);
+    }
+    let mut accepted_at_ms = 0;
+    for (event_id, _) in friendships {
+        let event = app
+            .store()
+            .relationships()
+            .load_event(local_account, event_id)?
+            .ok_or(DmHistoryShareError::Gone)?;
+        accepted_at_ms = accepted_at_ms.max(event.unsigned.id_body.created_at_ms);
+    }
+    let lifted_at_ms = app
+        .store()
+        .account_block_intervals(local_account, peer_account)?
+        .into_iter()
+        .filter_map(|interval| interval.unblocked_at_ms)
+        .max()
+        .unwrap_or(0);
+    Ok(issued_at_ms > accepted_at_ms && issued_at_ms > lifted_at_ms)
+}
+
 /// Plans the row for a decoded grant packet after the packet's contact and signature gates. The
 /// row is applied in the packet receipt's own commit; a cancel or newer request wins.
 #[allow(clippy::too_many_arguments)]
@@ -141,6 +176,9 @@ pub(crate) fn plan_grant(
     if hub_crypto::verify_dm_history_share_grant_signature(device.signing_public_key, &packet.grant)
         .is_err()
     {
+        return Ok(GrantOutcome::Dropped);
+    }
+    if !grant_after_friendship(app, local_account, from_account, grant.issued_at_ms)? {
         return Ok(GrantOutcome::Dropped);
     }
     if grant.requester_device_id == local_device
@@ -204,13 +242,13 @@ pub fn ask(
     if days > DM_HISTORY_SHARE_MAX_DAYS {
         return Err(DmHistoryShareError::InvalidDays);
     }
+    if !contact_is_friend(app, local_account, peer_account)? {
+        return Err(DmHistoryShareError::NotFriend);
+    }
     if let Some(row) = app
         .store()
         .dm_history_share_outgoing(local_account, peer_account)?
-        && matches!(
-            outgoing_state_at(&row, now_ms),
-            OutgoingShareState::Asked | OutgoingShareState::Getting
-        )
+        && outgoing_share_blocks(&row, now_ms)
     {
         return Err(DmHistoryShareError::Pending);
     }
@@ -228,19 +266,6 @@ pub fn ask(
     };
     let plaintext = encode_canonical_body(&request)?;
     let authority = app.current_manifest_authority(local_account)?;
-    app.friend_packet_authoring().enqueue_expiring(
-        device,
-        authority,
-        peer_account,
-        ContentType::new(
-            hub_core::dm_history_share::DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE.to_owned(),
-        )
-        .map_err(|_| DmHistoryShareError::InvalidRequest)?,
-        &plaintext,
-        now_ms,
-        now_ms.saturating_add(ASK_LIFETIME_MS),
-        entropy,
-    )?;
     let row = OutgoingShare {
         account_id: local_account,
         peer_account_id: peer_account,
@@ -254,7 +279,33 @@ pub fn ask(
         imported: 0,
         estimate: None,
     };
-    app.store().put_dm_history_share_outgoing(&row)?;
+    // The row and the packet are one committed intent; a row that started blocking meanwhile
+    // wins and nothing is sent.
+    match app.friend_packet_authoring().enqueue_expiring_with_request(
+        device,
+        authority,
+        peer_account,
+        ContentType::new(
+            hub_core::dm_history_share::DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE.to_owned(),
+        )
+        .map_err(|_| DmHistoryShareError::InvalidRequest)?,
+        &plaintext,
+        now_ms,
+        now_ms.saturating_add(ASK_LIFETIME_MS),
+        &row,
+        entropy,
+    ) {
+        Ok(_) => {}
+        Err(crate::friend_packet_authoring::FriendPacketAuthoringError::Outbox(
+            hub_store::OutboxStoreError::MessageArchive(
+                hub_store::MessageArchiveStoreError::ChangeRefused,
+            ),
+        )) => return Err(DmHistoryShareError::Pending),
+        Err(crate::friend_packet_authoring::FriendPacketAuthoringError::ContactNotAccepted) => {
+            return Err(DmHistoryShareError::NotFriend);
+        }
+        Err(error) => return Err(error.into()),
+    }
     publish(app, local_account, peer_account);
     Ok(row)
 }
@@ -280,6 +331,9 @@ pub fn approve(
         peer_account,
         Some((row.requester_device_id, row.requester_device_generation)),
     )?;
+    if !grant_after_friendship(app, local_account, peer_account, now_ms)? {
+        return Err(DmHistoryShareError::Gone);
+    }
     let until_ms = now_ms;
     let since_ms = grant_since_ms(row.days, until_ms);
     let unsigned = DmHistoryShareGrantUnsigned {
@@ -527,6 +581,8 @@ pub enum DmHistoryShareError {
     Authority(#[from] crate::ManifestAuthorityError),
     #[error(transparent)]
     PeerGovernance(#[from] hub_store::PeerGovernanceStoreError),
+    #[error(transparent)]
+    Relationship(#[from] hub_store::RelationshipStoreError),
     #[error(transparent)]
     Authoring(#[from] crate::friend_packet_authoring::FriendPacketAuthoringError),
 }
