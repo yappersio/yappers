@@ -222,6 +222,10 @@ pub(super) fn unresolved_stub(graph: &Graph, node: NodeId) -> Option<RoomOperati
 /// The checkpoint record `node`'s digest: its causal past in its scope.
 pub(super) fn of_record(graph: &Graph, node: NodeId) -> &CheckpointDigest {
     graph.nodes[node].digest.get_or_init(|| {
+        #[cfg(test)]
+        graph
+            .digest_replays
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         graph.checkpoint_frontier(node);
         let record = &graph.nodes[node];
         let (covered, stub_ids) = covered_with_stubs(graph, &[node], false);
@@ -337,7 +341,16 @@ pub(super) fn coverage_of(
             digest.covered_root,
         )
     } else {
+        #[cfg(test)]
+        graph
+            .coverage_walks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (covered, stubs) = covered_with_stubs(graph, &[node], false);
+        #[cfg(test)]
+        graph.coverage_walk_visits.fetch_add(
+            (covered.len() as u64).saturating_add(stubs.len() as u64),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         coverage(graph, &covered, &stubs)
     };
     let _ = graph.nodes[node].covered.set((records, bytes));

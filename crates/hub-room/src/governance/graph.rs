@@ -316,6 +316,20 @@ pub(super) struct Graph {
     /// the scale measurements.
     #[cfg(test)]
     pub(super) max_clock_entries: std::sync::atomic::AtomicU64,
+    /// Every full past `coverage_of` walked, for the scale measurements.
+    #[cfg(test)]
+    pub(super) coverage_walks: std::sync::atomic::AtomicU64,
+    /// Every record and stub those walks visited, for the scale measurements.
+    #[cfg(test)]
+    pub(super) coverage_walk_visits: std::sync::atomic::AtomicU64,
+    /// Every causal-past visit `reaches` made from `checkpoints_seen`, for
+    /// the scale measurements.
+    #[cfg(test)]
+    pub(super) checkpoint_reaches_visits: std::sync::atomic::AtomicU64,
+    /// Every checkpoint digest replay (`of_record` initialised), for the
+    /// scale measurements.
+    #[cfg(test)]
+    pub(super) digest_replays: std::sync::atomic::AtomicU64,
     pub(super) nodes: Vec<Node>,
     pub(super) by_id: BTreeMap<RoomOperationId, NodeId>,
     pub(super) chains: Vec<Chain>,

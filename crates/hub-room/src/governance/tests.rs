@@ -7361,11 +7361,12 @@ fn measure_five_thousand_member_fallbacks_and_frontier_memory() {
 
 /// N6 measurement: checkpoints over a Space's life, each one judged by the
 /// latest-checkpoint rule, which scans every earlier checkpoint of its subject.
-/// Ignored by default; prints the scan count at two checkpoint counts.
+/// Ignored by default; prints the scan, walk and replay counts at three
+/// checkpoint counts and the frontier bytes the checkpoints keep.
 #[test]
-#[ignore = "opt-in measurement: signs up to 20 checkpoints and 5,120 invites"]
+#[ignore = "opt-in measurement: signs up to 40 checkpoints and 10,240 invites"]
 fn measure_checkpoint_scan_cost_over_a_space_life() {
-    for checkpoints in [10_usize, 20] {
+    for checkpoints in [10_usize, 20, 40] {
         let fixture_started = std::time::Instant::now();
         let cast = cast();
         let mut story = Story::new(&cast, 86, member_bits());
@@ -7397,19 +7398,34 @@ fn measure_checkpoint_scan_cost_over_a_space_life() {
         for id in &ids {
             let _ = verdict(&evaluator, *id);
         }
-        let scans = evaluator.measurements().checkpoint_subject_scans;
+        let elapsed = started.elapsed();
+        let measured = evaluator.measurements();
+        let frontier = evaluator.frontier_measurement();
+        let checkpoint_frontier = frontier
+            .by_kind
+            .get("GovernanceCheckpoint")
+            .copied()
+            .unwrap_or_default();
         let pairs = (checkpoints * (checkpoints - 1) / 2) as u64;
         eprintln!(
-            "N6: {checkpoints} checkpoints judged in {:?}; {} checkpoint records scanned \
-             ({} per checkpoint, {:.2}x the {pairs} pairs); the fixture took {:?} in all",
-            started.elapsed(),
-            scans,
-            scans / checkpoints as u64,
+            "N6: {checkpoints} checkpoints judged in {elapsed:?}; {} checkpoint records scanned \
+             ({} per checkpoint, {:.2}x the {pairs} pairs); coverage: {} full-past walks, {} \
+             visits; reaches from checkpoints_seen: {} visits; digest replays: {}; checkpoint \
+             frontier: {} records, {} entries, ~{} bytes; the fixture took {:?} in all",
+            measured.checkpoint_subject_scans,
+            measured.checkpoint_subject_scans / checkpoints as u64,
             if pairs == 0 {
                 0.0
             } else {
-                scans as f64 / pairs as f64
+                measured.checkpoint_subject_scans as f64 / pairs as f64
             },
+            measured.coverage_walks,
+            measured.coverage_walk_visits,
+            measured.checkpoint_reaches_visits,
+            measured.digest_replays,
+            checkpoint_frontier.0,
+            checkpoint_frontier.1,
+            checkpoint_frontier.2,
             fixture_started.elapsed()
         );
     }

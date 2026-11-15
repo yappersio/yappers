@@ -463,6 +463,10 @@ pub(crate) struct GovernanceMeasurement {
     pub(crate) checkpoint_subject_scans: u64,
     pub(crate) truncated_clocks: u64,
     pub(crate) max_clock_entries: u64,
+    pub(crate) coverage_walks: u64,
+    pub(crate) coverage_walk_visits: u64,
+    pub(crate) checkpoint_reaches_visits: u64,
+    pub(crate) digest_replays: u64,
 }
 
 /// Test-only frontier memory a finished evaluation keeps (N5).
@@ -598,6 +602,10 @@ impl GovernanceEvaluator {
             checkpoint_subject_scans: self.graph.checkpoint_subject_scans.load(Relaxed),
             truncated_clocks: self.graph.truncated_clocks.load(Relaxed),
             max_clock_entries: self.graph.max_clock_entries.load(Relaxed),
+            coverage_walks: self.graph.coverage_walks.load(Relaxed),
+            coverage_walk_visits: self.graph.coverage_walk_visits.load(Relaxed),
+            checkpoint_reaches_visits: self.graph.checkpoint_reaches_visits.load(Relaxed),
+            digest_replays: self.graph.digest_replays.load(Relaxed),
         }
     }
 

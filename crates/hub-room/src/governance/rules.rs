@@ -4570,7 +4570,21 @@ impl<'a> Ctx<'a> {
             let Action::GovernanceCheckpoint(earlier) = &self.record(other).action else {
                 continue;
             };
-            if other == node || !self.dominates(node, subject, other) {
+            #[cfg(test)]
+            let visits_before = self
+                .graph
+                .ancestry_walk_visits
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let dominated = other != node && self.dominates(node, subject, other);
+            #[cfg(test)]
+            self.graph.checkpoint_reaches_visits.fetch_add(
+                self.graph
+                    .ancestry_walk_visits
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    .saturating_sub(visits_before),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            if !dominated {
                 continue;
             }
             let verdict = self.verdict(other);
@@ -4583,7 +4597,23 @@ impl<'a> Ctx<'a> {
             }
             let repeated = self.record(other).author() == author && earlier.previous == previous_id;
             let newer = verdict.is_effective()
-                && previous.is_none_or(|previous| self.dominates(other, subject, previous));
+                && previous.is_none_or(|previous| {
+                    #[cfg(test)]
+                    let visits_before = self
+                        .graph
+                        .ancestry_walk_visits
+                        .load(std::sync::atomic::Ordering::Relaxed);
+                    let seen = self.dominates(other, subject, previous);
+                    #[cfg(test)]
+                    self.graph.checkpoint_reaches_visits.fetch_add(
+                        self.graph
+                            .ancestry_walk_visits
+                            .load(std::sync::atomic::Ordering::Relaxed)
+                            .saturating_sub(visits_before),
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
+                    seen
+                });
             seen.not_latest |= repeated || newer;
         }
         (seen.own_base, seen.effective_base) = checkpoint::due_bases(self.graph, past, author);
