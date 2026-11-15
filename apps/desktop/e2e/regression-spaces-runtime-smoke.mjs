@@ -376,11 +376,10 @@ try {
       30_000,
     );
     const previewText = await preview.innerText();
-    if (/Invalid|working invitation link|isn't valid/u.test(previewText)) {
-      const error = new Error(`join preview says: ${previewText}`);
-      error.expectedPending = "batch 13";
-      throw error;
-    }
+    // #164: batch 13 is merged, so an Invalid preview is a product failure. This
+    // fails if the Space code preview stops accepting a live code.
+    assert.doesNotMatch(previewText, /Invalid|working invitation link|isn't valid/u,
+      `join preview says: ${previewText}`);
     await B.page.keyboard.press("Escape");
     await invoke(A, "revoke_space_short_code", { code: code.code });
     return `preview: ${previewText.replace(/\s+/gu, " ").slice(0, 120)}`;
@@ -541,11 +540,10 @@ try {
       return (await found.count()) > 0 ? found : null;
     }, "the code message never arrived");
     const text = await row.innerText();
-    if (/Invalid|isn't a working invitation link/u.test(text)) {
-      const error = new Error(`message shows an invalid invite card: ${text}`);
-      error.expectedPending = "batch 13";
-      throw error;
-    }
+    // #164b: batch 13 is merged, so an invalid-invite card on a live code is a
+    // product failure. This fails if the message card stops accepting a live code.
+    assert.doesNotMatch(text, /Invalid|working invitation link|isn't valid/u,
+      `message shows an invalid invite card: ${text}`);
     await invoke(A, "revoke_space_short_code", { code: code.code });
     return "message rendered without the invalid-invite card";
   });

@@ -1,6 +1,6 @@
 // 0.0.2 pairing checks (#T49 comparison words, #79 reverse pairing) against
-// real clients. Both lanes are pending on integrate today; every check probes
-// its command first and records expected-pending without an edit after merge.
+// real clients. T49 is merged, so its checks run. #79 is still pending; each of
+// its checks probes the lane's command and runs unchanged after that merge.
 import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,7 +24,6 @@ const {
   dmTexts, pendingUnless, check,
 } = harness;
 
-const T49_LANE = "trust-fix";
 const REVERSE_LANE = "trust-fix";
 
 /** The approver's live comparison, whatever serde calls the ready-account field. */
@@ -92,7 +91,6 @@ await check("T49", "T49 both devices show the same words", async () => {
   const f = await fixture(["a", "b"]);
   const A1 = await f.start("a");
   const A2 = await f.start("b");
-  await pendingUnless(A2, "answer_pairing_words", "T49", "both devices show the same words", T49_LANE);
   await createAccount(A1, "Alice");
   const devicesBefore = (await snapshot(A1)).account.devices.items.length;
   await startForwardPairing(A1, A2);
@@ -118,7 +116,6 @@ await check("T49", "T49 a word mismatch is refused", async () => {
   const f = await fixture(["a", "b"]);
   const A1 = await f.start("a");
   const A2 = await f.start("b");
-  await pendingUnless(A2, "answer_pairing_words", "T49", "a word mismatch is refused", T49_LANE);
   await createAccount(A1, "Alice");
   const devicesBefore = (await snapshot(A1)).account.devices.items.length;
 
@@ -180,7 +177,6 @@ await check("T49", "T49 matching words complete the pairing", async () => {
   const A1 = await f.start("a");
   const A2 = await f.start("b");
   const B = await f.start("c");
-  await pendingUnless(A2, "answer_pairing_words", "T49", "matching words complete the pairing", T49_LANE);
   await createAccount(A1, "Alice");
   const bob = await createAccount(B, "Bob");
   await friend(A1, B);
@@ -219,7 +215,6 @@ await check("T49/DEV-03", "T49/DEV-03 an unrelated approver is refused", async (
   const A1 = await f.start("a");
   const A2 = await f.start("b");
   const B = await f.start("c");
-  await pendingUnless(A2, "answer_pairing_words", "T49/DEV-03", "an unrelated approver is refused", T49_LANE);
   await createAccount(A1, "Alice");
   const bob = await createAccount(B, "Bob");
   const bDevicesBefore = (await snapshot(B)).account.devices.items.length;
