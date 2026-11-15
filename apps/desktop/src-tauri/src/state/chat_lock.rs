@@ -135,18 +135,20 @@ impl DesktopChatLock {
     /// Loads the current account's rows when the account changed; an uninitialized account has
     /// nothing locked.
     fn sync(&self, app: &HubApp) {
-        let current = app.store().local_identity().ok().flatten().map(|identity| {
-            (
-                identity.account_id(),
-                app.store().chat_locks().targets(identity.account_id()),
-            )
-        });
+        let account = app
+            .store()
+            .local_identity()
+            .ok()
+            .flatten()
+            .map(|identity| identity.account_id());
         let mut state = self.state();
-        match current {
-            Some((account, targets)) if state.account == Some(account) => {
-                state.targets = targets;
+        match account {
+            Some(account) if state.account == Some(account) => {
+                // The account did not change: the in-memory set is the one the lock and unlock
+                // paths keep in place, so no store table is read on a guard check.
             }
-            Some((account, targets)) => {
+            Some(account) => {
+                let targets = app.store().chat_locks().targets(account);
                 let settings = app.chat_lock_settings(account);
                 *state = State {
                     account: Some(account),
@@ -808,9 +810,11 @@ mod tests {
         assert!(state.chat_lock.is_open(&state.app, start));
         // A status read is a background command; it must not move the last touch.
         let _ = state.chat_lock_status().await.unwrap();
-        assert!(!state
-            .chat_lock
-            .is_open(&state.app, start + CHAT_LOCK_IDLE_MS + 1));
+        assert!(
+            !state
+                .chat_lock
+                .is_open(&state.app, start + CHAT_LOCK_IDLE_MS + 1)
+        );
         assert!(!state.chat_lock_status().await.unwrap().session_open);
     }
 
