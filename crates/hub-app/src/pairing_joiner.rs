@@ -102,6 +102,61 @@ fn short_recovery_first_asks()
 }
 
 #[cfg(test)]
+fn invitation_for_joiner_test() -> hub_core::pairing::PairingInvitation {
+    use hub_core::bounded::BoundedString;
+    hub_core::pairing::PairingInvitation {
+        version: WireVersion::new(),
+        mode: PairingMode::INVITATION,
+        session_id: hub_core::ids::PairingSessionId::from_bytes([0x60; 16]),
+        expires_at_ms: wall_time_ms().unwrap() + 300_000,
+        approver_endpoint_id: IrohEndpointId::from_bytes(
+            *iroh::SecretKey::from_bytes(&[0x61; 32]).public().as_bytes(),
+        ),
+        direct_addresses: PairingDirectAddresses::new(vec![
+            BoundedString::new("127.0.0.1:9".to_owned()).unwrap(),
+        ])
+        .unwrap(),
+        relay_urls: PairingRelayUrls::new(Vec::new()).unwrap(),
+        session_secret: PairingSessionSecret::from_bytes([0x62; 32]),
+        ext: Default::default(),
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn joiner_from_a_code_uses_its_session_id_and_invitation_mode() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    let invitation = invitation_for_joiner_test();
+    let session_id = invitation.session_id;
+    let pending = PendingDevicePairing::start_from_invitation(
+        Arc::clone(&app),
+        EndpointMode::LocalOnly,
+        &RelayChoice::Default,
+        invitation,
+    )
+    .await
+    .unwrap();
+    assert_eq!(pending.session_id(), session_id);
+    assert!(
+        pending.pairing_code().is_none(),
+        "a join started from a code shows no hubpair: code"
+    );
+    let offer = pending
+        .invitation_offer_for_test()
+        .expect("a join from a code delivers its offer");
+    assert_eq!(offer.session_id, session_id);
+    assert_eq!(offer.mode, PairingMode::INVITATION);
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        pending.complete_until(std::future::ready(()), |_| {}),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(result, Err(DevicePairingError::Cancelled)));
+}
+
+#[cfg(test)]
 #[tokio::test]
 async fn discard_intent_failure_still_shuts_down_pairing_router() {
     let directory = tempfile::tempdir().unwrap();
@@ -435,6 +490,12 @@ impl PendingDevicePairing {
         self.comparison_service.clone()
     }
 
+    /// Test-only: the offer this attempt hands to the code's approver in X0.
+    #[cfg(test)]
+    pub(crate) fn invitation_offer_for_test(&self) -> Option<&PairingSessionOffer> {
+        self.invitation.as_ref().map(|delivery| &delivery.offer)
+    }
+
     /// Test-only: the person on this device answers explicitly, not through the fixture gate.
     #[cfg(test)]
     pub(crate) fn manual_comparison_for_test(&self) {
@@ -561,7 +622,9 @@ impl PendingDevicePairing {
         let control = Duration::from_millis(PAIRING_SESSION_CONTROL_TTL_MS);
         let authorized = match tokio::time::timeout_at(
             stage_deadline(self.started, self.started, control),
-            self.wait_for(true, true, false),
+            // A close from the pinned approver during C1 ends the attempt here, instead of
+            // waiting out the session control window and failing as a timeout.
+            self.wait_for(true, true, true),
         )
         .await
         .map_err(|_| DevicePairingError::Timeout)??
