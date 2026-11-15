@@ -14,14 +14,14 @@ use std::{
 };
 
 use hub_app::is_moved_aside_name;
-use hub_core::ids::AccountId;
+use hub_core::{ids::AccountId, sync::LockExt};
 use hub_store::salvage::{SalvageCategory, SalvageKeys, SalvageReader, SalvageReport};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager as _};
 use zeroize::Zeroizing;
 
 use super::{
-    DesktopState,
+    DesktopState, StartupAccount,
     settings_file::{read_settings_file, write_settings_file},
 };
 
@@ -927,6 +927,13 @@ async fn run_import_state(
     } else {
         SalvageState::Completed
     };
+    // A recovered account is usable as soon as its device is installed: start the account
+    // network that would otherwise wait for the person's next app start. The job still reads
+    // importing while it starts, so a finished status always means a running account.
+    let state = app.state::<DesktopState>();
+    if matches!(*state.account.lock_unpoisoned(), StartupAccount::Ready(_)) {
+        let _ = state.start_network().await;
+    }
     finish_job(&directory, &mut journal, ended);
     match first_error {
         Some(error) => Err(error),
@@ -978,12 +985,15 @@ async fn import_keys(
         )
         .await
         .map_err(|_| "salvage_restore_failed")?;
+    // The command path starts the network for a staged restore; salvage must do the same, or
+    // nothing ever drives the restore driver and the account stays pending.
+    let _ = state.start_network().await;
     wait_for_identity(state).await?;
     Ok((SalvageCategoryDone::imported(), true))
 }
 
 async fn wait_for_identity(state: &DesktopState) -> Result<(), &'static str> {
-    for _ in 0..600 {
+    for _ in 0..1_200 {
         if state
             .app
             .store()
