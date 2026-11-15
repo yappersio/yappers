@@ -517,6 +517,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   joinHistoryLabel: "Geçmiş",
   joinHistoryLast7Days: "7 gün",
   joinHistoryLast30Days: "30 gün",
+  joinHistoryLast90Days: "90 gün",
   joinHistoryAll: "Tümü",
   join: "Katıl",
   joining: "Katılınıyor…",

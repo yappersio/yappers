@@ -178,6 +178,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::ClockUnavailable => "clock_unavailable",
             DesktopStateError::InvalidAccountId => "invalid_account_id",
             DesktopStateError::InvalidRequestId => "invalid_request_id",
+            DesktopStateError::DmHistoryShare(code) => code,
             DesktopStateError::InvalidDeliveryId => "invalid_delivery_id",
             DesktopStateError::InvalidArchiveSequence => "invalid_archive_sequence",
             DesktopStateError::InvalidPairingCode => "invalid_pairing_code",

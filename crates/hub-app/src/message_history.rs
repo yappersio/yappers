@@ -728,6 +728,15 @@ impl<'app> MessageHistoryUseCases<'app> {
                     ext: Default::default(),
                 }),
             )?),
+            MessageArchiveHistoryEntry::ShareDecision {
+                history_seq,
+                peer_account_id,
+                decision,
+            } => Ok(DmHistoryEntry::encode(
+                *history_seq,
+                *peer_account_id,
+                &DecodedDmHistoryEntry::ShareDecision(decision.clone()),
+            )?),
         }
     }
 

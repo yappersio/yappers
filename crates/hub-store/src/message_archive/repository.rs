@@ -15,8 +15,9 @@ use super::{
         delivery_index_key, record_key, timeline_key, timeline_range, validate_conversation,
     },
     model::{
-        ArchivedMessage, MAX_MESSAGE_ARCHIVE_PAGE, MessageArchiveCursor, MessageArchivePage,
-        MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
+        ArchivedMessage, MAX_MESSAGE_ARCHIVE_PAGE, MessageArchiveCursor,
+        MessageArchiveHistoryEntry, MessageArchivePage, MessageArchiveRepository,
+        MessageArchiveStoreError, MessageArchiveTimelinePage, MessageArchiveUsage,
     },
     usage::{load_conversation_usage_in_read, load_global_usage_in_read},
 };
@@ -284,6 +285,136 @@ impl MessageArchiveRepository<'_> {
             read_through_seq,
             read_through_created_at_ms,
         })
+    }
+
+    /// #182: the newest `max_messages` live messages of `(account_id, peer_account_id)` in
+    /// `[since_ms, until_ms]`, strictly before `before`, each followed by its newest edit and
+    /// its present reactions: the groups one share page serves.
+    pub fn timeline_history_entries(
+        &self,
+        account_id: AccountId,
+        peer_account_id: AccountId,
+        since_ms: u64,
+        until_ms: u64,
+        before: Option<MessageArchiveCursor>,
+        max_messages: usize,
+    ) -> Result<MessageArchiveTimelinePage, MessageArchiveStoreError> {
+        super::keys::validate_conversation(account_id, peer_account_id)?;
+        if max_messages == 0 || since_ms > until_ms {
+            return Err(MessageArchiveStoreError::InvalidPage);
+        }
+        let read = self.store.database().begin_read()?;
+        let timeline = read.open_table(schema::MESSAGE_ARCHIVE_TIMELINE)?;
+        let records = read.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
+        let edits = read.open_table(schema::MESSAGE_ARCHIVE_EDITS)?;
+        let start = timeline_key(account_id, peer_account_id, since_ms, 0);
+        let mut keys = Vec::new();
+        let exhausted;
+        if let Some(before) = before {
+            // A cursor may sit past the grant's approval time (a switched-device resume sends
+            // `seq = u64::MAX`): the range still ends at `until_ms`.
+            let end = if before.created_at_ms > until_ms {
+                timeline_key(account_id, peer_account_id, until_ms, u64::MAX)
+            } else {
+                timeline_key(
+                    account_id,
+                    peer_account_id,
+                    before.created_at_ms,
+                    before.archive_seq,
+                )
+            };
+            let mut rows = timeline.range(start.as_slice()..end.as_slice())?.rev();
+            for row in rows.by_ref().take(max_messages) {
+                let (key, delivery) = row?;
+                keys.push((key.value().to_vec(), delivery.value().to_vec()));
+            }
+            exhausted = rows.next().is_none();
+        } else {
+            let end = timeline_key(account_id, peer_account_id, until_ms, u64::MAX);
+            let mut rows = timeline.range(start.as_slice()..=end.as_slice())?.rev();
+            for row in rows.by_ref().take(max_messages) {
+                let (key, delivery) = row?;
+                keys.push((key.value().to_vec(), delivery.value().to_vec()));
+            }
+            exhausted = rows.next().is_none();
+        }
+        let mut messages = Vec::new();
+        for (key, delivery) in keys {
+            let (_, _, _, archive_seq) = decode_timeline_key(&key)?;
+            if archive_seq == 0 {
+                continue;
+            }
+            let record = records
+                .get(record_key(account_id, archive_seq).as_slice())?
+                .ok_or(MessageArchiveStoreError::Corrupt(
+                    "timeline row names a missing record",
+                ))?;
+            let message = decode_record(account_id, archive_seq, record.value())?;
+            if message.delivery_id()
+                != DeliveryId::from_bytes(
+                    delivery
+                        .as_slice()
+                        .try_into()
+                        .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+                )
+            {
+                return Err(MessageArchiveStoreError::Corrupt(
+                    "timeline row does not match its record",
+                ));
+            }
+            let edit = edits
+                .get(delivery_index_key(account_id, message.delivery_id()).as_slice())?
+                .map(|value| decode_edit(account_id, message.delivery_id(), value.value()))
+                .transpose()?;
+            messages.push((message, edit));
+        }
+        drop(timeline);
+        drop(records);
+        drop(edits);
+        drop(read);
+        let mut entries = Vec::new();
+        for (message, edit) in messages {
+            let history_seq = message.archive_seq();
+            entries.push(MessageArchiveHistoryEntry::Message {
+                history_seq,
+                message: message.clone(),
+            });
+            if let Some(edit) = edit {
+                entries.push(MessageArchiveHistoryEntry::Edit { history_seq, edit });
+            }
+            for reaction in self.reactions(account_id, peer_account_id, message.delivery_id())? {
+                entries.push(MessageArchiveHistoryEntry::Reaction {
+                    history_seq,
+                    reaction,
+                });
+            }
+        }
+        Ok(MessageArchiveTimelinePage { entries, exhausted })
+    }
+
+    /// #182: how many live messages of `(account_id, peer_account_id)` have a creation time in
+    /// `[since_ms, until_ms]`, the estimate a signed grant packet carries.
+    pub fn count_messages_between(
+        &self,
+        account_id: AccountId,
+        peer_account_id: AccountId,
+        since_ms: u64,
+        until_ms: u64,
+    ) -> Result<u32, MessageArchiveStoreError> {
+        super::keys::validate_conversation(account_id, peer_account_id)?;
+        if since_ms > until_ms {
+            return Ok(0);
+        }
+        let read = self.store.database().begin_read()?;
+        let timeline = read.open_table(schema::MESSAGE_ARCHIVE_TIMELINE)?;
+        let start = timeline_key(account_id, peer_account_id, since_ms, 0);
+        let end = timeline_key(account_id, peer_account_id, until_ms, u64::MAX);
+        let mut count = 0_u32;
+        for row in timeline.range(start.as_slice()..=end.as_slice())? {
+            row?;
+            count = count.saturating_add(1);
+        }
+        Ok(count)
     }
 
     /// The DM `account_id` archived under `delivery_id` (test round 1, T20),

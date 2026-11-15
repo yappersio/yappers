@@ -338,6 +338,12 @@ pub enum MessageArchiveHistoryEntry {
         peer_account_id: AccountId,
         through_created_at_ms: u64,
     },
+    /// #182: a friend device's local share decision.
+    ShareDecision {
+        history_seq: u64,
+        peer_account_id: AccountId,
+        decision: hub_core::dm_history_share::DmHistoryShareDecision,
+    },
 }
 
 impl MessageArchiveHistoryEntry {
@@ -348,7 +354,8 @@ impl MessageArchiveHistoryEntry {
             | Self::Message { history_seq, .. }
             | Self::Edit { history_seq, .. }
             | Self::Delete { history_seq, .. }
-            | Self::Read { history_seq, .. } => *history_seq,
+            | Self::Read { history_seq, .. }
+            | Self::ShareDecision { history_seq, .. } => *history_seq,
         }
     }
 }
@@ -357,6 +364,13 @@ impl MessageArchiveHistoryEntry {
 /// transaction: `next_seq` is where the next read resumes, at least the last entry's sequence,
 /// and `head_seq` the newest sequence the log allocated, at least `next_seq`. Rows a newer event
 /// replaced, or whose DM left the archive, leave gaps.
+/// #182: one bounded range read for a share page, and whether the range ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessageArchiveTimelinePage {
+    pub entries: Vec<MessageArchiveHistoryEntry>,
+    pub exhausted: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MessageArchiveHistoryPage {
     pub log_id: DmHistoryLogId,

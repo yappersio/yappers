@@ -181,8 +181,12 @@ pub(crate) use joiner_pairing::{
     JoinerPairingAction, JoinerPairingAttemptError, StartedJoinerPairing,
 };
 use joiner_pairing::{JoinerPairingSnapshot, JoinerPairingState};
+mod dm_history_share;
 mod dm_history_status;
 mod dm_typing;
+pub use dm_history_share::{
+    DmHistoryShareIncoming, DmHistoryShareOutgoing, DmHistoryShareStateResponse,
+};
 pub use dm_typing::DmTypingResponse;
 pub(crate) use dm_typing::spawn_typing_forwarder;
 mod message;
@@ -876,6 +880,8 @@ pub enum DesktopStateError {
     ClockUnavailable,
     InvalidAccountId,
     InvalidRequestId,
+    /// #182: a DM-history share refusal, named by its command error code.
+    DmHistoryShare(&'static str),
     InvalidDeliveryId,
     InvalidArchiveSequence,
     InvalidPairingCode,
