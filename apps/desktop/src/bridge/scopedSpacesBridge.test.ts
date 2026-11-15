@@ -222,6 +222,7 @@ describe("scopedSpaceChannels", () => {
     topic: "Plans\nand dates",
     icon: "crossed-swords",
     pinnedCount: 3,
+    removedMemberMayRead: false,
   };
   const category = { categoryId: CATEGORY_ID, name: "Topics" };
 
@@ -270,6 +271,14 @@ describe("scopedSpaceChannels", () => {
     ["non-string topic", { channels: [{ ...channel, topic: 7 }], categories: [] }],
     ["negative pinned count", { channels: [{ ...channel, pinnedCount: -1 }], categories: [] }],
     ["missing pinned count", { channels: [{ ...channel, pinnedCount: undefined }], categories: [] }],
+    [
+      "missing removed-member flag",
+      { channels: [{ ...channel, removedMemberMayRead: undefined }], categories: [] },
+    ],
+    [
+      "non-boolean removed-member flag",
+      { channels: [{ ...channel, removedMemberMayRead: "yes" }], categories: [] },
+    ],
     ["missing icon", { channels: [{ ...channel, icon: undefined }], categories: [] }],
     ["icon not kebab-case", { channels: [{ ...channel, icon: "Crossed_Swords" }], categories: [] }],
     ["empty icon", { channels: [{ ...channel, icon: "" }], categories: [] }],

@@ -74,6 +74,7 @@ function channel(channelId: string, categoryId: string | null): ScopedChannelSum
     topic: null,
     icon: null,
     pinnedCount: 0,
+    removedMemberMayRead: false,
   };
 }
 

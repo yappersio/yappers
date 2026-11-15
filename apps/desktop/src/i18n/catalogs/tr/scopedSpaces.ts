@@ -705,6 +705,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   privateLabel: "Özel",
   readOnlyLabel: "Yalnızca okuma",
   timelineDegradedTitle: "Bu kanal yenilenemedi",
+  removedMemberMayRead: "Bir yönetici çevrimiçi olana kadar, çıkarılan bir üye buradaki yeni mesajları okuyabilir.",
   channelStartLine: "Bu kanalın başlangıcı.",
   groupStartWelcome: (groupName: string) => `${groupName} grubuna hoş geldin`,
   groupStartLine: "Bu grubun başlangıcı.",

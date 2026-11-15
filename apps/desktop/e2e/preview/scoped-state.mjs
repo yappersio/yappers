@@ -228,6 +228,8 @@ export function buildSpaceState(spec, localKey) {
       topic: channel.topic ?? null,
       grants: grantsForAccess(fixtureAccess(key, channel.access), nextGrantId),
       unreadCount: channel.unread ?? 0,
+      // SEC-1: a fixture may carry the removed-member notice explicitly.
+      removedMemberMayRead: channel.removedMemberMayRead === true,
       olderUnloaded: false,
       messages: withReplies(
         (spec.messages[channel.key] ?? []).map((entry, index) =>
@@ -415,6 +417,8 @@ export function channelSummary(space, channel, account) {
     // Test round 1, T10: a fixture channel names no icon.
     icon: channel.icon ?? null,
     pinnedCount: pinnedCountOf(channel),
+    // SEC-1: a fixture may carry the flag explicitly; every other channel is quiet.
+    removedMemberMayRead: channel.removedMemberMayRead === true,
   };
 }
 

@@ -170,7 +170,7 @@ use hub_room::{
 
 use super::{
     ScopedRoomError, ScopedRoomUseCases, authoring, blocks, delivery::ScopedDeliveryWatermarks,
-    derived, governance, index, member_profiles, text_refs::ScopedTextReference,
+    derived, epoch_rotation, governance, index, member_profiles, text_refs::ScopedTextReference,
     word_filter::ScopedMessageReview,
 };
 
@@ -489,6 +489,12 @@ pub struct ScopedChannelSummary {
     /// exactly the `(order_key, id)` total order
     /// `hub_core::fractional_index`'s module doc requires.
     pub order_key: OrderKey,
+    /// SEC-1: whether a non-manager should be told that a removed member may
+    /// still read new messages here. True only while the local account lacks
+    /// `manage_channels`, the channel's epoch is exposed, and this device
+    /// first saw that exposure more than ten minutes ago
+    /// ([`epoch_rotation::removed_member_may_read`]). Sends are not held.
+    pub removed_member_may_read: bool,
 }
 
 /// One participant of a voice channel (plan slice V4, ADR 0055 owner
@@ -1459,6 +1465,9 @@ impl ScopedRoomUseCases {
             unread_count,
             category_id,
             order_key,
+            removed_member_may_read: epoch_rotation::removed_member_may_read(
+                &self.app, state, channel_id,
+            ),
         }))
     }
 

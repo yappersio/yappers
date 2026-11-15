@@ -767,6 +767,88 @@ async fn an_already_rotated_line_clears_its_row_without_a_second_rotation() {
     sweeps.shutdown().await;
 }
 
+/// SEC-1: a non-manager is told only after the channel has been exposed for
+/// more than ten minutes; a manager is never told, and an unexposed channel is
+/// not either.
+#[test]
+fn the_removed_member_notice_needs_a_non_manager_exposure_older_than_ten_minutes() {
+    let owner = TestAccount::create("sec1-notice-owner");
+    let bob = TestAccount::create("sec1-notice-bob");
+    let carol = TestAccount::create("sec1-notice-carol");
+    let dave = TestAccount::create("sec1-notice-dave");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let room_id = space_with_members(&owner, &[&bob, &carol, &dave], 1_000);
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .expect("create a public channel");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), now_ms - 1_000)
+        .expect("the first kick rotates in its batch");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), now_ms)
+        .expect("the second kick leaves the channel exposed");
+    import_space(&owner, &dave, room_id);
+    import_channel(&owner, &dave, room_id, channel);
+    import_lane(&owner, &dave, room_id, channel);
+    let state = space_state(&dave, room_id);
+    assert_eq!(
+        epoch_rotation::epoch_refresh_with_bundles(&dave.app, &state, channel)
+            .expect("read the exposure"),
+        epoch_rotation::EpochRefresh::Rotate
+    );
+
+    assert!(
+        !epoch_rotation::removed_member_may_read_at(&dave.app, &state, channel, now_ms),
+        "the line stays quiet at first sight"
+    );
+    assert!(
+        !epoch_rotation::removed_member_may_read_at(
+            &dave.app,
+            &state,
+            channel,
+            now_ms + 10 * 60 * 1_000,
+        ),
+        "ten minutes exactly is not more than ten minutes"
+    );
+    assert!(epoch_rotation::removed_member_may_read_at(
+        &dave.app,
+        &state,
+        channel,
+        now_ms + 10 * 60 * 1_000 + 1,
+    ));
+    assert!(
+        !epoch_rotation::removed_member_may_read_at(
+            &owner.app,
+            &space_state(&owner, room_id),
+            channel,
+            now_ms + 10 * 60 * 1_000 + 1,
+        ),
+        "a manager is never told"
+    );
+
+    let quiet = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "quiet", now_ms + 1)
+        .expect("create an unexposed channel");
+    import_channel(&owner, &dave, room_id, quiet);
+    assert!(
+        !epoch_rotation::removed_member_may_read_at(
+            &dave.app,
+            &space_state(&dave, room_id),
+            quiet,
+            now_ms + 10 * 60 * 1_000 + 1,
+        ),
+        "an unexposed channel is quiet"
+    );
+}
+
 /// SEC-1: a device without `manage_channels` cannot pay a row: its first pass
 /// clears every row of the room and authors nothing.
 #[tokio::test(start_paused = true)]

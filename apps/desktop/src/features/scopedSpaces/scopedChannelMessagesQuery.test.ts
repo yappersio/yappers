@@ -337,6 +337,7 @@ describe("markScopedChannelRead", () => {
     topic: null,
     icon: null,
     pinnedCount: 0,
+    removedMemberMayRead: false,
   };
 
   function channelsEntry(generation: number): ScopedSpaceChannelsEntry {

@@ -35,6 +35,7 @@ import { visiblePendingRows } from "../../state/sendQueue";
 import { ScopedChannelStart } from "./ScopedChannelStart";
 import { ScopedChannelTimeline } from "./ScopedChannelTimeline";
 import { ScopedComposer } from "./ScopedComposer";
+import { ScopedRemovedMemberNotice } from "./ScopedRemovedMemberNotice";
 import {
   attachScopedChannelNewest,
   keepScopedRows,
@@ -474,6 +475,8 @@ export const ScopedChannelView = memo(function ScopedChannelView({
           </p>
         )}
       </div>
+
+      <ScopedRemovedMemberNotice shown={channel.removedMemberMayRead} />
 
       {phase !== "error" && profilePreview("composer", (
         <ScopedComposer

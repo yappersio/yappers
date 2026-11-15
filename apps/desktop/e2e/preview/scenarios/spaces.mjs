@@ -52,6 +52,12 @@ export const SPACES_SCENARIOS = [
     world: "default",
     route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
   },
+  // SEC-1: a non-manager's channel read carries the removed-member notice.
+  {
+    id: "spaces-removed-member",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "trip-planning")}`,
+  },
   // The channel header's side panels, opened as a reader would. At docked widths Members is the
   // default panel, so `spaces-text` shows it; `spaces-text-members` opens it where it starts
   // closed (the drawer and the phone).

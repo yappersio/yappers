@@ -116,7 +116,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map},
-    sync::{Arc, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use hub_core::{
@@ -146,6 +146,63 @@ use super::{
     governance, index,
     key_bundle::EpochSealing,
 };
+
+/// SEC-1: how long a channel must stay exposed before a non-manager's channel
+/// read says a removed member may still read it.
+const REMOVED_MEMBER_NOTICE_AFTER_MS: u64 = 10 * 60 * 1_000;
+
+/// SEC-1: when this device first saw each channel exposed, per room, kept in
+/// memory: the honest age a non-manager's notice can name without a local
+/// admission time for the loss that exposed the line.
+static EXPOSURE_FIRST_SEEN: Mutex<BTreeMap<(RoomId, RoomChannelId), u64>> =
+    Mutex::new(BTreeMap::new());
+
+/// SEC-1: whether a non-manager's channel read should say that a removed
+/// member may still read new messages in `channel_id`: the local account
+/// lacks `manage_channels`, the channel's epoch is exposed
+/// ([`EpochRefresh::Rotate`]), and this device first saw that exposure more
+/// than ten minutes ago. The age is this device's own memory, not a stored
+/// admission time. A channel that stops being exposed forgets its start, so a
+/// later exposure is timed afresh.
+pub(super) fn removed_member_may_read(
+    app: &Arc<crate::HubApp>,
+    state: &GovernanceState,
+    channel_id: RoomChannelId,
+) -> bool {
+    let Some(now_ms) = super::session_runtime::current_time_ms() else {
+        return false;
+    };
+    removed_member_may_read_at(app, state, channel_id, now_ms)
+}
+
+/// [`removed_member_may_read`] at `now_ms`, for a caller that already read the
+/// local clock and for tests.
+pub(super) fn removed_member_may_read_at(
+    app: &Arc<crate::HubApp>,
+    state: &GovernanceState,
+    channel_id: RoomChannelId,
+    now_ms: u64,
+) -> bool {
+    let Ok(local_account_id) = app.scoped_rooms().local_account_id() else {
+        return false;
+    };
+    let manager = state
+        .permission_of(local_account_id)
+        .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
+    let exposed = !manager
+        && epoch_refresh_with_bundles(app, state, channel_id)
+            .is_ok_and(|refresh| refresh == EpochRefresh::Rotate);
+    let key = (state.room_id(), channel_id);
+    let mut seen = EXPOSURE_FIRST_SEEN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if !exposed {
+        seen.remove(&key);
+        return false;
+    }
+    let first_seen_ms = *seen.entry(key).or_insert(now_ms);
+    now_ms.saturating_sub(first_seen_ms) > REMOVED_MEMBER_NOTICE_AFTER_MS
+}
 
 /// What a channel's current epoch needs before this device encrypts
 /// anything new under it (ADR 0055 plan slice S32; see the module doc).
