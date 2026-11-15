@@ -6,12 +6,16 @@ use data_encoding::{Encoding, Specification};
 use hub_core::{
     bounded::BoundedString,
     ids::{DeviceId, IrohEndpointId, PairingSessionId},
-    limits::{PAIRING_QR_PAYLOAD_BYTES, PAIRING_QR_VISIBLE_CHARS},
+    limits::{PAIRING_INVITATION_BYTES, PAIRING_QR_PAYLOAD_BYTES, PAIRING_QR_VISIBLE_CHARS},
     pairing::{
-        PairingDirectAddresses, PairingQrPayload, PairingRelayUrls, PairingSessionOffer,
-        PairingSessionSecret,
+        PairingDirectAddresses, PairingInvitation, PairingQrPayload, PairingRelayUrls,
+        PairingSessionOffer, PairingSessionSecret,
     },
-    pairing_code::{PAIRING_QR_PREFIX, PairingCodeError, decode_pairing_qr, encode_pairing_qr},
+    pairing_code::{
+        PAIRING_INVITATION_PREFIX, PAIRING_QR_PREFIX, PairingCode, PairingCodeError,
+        decode_pairing_code, decode_pairing_invitation, decode_pairing_qr, encode_pairing_invitation,
+        encode_pairing_qr,
+    },
     wire::{Ed25519PublicKey, PairingMode, PairingNonce, WireVersion, X25519PublicKey},
 };
 
@@ -178,6 +182,110 @@ fn zbase32() -> Encoding {
     specification.symbols.push_str(ZBASE32_ALPHABET);
     specification.check_trailing_bits = true;
     specification.encoding().unwrap()
+}
+
+fn invitation() -> PairingInvitation {
+    PairingInvitation {
+        version: WireVersion::new(),
+        mode: PairingMode::INVITATION,
+        session_id: PairingSessionId::from_bytes([7; 16]),
+        expires_at_ms: 300_001,
+        approver_endpoint_id: IrohEndpointId::from_bytes([8; 32]),
+        direct_addresses: PairingDirectAddresses::new(vec![
+            BoundedString::new("127.0.0.1:4041".to_owned()).unwrap(),
+        ])
+        .unwrap(),
+        relay_urls: PairingRelayUrls::new(vec![
+            BoundedString::new("https://relay.example/".to_owned()).unwrap(),
+        ])
+        .unwrap(),
+        session_secret: PairingSessionSecret::from_bytes([0xac; 32]),
+        ext: Default::default(),
+    }
+}
+
+#[test]
+fn invitation_code_round_trips_and_refuses_non_canonical_text() {
+    let value = invitation();
+    let canonical = encode_canonical_body(&value).unwrap();
+    let encoded = encode_pairing_invitation(&value).unwrap();
+
+    assert!(canonical.len() <= PAIRING_INVITATION_BYTES);
+    assert!(encoded.starts_with(PAIRING_INVITATION_PREFIX));
+    assert!(encoded.len() <= PAIRING_QR_VISIBLE_CHARS);
+    assert!(!encoded.contains('='));
+    assert!(
+        encoded[PAIRING_INVITATION_PREFIX.len()..]
+            .bytes()
+            .all(|byte| ZBASE32_ALPHABET.as_bytes().contains(&byte))
+    );
+    assert_eq!(
+        encoded,
+        format!("{PAIRING_INVITATION_PREFIX}{}", zbase32().encode(&canonical))
+    );
+    assert_eq!(decode_pairing_invitation(&encoded).unwrap(), value);
+
+    assert_eq!(
+        decode_pairing_invitation("hubjoin:y"),
+        Err(PairingCodeError::NonCanonicalEncoding)
+    );
+    assert_eq!(
+        decode_pairing_invitation(&encoded.replacen(PAIRING_INVITATION_PREFIX, "Hubjoin:", 1)),
+        Err(PairingCodeError::InvalidPrefix)
+    );
+    let mut invalid = encoded.into_bytes();
+    invalid[PAIRING_INVITATION_PREFIX.len()] = b'0';
+    assert_eq!(
+        decode_pairing_invitation(std::str::from_utf8(&invalid).unwrap()),
+        Err(PairingCodeError::InvalidAlphabet)
+    );
+}
+
+#[test]
+fn pairing_code_dispatches_on_its_prefix() {
+    let qr = encode_pairing_qr(&qr_payload()).unwrap();
+    let join = encode_pairing_invitation(&invitation()).unwrap();
+    assert!(matches!(
+        decode_pairing_code(&qr).unwrap(),
+        PairingCode::Offer(_)
+    ));
+    assert!(matches!(
+        decode_pairing_code(&join).unwrap(),
+        PairingCode::Invitation(_)
+    ));
+    assert_eq!(
+        decode_pairing_code("hubpair:"),
+        Err(PairingCodeError::InvalidPayload)
+    );
+    assert_eq!(
+        decode_pairing_code("hubjoin:"),
+        Err(PairingCodeError::InvalidPayload)
+    );
+    assert_eq!(
+        decode_pairing_code("pairing:y"),
+        Err(PairingCodeError::InvalidPrefix)
+    );
+    assert_eq!(
+        decode_pairing_code("hubjoin:y\u{20ac}"),
+        Err(PairingCodeError::NonAscii)
+    );
+    let debug = format!("{:?}", decode_pairing_code(&join).unwrap());
+    assert!(debug.contains("[REDACTED]"));
+    assert!(!debug.contains(&join[..8]));
+}
+
+#[test]
+fn hubpair_code_refuses_an_invitation_mode_offer() {
+    let mut payload = qr_payload();
+    payload.offer.mode = PairingMode::INVITATION;
+    assert_eq!(
+        encode_pairing_qr(&payload),
+        Err(PairingCodeError::InvalidPayload)
+    );
+    assert_eq!(
+        payload.validate_shape(),
+        Err(hub_core::pairing::PairingShapeError::UnknownMode(3))
+    );
 }
 
 #[test]

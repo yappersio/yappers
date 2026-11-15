@@ -1,0 +1,8 @@
+# #79 frozen comparison vector on the invitation-mode transcript.
+# Print test: `cargo test -p hub-crypto --lib print_invitation_comparison_vector -- --ignored --nocapture`
+transcript-digest=e49ae0ab4cf737f5a9f393d7585a0cb26940d075dcb839527ffdc5075573cfcd
+commit=0128282828282828282828282828282828e49ae0ab4cf737f5a9f393d7585a0cb26940d075dcb839527ffdc5075573cfcdc85740ad00f140c0cbed946e0462a4e32e1af3cdd88ccf331080b8b51803d7f500
+secret=cddcb6cb2107fba789868efe6d7a0168166e3c48730407a321f137b8f608bbd2
+words=prevent school pistol galaxy
+approver-tag=18a421fe28dfe19911c4fb3dd1fa8006cde0dad15c2499aa47261f8bcab9a354
+initiator-tag=4547f5298ec543ba8eb18ae4acec987c912fd6566af0f33cee29757231a9042b

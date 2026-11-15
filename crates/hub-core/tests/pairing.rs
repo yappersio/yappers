@@ -1,5 +1,7 @@
 #[path = "pairing/comparison.rs"]
 mod comparison;
+#[path = "pairing/invitation.rs"]
+mod invitation;
 #[path = "support/region_growth.rs"]
 mod region_growth;
 use region_growth::encode_canonical_body;
@@ -20,9 +22,10 @@ use hub_core::{
         MANIFEST_PROOF_BYTES, PAIRING_APPROVER_CHALLENGE_BYTES,
         PAIRING_AUTHORIZATION_PROPOSAL_BYTES, PAIRING_AUTHORIZATION_REQUEST_BYTES,
         PAIRING_COMPLETION_BYTES, PAIRING_CONFIRMATION_BYTES, PAIRING_DIRECT_ADDRESSES,
-        PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES, PAIRING_QR_PAYLOAD_BYTES,
-        PAIRING_QR_VISIBLE_CHARS, PAIRING_QR_ZBASE32_CHARS, PAIRING_RELAY_URLS,
-        PAIRING_SESSION_CONTROL_TTL_MS, PAIRING_SESSION_OFFER_BYTES, RELAY_URL_BYTES, RELAY_URLS,
+        PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES,
+        PAIRING_QR_PAYLOAD_BYTES, PAIRING_QR_VISIBLE_CHARS, PAIRING_QR_ZBASE32_CHARS,
+        PAIRING_RELAY_URLS, PAIRING_SESSION_CONTROL_TTL_MS, PAIRING_SESSION_OFFER_BYTES,
+        RELAY_URL_BYTES, RELAY_URLS,
     },
     manifest::{
         ActiveDeviceEntry, DeviceManifest, DeviceRouteDirectAddresses, DeviceRouteEnvelope,
@@ -37,16 +40,18 @@ use hub_core::{
     pairing::{
         PAIRING_SESSION_SECRET_BYTES, PairingApproverChallenge, PairingAuthorizationProposal,
         PairingAuthorizationRequest, PairingCompletion, PairingConfirmation,
-        PairingDirectAddresses, PairingPreAuthorizationTranscript, PairingQrPayload,
+        PairingDirectAddresses, PairingInvitation, PairingInvitationAccepted,
+        PairingInvitationOffer, PairingPreAuthorizationTranscript, PairingQrPayload,
         PairingRelayUrls, PairingSessionOffer, PairingSessionSecret, PairingShapeError,
         PairingStableDeviceProof, PairingStableDeviceProofUnsigned,
-        derive_pairing_transcript_digest,
+        derive_pairing_offer_digest, derive_pairing_transcript_digest,
     },
+    pairing_code::encode_pairing_invitation,
     wire::{
         Ed25519PublicKey, Ed25519Signature, GovernanceActionKind, HpkeEncapsulation,
         PairingCarrierKind, PairingConfirmationCiphertext, PairingConfirmationDigest,
-        PairingConfirmationRole, PairingMode, PairingNonce, PairingTranscriptDigest, WireVersion,
-        X25519PublicKey,
+        PairingConfirmationRole, PairingMode, PairingNonce, PairingTranscriptDigest,
+        WireVersion, X25519PublicKey,
     },
 };
 use zeroize::ZeroizeOnDrop;
@@ -716,6 +721,42 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         ("session-offer", encode_canonical_body(&offer()).unwrap()),
         ("qr-payload", encode_canonical_body(&qr_payload()).unwrap()),
         (
+            "invitation",
+            encode_canonical_body(&invitation()).unwrap(),
+        ),
+        (
+            "invitation-code",
+            encode_pairing_invitation(&invitation())
+                .unwrap()
+                .into_bytes(),
+        ),
+        (
+            "invitation-offer",
+            encode_canonical_body(&invitation_offer()).unwrap(),
+        ),
+        (
+            "invitation-accepted",
+            encode_canonical_body(&invitation_accepted()).unwrap(),
+        ),
+        (
+            "invitation-offer-digest",
+            derive_pairing_offer_digest(&invitation_offer().offer)
+                .unwrap()
+                .as_bytes()
+                .to_vec(),
+        ),
+        (
+            "invitation-transcript",
+            encode_canonical_body(&invitation_transcript()).unwrap(),
+        ),
+        (
+            "invitation-transcript-digest",
+            derive_pairing_transcript_digest(&invitation_transcript())
+                .unwrap()
+                .as_bytes()
+                .to_vec(),
+        ),
+        (
             "approver-challenge",
             encode_canonical_body(&challenge()).unwrap(),
         ),
@@ -769,7 +810,52 @@ fn qr_payload() -> PairingQrPayload {
     }
 }
 
+fn invitation() -> PairingInvitation {
+    PairingInvitation {
+        version: WireVersion::new(),
+        mode: PairingMode::INVITATION,
+        session_id: PairingSessionId::from_bytes([20; 16]),
+        expires_at_ms: 300_001,
+        approver_endpoint_id: IrohEndpointId::from_bytes([21; 32]),
+        direct_addresses: PairingDirectAddresses::new(vec![direct("127.0.0.1:4041")]).unwrap(),
+        relay_urls: PairingRelayUrls::new(vec![relay("https://relay.example/")]).unwrap(),
+        session_secret: PairingSessionSecret::from_bytes([0xac; 32]),
+        ext: Default::default(),
+    }
+}
+
+fn invitation_offer() -> PairingInvitationOffer {
+    let mut offer = offer();
+    offer.mode = PairingMode::INVITATION;
+    offer.session_id = invitation().session_id;
+    PairingInvitationOffer {
+        version: WireVersion::new(),
+        offer,
+        ext: Default::default(),
+    }
+}
+
+fn invitation_accepted() -> PairingInvitationAccepted {
+    PairingInvitationAccepted::for_offer(&invitation_offer().offer).unwrap()
+}
+
+fn invitation_transcript() -> PairingPreAuthorizationTranscript {
+    let challenge = challenge_with(invitation().session_id, PairingMode::INVITATION);
+    PairingPreAuthorizationTranscript {
+        version: WireVersion::new(),
+        offer: invitation_offer().offer,
+        challenge,
+    }
+}
+
 fn challenge() -> PairingApproverChallenge {
+    challenge_with(PairingSessionId::from_bytes([1; 16]), PairingMode::QR)
+}
+
+fn challenge_with(
+    session_id: PairingSessionId,
+    mode: PairingMode,
+) -> PairingApproverChallenge {
     let account_id = AccountId::from_bytes([7; 32]);
     let device_id = DeviceId::from_bytes([9; 32]);
     let endpoint_id = IrohEndpointId::from_bytes([8; 32]);
@@ -838,8 +924,8 @@ fn challenge() -> PairingApproverChallenge {
 
     PairingApproverChallenge {
         version: WireVersion::new(),
-        mode: PairingMode::QR,
-        session_id: PairingSessionId::from_bytes([1; 16]),
+        mode,
+        session_id,
         requested_account_id: account_id,
         approver_endpoint_id: endpoint_id,
         approver_device_id: device_id,
@@ -850,7 +936,7 @@ fn challenge() -> PairingApproverChallenge {
         approver_nonce: PairingNonce::from_bytes([14; 32]),
         manifest_authority: ManifestAuthorityCarrier::inline_for_pairing(
             ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap(),
-            PairingSessionId::from_bytes([1; 16]),
+            session_id,
             device_id,
             1,
             Ed25519Signature::from_bytes([19; 64]),

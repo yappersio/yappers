@@ -329,6 +329,13 @@ mod tests {
         }
     }
 
+    fn invitation_transcript() -> PairingPreAuthorizationTranscript {
+        let mut transcript = transcript();
+        transcript.offer.mode = PairingMode::INVITATION;
+        transcript.challenge.mode = PairingMode::INVITATION;
+        transcript
+    }
+
     fn comparison_commit(
         transcript: &PairingPreAuthorizationTranscript,
         approver_nonce: PairingNonce,
@@ -428,6 +435,163 @@ mod tests {
                 .unwrap()
                 .as_bytes()),
             "961f676d67be79df874581cf949acb01bd87db2e86fb106f19ac33e95788d8b9"
+        );
+    }
+
+    #[test]
+    fn comparison_words_change_with_the_pairing_mode() {
+        let forward = transcript();
+        let invitation = invitation_transcript();
+        let (exporter, _, initiator_nonce, approver_nonce) = vector(&forward);
+        let forward_commit = comparison_commit(&forward, approver_nonce);
+        let invitation_commit = comparison_commit(&invitation, approver_nonce);
+        let forward_secret = secret(
+            &forward,
+            &exporter,
+            &forward_commit,
+            initiator_nonce,
+            approver_nonce,
+        );
+        let invitation_secret = secret(
+            &invitation,
+            &exporter,
+            &invitation_commit,
+            initiator_nonce,
+            approver_nonce,
+        );
+        assert_ne!(forward_secret.words(), invitation_secret.words());
+        assert_ne!(
+            derive_pairing_transcript_digest(&forward).unwrap(),
+            derive_pairing_transcript_digest(&invitation).unwrap()
+        );
+    }
+
+    #[test]
+    fn confirmation_does_not_open_across_pairing_modes() {
+        let forward = transcript();
+        let invitation = invitation_transcript();
+        let (exporter, _, initiator_nonce, approver_nonce) = vector(&forward);
+        let forward_secret = secret(
+            &forward,
+            &exporter,
+            &comparison_commit(&forward, approver_nonce),
+            initiator_nonce,
+            approver_nonce,
+        );
+        let invitation_secret = secret(
+            &invitation,
+            &exporter,
+            &comparison_commit(&invitation, approver_nonce),
+            initiator_nonce,
+            approver_nonce,
+        );
+        let forward_tag = forward_secret
+            .confirmation(PairingConfirmationRole::APPROVER, &forward)
+            .unwrap();
+        assert_eq!(
+            invitation_secret.verify_confirmation(
+                PairingConfirmationRole::APPROVER,
+                &invitation,
+                &forward_tag
+            ),
+            Err(CryptoError::PairingComparisonFailed)
+        );
+        let invitation_tag = invitation_secret
+            .confirmation(PairingConfirmationRole::APPROVER, &invitation)
+            .unwrap();
+        assert_eq!(
+            forward_secret.verify_confirmation(
+                PairingConfirmationRole::APPROVER,
+                &forward,
+                &invitation_tag
+            ),
+            Err(CryptoError::PairingComparisonFailed)
+        );
+    }
+
+    #[test]
+    #[ignore = "manual frozen invitation-comparison vector regeneration"]
+    fn print_invitation_comparison_vector() {
+        let transcript = invitation_transcript();
+        let (exporter, commit, initiator_nonce, approver_nonce) = vector(&transcript);
+        let secret = secret(
+            &transcript,
+            &exporter,
+            &commit,
+            initiator_nonce,
+            approver_nonce,
+        );
+        println!(
+            "T={}",
+            hex(derive_pairing_transcript_digest(&transcript)
+                .unwrap()
+                .as_bytes())
+        );
+        println!(
+            "commit={}",
+            hex(hub_core::codec::encode_canonical_body(&commit)
+                .unwrap()
+                .as_slice())
+        );
+        println!("S={}", hex(&secret.0));
+        println!("words={:?}", secret.words());
+        println!(
+            "approver={}",
+            hex(secret
+                .confirmation(PairingConfirmationRole::APPROVER, &transcript)
+                .unwrap()
+                .as_bytes())
+        );
+        println!(
+            "initiator={}",
+            hex(secret
+                .confirmation(PairingConfirmationRole::INITIATOR, &transcript)
+                .unwrap()
+                .as_bytes())
+        );
+    }
+
+    #[test]
+    fn comparison_vector_for_an_invitation_transcript_is_frozen() {
+        let transcript = invitation_transcript();
+        let (exporter, commit, initiator_nonce, approver_nonce) = vector(&transcript);
+        let secret = secret(
+            &transcript,
+            &exporter,
+            &commit,
+            initiator_nonce,
+            approver_nonce,
+        );
+        assert_eq!(
+            hex(derive_pairing_transcript_digest(&transcript)
+                .unwrap()
+                .as_bytes()),
+            "e49ae0ab4cf737f5a9f393d7585a0cb26940d075dcb839527ffdc5075573cfcd"
+        );
+        assert_eq!(
+            hex(hub_core::codec::encode_canonical_body(&commit)
+                .unwrap()
+                .as_slice()),
+            "0128282828282828282828282828282828e49ae0ab4cf737f5a9f393d7585a0cb26940d075dcb839527ffdc5075573cfcdc85740ad00f140c0cbed946e0462a4e32e1af3cdd88ccf331080b8b51803d7f500"
+        );
+        assert_eq!(
+            hex(&secret.0),
+            "cddcb6cb2107fba789868efe6d7a0168166e3c48730407a321f137b8f608bbd2"
+        );
+        assert_eq!(secret.words(), ["prevent", "school", "pistol", "galaxy"]);
+        assert_eq!(
+            hex(secret
+                .confirmation(PairingConfirmationRole::APPROVER, &transcript)
+                .unwrap()
+                .as_bytes()),
+            "18a421fe28dfe19911c4fb3dd1fa8006cde0dad15c2499aa47261f8bcab9a354"
+        );
+        assert_eq!(
+            hex(secret
+                .confirmation(PairingConfirmationRole::INITIATOR, &transcript)
+                .unwrap()
+                .as_bytes()),
+            "4547f5298ec543ba8eb18ae4acec987c912fd6566af0f33cee29757231a9042b"
         );
     }
 
