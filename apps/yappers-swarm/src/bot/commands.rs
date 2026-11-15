@@ -168,6 +168,7 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "dm_page" => Ok(to_json(
             &bot.state.conversation_page(a.str("peer")?, None).await?,
         )?),
+        "dm_count" => view::count_dm(bot, &a.str("peer")?, &a.str("nonce")?).await,
         "snapshot" => Ok(to_json(&bot.state.snapshot()?)?),
         "create_account" => create_account(bot, &a).await,
         "start_pairing" => start_pairing(bot).await,
@@ -259,6 +260,10 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "spaces" => Ok(to_json(&bot.state.scoped_list_spaces().await?)?),
         "space_history" => swarm_hooks::history_evidence(&bot.state, a.str("spaceId")?)
             .map_err(|e| CmdError::new("history_evidence", e)),
+        "relationship_lane_evidence" => {
+            swarm_hooks::relationship_lane_evidence(&bot.state, a.str("peer")?)
+                .map_err(|e| CmdError::new("relationship_lane_evidence", e))
+        }
         "create_space" => create_space(bot, &a).await,
         "space_channels" => Ok(to_json(
             &bot.state.scoped_space_channels(a.str("spaceId")?).await?,
@@ -445,6 +450,19 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "restore_skip" => {
             bot.state.skip_restore_backup_search()?;
             Ok(json!({}))
+        }
+        "salvage_status" => {
+            swarm_hooks::salvage_status(&bot.state).map_err(|e| CmdError::new("salvage_status", e))
+        }
+        "salvage_scan" => {
+            swarm_hooks::salvage_scan(&bot.state).map_err(|e| CmdError::new("salvage_scan", e))
+        }
+        "salvage_import" => {
+            swarm_hooks::salvage_import(&bot.state, a.strings("categories"), a.opt_str("password"))
+                .map_err(|e| CmdError::new("salvage_import", e))
+        }
+        "salvage_skip" => {
+            swarm_hooks::salvage_skip(&bot.state).map_err(|e| CmdError::new("salvage_skip", e))
         }
         "restore_devices" => Ok(to_json(&bot.state.restore_device_review()?)?),
         "remove_devices" => {

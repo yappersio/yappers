@@ -551,6 +551,7 @@ impl AccountNetworkRuntime {
                 Arc::clone(app.scoped_room_runtime.attachment_retries()),
                 Arc::new(fetcher),
                 Arc::clone(&scoped_attachment_fetch_guards.foreground),
+                Arc::clone(app.background_transfers()),
             )
         });
         let sibling_wake = crate::sibling_wake::SiblingWakeRuntime::spawn(

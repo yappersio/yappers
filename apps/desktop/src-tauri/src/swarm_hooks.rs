@@ -600,13 +600,46 @@ pub use crate::state::swarm_coverage::{
     backdated_record, directory_left_fixture, relay_operations,
 };
 pub use crate::state::swarm_coverage::{
-    effective_space_relays, ensure_space_session, history_evidence, space_message_time,
-    word_filter_position,
+    effective_space_relays, ensure_space_session, history_evidence, relationship_lane_evidence,
+    space_message_time, word_filter_position,
 };
 
 pub use crate::state::swarm_coverage::{push_test_register, push_test_wake};
 
 pub use crate::state::swarm_coverage::{backup_export, restore_file, restore_finish};
+
+/// The recovery journal, or the moved-aside source the startup screen would offer.
+pub fn salvage_status(state: &DesktopState) -> Result<serde_json::Value, String> {
+    serde_json::to_value(state.salvage_status()).map_err(|error| error.to_string())
+}
+
+/// Scans the moved-aside source and writes the first journal.
+pub fn salvage_scan(state: &DesktopState) -> Result<serde_json::Value, String> {
+    let status = state
+        .salvage_scan()
+        .map_err(|error| error.code().to_owned())?;
+    serde_json::to_value(status).map_err(|error| error.to_string())
+}
+
+/// Starts the headless import; progress is read through [`salvage_status`].
+pub fn salvage_import(
+    state: &Arc<DesktopState>,
+    categories: Vec<String>,
+    password: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let status = state
+        .start_salvage_import_headless(categories, password)
+        .map_err(|error| error.code().to_owned())?;
+    serde_json::to_value(status).map_err(|error| error.to_string())
+}
+
+/// Marks the job skipped for good.
+pub fn salvage_skip(state: &DesktopState) -> Result<serde_json::Value, String> {
+    let status = state
+        .salvage_skip()
+        .map_err(|error| error.code().to_owned())?;
+    serde_json::to_value(status).map_err(|error| error.to_string())
+}
 
 /// Feature-gated product log capture, without installing a second global subscriber.
 pub fn log_writer() -> impl std::io::Write + Send {

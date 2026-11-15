@@ -286,7 +286,9 @@ fn scoped_attachment_fetch_error_kind(error: &ScopedAttachmentFetchError) -> Sco
             ScopedErrorKind::PeerNeedsUpdate
         }
         // A step that outlived its deadline ended the fetch: retry it.
-        E::EveryTransferFailed(_) | E::Stalled(_) => ScopedErrorKind::AttachmentTransfersFailed,
+        E::EveryTransferFailed(_) | E::Stalled(_) | E::Paused => {
+            ScopedErrorKind::AttachmentTransfersFailed
+        }
         E::MessageNotFound | E::AttachmentNotReferenced => ScopedErrorKind::NotFound,
         E::MessageDeleted
         | E::ReferenceUnresolved
@@ -1943,6 +1945,11 @@ mod tests {
                 scoped_attachment_fetch_error_kind(&ScopedAttachmentFetchError::Stalled(phase));
             assert_eq!(kind.code(), "scoped_attachment_transfers_failed");
         }
+        assert_eq!(
+            scoped_attachment_fetch_error_kind(&ScopedAttachmentFetchError::Paused).code(),
+            "scoped_attachment_transfers_failed",
+            "a system pause reads as a transfer the person may retry"
+        );
     }
 
     #[test]

@@ -252,6 +252,10 @@ pub enum ScopedAttachmentFetchError {
     /// hanging, and may be retried.
     #[error("the fetch's {0} step did not finish in time")]
     Stalled(AttachmentFetchPhase),
+    /// The phone's background window expired, so the transfer stopped where it was. It waits
+    /// for its holder and starts again from the verified prefix once the app is back.
+    #[error("the phone paused this transfer when its background time ran out")]
+    Paused,
 }
 
 /// Why one holder's own transfer of a range failed, after it was asked for
@@ -375,6 +379,9 @@ pub enum ScopedSpaceAvatarFetchError {
     /// hanging, and may be retried.
     #[error("the fetch's {0} step did not finish in time")]
     Stalled(AttachmentFetchPhase),
+    /// The phone's background window expired; see [`ScopedAttachmentFetchError::Paused`].
+    #[error("the phone paused this transfer when its background time ran out")]
+    Paused,
 }
 
 /// How the shared holder swarm and custody install fail, once an entry point's own resolution
@@ -395,6 +402,8 @@ enum ScopedCiphertextFetchError {
     ClockUnavailable,
     #[error("the fetch's {0} step did not finish in time")]
     Stalled(AttachmentFetchPhase),
+    #[error("the phone paused this transfer when its background time ran out")]
+    Paused,
 }
 
 impl From<ScopedCiphertextFetchError> for ScopedAttachmentFetchError {
@@ -409,6 +418,7 @@ impl From<ScopedCiphertextFetchError> for ScopedAttachmentFetchError {
             ScopedCiphertextFetchError::PhysicalBlob(inner) => Self::PhysicalBlob(inner),
             ScopedCiphertextFetchError::ClockUnavailable => Self::ClockUnavailable,
             ScopedCiphertextFetchError::Stalled(phase) => Self::Stalled(phase),
+            ScopedCiphertextFetchError::Paused => Self::Paused,
         }
     }
 }
@@ -425,6 +435,7 @@ impl From<ScopedCiphertextFetchError> for ScopedSpaceAvatarFetchError {
             ScopedCiphertextFetchError::PhysicalBlob(inner) => Self::PhysicalBlob(inner),
             ScopedCiphertextFetchError::ClockUnavailable => Self::ClockUnavailable,
             ScopedCiphertextFetchError::Stalled(phase) => Self::Stalled(phase),
+            ScopedCiphertextFetchError::Paused => Self::Paused,
         }
     }
 }
@@ -1376,6 +1387,42 @@ async fn fetch_from_a_connected_peer(
 /// served it, `None` when it was already here.
 #[allow(clippy::too_many_arguments)]
 async fn fetch_and_keep(
+    app: &Arc<HubApp>,
+    endpoint: &IrohEndpoint,
+    blobs: &FilesystemBlobStore,
+    scoped_room_sessions: &ScopedRoomSessionClient,
+    room_id: RoomId,
+    origin_operation_id: RoomOperationId,
+    expected: &ExpectedScopedCiphertext,
+    holder_account_id: Option<AccountId>,
+    uploader: impl FnOnce() -> Option<DeviceId>,
+    wait_for_neighbour: bool,
+) -> Result<(PhysicalBlobOwnerKind, Option<AccountId>), ScopedCiphertextFetchError> {
+    // FT-08: the transfer holds the phone's background window, and a system expiry
+    // drops it; the download stays due for its own resume path.
+    let _transfer = app.begin_attachment_transfer();
+    tokio::select! {
+        biased;
+        () = app.background_transfers().wait_paused() => {
+            Err(ScopedCiphertextFetchError::Paused)
+        }
+        result = fetch_and_keep_inner(
+            app,
+            endpoint,
+            blobs,
+            scoped_room_sessions,
+            room_id,
+            origin_operation_id,
+            expected,
+            holder_account_id,
+            uploader,
+            wait_for_neighbour,
+        ) => result,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fetch_and_keep_inner(
     app: &Arc<HubApp>,
     endpoint: &IrohEndpoint,
     blobs: &FilesystemBlobStore,

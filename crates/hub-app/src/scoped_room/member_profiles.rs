@@ -1535,35 +1535,6 @@ pub(super) fn local_member_name(app: &HubApp, local_account_id: AccountId) -> Op
     local_profile(app, local_account_id).map(|profile| profile.display_name.as_str().to_owned())
 }
 
-/// The names a mention of the local account may use in `room_id`: its
-/// profile name and the Space's own name row, as the desktop watcher's
-/// `ownNames` matches both.
-pub(super) fn local_mention_names(
-    app: &HubApp,
-    room_id: RoomId,
-    local_account_id: AccountId,
-) -> Vec<String> {
-    let mut names = Vec::new();
-    if let Some(name) = local_member_name(app, local_account_id) {
-        names.push(name);
-    }
-    let held = app
-        .scoped_room_runtime
-        .member_profiles()
-        .with_held(app, room_id, |names| {
-            names
-                .by_account
-                .get(&local_account_id)
-                .map(|name| name.display_name.clone())
-        });
-    if let Some(name) = held
-        && !names.contains(&name)
-    {
-        names.push(name);
-    }
-    names
-}
-
 /// Drops the stored cards of `room_id`'s accounts that are no members of
 /// `state` any more (see the module doc's "Removal").
 pub(super) fn drop_lost(app: &HubApp, room_id: RoomId, state: &GovernanceState) {

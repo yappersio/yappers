@@ -1608,6 +1608,12 @@ async fn enter_network_operation_gate(
 }
 
 impl DesktopState {
+    /// The shared application core, for host-only bridges that act on its state.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub(crate) fn app(&self) -> &Arc<HubApp> {
+        &self.app
+    }
+
     /// Known-root fresh accounts for backend fixtures, never user word restore.
     #[cfg(test)]
     async fn create_seeded_account_fixture(
@@ -1762,7 +1768,11 @@ impl DesktopState {
         state.finish_open_runtime(disabled, mode, operator).await
     }
     async fn open_runtime_base(data_dir: Option<&Path>) -> Result<Self, DesktopOpenError> {
-        let wiped = deadhand::prepare_deadhand_start(data_dir, now_ms().unwrap_or(0)).await?;
+        // The same clock the context prepared its WebView staging with, so a wipe that
+        // was pending there is the one this start runs.
+        let start_now =
+            crate::startup_recovery::startup_now_ms().unwrap_or_else(|| now_ms().unwrap_or(0));
+        let wiped = deadhand::prepare_deadhand_start(data_dir, start_now).await?;
         let resolved = hub_store::DataDir::resolve(data_dir)?;
         // A pending wipe wins; only surviving, explicitly confirmed data may be preserved.
         crate::startup_recovery::finish_pending_fresh_start(resolved.path())
@@ -1793,6 +1803,7 @@ impl DesktopState {
         #[cfg(target_os = "ios")]
         {
             state.backup_exclusion_failed = backup_exclusion_failed;
+            crate::ios_background::install(state.app());
         }
         Ok(state)
     }
