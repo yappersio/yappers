@@ -206,6 +206,58 @@ impl Fixture {
     }
 }
 
+/// Spec test 16: a friend copy on the requester's first device reaches its sibling over
+/// `/hub/dm-history/1` with its origin and is stored as a friend copy there too.
+#[tokio::test]
+async fn a_friend_copy_reaches_the_sibling_with_its_origin() {
+    let fixture = Fixture::new().await;
+    let delivery = DeliveryId::from_bytes([0x93; 16]);
+    let body =
+        hub_core::direct_message::DirectMessage::encode_text("shared from a friend", None).unwrap();
+    fixture.apps[0]
+        .store()
+        .message_archive()
+        .admit_friend_copy(
+            &fixture.devices[0],
+            fixture.account,
+            CopiedArchiveMessage {
+                sibling_device_id: fixture.devices[0].device_id(),
+                sibling_device_generation: 1,
+                peer_account_id: fixture.peer,
+                direction: LocalMessageDirection::Incoming,
+                delivery_id: delivery,
+                packet_id: PacketId::from_bytes([0x93; 32]),
+                created_at_ms: 2_500,
+                content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                body: &body,
+            },
+            3_000,
+            &mut Entropy(0x93),
+        )
+        .unwrap();
+    assert_eq!(
+        fixture.apps[0]
+            .store()
+            .message_archive()
+            .message(fixture.account, delivery)
+            .unwrap()
+            .unwrap()
+            .origin(),
+        ArchivedMessageOrigin::FriendCopy
+    );
+
+    let report = fixture.sync().await;
+    assert!(report.converged);
+    let sibling = fixture.apps[1]
+        .store()
+        .message_archive()
+        .message(fixture.account, delivery)
+        .unwrap()
+        .expect("the sibling received the friend copy");
+    assert_eq!(sibling.origin(), ArchivedMessageOrigin::FriendCopy);
+    fixture.router.shutdown().await.unwrap();
+}
+
 /// An origin value this build does not know is still a copy, never a delivered message.
 #[tokio::test]
 async fn an_unknown_friend_origin_is_stored_as_a_copy() {
