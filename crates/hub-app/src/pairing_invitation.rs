@@ -371,11 +371,6 @@ impl PairingInvitationRegistry {
         now_monotonic_ms: u64,
     ) {
         if let Some(live) = inner.live.take() {
-            // From `Confirmed` on, the code cannot end (section 4.1 check 9).
-            if live.state == InvitationState::Confirmed {
-                inner.live = Some(live);
-                return;
-            }
             Self::end_owned(inner, live, end, now_monotonic_ms);
         }
     }
@@ -385,10 +380,10 @@ impl PairingInvitationRegistry {
         peer_endpoint_id: IrohEndpointId,
         offer: PairingInvitationOffer,
         now_wall_ms: u64,
-        _now_monotonic_ms: u64,
+        now_monotonic_ms: u64,
     ) -> Result<PairingInvitationAccepted, PairingInvitationServiceFailure> {
         let mut inner = self.lock();
-        prune(&mut inner, _now_monotonic_ms);
+        prune(&mut inner, now_monotonic_ms);
         let Some(current) = inner.live.as_ref() else {
             return Err(if inner.terminal.contains_key(&offer.offer.session_id) {
                 PairingInvitationServiceFailure::Ended
@@ -407,14 +402,44 @@ impl PairingInvitationRegistry {
             .live
             .take()
             .expect("the matching live invitation was checked above");
+        // Once the code is claimed, only the claimed endpoint can change it, and only with
+        // another offer. Everything else is a used code: no state change, close code 5, and
+        // neither of the pairing's devices is told. The expiry and the malformed-offer budget
+        // below apply while the code is `Shown` only (section 4.1 checks 2 to 4 and 6 to 9).
+        match live.state {
+            InvitationState::Confirmed => {
+                inner.live = Some(live);
+                return Err(PairingInvitationServiceFailure::Ended);
+            }
+            InvitationState::Claimed => {
+                if live.joiner_endpoint_id != Some(peer_endpoint_id) {
+                    inner.live = Some(live);
+                    return Err(PairingInvitationServiceFailure::Ended);
+                }
+                if live.offer.as_ref() != Some(&offer.offer) {
+                    Self::end_owned(
+                        &mut inner,
+                        live,
+                        PairingInvitationEnd::Rejected,
+                        now_monotonic_ms,
+                    );
+                    return Err(PairingInvitationServiceFailure::Ended);
+                }
+                let accepted = PairingInvitationAccepted::for_offer(&offer.offer)
+                    .map_err(|_| PairingInvitationServiceFailure::Rejected)?;
+                inner.live = Some(live);
+                return Ok(accepted);
+            }
+            InvitationState::Shown => {}
+        }
         if now_wall_ms >= live.invitation.expires_at_ms
-            || _now_monotonic_ms >= live.local_deadline_ms
+            || now_monotonic_ms >= live.local_deadline_ms
         {
             Self::end_owned(
                 &mut inner,
                 live,
                 PairingInvitationEnd::Expired,
-                _now_monotonic_ms,
+                now_monotonic_ms,
             );
             return Err(PairingInvitationServiceFailure::Ended);
         }
@@ -438,7 +463,7 @@ impl PairingInvitationRegistry {
                     &mut inner,
                     live,
                     PairingInvitationEnd::Rejected,
-                    _now_monotonic_ms,
+                    now_monotonic_ms,
                 );
             } else {
                 inner.live = Some(live);
@@ -447,48 +472,22 @@ impl PairingInvitationRegistry {
         }
         let accepted = PairingInvitationAccepted::for_offer(&offer.offer)
             .map_err(|_| PairingInvitationServiceFailure::Rejected)?;
-        match live.state {
-            InvitationState::Shown => {
-                let secret = std::mem::replace(
-                    &mut live.invitation.session_secret,
-                    PairingSessionSecret::from_bytes([0; 32]),
-                );
-                live.qr = Some(PairingQrPayload {
-                    version: offer.version,
-                    offer: offer.offer.clone(),
-                    session_secret: secret,
-                    ext: Default::default(),
-                });
-                live.offer = Some(offer.offer.clone());
-                live.joiner_endpoint_id = Some(peer_endpoint_id);
-                live.state = InvitationState::Claimed;
-                live.notify.notify_one();
-                inner.live = Some(live);
-                Ok(accepted)
-            }
-            InvitationState::Claimed => {
-                if live.joiner_endpoint_id != Some(peer_endpoint_id) {
-                    // D4: a second scanner is refused as a used code; the first session stays.
-                    inner.live = Some(live);
-                    return Err(PairingInvitationServiceFailure::Ended);
-                }
-                if live.offer.as_ref() != Some(&offer.offer) {
-                    Self::end_owned(
-                        &mut inner,
-                        live,
-                        PairingInvitationEnd::Rejected,
-                        _now_monotonic_ms,
-                    );
-                    return Err(PairingInvitationServiceFailure::Ended);
-                }
-                inner.live = Some(live);
-                Ok(accepted)
-            }
-            InvitationState::Confirmed => {
-                inner.live = Some(live);
-                Err(PairingInvitationServiceFailure::Ended)
-            }
-        }
+        let secret = std::mem::replace(
+            &mut live.invitation.session_secret,
+            PairingSessionSecret::from_bytes([0; 32]),
+        );
+        live.qr = Some(PairingQrPayload {
+            version: offer.version,
+            offer: offer.offer.clone(),
+            session_secret: secret,
+            ext: Default::default(),
+        });
+        live.offer = Some(offer.offer);
+        live.joiner_endpoint_id = Some(peer_endpoint_id);
+        live.state = InvitationState::Claimed;
+        live.notify.notify_one();
+        inner.live = Some(live);
+        Ok(accepted)
     }
 
     fn end_owned(
@@ -497,6 +496,12 @@ impl PairingInvitationRegistry {
         end: PairingInvitationEnd,
         now_monotonic_ms: u64,
     ) {
+        // From `Confirmed` on, the code cannot end (section 4.1 check 9). This is the one
+        // guard every end path goes through.
+        if live.state == InvitationState::Confirmed {
+            inner.live = Some(live);
+            return;
+        }
         inner.terminal.insert(
             live.invitation.session_id,
             (
@@ -845,6 +850,138 @@ mod tests {
             !opened.handle.mark_confirmed(),
             "a code cannot change state after confirmation"
         );
+    }
+
+    #[tokio::test]
+    async fn second_scanner_with_malformed_offers_cannot_end_a_claimed_code() {
+        let (registry, _clock) = registry(EndpointMode::LocalOnly);
+        let opened = open(&registry, None);
+        registry
+            .deliver_offer_at(
+                IrohEndpointId::from_bytes(PEER),
+                offer(PEER[0], 1, PairingMode::INVITATION, None),
+                1_000,
+                0,
+            )
+            .unwrap();
+        // Another endpoint's malformed offers must not touch the claimed code, whether it
+        // names itself or spoofs the claimed endpoint id in the offer's initiator field.
+        for nonce in 0..PAIRING_INVITATION_OFFER_ATTEMPTS {
+            assert_eq!(
+                registry.deliver_offer_at(
+                    IrohEndpointId::from_bytes([0x99; 32]),
+                    offer(0x99, nonce, PairingMode::QR, None),
+                    1_000,
+                    0
+                ),
+                Err(PairingInvitationServiceFailure::Ended)
+            );
+            assert_eq!(
+                registry.deliver_offer_at(
+                    IrohEndpointId::from_bytes([0x99; 32]),
+                    offer(PEER[0], nonce, PairingMode::QR, None),
+                    1_000,
+                    0
+                ),
+                Err(PairingInvitationServiceFailure::Ended)
+            );
+        }
+        assert!(opened.handle.end_reason().is_none());
+        assert_eq!(
+            opened
+                .handle
+                .claimed()
+                .await
+                .unwrap()
+                .qr()
+                .offer
+                .initiator_endpoint_id,
+            IrohEndpointId::from_bytes(PEER)
+        );
+    }
+
+    #[tokio::test]
+    async fn second_scanner_after_the_codes_expiry_cannot_end_a_claimed_code() {
+        let (registry, clock) = registry(EndpointMode::LocalOnly);
+        let opened = open(&registry, None);
+        registry
+            .deliver_offer_at(
+                IrohEndpointId::from_bytes(PEER),
+                offer(PEER[0], 1, PairingMode::INVITATION, None),
+                1_000,
+                0,
+            )
+            .unwrap();
+        clock.set(300_001, PAIRING_SESSION_CONTROL_TTL_MS + 1);
+        assert_eq!(
+            registry.deliver_offer_at(
+                IrohEndpointId::from_bytes([0x99; 32]),
+                offer(0x99, 2, PairingMode::INVITATION, None),
+                300_001,
+                PAIRING_SESSION_CONTROL_TTL_MS + 1
+            ),
+            Err(PairingInvitationServiceFailure::Ended)
+        );
+        assert!(opened.handle.end_reason().is_none());
+        assert!(opened.handle.claimed().await.is_ok());
+    }
+
+    #[test]
+    fn second_scanner_with_malformed_offers_cannot_end_a_confirmed_code() {
+        let (registry, _clock) = registry(EndpointMode::LocalOnly);
+        let opened = open(&registry, None);
+        registry
+            .deliver_offer_at(
+                IrohEndpointId::from_bytes(PEER),
+                offer(PEER[0], 1, PairingMode::INVITATION, None),
+                1_000,
+                0,
+            )
+            .unwrap();
+        assert!(opened.handle.mark_confirmed());
+        for nonce in 0..PAIRING_INVITATION_OFFER_ATTEMPTS {
+            assert_eq!(
+                registry.deliver_offer_at(
+                    IrohEndpointId::from_bytes([0x99; 32]),
+                    offer(PEER[0], nonce, PairingMode::QR, None),
+                    1_000,
+                    0
+                ),
+                Err(PairingInvitationServiceFailure::Ended)
+            );
+        }
+        assert!(opened.handle.end_reason().is_none());
+        assert!(
+            !opened.handle.mark_confirmed(),
+            "the confirmed session must still be live and unchanged"
+        );
+    }
+
+    #[test]
+    fn second_scanner_after_the_codes_expiry_cannot_end_a_confirmed_code() {
+        let (registry, clock) = registry(EndpointMode::LocalOnly);
+        let opened = open(&registry, None);
+        registry
+            .deliver_offer_at(
+                IrohEndpointId::from_bytes(PEER),
+                offer(PEER[0], 1, PairingMode::INVITATION, None),
+                1_000,
+                0,
+            )
+            .unwrap();
+        assert!(opened.handle.mark_confirmed());
+        clock.set(300_001, PAIRING_SESSION_CONTROL_TTL_MS + 1);
+        assert_eq!(
+            registry.deliver_offer_at(
+                IrohEndpointId::from_bytes([0x99; 32]),
+                offer(0x99, 2, PairingMode::INVITATION, None),
+                300_001,
+                PAIRING_SESSION_CONTROL_TTL_MS + 1
+            ),
+            Err(PairingInvitationServiceFailure::Ended)
+        );
+        assert!(opened.handle.end_reason().is_none());
+        assert!(!opened.handle.mark_confirmed());
     }
 
     #[tokio::test]
