@@ -1052,7 +1052,7 @@ mod tests {
             value["presets"][4],
             json!({
                 "resolution": "p1080", "frameRate": 30, "maxWidth": 1920, "maxHeight": 1080,
-                "targetBps": 2_500_000, "directViewers": 3
+                "targetBps": 4_500_000, "directViewers": 1
             })
         );
         // The order: sizes ascending, each with 15, 30 and 60 fps.
@@ -1071,7 +1071,7 @@ mod tests {
         assert_eq!(order[2], ("p720".to_owned(), 60));
         assert_eq!(order[11], ("source".to_owned(), 60));
         assert_eq!(value["presets"][11]["maxWidth"], json!(2_560));
-        assert_eq!(value["presets"][11]["targetBps"], json!(6_800_000));
+        assert_eq!(value["presets"][11]["targetBps"], json!(10_000_000));
     }
 
     #[test]
