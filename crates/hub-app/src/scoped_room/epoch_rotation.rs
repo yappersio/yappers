@@ -149,7 +149,15 @@ use super::{
 
 /// SEC-1: how long a channel must stay exposed before a non-manager's channel
 /// read says a removed member may still read it.
-const REMOVED_MEMBER_NOTICE_AFTER_MS: u64 = 10 * 60 * 1_000;
+pub(super) const REMOVED_MEMBER_NOTICE_AFTER_MS: u64 = 10 * 60 * 1_000;
+
+/// SEC-1: how long after `now_ms` a notice first seen at `first_seen_ms` falls
+/// due, for the watcher's timer.
+pub(super) fn notice_wait_ms(first_seen_ms: u64, now_ms: u64) -> u64 {
+    first_seen_ms
+        .saturating_add(REMOVED_MEMBER_NOTICE_AFTER_MS)
+        .saturating_sub(now_ms)
+}
 
 /// SEC-1: whether a non-manager's channel read should say that a removed
 /// member may still read new messages in `channel_id`: the local account

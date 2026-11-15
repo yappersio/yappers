@@ -206,7 +206,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::HubApp;
+use crate::{HubApp, StateInvalidationScope};
 
 use super::{
     SCOPED_SYNC_ANTI_ENTROPY_INTERVAL, ScopedRoomError, ScopedRoomUseCases,
@@ -885,8 +885,10 @@ async fn watch_room(
     let mut owed_due_ms = current_time_ms().unwrap_or(0);
     // SEC-1: the first pass also records this non-manager device's first sight
     // of every exposed channel, so the notice survives a restart; later loss
-    // sweeps record the channels they visit.
+    // sweeps record the channels they visit. `notice_at` is when the earliest
+    // such sight turns the notice on, and its invalidation is published once.
     let mut first_sweep = true;
+    let mut notice_at: Option<Instant> = None;
     loop {
         let wake = due.as_ref().map(|due| due.at);
         let own_seals_wake = own_seals.as_ref().map(|own_seals| own_seals.at);
@@ -914,6 +916,12 @@ async fn watch_room(
                     }
                 }
                 (owed_at, owed_due_ms) = next_owed_wake(&app, room_id, true);
+            }
+            () = tokio::time::sleep_until(notice_at.unwrap_or_else(Instant::now)),
+                if notice_at.is_some() =>
+            {
+                notice_at = None;
+                publish_space_invalidation(&app, room_id, own);
             }
             _ = source_wake.notified() => source_retry = true,
             () = tokio::time::sleep_until(source_due.unwrap_or_else(Instant::now)),
@@ -952,8 +960,15 @@ async fn watch_room(
                             .losses
                             .as_ref()
                             .is_none_or(|losses| !losses.is_empty());
-                    if scan_exposures {
-                        let _earliest = note_exposures(&app, room_id, &sweep.target).await;
+                    if scan_exposures
+                        && let Some(first_seen_ms) =
+                            note_exposures(&app, room_id, &sweep.target).await
+                    {
+                        let wait_ms = current_time_ms().map_or(0, |now_ms| {
+                            epoch_rotation::notice_wait_ms(first_seen_ms, now_ms)
+                        });
+                        let at = Instant::now() + Duration::from_millis(wait_ms);
+                        notice_at = Some(notice_at.map_or(at, |earlier| earlier.min(at)));
                     }
                     ranked = off_runtime(&app, &device, ranked, move |app, device, ranked| {
                         run_sweep(app, device, room_id, sweep, ranked);
@@ -1043,6 +1058,12 @@ async fn watch_room(
                             channels: BTreeSet::new(),
                         });
                         pending.channels.extend(sealed);
+                    }
+                    // SEC-1: a new epoch covers an exposure this device was
+                    // told about; the line goes as soon as the rotation is
+                    // admitted.
+                    if forget_admitted_exposures(&app, room_id, admission) {
+                        publish_space_invalidation(&app, room_id, own);
                     }
                 }
                 if checkpoint_at.is_none() && !matches!(received, Err(RecvError::Closed)) {
@@ -1294,6 +1315,43 @@ fn room_member(app: &Arc<HubApp>, room_id: RoomId, account_id: AccountId) -> boo
         Ok(state) => state.is_member(account_id),
         Err(_) => true,
     }
+}
+
+/// SEC-1: wakes the Space's reads after a notice appears or goes: the channel
+/// read now shows a different line. Nothing else about the Space changed, and
+/// a rotation publishes no invalidation of its own (slice S18).
+fn publish_space_invalidation(app: &Arc<HubApp>, room_id: RoomId, own: Option<AccountId>) {
+    let Some(account_id) = own else {
+        return;
+    };
+    if let Err(error) =
+        app.publish_state_invalidation(account_id, [StateInvalidationScope::Space { room_id }])
+    {
+        tracing::warn!(room = ?room_id, ?error, "scoped notice: publishing its invalidation failed");
+    }
+}
+
+/// SEC-1: forgets the notice's first sight of every channel `admission`
+/// carries a channel key epoch for, and returns whether any entry went. A
+/// rotation of a channel this device is told about ends its exposure here.
+fn forget_admitted_exposures(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    admission: &ScopedLiveAdmission,
+) -> bool {
+    let mut forgotten = false;
+    for live in &admission.operations {
+        let Ok(DecodedRoomScopedControlAction::ChannelKeyEpoch(action)) =
+            decode_room_scoped_control_action(&live.operation)
+        else {
+            continue;
+        };
+        let went = app
+            .scoped_room_runtime
+            .forget_exposure(room_id, action.epoch.channel_id);
+        forgotten |= went;
+    }
+    forgotten
 }
 
 /// SEC-1: records, off the async runtime, this non-manager device's first

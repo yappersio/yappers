@@ -34,7 +34,7 @@ use hub_store::LocalIdentity;
 
 use tokio_util::sync::CancellationToken;
 
-use crate::{HubApp, InitialVaultProtector};
+use crate::{HubApp, InitialVaultProtector, StateInvalidationScope};
 
 use super::{
     ScopedMessageContent, ScopedMessagePageRequest, authoring, epoch_rotation, governance, index,
@@ -938,6 +938,136 @@ async fn a_non_managers_channel_listing_never_scans_keys_for_the_notice() {
         super::epoch_rotation::key_refresh_reads(),
         before,
         "the aged listing still scans no key rows"
+    );
+
+    cancel.cancel();
+    sweeps.shutdown().await;
+}
+
+/// SEC-1: the notice's line appears when its ten minutes are up and goes as
+/// soon as the rotation that ends the exposure is admitted; each event wakes
+/// a Space read once.
+#[tokio::test(start_paused = true)]
+async fn the_removed_member_notice_appears_and_goes_with_its_invalidation() {
+    let owner = TestAccount::create("sec1-notice-time-owner");
+    let bob = TestAccount::create("sec1-notice-time-bob");
+    let carol = TestAccount::create("sec1-notice-time-carol");
+    let dave = TestAccount::create("sec1-notice-time-dave");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let room_id = space_with_members(&owner, &[&bob, &carol, &dave], 1_000);
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel_with_access(
+            owner.device(),
+            room_id,
+            "staff",
+            &[
+                (member_grantee(&owner, room_id, &carol), READ_WRITE),
+                (member_grantee(&owner, room_id, &dave), READ_WRITE),
+            ],
+            1_100,
+        )
+        .expect("create a private channel");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), now_ms - 1_000)
+        .expect("the first kick rotates in its batch");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), now_ms)
+        .expect("the second kick leaves the channel exposed");
+    import_space(&owner, &dave, room_id);
+    import_channel(&owner, &dave, room_id, channel);
+    import_lane(&owner, &dave, room_id, channel);
+    let epoch = space_state(&dave, room_id)
+        .channel_key_epoch(channel)
+        .expect("the channel has an epoch")
+        .epoch_id;
+    assert_eq!(
+        epoch_rotation::notice_wait_ms(now_ms, now_ms),
+        10 * 60 * 1_000,
+        "a new exposure falls due ten minutes later"
+    );
+    // The paused clock moves no wall clock, so seed the first sight just past
+    // its ten minutes and check the timer fires from it.
+    dave.app.scoped_room_runtime.note_exposure(
+        room_id,
+        channel,
+        epoch,
+        now_ms - 10 * 60 * 1_000 - 1,
+    );
+
+    let mut invalidations = dave.app.subscribe_state_invalidations();
+    let mut space_notices = 0;
+    let mut drain =
+        |invalidations: &mut tokio::sync::broadcast::Receiver<crate::StateInvalidation>| {
+            while let Ok(notice) = invalidations.try_recv() {
+                if notice
+                    .scopes
+                    .as_slice()
+                    .contains(&StateInvalidationScope::Space { room_id })
+                {
+                    space_notices += 1;
+                }
+            }
+            space_notices
+        };
+    let cancel = CancellationToken::new();
+    let mut sweeps = ScopedSweeps::new(cancel.clone());
+    sweeps.watch(&dave.app, &dave.shared_device(), [room_id]);
+    advance_until_watcher(|| {
+        dave.app
+            .scoped_room_runtime
+            .exposure_first_seen(room_id, channel, epoch)
+            .is_some()
+    })
+    .await;
+    advance_until_watcher(|| drain(&mut invalidations) >= 1).await;
+    let listed = dave
+        .app
+        .scoped_rooms()
+        .channels(room_id)
+        .expect("list the channels")
+        .into_iter()
+        .find(|summary| summary.channel_id == channel)
+        .expect("the channel is listed");
+    assert!(
+        listed.removed_member_may_read,
+        "the line shows after ten minutes"
+    );
+
+    let owner_state = space_state(&owner, room_id);
+    owner
+        .app
+        .scoped_rooms()
+        .rotate_channel_epoch(owner.device(), &owner_state, channel, now_ms)
+        .expect("rotate the exposed channel");
+    let owner_epoch = space_state(&owner, room_id)
+        .channel_key_epoch(channel)
+        .expect("the owner has the epoch")
+        .epoch_id;
+    import_channel(&owner, &dave, room_id, channel);
+    import_lane(&owner, &dave, room_id, channel);
+    let dave_epoch = space_state(&dave, room_id)
+        .channel_key_epoch(channel)
+        .expect("dave has an epoch")
+        .epoch_id;
+    assert_eq!(dave_epoch, owner_epoch, "dave admits the rotation");
+    advance_until_watcher(|| drain(&mut invalidations) >= 2).await;
+    let listed = dave
+        .app
+        .scoped_rooms()
+        .channels(room_id)
+        .expect("list the channels")
+        .into_iter()
+        .find(|summary| summary.channel_id == channel)
+        .expect("the channel is listed");
+    assert!(
+        !listed.removed_member_may_read,
+        "the line goes with the rotation"
     );
 
     cancel.cancel();
