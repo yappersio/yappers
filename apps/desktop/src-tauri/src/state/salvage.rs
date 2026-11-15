@@ -236,6 +236,12 @@ impl SalvageCommandError {
     pub(crate) const fn new(code: &'static str) -> Self {
         Self { code }
     }
+
+    /// The swarm's headless salvage commands carry this code as a string.
+    #[cfg_attr(not(feature = "swarm-hooks"), allow(dead_code))]
+    pub(crate) const fn code(&self) -> &'static str {
+        self.code
+    }
 }
 
 fn now_ms() -> u64 {
