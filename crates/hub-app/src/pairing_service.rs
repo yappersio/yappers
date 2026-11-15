@@ -99,8 +99,6 @@ enum ComparisonState {
         secret: hub_crypto::pairing::PairingComparisonSecret,
         prompt: crate::PairingComparisonPrompt,
         local: Option<crate::PairingComparisonDecision>,
-        approver_confirmed: bool,
-        ready_at_monotonic_ms: u64,
     },
     Confirmed {
         secret: hub_crypto::pairing::PairingComparisonSecret,
@@ -962,8 +960,6 @@ where
                 secret,
                 prompt: prompt.clone(),
                 local: None,
-                approver_confirmed: false,
-                ready_at_monotonic_ms: now.monotonic_ms(),
             };
             #[cfg(test)]
             if self
@@ -1084,8 +1080,6 @@ where
                         secret,
                         prompt,
                         local,
-                        approver_confirmed: true,
-                        ready_at_monotonic_ms: now.monotonic_ms(),
                     };
                     let receiver = handoff.comparison_watch.subscribe();
                     state.authenticated.insert(confirm.session_id, handoff);
@@ -1127,16 +1121,12 @@ where
                 secret,
                 prompt,
                 local,
-                approver_confirmed,
-                ready_at_monotonic_ms,
             } => {
                 if local != Some(crate::PairingComparisonDecision::Match) {
                     handoff.comparison = ComparisonState::Ready {
                         secret,
                         prompt,
                         local,
-                        approver_confirmed,
-                        ready_at_monotonic_ms,
                     };
                     state.authenticated.insert(confirm.session_id, handoff);
                     return Ok(hub_net::PairingComparisonAnswer::Pending(joiner_pending(
