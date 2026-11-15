@@ -369,25 +369,17 @@ fn now() -> u64 {
 }
 
 // Pending contact visibility can precede the background request worker releasing its
-// acquisition lease. Busy is refused before authoring an acceptance or dialing a peer;
-// waiting for that specific readiness condition cannot create another direct window.
+// acquisition lease. A foreground acceptance waits for that lane instead of refusing it, so
+// the person's accept never sees a transient `Busy`.
 async fn accept_ready(
     network: &mut AccountNetworkSupervisor,
     request: hub_core::ids::FriendRequestId,
 ) -> crate::AccountFriendControlReport {
-    tokio::time::timeout(Duration::from_secs(30), async {
-        loop {
-            match network.accept_friend(request, now()).await {
-                Err(crate::AccountFriendControlError::Outbound(error))
-                    if matches!(error.as_ref(), crate::FriendControlOutboundError::Discovery(error)
-                        if matches!(error.as_ref(), crate::FriendCodeResolutionError::Authority(error)
-                            if matches!(error.as_ref(), crate::mailbox::discovery::DiscoveryImportError::Acquisition(error)
-                                if matches!(error.as_ref(), crate::mailbox::acquisition::AcquisitionError::Busy)))) =>
-                {
-                    tokio::time::sleep(Duration::from_millis(25)).await;
-                }
-                result => return result.unwrap(),
-            }
-        }
-    }).await.expect("background peer acquisition must release its lane")
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        network.accept_friend(request, now()),
+    )
+    .await
+    .expect("background peer acquisition must release its lane")
+    .unwrap()
 }

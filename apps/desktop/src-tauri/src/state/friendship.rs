@@ -585,6 +585,12 @@ fn friend_control_outbound_error(error: &FriendControlOutboundError) -> DesktopS
         }
         FriendControlOutboundError::PeerHubCardUnavailable
         | FriendControlOutboundError::EndpointHints(_) => DesktopStateError::FriendRouteUnavailable,
+        // The peer's current authority could not be imported. A foreground wait already
+        // outlived local record-lane contention; what remains needs the peer reachable.
+        FriendControlOutboundError::Discovery(error) => match error.as_ref() {
+            hub_app::FriendCodeResolutionError::SelfCode => DesktopStateError::FriendControl,
+            _ => DesktopStateError::FriendRouteUnavailable,
+        },
         FriendControlOutboundError::Authoring(error) => match error.as_ref() {
             AcceptFriendRequestError::FriendLimitReached { .. } => {
                 DesktopStateError::FriendLimitReached
@@ -753,6 +759,27 @@ mod publication_error_tests {
                 DesktopStateError::FriendRouteUnavailable
             ));
         }
+
+        let discovery = DesktopFriendNetworkError::Friend(
+            FriendControlOutboundError::Discovery(Box::new(
+                hub_app::FriendCodeResolutionError::NotFound,
+            ))
+            .into(),
+        );
+        assert!(matches!(
+            friend_control_error(&discovery),
+            DesktopStateError::FriendRouteUnavailable
+        ));
+        let own = DesktopFriendNetworkError::Friend(
+            FriendControlOutboundError::Discovery(Box::new(
+                hub_app::FriendCodeResolutionError::SelfCode,
+            ))
+            .into(),
+        );
+        assert!(matches!(
+            friend_control_error(&own),
+            DesktopStateError::FriendControl
+        ));
 
         let limit = DesktopFriendNetworkError::Friend(
             FriendControlOutboundError::Authoring(Box::new(
