@@ -66,6 +66,8 @@ pub struct DmHistoryShareHandler {
     app: Arc<HubApp>,
     identity: LocalIdentity,
     device: Arc<DeviceKeyBundle>,
+    /// Test-only: close the connection after this many pages, to exercise a dropped link.
+    max_pages: Option<usize>,
 }
 
 impl DmHistoryShareHandler {
@@ -74,7 +76,14 @@ impl DmHistoryShareHandler {
             app,
             identity,
             device,
+            max_pages: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_max_pages(mut self, max_pages: usize) -> Self {
+        self.max_pages = Some(max_pages);
+        self
     }
 }
 
@@ -88,9 +97,15 @@ impl std::fmt::Debug for DmHistoryShareHandler {
 
 impl HubProtocolHandler for DmHistoryShareHandler {
     async fn accept(&self, connection: HubConnection) -> Result<(), ProtocolAcceptError> {
-        serve(&self.app, self.identity, &self.device, connection)
-            .await
-            .map_err(ProtocolAcceptError::from_err)
+        serve(
+            &self.app,
+            self.identity,
+            &self.device,
+            connection,
+            self.max_pages,
+        )
+        .await
+        .map_err(ProtocolAcceptError::from_err)
     }
 }
 
@@ -121,6 +136,7 @@ async fn serve(
     identity: LocalIdentity,
     device: &Arc<DeviceKeyBundle>,
     connection: HubConnection,
+    max_pages: Option<usize>,
 ) -> Result<(), DmHistoryShareServeError> {
     let peer = hub_net::AuthenticatedTransportPeer::from_connection(&connection);
     let stream = connection.accept_bi().await?;
@@ -206,6 +222,7 @@ async fn serve(
         now,
         &mut send,
         &mut recv,
+        max_pages,
     )
     .await;
     match result {
@@ -240,10 +257,12 @@ async fn run(
     now: u64,
     send: &mut hub_net::HubSendStream,
     recv: &mut hub_net::HubRecvStream,
+    max_pages: Option<usize>,
 ) -> Result<(), DmHistoryShareServeError> {
     let grant = &hello.grant;
     begin_serving(app, identity.account_id(), grant, now)?;
     let mut sent_done = false;
+    let mut pages_sent = 0_usize;
     // Every exit the loop takes is decided here; the caller performs it after the one place
     // below that marks a finished grant served, so no exit after a done page stays `Serving`.
     enum Exit {
@@ -322,6 +341,14 @@ async fn run(
         .await?;
         if done {
             sent_done = true;
+        }
+        pages_sent = pages_sent.saturating_add(1);
+        if !done && max_pages.is_some_and(|max| pages_sent >= max) {
+            // Test-only: drop the link mid-transfer, as a lost connection does, after the
+            // page just written reached the requester.
+            let _ = send.send_mut().finish();
+            let _ = timeout(FRAME_TIMEOUT, send.send_mut().stopped()).await;
+            break Exit::Finished;
         }
     };
     if sent_done {
@@ -439,6 +466,16 @@ fn authorize(
     };
     hub_crypto::verify_dm_history_share_grant_signature(signer.signing_public_key, grant)
         .map_err(|_| DmHistoryShareServeError::Gone)?;
+    if !super::grant_after_friendship(
+        app,
+        identity.account_id(),
+        unsigned.requester_account_id,
+        unsigned.issued_at_ms,
+    )
+    .unwrap_or(false)
+    {
+        return Err(DmHistoryShareServeError::Gone);
+    }
     let row = app
         .store()
         .dm_history_share_incoming(identity.account_id(), unsigned.requester_account_id)
