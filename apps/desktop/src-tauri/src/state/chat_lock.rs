@@ -143,14 +143,16 @@ impl DesktopChatLock {
     }
 
     /// Loads the current account's rows when the account changed; an uninitialized account has
-    /// nothing locked.
+    /// nothing locked. A failed identity read never replaces a loaded set: the guard keeps
+    /// refusing the chats this process already knows are locked.
     fn sync(&self, app: &HubApp) {
-        let account = app
-            .store()
-            .local_identity()
-            .ok()
-            .flatten()
-            .map(|identity| identity.account_id());
+        let account = match app.store().local_identity() {
+            Ok(identity) => identity.map(|identity| identity.account_id()),
+            Err(error) => {
+                tracing::warn!(?error, "chat-lock identity read failed");
+                return;
+            }
+        };
         let mut state = self.state();
         match account {
             Some(account) if state.account == Some(account) => {
@@ -898,6 +900,32 @@ mod tests {
 
     fn dm() -> ChatLockTarget {
         ChatLockTarget::dm(AccountId::from_bytes([7; 32]))
+    }
+
+    /// #173 C-5: a failed store read must not unlock the chats this process already loaded.
+    #[tokio::test]
+    async fn a_failed_store_read_keeps_the_loaded_locks() {
+        let (_directory, state) = ready_state(Some("gate-pass")).await;
+        state
+            .chat_lock_set(&chat_key(dm()), true, gate("gate-pass"))
+            .await
+            .unwrap();
+        assert!(state.chat_lock_blocks(dm()));
+        // A damaged identity marker makes `local_identity` fail, as a closed store would.
+        std::fs::write(
+            state.app.store().data_dir().join("identity.current"),
+            b"not a marker",
+        )
+        .unwrap();
+        assert!(
+            state.app.store().local_identity().is_err(),
+            "the read really fails"
+        );
+
+        assert!(
+            state.chat_lock_blocks(dm()),
+            "the loaded lock still refuses"
+        );
     }
 
     /// #173 B1: locking from a closed session passes the gate but never opens the session.
