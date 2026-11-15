@@ -378,6 +378,12 @@ async function finishRecovery(f, setup) {
         "file_store_missing", "reissued_after_device_change",
       ]);
       for (const category of status.categories) {
+        assert.ok(Object.hasOwn(category, "outcome"),
+          `${category.key} has no outcome field`);
+        assert.ok(Object.hasOwn(category, "note_code"),
+          `${category.key} has no note_code field`);
+        assert.equal(Object.hasOwn(category, "note"), false,
+          `${category.key} still carries a free-text note field`);
         assert.ok(outcomes.has(category.outcome),
           `${category.key} has outcome ${category.outcome}`);
         assert.ok(noteCodes.has(category.note_code ?? null),
