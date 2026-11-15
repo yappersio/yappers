@@ -25,6 +25,8 @@ import { DmPendingFiles } from "./DmPendingFiles";
 import { MentionEnvironmentProvider } from "../messageBody/mentionEnvironment";
 import { DmReplyQuote } from "../messageBody/ReplyQuote";
 import { useMessageBody } from "../messageBody/useMessageBody";
+import { PinnedMarker } from "../../shared/ui/composite/PinnedMarker";
+import { pinDirectMessage } from "../../bridge/backend";
 import { isEmojiOnlyMessage } from "./messagePresentation";
 import { pendingDirectTick } from "./directDeliveryState";
 import { directSendKey, directSendQueue, useDirectPendingStatus } from "./directSendQueue";
@@ -41,7 +43,7 @@ import { useNavigate } from "react-router";
 import { LayoutGrid } from "lucide-react";
 import { openWorkspaceSource, openWorkspaceLabel } from "../workspaces/openWorkspaceSource";
 import { showDmMessage } from "./dmJump";
-import { Ban, Copy, Info, Pencil, Reply, RotateCcw, SmilePlus, Trash2 } from "lucide-react";
+import { Ban, Copy, Info, Pencil, Pin, PinOff, Reply, RotateCcw, SmilePlus, Trash2 } from "lucide-react";
 import {
   memo,
   useCallback,
@@ -644,6 +646,8 @@ const DirectMessageRow = memo(function DirectMessageRow({
   const body = useMessageBody(
     message.unreadable === true ? text.unreadableMessage : message.text,
     accountId,
+    false,
+    message.references,
   );
   const emojiOnly = useMemo(() => isEmojiOnlyMessage(message.text), [message.text]);
   const time = useMemo(
@@ -658,6 +662,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
   // #37: when it was sent, and when this device received it.
   const [infoOpen, setInfoOpen] = useState(false);
   const [reactionBusy, setReactionBusy] = useState(false);
+  const [pinBusy, setPinBusy] = useState(false);
   // #51: toggles wait DM_REACTION_DEBOUNCE_MS; only those that end where they did not begin are sent.
   const [pendingReactions, setPendingReactions] =
     useState<ReadonlyMap<string, PendingReaction>>(NO_PENDING);
@@ -883,9 +888,35 @@ const DirectMessageRow = memo(function DirectMessageRow({
       ]
     : [];
 
+  async function togglePin() {
+    if (pinBusy) return;
+    setPinBusy(true);
+    try {
+      await pinDirectMessage(message.peerAccountId, message.deliveryId, !message.pinned);
+    } catch (error) {
+      toast.show({
+        tone: "danger",
+        title: message.pinned ? text.unpinFailed : text.pinFailed,
+        description: messages.scopedSpaces.errorMessage(commandErrorCode(error)),
+        dedupeKey: `dm-pin:${message.deliveryId}`,
+      });
+    } finally {
+      setPinBusy(false);
+    }
+  }
+
   /** Built when the menu opens, from the actions the toolbar holds right then. */
   function menuItems(): HubMenuEntry[] {
     const items: HubMenuEntry[] = [];
+    if (pendingId === null) {
+      items.push({
+        id: "pin",
+        label: message.pinned ? text.unpinMessage : text.pinMessage,
+        icon: message.pinned ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />,
+        disabled: pinBusy,
+        onSelect: () => void togglePin(),
+      });
+    }
     if (reactable) {
       items.push({
         id: "react",
@@ -1178,6 +1209,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
         }
         editing={editing}
         actionsOpen={menu !== null || pickerOpen || phonePicker !== null}
+        marker={message.pinned ? <PinnedMarker label={text.pinnedMarker} /> : undefined}
         reply={reply}
         own={own}
         time={time}

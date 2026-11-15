@@ -1,5 +1,5 @@
 import type { ConversationPageResponse, ConversationAroundResponse, ConversationMessageSnapshot,
-  ConversationReplySnapshot } from "./backend";
+  ConversationReplySnapshot, DirectPinnedMessagesResponse } from "./backend";
 import { parseDmAttachment } from "./dmAttachmentDto";
 import { assertNativeCounter } from "./sessionBinding";
 import { BridgeValidationError } from "./commandErrors";
@@ -10,7 +10,7 @@ const PAGE_KEYS = ["revision", "messages", "nextBeforeSeq", "readThroughSeq",
   "readThroughCreatedAtMs"];
 const MESSAGE_KEYS = ["direction", "peerAccountId", "deliveryId", "packetId", "createdAtMs",
   "admittedAtMs", "archiveSeq", "pageCursor", "text", "editedAtMs", "unreadable", "replyTo",
-  "attachments", "reactions"];
+  "attachments", "reactions", "pinned", "pinnedAtMs", "pinnedByMe"];
 
 export function parseConversationPage(value: unknown): ConversationPageResponse {
   const page = record(value, "Conversation page");
@@ -39,6 +39,16 @@ function pageFields(page: Record<string, unknown>): ConversationPageResponse {
     readThroughSeq: page.readThroughSeq, readThroughCreatedAtMs: page.readThroughCreatedAtMs };
 }
 
+export function parsePinnedConversationPage(value: unknown): DirectPinnedMessagesResponse {
+  const page = record(value, "Pinned conversation page");
+  exactKeys(page, ["messages", "nextCursor"], "Pinned conversation page");
+  assertOptionalString(page.nextCursor, "Pinned conversation cursor");
+  return {
+    messages: array(page.messages, "Pinned conversation messages").map(parseMessage),
+    nextCursor: page.nextCursor as string | null,
+  };
+}
+
 function parseMessage(value: unknown): ConversationMessageSnapshot {
   const message = record(value, "Conversation message");
   exactKeys(message, MESSAGE_KEYS, "Conversation message");
@@ -63,7 +73,15 @@ function parseMessage(value: unknown): ConversationMessageSnapshot {
     assertSafeCount(reaction.count, "Reaction count");
     assertBoolean(reaction.reactedByMe, "Local reaction");
   }
-  return { ...message, replyTo, attachments } as unknown as ConversationMessageSnapshot;
+  if (message.pinned !== undefined) assertBoolean(message.pinned, "Message pinned marker");
+  if (message.pinnedAtMs !== undefined) assertSafeCount(message.pinnedAtMs, "Pin time");
+  if (message.pinnedByMe !== undefined) assertBoolean(message.pinnedByMe, "Pin author");
+  return {
+    ...message,
+    replyTo,
+    attachments,
+    pinned: message.pinned === true,
+  } as unknown as ConversationMessageSnapshot;
 }
 
 function parseReply(value: unknown): ConversationReplySnapshot {
