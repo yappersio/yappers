@@ -390,6 +390,56 @@ async fn the_next_device_is_dialed_when_the_signing_device_is_offline() {
     server.shutdown().await;
 }
 
+/// The friendship history is read once for the whole session on each side, not once per page.
+#[tokio::test(flavor = "current_thread")]
+async fn a_three_page_transfer_loads_the_friendship_evidence_once_on_each_side() {
+    use crate::account_view_publication::{evidence_loads_for_test, reset_evidence_loads_for_test};
+
+    let requester = account(REQUESTER_WORDS, &[78]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[89]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let base = now_ms().saturating_sub(3_600_000);
+    for marker in 1..=130_u8 {
+        archive_message_at(
+            &friend,
+            requester.account,
+            marker,
+            base + u64::from(marker) * 10,
+        );
+    }
+    let server = FriendServer::start(&friend);
+    let until = now_ms();
+    let request_id = [0x46; 16];
+    let grant = signed_grant_range(&friend, &requester, request_id, 0, until);
+    requester
+        .app
+        .store()
+        .put_dm_history_share_outgoing(&getting_row(
+            &requester, &friend, request_id, 0, grant, until,
+        ))
+        .unwrap();
+
+    reset_evidence_loads_for_test();
+    let report = pull_share(
+        &requester.app,
+        &requester.endpoint,
+        requester.identity(),
+        Arc::clone(&requester.device),
+        friend.account,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(report.state, OutgoingShareState::Done);
+    assert_eq!(report.imported, 130, "three pages: 64, 64 and 2");
+    assert_eq!(
+        evidence_loads_for_test(),
+        2,
+        "one friendship-history load on the requester and one on the serving device"
+    );
+    server.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_dropped_link_resumes_from_its_stored_cursor_without_a_gap_or_a_duplicate() {
     let requester = account(REQUESTER_WORDS, &[67]).await.pop().unwrap();

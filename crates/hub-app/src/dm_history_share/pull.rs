@@ -63,9 +63,6 @@ pub(crate) async fn pull_share(
     if now >= grant.unsigned.expires_at_ms {
         return Ok(Some(finish_expired(app, &row)?));
     }
-    if !grant_is_current(app, identity, &device, peer_account, &grant)? {
-        return Ok(Some(finish_ended(app, &row)?));
-    }
     let mut candidates = crate::delivery_retry::recipient_devices::refresh_candidates(
         app,
         identity.account_id(),
@@ -147,6 +144,10 @@ async fn pull_device(
     server_device_id: hub_core::ids::DeviceId,
     destination: hub_net::IrohEndpointAddr,
 ) -> Result<DeviceResult, dm_history::DmHistoryError> {
+    // The session's one friendship-history check; every page below keeps the cheap gate.
+    if !grant_is_current(app, identity, device, peer_account, grant)? {
+        return Ok(DeviceResult::Gone);
+    }
     let connection = HubDialer::new(HubProtocol::DmHistoryShare)
         .connect(endpoint, destination)
         .await?;
@@ -190,7 +191,7 @@ async fn pull_device(
         else {
             return Ok(DeviceResult::Retry(row));
         };
-        if !grant_is_current(app, identity, device, peer_account, grant)? {
+        if !grant_binding_is_current(app, identity, device, peer_account, grant)? {
             return Ok(DeviceResult::Gone);
         }
         let after = resume_cursor(&row, server_device_id);
@@ -249,7 +250,7 @@ async fn pull_device(
                 else {
                     return Ok(DeviceResult::Retry(row));
                 };
-                if !grant_is_current(app, identity, device, peer_account, grant)? {
+                if !grant_binding_is_current(app, identity, device, peer_account, grant)? {
                     return Ok(DeviceResult::Gone);
                 }
                 let mut imported = 0_u32;
@@ -330,6 +331,28 @@ fn grant_is_current(
     peer_account: AccountId,
     grant: &SignedDmHistoryShareGrant,
 ) -> Result<bool, dm_history::DmHistoryError> {
+    if !grant_binding_is_current(app, identity, device, peer_account, grant)? {
+        return Ok(false);
+    }
+    let unsigned = &grant.unsigned;
+    crate::dm_history_share::grant_after_friendship(
+        app,
+        identity.account_id(),
+        peer_account,
+        unsigned.issued_at_ms,
+    )
+    .map_err(|_| dm_history::DmHistoryError::Identity)
+}
+
+/// The cheap per-page part of [`grant_is_current`]: the grant's own binding and the current
+/// friend gate, without reading the account's friendship history again.
+fn grant_binding_is_current(
+    app: &HubApp,
+    identity: LocalIdentity,
+    device: &DeviceKeyBundle,
+    peer_account: AccountId,
+    grant: &SignedDmHistoryShareGrant,
+) -> Result<bool, dm_history::DmHistoryError> {
     let unsigned = &grant.unsigned;
     if unsigned.owner_account_id != peer_account
         || unsigned.requester_account_id != identity.account_id()
@@ -370,13 +393,7 @@ fn grant_is_current(
     {
         return Ok(false);
     }
-    crate::dm_history_share::grant_after_friendship(
-        app,
-        identity.account_id(),
-        peer_account,
-        unsigned.issued_at_ms,
-    )
-    .map_err(|_| dm_history::DmHistoryError::Identity)
+    Ok(true)
 }
 
 fn done_report(row: &OutgoingShare) -> PullReport {

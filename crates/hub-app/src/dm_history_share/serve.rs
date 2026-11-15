@@ -196,7 +196,17 @@ async fn serve(
         .await;
     };
     let now = hub_core::time::unix_now_ms().map_err(|_| DmHistoryShareServeError::Gone)?;
-    if authorize(app, identity, device, peer.endpoint_id(), &hello.grant, now).is_err() {
+    if authorize(
+        app,
+        identity,
+        device,
+        peer.endpoint_id(),
+        &hello.grant,
+        now,
+        Gate::Session,
+    )
+    .is_err()
+    {
         return close(
             &mut send,
             hello_frame.grant_id,
@@ -326,10 +336,10 @@ async fn run(
                 code: DmHistoryShareCloseCode::RETRY_LATER,
             };
         };
-        // Re-run the friend gate before every page: unfriending, blocking, a device removal or
-        // the grant's expiry mid-transfer ends it.
+        // The cheap page gate: the friend gate, the grant's binding and this grant's own
+        // `Serving` row. Unfriending, blocking and Stop remove or change that row.
         let now = hub_core::time::unix_now_ms().map_err(|_| DmHistoryShareServeError::Gone)?;
-        authorize(app, identity, device, peer_endpoint, grant, now)?;
+        authorize(app, identity, device, peer_endpoint, grant, now, Gate::Page)?;
         let page = page(app, identity.account_id(), device, grant, &want)?;
         let done = page.done;
         drop(work);
@@ -401,6 +411,14 @@ fn frame_grant_id(body: &[u8]) -> Option<[u8; 16]> {
     Some(grant_id)
 }
 
+/// Which gate a share connection is passing: the session's HELLO, which reads the friendship
+/// history once, or one page, which keeps the cheap structural gate and this grant's row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gate {
+    Session,
+    Page,
+}
+
 fn authorize(
     app: &HubApp,
     identity: LocalIdentity,
@@ -408,6 +426,7 @@ fn authorize(
     peer_endpoint: hub_core::ids::IrohEndpointId,
     grant: &SignedDmHistoryShareGrant,
     now_ms: u64,
+    gate: Gate,
 ) -> Result<(), DmHistoryShareServeError> {
     let unsigned = &grant.unsigned;
     if unsigned.owner_account_id != identity.account_id()
@@ -466,33 +485,46 @@ fn authorize(
     };
     hub_crypto::verify_dm_history_share_grant_signature(signer.signing_public_key, grant)
         .map_err(|_| DmHistoryShareServeError::Gone)?;
-    if !super::grant_after_friendship(
-        app,
-        identity.account_id(),
-        unsigned.requester_account_id,
-        unsigned.issued_at_ms,
-    )
-    .unwrap_or(false)
-    {
-        return Err(DmHistoryShareServeError::Gone);
-    }
     let row = app
         .store()
         .dm_history_share_incoming(identity.account_id(), unsigned.requester_account_id)
         .map_err(|_| DmHistoryShareServeError::Gone)?;
-    if let Some(row) = row {
-        if row.request_id != unsigned.grant_id && row.received_at_ms > unsigned.issued_at_ms {
-            return Err(DmHistoryShareServeError::Gone);
-        }
-        if row.request_id == unsigned.grant_id
-            && matches!(
-                row.state,
-                IncomingShareState::Declined
-                    | IncomingShareState::Stopped
-                    | IncomingShareState::Served
+    match gate {
+        Gate::Session => {
+            if !super::grant_after_friendship(
+                app,
+                identity.account_id(),
+                unsigned.requester_account_id,
+                unsigned.issued_at_ms,
             )
-        {
-            return Err(DmHistoryShareServeError::Gone);
+            .unwrap_or(false)
+            {
+                return Err(DmHistoryShareServeError::Gone);
+            }
+            if let Some(row) = row {
+                if row.request_id != unsigned.grant_id && row.received_at_ms > unsigned.issued_at_ms
+                {
+                    return Err(DmHistoryShareServeError::Gone);
+                }
+                if row.request_id == unsigned.grant_id
+                    && matches!(
+                        row.state,
+                        IncomingShareState::Declined
+                            | IncomingShareState::Stopped
+                            | IncomingShareState::Served
+                    )
+                {
+                    return Err(DmHistoryShareServeError::Gone);
+                }
+            }
+        }
+        Gate::Page => {
+            let Some(row) = row else {
+                return Err(DmHistoryShareServeError::Gone);
+            };
+            if row.request_id != unsigned.grant_id || row.state != IncomingShareState::Serving {
+                return Err(DmHistoryShareServeError::Gone);
+            }
         }
     }
     Ok(())
