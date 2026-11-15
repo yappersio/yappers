@@ -178,6 +178,26 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_repeated_timeout_pauses_once_and_one_resume_rearms_the_transfer() {
+        let transfers = BackgroundTransfers::default();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&calls);
+        transfers.set_assertion(Arc::new(move |running, count| {
+            recorded.lock().unwrap().push((running, count));
+        }));
+        let _transfer = transfers.begin();
+        transfers.pause();
+        transfers.pause();
+        assert!(transfers.is_paused());
+        transfers.resume();
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![(true, 1), (false, 1), (true, 1)],
+            "a repeated timeout releases once; one resume re-arms the same transfer"
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn pause_and_resume_wake_the_waiters_that_asked() {
         let transfers = BackgroundTransfers::default();

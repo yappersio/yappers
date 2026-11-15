@@ -5,7 +5,7 @@
 //! dropped. The biometric calls wait for the user's answer, also on the blocking pool. The data
 //! key of a biometric unlock moves only between Rust and that native side, never the webview.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use hub_app::HubApp;
 use serde::Serialize;
@@ -183,9 +183,14 @@ pub(crate) fn mirror_calls_require_unlock(enabled: bool) {
 
 // -- The background file transfer --
 
+/// The app whose transfers the `dataSync` service's daily limit pauses; replaced when the
+/// state reopens.
+static TRANSFER_APP: Mutex<Option<Arc<HubApp>>> = Mutex::new(None);
+
 /// Installs the `dataSync` foreground-service hook; called when the desktop state opens on
 /// Android. It is the same transfer assertion the iOS background task uses.
 pub(crate) fn install_transfer_assertion(app: &Arc<HubApp>) {
+    *TRANSFER_APP.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(app));
     app.set_attachment_transfer_assertion(|running, count| {
         let notice = crate::background_notify::transfer_notice(count);
         let (channel, title, body) = notice.map_or_else(
@@ -223,6 +228,22 @@ pub(crate) fn stop_transfer_service() {
             channel: "",
         },
     );
+}
+
+/// Android's `dataSync` daily limit ran out (`AndroidTransferService.onTimeout`): pause the
+/// transfers now; their retry book keeps every wait due and the app's resume re-arms them.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_yappers_app_AndroidTransferService_nativeTransferTimeout(
+    _env: JNIEnv<'_>,
+    _: JObject<'_>,
+) {
+    if let Some(app) = TRANSFER_APP
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+    {
+        app.pause_attachment_transfers();
+    }
 }
 
 // -- The biometric unlock --

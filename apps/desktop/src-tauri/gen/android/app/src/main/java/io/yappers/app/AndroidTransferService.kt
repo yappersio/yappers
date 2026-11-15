@@ -94,10 +94,26 @@ class AndroidTransferService : Service() {
       .build()
   }
 
+  /** Android 15: the `dataSync` daily limit ran out. Stop the transfer work cleanly. */
+  override fun onTimeout(startId: Int, fgsType: Int) {
+    if (fgsType == ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) timedOut(startId)
+  }
+
+  /** Android 14's shorter foreground-service types use this callback; a `dataSync` never does. */
+  override fun onTimeout(startId: Int) = timedOut(startId)
+
+  private fun timedOut(startId: Int) {
+    try { nativeTransferTimeout() } catch (_: Throwable) { /* The process may be going away. */ }
+    stopSelf(startId)
+  }
+
   override fun onTaskRemoved(rootIntent: Intent?) { stopSelf() }
 
   override fun onDestroy() {
     stopForeground(STOP_FOREGROUND_REMOVE)
     super.onDestroy()
   }
+
+  /** Rust: pause the transfers; their retry book keeps every wait due for the next resume. */
+  private external fun nativeTransferTimeout()
 }
