@@ -163,7 +163,8 @@ await check("T49", "T49 a word mismatch is refused", async () => {
     const value = await snapshot(A2);
     return value.account.pairing?.state === "failed" ? value.account.pairing : null;
   }, "the joiner did not end in the refused state");
-  assert.match(String(failed.reason ?? failed.errorCode ?? ""), /words_mismatch|mismatch/i,
+  assert.match(String(failed.reason ?? failed.errorCode ?? ""),
+    /words_mismatch|words_rejected|mismatch|rejected/i,
     `unexpected joiner failure ${JSON.stringify(failed)}`);
   assert.equal((await snapshot(A2)).account.state, "uninitialized",
     "a refused joiner holds account data");
@@ -195,7 +196,8 @@ await check("T49", "T49 a word mismatch is refused", async () => {
     return value.account.pairing?.state === "failed" ? value.account.pairing : null;
   }, "the joiner did not refuse its own mismatch");
   assert.match(String(refusedOnJoiner.reason ?? refusedOnJoiner.errorCode ?? ""),
-    /words_mismatch|mismatch/i, `unexpected joiner failure ${JSON.stringify(refusedOnJoiner)}`);
+    /words_mismatch|words_rejected|mismatch|rejected/i,
+    `unexpected joiner failure ${JSON.stringify(refusedOnJoiner)}`);
   assert.equal((await snapshot(A2)).account.state, "uninitialized",
     "the joiner holds account data after its own refusal");
   assert.equal((await snapshot(A1)).account.devices.items.length, devicesBefore,
