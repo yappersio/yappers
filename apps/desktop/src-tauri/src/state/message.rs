@@ -106,6 +106,7 @@ impl ConversationPageResponse {
     /// An incoming DM past both read marks (D4-02).
     fn is_unread_incoming(&self, message: &ConversationMessageSnapshot) -> bool {
         matches!(message.direction, ConversationDirectionSnapshot::Incoming)
+            && !message.friend_copy
             && self
                 .read_through_seq
                 .as_deref()
@@ -154,6 +155,9 @@ struct ConversationMessageSnapshot {
     /// #142: on a pinned-list row, whether this account made that action.
     #[serde(skip_serializing_if = "Option::is_none")]
     pinned_by_me: Option<bool>,
+    /// #182: whether this message is a friend's shared copy, for the message info line.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    friend_copy: bool,
 }
 
 /// #142: one page of a conversation's shared pinned list, newest change
@@ -840,6 +844,7 @@ impl ConversationMessageSnapshot {
             pinned: message.pinned,
             pinned_at_ms: message.pinned.then_some(message.pinned_at_ms),
             pinned_by_me: message.pinned.then_some(message.pinned_by_me),
+            friend_copy: message.friend_copy,
             attachments: message
                 .attachments
                 .into_iter()
@@ -922,7 +927,46 @@ mod tests {
             pinned: false,
             pinned_at_ms: 0,
             pinned_by_me: false,
+            friend_copy: false,
         }
+    }
+
+    /// #182: a friend's shared copy is never counted as unread, even past both read marks.
+    #[test]
+    fn a_friend_copy_is_never_unread() {
+        let row = |friend_copy| {
+            ConversationMessageSnapshot::new(
+                ConversationMessage {
+                    friend_copy,
+                    ..message(None)
+                },
+                &DmAttachmentTransfers::default(),
+                AccountId::from_bytes([8; 32]),
+            )
+        };
+        let page = ConversationPageResponse {
+            revision: 1,
+            messages: vec![
+                ConversationMessageSnapshot::new(
+                    ConversationMessage {
+                        friend_copy: true,
+                        archive_seq: 2,
+                        ..message(None)
+                    },
+                    &DmAttachmentTransfers::default(),
+                    AccountId::from_bytes([8; 32]),
+                ),
+                row(false),
+            ],
+            next_before_seq: None,
+            read_through_seq: Some("0".to_owned()),
+            read_through_created_at_ms: Some(0),
+        };
+        assert_eq!(
+            page.unread_incoming_since(0),
+            1,
+            "only the delivered copy is unread"
+        );
     }
 
     /// A DM list row keeps the page's newest DM and its unread incoming DMs, with the page's
