@@ -8099,6 +8099,75 @@ fn the_kept_checkpoint_past_answers_as_the_pairwise_walk() {
     });
 }
 
+/// A frontier the trim drops is derived again equal, after every checkpoint of
+/// the 12-checkpoint fixture is held.
+#[test]
+fn a_dropped_checkpoint_frontier_is_derived_again_equal() {
+    let (inputs, checkpoints) = checkpoint_chain_fixture();
+    let mut evaluator = evaluate(&inputs);
+    let before: Vec<Frontier> = checkpoints
+        .iter()
+        .map(|checkpoint| {
+            evaluator
+                .derive_checkpoint_frontier(*checkpoint)
+                .expect("a checkpoint frontier")
+        })
+        .collect();
+    assert_eq!(evaluator.checkpoint_frontiers_held(), checkpoints.len());
+    evaluator.trim_checkpoint_frontiers();
+    assert_eq!(
+        evaluator.checkpoint_frontiers_held(),
+        GovernanceEvaluator::kept_checkpoint_frontier_limit()
+    );
+    for (checkpoint, frontier) in checkpoints.iter().zip(before) {
+        assert_eq!(
+            evaluator.derive_checkpoint_frontier(*checkpoint),
+            Some(frontier),
+            "{checkpoint:?}"
+        );
+    }
+}
+
+/// A restored checkpoint frontier loaded from the store is never dropped by
+/// the trim, even when deeper non-restored frontiers are kept around it.
+#[test]
+fn a_restored_checkpoint_frontier_is_never_dropped() {
+    let (inputs, checkpoints) = checkpoint_chain_fixture();
+    let room = inputs[0].operation.unsigned.id_body.scope.room_id;
+    let full = evaluate(&inputs);
+    let restored = checkpoints[0];
+    let frontier = full
+        .derive_checkpoint_frontier(restored)
+        .expect("the first checkpoint's frontier");
+    let digest = (*full
+        .checkpoint_digest(restored)
+        .expect("the first checkpoint's digest"))
+    .clone();
+    let mut evaluator = GovernanceEvaluator::new(room, NOW_MS);
+    evaluator.seed(
+        BTreeMap::from([(restored, frontier.clone())]),
+        BTreeMap::from([(restored, digest)]),
+    );
+    evaluator.insert(inputs);
+    for checkpoint in &checkpoints {
+        let _ = evaluator.derive_checkpoint_frontier(*checkpoint);
+    }
+    assert_eq!(evaluator.checkpoint_frontiers_held(), checkpoints.len());
+    evaluator.trim_checkpoint_frontiers();
+    assert_eq!(
+        evaluator.checkpoint_frontier_is_restored(restored),
+        Some(true)
+    );
+    assert_eq!(
+        evaluator.derive_checkpoint_frontier(restored),
+        Some(frontier)
+    );
+    assert_eq!(
+        evaluator.checkpoint_frontiers_held(),
+        GovernanceEvaluator::kept_checkpoint_frontier_limit() + 1
+    );
+}
+
 /// Two devices writing one channel field without seeing each other.
 fn concurrent_channel_writers_fixture() -> Vec<GovernanceInput> {
     let cast = cast();

@@ -629,6 +629,49 @@ impl GovernanceEvaluator {
         self.graph.in_past(node, other) == self.graph.in_past_oracle(node, other)
     }
 
+    /// Derives (or reads) a checkpoint's kept frontier, for the trim tests.
+    #[cfg(test)]
+    pub(crate) fn derive_checkpoint_frontier(
+        &self,
+        operation_id: RoomOperationId,
+    ) -> Option<Frontier> {
+        let node = self.graph.get(operation_id)?;
+        Some(self.graph.checkpoint_frontier(node).public.clone())
+    }
+
+    /// Runs the checkpoint-frontier trim, for the trim tests.
+    #[cfg(test)]
+    pub(crate) fn trim_checkpoint_frontiers(&mut self) {
+        self.graph.trim_checkpoint_frontiers();
+    }
+
+    /// How many checkpoint frontiers the graph holds, restored ones included.
+    #[cfg(test)]
+    pub(crate) fn checkpoint_frontiers_held(&self) -> usize {
+        self.graph
+            .nodes
+            .iter()
+            .filter(|record| record.checkpoint_frontier.get().is_some())
+            .count()
+    }
+
+    /// Whether a record's kept checkpoint frontier was restored from the
+    /// store rather than derived.
+    #[cfg(test)]
+    pub(crate) fn checkpoint_frontier_is_restored(
+        &self,
+        operation_id: RoomOperationId,
+    ) -> Option<bool> {
+        let node = self.graph.get(operation_id)?;
+        Some(self.graph.nodes[node].restored_checkpoint_frontier)
+    }
+
+    /// How many non-restored checkpoint frontiers the trim keeps.
+    #[cfg(test)]
+    pub(crate) fn kept_checkpoint_frontier_limit() -> usize {
+        graph::KEPT_CHECKPOINT_FRONTIERS
+    }
+
     /// The frontier memory this evaluation keeps, by record kind, for the
     /// ignored scale benches.
     #[cfg(test)]
@@ -698,6 +741,7 @@ impl GovernanceEvaluator {
             touch(&mut self.tracker, &self.graph, node);
         }
         report.capped = self.propagate(dirty, &mut report.changed);
+        self.graph.trim_checkpoint_frontiers();
         report
     }
 
@@ -790,8 +834,12 @@ impl GovernanceEvaluator {
         for node in &self.future_dated {
             self.mark(&mut dirty, *node);
         }
+        let judged = !dirty.is_empty();
         let mut changed = BTreeSet::new();
         self.propagate(dirty, &mut changed);
+        if judged {
+            self.graph.trim_checkpoint_frontiers();
+        }
         changed
     }
 

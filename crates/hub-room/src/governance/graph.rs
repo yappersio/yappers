@@ -280,6 +280,10 @@ thread_local! {
         const { std::cell::Cell::new(false) };
 }
 
+/// How many non-restored checkpoint frontiers a finished insert keeps. The
+/// rest are derived again on demand ([`Graph::checkpoint_frontier`]).
+pub(super) const KEPT_CHECKPOINT_FRONTIERS: usize = 4;
+
 /// Every stored record, indexed.
 #[derive(Default)]
 pub(super) struct Graph {
@@ -290,6 +294,9 @@ pub(super) struct Graph {
     /// replays nothing again.
     pub(super) checkpoint_digests:
         Mutex<std::collections::VecDeque<([u8; 32], super::checkpoint::CheckpointDigest)>>,
+    /// Every non-restored checkpoint frontier derived lazily, so a trim skips
+    /// its scan while no more than [`KEPT_CHECKPOINT_FRONTIERS`] exist.
+    checkpoint_frontiers_derived: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     pub(super) ancestry_walk_visits: std::sync::atomic::AtomicU64,
     /// Every judgment of a record, for tests that bound the work a batch
@@ -803,6 +810,10 @@ impl Graph {
         }
         self.namers.remove(&operation_id);
         let record = &mut self.nodes[node];
+        if record.checkpoint_frontier.get().is_some() && !record.restored_checkpoint_frontier {
+            self.checkpoint_frontiers_derived
+                .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
         record.removed = true;
         record.presence = Presence::Waiting(Vec::new());
         record.up = Vec::new();
@@ -1132,9 +1143,38 @@ impl Graph {
     /// Lazily derives a checkpoint's covered frontier. Loading an old stored digest must not
     /// invoke this; the fresh digest computation or the member-count consumer asks on first need.
     pub(super) fn checkpoint_frontier(&self, node: NodeId) -> &Derived {
-        self.nodes[node]
-            .checkpoint_frontier
-            .get_or_init(|| self.derive_frontier(node))
+        self.nodes[node].checkpoint_frontier.get_or_init(|| {
+            self.checkpoint_frontiers_derived
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.derive_frontier(node)
+        })
+    }
+
+    /// Drops every non-restored checkpoint frontier beyond the deepest
+    /// [`KEPT_CHECKPOINT_FRONTIERS`]; readers derive a dropped one again on
+    /// demand. A restored frontier was loaded from the store and is never
+    /// dropped. Called once after a batch judges, never inside a judgment.
+    pub(super) fn trim_checkpoint_frontiers(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.checkpoint_frontiers_derived.load(Relaxed) <= KEPT_CHECKPOINT_FRONTIERS {
+            return;
+        }
+        let mut candidates: Vec<(u32, NodeId)> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| {
+                !record.restored_checkpoint_frontier && record.checkpoint_frontier.get().is_some()
+            })
+            .map(|(node, record)| (record.depth, node))
+            .collect();
+        candidates.sort_unstable();
+        let keep = candidates.len().min(KEPT_CHECKPOINT_FRONTIERS);
+        let drop_count = candidates.len() - keep;
+        for (_, node) in candidates.drain(..drop_count) {
+            let _ = self.nodes[node].checkpoint_frontier.take();
+        }
+        self.checkpoint_frontiers_derived.store(keep, Relaxed);
     }
 
     fn index_member(&mut self, node: NodeId) {
