@@ -622,6 +622,7 @@ impl DesktopState {
     /// told of the message as `scoped_send_text` tells them (FE-03): an
     /// invalid one refuses the send before the selection is touched, and the
     /// notices, best effort, follow the commit.
+    #[allow(clippy::too_many_arguments)]
     pub async fn scoped_send_attachments(
         &self,
         space_id: String,

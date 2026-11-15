@@ -163,6 +163,7 @@ pub async fn scoped_channel_messages_around(
 /// FE-02: `request_id` names the send request whose unsent row the commit
 /// drops; a request sent already answers with its message.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn scoped_send_message(
     space_id: String,
     channel_id: String,

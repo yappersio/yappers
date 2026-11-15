@@ -21,6 +21,7 @@ use crate::state::{
 /// `mentions`, the account ids the mention picker picked, are told of the
 /// message as `scoped_send_message` tells them (FE-03).
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn scoped_send_attachments(
     space_id: String,
     channel_id: String,

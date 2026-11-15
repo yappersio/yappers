@@ -3653,6 +3653,7 @@ impl ScopedRoomUseCases {
     }
 
     /// #220: [`Self::send_reply`] with the text's references.
+    #[allow(clippy::too_many_arguments)]
     pub fn send_reply_with_refs(
         &self,
         device: &DeviceKeyBundle,

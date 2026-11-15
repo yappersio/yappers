@@ -1917,6 +1917,7 @@ impl DesktopState {
     /// unsent row and keeps the message as its receipt in one write, and a
     /// request that committed already answers with its message and commits
     /// nothing (`ScopedRoomUseCases::send_text_completing_send`).
+    #[allow(clippy::too_many_arguments)]
     pub async fn scoped_send_text_for_request(
         &self,
         space_id: String,
