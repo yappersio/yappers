@@ -77,6 +77,7 @@ mod tests {
             sequence: 3,
             depends_on: 3,
             capture_timestamp_us: 1_790_000_000_000_000,
+            capture_unix_us: 1_790_000_000_123_456,
             flags: VideoFrameFlags::KEYFRAME,
             codec: AudioCodecProfile::H264_ANNEXB,
             payload_digest: video_payload_digest(b"frame"),
