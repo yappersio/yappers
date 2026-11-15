@@ -887,6 +887,31 @@ impl Store {
         Ok(outcome)
     }
 
+    /// [`Self::commit_room_scoped_admission`] for the rotation that pays an owed one (SEC-1): the
+    /// same write drops `line`'s owed row, so a committed rotation is never paid twice.
+    pub fn commit_room_scoped_admission_clearing_rotation(
+        &self,
+        batch: &RoomScopedAdmissionBatch,
+        work_limit: u64,
+        line: RoomChannelId,
+    ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
+        check_work_limit(batch, work_limit)?;
+        let prepared = prepare_admission_batch(batch)?;
+        let mut write = self.database().begin_write()?;
+        configure_durable_write(&mut write)?;
+        let outcome = commit_batch_in_transaction(&write, &prepared, AdmissionFault::None)?;
+        crate::room_scoped_owed_rotation::clear(&write, batch.room_id, line)?;
+        commit_durable_write(self, write)?;
+        if outcome
+            .operations
+            .contains(&RoomScopedAdmissionItem::Inserted)
+            || !batch.index.is_empty()
+        {
+            self.note_mirror_source_change(Some(batch.room_id));
+        }
+        Ok(outcome)
+    }
+
     /// [`Self::commit_room_scoped_admission`] for a join acceptance this device admits as the
     /// join's issuer (M17): the same write records that it owes `joiner` the join's key seals,
     /// so a crash before they commit leaves the debt for the next start to pay

@@ -115,6 +115,42 @@ impl Store {
         Ok(due)
     }
 
+    /// Records `line`'s owed rotation in one write, keeping an earlier due
+    /// time a row already holds.
+    pub fn record_room_scoped_owed_rotation(
+        &self,
+        room_id: RoomId,
+        line: RoomChannelId,
+        due_at_ms: u64,
+    ) -> Result<(), StoreError> {
+        let write = crate::durable_write(&self.database())?;
+        owe(&write, room_id, line, due_at_ms)?;
+        write.commit()?;
+        Ok(())
+    }
+
+    /// Clears `line`'s owed rotation in one write: the watcher uses it when
+    /// the line is no longer exposed.
+    pub fn clear_room_scoped_owed_rotation(
+        &self,
+        room_id: RoomId,
+        line: RoomChannelId,
+    ) -> Result<(), StoreError> {
+        let write = crate::durable_write(&self.database())?;
+        clear(&write, room_id, line)?;
+        write.commit()?;
+        Ok(())
+    }
+
+    /// Clears every owed rotation of `room_id` in one write: a device whose
+    /// account no longer holds `manage_channels` cannot pay them.
+    pub fn clear_room_scoped_owed_rotations(&self, room_id: RoomId) -> Result<(), StoreError> {
+        let write = crate::durable_write(&self.database())?;
+        clear_room(&write, room_id)?;
+        write.commit()?;
+        Ok(())
+    }
+
     /// When the earliest owed rotation of `room_id` falls due, if it owes one.
     pub fn room_scoped_owed_rotation_earliest(
         &self,

@@ -766,13 +766,12 @@ impl ScopedRoomUseCases {
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), author);
         match owed_rotation {
-            Some((line, due_at_ms)) => self.commit_operations_owing_rotation(
+            Some((line, due_at_ms)) => self.commit_operations_with_owed_rotation(
                 room_id,
                 context,
                 &authorities,
                 invalidations,
-                line,
-                due_at_ms,
+                super::OwedRotationChange::Owe { line, due_at_ms },
             )?,
             None => {
                 self.commit_operations(room_id, context, Vec::new(), &authorities, invalidations)?

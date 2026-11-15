@@ -71,7 +71,11 @@
 //! A record states the subject's chains as its author had admitted them, and
 //! concurrent records of one loss intersect, so a sweeper that lags behind
 //! the loss's author would cut what the author's own record keeps (design
-//! risk 1). Beside recording only what the author could not reach, a sweep
+//! risk 1). SEC-1: the watcher also pays the local owed rotations a loss
+//! batch recorded when it skipped its in-batch rotation -- when a row falls
+//! due, and in its first pass after a start for the rows already due -- so
+//! the wait before a pass is the smaller of the sweep's own and the room's
+//! earliest owed row. Beside recording only what the author could not reach, a sweep
 //! therefore waits: [`SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`] -- by which time
 //! every session of this device has run a heads round since the trigger and
 //! pulled what its peer held, the originating batch's records, keys and
@@ -734,6 +738,33 @@ fn sweep_jitter() -> Duration {
     SWEEP_JITTER_MIN + Duration::from_millis(random_below(SWEEP_JITTER_SPAN_MS))
 }
 
+/// SEC-1: when this watcher next pays `room_id`'s owed rotations, and the
+/// due time it passes then: the room's earliest row, or `None` when it owes
+/// none. A row still due after a pass waits for the watcher's ordinary sweep
+/// interval rather than retrying in a loop of its own.
+fn next_owed_wake(app: &Arc<HubApp>, room_id: RoomId, after_pay: bool) -> (Option<Instant>, u64) {
+    let due_at_ms = match app.store().room_scoped_owed_rotation_earliest(room_id) {
+        Ok(Some(due_at_ms)) => due_at_ms,
+        Ok(None) => return (None, 0),
+        Err(error) => {
+            tracing::warn!(room = ?room_id, ?error, "scoped sweep: reading owed rotations failed");
+            return (None, 0);
+        }
+    };
+    let Some(now_ms) = current_time_ms() else {
+        return (None, due_at_ms);
+    };
+    let mut wait_ms = due_at_ms.saturating_sub(now_ms);
+    if after_pay && wait_ms == 0 {
+        wait_ms = u64::try_from((SCOPED_SYNC_ANTI_ENTROPY_INTERVAL + sweep_jitter()).as_millis())
+            .unwrap_or(u64::MAX);
+    }
+    (
+        Some(Instant::now() + Duration::from_millis(wait_ms)),
+        due_at_ms,
+    )
+}
+
 /// A uniformly random number below `bound`, from OS entropy; zero should
 /// that fail.
 fn random_below(bound: u64) -> u64 {
@@ -847,6 +878,11 @@ async fn watch_room(
     // expired invites, once a first catch-up had time to land.
     let mut invites_at =
         own.map(|_| Instant::now() + SCOPED_SYNC_ANTI_ENTROPY_INTERVAL + sweep_jitter());
+    // SEC-1: the room's owed rotations. The first pass runs at once, before
+    // any of the ordinary sweep's wait, and pays the rows a restart left due
+    // -- or clears them on a device that no longer holds `manage_channels`.
+    let mut owed_at = Some(Instant::now());
+    let mut owed_due_ms = current_time_ms().unwrap_or(0);
     loop {
         let wake = due.as_ref().map(|due| due.at);
         let own_seals_wake = own_seals.as_ref().map(|own_seals| own_seals.at);
@@ -855,6 +891,26 @@ async fn watch_room(
         tokio::select! {
             biased;
             _ = cancel.cancelled() => return,
+            () = tokio::time::sleep_until(owed_at.unwrap_or_else(Instant::now)),
+                if owed_at.is_some() =>
+            {
+                let paid = tokio::task::spawn_blocking({
+                    let app = Arc::clone(&app);
+                    let device = Arc::clone(&device);
+                    move || app.scoped_rooms().pay_owed_rotations(&device, room_id, owed_due_ms)
+                })
+                .await;
+                match paid {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => {
+                        tracing::warn!(room = ?room_id, ?error, "scoped sweep: paying owed rotations failed");
+                    }
+                    Err(error) => {
+                        tracing::warn!(?error, "scoped sweep: an owed rotation task failed");
+                    }
+                }
+                (owed_at, owed_due_ms) = next_owed_wake(&app, room_id, true);
+            }
             _ = source_wake.notified() => source_retry = true,
             () = tokio::time::sleep_until(source_due.unwrap_or_else(Instant::now)),
                 if source_due.is_some() =>
@@ -999,6 +1055,9 @@ async fn watch_room(
                 if let Some((target, floor_ms, trigger)) = asked {
                     due = Some(join_due(due.take(), target, floor_ms, trigger));
                 }
+                // SEC-1: a loss in this batch may have recorded a rotation it
+                // skipped, which this watcher now knows to pay.
+                (owed_at, owed_due_ms) = next_owed_wake(&app, room_id, false);
             }
         }
         if super::key_bundle::BUNDLE_ROTATIONS_ENABLED && source_retry {

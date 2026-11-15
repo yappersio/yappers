@@ -873,6 +873,154 @@ impl ScopedRoomUseCases {
         Ok(())
     }
 
+    /// SEC-1: pays `room_id`'s owed channel rotations that are due at
+    /// `now_ms`, as the room's sweep watcher runs them (see `super::sweep`):
+    /// a line still exposed gets the same lazy rotation the send path uses,
+    /// committed with its row cleared; a line no longer exposed is only
+    /// cleared. A device whose account no longer holds `manage_channels`
+    /// clears every row of the room and authors nothing. A rotation that
+    /// fails leaves its row for the watcher's next pass.
+    pub(super) fn pay_owed_rotations(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        now_ms: u64,
+    ) -> Result<(), ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        let local_account_id = self.local_account_id()?;
+        let state = governance::state(&self.app, room_id)?;
+        if !state
+            .permission_of(local_account_id)
+            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
+        {
+            self.app.store().clear_room_scoped_owed_rotations(room_id)?;
+            return Ok(());
+        }
+        let due = self
+            .app
+            .store()
+            .room_scoped_owed_rotations_due(room_id, now_ms)?;
+        for line in due {
+            // The Space's line carries every public channel's audience root;
+            // one rotation of it is every exposed public channel's, as a loss
+            // batch does. A private channel's line is the channel itself.
+            let state = governance::state(&self.app, room_id)?;
+            if state.is_archived() {
+                self.clear_owed_rotation(room_id, line)?;
+                continue;
+            }
+            let mut exposed = Vec::new();
+            let mut read_failed = false;
+            let channels: Vec<RoomChannelId> = if line == state.space_line() {
+                state
+                    .channels()
+                    .filter(|(channel_id, _)| {
+                        state.channel_line(*channel_id) == Some(line)
+                            && !state.is_channel_archived(*channel_id)
+                    })
+                    .map(|(channel_id, _)| channel_id)
+                    .collect()
+            } else if state.channel_line(line) == Some(line) && !state.is_channel_archived(line) {
+                vec![line]
+            } else {
+                Vec::new()
+            };
+            for channel_id in channels {
+                let state = governance::state(&self.app, room_id)?;
+                match epoch_refresh_with_bundles(&self.app, &state, channel_id) {
+                    Ok(EpochRefresh::Rotate) => exposed.push(channel_id),
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::warn!(
+                            room = ?room_id,
+                            channel = ?channel_id,
+                            ?error,
+                            "scoped sweep: an owed rotation's exposure could not be read; it waits"
+                        );
+                        read_failed = true;
+                        break;
+                    }
+                }
+            }
+            if read_failed {
+                continue;
+            }
+            if exposed.is_empty() {
+                self.clear_owed_rotation(room_id, line)?;
+                continue;
+            }
+            let last = exposed.len() - 1;
+            for (index, channel_id) in exposed.into_iter().enumerate() {
+                let state = governance::state(&self.app, room_id)?;
+                let clear_line = (index == last).then_some(line);
+                if let Err(error) = self.rotate_channel_epoch_clearing_owed(
+                    device, &state, channel_id, now_ms, clear_line,
+                ) {
+                    tracing::warn!(
+                        room = ?room_id,
+                        channel = ?channel_id,
+                        ?error,
+                        "scoped sweep: paying an owed rotation failed; it waits"
+                    );
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// SEC-1: drops `line`'s owed rotation of `room_id`, after finding it no
+    /// longer exposed.
+    fn clear_owed_rotation(
+        &self,
+        room_id: RoomId,
+        line: RoomChannelId,
+    ) -> Result<(), ScopedRoomError> {
+        self.app
+            .store()
+            .clear_room_scoped_owed_rotation(room_id, line)?;
+        Ok(())
+    }
+
+    /// SEC-1: [`Self::rotate_channel_epoch`] for a channel of an owed
+    /// rotation, dropping `clear_line`'s row in the same write when this is
+    /// the last rotation that pays it.
+    fn rotate_channel_epoch_clearing_owed(
+        &self,
+        device: &DeviceKeyBundle,
+        state: &GovernanceState,
+        channel_id: RoomChannelId,
+        now_ms: u64,
+        clear_line: Option<RoomChannelId>,
+    ) -> Result<(), ScopedRoomError> {
+        let room_id = state.room_id();
+        let author = self.local_account_authority(room_id)?;
+        let epoch = self.author_channel_epoch(device, &author, state, channel_id, &[], now_ms)?;
+        let mut authorities = BTreeMap::new();
+        authorities.insert((room_id, author.account_id()), author);
+        match clear_line {
+            Some(line) => self.commit_operations_with_owed_rotation(
+                room_id,
+                epoch.operations,
+                &authorities,
+                Vec::new(),
+                super::OwedRotationChange::Clear { line },
+            )?,
+            None => self.commit_operations(
+                room_id,
+                epoch.operations,
+                Vec::new(),
+                &authorities,
+                Vec::new(),
+            )?,
+        }
+        self.app
+            .scoped_room_runtime
+            .cache_channel_epoch_key(epoch.epoch_id, epoch.epoch_key);
+        Ok(())
+    }
+
     /// [`Self::refresh_channel_epoch`]'s reseal: seals `channel_id`'s
     /// current epoch to `recipients` -- members with effective access holding
     /// no key for it ([`Self::seal_current_epoch`]) -- and commits the seals
