@@ -176,9 +176,9 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             Ok(json!({ "pairingInvitation": snapshot["account"]["pairingInvitation"] }))
         }
         "start_device_pairing_from_code" => {
-            let snapshot = to_json(
-                &swarm_hooks::start_device_pairing_from_code(&bot.state, a.str("code")?).await?,
-            )?;
+            let code = a.str("code")?;
+            let snapshot =
+                to_json(&swarm_hooks::start_device_pairing_from_code(&bot.state, &code).await?)?;
             Ok(json!({ "pairing": snapshot["account"]["pairing"] }))
         }
         "wait_ready" => wait_ready(bot, &a).await,
