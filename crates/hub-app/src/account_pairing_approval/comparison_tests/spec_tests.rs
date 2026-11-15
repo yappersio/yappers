@@ -4,6 +4,297 @@ use hub_core::limits::PAIRING_COMPARISON_TTL_MS;
 
 use super::*;
 
+/// #79: the existing device shows the code; the new device scans it and both people match.
+#[tokio::test]
+async fn reverse_pairing_with_matching_words_completes() {
+    let Approver {
+        _directory,
+        app,
+        mut supervisor,
+        _mailbox,
+    } = Approver::start(0x50).await;
+    let account_id = app.store().local_identity().unwrap().unwrap().account_id();
+    let opened = supervisor.open_pairing_invitation().await.unwrap();
+    let invitation = hub_core::pairing_code::decode_pairing_invitation(opened.code()).unwrap();
+    let invitation_session = invitation.session_id;
+    let joiner_directory = tempfile::tempdir().unwrap();
+    let joiner = Arc::new(crate::HubApp::open(Some(joiner_directory.path())).unwrap());
+    let pending = PendingDevicePairing::start_from_invitation(
+        Arc::clone(&joiner),
+        EndpointMode::LocalOnly,
+        &RelayChoice::Default,
+        invitation,
+    )
+    .await
+    .unwrap();
+    assert_eq!(pending.session_id(), invitation_session);
+    let joiner_task = tokio::spawn(pending.complete_with_match_for_test());
+    let claimed = opened.handle.claimed().await.unwrap();
+    assert_eq!(claimed.qr().offer.session_id, invitation_session);
+    let begun = supervisor
+        .begin_pairing_approval(
+            claimed.qr(),
+            crate::PairingOrigin::OwnInvitation(opened.handle.clone()),
+        )
+        .await
+        .unwrap();
+    let _ = begun.prompt();
+    let confirmed = begun
+        .finish_comparison(Some(PairingComparisonDecision::Match))
+        .await
+        .unwrap();
+    let report = supervisor.finish_pairing_approval(confirmed).await.unwrap();
+    assert_eq!(report.bootstrap.account_id, account_id);
+    let joined = tokio::time::timeout(Duration::from_secs(30), joiner_task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(joined.identity.account_id(), account_id);
+    assert_eq!(joined.identity.device_id(), report.bootstrap.device_id);
+    supervisor.shutdown().await.unwrap();
+}
+
+/// #79: a reverse approval that fails ends the code, so the session id is terminal on the
+/// approver whatever the outcome. A later X0 for it is a used code (close code 5).
+#[tokio::test]
+async fn a_failed_reverse_approval_ends_the_code() {
+    use hub_core::{
+        bounded::BoundedString,
+        pairing::{PairingDirectAddresses, PairingRelayUrls, PairingSessionOffer},
+        wire::{PairingMode, PairingNonce, WireVersion},
+    };
+
+    let Approver {
+        _directory,
+        app: _approver_app,
+        mut supervisor,
+        _mailbox,
+    } = Approver::start(0x51).await;
+    let opened = supervisor.open_pairing_invitation().await.unwrap();
+    let invitation = hub_core::pairing_code::decode_pairing_invitation(opened.code()).unwrap();
+    let session_id = invitation.session_id;
+    let approver_endpoint = invitation.approver_endpoint_id;
+    let approver_direct = invitation.direct_addresses.clone();
+    let approver_relays = invitation.relay_urls.clone();
+    let joiner_directory = tempfile::tempdir().unwrap();
+    let joiner = Arc::new(crate::HubApp::open(Some(joiner_directory.path())).unwrap());
+    let pending = PendingDevicePairing::start_from_invitation(
+        Arc::clone(&joiner),
+        EndpointMode::LocalOnly,
+        &RelayChoice::Default,
+        invitation,
+    )
+    .await
+    .unwrap();
+    let mut run = JoinerRun::start(pending);
+    let claimed = opened.handle.claimed().await.unwrap();
+    let begun = supervisor
+        .begin_pairing_approval(
+            claimed.qr(),
+            crate::PairingOrigin::OwnInvitation(opened.handle.clone()),
+        )
+        .await
+        .unwrap();
+    let _ = run.words().await;
+    let _ = begun.prompt();
+    let result = begun
+        .finish_comparison(Some(PairingComparisonDecision::Mismatch))
+        .await;
+    match result {
+        Err(error) => assert!(comparison_mismatch(error)),
+        Ok(_) => panic!("a mismatch must not confirm the comparison"),
+    }
+    assert_eq!(
+        opened.handle.end_reason(),
+        Some(crate::PairingInvitationEnd::Rejected),
+        "a failed approval must end the code"
+    );
+    assert!(matches!(
+        run.finish().await,
+        Err(DevicePairingError::ComparisonMismatch | DevicePairingError::ComparisonRejected)
+    ));
+
+    let second = EndpointConfig::new(SecretKey::from_bytes(&[0x52; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let device = hub_crypto::DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap();
+    let direct = second
+        .bound_sockets()
+        .first()
+        .map(|address| BoundedString::new(address.to_string()).unwrap())
+        .into_iter()
+        .collect();
+    let offer = PairingSessionOffer {
+        version: WireVersion::new(),
+        mode: PairingMode::INVITATION,
+        session_id,
+        expires_at_ms: opened.expires_at_ms,
+        initiator_endpoint_id: IrohEndpointId::from_bytes(*second.id().as_bytes()),
+        initiator_device_id: device.device_id(),
+        proposed_device_generation: 1,
+        signing_public_key: device.signing_key().public_key(),
+        encryption_public_key: device.encryption_key().public_key(),
+        direct_addresses: PairingDirectAddresses::new(direct).unwrap(),
+        relay_urls: PairingRelayUrls::new(vec![]).unwrap(),
+        initiator_nonce: PairingNonce::from_bytes([0x53; 32]),
+    };
+    let destination =
+        hub_net::endpoint_addr_from_hints(approver_endpoint, &approver_direct, &approver_relays)
+            .unwrap();
+    let result = hub_net::PairingClient::new()
+        .deliver_invitation_offer(&second, destination, &offer)
+        .await;
+    assert!(
+        matches!(result, Err(hub_net::PairingClientError::InvitationEnded)),
+        "the ended session id must answer X0 with close code 5: {result:?}"
+    );
+    second.close().await;
+    supervisor.shutdown().await.unwrap();
+}
+
+/// #79 item 7: a code cancelled during C1 reaches the joiner through the comparison-ended
+/// close before any handoff, instead of waiting out the 300 second session control window.
+#[tokio::test]
+async fn joiner_from_a_code_ends_on_the_pinned_approvers_end_close_before_a_handoff() {
+    let Approver {
+        _directory,
+        app: _approver_app,
+        mut supervisor,
+        _mailbox,
+    } = Approver::start(0x53).await;
+    let opened = supervisor.open_pairing_invitation().await.unwrap();
+    let invitation = hub_core::pairing_code::decode_pairing_invitation(opened.code()).unwrap();
+    let joiner_directory = tempfile::tempdir().unwrap();
+    let joiner = Arc::new(crate::HubApp::open(Some(joiner_directory.path())).unwrap());
+    let pending = PendingDevicePairing::start_from_invitation(
+        Arc::clone(&joiner),
+        EndpointMode::LocalOnly,
+        &RelayChoice::Default,
+        invitation,
+    )
+    .await
+    .unwrap();
+    let run = JoinerRun::start(pending);
+    let claimed = opened.handle.claimed().await.unwrap();
+    let handle = opened.handle.clone();
+    let beginning = tokio::spawn(async move {
+        let result = supervisor
+            .begin_pairing_approval(
+                claimed.qr(),
+                crate::PairingOrigin::OwnInvitation(handle.clone()),
+            )
+            .await;
+        (result, supervisor)
+    });
+    tokio::task::yield_now().await;
+    opened.handle.cancel();
+    let (result, supervisor) = beginning.await.unwrap();
+    assert!(
+        matches!(
+            result,
+            Err(AccountPairingApprovalError::Invitation(
+                crate::PairingInvitationEnd::Cancelled
+            ))
+        ),
+        "the cancelled code must end the approval"
+    );
+    let joined = tokio::time::timeout(Duration::from_secs(10), run.finish())
+        .await
+        .expect("the joiner must learn of the end close before its control window");
+    assert!(matches!(
+        joined,
+        Err(DevicePairingError::ComparisonRejected | DevicePairingError::ComparisonMismatch)
+    ));
+    supervisor.shutdown().await.unwrap();
+}
+
+/// #79: close code 5 over a real connection makes the joiner discard its attempt.
+#[tokio::test]
+async fn joiner_discards_the_attempt_when_the_code_was_ended() {
+    let Approver {
+        _directory,
+        app: _approver_app,
+        mut supervisor,
+        _mailbox,
+    } = Approver::start(0x54).await;
+    let opened = supervisor.open_pairing_invitation().await.unwrap();
+    let invitation = hub_core::pairing_code::decode_pairing_invitation(opened.code()).unwrap();
+    opened.handle.cancel();
+    let joiner_directory = tempfile::tempdir().unwrap();
+    let joiner = Arc::new(crate::HubApp::open(Some(joiner_directory.path())).unwrap());
+    let pending = PendingDevicePairing::start_from_invitation(
+        Arc::clone(&joiner),
+        EndpointMode::LocalOnly,
+        &RelayChoice::Default,
+        invitation,
+    )
+    .await
+    .unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(20), pending.complete())
+        .await
+        .expect("the ended code must answer X0 at once");
+    assert!(
+        matches!(result, Err(DevicePairingError::InvitationEnded)),
+        "close code 5 must map to InvitationEnded: {result:?}"
+    );
+    assert!(
+        joiner.store().current_pairing_attempt().unwrap().is_none(),
+        "the discarded attempt must leave no pairing record"
+    );
+    supervisor.shutdown().await.unwrap();
+}
+
+/// #79: an approver that never answers X0 spends the delivery window, then discards.
+#[tokio::test(start_paused = true)]
+async fn joiner_discards_the_attempt_when_the_approver_is_unreachable() {
+    use hub_core::{
+        bounded::BoundedString,
+        pairing::{
+            PairingDirectAddresses, PairingInvitation, PairingRelayUrls, PairingSessionSecret,
+        },
+        wire::{PairingMode, WireVersion},
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let joiner = Arc::new(crate::HubApp::open(Some(directory.path())).unwrap());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let invitation = PairingInvitation {
+        version: WireVersion::new(),
+        mode: PairingMode::INVITATION,
+        session_id: PairingSessionId::from_bytes([0x54; 16]),
+        expires_at_ms: now + 300_000,
+        approver_endpoint_id: IrohEndpointId::from_bytes(
+            *iroh::SecretKey::from_bytes(&[0x55; 32]).public().as_bytes(),
+        ),
+        direct_addresses: PairingDirectAddresses::new(vec![
+            BoundedString::new("127.0.0.1:1".to_owned()).unwrap(),
+        ])
+        .unwrap(),
+        relay_urls: PairingRelayUrls::new(Vec::new()).unwrap(),
+        session_secret: PairingSessionSecret::from_bytes([0x56; 32]),
+        ext: Default::default(),
+    };
+    let pending = PendingDevicePairing::start_from_invitation(
+        Arc::clone(&joiner),
+        EndpointMode::LocalOnly,
+        &RelayChoice::Default,
+        invitation,
+    )
+    .await
+    .unwrap();
+    let result = pending.complete().await;
+    assert!(
+        matches!(result, Err(DevicePairingError::InvitationUnreachable)),
+        "an unanswered X0 must end as unreachable: {result:?}"
+    );
+    assert!(joiner.store().current_pairing_attempt().unwrap().is_none());
+}
+
 #[tokio::test]
 async fn matching_words_on_both_devices_complete_the_pairing() {
     let Approver {
@@ -457,7 +748,11 @@ async fn a_reused_code_is_still_refused_after_a_failed_comparison() {
         _mailbox,
     } = Approver::start(0x2b).await;
     let joiner = Joiner::start().await;
-    let pairing_code = joiner.pending.pairing_code().to_owned();
+    let pairing_code = joiner
+        .pending
+        .pairing_code()
+        .expect("forward pairing code")
+        .to_owned();
     joiner.pending.manual_comparison_for_test();
     let qr = joiner.qr();
     let (gate, answer) = ChannelGate::new();
@@ -494,7 +789,7 @@ async fn joiner_comparison_times_out_and_discards_the_attempt() {
     let mut run = JoinerRun::start(joiner.pending);
     let begun = approver
         .supervisor
-        .begin_pairing_approval(&qr)
+        .begin_pairing_approval(&qr, crate::PairingOrigin::ScannedOffer)
         .await
         .unwrap();
     let _ = run.words().await;

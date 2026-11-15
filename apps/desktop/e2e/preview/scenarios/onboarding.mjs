@@ -58,6 +58,21 @@ export const ONBOARDING_SCENARIOS = [
   },
   { id: "onboarding-pairing-waiting", world: "onboarding", steps: [pickExperience, pickPrivacy, startPairing] },
   {
+    id: "onboarding-pairing-connecting",
+    world: "onboarding",
+    steps: [pickExperience, pickPrivacy, startPairing,
+      { kind: "click-target", selector: '[data-part="trigger"]' },
+      { kind: "fill", selector: 'textarea', value: "hubjoin:ybndrfg8ejkmcpqxot1uwisza345h769ybndrfg8ejkmc" },
+      { kind: "wait-for", selector: '[data-part="step"]' }],
+  },
+  {
+    id: "onboarding-pairing-connecting-mobile",
+    world: "onboarding",
+    steps: [pickExperience, pickPrivacy, pickExperience, startPairing,
+      { kind: "click-target", selector: '[data-part="trigger"]' },
+      { kind: "fill", selector: 'textarea', value: "hubjoin:ybndrfg8ejkmcpqxot1uwisza345h769ybndrfg8ejkmc" }],
+  },
+  {
     id: "onboarding-pairing-words",
     world: "onboarding",
     steps: [pickExperience, pickPrivacy, { kind: "pairing-script", name: "words" }, startPairing],

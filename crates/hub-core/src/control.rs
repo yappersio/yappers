@@ -14,8 +14,8 @@ use crate::{
     pairing::{
         PairingAuthorizationProposal, PairingAuthorizationRequest, PairingComparisonCommit,
         PairingComparisonConfirm, PairingComparisonPending, PairingComparisonReveal,
-        PairingCompletion, PairingConfirmation, PairingPreAuthorizationTranscript,
-        derive_pairing_transcript_digest,
+        PairingCompletion, PairingConfirmation, PairingInvitationAccepted, PairingInvitationOffer,
+        PairingPreAuthorizationTranscript, PairingSessionOffer, derive_pairing_transcript_digest,
     },
     pairing_bootstrap::{
         PairingBootstrapBundle, PairingBootstrapConfirmation, PairingBootstrapEnvelope,
@@ -41,6 +41,71 @@ pub struct PairingBody {
 }
 
 impl PairingBody {
+    /// X0 offer: the joiner's normal offer, carrying the invitation code's session id.
+    pub fn from_invitation_offer(
+        offer: &PairingInvitationOffer,
+    ) -> Result<Self, PairingControlError> {
+        offer
+            .validate_shape()
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        Self::from_session_payload(
+            PairingCarrierKind::INVITATION_OFFER,
+            offer.offer.session_id,
+            offer.offer.expires_at_ms,
+            offer,
+        )
+    }
+
+    pub fn decode_invitation_offer(&self) -> Result<PairingInvitationOffer, PairingControlError> {
+        if self.control_kind != PairingCarrierKind::INVITATION_OFFER {
+            return Err(PairingControlError::UnexpectedKind);
+        }
+        let offer: PairingInvitationOffer = decode_canonical_body(self.payload.as_slice())
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        offer
+            .validate_shape()
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        if self.session_id != offer.offer.session_id
+            || self.expires_at_ms != offer.offer.expires_at_ms
+        {
+            return Err(PairingControlError::SessionMismatch);
+        }
+        Ok(offer)
+    }
+
+    pub fn from_invitation_accepted(
+        offer: &PairingSessionOffer,
+        accepted: &PairingInvitationAccepted,
+    ) -> Result<Self, PairingControlError> {
+        accepted
+            .validate_for_offer(offer)
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        Self::from_session_payload(
+            PairingCarrierKind::INVITATION_ACCEPTED,
+            offer.session_id,
+            offer.expires_at_ms,
+            accepted,
+        )
+    }
+
+    pub fn decode_invitation_accepted_for(
+        &self,
+        offer: &PairingSessionOffer,
+    ) -> Result<PairingInvitationAccepted, PairingControlError> {
+        if self.control_kind != PairingCarrierKind::INVITATION_ACCEPTED {
+            return Err(PairingControlError::UnexpectedKind);
+        }
+        if self.session_id != offer.session_id || self.expires_at_ms != offer.expires_at_ms {
+            return Err(PairingControlError::SessionMismatch);
+        }
+        let accepted: PairingInvitationAccepted = decode_canonical_body(self.payload.as_slice())
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        accepted
+            .validate_for_offer(offer)
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        Ok(accepted)
+    }
+
     pub fn from_manifest_authority_page(
         transcript: &PairingPreAuthorizationTranscript,
         page: &ManifestAuthorityPage,
@@ -622,12 +687,26 @@ impl PairingBody {
         transcript: &PairingPreAuthorizationTranscript,
         payload: &T,
     ) -> Result<Self, PairingControlError> {
+        Self::from_session_payload(
+            control_kind,
+            transcript.offer.session_id,
+            transcript.offer.expires_at_ms,
+            payload,
+        )
+    }
+
+    fn from_session_payload<T: CanonicalBody>(
+        control_kind: PairingCarrierKind,
+        session_id: PairingSessionId,
+        expires_at_ms: u64,
+        payload: &T,
+    ) -> Result<Self, PairingControlError> {
         Ok(Self {
             ext: Default::default(),
             version: WireVersion::new(),
             control_kind,
-            session_id: transcript.offer.session_id,
-            expires_at_ms: transcript.offer.expires_at_ms,
+            session_id,
+            expires_at_ms,
             schema_version: 1,
             payload: ControlPayload::new(
                 encode_canonical_body(payload).map_err(|_| PairingControlError::InvalidPayload)?,

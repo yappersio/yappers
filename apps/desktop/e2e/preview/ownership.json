@@ -193,7 +193,6 @@
     "P1B": [
       "i18n/catalogs/en/ui.ts",
       "i18n/catalogs/tr/ui.ts",
-      "shared/ui/guards/deprecations.ts",
       "shared/ui/guards/nativeControls.test.ts",
       "shared/ui/guards/nativeControls.ts",
       "shared/ui/icons/HubIcons.ts",

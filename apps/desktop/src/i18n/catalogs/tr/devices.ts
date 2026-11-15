@@ -126,6 +126,18 @@ export const deviceMessages: MessageCatalog["devices"] = {
   pairingAuthorityExplanation:
     "Yeni cihaz hesabına tam erişim kazanır.",
   pairingEnterCode: "Bunun yerine kod gir",
+  showCodeStep: "Yeni cihazında \"Başka bir cihazla eşleştir\"i seç ve bu kodu tara.",
+  enterCodeInstead: "Bunun yerine kod gir",
+  showCodeInstead: "Bunun yerine kod göster",
+  codeExpired: "Bu kodun süresi doldu.",
+  newCode: "Yeni kod",
+  keepCodePrivateBody:
+    "Yalnızca kendi cihazınla tara. Ekran paylaşımında ya da fotoğrafta gösterme.",
+  reachingNewDevice: "Bağlanıyor…",
+  comparisonApproverStepReverse:
+    "Yeni cihazın dört kelime gösteriyor. Yalnızca orada da aynıysa devam et.",
+  comparisonWhyBodyReverse:
+    "Yeni cihazında kelime yok mu? Bu kodu başkası kullanmış. \"Farklı\"yı seç.",
   pairingApproved: "Cihaz onaylandı",
   pairingApprovedDetail: "Cihaz eklendi. Eşitlenmesi biraz sürebilir.",
   adminSeedExplanation:

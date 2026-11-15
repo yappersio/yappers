@@ -742,8 +742,9 @@ impl GovernanceEvaluator {
             self.replace_reads(*node, Vec::new());
             self.deferred.remove(node);
             self.future_dated.remove(node);
-            self.graph.remove(*node);
         }
+        self.graph
+            .remove(&removed.iter().copied().collect::<Vec<_>>());
         for loss in self.cuts.remove(&self.graph, &removed) {
             if !removed.contains(&loss) {
                 self.mark(&mut dirty, loss);

@@ -135,6 +135,7 @@ pub mod mailbox;
 mod message_history;
 mod network_route_changes;
 mod pairing_activation;
+mod pairing_address;
 mod pairing_admission;
 mod pairing_approval;
 mod pairing_approver;
@@ -143,6 +144,7 @@ mod pairing_bootstrap_source;
 mod pairing_catch_up;
 mod pairing_comparison;
 mod pairing_confirmation;
+mod pairing_invitation;
 mod pairing_joiner;
 mod pairing_recovery_ingress;
 mod pairing_runtime;
@@ -468,6 +470,11 @@ pub use pairing_comparison::{
 pub use pairing_confirmation::{
     AuthenticatedPairingClaim, PairingConfirmationError, PreparedPairingClaim,
     abort_pairing_confirmation,
+};
+pub(crate) use pairing_invitation::PairingInvitationIngress;
+pub use pairing_invitation::{
+    ClaimedPairingInvitation, OpenPairingInvitation, PairingInvitationEnd, PairingInvitationError,
+    PairingInvitationHandle, PairingInvitationRegistry, PairingOrigin,
 };
 pub use pairing_joiner::{
     DevicePairingError, DevicePairingProgress, DevicePairingReport, PAIRING_RELAY_ONLY_WAIT,
@@ -2008,12 +2015,6 @@ impl HubApp {
         self.scoped_room_runtime
             .attachment_retries()
             .wake_where(tokio::time::Instant::now(), |_| true);
-    }
-
-    /// Whether a system expiry paused running transfers.
-    #[must_use]
-    pub fn attachment_transfers_paused(&self) -> bool {
-        self.background_transfers.is_paused()
     }
 
     pub(crate) fn background_transfers(&self) -> &Arc<background_transfer::BackgroundTransfers> {

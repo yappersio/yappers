@@ -127,6 +127,18 @@ export const deviceMessages = {
   pairingAuthorityExplanation:
     "The new device gets full access to your account.",
   pairingEnterCode: "Enter code instead",
+  showCodeStep: "On your new device, choose \"Pair with another device\" and scan this code.",
+  enterCodeInstead: "Enter a code instead",
+  showCodeInstead: "Show a code instead",
+  codeExpired: "This code expired.",
+  newCode: "New code",
+  keepCodePrivateBody:
+    "Only scan it with your own device. Don't show it in a screen share or a photo.",
+  reachingNewDevice: "Connecting…",
+  comparisonApproverStepReverse:
+    "Your new device shows four words. Continue only if they are the same there.",
+  comparisonWhyBodyReverse:
+    "No words on your new device? Someone else used this code. Choose \"They don't match\".",
   pairingApproved: "Device approved",
   pairingApprovedDetail: "The device was added. It may take a moment to catch up.",
   adminSeedExplanation:

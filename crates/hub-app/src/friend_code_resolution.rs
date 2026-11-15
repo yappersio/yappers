@@ -78,9 +78,16 @@ pub async fn import_friend_invite_on_endpoint(
         .discovery()
         .map_err(|_| ShortCodeUseError::TicketMalformed)?;
     if let Some(bytes) = &discovery.ext.direct_card {
+        // A foreground friend action waits for a busy record lane instead of refusing it:
+        // the same bounded wait the mailbox discovery path makes below.
         let _admission = app
             .mailbox_acquisition
-            .enter(local, discovery.account_id)
+            .enter_until(
+                local,
+                discovery.account_id,
+                tokio::time::Instant::now() + crate::mailbox::fetch::MAX_FETCH_TIME,
+            )
+            .await
             .map_err(|error| FriendCodeResolutionError::Authority(Box::new(error.into())))?;
         let card =
             hub_core::codec::decode_canonical_body::<hub_core::hub_card::HubCard>(bytes.as_slice())

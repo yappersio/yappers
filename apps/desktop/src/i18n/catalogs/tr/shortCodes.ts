@@ -17,6 +17,7 @@ export const shortCodesMessages: MessageCatalog["shortCodes"] = {
   scanFriendTitle: "Arkadaş QR kodunu tara",
   scanSpaceTitle: "Space QR kodunu tara",
   scanPairTitle: "Yeni cihazın QR kodunu tara",
+  scanJoinTitle: "Diğer cihazındaki kodu tara",
   scanHint: "Kamerayı QR koduna tut. Onaylamadan önce dolan alanı kontrol et.",
   scanPermissionDenied: "Tarama için kamera izni gerekiyor. Android ayarlarından izin ver ya da kodu yapıştır.",
   iosScanPermissionDenied: "Tarama için kamera izni gerekiyor. iOS ayarlarından izin ver ya da kodu yapıştır.",

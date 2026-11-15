@@ -79,7 +79,7 @@ async fn local_root_and_joiner_pair_catch_up_and_adopt_device_only_identity() {
         .await
         .expect("joiner start")
         .unwrap();
-        let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
+        let qr = decode_pairing_qr(pending.pairing_code().expect("forward pairing code")).unwrap();
         let joiner_task = tokio::spawn(pairing_match::complete_matching(pending));
 
         let server = tokio::time::timeout(
@@ -237,7 +237,7 @@ async fn pairing_over_512_operations_completes_and_account_syncs() {
         let pending = PendingDevicePairing::start(Arc::clone(&joiner), EndpointMode::LocalOnly, &hub_net::RelayChoice::Default)
             .await
             .unwrap();
-        let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
+        let qr = decode_pairing_qr(pending.pairing_code().expect("forward pairing code")).unwrap();
         let joiner_task = tokio::spawn(pairing_match::complete_matching(pending));
         let approval_started = Instant::now();
         let approval = tokio::time::timeout(
@@ -370,7 +370,7 @@ async fn inline_to_paged_authorization_restart_recovers_and_finalizes_device_onl
         )
         .await
         .unwrap();
-        let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
+        let qr = decode_pairing_qr(pending.pairing_code().expect("forward pairing code")).unwrap();
         let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
         let comparison = pending.comparison();
         let joiner_task = tokio::spawn(pending.complete_until(
@@ -601,7 +601,7 @@ async fn cancellation_after_bootstrap_discards_local_attempt_and_preserves_impor
         .await
         .unwrap();
         let old_session = pending.session_id();
-        let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
+        let qr = decode_pairing_qr(pending.pairing_code().expect("forward pairing code")).unwrap();
         let (cancel, cancelled) = tokio::sync::oneshot::channel();
         let mut cancel = Some(cancel);
         let comparison = pending.comparison();
@@ -773,7 +773,7 @@ async fn account_network_approves_pairing_without_changing_endpoint_identity() {
         )
         .await
         .unwrap();
-        let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
+        let qr = decode_pairing_qr(pending.pairing_code().expect("forward pairing code")).unwrap();
         let joiner_task = tokio::spawn(pairing_match::complete_matching(pending));
 
         let approved = supervisor
@@ -962,7 +962,7 @@ async fn paired_joiner_pulls_later_account_change_without_manual_route_exchange(
         )
         .await
         .unwrap();
-        let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
+        let qr = decode_pairing_qr(pending.pairing_code().expect("forward pairing code")).unwrap();
         let joiner_task = tokio::spawn(pairing_match::complete_matching(pending));
         approver_network
             .approve_pairing(&qr, &pairing_match::MatchGate)
@@ -1128,7 +1128,7 @@ async fn paired_devices_settle_without_network_refresh_loops_or_restarts() {
         )
         .await
         .unwrap();
-        let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
+        let qr = decode_pairing_qr(pending.pairing_code().expect("forward pairing code")).unwrap();
         let joiner_task = tokio::spawn(pairing_match::complete_matching(pending));
         approver_network
             .approve_pairing(&qr, &pairing_match::MatchGate)

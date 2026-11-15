@@ -16,6 +16,7 @@ export type UninitializedOnboardingStage =
   | { kind: "entry" }
   | { kind: "import" }
   | PairingStage<"waiting", "pairing_waiting">
+  | PairingStage<"connecting", "pairing_connecting">
   | PairingStage<"comparing", "pairing_comparing">
   | PairingStage<"catching_up", "pairing_catching_up">
   | PairingStage<"installing", "pairing_installing">
@@ -81,6 +82,7 @@ export function isUninitializedOnboardingStage(
     case "entry":
     case "import":
     case "pairing_waiting":
+    case "pairing_connecting":
     case "pairing_comparing":
     case "pairing_catching_up":
     case "pairing_installing":
@@ -140,6 +142,8 @@ function deriveUninitializedStage(
   switch (pairing.state) {
     case "waiting":
       return { kind: "pairing_waiting", pairing };
+    case "connecting":
+      return { kind: "pairing_connecting", pairing };
     case "comparing":
       return { kind: "pairing_comparing", pairing };
     case "catching_up":

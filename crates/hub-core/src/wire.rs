@@ -217,6 +217,11 @@ fixed_wire_bytes!(
     32
 );
 fixed_wire_bytes!(
+    /// Application acknowledgement digest of one canonical pairing invitation offer.
+    PairingOfferDigest,
+    32
+);
+fixed_wire_bytes!(
     /// T49 commitment to one fresh approver comparison nonce.
     PairingComparisonCommitment,
     32
@@ -1084,11 +1089,18 @@ open_u16_registry!(
         COMPARISON_REVEAL = 17,
         COMPARISON_CONFIRM = 19,
         COMPARISON_PENDING = 21,
+        // Odd by the same rule: an older reader must refuse an invitation exchange, never
+        // skip it.
+        INVITATION_OFFER = 23,
+        INVITATION_ACCEPTED = 25,
     }
 );
 open_u16_registry!(
     /// Pairing authentication-mode registry.
-    PairingMode { QR = 1 }
+    PairingMode {
+        QR = 1,
+        INVITATION = 3,
+    }
 );
 closed_u16_registry!(
     /// Sender role for an encrypted pairing confirmation.
