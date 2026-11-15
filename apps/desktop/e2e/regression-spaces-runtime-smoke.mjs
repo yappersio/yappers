@@ -870,6 +870,16 @@ try {
       channelId: queued.channelId,
       text: "member-served history",
     });
+    // The second member must hold the message before it is stopped, or there is
+    // nothing for it to serve to the guest.
+    await wait(async () => (await invoke(C, "scoped_channel_messages", {
+      spaceId: queued.spaceId,
+      channelId: queued.channelId,
+      before: null,
+      after: null,
+      limit: 100,
+    })).messages.some((message) => message.text === "member-served history"),
+    "the second member did not receive the history", 120_000);
     const link = await createJoinLink(A, queued.spaceId);
     await stopDesktopClient(C);
     await stopDesktopClient(A);
