@@ -577,7 +577,7 @@ export async function openProductRoute(app, route) {
   if (destination === undefined) throw new Error(`unknown product route ${route}`);
   const link = app.page.locator(
     'a[data-scope="sysnav"][data-part="item"][data-kind="destination"]' +
-    `[aria-label="${destination.label}"]`,
+    `[href="${route}"]`,
   ).first();
   if (await link.isVisible().catch(() => false)) {
     await link.click();
