@@ -98,6 +98,7 @@ async function historyRequestText(app, peerAccountId) {
 
 async function friendsCheck(f, step) {
   const A = await f.start("a");
+  // Probe is read-only: chat_lock_status only reads the lock state.
   await pendingUnless(A, "chat_lock_status", "#173", step, LOCK_LANE);
   return friendsSetup(f, { A });
 }
@@ -417,6 +418,7 @@ async function restoredSetup(f, { bulk = 0, A: existingA = null } = {}) {
 
 async function historyCheck(f, step, options = {}) {
   const A = await f.start("a");
+  // Probe is read-only: dm_history_share_state only reads the share state.
   await pendingUnless(A, "dm_history_share_state", "#182", step, HISTORY_LANE);
   return restoredSetup(f, { A, ...options });
 }
@@ -618,6 +620,7 @@ await check("#182", "#182 stop ends a running share", async () => {
 
 async function pinsCheck(f, step) {
   const A = await f.start("a");
+  // Probe is read-only: pinned_direct_messages only lists pins.
   await pendingUnless(A, "pinned_direct_messages", "#142", step, PIN_LANE);
   return pinnedSetup(f, { A });
 }

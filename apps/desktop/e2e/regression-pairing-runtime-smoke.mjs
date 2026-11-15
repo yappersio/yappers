@@ -254,7 +254,8 @@ await check("#79", "#79 the existing device shows the code and the new device jo
   const f = await fixture(["a", "b"]);
   const A1 = await f.start("a");
   const A2 = await f.start("b");
-  await pendingUnless(A1, "show_pairing_code", "#79", "the existing device shows the code and the new device joins", REVERSE_LANE);
+  // Probe is refused at arguments: cancel_pairing_code needs the session id, so {} cannot touch a live code.
+  await pendingUnless(A1, "cancel_pairing_code", "#79", "the existing device shows the code and the new device joins", REVERSE_LANE);
   await createAccount(A1, "Alice");
   const { code } = await startReversePairing(A1, A2);
   const [approverWords, joinerWords] = await Promise.all([
@@ -285,7 +286,8 @@ await check("#79", "#79 a mismatch in reverse mode adds nothing", async () => {
   const f = await fixture(["a", "b"]);
   const A1 = await f.start("a");
   const A2 = await f.start("b");
-  await pendingUnless(A1, "show_pairing_code", "#79", "a mismatch in reverse mode adds nothing", REVERSE_LANE);
+  // Probe is refused at arguments: cancel_pairing_code needs the session id, so {} cannot touch a live code.
+  await pendingUnless(A1, "cancel_pairing_code", "#79", "a mismatch in reverse mode adds nothing", REVERSE_LANE);
   await createAccount(A1, "Alice");
   const devicesBefore = (await snapshot(A1)).account.devices.items.length;
   await startReversePairing(A1, A2);
@@ -312,7 +314,8 @@ await check("#79", "#79 a second scanner stops the session", async () => {
   const A1 = await f.start("a");
   const A2 = await f.start("b");
   const X = await f.start("c");
-  await pendingUnless(A1, "show_pairing_code", "#79", "a second scanner stops the session", REVERSE_LANE);
+  // Probe is refused at arguments: cancel_pairing_code needs the session id, so {} cannot touch a live code.
+  await pendingUnless(A1, "cancel_pairing_code", "#79", "a second scanner stops the session", REVERSE_LANE);
   await createAccount(A1, "Alice");
   const devicesBefore = (await snapshot(A1)).account.devices.items.length;
   const { code } = await startReversePairing(A1, A2);
@@ -344,7 +347,8 @@ await check("#79", "#79 a cancelled code no longer works", async () => {
   const f = await fixture(["a", "b"]);
   const A1 = await f.start("a");
   const A2 = await f.start("b");
-  await pendingUnless(A1, "show_pairing_code", "#79", "a cancelled code no longer works", REVERSE_LANE);
+  // Probe is refused at arguments: cancel_pairing_code needs the session id, so {} cannot touch a live code.
+  await pendingUnless(A1, "cancel_pairing_code", "#79", "a cancelled code no longer works", REVERSE_LANE);
   await createAccount(A1, "Alice");
   const shown = await showReverseCode(A1);
   await invoke(A1, "cancel_pairing_code", {
@@ -374,7 +378,8 @@ await check("#79", "#79 a code is single use", async () => {
   const A1 = await f.start("a");
   const A2 = await f.start("b");
   const X = await f.start("c");
-  await pendingUnless(A1, "show_pairing_code", "#79", "a code is single use", REVERSE_LANE);
+  // Probe is refused at arguments: cancel_pairing_code needs the session id, so {} cannot touch a live code.
+  await pendingUnless(A1, "cancel_pairing_code", "#79", "a code is single use", REVERSE_LANE);
   await createAccount(A1, "Alice");
   const { code } = await startReversePairing(A1, A2);
   await Promise.all([comparingWords(A1, "approver"), comparingWords(A2, "joiner")]);

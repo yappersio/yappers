@@ -156,6 +156,7 @@ async function multiAccountSetup(f, { M: existingM = null } = {}) {
 await check("#156", "#156 switching shows the other account", async () => {
   const f = await fixture(["a", "b", "c"]);
   const M = await f.start("a");
+  // Probe is read-only: accounts_list returns the slot list and changes nothing.
   await pendingUnless(M, "accounts_list", "#156", "switching shows the other account", MULTI_LANE);
   const setup = await multiAccountSetup(f, { M });
   const { pSlot, qSlot, p, q } = setup;
@@ -178,6 +179,7 @@ await check("#156", "#156 switching shows the other account", async () => {
 await check("#156", "#156 no cross-account leak in the UI", async () => {
   const f = await fixture(["a", "b", "c"]);
   const M = await f.start("a");
+  // Probe is read-only: accounts_list returns the slot list and changes nothing.
   await pendingUnless(M, "accounts_list", "#156", "no cross-account leak in the UI", MULTI_LANE);
   const setup = await multiAccountSetup(f, { M });
   const { pSlot, qSlot, p, q, pMarker, qMarker } = setup;
@@ -201,6 +203,7 @@ await check("#156", "#156 no cross-account leak in the UI", async () => {
 await check("#156", "#156 commands answer for the active account only", async () => {
   const f = await fixture(["a", "b", "c"]);
   const M = await f.start("a");
+  // Probe is read-only: accounts_list returns the slot list and changes nothing.
   await pendingUnless(M, "accounts_list", "#156", "commands answer for the active account only", MULTI_LANE);
   const setup = await multiAccountSetup(f, { M });
   const { qSlot, qMarker } = setup;
@@ -242,6 +245,7 @@ await check("#156", "#156 a message for the inactive account waits and arrives",
   const f = await fixture(["a", "b", "c"]);
   const logFile = path.join(f.clients[0].runtimeDir, "notifications.jsonl");
   const M = await f.start("a", { extraEnv: { HUB_E2E_NOTIFICATION_LOG: logFile } });
+  // Probe is read-only: accounts_list returns the slot list and changes nothing.
   await pendingUnless(M, "accounts_list", "#156", "a message for the inactive account waits and arrives", MULTI_LANE);
   const setup = await multiAccountSetup(f, { M });
   const { qSlot, p, fUser } = setup;
@@ -271,6 +275,7 @@ await check("#156", "#156 a message for the inactive account waits and arrives",
 await check("#156", "#156 a switch during a send loses nothing", async () => {
   const f = await fixture(["a", "b", "c"]);
   const M = await f.start("a");
+  // Probe is read-only: accounts_list returns the slot list and changes nothing.
   await pendingUnless(M, "accounts_list", "#156", "a switch during a send loses nothing", MULTI_LANE);
   const setup = await multiAccountSetup(f, { M });
   const { qSlot, fUser, pSlot: pSlotBefore } = setup;
@@ -304,6 +309,7 @@ await check("#156", "#156 a switch during a send loses nothing", async () => {
 await check("#156", "#156 removing an account leaves the other intact", async () => {
   const f = await fixture(["a", "b", "c"]);
   const M = await f.start("a");
+  // Probe is read-only: accounts_list returns the slot list and changes nothing.
   await pendingUnless(M, "accounts_list", "#156", "removing an account leaves the other intact", MULTI_LANE);
   const setup = await multiAccountSetup(f, { M });
   const { qSlot, qMarker, fUser, pSpace } = setup;
