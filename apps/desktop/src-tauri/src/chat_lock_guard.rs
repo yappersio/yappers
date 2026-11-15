@@ -24,6 +24,8 @@ pub(crate) enum TargetSpec {
     Typed(&'static str),
     /// A field inside a command's input object.
     Nested(&'static str, &'static str, ChatLockKind),
+    /// A download selector: `{"dm":[peer, ..]}` or `{"space":[room, ..]}`, each id raw bytes.
+    Download(&'static str),
 }
 
 const DM: ChatLockKind = ChatLockKind::Dm;
@@ -35,6 +37,7 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
         "get_message_deliveries",
         TargetSpec::Field("peerAccountId", DM),
     ),
+    ("remove_download", TargetSpec::Download("target")),
     ("send_packet", TargetSpec::Field("peerAccountId", DM)),
     (
         "send_direct_message",
@@ -739,7 +742,6 @@ pub(crate) const FREE: &[&str] = &[
     "relay_settings",
     "remove_devices",
     "remove_dm_attachment_selection_file",
-    "remove_download",
     "remove_friend",
     "remove_ignored_request",
     "remove_space_attachment_selection_file",
@@ -1000,7 +1002,35 @@ fn target_from_payload(spec: &TargetSpec, payload: &InvokeBody) -> Option<ChatLo
             .get(*object)?
             .get(*key)
             .and_then(|value| target_from_value(value, *kind)),
+        TargetSpec::Download(key) => payload.get(*key).and_then(download_target),
     }
+}
+
+/// A download's target names its chat as the first raw id of its one `dm` or `space` list.
+fn download_target(value: &Value) -> Option<ChatLockTarget> {
+    let mut entries = value.as_object()?.iter();
+    let (kind, ids) = entries.next()?;
+    if entries.next().is_some() {
+        return None;
+    }
+    let id = raw_id(ids.as_array()?.first()?)?;
+    match kind.as_str() {
+        "dm" => Some(ChatLockTarget::dm(hub_core::ids::AccountId::from_bytes(id))),
+        "space" => Some(ChatLockTarget::room(hub_core::ids::RoomId::from_bytes(id))),
+        _ => None,
+    }
+}
+
+fn raw_id(value: &Value) -> Option<[u8; 32]> {
+    let bytes = value.as_array()?;
+    if bytes.len() != 32 {
+        return None;
+    }
+    let mut id = [0_u8; 32];
+    for (slot, byte) in id.iter_mut().zip(bytes) {
+        *slot = u8::try_from(byte.as_u64()?).ok()?;
+    }
+    Some(id)
 }
 
 fn target_from_value(value: &Value, kind: ChatLockKind) -> Option<ChatLockTarget> {
@@ -1183,6 +1213,7 @@ mod tests {
             "space_id",
             "groupId",
             "group_id",
+            "target",
         ]
         .into_iter()
         .collect();
@@ -1226,6 +1257,11 @@ mod tests {
             }
             TargetSpec::Nested(object, key, ChatLockKind::Room) => {
                 serde_json::json!({ *object: { *key: room } })
+            }
+            TargetSpec::Download(key) => {
+                let id = data_encoding::HEXLOWER.decode(dm.as_bytes()).unwrap();
+                let id: Vec<serde_json::Value> = id.iter().map(|byte| (*byte).into()).collect();
+                serde_json::json!({ *key: { "dm": [id] } })
             }
         };
         InvokeBody::Json(body)
@@ -1302,6 +1338,28 @@ mod tests {
         assert_eq!(
             target_from_payload(&TargetSpec::Typed("target"), &InvokeBody::Json(payload))
                 .expect("the channel target")
+                .kind(),
+            ChatLockKind::Room
+        );
+        let bytes = |hex: &str| -> Vec<serde_json::Value> {
+            data_encoding::HEXLOWER
+                .decode(hex.as_bytes())
+                .unwrap()
+                .iter()
+                .map(|byte| (*byte).into())
+                .collect()
+        };
+        let download = serde_json::json!({ "target": { "dm": [bytes(&dm)] } });
+        assert_eq!(
+            target_from_payload(&TargetSpec::Download("target"), &InvokeBody::Json(download))
+                .expect("the download's direct target")
+                .kind(),
+            ChatLockKind::Dm
+        );
+        let download = serde_json::json!({ "target": { "space": [bytes(&room)] } });
+        assert_eq!(
+            target_from_payload(&TargetSpec::Download("target"), &InvokeBody::Json(download))
+                .expect("the download's room target")
                 .kind(),
             ChatLockKind::Room
         );

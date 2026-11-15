@@ -1,6 +1,6 @@
 import { groupInfo } from "../../bridge/groupsBridge";
 import { openChatLock } from "../../bridge/chatLockBridge";
-import { chatLockHidesKey, chatLockStore } from "../../features/chatLock/chatLockStore";
+import { chatLockIsLocked, chatLockStore } from "../../features/chatLock/chatLockStore";
 import { groupDataSnapshot } from "../../features/groups/groupData";
 import { setChatMode } from "../../features/groups/chatPreferences";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
@@ -57,7 +57,7 @@ export function useNoticeTargetOpener(
         : target.kind === "channel"
           ? `group:${target.spaceId}` as const
           : null;
-      if (lockedKey !== null && chatLockHidesKey(lockedKey)) {
+      if (lockedKey !== null && chatLockIsLocked(lockedKey)) {
         const openRoute = () => {
           if (target.kind === "direct") latest.current.travelToPeer({ peerAccountId: target.peerAccountId });
           else if (target.kind === "channel") latest.current.travelToSpace({ spaceId: target.spaceId, channelId: target.channelId });

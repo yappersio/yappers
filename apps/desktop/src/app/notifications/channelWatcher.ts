@@ -18,7 +18,7 @@ import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import type { ScopedChannelSummary, ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import type { InvalidationScope } from "../../bridge/stateEvents";
 import { CatchUpQueue, CoalescingTimer } from "../../features/messages/catchUpQueue";
-import { chatLockHidesKey, chatLockIsLocked } from "../../features/chatLock/chatLockStore";
+import { chatLockIsLocked } from "../../features/chatLock/chatLockStore";
 import {
   SCOPED_SPACE_LIST_KEY,
   scopedChannelsKey,
@@ -140,7 +140,7 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
     if (!context.active() || account === null) return;
     // #173: a locked group's page carries no content, but its ids and times still say what is
     // news; the notice is the content-free one.
-    const chatLocked = chatLockHidesKey(`group:${spaceId}`);
+    const chatLocked = chatLockIsLocked(`group:${spaceId}`);
     const nowMs = deps.environment.now();
     const previous = seen.get(key)?.ids;
     const result = detectNewChannelMessages({

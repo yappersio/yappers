@@ -66,11 +66,6 @@ export function chatLockIsLocked(key: ChatKey): boolean {
   return lockedChatKeys().has(key);
 }
 
-/** Whether `key` is hidden from the ordinary surfaces (the list, palette, bell and badges). */
-export function chatLockHidesKey(key: ChatKey): boolean {
-  return chatLockIsLocked(key);
-}
-
 /**
  * The selector behind [`useChatLockHides`]: a key is hidden while it is locked and the Locked
  * chats session is closed. Pure, so the flip can be tested without React.
@@ -88,11 +83,6 @@ export function chatLockHiddenFor(
  */
 export function useChatLockHides(key: ChatKey | null): boolean {
   return useStore(chatLockStore, (state) => key !== null && chatLockHiddenFor(state, key));
-}
-
-/** Whether the Locked chats entry is visible in the Chats header. */
-export function chatLockEntryVisible(): boolean {
-  return chatLockStore.getState().status?.entryVisible === true;
 }
 
 export function useChatLockState(): ChatLockState {

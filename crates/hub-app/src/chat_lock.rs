@@ -37,19 +37,6 @@ pub enum ChatLockError {
 }
 
 impl HubApp {
-    /// The local account and the chats locked for it; an uninitialized account has none.
-    pub fn chat_lock_account(
-        &self,
-    ) -> Result<(AccountId, BTreeSet<ChatLockTarget>), ChatLockError> {
-        let identity = self
-            .store()
-            .local_identity()
-            .map_err(ChatLockError::Store)?
-            .ok_or(ChatLockError::AccountNotInitialized)?;
-        let targets = self.store().chat_locks().targets(identity.account_id());
-        Ok((identity.account_id(), targets))
-    }
-
     /// The account's chat-lock settings, defaulted when absent or unreadable.
     pub fn chat_lock_settings(&self, account_id: AccountId) -> ChatLockSettings {
         self.store().chat_locks().settings(account_id)
@@ -141,16 +128,6 @@ impl HubApp {
         self.authorize_lock_change(VaultPassword::new(password), now_ms)
             .await
             .map_err(ChatLockError::AppPassword)
-    }
-
-    /// Whether this device has a way through the chat-lock gate: a platform prompt or an app
-    /// password.
-    pub fn chat_lock_has_method(&self, device_auth: bool) -> Result<bool, ChatLockError> {
-        Ok(device_auth
-            || self
-                .app_password_status()
-                .map_err(ChatLockError::AppPassword)?
-                .password_set())
     }
 
     /// Whether an app password is set.

@@ -136,12 +136,6 @@ impl ChatLockRepository<'_> {
         self.try_list(account_id).unwrap_or_default()
     }
 
-    /// The locked targets of `account_id` as a set. An unreadable table reads as nothing locked;
-    /// callers that must not mistake a failed read for an empty set use [`Self::try_targets`].
-    pub fn targets(&self, account_id: AccountId) -> BTreeSet<ChatLockTarget> {
-        self.try_targets(account_id).unwrap_or_default()
-    }
-
     /// The locked targets of `account_id` as a set, with an unreadable table reported as an
     /// error so a loaded set is never replaced by a failed read.
     pub fn try_targets(
@@ -153,12 +147,6 @@ impl ChatLockRepository<'_> {
             .into_iter()
             .map(|(target, _)| target)
             .collect())
-    }
-
-    /// Whether `target` is locked for `account_id`; `false` when the row cannot be read.
-    pub fn is_locked(&self, account_id: AccountId, target: ChatLockTarget) -> bool {
-        self.try_list(account_id)
-            .is_ok_and(|rows| rows.iter().any(|(row, _)| *row == target))
     }
 
     /// Locks `target` at `locked_at_ms`, replacing an earlier lock's time.
@@ -347,14 +335,27 @@ mod tests {
 
         let rows = store.chat_locks().list(me);
         assert_eq!(rows, vec![(dm, 10), (group, 20)]);
-        assert!(store.chat_locks().is_locked(me, dm));
-        assert!(store.chat_locks().is_locked(me, group));
-        assert!(!store.chat_locks().is_locked(account(8), dm));
+        let targets = store.chat_locks().try_targets(me).unwrap();
+        assert!(targets.contains(&dm));
+        assert!(targets.contains(&group));
+        assert!(
+            !store
+                .chat_locks()
+                .try_targets(account(8))
+                .unwrap()
+                .contains(&dm)
+        );
 
         store.chat_locks().unlock(me, dm).unwrap();
         assert_eq!(store.chat_locks().list(me), vec![(group, 20)]);
         // Another account's row for the same target stays.
-        assert!(store.chat_locks().is_locked(account(9), dm));
+        assert!(
+            store
+                .chat_locks()
+                .try_targets(account(9))
+                .unwrap()
+                .contains(&dm)
+        );
     }
 
     /// #173: a read drops the rows of chats that no longer exist.
@@ -423,11 +424,6 @@ mod tests {
         assert!(
             store.chat_locks().try_targets(me).is_err(),
             "a caller that must not unlock on a failed read sees the error"
-        );
-        assert!(
-            !store
-                .chat_locks()
-                .is_locked(me, ChatLockTarget::dm(account(2)))
         );
         assert_eq!(store.chat_locks().settings(me), ChatLockSettings::default());
     }
