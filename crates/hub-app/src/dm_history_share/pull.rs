@@ -6,7 +6,7 @@
 //! permit named by the spec ([`ResponderProtocol::DmHistoryShare`]) also bounds this device's
 //! own grant checks and admissions.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use hub_core::{
     dm_history_share::{
@@ -19,7 +19,10 @@ use hub_core::{
 use hub_crypto::DeviceKeyBundle;
 use hub_net::{HubDialer, HubProtocol, IrohEndpoint, read_frame, write_frame};
 use hub_store::{LocalIdentity, OutgoingShare, OutgoingShareState};
-use tokio::time::{Duration, timeout};
+use tokio::{
+    sync::broadcast::error::TryRecvError,
+    time::{Duration, Instant, timeout},
+};
 
 use crate::{HubApp, dm_history, responder_work::ResponderProtocol};
 
@@ -28,12 +31,45 @@ const PAGE_ENTRIES: u16 = 64;
 /// A frame this pull waits for; a silent device is retried from the stored cursor.
 const FRAME_TIMEOUT: Duration = Duration::from_secs(60);
 
+#[cfg(test)]
+static PULL_ATTEMPTS: std::sync::Mutex<BTreeMap<[u8; 16], u64>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+#[cfg(test)]
+fn note_pull_attempt(request_id: [u8; 16]) {
+    let mut attempts = PULL_ATTEMPTS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    *attempts.entry(request_id).or_default() += 1;
+}
+
+/// How many times a share pull of `request_id` dialed a device.
+#[cfg(test)]
+pub(crate) fn pull_attempts_for_test(request_id: [u8; 16]) -> u64 {
+    PULL_ATTEMPTS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(&request_id)
+        .copied()
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+pub(crate) fn reset_pull_attempts_for_test(request_id: [u8; 16]) {
+    PULL_ATTEMPTS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .remove(&request_id);
+}
+
 /// What one pull did. `retry` means the row stays `getting` for the next trigger.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PullReport {
     pub imported: u32,
     pub state: OutgoingShareState,
     pub retry: bool,
+    /// A page arrived in this session, so a retry starts from a fresh backoff.
+    pub advanced: bool,
 }
 
 /// Pulls `peer_account`'s approved share from its devices, one device at a time.
@@ -76,7 +112,7 @@ pub(crate) async fn pull_share(
             || candidate.generation != grant.unsigned.signer_device_generation
     });
     if candidates.is_empty() {
-        return Ok(Some(retry_report(&row)));
+        return Ok(Some(retry_report(&row, false)));
     }
     let mut every_device_gone = true;
     for candidate in candidates {
@@ -109,7 +145,9 @@ pub(crate) async fn pull_share(
         match result {
             DeviceResult::Done(row) => return Ok(Some(done_report(&row))),
             DeviceResult::Gone => continue,
-            DeviceResult::Retry(row) => return Ok(Some(retry_report(&row))),
+            DeviceResult::Retry { row, page_arrived } => {
+                return Ok(Some(retry_report(&row, page_arrived)));
+            }
             DeviceResult::Expired(row) => return finish_expired(app, &row),
             // A Cancel or a newer request took the row; nothing is written or published.
             DeviceResult::Cancelled => return Ok(None),
@@ -123,7 +161,7 @@ pub(crate) async fn pull_share(
     if every_device_gone {
         finish_ended(app, &row)
     } else {
-        Ok(Some(retry_report(&row)))
+        Ok(Some(retry_report(&row, false)))
     }
 }
 
@@ -131,7 +169,10 @@ pub(crate) async fn pull_share(
 enum DeviceResult {
     Done(OutgoingShare),
     Gone,
-    Retry(OutgoingShare),
+    Retry {
+        row: OutgoingShare,
+        page_arrived: bool,
+    },
     Expired(OutgoingShare),
     Cancelled,
 }
@@ -151,6 +192,8 @@ async fn pull_device(
     if !grant_is_current(app, identity, device, peer_account, grant)? {
         return Ok(DeviceResult::Gone);
     }
+    #[cfg(test)]
+    note_pull_attempt(grant.unsigned.grant_id);
     let connection = HubDialer::new(HubProtocol::DmHistoryShare)
         .connect(endpoint, destination)
         .await?;
@@ -170,6 +213,7 @@ async fn pull_device(
         FRAME_TIMEOUT,
     )
     .await?;
+    let mut page_arrived = false;
     loop {
         let Some(row) = app
             .store()
@@ -192,7 +236,7 @@ async fn pull_device(
             .admit(ResponderProtocol::DmHistoryShare)
             .await
         else {
-            return Ok(DeviceResult::Retry(row));
+            return Ok(DeviceResult::Retry { row, page_arrived });
         };
         if !grant_binding_is_current(app, identity, device, peer_account, grant)? {
             return Ok(DeviceResult::Gone);
@@ -224,7 +268,9 @@ async fn pull_device(
         .await
         {
             Ok(Ok(frame)) => frame,
-            _ => return Ok(DeviceResult::Retry(row)),
+            _ => {
+                return Ok(DeviceResult::Retry { row, page_arrived });
+            }
         };
         let frame = match frame.decode::<DmHistoryShareFrame>() {
             Ok(frame) => frame,
@@ -242,7 +288,7 @@ async fn pull_device(
             DmHistorySharePayload::Close(close) => {
                 return Ok(match close.code {
                     DmHistoryShareCloseCode::GONE => DeviceResult::Gone,
-                    _ => DeviceResult::Retry(row),
+                    _ => DeviceResult::Retry { row, page_arrived },
                 });
             }
             DmHistorySharePayload::Page(page) => {
@@ -251,7 +297,7 @@ async fn pull_device(
                     .admit(ResponderProtocol::DmHistoryShare)
                     .await
                 else {
-                    return Ok(DeviceResult::Retry(row));
+                    return Ok(DeviceResult::Retry { row, page_arrived });
                 };
                 if !grant_binding_is_current(app, identity, device, peer_account, grant)? {
                     return Ok(DeviceResult::Gone);
@@ -295,6 +341,7 @@ async fn pull_device(
                 if !app.store().commit_dm_history_share_pull(&row)? {
                     return Ok(DeviceResult::Cancelled);
                 }
+                page_arrived = true;
                 publish(app, identity.account_id(), peer_account);
                 let _ = app.publish_state_invalidation(
                     identity.account_id(),
@@ -408,14 +455,16 @@ fn done_report(row: &OutgoingShare) -> PullReport {
         imported: row.imported,
         state: OutgoingShareState::Done,
         retry: false,
+        advanced: true,
     }
 }
 
-fn retry_report(row: &OutgoingShare) -> PullReport {
+fn retry_report(row: &OutgoingShare, advanced: bool) -> PullReport {
     PullReport {
         imported: row.imported,
         state: row.state,
         retry: true,
+        advanced,
     }
 }
 
@@ -439,6 +488,7 @@ fn finish_expired(
         imported: row.imported,
         state: row.state,
         retry: false,
+        advanced: false,
     }))
 }
 
@@ -458,6 +508,7 @@ fn finish_ended(
         imported: row.imported,
         state: row.state,
         retry: false,
+        advanced: false,
     }))
 }
 
@@ -468,9 +519,52 @@ fn publish(app: &HubApp, account_id: AccountId, peer_account_id: AccountId) {
     );
 }
 
-/// The app-start and friend-online trigger of every approved pull still `getting`. It waits for
-/// a share, route or projection change when nothing is running, and retries an interrupted pull
-/// after a short delay.
+/// The first wait after a pull that answered nothing, doubled per failure up to an hour.
+const RETRY_FIRST: Duration = Duration::from_secs(15);
+const RETRY_CAP: Duration = Duration::from_secs(3_600);
+
+/// One peer's retry schedule. A page that arrived wakes the pull at once; a failure without one
+/// waits on the doubling schedule.
+struct PeerSchedule {
+    request_id: [u8; 16],
+    failures: u32,
+    next_attempt: Option<Instant>,
+}
+
+impl PeerSchedule {
+    fn new(request_id: [u8; 16]) -> Self {
+        Self {
+            request_id,
+            failures: 0,
+            next_attempt: None,
+        }
+    }
+
+    /// A pull that answered nothing backs off; a retry after a page starts over.
+    fn failed(&mut self) {
+        self.failures = self.failures.saturating_add(1);
+        self.next_attempt = Some(
+            Instant::now()
+                + crate::backoff::capped_doubling(self.failures, RETRY_FIRST, 16, RETRY_CAP),
+        );
+    }
+
+    fn page_arrived(&mut self) {
+        self.failures = 0;
+        self.next_attempt = None;
+    }
+
+    /// A peer-ready, route or new-grant wake: retry now and start the schedule over.
+    fn wake(&mut self) {
+        self.failures = 0;
+        self.next_attempt = None;
+    }
+}
+
+/// The app-start and friend-online trigger of every approved pull still `getting`. Each peer
+/// waits on its own backoff; only its `DmHistoryPeerReady`, a new grant row or a route change
+/// wakes it early. Every queued event is drained before a scan, so a page's own invalidations
+/// never start another pull.
 pub struct DmHistoryShareRuntime {
     cancel: tokio_util::sync::CancellationToken,
     join: tokio::task::JoinHandle<()>,
@@ -502,56 +596,167 @@ async fn run(
     device: Arc<DeviceKeyBundle>,
     cancel: tokio_util::sync::CancellationToken,
 ) {
+    let account = identity.account_id();
     let mut events = app.subscribe_state_invalidations();
+    let mut schedules = BTreeMap::<AccountId, PeerSchedule>::new();
     loop {
-        let account = identity.account_id();
+        // Drain the queue before the scan: a pull's own page invalidations must not start it
+        // again, and a burst of events is one scan, not one redial each.
+        loop {
+            match events.try_recv() {
+                Ok(event) => wake_for_event(&app, account, &event, &mut schedules),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Lagged(_)) => {
+                    for schedule in schedules.values_mut() {
+                        schedule.wake();
+                    }
+                }
+                Err(TryRecvError::Closed) => return,
+            }
+        }
         let rows = app
             .store()
             .dm_history_share_getting(account)
             .unwrap_or_default();
-        for row in rows {
-            // One failing pull never stops the other contacts' pulls.
-            let _ = pull_share(
-                &app,
-                &endpoint,
-                identity,
-                Arc::clone(&device),
-                row.peer_account_id,
-            )
-            .await;
+        schedules.retain(|peer, schedule| {
+            rows.iter()
+                .any(|row| row.peer_account_id == *peer && row.request_id == schedule.request_id)
+        });
+        for row in &rows {
+            schedules
+                .entry(row.peer_account_id)
+                .or_insert_with(|| PeerSchedule::new(row.request_id));
         }
-        let running = app
-            .store()
-            .dm_history_share_getting(account)
-            .is_ok_and(|rows| !rows.is_empty());
-        let wait = if running {
-            Duration::from_secs(15)
-        } else {
-            Duration::from_secs(3_600)
-        };
+        let now = Instant::now();
+        let mut next = None;
+        for row in rows {
+            let peer = row.peer_account_id;
+            if let Some(schedule) = schedules.get(&peer)
+                && let Some(at) = schedule.next_attempt
+                && at > now
+            {
+                next = Some(next.map_or(at, |current: Instant| current.min(at)));
+                continue;
+            }
+            // One failing pull never stops the other contacts' pulls.
+            let pulled = pull_share(&app, &endpoint, identity, Arc::clone(&device), peer).await;
+            match pulled {
+                Ok(Some(report)) if report.advanced => {
+                    if let Some(schedule) = schedules.get_mut(&peer) {
+                        schedule.page_arrived();
+                    }
+                }
+                Ok(Some(report)) if report.retry => {
+                    if let Some(schedule) = schedules.get_mut(&peer) {
+                        schedule.failed();
+                    }
+                }
+                Ok(Some(_)) | Ok(None) => {
+                    schedules.remove(&peer);
+                }
+                Err(_) => {
+                    if let Some(schedule) = schedules.get_mut(&peer) {
+                        schedule.failed();
+                    }
+                }
+            }
+            if let Some(at) = schedules
+                .get(&peer)
+                .and_then(|schedule| schedule.next_attempt)
+            {
+                next = Some(next.map_or(at, |current: Instant| current.min(at)));
+            }
+        }
+        let wait = next.map_or(Duration::from_secs(3_600), |at| {
+            at.saturating_duration_since(Instant::now())
+        });
         tokio::select! {
             () = cancel.cancelled() => break,
             () = tokio::time::sleep(wait) => {}
             event = events.recv() => {
-                let relevant = match event {
-                    Ok(event) if event.account_id == account => event.scopes.as_slice().iter().any(|scope| {
-                        matches!(
-                            scope,
-                            crate::StateInvalidationScope::DmHistoryShare { .. }
-                                | crate::StateInvalidationScope::DmHistoryPeerReady { .. }
-                                | crate::StateInvalidationScope::NetworkRoutes
-                                | crate::StateInvalidationScope::AccountProjection
-                        )
-                    }),
-                    Ok(_) => false,
-                    // A lagged watcher rescans at once; a closed one stops the trigger.
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
+                match event {
+                    Ok(event) => wake_for_event(&app, account, &event, &mut schedules),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        for schedule in schedules.values_mut() {
+                            schedule.wake();
+                        }
+                    }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                };
-                if relevant {
-                    continue;
                 }
             }
         }
     }
+}
+
+/// Wakes exactly the peers a change can make newly reachable: a `DmHistoryPeerReady` device of
+/// one peer, that peer's new grant row, or every peer on a route change. One's own page events
+/// name the same request and leave its backoff alone.
+fn wake_for_event(
+    app: &HubApp,
+    account: AccountId,
+    event: &crate::state_invalidation::StateInvalidation,
+    schedules: &mut BTreeMap<AccountId, PeerSchedule>,
+) {
+    if event.account_id != account {
+        return;
+    }
+    for scope in event.scopes.as_slice() {
+        match scope {
+            crate::StateInvalidationScope::NetworkRoutes => {
+                for schedule in schedules.values_mut() {
+                    schedule.wake();
+                }
+            }
+            crate::StateInvalidationScope::DmHistoryPeerReady { device_id, .. } => {
+                let peers: Vec<AccountId> = schedules
+                    .keys()
+                    .copied()
+                    .filter(|peer| peer_has_device(app, account, *peer, *device_id))
+                    .collect();
+                for peer in peers {
+                    if let Some(schedule) = schedules.get_mut(&peer) {
+                        schedule.wake();
+                    }
+                }
+            }
+            crate::StateInvalidationScope::DmHistoryShare { peer_account_id } => {
+                let Ok(Some(row)) = app
+                    .store()
+                    .dm_history_share_outgoing(account, *peer_account_id)
+                else {
+                    continue;
+                };
+                if row.state != OutgoingShareState::Getting {
+                    continue;
+                }
+                match schedules.get_mut(peer_account_id) {
+                    Some(schedule) if schedule.request_id == row.request_id => {}
+                    Some(schedule) => *schedule = PeerSchedule::new(row.request_id),
+                    None => {
+                        schedules.insert(*peer_account_id, PeerSchedule::new(row.request_id));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether `device_id` is one of `peer`'s current devices.
+fn peer_has_device(
+    app: &HubApp,
+    account: AccountId,
+    peer: AccountId,
+    device_id: hub_core::ids::DeviceId,
+) -> bool {
+    crate::delivery_retry::recipient_devices::current_manifest(app, account, peer).is_ok_and(
+        |manifest| {
+            manifest
+                .id_body
+                .active_devices
+                .as_slice()
+                .iter()
+                .any(|entry| entry.device_id == device_id)
+        },
+    )
 }

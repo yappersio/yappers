@@ -1,7 +1,13 @@
 //! #182 requester tests: asking, grant ingress, the pull with resume, where the entries land,
 //! and the coordinator's grant-lifetime rule.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 use hub_core::{
     codec::encode_canonical_body,
@@ -15,14 +21,15 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_crypto::LocalMessageDirection;
+use hub_net::{HubConnection, HubProtocol, HubProtocolHandler, HubRouterBuilder};
 use hub_store::{
     ArchivedMessageOrigin, CopiedArchiveMessage, MessageArchiveInsertOutcome, OutgoingShare,
     OutgoingShareState,
 };
 
 use super::{
-    DmHistoryShareError,
-    pull::pull_share,
+    DmHistoryShareError, DmHistoryShareRuntime,
+    pull::{pull_attempts_for_test, pull_share, reset_pull_attempts_for_test},
     serve_tests::{
         FRIEND_WORDS, FriendServer, PatternEntropy, REQUESTER_WORDS, TestDevice, account,
         archive_message_at, befriend, befriend_all_at, now_ms, signed_grant_range,
@@ -1016,5 +1023,173 @@ async fn a_friend_grant_with_a_stale_signature_never_stores() {
             .unwrap()
             .grant
             .is_none()
+    );
+}
+
+/// A share endpoint that answers every connection by closing it: the friend is there but can
+/// never serve, the protocol-level form of unreachable for this schedule test.
+#[derive(Debug)]
+struct DroppingShareHandler {
+    dials: Arc<AtomicU64>,
+}
+
+impl HubProtocolHandler for DroppingShareHandler {
+    async fn accept(&self, _connection: HubConnection) -> Result<(), hub_net::ProtocolAcceptError> {
+        self.dials.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+async fn wait_for_pull_attempts(request_id: [u8; 16], expected: u64) {
+    for _ in 0..2_000 {
+        if pull_attempts_for_test(request_id) >= expected {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!(
+        "expected {expected} pull attempts, saw {}",
+        pull_attempts_for_test(request_id)
+    );
+}
+
+/// An unreachable friend is dialed on its own backoff schedule: neither its own page events nor
+/// account projections redial it, while a peer-ready, a route change or a new grant does.
+#[tokio::test(flavor = "current_thread")]
+async fn an_offline_friend_is_dialed_on_the_backoff_schedule_not_once_per_event() {
+    let requester = account(REQUESTER_WORDS, &[80]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[91]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let until = now_ms();
+    let request_id = [0x48; 16];
+    let grant = signed_grant_range(&friend, &requester, request_id, 0, until);
+    requester
+        .app
+        .store()
+        .put_dm_history_share_outgoing(&getting_row(
+            &requester, &friend, request_id, 0, grant, until,
+        ))
+        .unwrap();
+    let dials = Arc::new(AtomicU64::new(0));
+    let router = HubRouterBuilder::new(friend.endpoint.clone())
+        .accept_handler(
+            HubProtocol::DmHistoryShare,
+            DroppingShareHandler {
+                dials: Arc::clone(&dials),
+            },
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    reset_pull_attempts_for_test(request_id);
+    tokio::time::pause();
+
+    let runtime = DmHistoryShareRuntime::spawn(
+        Arc::clone(&requester.app),
+        requester.endpoint.clone(),
+        requester.identity(),
+        Arc::clone(&requester.device),
+    );
+    wait_for_pull_attempts(request_id, 1).await;
+    // Let the first dial fail and the runtime settle into its backoff.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(pull_attempts_for_test(request_id), 1);
+
+    // A page's own invalidations and account projections are not a reason to dial again.
+    for _ in 0..20 {
+        requester
+            .app
+            .publish_state_invalidation(
+                requester.account,
+                [crate::StateInvalidationScope::AccountProjection],
+            )
+            .unwrap();
+        requester
+            .app
+            .publish_state_invalidation(
+                requester.account,
+                [crate::StateInvalidationScope::DmHistoryShare {
+                    peer_account_id: friend.account,
+                }],
+            )
+            .unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        pull_attempts_for_test(request_id),
+        1,
+        "own invalidations do not redial"
+    );
+
+    tokio::time::advance(Duration::from_secs(14)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        pull_attempts_for_test(request_id),
+        1,
+        "the first retry waits its fifteen seconds"
+    );
+    tokio::time::advance(Duration::from_secs(1)).await;
+    wait_for_pull_attempts(request_id, 2).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(pull_attempts_for_test(request_id), 2);
+
+    // The friend's device comes online: this peer wakes before its next backoff.
+    requester
+        .app
+        .publish_state_invalidation(
+            requester.account,
+            [crate::StateInvalidationScope::DmHistoryPeerReady {
+                device_id: friend.device.device_id(),
+                device_generation: friend.device.generation(),
+            }],
+        )
+        .unwrap();
+    wait_for_pull_attempts(request_id, 3).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    // A route change wakes every waiting peer.
+    requester
+        .app
+        .publish_state_invalidation(
+            requester.account,
+            [crate::StateInvalidationScope::NetworkRoutes],
+        )
+        .unwrap();
+    wait_for_pull_attempts(request_id, 4).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    // A new grant row for the same peer wakes at once too.
+    let new_request_id = [0x49; 16];
+    let new_grant = signed_grant_range(&friend, &requester, new_request_id, 0, until);
+    requester
+        .app
+        .store()
+        .put_dm_history_share_outgoing(&getting_row(
+            &requester,
+            &friend,
+            new_request_id,
+            0,
+            new_grant,
+            until,
+        ))
+        .unwrap();
+    reset_pull_attempts_for_test(new_request_id);
+    requester
+        .app
+        .publish_state_invalidation(
+            requester.account,
+            [crate::StateInvalidationScope::DmHistoryShare {
+                peer_account_id: friend.account,
+            }],
+        )
+        .unwrap();
+    wait_for_pull_attempts(new_request_id, 1).await;
+
+    runtime.shutdown().await.unwrap();
+    let _ = router.shutdown().await;
+    assert_eq!(
+        dials.load(Ordering::SeqCst),
+        5,
+        "one dial on the first try, three wakes and the new grant"
     );
 }
