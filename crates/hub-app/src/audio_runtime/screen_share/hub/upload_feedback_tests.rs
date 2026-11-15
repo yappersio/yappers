@@ -6,8 +6,8 @@ use super::*;
 use hub_core::{
     ids::{AudioSessionId, RoomChannelId, RoomId},
     video_media::{
-        ChildAction, StreamChild, StreamParent, StreamRefusal, StreamReport, StreamSubscribe,
-        TrackKind,
+        ChildAction, StreamChild, StreamParent, StreamRefusal, StreamReport, StreamServing,
+        StreamSubscribe, TrackKind,
     },
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy};
@@ -893,4 +893,78 @@ async fn refused_camera_watch_tells_the_sharer_it_stopped() {
             track: hub_core::video_media::TrackKind::CAMERA
         }
     )));
+}
+
+#[tokio::test(start_paused = true)]
+async fn camera_budget_order_lowers_one_viewer_to_low_before_full() {
+    use super::super::{
+        ShareFrameRate, ShareQuality, ShareResolution, ShareSettings, StreamSettings,
+    };
+    let mut hub = hub();
+    let peers: Vec<_> = (2..=6).map(ControlsOnly::new).collect();
+    for (index, peer) in peers.iter().enumerate() {
+        hub.link_up(index as u64 + 2, peer.clone(), false);
+    }
+    let (events, _events) = mpsc::channel(64);
+    let mut settings = ShareSettings {
+        quality: ShareQuality {
+            resolution: ShareResolution::P1080,
+            frame_rate: ShareFrameRate::Fps30,
+        },
+        stream: StreamSettings {
+            codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
+            width: 1280,
+            height: 720,
+            fps: 30,
+            audio: false,
+            source: TrackKind::CAMERA,
+        },
+    };
+    settings.stream.source = TrackKind::CAMERA;
+    hub.start_share(settings, events).unwrap();
+    let watching = StreamSubscribe {
+        encoding: Some(0),
+        max_temporal: 0,
+        decoders: VideoDecoders::H264_ANNEXB,
+        max_height: 0,
+        ext: Default::default(),
+    };
+    for peer in &peers {
+        hub.sharer_watch(peer.peer.peer, TrackKind::CAMERA, watching.clone());
+    }
+    settle().await;
+    let serving = |peer: &Arc<ControlsOnly>| {
+        peer.received
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|control| match control {
+                StreamControl::Serving { serving, .. } => Some(serving.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    // The upload carries two camera main lanes; the third is lowered to the
+    // low encoding with Serving UPLOAD, and the rest follow.
+    assert!(
+        serving(&peers[0])
+            .iter()
+            .all(|serving| serving.encoding == Some(0))
+    );
+    assert!(
+        serving(&peers[1])
+            .iter()
+            .all(|serving| serving.encoding == Some(0))
+    );
+    for peer in &peers[2..] {
+        assert!(
+            serving(peer).iter().any(|serving| {
+                serving.encoding == Some(1) && serving.reason == StreamServing::UPLOAD
+            }),
+            "{:?}",
+            serving(peer)
+        );
+    }
+    let live = hub.published.get(&TrackKind::CAMERA).expect("camera live");
+    assert_eq!(live.tree.viewers().len(), 5);
 }

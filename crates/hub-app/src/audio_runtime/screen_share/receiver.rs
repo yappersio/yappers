@@ -19,7 +19,7 @@
 //! reorder buffer past its 8 MB bound.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -200,28 +200,36 @@ impl OriginWindow {
     }
 }
 
-/// A viewer's reorder buffer (see the module doc).
+/// A viewer's reorder buffer (see the module doc). A frame decodes when it
+/// is a keyframe or the frame its signed origin names as `depends_on` was
+/// decoded, so dropping upper temporal layers leaves a clean chain.
 pub(super) struct ReorderBuffer {
     max_bytes: usize,
-    next: Option<u64>,
     waiting_keyframe: bool,
     buffered: BTreeMap<u64, Arc<ShareFrame>>,
     bytes: usize,
     gap_since: Option<Instant>,
+    /// The sequences decoded since the last keyframe, pruned to a window.
+    decoded: BTreeSet<u64>,
+    newest: Option<u64>,
 }
 
 impl ReorderBuffer {
     pub(super) fn admits(&self, sequence: u64) -> bool {
-        self.next.is_none_or(|next| sequence >= next) && !self.buffered.contains_key(&sequence)
+        !self.buffered.contains_key(&sequence)
+            && self
+                .newest
+                .is_none_or(|newest| sequence <= newest.saturating_add(256))
     }
     pub(super) fn new() -> Self {
         Self {
-            next: None,
             waiting_keyframe: true,
             max_bytes: REORDER_MAX_BYTES,
             buffered: BTreeMap::new(),
             bytes: 0,
             gap_since: None,
+            decoded: BTreeSet::new(),
+            newest: None,
         }
     }
 
@@ -237,7 +245,10 @@ impl ReorderBuffer {
     pub(super) fn push(&mut self, frame: Arc<ShareFrame>, now: Instant) -> Reordered {
         let mut step = Reordered::default();
         let sequence = frame.sequence();
-        if self.next.is_some_and(|next| sequence < next) {
+        if self
+            .newest
+            .is_some_and(|newest| sequence <= newest && self.decoded.contains(&sequence))
+        {
             step.late = 1;
             return step;
         }
@@ -246,13 +257,13 @@ impl ReorderBuffer {
                 step.skipped = 1;
                 return step;
             }
-            self.jump_to(sequence, &mut step);
-        } else if frame.is_keyframe() && self.next.is_some_and(|next| sequence > next) {
-            self.jump_to(sequence, &mut step);
-        }
-        if self.next == Some(sequence) {
-            step.ready.push(frame);
-            self.next = Some(sequence.saturating_add(1));
+            self.jump_to_keyframe(&frame, &mut step);
+        } else if frame.is_keyframe() && self.newest.is_none_or(|newest| sequence > newest) {
+            self.jump_to_keyframe(&frame, &mut step);
+        } else if frame.origin.depends_on == sequence
+            || self.decoded.contains(&frame.origin.depends_on)
+        {
+            self.deliver(frame, &mut step);
             self.drain(&mut step);
         } else if self.buffered.contains_key(&sequence) {
             step.late = 1;
@@ -272,8 +283,8 @@ impl ReorderBuffer {
         step
     }
 
-    /// The gap was not filled in time: jumps to a keyframe already
-    /// buffered, or waits for the next one.
+    /// The gap was not filled in time: jumps to a keyframe already buffered,
+    /// or waits for the next one.
     pub(super) fn expire_gap(&mut self) -> Reordered {
         let mut step = Reordered::default();
         self.gap_since = None;
@@ -284,7 +295,9 @@ impl ReorderBuffer {
             .map(|(sequence, _)| *sequence);
         match keyframe {
             Some(sequence) => {
-                self.jump_to(sequence, &mut step);
+                let frame = self.buffered.remove(&sequence).expect("the keyframe waits");
+                self.bytes = self.buffered.values().map(|frame| frame.len()).sum();
+                self.jump_to_keyframe(&frame, &mut step);
                 self.drain(&mut step);
                 if !self.buffered.is_empty() {
                     self.gap_since = Some(Instant::now());
@@ -295,37 +308,59 @@ impl ReorderBuffer {
         step
     }
 
-    /// Drops everything waiting and waits for the next keyframe, as when
-    /// the decoder could not take a frame.
+    /// Drops everything waiting and waits for the next keyframe, as when the
+    /// decoder could not take a frame.
     pub(super) fn skip_to_keyframe(&mut self, step: &mut Reordered) {
         let dropped = u16::try_from(self.buffered.len()).unwrap_or(u16::MAX);
         step.skipped = step.skipped.saturating_add(dropped);
+        let already_waiting = self.waiting_keyframe;
         self.buffered.clear();
         self.bytes = 0;
         self.gap_since = None;
         self.waiting_keyframe = true;
-        step.wants_keyframe = true;
+        step.wants_keyframe |= !already_waiting;
     }
 
-    /// Makes `sequence`, a keyframe, the next to deliver, dropping what
-    /// waits before it.
-    fn jump_to(&mut self, sequence: u64, step: &mut Reordered) {
-        let kept = self.buffered.split_off(&sequence);
+    fn jump_to_keyframe(&mut self, frame: &Arc<ShareFrame>, step: &mut Reordered) {
         let dropped = u16::try_from(self.buffered.len()).unwrap_or(u16::MAX);
         step.skipped = step.skipped.saturating_add(dropped);
-        self.buffered = kept;
-        self.bytes = self.buffered.values().map(|frame| frame.len()).sum();
-        self.next = Some(sequence);
+        self.buffered.clear();
+        self.bytes = 0;
+        self.decoded.clear();
         self.waiting_keyframe = false;
+        self.deliver(Arc::clone(frame), step);
+    }
+
+    fn deliver(&mut self, frame: Arc<ShareFrame>, step: &mut Reordered) {
+        let sequence = frame.sequence();
+        self.newest = Some(self.newest.map_or(sequence, |newest| newest.max(sequence)));
+        self.decoded.insert(sequence);
+        if let Some(keep_from) = sequence.checked_sub(256) {
+            self.decoded = self.decoded.split_off(&keep_from);
+        }
+        step.ready.push(frame);
     }
 
     fn drain(&mut self, step: &mut Reordered) {
-        while let Some(next) = self.next
-            && let Some(frame) = self.buffered.remove(&next)
-        {
-            self.bytes = self.bytes.saturating_sub(frame.len());
-            step.ready.push(frame);
-            self.next = Some(next.saturating_add(1));
+        loop {
+            let ready: Vec<u64> = self
+                .buffered
+                .iter()
+                .filter(|(_, frame)| {
+                    frame.origin.depends_on == frame.sequence()
+                        || self.decoded.contains(&frame.origin.depends_on)
+                })
+                .map(|(sequence, _)| *sequence)
+                .collect();
+            if ready.is_empty() {
+                return;
+            }
+            for sequence in ready {
+                if let Some(frame) = self.buffered.remove(&sequence) {
+                    self.bytes = self.bytes.saturating_sub(frame.len());
+                    self.deliver(frame, step);
+                }
+            }
         }
     }
 }
@@ -536,6 +571,78 @@ mod tests {
         assert!(wants_keyframe, "eight mebibytes waiting skip to a keyframe");
         assert_eq!(ready(&buffer.push(small(20, true), now)), [20]);
     }
+    /// Frame `sequence` with its own temporal layer and dependency.
+    fn temporal_frame(
+        sequence: u64,
+        temporal: u8,
+        depends_on: u64,
+        keyframe: bool,
+    ) -> Arc<ShareFrame> {
+        let payload = vec![0x42; 16];
+        let origin = VideoFrameOrigin {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            room_id: RoomId::from_bytes([1; 32]),
+            channel_id: RoomChannelId::from_bytes([2; 32]),
+            sharer_device_id: DeviceId::from_bytes([3; 32]),
+            generation: 7,
+            track: TrackKind::SCREEN,
+            encoding: 0,
+            temporal,
+            sequence,
+            depends_on,
+            capture_timestamp_us: sequence,
+            capture_unix_us: 1,
+            flags: if keyframe {
+                VideoFrameFlags::KEYFRAME
+            } else {
+                VideoFrameFlags::NONE
+            },
+            codec: AudioCodecProfile::H264_ANNEXB,
+            payload_digest: video_payload_digest(&payload),
+        };
+        let signed = SignedVideoFrame {
+            origin,
+            signature: Ed25519Signature::from_bytes([9; 64]),
+            payload,
+        };
+        Arc::new(ShareFrame::parse(signed.encode().unwrap()).unwrap())
+    }
+
+    #[test]
+    fn a_t0_only_viewer_decodes_a_clean_chain() {
+        let now = Instant::now();
+        let mut buffer = ReorderBuffer::new();
+        // L1T2: each T0 frame depends on the previous T0 frame.
+        assert_eq!(ready(&buffer.push(temporal_frame(0, 0, 0, true), now)), [0]);
+        assert_eq!(
+            ready(&buffer.push(temporal_frame(2, 0, 0, false), now)),
+            [2]
+        );
+        assert_eq!(
+            ready(&buffer.push(temporal_frame(4, 0, 2, false), now)),
+            [4]
+        );
+        assert_eq!(
+            ready(&buffer.push(temporal_frame(6, 0, 4, false), now)),
+            [6]
+        );
+    }
+
+    #[test]
+    fn a_missing_base_frame_asks_for_one_keyframe() {
+        let now = Instant::now();
+        let mut buffer = ReorderBuffer::new();
+        assert_eq!(ready(&buffer.push(small(0, true), now)), [0]);
+        // Frame 2 never came; 4 depends on it.
+        let step = buffer.push(temporal_frame(4, 0, 2, false), now);
+        assert!(step.ready.is_empty());
+        let first = buffer.expire_gap();
+        assert!(first.wants_keyframe);
+        let second = buffer.expire_gap();
+        assert!(!second.wants_keyframe);
+    }
+
     #[test]
     fn camera_reorder_overflow_discards_the_gap_until_a_new_keyframe() {
         let mut buffer = ReorderBuffer::new();

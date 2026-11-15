@@ -30,7 +30,7 @@ use super::{
     hub::ShareHub,
     rate::{
         CAMERA_LOW_BITRATE_BPS, KeyframeLimiter, LinkReading, LinkSample, RateChange, RateControl,
-        camera_low_encoding, relayed_children_for,
+        camera_low_encoding,
     },
     sender::{LaneKey, Pushed},
     tree::{Capacity, Placement, RelayTree},
@@ -148,6 +148,8 @@ impl Sharer {
             height,
             fps,
             bitrate_kbps: u16::try_from(bitrate / 1_000).unwrap_or(u16::MAX),
+            // MD-15: L1T2 stays off until the encoder report shows it does
+            // not select a software encoder.
             temporal_layers: 0,
             ext: Default::default(),
         })
@@ -204,6 +206,40 @@ impl Sharer {
     fn targets(&self) -> super::EncoderTargets {
         self.rate.targets()
     }
+
+    /// The main encoding's target, for a camera's direct viewers.
+    fn main_bitrate_bps(&self) -> u32 {
+        self.encoding_bitrate_bps(0)
+    }
+
+    /// How many viewers this publication serves its main encoding.
+    fn main_viewers(&self) -> usize {
+        if !self.is_camera() {
+            return 0;
+        }
+        self.encoding
+            .iter()
+            .filter(|(viewer, encoding)| **encoding == 0 && self.tree.contains(**viewer))
+            .count()
+    }
+}
+
+/// The publisher's capacity for `sharer`'s tree: a camera's main viewers
+/// pay for their lanes before its low tree gets the rest (MD-02).
+fn publication_capacity(sharer: &Sharer, budget: UploadBudget, reserved: Reserved) -> Capacity {
+    let bitrate = if sharer.is_camera() {
+        CAMERA_LOW_BITRATE_BPS
+    } else {
+        sharer.rate.bitrate_bps()
+    };
+    let main = u64::try_from(sharer.main_viewers()).unwrap_or(u64::MAX);
+    let reserved = Reserved {
+        upload_bps: reserved
+            .upload_bps
+            .saturating_add(u64::from(sharer.main_bitrate_bps()).saturating_mul(main)),
+        voice_relay_bps: reserved.voice_relay_bps,
+    };
+    root_capacity(bitrate, budget, reserved)
 }
 
 /// What the publisher's upload carries before its own children: the video it
@@ -221,9 +257,11 @@ struct Reserved {
 fn root_capacity(bitrate_bps: u32, budget: UploadBudget, reserved: Reserved) -> Capacity {
     let bitrate = u64::from(bitrate_bps);
     let children = budget.children(bitrate, reserved.upload_bps, false).max(1);
+    // MD-06: one upload budget across own tracks and relay lanes; no
+    // separate 6 Mbit/s relay cap.
     Capacity {
         children,
-        relayed: relayed_children_for(bitrate, reserved.voice_relay_bps).min(children),
+        relayed: children,
     }
 }
 
@@ -295,6 +333,15 @@ impl ShareHub {
         let label = super::log::track_label(track.is_camera());
         super::log::local_start(label, label);
         let is_camera = track.is_camera();
+        if is_camera {
+            // MD-10: the low encoding is a software encoder by choice; the
+            // main camera and the screen keep the hardware sessions.
+            tracing::info!(
+                encoding = 1,
+                hardware = false,
+                "media: camera low encoding is software"
+            );
+        }
         let sharer = Sharer {
             generation,
             settings,
@@ -603,7 +650,13 @@ impl ShareHub {
     pub(super) fn request_keyframe(&mut self, track: TrackKind, encoding: u8) {
         let _ = self.with_publication(track, |_, sharer| {
             let now = Instant::now();
+            let audience = sharer.tree.viewers().len();
             let limiter = sharer.keyframes.entry(encoding).or_default();
+            limiter.set_interval(if audience <= 4 {
+                Duration::from_secs(1)
+            } else {
+                Duration::from_secs(2)
+            });
             if limiter.request(now) {
                 sharer.emit(SharerEvent::KeyframeWanted);
             }
@@ -646,10 +699,23 @@ impl ShareHub {
                 sharer.rate.bitrate_bps()
             };
             sharer.tree.set_bitrate(tree_bitrate);
-            let capacity = root_capacity(tree_bitrate, budget, reserved);
+            let capacity = publication_capacity(sharer, budget, reserved);
             sharer.tree.set_root(capacity);
             sharer.emit(SharerEvent::Targets(sharer.targets()));
         });
+    }
+
+    /// How many `main` camera viewers the upload carries now.
+    fn camera_main_capacity(&self, track: TrackKind) -> usize {
+        let Some(sharer) = self.published.get(&track) else {
+            return 0;
+        };
+        let reserved = self.root_reserved();
+        usize::from(self.upload.budget().children(
+            u64::from(sharer.main_bitrate_bps()),
+            reserved.upload_bps,
+            false,
+        ))
     }
 
     /// A watch of `track` from `from`. One no node has a place for yet waits
@@ -687,7 +753,16 @@ impl ShareHub {
             return;
         }
         let requested = watch.encoding.unwrap_or(0);
-        let Some(encoding) = sharer.encoding_info(requested) else {
+        let mut selected = requested;
+        // MD-02: a camera lowers one viewer to `low` when the upload cannot
+        // carry another `main`; the screen lowers per encoding.
+        if selected == 0
+            && track.is_camera()
+            && sharer.main_viewers() >= self.camera_main_capacity(track)
+        {
+            selected = 1;
+        }
+        let Some(encoding) = sharer.encoding_info(selected) else {
             super::log::refused(label, &peer, "unsupported-codec");
             self.send_to(
                 from,
@@ -719,7 +794,7 @@ impl ShareHub {
             .get(&track)
             .is_some_and(|sharer| sharer.tree.contains(from));
         if already {
-            self.update_subscription(track, from, encoding.id, max_temporal, paused);
+            self.update_subscription(track, from, selected, max_temporal, paused);
             return;
         }
         let Some((is_camera, queue_len, queued)) = self.published.get(&track).map(|sharer| {
@@ -735,21 +810,14 @@ impl ShareHub {
             let _ = self.with_publication(track, |_, sharer| {
                 if let Some(queued) = sharer.queue.iter_mut().find(|queued| queued.viewer == from) {
                     queued.decoders = watch.decoders;
-                    queued.encoding = encoding.id;
+                    queued.encoding = selected;
                     queued.max_temporal = max_temporal;
                     queued.paused = paused;
                 }
             });
             return;
         }
-        let admitted = self.admit(
-            track,
-            from,
-            watch.decoders,
-            encoding.id,
-            max_temporal,
-            paused,
-        );
+        let admitted = self.admit(track, from, watch.decoders, selected, max_temporal, paused);
         if admitted {
             self.viewers_changed(track);
         } else if queue_len >= ADMISSION_QUEUE {
@@ -767,7 +835,7 @@ impl ShareHub {
                 sharer.queue.push_back(Queued {
                     viewer: from,
                     decoders: watch.decoders,
-                    encoding: encoding.id,
+                    encoding: selected,
                     max_temporal,
                     paused,
                     since: Instant::now(),
@@ -823,7 +891,7 @@ impl ShareHub {
                 sharer.tree.set_bitrate(bitrate);
                 sharer
                     .tree
-                    .set_root(root_capacity(bitrate, budget, reserved));
+                    .set_root(publication_capacity(sharer, budget, reserved));
             }
         });
         let Some(placement) = placed.flatten() else {
@@ -845,6 +913,23 @@ impl ShareHub {
             self.apply_bitrate(track);
         }
         self.send_to(viewer, StreamControl::Info { track, info });
+        let generation = self
+            .published
+            .get(&track)
+            .map(|sharer| sharer.generation)
+            .unwrap_or(0);
+        self.send_to(
+            viewer,
+            StreamControl::Serving {
+                track,
+                serving: StreamServing {
+                    generation,
+                    encoding: (!paused).then_some(encoding),
+                    reason: StreamServing::UPLOAD,
+                    ext: Default::default(),
+                },
+            },
+        );
         self.assign(track, viewer, placement);
         true
     }
@@ -928,9 +1013,8 @@ impl ShareHub {
                 }
             }
         }
-        // The encoding and pause state travel before any frame of the new
-        // subscription.
-        if placement.parent.is_none() {
+        // A viewer served through a relay learns why it is lowered.
+        if placement.parent.is_some() {
             self.send_to(
                 viewer,
                 StreamControl::Serving {
@@ -938,11 +1022,15 @@ impl ShareHub {
                     serving: StreamServing {
                         generation,
                         encoding: Some(encoding),
-                        reason: StreamServing::UPLOAD,
+                        reason: StreamServing::RELAY_BUDGET,
                         ext: Default::default(),
                     },
                 },
             );
+            let _ = self.with_publication(track, |_, sharer| {
+                sharer.rate.step_down_for_room(Instant::now());
+            });
+            self.apply_bitrate(track);
         }
         self.send_to(
             viewer,
@@ -955,7 +1043,16 @@ impl ShareHub {
                 },
             },
         );
-        self.request_keyframe(track, encoding);
+        // A joining viewer of a large audience waits for the next regular
+        // keyframe instead of forcing one (MD-11).
+        let audience = self
+            .published
+            .get(&track)
+            .map(|sharer| sharer.tree.viewers().len())
+            .unwrap_or(0);
+        if audience <= 4 {
+            self.request_keyframe(track, encoding);
+        }
     }
 
     /// A viewer changed its encoding or temporal layers, or hid or showed its
@@ -1378,18 +1475,11 @@ impl ShareHub {
         let reserved = self.root_reserved();
         let tracks: Vec<_> = self.published.keys().copied().collect();
         for track in tracks {
-            let bitrate = self
+            let capacity = self
                 .published
                 .get(&track)
-                .map(|sharer| {
-                    if sharer.is_camera() {
-                        CAMERA_LOW_BITRATE_BPS
-                    } else {
-                        sharer.rate.bitrate_bps()
-                    }
-                })
-                .unwrap_or(1);
-            let capacity = root_capacity(bitrate, budget, reserved);
+                .map(|sharer| publication_capacity(sharer, budget, reserved))
+                .unwrap_or_default();
             let excess = self
                 .with_publication(track, |_, sharer| {
                     sharer.tree.set_root(capacity);
@@ -1432,11 +1522,25 @@ impl ShareHub {
             .iter()
             .map(|viewer| (*viewer, self.path_of(*viewer)))
             .collect();
+        let relayed_now = paths.iter().any(|(_, (relayed, _))| *relayed);
         let _ = self.with_publication(track, |_, sharer| {
             for (viewer, (relayed, rtt)) in paths {
                 sharer.tree.set_path(viewer, relayed, rtt);
             }
         });
+        if relayed_now {
+            let lowered = self
+                .with_publication(track, |_, sharer| {
+                    sharer.rate.step_down_for_room(Instant::now())
+                })
+                .unwrap_or(false);
+            if lowered {
+                self.apply_bitrate(track);
+                if let Some(sharer) = self.published.get(&track) {
+                    sharer.emit(SharerEvent::Notice(SharerNotice::RelayBudget));
+                }
+            }
+        }
         let over = self
             .published
             .get(&track)
@@ -1531,9 +1635,10 @@ impl ShareHub {
                             .fits_at(next, root_capacity(next, budget, reserved))
                 })
         });
+        let delivered = self.last_delivered_bps;
         let change = self
             .with_publication(track, |_, sharer| {
-                sharer.rate.tick(majority, may_climb, now)
+                sharer.rate.tick(majority, may_climb, now, delivered)
             })
             .flatten();
         match change {

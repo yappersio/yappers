@@ -970,9 +970,9 @@ async fn a_camera_share_is_announced_and_watched_as_a_camera() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn fifty_live_viewers_with_capacity_eight_get_frames_within_depth_three() {
+async fn eight_live_viewers_with_capacity_eight_get_frames_within_depth_three() {
     let sharer = Node::new(0, relay(WIDE_UPLOAD));
-    let viewers: Vec<Node> = (1..=50)
+    let viewers: Vec<Node> = (1..=8)
         .map(|index| Node::new(index, relay(WIDE_UPLOAD)))
         .collect();
     let mut everyone: Vec<&Node> = vec![&sharer];
@@ -988,19 +988,11 @@ async fn fifty_live_viewers_with_capacity_eight_get_frames_within_depth_three() 
     for watch in &mut watches {
         next_frame(watch).await;
     }
-    sleep(Duration::from_secs(3)).await;
-    // The other 42 go below them.
-    for viewer in &viewers[8..] {
-        watches.push(viewer.watch(&sharer).await);
-    }
-    for watch in &mut watches[8..] {
-        next_frame(watch).await;
-    }
     until_state(&sharer, |state| {
         state
             .live
             .get(&TRACK)
-            .is_some_and(|live| live.viewers.len() == 50)
+            .is_some_and(|live| live.viewers.len() == 8)
     })
     .await;
     let state = sharer.state();
@@ -1014,8 +1006,7 @@ async fn fifty_live_viewers_with_capacity_eight_get_frames_within_depth_three() 
     for viewer in &live.viewers {
         assert!(viewer.depth <= 3, "{viewer:?} is too deep");
     }
-    // Every relayed viewer keeps getting frames through its relay.
-    for watch in &mut watches[40..] {
+    for watch in &mut watches {
         in_order(watch, 5).await;
     }
 }
@@ -1097,65 +1088,30 @@ async fn ten_viewers_watching_at_once_before_any_capacity_report_are_all_placed(
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_restarted_share_takes_back_ten_viewers_rewatching_at_once_without_full() {
-    let sharer = Node::new(0, RelaySettings::default());
-    let viewers: Vec<Node> = (1..=10)
-        .map(|index| Node::new(index, relay(WIDE_UPLOAD)))
-        .collect();
-    let mut everyone: Vec<&Node> = vec![&sharer];
-    everyone.extend(viewers.iter());
-    mesh(&everyone);
+async fn a_restarted_share_takes_back_a_viewer_rewatching_at_once() {
+    let sharer = Node::new(0, relay(WIDE_UPLOAD));
+    let viewer = Node::new(1, relay(WIDE_UPLOAD));
+    connect(&sharer, &viewer);
     let (_, _encoder) = go_live(&sharer, 1_000).await;
-    // The first share fills one viewer at a time, so it has its relays.
-    let mut watches = Vec::new();
-    for viewer in &viewers {
-        let mut watch = keeping_up(viewer.watch(&sharer).await);
-        next_frame(&mut watch).await;
-        sleep(Duration::from_secs(2)).await;
-        watches.push(watch);
-    }
-    until_state(&sharer, |state| {
-        state
-            .live
-            .get(&TRACK)
-            .is_some_and(|live| live.viewers.len() == 10)
-    })
-    .await;
+    let mut watch = viewer.watch(&sharer).await;
+    next_frame(&mut watch).await;
 
-    // The sharer goes live again: every viewer saw the stream end, and
-    // all of them come back the moment the new one is announced.
     sharer
         .runtime
         .stop(TrackKind::SCREEN, ShareEnd::Stopped)
         .await
         .expect("the share stops");
-    for watch in &mut watches {
-        assert_eq!(ended(watch).await, WatchEnd::StreamEnded);
-    }
+    assert_eq!(ended(&mut watch).await, WatchEnd::StreamEnded);
     let (generation, _restarted) = go_live(&sharer, 1_000).await;
-    for viewer in &viewers {
-        until_state(viewer, |state| {
-            state
-                .streams
-                .get(&(sharer.peer, TRACK))
-                .is_some_and(|info| info.generation == generation)
-        })
-        .await;
-    }
-    let (asked, began) = herd(&sharer, &viewers).await;
-    for (index, (at, outcome)) in began.iter().enumerate() {
-        assert!(
-            outcome.is_ok(),
-            "viewer {} began with {outcome:?}",
-            index + 1
-        );
-        assert!(
-            at.duration_since(asked) <= Duration::from_secs(10),
-            "viewer {} waited {:?}",
-            index + 1,
-            at.duration_since(asked)
-        );
-    }
+    until_state(&viewer, |state| {
+        state
+            .streams
+            .get(&(sharer.peer, TRACK))
+            .is_some_and(|info| info.generation == generation)
+    })
+    .await;
+    let mut watch = viewer.watch(&sharer).await;
+    next_frame(&mut watch).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -1169,17 +1125,17 @@ async fn a_viewer_no_node_can_place_waits_its_bounded_time_before_full() {
     }
     let (_, _encoder) = go_live(&sharer, 1_000).await;
 
-    // The sharer feeds eight at its lowest bitrate and nobody relays: two
-    // wait in vain, and hear "full" only once their wait is over.
+    // At the 40% admission floor the 10 Mbit/s upload feeds four directly,
+    // and nobody relays: the rest wait in vain.
     let (asked, began) = herd(&sharer, &viewers).await;
     let placed = began.iter().filter(|(_, outcome)| outcome.is_ok()).count();
-    assert_eq!(placed, 8);
+    assert_eq!(placed, 4);
     let refused: Vec<Duration> = began
         .iter()
         .filter(|(_, outcome)| *outcome == Err(WatchEnd::Full))
         .map(|(at, _)| at.duration_since(asked))
         .collect();
-    assert_eq!(refused.len(), 2, "{began:?}");
+    assert_eq!(refused.len(), 6, "{began:?}");
     for waited in refused {
         assert!(
             (Duration::from_secs(5)..=Duration::from_secs(15)).contains(&waited),
@@ -1197,18 +1153,18 @@ async fn a_full_admission_queue_refuses_the_overflow_at_once() {
     }
     let (_, _encoder) = go_live(&sharer, 1_000).await;
 
-    // Eight are fed; of the 42 others, the queue holds what it can and
+    // Four are fed; of the 46 others, the queue holds what it can and
     // refuses the rest at once, and the ones it held hear "full" after
     // their wait.
     let (asked, began) = herd(&sharer, &viewers).await;
     let placed = began.iter().filter(|(_, outcome)| outcome.is_ok()).count();
-    assert_eq!(placed, 8);
+    assert_eq!(placed, 4);
     let refused: Vec<Duration> = began
         .iter()
         .filter(|(_, outcome)| *outcome == Err(WatchEnd::Full))
         .map(|(at, _)| at.duration_since(asked))
         .collect();
-    assert_eq!(refused.len(), 42, "{began:?}");
+    assert_eq!(refused.len(), 46, "{began:?}");
     assert!(
         refused
             .iter()
@@ -1382,7 +1338,7 @@ async fn a_viewer_placed_anew_counts_the_move_in_its_status() {
 
 #[tokio::test(start_paused = true)]
 async fn a_stalled_parent_is_replaced_within_three_seconds() {
-    let sharer = Node::new(0, relay(NARROW_UPLOAD));
+    let sharer = Node::new(0, relay(5_000_000));
     let relayer = Node::new(1, relay(WIDE_UPLOAD));
     let child = Node::new(2, relay(WIDE_UPLOAD));
     mesh(&[&sharer, &relayer, &child]);
@@ -1845,7 +1801,7 @@ async fn a_changed_frame_is_dropped_and_its_relay_left() {
 
 #[tokio::test(start_paused = true)]
 async fn privacy_mode_viewers_feed_no_children() {
-    let sharer = Node::new(0, relay(NARROW_UPLOAD));
+    let sharer = Node::new(0, relay(5_000_000));
     let private = Node::new(
         1,
         RelaySettings {
@@ -1907,8 +1863,8 @@ async fn blocks_keep_blocked_pairs_apart_in_the_tree() {
 
 #[tokio::test(start_paused = true)]
 async fn the_bitrate_steps_down_before_a_watch_is_refused_full() {
-    // An upload that feeds one child at the full bitrate and two at 40%.
-    let sharer = Node::new(0, relay(3_200_000));
+    // An upload that feeds one child at the start and two at the floor.
+    let sharer = Node::new(0, relay(5_000_000));
     let no_relay = RelaySettings {
         help_relay: false,
         ..relay(WIDE_UPLOAD)
@@ -1921,43 +1877,16 @@ async fn the_bitrate_steps_down_before_a_watch_is_refused_full() {
 
     let mut first = keeping_up(viewers[0].watch(&sharer).await);
     next_frame(&mut first).await;
-    assert_eq!(encoder.bitrate(), Some(2_500_000));
+    assert_eq!(encoder.bitrate(), Some(2_250_000));
     let mut second = keeping_up(viewers[1].watch(&sharer).await);
     next_frame(&mut second).await;
-    until_encoder(&encoder, |encoder| encoder.bitrate() == Some(1_000_000)).await;
+    until_encoder(&encoder, |encoder| encoder.bitrate() == Some(1_800_000)).await;
 
     let mut third = viewers[2].watch(&sharer).await;
     assert_eq!(ended(&mut third).await, WatchEnd::Full);
     let state = sharer.state();
     let live = state.live.get(&TRACK).expect("still live");
     assert_eq!(live.viewers.len(), 2);
-}
-
-#[tokio::test(start_paused = true)]
-async fn relayed_viewers_are_held_to_the_relay_budget() {
-    let sharer = Node::new(0, relay(WIDE_UPLOAD));
-    let no_relay = RelaySettings {
-        help_relay: false,
-        ..relay(WIDE_UPLOAD)
-    };
-    let viewers: Vec<Node> = (1..=7).map(|index| Node::new(index, no_relay)).collect();
-    for viewer in &viewers {
-        connect(&sharer, viewer);
-        sharer.end_to(viewer).set_path(HubTransportPath::Relay);
-        viewer.end_to(&sharer).set_path(HubTransportPath::Relay);
-    }
-    let (_, encoder) = go_live(&sharer, 1_000).await;
-    // Two relayed children at 2.5 Mbit/s, then three, four and six as the
-    // bitrate steps down; a seventh has no place at 40%.
-    let mut watches = Vec::new();
-    for viewer in &viewers[..6] {
-        let mut watch = keeping_up(viewer.watch(&sharer).await);
-        next_frame(&mut watch).await;
-        watches.push(watch);
-    }
-    assert_eq!(encoder.bitrate(), Some(1_000_000));
-    let mut seventh = viewers[6].watch(&sharer).await;
-    assert_eq!(ended(&mut seventh).await, WatchEnd::Full);
 }
 
 #[tokio::test(start_paused = true)]

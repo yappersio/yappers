@@ -27,7 +27,6 @@ use super::{
     WatchTotals,
     frame::ShareFrame,
     hub::ShareHub,
-    rate::relayed_children_for,
     receiver::{InboundFrame, OriginWindow, ReorderBuffer, Reordered},
     sender::{LaneKey, Pushed},
     sharer::MAX_TEMPORAL,
@@ -1181,8 +1180,15 @@ impl ShareHub {
         let own_reserved = self
             .own_video_reserved_bps()
             .saturating_add(self.voice_upload_bps());
-        let voice_relay = self.voice_relay_bps();
         let relay_tree = self.scope.relay_tree;
+        // MD-06: a relayed path prefers the base temporal layer.
+        let relayed_parent = self
+            .focus
+            .as_ref()
+            .and_then(|viewer| viewer.parent)
+            .flatten()
+            .and_then(|parent| self.link_of(parent))
+            .is_some_and(|link| link.carrier.stats().path == hub_net::HubTransportPath::Relay);
         let Some(viewer) = self.focus.as_mut() else {
             return;
         };
@@ -1205,6 +1211,10 @@ impl ShareHub {
         viewer.seconds.push_back(0);
         while viewer.seconds.len() > BITRATE_WINDOW + 1 {
             viewer.seconds.pop_front();
+        }
+        let lower_for_relay = relayed_parent && viewer.max_temporal != 0;
+        if lower_for_relay {
+            viewer.max_temporal = 0;
         }
         let report = StreamReport {
             generation,
@@ -1235,7 +1245,7 @@ impl ShareHub {
                 let children = budget.children(bitrate.max(1), own_reserved, true);
                 Capacity {
                     children,
-                    relayed: relayed_children_for(bitrate.max(1), voice_relay).min(children),
+                    relayed: children,
                 }
             }
             _ => Capacity::default(),
@@ -1287,6 +1297,10 @@ impl ShareHub {
             );
         }
         let _ = encoding;
+        if lower_for_relay && let Some(viewer) = self.focus.as_ref() {
+            let watch = viewer.watch();
+            self.send_to(sharer, watch);
+        }
         if let Some(parent) = stalled
             && !asked_lately
         {

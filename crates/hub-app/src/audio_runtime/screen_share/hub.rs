@@ -342,6 +342,8 @@ pub(super) struct ShareHub {
     pub(super) relay: RelaySettings,
     pub(super) upload: UploadEstimate,
     upload_sampler: UploadSampler,
+    /// What the busiest link completed in the last second, for G-11.
+    pub(super) last_delivered_bps: Option<u32>,
     pub(super) links: BTreeMap<u64, HubLink>,
     /// The link of each peer now, by its number.
     pub(super) peers: BTreeMap<StreamPeer, u64>,
@@ -377,6 +379,7 @@ impl ShareHub {
             relay,
             upload: UploadEstimate::new(relay.upload_estimate_bps, Instant::now()),
             upload_sampler: UploadSampler::default(),
+            last_delivered_bps: None,
             links: BTreeMap::new(),
             peers: BTreeMap::new(),
             blocked: BTreeSet::new(),
@@ -890,6 +893,9 @@ impl ShareHub {
             .filter_map(|serial| self.upload_link(serial))
             .collect();
         let window = self.upload_sampler.sample(links, now);
+        // G-11 reads what the link completed, one second at a time.
+        self.last_delivered_bps =
+            Some(u32::try_from(window.completed_bytes.saturating_mul(8)).unwrap_or(u32::MAX));
         if self.upload.record(window, now) {
             self.relay.upload_estimate_bps = self.upload.admission_bps();
             self.publisher.learn_upload(self.upload.admission_bps());
