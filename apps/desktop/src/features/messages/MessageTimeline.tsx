@@ -12,7 +12,7 @@ import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
 import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
 import { DmCallLine } from "./calls/DmCallLine";
 import { DmPinLine } from "./DmPinLine";
-import { isPinLineGroup, mergePinLines, pinLinesOf } from "./pinTimeline";
+import { isPinLineGroup, mergePinLines, pinLinesOf, pinMenuLabel } from "./pinTimeline";
 import { conversationQueryAdapter } from "./ConversationQueryAdapter";
 import { DmMessageEditor } from "./DmMessageEditor";
 import { isPlaceholderLineGroup, mergePlaceholderLines } from "./placeholderTimeline";
@@ -924,7 +924,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
     if (pendingId === null) {
       items.push({
         id: "pin",
-        label: message.pinned ? text.unpinMessage : text.pinMessage,
+        label: pinMenuLabel(message.pinned === true, text),
         icon: message.pinned ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />,
         disabled: pinBusy,
         onSelect: () => void togglePin(),

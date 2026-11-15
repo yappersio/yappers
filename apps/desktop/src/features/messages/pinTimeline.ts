@@ -19,6 +19,14 @@ export function isPinLineGroup(group: object): group is DmPinLineGroup {
   return "pinnedByMe" in group;
 }
 
+/** The menu item a row offers: pin an unpinned message, unpin a pinned one (#142). */
+export function pinMenuLabel(
+  pinned: boolean,
+  copy: { pinMessage: string; unpinMessage: string },
+): string {
+  return pinned ? copy.unpinMessage : copy.pinMessage;
+}
+
 /** The pin lines of the loaded messages, oldest first. */
 export function pinLinesOf(
   history: readonly ConversationMessageSnapshot[],

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ConversationMessageSnapshot } from "../../bridge/backend";
 
-import { isPinLineGroup, mergePinLines, pinLinesOf } from "./pinTimeline";
+import { isPinLineGroup, mergePinLines, pinLinesOf, pinMenuLabel } from "./pinTimeline";
 
 function message(
   deliveryId: string,
@@ -37,6 +37,12 @@ describe("pin timeline lines", () => {
     );
     expect(merged.map((group) => group.key)).toEqual(["old", "pin:a:2000", "new"]);
     expect(isPinLineGroup(merged[1]!)).toBe(true);
+  });
+
+  it("offers unpin on a pinned message and pin otherwise", () => {
+    const copy = { pinMessage: "Pin message", unpinMessage: "Unpin message" };
+    expect(pinMenuLabel(true, copy)).toBe("Unpin message");
+    expect(pinMenuLabel(false, copy)).toBe("Pin message");
   });
 
   it("waits with a line from before the oldest loaded message", () => {
