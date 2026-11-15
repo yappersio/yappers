@@ -434,7 +434,8 @@ impl FriendPacketIngress {
                     | SupportedFriendPacketContent::DirectMessageAttachments
                     | SupportedFriendPacketContent::DirectMessageEdit
                     | SupportedFriendPacketContent::DirectMessageDelete
-                    | SupportedFriendPacketContent::DirectMessageReaction => receive!(
+                    | SupportedFriendPacketContent::DirectMessageReaction
+                    | SupportedFriendPacketContent::DirectMessagePin => receive!(
                         receive_direct_message_with_prepared_authority,
                         &self.recipient,
                         now_ms,
@@ -452,6 +453,84 @@ impl FriendPacketIngress {
                     // into the pair document below, once the receipt is committed.
                     SupportedFriendPacketContent::RelationshipFreezeEvidence => {
                         receive!(receive_dropped_with_prepared_authority)
+                    }
+                    // #182: the prompt row commits with the receipt. The flood guard runs after
+                    // the accepted-contact and signature gates, before the row is planned.
+                    SupportedFriendPacketContent::DmHistoryShareRequest => {
+                        let row = if self.app.dm_history_share_rate.admit(
+                            envelope.to_account,
+                            envelope.from_account,
+                            tokio::time::Instant::now(),
+                        ) {
+                            match crate::dm_history_share::plan_request(
+                                &self.app,
+                                envelope.to_account,
+                                envelope.from_account,
+                                envelope.from_device,
+                                envelope.from_device_generation,
+                                verified_packet.plaintext(),
+                                now_ms,
+                            ) {
+                                Ok(row) => row,
+                                Err(error) => {
+                                    tracing::info!(
+                                        %error,
+                                        "DM history share: a request was refused"
+                                    );
+                                    None
+                                }
+                            }
+                        } else {
+                            tracing::info!(
+                                peer = %crate::latency_trace::Short(
+                                    envelope.from_account.as_bytes()
+                                ),
+                                "DM history share: a request was dropped at the flood guard"
+                            );
+                            None
+                        };
+                        receive!(
+                            receive_dm_history_share_request_with_prepared_authority,
+                            row,
+                            now_ms
+                        )
+                    }
+                    // A grant is judged against the friend's current manifest only: a signer
+                    // the friend has removed cannot still approve with its old entry. Its row
+                    // commits with the receipt.
+                    SupportedFriendPacketContent::DmHistoryShareGrant => {
+                        let evaluation = prepared_accepted.authority().evaluation();
+                        let row = if let Some(current) = evaluation.current() {
+                            match crate::dm_history_share::plan_grant(
+                                &self.app,
+                                envelope.to_account,
+                                self.recipient.device_id(),
+                                self.recipient.generation(),
+                                envelope.from_account,
+                                current.manifest(),
+                                verified_packet.plaintext(),
+                                now_ms,
+                            ) {
+                                Ok(crate::dm_history_share::GrantOutcome::Ready(row)) => Some(*row),
+                                Ok(_) => None,
+                                Err(error) => {
+                                    tracing::info!(
+                                        %error,
+                                        "DM history share: a grant was refused"
+                                    );
+                                    None
+                                }
+                            }
+                        } else {
+                            tracing::info!(
+                                peer = %crate::latency_trace::Short(
+                                    envelope.from_account.as_bytes()
+                                ),
+                                "DM history share: a grant without a current signer manifest was dropped"
+                            );
+                            None
+                        };
+                        receive!(receive_dm_history_share_grant_with_prepared_authority, row)
                     }
                     // P-ACCOUNT-BACKUP restore locators: the friend's grant is kept in the
                     // receipt's own commit.
@@ -502,6 +581,22 @@ impl FriendPacketIngress {
             self.app
                 .notify_network_route_peer_changed(envelope.to_account, envelope.from_account);
         }
+        // #182: the row committed with the receipt; let every surface re-read it.
+        if outcome.kind == InboxReceiveKind::NewDelivery
+            && !dropped
+            && matches!(
+                content,
+                SupportedFriendPacketContent::DmHistoryShareRequest
+                    | SupportedFriendPacketContent::DmHistoryShareGrant
+            )
+        {
+            let _ = self.app.publish_state_invalidation(
+                envelope.to_account,
+                [crate::StateInvalidationScope::DmHistoryShare {
+                    peer_account_id: envelope.from_account,
+                }],
+            );
+        }
         // The receipt's commit merged the friend's governance carrying the removal.
         if content == SupportedFriendPacketContent::RelationshipFreezeEvidence
             && let Err(error) = crate::relationship_freeze_evidence::adopt_payload(
@@ -539,6 +634,7 @@ impl FriendPacketIngress {
                 | SupportedFriendPacketContent::DirectMessageEdit
                 | SupportedFriendPacketContent::DirectMessageDelete
                 | SupportedFriendPacketContent::DirectMessageReaction => true,
+                SupportedFriendPacketContent::DirectMessagePin => false,
                 SupportedFriendPacketContent::Unknown => {
                     crate::supported_friend_content::shows_placeholder(
                         envelope.content_type.as_str(),
@@ -546,13 +642,18 @@ impl FriendPacketIngress {
                 }
                 _ => false,
             };
-            let conversation = shows_row.then_some(StateInvalidationScope::Conversation {
-                peer_account_id: envelope.from_account,
-            });
+            let conversation = (shows_row
+                || content == SupportedFriendPacketContent::DirectMessagePin)
+                .then_some(StateInvalidationScope::Conversation {
+                    peer_account_id: envelope.from_account,
+                });
+            let pins = (content == SupportedFriendPacketContent::DirectMessagePin)
+                .then_some(StateInvalidationScope::DmHistory);
             let _ = self.app.publish_state_invalidation(
                 envelope.to_account,
                 conversation
                     .into_iter()
+                    .chain(pins)
                     .chain([StateInvalidationScope::Activity]),
             );
         }
@@ -785,6 +886,7 @@ fn peer_authored_dm_item(content: SupportedFriendPacketContent) -> bool {
             | SupportedFriendPacketContent::DirectMessageAttachments
             | SupportedFriendPacketContent::DirectMessageEdit
             | SupportedFriendPacketContent::DirectMessageReaction
+            | SupportedFriendPacketContent::DirectMessagePin
             | SupportedFriendPacketContent::DirectMessageDelete
     )
 }

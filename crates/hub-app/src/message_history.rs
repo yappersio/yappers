@@ -7,13 +7,13 @@ use hub_core::{
     direct_message::{
         DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_CONTENT_TYPE,
         DIRECT_MESSAGE_DELETE_CONTENT_TYPE, DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
-        DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessage, DirectMessageAttachment,
-        DirectMessageAttachments, DirectMessageAttachmentsText, DirectMessageDelete,
-        DirectMessageEdit, DirectMessageReaction, DirectMessageText,
+        DIRECT_MESSAGE_PIN_CONTENT_TYPE, DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessage,
+        DirectMessageAttachment, DirectMessageAttachments, DirectMessageAttachmentsText,
+        DirectMessageDelete, DirectMessageEdit, DirectMessageReaction, DirectMessageText,
     },
     dm_history::{
         DecodedDmHistoryEntry, DmHistoryDelete, DmHistoryEdit, DmHistoryEditExt, DmHistoryEntry,
-        DmHistoryMessage, DmHistoryReaction, DmHistoryRead,
+        DmHistoryMessage, DmHistoryPin, DmHistoryReaction, DmHistoryRead,
     },
     ids::{AccountId, ContentId, DeliveryId, DeviceId, PacketId},
     packet::PacketEnvelope,
@@ -24,7 +24,7 @@ use hub_crypto::{
     open_local_message_body,
 };
 use hub_store::{
-    ArchivedEdit, ArchivedMessage, ArchivedMessageBody, MessageArchiveCursor,
+    ArchivedEdit, ArchivedMessage, ArchivedMessageBody, DmPinCursor, MessageArchiveCursor,
     MessageArchiveHistoryEntry, MessageArchivePage, MessageArchiveStoreError, MessageArchiveUsage,
     OutboxStoreError, ParkedUnknownCategory,
 };
@@ -47,6 +47,7 @@ pub(crate) fn is_direct_message_packet(envelope: &PacketEnvelope) -> bool {
                 | DIRECT_MESSAGE_EDIT_CONTENT_TYPE
                 | DIRECT_MESSAGE_DELETE_CONTENT_TYPE
                 | DIRECT_MESSAGE_REACTION_CONTENT_TYPE
+                | DIRECT_MESSAGE_PIN_CONTENT_TYPE
         )
 }
 
@@ -97,6 +98,21 @@ pub struct ConversationMessage {
     /// sender picked them; empty for a DM that carries none.
     pub attachments: Vec<ConversationAttachment>,
     pub reactions: Vec<ConversationReaction>,
+    /// #142: whether the shared pin register says this DM is pinned.
+    pub pinned: bool,
+    /// #142: when the newest pin action on this DM was stamped, 0 when it is not pinned.
+    pub pinned_at_ms: u64,
+    /// #142: whether this account made the newest pin action, false when it is not pinned.
+    pub pinned_by_me: bool,
+}
+
+/// One message of the shared pinned list (#142), with when it was pinned and
+/// whether this account made the newest pin action.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PinnedConversationMessage {
+    pub message: ConversationMessage,
+    pub pinned_at_ms: u64,
+    pub pinned_by_me: bool,
 }
 
 /// Opened present winners only. Actor ids identify the two participants;
@@ -302,6 +318,75 @@ impl<'app> MessageHistoryUseCases<'app> {
             page: self.open_page(device, local_account, peer, page)?,
             has_newer,
         }))
+    }
+
+    /// #142: one newest-first page of the shared pinned list of `peer`, by
+    /// `(changed_at_ms, pin_delivery_id)` descending.
+    pub fn pinned_messages(
+        &self,
+        device: &DeviceKeyBundle,
+        local_account: AccountId,
+        peer: AccountId,
+        before: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<PinnedConversationMessage>, Option<String>), MessageHistoryError> {
+        let before = before.map(decode_pin_cursor).transpose()?;
+        let page =
+            self.app
+                .store()
+                .message_archive()
+                .pinned_page(local_account, peer, before, limit)?;
+        let next = page.next.map(encode_pin_cursor);
+        let mut messages = Vec::new();
+        let mut edits = Vec::new();
+        for (target, changed_at_ms, pin_delivery_id, actor) in page.pins {
+            let Some(message) = self
+                .app
+                .store()
+                .message_archive()
+                .message(local_account, target)?
+                .filter(|message| message.peer_account_id() == peer)
+            else {
+                continue;
+            };
+            if let Some(edit) = self
+                .app
+                .store()
+                .message_archive()
+                .edit(local_account, target)?
+            {
+                edits.push(edit);
+            }
+            messages.push((message, (changed_at_ms, pin_delivery_id, actor)));
+        }
+        let opened = self.open_page(
+            device,
+            local_account,
+            peer,
+            MessageArchivePage {
+                messages: messages
+                    .iter()
+                    .map(|(message, _)| message.clone())
+                    .collect(),
+                edits,
+                next_before: None,
+                read_through_seq: None,
+                read_through_created_at_ms: None,
+            },
+        )?;
+        let pinned = opened
+            .messages
+            .into_iter()
+            .zip(messages)
+            .map(
+                |(message, (_, (changed_at_ms, _, actor)))| PinnedConversationMessage {
+                    message,
+                    pinned_at_ms: changed_at_ms,
+                    pinned_by_me: actor == local_account,
+                },
+            )
+            .collect();
+        Ok((pinned, next))
     }
 
     /// Frames one outgoing DM to `peer` (test round 1, T20): `text` alone,
@@ -728,6 +813,35 @@ impl<'app> MessageHistoryUseCases<'app> {
                     ext: Default::default(),
                 }),
             )?),
+            MessageArchiveHistoryEntry::Pin {
+                history_seq,
+                peer_account_id,
+                target,
+                pin_delivery_id,
+                actor,
+                pinned,
+                changed_at_ms,
+            } => Ok(DmHistoryEntry::encode(
+                *history_seq,
+                *peer_account_id,
+                &DecodedDmHistoryEntry::Pin(DmHistoryPin {
+                    target: *target,
+                    pin_delivery_id: *pin_delivery_id,
+                    actor: *actor,
+                    pinned: *pinned,
+                    changed_at_ms: *changed_at_ms,
+                    ext: Default::default(),
+                }),
+            )?),
+            MessageArchiveHistoryEntry::ShareDecision {
+                history_seq,
+                peer_account_id,
+                decision,
+            } => Ok(DmHistoryEntry::encode(
+                *history_seq,
+                *peer_account_id,
+                &DecodedDmHistoryEntry::ShareDecision(decision.clone()),
+            )?),
         }
     }
 
@@ -944,6 +1058,12 @@ impl<'app> MessageHistoryUseCases<'app> {
                 )?),
                 None => None,
             };
+            let pin = self.app.store().message_archive().pin(
+                local_account,
+                peer,
+                message.delivery_id(),
+            )?;
+            let pinned = pin.is_some_and(|pin| pin.pinned);
             messages.push(ConversationMessage {
                 peer_account_id: message.peer_account_id(),
                 direction: message.direction(),
@@ -968,6 +1088,11 @@ impl<'app> MessageHistoryUseCases<'app> {
                     peer,
                     message.delivery_id(),
                 )?,
+                pinned,
+                pinned_at_ms: pin
+                    .filter(|pin| pin.pinned)
+                    .map_or(0, |pin| pin.changed_at_ms),
+                pinned_by_me: pin.is_some_and(|pin| pin.pinned && pin.actor == local_account),
             });
         }
         Ok(ConversationHistoryPage {
@@ -1038,6 +1163,41 @@ impl<'app> MessageHistoryUseCases<'app> {
 /// boundary.
 fn encode_page_cursor(cursor: MessageArchiveCursor) -> String {
     ((u128::from(cursor.created_at_ms) << 64) | u128::from(cursor.archive_seq)).to_string()
+}
+
+fn encode_pin_cursor(cursor: DmPinCursor) -> String {
+    let delivery = cursor
+        .pin_delivery_id
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    format!("{}:{delivery}", cursor.changed_at_ms)
+}
+
+fn decode_pin_cursor(value: &str) -> Result<DmPinCursor, MessageHistoryError> {
+    let (changed, delivery) = value
+        .split_once(':')
+        .ok_or(MessageHistoryError::InvalidCursor)?;
+    let changed_at_ms = changed
+        .parse::<u64>()
+        .map_err(|_| MessageHistoryError::InvalidCursor)?;
+    if changed_at_ms == 0 || delivery.len() != 32 {
+        return Err(MessageHistoryError::InvalidCursor);
+    }
+    let mut bytes = [0_u8; 16];
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&delivery[index * 2..index * 2 + 2], 16)
+            .map_err(|_| MessageHistoryError::InvalidCursor)?;
+    }
+    let pin_delivery_id = DeliveryId::from_bytes(bytes);
+    if pin_delivery_id.as_bytes() == &[0; 16] {
+        return Err(MessageHistoryError::InvalidCursor);
+    }
+    Ok(DmPinCursor {
+        changed_at_ms,
+        pin_delivery_id,
+    })
 }
 
 fn decode_page_cursor(value: &str) -> Result<MessageArchiveCursor, MessageHistoryError> {

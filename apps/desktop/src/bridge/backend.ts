@@ -1,4 +1,8 @@
-import { parseConversationPage, parseConversationAround } from "./conversationDto";
+import {
+  parseConversationPage,
+  parseConversationAround,
+  parsePinnedConversationPage,
+} from "./conversationDto";
 import {
   parseAppSnapshot, parseAccountBackupResponse, parseApprovedPairing, parsePacketDelivery,
   parseDeviceRevoke, parseDevicesRemove, ACCOUNT_RESTORE_REASONS,
@@ -498,6 +502,20 @@ export interface ConversationMessageSnapshot {
   attachments: DmAttachmentSnapshot[];
   /** Present participant winners; pending local rows omit these. */
   reactions?: readonly ConversationReactionSnapshot[];
+  /** #142: the shared pin register pins this DM (absent when false). */
+  pinned?: boolean;
+  /** #142: on a pinned-list row, when the newest pin action was stamped. */
+  pinnedAtMs?: number;
+  /** #142: on a pinned-list row, whether this account made that action. */
+  pinnedByMe?: boolean;
+  /** #220: stable references, spans in UTF-16 units of the shown text. */
+  references?: readonly import("./scopedMessageDto").ScopedMessageReference[];
+}
+
+/** #142: one page of a DM conversation's shared pinned list. */
+export interface DirectPinnedMessagesResponse {
+  messages: ConversationMessageSnapshot[];
+  nextCursor: string | null;
 }
 
 /**
@@ -1088,6 +1106,24 @@ export function editDirectMessage(
     deliveryId,
     text,
   }).then(parsePacketDelivery);
+}
+
+/** #142: pins or unpins one DM; `dm_pin_target_missing` when it is gone. */
+export function pinDirectMessage(
+  peerAccountId: string,
+  deliveryId: string,
+  pinned: boolean,
+): Promise<void> {
+  return invoke<void>("pin_direct_message", { peerAccountId, deliveryId, pinned });
+}
+
+/** #142: one page of the conversation's shared pinned list. */
+export function pinnedDirectMessages(
+  peerAccountId: string,
+  before: string | null = null,
+): Promise<DirectPinnedMessagesResponse> {
+  return invoke<unknown>("pinned_direct_messages", { peerAccountId, before })
+    .then(parsePinnedConversationPage);
 }
 
 /** Adds or removes the local account's reaction using the normal encrypted send path. */

@@ -35,6 +35,7 @@ mod crash_capture;
 mod deadhand_commands;
 mod dm_attachment_commands;
 mod dm_call_commands;
+mod dm_history_share_commands;
 mod friend_request_settings_commands;
 mod group_commands;
 mod heap_trim;
@@ -533,6 +534,8 @@ pub fn run() {
             commands::pending_sends_discard,
             commands::edit_direct_message,
             commands::react_to_direct_message,
+            commands::pin_direct_message,
+            commands::pinned_direct_messages,
             commands::send_dm_typing,
             commands::message_clock_notice,
             commands::delete_direct_message,
@@ -699,6 +702,7 @@ pub fn run() {
             scoped_settings_commands::scoped_move_channel,
             scoped_settings_commands::scoped_move_channel_and_sync,
             scoped_settings_commands::scoped_update_channel,
+            scoped_settings_commands::scoped_set_voice_chat,
             scoped_settings_commands::scoped_delete_channel,
             scoped_settings_commands::scoped_rename_space,
             scoped_settings_commands::scoped_space_relays,
@@ -806,6 +810,13 @@ pub fn run() {
             scoped_voice_commands::scoped_voice_peer_volumes,
             scoped_voice_commands::scoped_voice_set_peer_volume,
             dm_call_commands::dm_call_start,
+            dm_history_share_commands::dm_history_share_state,
+            dm_history_share_commands::dm_history_share_ask,
+            dm_history_share_commands::dm_history_share_cancel,
+            dm_history_share_commands::dm_history_share_pending,
+            dm_history_share_commands::dm_history_share_approve,
+            dm_history_share_commands::dm_history_share_decline,
+            dm_history_share_commands::dm_history_share_stop,
             dm_call_commands::dm_call_accept,
             dm_call_commands::dm_call_decline,
             dm_call_commands::dm_call_hang_up,

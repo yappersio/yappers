@@ -35,6 +35,8 @@ import { currentSelection } from "./useDraftEditor";
 import { applyEmojiShortcode, emojiShortcodeMatches, findEmojiShortcodeToken,
   replaceCompletedEmoji } from "./emojiShortcodeModel";
 import { pushRecentEmoji, readRecentEmoji, selectEmojiTone, writeRecentEmoji } from "./emojiModel";
+import { adjustReferences, pickedReference } from "./referenceModel";
+import type { SpaceReference } from "../../state/sendIntents";
 import { getLoadedEmojiCatalog, loadEmojiCatalog, useEmojiCatalog, type EmojiCatalog } from "./emojiCatalog";
 import { emojiToneStore, useEmojiTone } from "./emojiToneStore";
 import { createPendingEmojiInput, type PendingEmojiTicket } from "./emojiPendingInput";
@@ -61,6 +63,11 @@ export interface MentionSuggest {
    * of them (P-PRESENCE-SCALE D4: each is told of the message). Picks start over with each context.
    */
   picked(text: string): string[];
+  /**
+   * #220: the channel and member references picked from the list whose spans `text` still holds,
+   * in ascending order.
+   */
+  references(text: string): SpaceReference[];
 }
 
 /** The most picked people one message tells (`MENTION_NOTICE_ACCOUNTS`). */
@@ -128,6 +135,21 @@ export function useMentionSuggest({
   latest.current = { enabled, contextKey };
   const tone = useEmojiTone();
   const picks = useRef(new Map<string, string>());
+  // #220: the spans the "#" and "@" pickers wrote, adjusted as the draft changes.
+  const chosen = useRef<{ value: string; references: SpaceReference[] }>({
+    value,
+    references: [],
+  });
+  if (chosen.current.value !== value) {
+    chosen.current = {
+      value,
+      references: adjustReferences(chosen.current.value, value, chosen.current.references),
+    };
+  }
+  useEffect(() => {
+    chosen.current = { value, references: [] };
+    picks.current.clear();
+  }, [contextKey]);
   useEffect(() => () => { lifetime.current.cancel(); pending.current = null; picks.current.clear(); }, [contextKey]);
 
   // The list stands above the composer's bar, which exists once the input does.
@@ -202,6 +224,23 @@ export function useMentionSuggest({
       lifetime.current.cancel(); pending.current = null;
       if ("char" in candidate) writeRecentEmoji(pushRecentEmoji(readRecentEmoji(), candidate.char));
       else if ("accountId" in candidate) picks.current.set(candidate.accountId, candidate.name);
+      const reference =
+        token.kind === "channel" && "channelId" in candidate
+          ? pickedReference(token.start, "#", candidate.name, "channel", candidate.channelId)
+          : token.kind === "mention" && "accountId" in candidate
+            ? pickedReference(token.start, "@", candidate.name, "member", candidate.accountId)
+            : null;
+      if (reference !== null) {
+        chosen.current = {
+          value: result.value,
+          references: [
+            ...chosen.current.references.filter(
+              (held) => held.end <= reference.start || held.start >= reference.end,
+            ),
+            reference,
+          ].sort((left, right) => left.start - right.start),
+        };
+      }
       setCaret(result.caret);
       // The name written stays a match for itself: the list must not open again on it.
       const after = token.kind === "channel" ? findChannelToken(result.value, result.caret)
@@ -313,8 +352,14 @@ export function useMentionSuggest({
     [],
   );
 
+  const references = useCallback(
+    (text: string) => chosen.current.references.filter((reference) => reference.end <= text.length),
+    [],
+  );
+
   return {
     picked,
+    references,
     list,
     follow,
     onKeyDown,

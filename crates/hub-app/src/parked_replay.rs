@@ -68,7 +68,8 @@ fn replay(app: &HubApp, device: &DeviceKeyBundle, row: &ParkedUnknown) -> Result
             | SupportedFriendPacketContent::DirectMessageAttachments
             | SupportedFriendPacketContent::DirectMessageEdit
             | SupportedFriendPacketContent::DirectMessageDelete
-            | SupportedFriendPacketContent::DirectMessageReaction),
+            | SupportedFriendPacketContent::DirectMessageReaction
+            | SupportedFriendPacketContent::DirectMessagePin),
         ) => {
             // A packet this device's key no longer opens, or a message the
             // archive refuses, never runs: it goes.

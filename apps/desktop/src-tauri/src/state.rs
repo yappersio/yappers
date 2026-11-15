@@ -181,8 +181,12 @@ pub(crate) use joiner_pairing::{
     JoinerPairingAction, JoinerPairingAttemptError, StartedJoinerPairing,
 };
 use joiner_pairing::{JoinerPairingSnapshot, JoinerPairingState};
+mod dm_history_share;
 mod dm_history_status;
 mod dm_typing;
+pub use dm_history_share::{
+    DmHistoryShareIncoming, DmHistoryShareOutgoing, DmHistoryShareStateResponse,
+};
 pub use dm_typing::DmTypingResponse;
 pub(crate) use dm_typing::spawn_typing_forwarder;
 mod message;
@@ -190,7 +194,7 @@ pub use dm_history_status::DmHistorySyncStatusResponse;
 pub(crate) use dm_history_status::spawn_status_forwarder;
 pub use message::{
     ClearConversationHistoryResponse, ConversationAroundResponse, ConversationPageResponse,
-    ConversationPlaceholderSnapshot, MarkConversationReadResponse,
+    ConversationPlaceholderSnapshot, DirectPinnedMessagesResponse, MarkConversationReadResponse,
 };
 mod packet;
 #[cfg(test)]
@@ -378,7 +382,7 @@ pub use scoped_spaces::{
     ScopedMarkChannelReadResponse, ScopedMarkSpaceReadResponse, ScopedMessagePageResponse,
     ScopedMessageReactorsResponse, ScopedMessageSentResponse, ScopedMessagesAroundResponse,
     ScopedPinnedMessagesResponse, ScopedRedeemInviteLinkResponse, ScopedSpaceChannelsResponse,
-    ScopedSpaceListResponse, ScopedSyncingSpaceLeaveResponse,
+    ScopedSpaceListResponse, ScopedSyncingSpaceLeaveResponse, ScopedTextReferenceInput,
 };
 use scoped_voice::DesktopVoice;
 pub use scoped_voice::{
@@ -886,6 +890,8 @@ pub enum DesktopStateError {
     ClockUnavailable,
     InvalidAccountId,
     InvalidRequestId,
+    /// #182: a DM-history share refusal, named by its command error code.
+    DmHistoryShare(&'static str),
     InvalidDeliveryId,
     InvalidArchiveSequence,
     InvalidPairingCode,
@@ -950,6 +956,8 @@ pub enum DesktopStateError {
     DirectMessageEditEmpty,
     DirectMessageReactionUnavailable,
     DirectMessageReactionAtCapacity,
+    /// #142: the DM to pin is not held in this conversation.
+    DmPinTargetMissing,
     ContentResourcePolicy,
     ContentResourcePolicyStale,
     ContentResourcePolicyRefreshPending,

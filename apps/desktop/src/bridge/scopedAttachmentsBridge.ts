@@ -196,6 +196,7 @@ export async function scopedSendAttachments(
   attachmentSelection: ScopedAttachmentSelectionRef,
   replyTo: string | null = null,
   mentions: readonly string[] = [],
+  references: readonly import("../state/sendIntents").SpaceReference[] = [],
 ): Promise<ScopedSendAttachmentsResponse> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(channelId, "channelId");
@@ -213,6 +214,7 @@ export async function scopedSendAttachments(
       ...(attachmentSelection.allowUnstrippedPhotos === true ? { allowUnstrippedPhotos: true } : {}),
     },
     ...(mentions.length === 0 ? {} : { mentions: [...mentions] }),
+    ...(references.length === 0 ? {} : { references: [...references] }),
   }).then(parseScopedSendAttachmentsResponse);
 }
 

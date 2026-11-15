@@ -15,7 +15,10 @@ use hub_core::{
     direct_message::{
         DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_CONTENT_TYPE,
         DIRECT_MESSAGE_DELETE_CONTENT_TYPE, DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
-        DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
+        DIRECT_MESSAGE_PIN_CONTENT_TYPE, DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
+    },
+    dm_history_share::{
+        DM_HISTORY_SHARE_GRANT_CONTENT_TYPE, DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE,
     },
     friend::RETIRED_FRIEND_CONTENT_TYPES,
     profile_card::{PROFILE_CARD_CONTENT_TYPE, PROFILE_CARD_REQUEST_CONTENT_TYPE},
@@ -72,6 +75,8 @@ pub(crate) enum SupportedFriendPacketContent {
     /// applied from slice MD6 on.
     DirectMessageDelete,
     DirectMessageReaction,
+    /// #142: a pin or unpin of one DM, shared by both people.
+    DirectMessagePin,
     ProfileCard,
     /// A friend asking for this account's profile card (#58): receipted, kept nowhere, and
     /// answered with the card.
@@ -83,6 +88,10 @@ pub(crate) enum SupportedFriendPacketContent {
     /// admitted on its proof alone, before the sender is an accepted contact again
     /// (`crate::relationship_freeze_evidence`).
     RelationshipFreezeEvidence,
+    /// #182: a friend asks this account for a range of their conversation.
+    DmHistoryShareRequest,
+    /// #182: a friend's device approved one share with a signed grant.
+    DmHistoryShareGrant,
     AudioOffer,
     AudioAccept,
     AudioReject,
@@ -138,10 +147,13 @@ impl SupportedFriendPacketContent {
             DIRECT_MESSAGE_EDIT_CONTENT_TYPE => Self::DirectMessageEdit,
             DIRECT_MESSAGE_DELETE_CONTENT_TYPE => Self::DirectMessageDelete,
             DIRECT_MESSAGE_REACTION_CONTENT_TYPE => Self::DirectMessageReaction,
+            DIRECT_MESSAGE_PIN_CONTENT_TYPE => Self::DirectMessagePin,
             PROFILE_CARD_CONTENT_TYPE => Self::ProfileCard,
             PROFILE_CARD_REQUEST_CONTENT_TYPE => Self::ProfileCardRequest,
             RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE => Self::RestoreRendezvousGrant,
             RELATIONSHIP_FREEZE_EVIDENCE_CONTENT_TYPE => Self::RelationshipFreezeEvidence,
+            DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE => Self::DmHistoryShareRequest,
+            DM_HISTORY_SHARE_GRANT_CONTENT_TYPE => Self::DmHistoryShareGrant,
             AUDIO_OFFER_CONTENT_TYPE => Self::AudioOffer,
             AUDIO_ACCEPT_CONTENT_TYPE => Self::AudioAccept,
             AUDIO_REJECT_CONTENT_TYPE => Self::AudioReject,
@@ -154,15 +166,19 @@ impl SupportedFriendPacketContent {
     /// What a mailbox wake for this content is for ([`mailbox_wake_class`]).
     const fn wake_class(self) -> PushWakeClass {
         match self {
-            Self::DirectMessage | Self::DirectMessageAttachments => PushWakeClass::MESSAGE,
+            Self::DirectMessage | Self::DirectMessageAttachments | Self::DmHistoryShareRequest => {
+                PushWakeClass::MESSAGE
+            }
             Self::AudioOffer => PushWakeClass::CALL,
             Self::DirectMessageEdit
             | Self::DirectMessageDelete
             | Self::DirectMessageReaction
+            | Self::DirectMessagePin
             | Self::ProfileCard
             | Self::ProfileCardRequest
             | Self::RestoreRendezvousGrant
             | Self::RelationshipFreezeEvidence
+            | Self::DmHistoryShareGrant
             | Self::AudioAccept
             | Self::AudioReject
             | Self::AudioStop
@@ -180,10 +196,13 @@ impl SupportedFriendPacketContent {
             | Self::DirectMessageEdit
             | Self::DirectMessageDelete
             | Self::DirectMessageReaction
+            | Self::DirectMessagePin
             | Self::ProfileCard
             | Self::ProfileCardRequest
             | Self::RestoreRendezvousGrant
             | Self::RelationshipFreezeEvidence
+            | Self::DmHistoryShareRequest
+            | Self::DmHistoryShareGrant
             | Self::Opaque
             | Self::Unknown => PayloadClass::INLINE,
             Self::AudioOffer | Self::AudioAccept | Self::AudioReject | Self::AudioStop => {
@@ -349,6 +368,27 @@ mod tests {
                 Err(UnsupportedFriendPacketContent::PayloadClass)
             );
         }
+    }
+
+    /// #142: the pin type is hyphenated, not under the direct-message type
+    /// prefix, so a reader without it parks it and shows no placeholder row.
+    #[test]
+    fn the_pin_content_type_shows_no_placeholder_on_a_reader_without_it() {
+        let pin = hub_core::direct_message::DIRECT_MESSAGE_PIN_CONTENT_TYPE;
+        assert!(!shows_placeholder(pin));
+        assert!(!pin.starts_with(VISIBLE_UNKNOWN_PREFIX));
+    }
+
+    /// #142: a pin is a silent state change, like an edit or a reaction.
+    #[test]
+    fn a_pin_wakes_nobody() {
+        assert_eq!(
+            mailbox_wake_class(
+                PacketKind::GENERIC,
+                hub_core::direct_message::DIRECT_MESSAGE_PIN_CONTENT_TYPE
+            ),
+            PushWakeClass::NONE
+        );
     }
 
     /// R5: a new DM and a friend request wake as mail, a call offer rings, and every other packet

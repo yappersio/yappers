@@ -89,7 +89,13 @@ describe("editScopedMessageAction", () => {
     );
 
     expect(result).toEqual({ ok: true });
-    expect(scopedEditMessage).toHaveBeenCalledWith(SPACE_ID, CHANNEL_ID, OPERATION_ID, "edited text");
+    expect(scopedEditMessage).toHaveBeenCalledWith(
+      SPACE_ID,
+      CHANNEL_ID,
+      OPERATION_ID,
+      "edited text",
+      [],
+    );
   });
 });
 

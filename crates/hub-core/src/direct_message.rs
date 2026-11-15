@@ -392,6 +392,56 @@ pub enum DirectMessageReactionError {
     InvalidEmoji,
 }
 
+/// The friend-packet content type of a DM pin or unpin (#142). Hyphenated like
+/// the reaction's type: an older reader parks it and shows no placeholder row.
+pub const DIRECT_MESSAGE_PIN_CONTENT_TYPE: &str = "application/vnd.hub.direct-message-pin.v1";
+/// A pin record's exact size without its extension region: `version` (1) +
+/// `target` (16) + `pinned` (1).
+pub const DIRECT_MESSAGE_PIN_BYTES: usize = 1 + DeliveryId::BYTE_LEN + 1;
+
+/// A DM pin or unpin (#142): `target` is the delivery id of the DM,
+/// `pinned` whether the record pins (`true`) or unpins (`false`) it. Pin and
+/// unpin are one record with a flag, so the newest record wins by comparing
+/// like with like.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectMessagePin {
+    pub version: WireVersion,
+    /// The delivery id of the DM this pins or unpins.
+    pub target: DeliveryId,
+    /// `true` pins, `false` unpins.
+    pub pinned: bool,
+    pub ext: OpaqueExtensions,
+}
+
+impl DirectMessagePin {
+    pub fn validate_shape(&self) -> Result<(), DirectMessagePinError> {
+        if self.target.as_bytes() == &[0; DeliveryId::BYTE_LEN] {
+            return Err(DirectMessagePinError::InvalidTarget);
+        }
+        Ok(())
+    }
+}
+
+impl private::Sealed for DirectMessagePin {}
+impl CanonicalBody for DirectMessagePin {
+    const BODY_NAME: &'static str = "direct-message-pin-v1";
+    const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_PIN_BYTES + FRAME_EXTENSION_BYTES;
+    const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid direct message pin"))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum DirectMessagePinError {
+    #[error("direct message pin names no delivery")]
+    InvalidTarget,
+}
+
 /// One encoded [`DirectMessageEdit`]'s exact worst case: `version` (1) +
 /// `target` (16) + the text's length varint (3) + the text (16384). 1 + 16 +
 /// 3 + 16384 = 16404.

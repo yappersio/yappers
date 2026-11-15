@@ -161,6 +161,15 @@ pub(crate) const ROOM_SCOPED_GOV_STUBS: TableDefinition<&[u8], &[u8]> =
 /// (`crate::parked_unknown`).
 pub(crate) const PARKED_UNKNOWN: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("parked_unknown");
+/// #182: one friend request this device holds, by local account and peer.
+pub(crate) const DM_HISTORY_SHARE_INCOMING: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("dm_history_share_incoming");
+/// #182: one request this device made of a friend, by local account and peer.
+pub(crate) const DM_HISTORY_SHARE_OUTGOING: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("dm_history_share_outgoing");
+/// #182: when this device first saw each device in a contact's manifest.
+pub(crate) const PEER_DEVICE_FIRST_SEEN: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("peer_device_first_seen");
 /// P-NO-CAPS D2: the block index (`crate::account_blocks`).
 pub(crate) const ACCOUNT_BLOCKS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("account_blocks");
@@ -409,6 +418,12 @@ pub(crate) const MESSAGE_ARCHIVE_CURSORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_cursors");
 pub(crate) const MESSAGE_ARCHIVE_REACTIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_reactions");
+// #142: one pin register row per (account, peer, target), and the pinned
+// targets by change time for the newest-first page.
+pub(crate) const MESSAGE_ARCHIVE_DM_PINS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_dm_pins");
+pub(crate) const MESSAGE_ARCHIVE_DM_PINNED_BY_TIME: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_dm_pinned_by_time");
 pub(crate) const MESSAGE_ARCHIVE_EDITS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_edits");
 pub(crate) const MESSAGE_ARCHIVE_TOMBSTONES: TableDefinition<&[u8], &[u8]> =

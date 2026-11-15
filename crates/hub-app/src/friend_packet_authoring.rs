@@ -8,7 +8,8 @@ use hub_core::{
     direct_message::{
         DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_CONTENT_TYPE,
         DIRECT_MESSAGE_DELETE_CONTENT_TYPE, DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
-        DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessageReaction,
+        DIRECT_MESSAGE_PIN_CONTENT_TYPE, DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessagePin,
+        DirectMessageReaction,
     },
     friend::{FRIEND_DECISION_CONTENT_TYPE, FriendDecisionPayload},
     ids::{AccountId, DeliveryId},
@@ -20,7 +21,10 @@ use hub_crypto::{
 };
 use hub_store::{OutboxDelivery, SenderSelector};
 
-use crate::{HubApp, LocalManifestAuthority, friend_ingress::validate_local_manifest_authority};
+use crate::{
+    CurrentManifestAuthority, HubApp, LocalManifestAuthority,
+    friend_ingress::validate_local_manifest_authority,
+};
 
 /// Preserves existing outbox refusal/retry classification through the mailbox adapter.
 fn mailbox_authoring_error(error: hub_store::mailbox::MailboxError) -> hub_store::OutboxStoreError {
@@ -87,6 +91,67 @@ impl<'app> FriendPacketAuthoring<'app> {
         )
     }
 
+    /// #182: an inline friend packet that expires at `expires_at_ms` (a DM-history request or
+    /// grant).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn enqueue_expiring<E: EntropySource>(
+        &self,
+        device: &DeviceKeyBundle,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
+        peer_account: AccountId,
+        content_type: ContentType,
+        payload: &[u8],
+        created_at_ms: u64,
+        expires_at_ms: u64,
+        entropy: &mut E,
+    ) -> Result<OutboxDelivery, FriendPacketAuthoringError> {
+        self.enqueue_completing_send_attempt(
+            device,
+            local_manifest_authority,
+            peer_account,
+            content_type,
+            PayloadClass::INLINE,
+            payload,
+            created_at_ms,
+            None,
+            Some(expires_at_ms),
+            None,
+            entropy,
+            true,
+        )
+    }
+
+    /// #182: an expiring grant packet that commits with the approved share row and its
+    /// decision log entry in one write.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn enqueue_expiring_with_approval<E: EntropySource>(
+        &self,
+        device: &DeviceKeyBundle,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
+        peer_account: AccountId,
+        content_type: ContentType,
+        payload: &[u8],
+        created_at_ms: u64,
+        expires_at_ms: u64,
+        approval: hub_store::DmHistoryShareApproval<'_>,
+        entropy: &mut E,
+    ) -> Result<OutboxDelivery, FriendPacketAuthoringError> {
+        self.enqueue_completing_send_attempt(
+            device,
+            local_manifest_authority,
+            peer_account,
+            content_type,
+            PayloadClass::INLINE,
+            payload,
+            created_at_ms,
+            None,
+            Some(expires_at_ms),
+            Some(approval),
+            entropy,
+            true,
+        )
+    }
+
     /// [`Self::enqueue_with_payload_class`] for a DM that completes the send
     /// request `completes` names, when given (FE-02): its enqueue drops the
     /// request's unsent row and keeps the delivery as its receipt in the same
@@ -113,6 +178,8 @@ impl<'app> FriendPacketAuthoring<'app> {
             payload,
             created_at_ms,
             completes,
+            None,
+            None,
             entropy,
             true,
         )
@@ -129,6 +196,8 @@ impl<'app> FriendPacketAuthoring<'app> {
         payload: &[u8],
         created_at_ms: u64,
         completes: Option<hub_store::PendingSendRequest>,
+        expires_at_ms: Option<u64>,
+        approval: Option<hub_store::DmHistoryShareApproval<'_>>,
         entropy: &mut E,
         retry_view_invalidation: bool,
     ) -> Result<OutboxDelivery, FriendPacketAuthoringError> {
@@ -178,12 +247,14 @@ impl<'app> FriendPacketAuthoring<'app> {
                     | DIRECT_MESSAGE_EDIT_CONTENT_TYPE
                     | DIRECT_MESSAGE_DELETE_CONTENT_TYPE
                     | DIRECT_MESSAGE_REACTION_CONTENT_TYPE
+                    | DIRECT_MESSAGE_PIN_CONTENT_TYPE
             );
         let changes_dm = matches!(
             content_type.as_str(),
             DIRECT_MESSAGE_EDIT_CONTENT_TYPE
                 | DIRECT_MESSAGE_DELETE_CONTENT_TYPE
                 | DIRECT_MESSAGE_REACTION_CONTENT_TYPE
+                | DIRECT_MESSAGE_PIN_CONTENT_TYPE
         );
         let deletes_dm = content_type.as_str() == DIRECT_MESSAGE_DELETE_CONTENT_TYPE;
         // #37: a new DM sorts after the newest one this conversation shows here.
@@ -191,6 +262,17 @@ impl<'app> FriendPacketAuthoring<'app> {
             crate::message_clock::dm_stamp(self.app, local_account, peer_account, created_at_ms)
         } else if archive_text && content_type.as_str() == DIRECT_MESSAGE_EDIT_CONTENT_TYPE {
             crate::message_clock::dm_edit_stamp(self.app, local_account, payload, created_at_ms)
+        } else if archive_text && content_type.as_str() == DIRECT_MESSAGE_PIN_CONTENT_TYPE {
+            let pin = decode_canonical_body::<DirectMessagePin>(payload)?;
+            let seen = self
+                .app
+                .store()
+                .message_archive()
+                .pin(local_account, peer_account, pin.target)
+                .map_err(hub_store::OutboxStoreError::from)?
+                .map_or(0, |held| held.changed_at_ms);
+            let now = self.app.message_clock.now_ms(created_at_ms);
+            now.max(seen.saturating_add(1))
         } else if archive_text && content_type.as_str() == DIRECT_MESSAGE_REACTION_CONTENT_TYPE {
             let reaction = decode_canonical_body::<DirectMessageReaction>(payload)?;
             let mut greatest = None;
@@ -233,7 +315,7 @@ impl<'app> FriendPacketAuthoring<'app> {
                     delivery_revision: allocation.delivery_revision,
                     packet_seq: allocation.packet_seq,
                     created_at_ms,
-                    expires_at_ms: None,
+                    expires_at_ms,
                     kind: PacketKind::GENERIC,
                     content_type: content_type.clone(),
                     schema_version: 1,
@@ -311,6 +393,20 @@ impl<'app> FriendPacketAuthoring<'app> {
                     build,
                 )
                 .map_err(mailbox_authoring_error)
+        } else if let Some(approval) = approval {
+            self.app
+                .store()
+                .mailbox()
+                .author_and_enqueue_dm_history_share_grant(
+                    sender,
+                    peer_account,
+                    local.manifest.id_body.governance_heads.as_slice(),
+                    mailbox,
+                    approval,
+                    entropy,
+                    build,
+                )
+                .map_err(mailbox_authoring_error)
         } else {
             self.app
                 .store()
@@ -349,6 +445,8 @@ impl<'app> FriendPacketAuthoring<'app> {
                     payload,
                     created_at_ms,
                     completes,
+                    expires_at_ms,
+                    approval,
                     entropy,
                     false,
                 );
@@ -381,6 +479,83 @@ impl<'app> FriendPacketAuthoring<'app> {
                 .chain([crate::StateInvalidationScope::Activity]),
         );
         Ok(delivery)
+    }
+
+    /// #142: pins or unpins one archived DM of `peer`. Refuses a target this
+    /// device does not hold in that conversation; one already in the asked
+    /// state sends nothing. The author stamps the action after the row it
+    /// replaces.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pin_direct_message<E: EntropySource>(
+        &self,
+        device: &DeviceKeyBundle,
+        authority: CurrentManifestAuthority,
+        peer: AccountId,
+        target: DeliveryId,
+        pinned: bool,
+        created_at_ms: u64,
+        entropy: &mut E,
+    ) -> Result<bool, FriendPacketAuthoringError> {
+        let local = authority.manifest().id_body.account_id;
+        let archive = self.app.store().message_archive();
+        if archive
+            .message(local, target)?
+            .is_none_or(|message| message.peer_account_id() != peer)
+        {
+            return Err(FriendPacketAuthoringError::PinTargetUnavailable);
+        }
+        if archive
+            .pin(local, peer, target)?
+            .is_some_and(|held| held.pinned == pinned)
+        {
+            return Ok(false);
+        }
+        let body = DirectMessagePin {
+            version: hub_core::wire::WireVersion::new(),
+            target,
+            pinned,
+            ext: Default::default(),
+        };
+        let payload = hub_core::codec::encode_canonical_body(&body)?;
+        self.enqueue_from_ref(
+            device,
+            authority,
+            peer,
+            hub_core::wire::ContentType::new(DIRECT_MESSAGE_PIN_CONTENT_TYPE.to_owned())?,
+            &payload,
+            created_at_ms,
+            entropy,
+        )?;
+        Ok(true)
+    }
+
+    /// [`Self::enqueue`] for a caller that holds the device by reference
+    /// rather than an owned `Arc`.
+    #[allow(clippy::too_many_arguments)]
+    fn enqueue_from_ref<E: EntropySource>(
+        &self,
+        device: &DeviceKeyBundle,
+        authority: impl Into<LocalManifestAuthority>,
+        peer: AccountId,
+        content_type: ContentType,
+        payload: &[u8],
+        created_at_ms: u64,
+        entropy: &mut E,
+    ) -> Result<OutboxDelivery, FriendPacketAuthoringError> {
+        self.enqueue_completing_send_attempt(
+            device,
+            authority,
+            peer,
+            content_type,
+            PayloadClass::INLINE,
+            payload,
+            created_at_ms,
+            None,
+            None,
+            None,
+            entropy,
+            true,
+        )
     }
 
     /// Re-encrypts pending delivery `delivery_id` for the recipient's current
@@ -668,6 +843,9 @@ pub enum FriendPacketAuthoringError {
     ContactNotAccepted,
     #[error("current peer route is unavailable")]
     PeerRouteUnavailable,
+    /// #142: a pin names a DM this device does not hold in the conversation.
+    #[error("the DM to pin is gone")]
+    PinTargetUnavailable,
     #[error("delivery coordination is unavailable")]
     CoordinationUnavailable,
     #[error("pending delivery is unavailable")]
@@ -682,6 +860,10 @@ pub enum FriendPacketAuthoringError {
     PayloadSourceUnavailable,
     #[error(transparent)]
     Canonical(#[from] hub_core::codec::CanonicalWireError),
+    #[error(transparent)]
+    ContentType(#[from] hub_core::wire::ContentTypeError),
+    #[error(transparent)]
+    Archive(#[from] hub_store::MessageArchiveStoreError),
     #[error(transparent)]
     ManifestAuthority(#[from] crate::ManifestAuthorityError),
     #[error(transparent)]

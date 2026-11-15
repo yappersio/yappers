@@ -130,6 +130,18 @@ export const messagesMessages = {
   changeError: (code: string) => commandErrorMessage("en", code, "messages.changeError"),
 
   reactionFailed: "Couldn't change the reaction",
+  pinMessage: "Pin message",
+  unpinMessage: "Unpin message",
+  pinnedMarker: "Pinned",
+  pinnedOpen: "Pinned messages",
+  pinnedClose: "Close pinned messages",
+  pinnedEmpty: "No pinned messages in this chat yet.",
+  pinnedLoading: "Loading pinned messages…",
+  pinnedErrorTitle: "Couldn't load pins",
+  pinnedMore: "Show more",
+  pinTimeline: (name: string) => `${name} pinned a message`,
+  pinFailed: "Couldn't pin the message",
+  unpinFailed: "Couldn't unpin the message",
   reactionQueued: "Reaction queued",
   reactionError: (code: string) => commandErrorMessage("en", code, "messages.reactionError"),
 

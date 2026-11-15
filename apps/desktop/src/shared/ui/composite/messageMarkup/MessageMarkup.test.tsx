@@ -9,7 +9,7 @@ import { MessageMarkup, type MessageMarkupProps } from "./MessageMarkup";
 import { createMarkupParser } from "./markupParser";
 import { collectAtoms, collectLinks, isOnlyAtom, plainText } from "./markupText";
 import { buildMentionDirectory } from "./mentionMatch";
-import { buildChannelMentionDirectory } from "./channelMention";
+import type { MessageTextReference } from "./messageReferences";
 import type { TextAtom } from "./markupTypes";
 
 const parser = createMarkupParser({
@@ -67,18 +67,51 @@ describe("MessageMarkup structure", () => {
     expect(textContent(paragraph!)).toBe("Merhaba, d\u00fcnya!\nIkinci sat\u0131r");
   });
 
-  it("draws a visible channel as a chip and leaves an unknown one as text", () => {
-    const channels = buildChannelMentionDirectory([
-      { channelId: "general", name: "general" },
-      { channelId: "trading", name: "trading-card-game" },
-    ]);
-    const html = render("see #trading-card-game and #secret", { channels, onOpenChannel: vi.fn() });
+  it("draws a referenced channel as a chip and leaves a #word without one as text", () => {
+    const references: MessageTextReference[] = [
+      { start: 4, end: 22, kind: "channel", id: "trading", channelType: "text" },
+    ];
+    const html = render("see #trading-card-game and #secret", {
+      references,
+      onOpenChannel: vi.fn(),
+    });
     const [chip] = parts(html, "channel-mention");
     expect(chip?.tag).toBe("button");
     expect(chip?.attrs["data-channel-id"]).toBe("trading");
     expect(textContent(chip!)).toBe("#trading-card-game");
     expect(parts(html, "channel-mention")).toHaveLength(1);
     expect(textContent(parseMarkup(html))).toContain("#secret");
+  });
+
+  it("a channel the reader cannot see is a neutral chip that is not a link", () => {
+    const references: MessageTextReference[] = [
+      { start: 4, end: 11, kind: "unknownChannel" },
+    ];
+    const html = render("see #secret and more", { references, onOpenChannel: vi.fn() });
+    const [chip] = parts(html, "channel-mention");
+    expect(chip?.tag).toBe("span");
+    expect(chip?.attrs["data-channel-id"]).toBeUndefined();
+    expect(textContent(chip!)).toBe("#unknown-channel");
+  });
+
+  it("a renamed channel shows its current name", () => {
+    const references: MessageTextReference[] = [
+      { start: 4, end: 17, kind: "channel", id: "trading", channelType: "text" },
+    ];
+    const html = render("see #trading-card and more", {
+      references,
+      onOpenChannel: vi.fn(),
+      channelName: (id) => (id === "trading" ? "trading-cards" : undefined),
+    });
+    const [chip] = parts(html, "channel-mention");
+    expect(textContent(chip!)).toBe("#trading-cards");
+    expect(chip?.attrs["data-channel-id"]).toBe("trading");
+  });
+
+  it("a #word without a reference is plain text", () => {
+    const html = render("see #trading and more", { references: [], onOpenChannel: vi.fn() });
+    expect(parts(html, "channel-mention")).toHaveLength(0);
+    expect(textContent(parseMarkup(html))).toContain("#trading");
   });
 
   it("never turns a message's text into markup of the page", () => {

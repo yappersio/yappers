@@ -1,5 +1,5 @@
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
-import { Images } from "lucide-react";
+import { Images, Pin } from "lucide-react";
 import type { Ref } from "react";
 import { MobileChatHeader } from "../../mobile/MobileChatHeader";
 import { MobileConversationActions } from "../../mobile/MobileConversationActions";
@@ -18,15 +18,19 @@ export function ConversationHeader({
   accountId,
   contact,
   sharedOpen,
+  pinsOpen = false,
   onShowProfile,
   onToggleShared,
+  onTogglePins = () => undefined,
   headingRef,
 }: {
   accountId: string;
   contact: ContactSnapshot;
   sharedOpen: boolean;
+  pinsOpen?: boolean;
   onShowProfile(trigger: HTMLElement): void;
   onToggleShared(): void;
+  onTogglePins?(): void;
   headingRef: Ref<HTMLHeadingElement>;
 }) {
   const cameraAvailable = useCamera().available;
@@ -100,6 +104,8 @@ export function ConversationHeader({
       </button>
       {isMobileRuntime() ? (
         <MobileConversationActions actions={[
+          { id: "pins", label: text.pinnedOpen, icon: <Pin size={20} />,
+            run: () => onTogglePins() },
           { id: "shared", label: messages.sharedContent.title, icon: <Images size={20} />,
             run: () => onToggleShared() },
         ]} />
@@ -107,6 +113,17 @@ export function ConversationHeader({
       <div data-scope="messages-header" data-part="actions"
         className="hub-has-scope hub-scope-messages-header hub-has-part hub-part-actions"
       >
+        <span data-scope="channel-header" data-part="tool" data-tool="pins"
+          className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool"
+        >
+          <HubIconButton
+            size="md"
+            label={text.pinnedOpen}
+            pressed={pinsOpen}
+            icon={<Pin aria-hidden="true" />}
+            onClick={onTogglePins}
+          />
+        </span>
         <span data-scope="channel-header" data-part="tool" data-tool="shared"
           className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool"
         >
