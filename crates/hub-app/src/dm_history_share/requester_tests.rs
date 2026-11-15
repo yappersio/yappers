@@ -2,26 +2,36 @@
 //! and the coordinator's grant-lifetime rule.
 
 use std::{
+    collections::VecDeque,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
 };
 
 use hub_core::{
+    bounded::{BoundedBytes, BoundedVec},
     codec::encode_canonical_body,
     direct_message::{DIRECT_MESSAGE_CONTENT_TYPE, DirectMessage},
+    dm_history::{
+        DecodedDmHistoryEntry, DmHistoryDelete, DmHistoryEntry, DmHistoryEntryPayload,
+        DmHistoryMessage, DmHistoryRead,
+    },
     dm_history_share::{
-        DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE, DmHistoryShareGrantPacket,
-        DmHistoryShareGrantUnsigned, SignedDmHistoryShareGrant,
+        DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE, DmHistoryShareCursor, DmHistoryShareFrame,
+        DmHistoryShareGrantPacket, DmHistoryShareGrantUnsigned, DmHistorySharePage,
+        SignedDmHistoryShareGrant,
     },
     ids::DeliveryId,
     limits::DM_HISTORY_SHARE_GRANT_LIFETIME_MS,
-    wire::WireVersion,
+    message::MessageType,
+    wire::{ActivityDirection, ContentType, WireVersion},
 };
 use hub_crypto::LocalMessageDirection;
-use hub_net::{HubConnection, HubProtocol, HubProtocolHandler, HubRouterBuilder};
+use hub_net::{
+    HubConnection, HubProtocol, HubProtocolHandler, HubRouterBuilder, read_frame, write_frame,
+};
 use hub_store::{
     ArchivedMessageOrigin, CopiedArchiveMessage, MessageArchiveInsertOutcome, OutgoingShare,
     OutgoingShareState,
@@ -1040,6 +1050,107 @@ impl HubProtocolHandler for DroppingShareHandler {
     }
 }
 
+/// Serves one prepared page per `WANT`, in order, then closes: a scripted friend for the
+/// requester's admission and cursor rules.
+#[derive(Debug)]
+struct ScriptedShareHandler {
+    pages: Arc<Mutex<VecDeque<DmHistorySharePage>>>,
+}
+
+impl HubProtocolHandler for ScriptedShareHandler {
+    async fn accept(&self, connection: HubConnection) -> Result<(), hub_net::ProtocolAcceptError> {
+        const TIMEOUT: Duration = Duration::from_secs(5);
+        let Ok(stream) = connection.accept_bi().await else {
+            return Ok(());
+        };
+        let (mut send, mut recv) = stream.into_parts();
+        let Ok(raw) = read_frame(recv.recv_mut(), &[MessageType::DmHistoryShare], TIMEOUT).await
+        else {
+            return Ok(());
+        };
+        let Ok(hello) = raw.decode::<DmHistoryShareFrame>() else {
+            return Ok(());
+        };
+        loop {
+            let page = self
+                .pages
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .pop_front();
+            let Some(page) = page else {
+                break;
+            };
+            if read_frame(recv.recv_mut(), &[MessageType::DmHistoryShare], TIMEOUT)
+                .await
+                .is_err()
+            {
+                break;
+            }
+            let Ok(frame) = DmHistoryShareFrame::page(hello.grant_id, &page) else {
+                break;
+            };
+            let Ok(body) = encode_canonical_body(&frame) else {
+                break;
+            };
+            if write_frame(send.send_mut(), MessageType::DmHistoryShare, &body, TIMEOUT)
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+        let _ = send.send_mut().finish();
+        // The frame must reach the requester before the scripted connection goes away.
+        let _ = tokio::time::timeout(TIMEOUT, send.send_mut().stopped()).await;
+        Ok(())
+    }
+}
+
+fn start_scripted(friend: &TestDevice, pages: Vec<DmHistorySharePage>) -> iroh::protocol::Router {
+    HubRouterBuilder::new(friend.endpoint.clone())
+        .accept_handler(
+            HubProtocol::DmHistoryShare,
+            ScriptedShareHandler {
+                pages: Arc::new(Mutex::new(VecDeque::from(pages))),
+            },
+        )
+        .unwrap()
+        .spawn()
+        .unwrap()
+}
+
+fn shared_message(
+    peer: hub_core::ids::AccountId,
+    marker: u8,
+    created_at_ms: u64,
+) -> DmHistoryEntry {
+    DmHistoryEntry::encode(
+        u64::from(marker),
+        peer,
+        &DecodedDmHistoryEntry::Message(DmHistoryMessage {
+            direction: ActivityDirection::SENT,
+            delivery_id: DeliveryId::from_bytes([marker; 16]),
+            packet_id: hub_core::ids::PacketId::from_bytes([marker; 32]),
+            created_at_ms,
+            content_type: ContentType::new(DIRECT_MESSAGE_CONTENT_TYPE.to_owned()).unwrap(),
+            body: BoundedBytes::new(DirectMessage::encode_text("shared", None).unwrap()).unwrap(),
+            ext: Default::default(),
+        }),
+    )
+    .unwrap()
+}
+
+fn unknown_kind_entry(seq: u64, peer: hub_core::ids::AccountId) -> DmHistoryEntry {
+    let bytes = postcard::to_allocvec(&(
+        seq,
+        peer,
+        999_u16,
+        DmHistoryEntryPayload::new(Vec::new()).unwrap(),
+    ))
+    .unwrap();
+    postcard::from_bytes(&bytes).unwrap()
+}
+
 async fn wait_for_pull_attempts(request_id: [u8; 16], expected: u64) {
     for _ in 0..2_000 {
         if pull_attempts_for_test(request_id) >= expected {
@@ -1051,6 +1162,154 @@ async fn wait_for_pull_attempts(request_id: [u8; 16], expected: u64) {
         "expected {expected} pull attempts, saw {}",
         pull_attempts_for_test(request_id)
     );
+}
+
+/// Spec test 9: another account's entry, a `READ`, a `DELETE`, an unknown kind and a time
+/// outside the grant are skipped; the valid entries land and the pull reaches `Done`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_skips_bad_entries_and_still_reaches_done() {
+    let requester = account(REQUESTER_WORDS, &[81]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[92]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let until = now_ms();
+    let request_id = [0x4a; 16];
+    let grant = signed_grant_range(&friend, &requester, request_id, 0, until);
+    requester
+        .app
+        .store()
+        .put_dm_history_share_outgoing(&getting_row(
+            &requester, &friend, request_id, 0, grant, until,
+        ))
+        .unwrap();
+    let read = DmHistoryEntry::encode(
+        4,
+        requester.account,
+        &DecodedDmHistoryEntry::Read(DmHistoryRead {
+            through_created_at_ms: until.saturating_sub(1),
+            ext: Default::default(),
+        }),
+    )
+    .unwrap();
+    let delete = DmHistoryEntry::encode(
+        5,
+        requester.account,
+        &DecodedDmHistoryEntry::Delete(DmHistoryDelete {
+            target: DeliveryId::from_bytes([0x7d; 16]),
+            deleted_at_ms: until.saturating_sub(1),
+            ext: Default::default(),
+        }),
+    )
+    .unwrap();
+    let page = DmHistorySharePage {
+        entries: BoundedVec::new(vec![
+            shared_message(requester.account, 1, until.saturating_sub(1_000)),
+            shared_message(
+                hub_core::ids::AccountId::from_bytes([0x66; 32]),
+                3,
+                until.saturating_sub(1_500),
+            ),
+            read,
+            delete,
+            unknown_kind_entry(6, requester.account),
+            shared_message(requester.account, 2, until.saturating_sub(2_000)),
+            shared_message(requester.account, 7, until.saturating_add(1)),
+        ])
+        .unwrap(),
+        next: None,
+        done: true,
+        ext: Default::default(),
+    };
+    let router = start_scripted(&friend, vec![page]);
+    let report = pull_share(
+        &requester.app,
+        &requester.endpoint,
+        requester.identity(),
+        Arc::clone(&requester.device),
+        friend.account,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(report.state, OutgoingShareState::Done);
+    assert_eq!(report.imported, 2, "only the two in-range messages");
+    assert!(message_origin(&requester, 1).is_some());
+    assert!(message_origin(&requester, 2).is_some());
+    for skipped in [3, 7] {
+        assert!(
+            message_origin(&requester, skipped).is_none(),
+            "marker {skipped} is skipped"
+        );
+    }
+    let row = requester
+        .app
+        .store()
+        .dm_history_share_outgoing(requester.account, friend.account)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.imported, 2);
+    let _ = router.shutdown().await;
+}
+
+/// A page whose cursor does not move strictly below the one just sent would repeat forever; it
+/// ends that device instead of applying the page again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_repeating_page_cursor_ends_that_device() {
+    let requester = account(REQUESTER_WORDS, &[82]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[93]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let until = now_ms();
+    let request_id = [0x4b; 16];
+    let grant = signed_grant_range(&friend, &requester, request_id, 0, until);
+    requester
+        .app
+        .store()
+        .put_dm_history_share_outgoing(&getting_row(
+            &requester, &friend, request_id, 0, grant, until,
+        ))
+        .unwrap();
+    let stuck = DmHistoryShareCursor {
+        created_at_ms: until.saturating_sub(500),
+        seq: 3,
+    };
+    let first = DmHistorySharePage {
+        entries: BoundedVec::new(vec![shared_message(
+            requester.account,
+            1,
+            until.saturating_sub(1_000),
+        )])
+        .unwrap(),
+        next: Some(stuck),
+        done: false,
+        ext: Default::default(),
+    };
+    let repeated = DmHistorySharePage {
+        entries: BoundedVec::new(vec![shared_message(
+            requester.account,
+            2,
+            until.saturating_sub(2_000),
+        )])
+        .unwrap(),
+        next: Some(stuck),
+        done: false,
+        ext: Default::default(),
+    };
+    let router = start_scripted(&friend, vec![first, repeated]);
+    let report = pull_share(
+        &requester.app,
+        &requester.endpoint,
+        requester.identity(),
+        Arc::clone(&requester.device),
+        friend.account,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!report.retry, "the device is not retried at once");
+    assert_eq!(report.state, OutgoingShareState::Ended);
+    assert_eq!(report.imported, 1, "the repeated page is not applied");
+    assert!(message_origin(&requester, 1).is_some());
+    assert!(message_origin(&requester, 2).is_none());
+    let _ = router.shutdown().await;
 }
 
 /// An unreachable friend is dialed on its own backoff schedule: neither its own page events nor

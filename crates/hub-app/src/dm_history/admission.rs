@@ -58,9 +58,8 @@ pub(crate) async fn apply_friend_entry(
         Err(error) => return Err(error.into()),
     };
     if entry.peer != identity.account_id() {
-        return Err(DmHistoryError::InvalidPage(
-            "share entry for another account",
-        ));
+        // A page is about this account's conversation; another account's entry is skipped.
+        return Ok(false);
     }
     let unsigned = &grant.unsigned;
     let archive = app.store().message_archive();
@@ -71,12 +70,13 @@ pub(crate) async fn apply_friend_entry(
             if message.created_at_ms < unsigned.since_ms
                 || message.created_at_ms > unsigned.until_ms
             {
-                return Err(DmHistoryError::InvalidPage("message outside the grant"));
+                // Outside the approved range is a bad entry, not a bad page: skip and go on.
+                return Ok(false);
             }
             let direction = match message.direction {
                 ActivityDirection::SENT => LocalMessageDirection::Incoming,
                 ActivityDirection::RECEIVED => LocalMessageDirection::Outgoing,
-                _ => return Err(DmHistoryError::InvalidPage("message of no direction")),
+                _ => return Ok(false),
             };
             let outcome = archive.admit_friend_copy(
                 device,

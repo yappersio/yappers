@@ -292,6 +292,26 @@ async fn pull_device(
                 });
             }
             DmHistorySharePayload::Page(page) => {
+                // A cursor that does not move strictly below the one just sent would repeat
+                // this page forever; it ends this device like GONE.
+                match (page.done, page.next) {
+                    (true, Some(_)) => {
+                        return Err(dm_history::DmHistoryError::InvalidPage(
+                            "done page with a cursor",
+                        ));
+                    }
+                    (false, None) => {
+                        return Err(dm_history::DmHistoryError::InvalidPage(
+                            "page without a cursor or an end",
+                        ));
+                    }
+                    (false, Some(next))
+                        if after.is_some_and(|after| !cursor_below(next, after)) =>
+                    {
+                        return Ok(DeviceResult::Gone);
+                    }
+                    _ => {}
+                }
                 let Some(_work) = app
                     .responder_work
                     .admit(ResponderProtocol::DmHistoryShare)
@@ -318,11 +338,6 @@ async fn pull_device(
                 row.cursor = page.next;
                 row.imported = row.imported.saturating_add(imported);
                 if page.done {
-                    if page.next.is_some() {
-                        return Err(dm_history::DmHistoryError::InvalidPage(
-                            "done page with a cursor",
-                        ));
-                    }
                     row.state = OutgoingShareState::Done;
                     if !app.store().commit_dm_history_share_pull(&row)? {
                         return Ok(DeviceResult::Cancelled);
@@ -330,11 +345,6 @@ async fn pull_device(
                     publish(app, identity.account_id(), peer_account);
                     let _ = send.send_mut().finish();
                     return Ok(DeviceResult::Done(row));
-                }
-                if page.next.is_none() {
-                    return Err(dm_history::DmHistoryError::InvalidPage(
-                        "page without a cursor or an end",
-                    ));
                 }
                 // Persist the cursor after every applied page; a crash here re-reads a page
                 // whose entries dedupe as already here.
@@ -356,6 +366,11 @@ async fn pull_device(
             _ => return Err(dm_history::DmHistoryError::InvalidPage("share payload")),
         }
     }
+}
+
+/// Whether `next` is strictly below `after` in the descending page order.
+fn cursor_below(next: DmHistoryShareCursor, after: DmHistoryShareCursor) -> bool {
+    (next.created_at_ms, next.seq) < (after.created_at_ms, after.seq)
 }
 
 /// The cursor a WANT starts from: the stored one on the same device, or one millisecond's rows
