@@ -24,7 +24,7 @@ use hub_core::ids::{AccountId, RoomId};
 use hub_store::{ChatLockSettings, ChatLockTarget};
 use serde::Serialize;
 
-use super::{DesktopState, now_ms};
+use super::{DesktopState, DesktopStateError, now_ms};
 use crate::commands::CommandError;
 use crate::presence::{self, Presence};
 
@@ -899,21 +899,36 @@ impl DesktopState {
 
     async fn chat_lock_unread(&self, targets: &BTreeSet<ChatLockTarget>) -> u32 {
         let mut total = 0_u32;
+        // Counting unread is not opening a chat: one device bind for every locked DM, and no
+        // profile-card ask, exactly as the DM list reads its rows.
+        let locked_dms: Vec<ChatLockTarget> = targets
+            .iter()
+            .copied()
+            .filter(|target| target.kind() == hub_store::ChatLockKind::Dm)
+            .collect();
+        if !locked_dms.is_empty()
+            && let Ok(device) = self
+                .bind_device_for_read(DesktopStateError::FriendNetworkUnavailable, || {
+                    DesktopStateError::MessageHistory
+                })
+                .await
+        {
+            let local_account = device.identity().account_id();
+            for target in locked_dms {
+                let peer = AccountId::from_bytes(target.id());
+                if let Ok(page) = self.read_conversation_page(&device, local_account, peer, None) {
+                    let unread = page.unread_incoming_since(0);
+                    total = total.saturating_add(u32::try_from(unread).unwrap_or(u32::MAX));
+                }
+            }
+        }
         for target in targets {
-            match target.kind() {
-                hub_store::ChatLockKind::Dm => {
-                    let peer = super::encode_id(&target.id());
-                    if let Ok(page) = self.conversation_page(peer, None).await {
-                        let unread = page.unread_incoming_since(0);
-                        total = total.saturating_add(u32::try_from(unread).unwrap_or(u32::MAX));
-                    }
-                }
-                hub_store::ChatLockKind::Room => {
-                    let room = super::encode_id(&target.id());
-                    if let Ok(info) = self.scoped_group_info(room).await {
-                        total = total.saturating_add(info.unread_count.unwrap_or(0));
-                    }
-                }
+            if target.kind() != hub_store::ChatLockKind::Room {
+                continue;
+            }
+            let room = super::encode_id(&target.id());
+            if let Ok(info) = self.scoped_group_info(room).await {
+                total = total.saturating_add(info.unread_count.unwrap_or(0));
             }
         }
         total
@@ -1002,6 +1017,33 @@ mod tests {
 
         assert!(status.entry_visible);
         assert_eq!(status.entry_unread, Some(7));
+    }
+
+    /// #173 R4-3: counting a locked DM's unread binds the device once and never opens the DM,
+    /// so no profile-card ask goes out.
+    #[tokio::test]
+    async fn counting_unread_does_not_open_a_locked_dm() {
+        let (_directory, state) = ready_state(Some("gate-pass")).await;
+        state
+            .chat_lock_set(&chat_key(dm()), true, gate("gate-pass"))
+            .await
+            .unwrap();
+        assert_eq!(
+            state.dm_open_profile_card_asks.load(Ordering::Relaxed),
+            0,
+            "creating the account asked for no profile card"
+        );
+
+        // A status read first proves an unknown DM gone (R4-2), so the counter is called with
+        // the target the list holds.
+        let unread = state.chat_lock_unread(&BTreeSet::from([dm()])).await;
+
+        assert_eq!(unread, 0);
+        assert_eq!(
+            state.dm_open_profile_card_asks.load(Ordering::Relaxed),
+            0,
+            "counting unread must not open the locked DM"
+        );
     }
 
     /// #173 B1: locking from a closed session passes the gate but never opens the session.

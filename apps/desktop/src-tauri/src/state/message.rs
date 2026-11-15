@@ -301,7 +301,7 @@ impl DesktopState {
 
     /// One DM page read through an already unlocked device: the store work of
     /// [`Self::conversation_page`], shared with the list so both unlock once.
-    fn read_conversation_page(
+    pub(super) fn read_conversation_page(
         &self,
         device: &hub_app::UnlockedLocalDevice,
         local_account: hub_core::ids::AccountId,
