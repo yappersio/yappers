@@ -24,7 +24,7 @@ use hub_net::{HubConnection, HubProtocolHandler, ProtocolAcceptError, read_frame
 use hub_store::{IncomingShare, IncomingShareState, LocalIdentity};
 use tokio::time::timeout;
 
-use crate::HubApp;
+use crate::{HubApp, responder_work::ResponderProtocol};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The idle timeout: a session with no frame for this long ends. An approved transfer itself has
@@ -166,9 +166,21 @@ async fn serve(
         hello.grant.unsigned.requester_account_id,
         hello.grant.unsigned.grant_id,
     );
-    let now = hub_core::time::unix_now_ms().map_err(|_| DmHistoryShareServeError::Gone)?;
     // The gate runs before this device reserves anything: a connection that fails it sees GONE,
     // never RETRY_LATER, and an unauthorized caller cannot hold a live grant's slot.
+    let Some(work) = app
+        .responder_work
+        .admit(ResponderProtocol::DmHistoryShare)
+        .await
+    else {
+        return close(
+            &mut send,
+            hello_frame.grant_id,
+            DmHistoryShareCloseCode::RETRY_LATER,
+        )
+        .await;
+    };
+    let now = hub_core::time::unix_now_ms().map_err(|_| DmHistoryShareServeError::Gone)?;
     if authorize(app, identity, device, peer.endpoint_id(), &hello.grant, now).is_err() {
         return close(
             &mut send,
@@ -177,6 +189,7 @@ async fn serve(
         )
         .await;
     }
+    drop(work);
     let Some(_session) = SessionGuard::reserve(&app.dm_history_share_sessions, session_key) else {
         return close(
             &mut send,
@@ -281,11 +294,24 @@ async fn run(
         let DmHistorySharePayload::Want(want) = payload else {
             return Err(DmHistoryShareServeError::Gone);
         };
+        let Some(work) = app
+            .responder_work
+            .admit(ResponderProtocol::DmHistoryShare)
+            .await
+        else {
+            return close(
+                send,
+                grant.unsigned.grant_id,
+                DmHistoryShareCloseCode::RETRY_LATER,
+            )
+            .await;
+        };
         // Re-run the friend gate before every page: unfriending, blocking or a device removal
         // mid-transfer ends it.
         authorize(app, identity, device, peer_endpoint, grant, now)?;
         let page = page(app, identity.account_id(), device, grant, &want)?;
         let done = page.done;
+        drop(work);
         write_frame_body(
             send,
             &DmHistoryShareFrame::page(grant.unsigned.grant_id, &page)?,

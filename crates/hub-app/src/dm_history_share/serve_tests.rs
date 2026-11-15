@@ -42,7 +42,7 @@ use hub_store::{
 use hub_viewbase::validate_complete_governance;
 
 use super::DmHistoryShareHandler;
-use crate::{HubApp, sync::AccountDocumentDescriptor};
+use crate::{HubApp, responder_work::ResponderProtocol, sync::AccountDocumentDescriptor};
 
 const REQUESTER_WORDS: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -820,6 +820,41 @@ async fn an_unauthorized_second_session_is_gone_and_an_authorized_one_retries_la
 
     drop(first);
     wait_for_sessions(&friend.app, 0).await;
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_share_page_waits_for_a_responder_work_permit() {
+    let requester = account(REQUESTER_WORDS, &[31]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[41]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    archive_message(&friend, requester.account, 1);
+    let server = FriendServer::start(&friend);
+    let now = now_ms();
+    let grant = signed_grant(&friend, &requester, now);
+    let held = friend
+        .app
+        .responder_work
+        .hold_all_for_test(ResponderProtocol::DmHistoryShare);
+
+    let mut client = ShareClient::connect(&requester, &friend).await;
+    client.send(&hello(&grant)).await;
+    client.send(&want(None)).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), client.read())
+            .await
+            .is_err(),
+        "the page waits while every share permit is held"
+    );
+    drop(held);
+    let frame = client.read().await;
+    let DmHistorySharePayload::Page(page) = frame.payload().unwrap() else {
+        panic!("expected a page");
+    };
+    assert_eq!(page.entries.len(), 1);
+    assert!(page.done);
+
+    drop(client);
     server.shutdown().await;
 }
 
