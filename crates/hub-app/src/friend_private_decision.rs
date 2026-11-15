@@ -195,10 +195,12 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             created_at_ms,
             SettleWait::Wait,
         )?;
+        // The block stands from here; none of the later best-effort steps may leave a share
+        // row that would still serve the blocked contact.
+        self.clear_share_rows(peer_account)?;
         self.retire_peer_ticket(device, peer_account)?;
         self.revoke_peer_grants(device, peer_account);
         self.retire_ended_best_effort(device, peer_account, created_at_ms);
-        self.clear_share_rows(peer_account)?;
         Ok(outcome)
     }
 
@@ -227,13 +229,14 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             created_at_ms,
             SettleWait::Wait,
         )?;
+        // The block stands even when a later removal fails or is retried.
+        self.clear_share_rows(peer_account)?;
         // Enqueue captures the ticket's mailbox destinations atomically with each removal.
         // Keep the ticket on any failure so a retry can enqueue the remaining removals.
         let ended = self.end_standing_friendships_current(device, peer_account, created_at_ms)?;
         self.retire_peer_ticket(device, peer_account)?;
         self.revoke_peer_grants(device, peer_account);
         self.retire_ended_best_effort(device, peer_account, created_at_ms);
-        self.clear_share_rows(peer_account)?;
         Ok(FriendBlockOutcome { decision, ended })
     }
 
@@ -263,7 +266,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         Ok(ended)
     }
 
-    /// #182: a former contact keeps no share row or first-seen row here.
+    /// #182: a blocked or former contact keeps no share row, first-seen row or decision here.
     fn clear_share_rows(&self, peer_account: AccountId) -> Result<(), FriendPrivateDecisionError> {
         let account_id = self
             .app
@@ -747,6 +750,13 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                     })
             })
             .collect();
+        // A block learned from a sibling ends the pair's share handshake here too; the local
+        // block path clears it directly and a retired pair does so in the retirement write.
+        for peer in &owing {
+            self.app
+                .store()
+                .remove_dm_history_share_contact(account_id, *peer)?;
+        }
         let standing = standing_friendships_for_peers(
             self.app,
             checkpoint,

@@ -481,33 +481,15 @@ impl Store {
         Ok(())
     }
 
-    /// #182: deletes the share rows and every first-seen row of one contact, as blocking or
-    /// unfriending it does.
+    /// #182: deletes the share rows, every first-seen row and the share-decision log entry of
+    /// one contact, as blocking or unfriending it does.
     pub fn remove_dm_history_share_contact(
         &self,
         account_id: AccountId,
         peer_account_id: AccountId,
     ) -> Result<(), StoreError> {
         let write = crate::durable_write(&self.database())?;
-        let prefix = share_key(account_id, peer_account_id);
-        write
-            .open_table(schema::DM_HISTORY_SHARE_INCOMING)?
-            .remove(prefix.as_slice())?;
-        write
-            .open_table(schema::DM_HISTORY_SHARE_OUTGOING)?
-            .remove(prefix.as_slice())?;
-        let mut first_seen = write.open_table(schema::PEER_DEVICE_FIRST_SEEN)?;
-        let keys = first_seen
-            .iter()?
-            .map(|row| row.map(|(key, _)| key.value().to_vec()))
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .filter(|key| key.starts_with(&prefix))
-            .collect::<Vec<_>>();
-        for key in keys {
-            first_seen.remove(key.as_slice())?;
-        }
-        drop(first_seen);
+        remove_dm_history_share_contact_in_write(&write, account_id, peer_account_id)?;
         write.commit()?;
         Ok(())
     }
@@ -546,6 +528,44 @@ impl Store {
         write.commit()?;
         Ok(changed)
     }
+}
+
+/// Removes every trace of one contact's share handshake inside a caller's write: the incoming,
+/// outgoing and first-seen rows and the share-decision log entry. A friendship that ends takes
+/// all of them, so a sibling's later read cannot turn the decision back into a row.
+pub(crate) fn remove_dm_history_share_contact_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    peer_account_id: AccountId,
+) -> Result<(), StoreError> {
+    let prefix = share_key(account_id, peer_account_id);
+    write
+        .open_table(schema::DM_HISTORY_SHARE_INCOMING)?
+        .remove(prefix.as_slice())?;
+    write
+        .open_table(schema::DM_HISTORY_SHARE_OUTGOING)?
+        .remove(prefix.as_slice())?;
+    let mut first_seen = write.open_table(schema::PEER_DEVICE_FIRST_SEEN)?;
+    let mut end = prefix.to_vec();
+    end.resize(FIRST_SEEN_KEY_BYTES, 0xff);
+    let keys = first_seen
+        .range(prefix.as_slice()..=end.as_slice())?
+        .map(|row| row.map(|(key, _)| key.value().to_vec()))
+        .collect::<Result<Vec<_>, _>>()?;
+    for key in keys {
+        first_seen.remove(key.as_slice())?;
+    }
+    drop(first_seen);
+    crate::message_archive::remove_dm_history_share_decision_in_write(
+        write,
+        account_id,
+        peer_account_id,
+    )
+    .map_err(|error| match error {
+        crate::MessageArchiveStoreError::Store(error) => error,
+        _ => StoreError::Corrupt("DM history share contact cleanup failed"),
+    })?;
+    Ok(())
 }
 
 /// Applies `decision` inside an existing write; shared by the live session and the own-history
@@ -1522,6 +1542,29 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+        let write = crate::durable_write(&store.database()).unwrap();
+        crate::message_archive::append_dm_history_share_decision_in_write(
+            &write,
+            account(1),
+            account(2),
+            &decision([3; 16], DmHistoryShareDecisionCode::DECLINED, 500),
+        )
+        .unwrap();
+        write.commit().unwrap();
+        assert_eq!(
+            store
+                .message_archive()
+                .history_page(account(1), 0, 64, 1 << 20)
+                .unwrap()
+                .entries
+                .iter()
+                .filter(|entry| matches!(
+                    entry,
+                    crate::MessageArchiveHistoryEntry::ShareDecision { .. }
+                ))
+                .count(),
+            1
+        );
 
         store
             .remove_dm_history_share_contact(account(1), account(2))
@@ -1543,6 +1586,18 @@ mod tests {
                 .dm_history_share_first_seen(account(1), account(2), device, 2)
                 .unwrap()
                 .is_none()
+        );
+        assert!(
+            store
+                .message_archive()
+                .history_page(account(1), 0, 64, 1 << 20)
+                .unwrap()
+                .entries
+                .iter()
+                .all(|entry| !matches!(
+                    entry,
+                    crate::MessageArchiveHistoryEntry::ShareDecision { .. }
+                ))
         );
     }
 

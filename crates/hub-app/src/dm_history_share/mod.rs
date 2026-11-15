@@ -446,6 +446,33 @@ fn pending_row(
     Ok(row)
 }
 
+/// Whether `peer_account` is an accepted, unblocked contact of this account with a current
+/// governance view: the same gate approving and serving use, for state reads that must not show
+/// a former contact's row.
+pub fn contact_is_friend(
+    app: &HubApp,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<bool, DmHistoryShareError> {
+    let Some(identity) = app.store().local_identity()? else {
+        return Ok(false);
+    };
+    if identity.account_id() != local_account {
+        return Ok(false);
+    }
+    match friend_gate(
+        app,
+        local_account,
+        identity.iroh_endpoint_id(),
+        peer_account,
+        None,
+    ) {
+        Ok(()) => Ok(true),
+        Err(DmHistoryShareError::NotFriend) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 fn friend_gate(
     app: &HubApp,
     local_account: AccountId,

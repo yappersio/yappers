@@ -638,6 +638,32 @@ impl HistoryEntryTables {
     }
 }
 
+/// #182: removes the share-decision log row of one conversation if this device holds one. A
+/// contact that ends keeps no decision that a sibling's later read could turn back into a row.
+pub(crate) fn remove_dm_history_share_decision_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    peer_account_id: AccountId,
+) -> Result<(), MessageArchiveStoreError> {
+    let subject = LogSubject::ShareDecision {
+        account_id,
+        peer_account_id,
+        request_id: [0; 16],
+        decision: 0,
+        decided_at_ms: 0,
+    };
+    let mut log = write.open_table(schema::MESSAGE_ARCHIVE_LOG)?;
+    let Some(history_seq) = log
+        .remove(log_subject_key(&subject.key_bytes()).as_slice())?
+        .map(|previous| decode_sequence(previous.value()))
+        .transpose()?
+    else {
+        return Ok(());
+    };
+    log.remove(log_row_key(history_seq).as_slice())?;
+    Ok(())
+}
+
 /// #182: appends a share decision inside a caller's write, beside its incoming row.
 pub(crate) fn append_dm_history_share_decision_in_write(
     write: &redb::WriteTransaction,

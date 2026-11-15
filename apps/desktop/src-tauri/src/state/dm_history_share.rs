@@ -62,12 +62,14 @@ impl DesktopState {
             .dm_history_share_outgoing(account, peer)
             .map_err(|_| DesktopStateError::StateUnavailable)?
             .map(|row| outgoing_dto(&row, now));
+        let is_friend = share::contact_is_friend(&self.app, account, peer)
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
         let incoming = self
             .app
             .store()
             .dm_history_share_incoming(account, peer)
             .map_err(|_| DesktopStateError::StateUnavailable)?
-            .filter(|row| row.state != hub_store::IncomingShareState::Declined)
+            .filter(|row| is_friend && row.state != hub_store::IncomingShareState::Declined)
             .map(|row| incoming_dto(&self.app, &row))
             .transpose()?;
         Ok(DmHistoryShareStateResponse { outgoing, incoming })
@@ -80,14 +82,24 @@ impl DesktopState {
         let _operation = self.operations.read().await;
         let account = self.share_account()?;
         let now = Self::share_now_ms()?;
-        self.app
+        let rows = self
+            .app
             .store()
             .dm_history_share_pending(account)
-            .map_err(|_| DesktopStateError::StateUnavailable)?
-            .into_iter()
-            .filter(|row| share::prompt_is_live(row, now))
-            .map(|row| incoming_dto(&self.app, &row))
-            .collect()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let mut pending = Vec::new();
+        for row in rows {
+            if !share::prompt_is_live(&row, now) {
+                continue;
+            }
+            if !share::contact_is_friend(&self.app, account, row.peer_account_id)
+                .map_err(|_| DesktopStateError::StateUnavailable)?
+            {
+                continue;
+            }
+            pending.push(incoming_dto(&self.app, &row)?);
+        }
+        Ok(pending)
     }
 
     pub async fn dm_history_share_ask(
