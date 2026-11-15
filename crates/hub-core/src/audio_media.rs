@@ -149,9 +149,6 @@ impl MediaFrameAad {
         {
             return Err(AudioMediaShapeError::InvalidSelector);
         }
-        if !self.codec.is_known() {
-            return Err(AudioMediaShapeError::InvalidCodec);
-        }
         Ok(())
     }
 }
@@ -193,8 +190,6 @@ pub enum AudioMediaShapeError {
     InvalidCiphertext,
     #[error("live-audio media key-grant signature is invalid")]
     InvalidSignature,
-    #[error("live-audio media frame codec is unknown")]
-    InvalidCodec,
 }
 
 fn is_zero(bytes: &[u8]) -> bool {

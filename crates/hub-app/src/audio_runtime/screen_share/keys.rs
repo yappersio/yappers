@@ -456,6 +456,28 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_of_a_codec_this_build_does_not_know_opens() {
+        // MD-1: the AAD's codec binds the frame to its selector; it is not a
+        // decode decision, so a later codec's frame reaches the viewer.
+        let (alice, bob) = (device(0x61), device(0x62));
+        let now = Instant::now();
+        let (mut sealer, grant) = VideoSealer::new(link(&alice, &bob, 7), 1, now_ms()).unwrap();
+        let mut openers = VideoOpeners::new(link(&bob, &alice, 7));
+        assert!(openers.install(&grant, now_ms(), now).unwrap().is_empty());
+
+        let mut original = frame(0);
+        original.origin.codec = AudioCodecProfile::from_code(77).unwrap();
+        let sealed = sealer.seal(&original, now).unwrap();
+        match openers.open(sealed, now) {
+            Opened::Plaintext(header, plaintext) => {
+                assert_eq!(header.codec, original.origin.codec);
+                assert_eq!(plaintext, original.plaintext);
+            }
+            _ => panic!("a frame of a codec this build does not know did not open"),
+        }
+    }
+
+    #[test]
     fn a_frame_ahead_of_its_grant_waits_for_it() {
         let (alice, bob) = (device(0x21), device(0x22));
         let now = Instant::now();
