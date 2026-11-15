@@ -896,6 +896,73 @@ async fn refused_camera_watch_tells_the_sharer_it_stopped() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_frame_of_a_codec_the_watched_info_does_not_name_reaches_no_child_and_no_viewer() {
+    // MD-2: a generation-1 device relays only what it watches, and it never
+    // watches a codec it cannot decode.
+    let mut hub = hub();
+    let root = ControlsOnly::new(2);
+    let child = ControlsOnly::new(3);
+    hub.link_up(2, root.clone(), false);
+    hub.link_up(3, child.clone(), false);
+    let mut events = watch(&mut hub, &root);
+    hub.handle_stream_control(
+        2,
+        parent_control(
+            TRACK,
+            StreamParent {
+                generation: 7,
+                parent: None,
+                depth: 1,
+            },
+        ),
+    );
+    hub.focus_on((root.peer.peer, TRACK), |hub| {
+        hub.viewer_child(StreamChild {
+            generation: 7,
+            child: child.peer.peer,
+            action: ChildAction::ADD,
+        });
+        Ok(())
+    });
+    while events.try_recv().is_ok() {}
+
+    let future = hub_core::wire::AudioCodecProfile::from_code(77).unwrap();
+    let frame: Arc<_> = ShareFrame::sign(
+        &root.device,
+        (hub.scope.room_id, hub.scope.channel_id),
+        TRACK,
+        7,
+        0,
+        0,
+        0,
+        0,
+        EncodedVideoFrame {
+            track: TRACK,
+            encoding: 0,
+            temporal: 0,
+            keyframe: true,
+            capture_timestamp_us: 1,
+            codec: future,
+            payload: vec![42],
+        },
+    )
+    .unwrap()
+    .into();
+    let (_, _, before) = hub.upload_link(3).expect("the child's link");
+    assert_eq!(before.counters.offered_bytes, 0);
+    hub.receive_frame(InboundFrame { serial: 2, frame });
+    let (_, _, after) = hub.upload_link(3).expect("the child's link");
+    assert_eq!(
+        after.counters.offered_bytes, 0,
+        "a child's lane takes no frame of an unannounced codec"
+    );
+    assert!(
+        events.try_recv().is_err(),
+        "the viewer raises no frame event for it"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn camera_budget_order_lowers_one_viewer_to_low_before_full() {
     use super::super::{
         ShareFrameRate, ShareQuality, ShareResolution, ShareSettings, StreamSettings,

@@ -58,8 +58,8 @@ const LINK_WAIT: Duration = Duration::from_secs(5);
 
 /// Whether the stream `info` announces carries `codec`: its sound, or a video
 /// codec one of its encodings names. A codec this build does not know is
-/// never announced, so a viewer drops such a frame while a relay still
-/// forwards it.
+/// never announced, so a frame of a codec the watched publication did not
+/// announce is dropped and relayed to nobody.
 fn carries_codec(info: &StreamInfo, codec: hub_core::wire::AudioCodecProfile) -> bool {
     if codec.is_stream_audio() {
         info.sound

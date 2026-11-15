@@ -487,7 +487,7 @@ mod tests {
     }
 
     #[test]
-    fn a_relay_forwards_a_frame_of_a_codec_it_does_not_know() {
+    fn the_link_reader_keeps_a_frame_of_a_codec_it_does_not_know() {
         let (inbound, mut received) = mpsc::channel(1);
         let future = AudioCodecProfile::from_code(77).unwrap();
         let (header, plaintext) = opened_codec(TrackKind::CAMERA, future, 1);
