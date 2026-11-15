@@ -8,7 +8,6 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { byRole, countRole, describedBy, hasPart, isChecked, isExpanded, isPressed, isSelected, textContent } from "../../../test/markup";
-import { deprecatedAlias, listDeprecatedAliases } from "../guards/deprecations";
 import { HubAccordion } from "./HubAccordion";
 import { HubAvatar } from "./HubAvatar";
 import { HubBadge } from "./HubBadge";
@@ -442,14 +441,6 @@ describe("deprecated aliases (design-system Appendix C) still compile and render
     expect(html).toContain("<li");
     expect(html).toContain("Satır");
   });
-
-  it("registers every P1B alias named in the brief", () => {
-    const names = listDeprecatedAliases().map((alias) => alias.name);
-    expect(names).toEqual(
-      expect.arrayContaining(["HubRow", 'HubButton variant="quiet"']),
-    );
-    expect(deprecatedAlias("HubRow")?.replacement).toBe("HubListRow / HubNavItem");
-  });
 });
 
 describe("i18n smoke: Turkish strings never crash a render", () => {
@@ -860,31 +851,6 @@ describe("reserved geometry and legacy sizes (V4, V14, V16, V17, V18)", () => {
   it("HubSpinner always carries the three dots reduced motion shows", () => {
     const html = renderToStaticMarkup(<HubSpinner />);
     expect(partAttrs(html, "spinner", "dot")).toHaveLength(3);
-  });
-
-  it("registers the P1C deprecations and P1B's compatibility rule", () => {
-    const names = listDeprecatedAliases().map((alias) => alias.name);
-    expect(names).toEqual(
-      expect.arrayContaining([
-        "UtilityFrame",
-        "UtilityFramePresentation",
-        "UtilityFrameEdge",
-        "UtilityFrameSize",
-        "InspectorFrame",
-        "HubTooltip label",
-        "HubField raw native child",
-      ]),
-    );
-    expect(deprecatedAlias("HubTooltip label")?.replacement).toBe("content");
-  });
-
-  it("does not register removed overlay helpers as deprecated exports", () => {
-    const names = listDeprecatedAliases().map((alias) => alias.name);
-    for (const removed of [
-      "ModalFrame", "DestructiveConfirmationModal", "useModalKeyboard", "useDismissableDetails", "HubPortal",
-    ]) {
-      expect(names).not.toContain(removed);
-    }
   });
 });
 

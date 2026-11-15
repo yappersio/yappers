@@ -36,7 +36,7 @@ import { MessagesNav } from "./MessagesNav";
 import { LockedChatGate } from "../chatLock/LockedChatGate";
 import { useChatLockHides } from "../chatLock/chatLockStore";
 import { DmSharedContent } from "./sharedContent/DmSharedContent";
-import { sharedPanelOpen, toggleSharedPanel } from "./sharedContextModel";
+import { panelReturnsToProfile, sharedPanelOpen, toggleSharedPanel } from "./sharedContextModel";
 import { ScopedPinnedPanel } from "../scopedSpaces/ScopedPinnedPanel";
 import { pinnedDirectMessages } from "../../bridge/backend";
 import { showDmMessage } from "./dmJump";
@@ -102,16 +102,24 @@ export function MessagesRoute({
 
   // The shared panel is open only while the column shows it. Closed under it (the overlay
   // sheet's own close, a hidden docked column), the column returns to the profile, so the
-  // header toggle never reads pressed with the panel out of sight.
+  // header toggle never reads pressed with the panel out of sight. A panel opened while the
+  // column was hidden keeps its place until the reveal lands; only a shown column closing
+  // under it returns to the profile.
   const contextColumn = useContextColumn();
   const sharedOpen = sharedPanelOpen({
     shared: context.kind === "shared",
     columnShown: contextColumn.shown,
   });
   const pinsOpen = context.kind === "pins" && contextColumn.shown;
-  if ((context.kind === "shared" && !sharedOpen) || (context.kind === "pins" && !pinsOpen)) {
-    setContext(PROFILE);
-  }
+  const previousColumnShown = useRef(contextColumn.shown);
+  useEffect(() => {
+    const wasShown = previousColumnShown.current;
+    previousColumnShown.current = contextColumn.shown;
+    if (panelReturnsToProfile(wasShown, contextColumn.shown,
+      context.kind === "shared" || context.kind === "pins")) {
+      setContext(PROFILE);
+    }
+  }, [context.kind, contextColumn.shown]);
   // The column's toggle always opens the profile (test 0.0.1 #72): hiding the column ends a panel
   // that had replaced the profile (Appearance), so the next opening shows the profile again.
   const [columnWasShown, setColumnWasShown] = useState(contextColumn.shown);
@@ -324,46 +332,48 @@ function PinnedContext({
     [accountId, contact.accountId, messages.voice.you, name],
   );
   return (
-    <ScopedPinnedPanel
-      spaceId={accountId}
-      channelId={contact.accountId}
-      channelName={name}
-      pinnedCount={0}
-      naming={naming}
-      onClose={onBack}
-      onJump={async (deliveryId) => {
-        const outcome = await showDmMessage(accountId, contact.accountId, deliveryId);
-        return outcome === "shown" ? "loaded" : outcome;
-      }}
-      source={{
-        title: text.pinnedOpen,
-        listLabel: text.pinnedOpen,
-        empty: text.pinnedEmpty,
-        loading: text.pinnedLoading,
-        errorTitle: text.pinnedErrorTitle,
-        more: text.pinnedMore,
-        moreFailed: text.pinnedErrorTitle,
-        load: async (before) => {
-          const page = await pinnedDirectMessages(contact.accountId, before ?? null);
-          const messages: ScopedMessage[] = page.messages.map((message) => ({
-            messageId: message.deliveryId,
-            createOperationId: message.deliveryId,
-            authorAccountId:
-              message.direction === "incoming" ? contact.accountId : accountId,
-            authorDeviceId: "",
-            createdAtMs: message.createdAtMs,
-            edited: message.editedAtMs != null,
-            content: { kind: "available", text: message.text, attachments: [] },
-            delivery: null,
-            reactions: [],
-            pinned: true,
-            blockedAuthor: false,
-            replyTo: null,
-          }));
-          return { messages, nextCursor: page.nextCursor };
-        },
-      }}
-    />
+    <ContextSlot title={text.pinnedOpen}>
+      <ScopedPinnedPanel
+        spaceId={accountId}
+        channelId={contact.accountId}
+        channelName={name}
+        pinnedCount={0}
+        naming={naming}
+        onClose={onBack}
+        onJump={async (deliveryId) => {
+          const outcome = await showDmMessage(accountId, contact.accountId, deliveryId);
+          return outcome === "shown" ? "loaded" : outcome;
+        }}
+        source={{
+          title: text.pinnedOpen,
+          listLabel: text.pinnedOpen,
+          empty: text.pinnedEmpty,
+          loading: text.pinnedLoading,
+          errorTitle: text.pinnedErrorTitle,
+          more: text.pinnedMore,
+          moreFailed: text.pinnedErrorTitle,
+          load: async (before) => {
+            const page = await pinnedDirectMessages(contact.accountId, before ?? null);
+            const messages: ScopedMessage[] = page.messages.map((message) => ({
+              messageId: message.deliveryId,
+              createOperationId: message.deliveryId,
+              authorAccountId:
+                message.direction === "incoming" ? contact.accountId : accountId,
+              authorDeviceId: "",
+              createdAtMs: message.createdAtMs,
+              edited: message.editedAtMs != null,
+              content: { kind: "available", text: message.text, attachments: [] },
+              delivery: null,
+              reactions: [],
+              pinned: true,
+              blockedAuthor: false,
+              replyTo: null,
+            }));
+            return { messages, nextCursor: page.nextCursor };
+          },
+        }}
+      />
+    </ContextSlot>
   );
 }
 

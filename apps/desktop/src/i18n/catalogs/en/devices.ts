@@ -132,7 +132,6 @@ export const deviceMessages = {
   showCodeInstead: "Show a code instead",
   codeExpired: "This code expired.",
   newCode: "New code",
-  keepCodePrivate: "Who can see this code?",
   keepCodePrivateBody:
     "Only scan it with your own device. Don't show it in a screen share or a photo.",
   reachingNewDevice: "Connecting…",
