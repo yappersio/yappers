@@ -125,6 +125,7 @@ impl DesktopState {
     pub async fn scoped_list_groups(&self) -> Result<Vec<GroupInfoDto>, DesktopStateError> {
         let _operation = self.operations.write().await;
         self.ready_account()?;
+        let blocked = self.chat_lock_blocked_targets();
         Ok(self
             .app
             .scoped_rooms()
@@ -134,7 +135,7 @@ impl DesktopState {
             .map(|info| {
                 let target = hub_store::ChatLockTarget::room(info.room_id);
                 let mut dto = GroupInfoDto::from(info);
-                dto.locked = self.chat_lock_blocks(target);
+                dto.locked = blocked.contains(&target);
                 dto
             })
             .collect())
@@ -671,13 +672,14 @@ impl DesktopState {
             .scoped_rooms()
             .list_groups_page(after, limit)
             .map_err(map_scoped_room_error)?;
+        let blocked = self.chat_lock_blocked_targets();
         Ok(GroupListPageDto {
             groups: groups
                 .into_iter()
                 .map(|info| {
                     let target = hub_store::ChatLockTarget::room(info.room_id);
                     let mut dto = GroupInfoDto::from(info);
-                    dto.locked = self.chat_lock_blocks(target);
+                    dto.locked = blocked.contains(&target);
                     dto
                 })
                 .collect(),

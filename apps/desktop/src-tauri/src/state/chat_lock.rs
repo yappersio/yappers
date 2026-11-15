@@ -201,6 +201,27 @@ impl DesktopChatLock {
         self.state().targets.contains(&target)
     }
 
+    /// Whether `target` is locked and the session closed, with one sync for the whole answer.
+    pub(crate) fn blocks(&self, app: &HubApp, target: ChatLockTarget) -> bool {
+        self.sync(app);
+        self.close_if_idle();
+        let state = self.state();
+        state.targets.contains(&target) && !state.session_open
+    }
+
+    /// Every locked chat the guard refuses now; empty while the session is open. A list read
+    /// asks once, not once per row.
+    pub(crate) fn blocked_targets(&self, app: &HubApp) -> BTreeSet<ChatLockTarget> {
+        self.sync(app);
+        self.close_if_idle();
+        let state = self.state();
+        if state.session_open {
+            BTreeSet::new()
+        } else {
+            state.targets.clone()
+        }
+    }
+
     /// Whether the Locked chats session is open; an idle session closes here.
     pub(crate) fn is_open(&self, app: &HubApp) -> bool {
         self.sync(app);
@@ -889,7 +910,13 @@ impl DesktopState {
 
     /// Whether `target` is locked and the session is closed: the guard's question.
     pub(crate) fn chat_lock_blocks(&self, target: ChatLockTarget) -> bool {
-        self.chat_lock.is_locked(&self.app, target) && !self.chat_lock.is_open(&self.app)
+        self.chat_lock.blocks(&self.app, target)
+    }
+
+    /// Every chat the guard refuses now, for a list to test its rows against; empty while the
+    /// session is open.
+    pub(crate) fn chat_lock_blocked_targets(&self) -> BTreeSet<ChatLockTarget> {
+        self.chat_lock.blocked_targets(&self.app)
     }
 
     /// Whether the Locked chats entry is hidden, for a notification's click target.
@@ -1017,6 +1044,29 @@ mod tests {
 
         assert!(status.entry_visible);
         assert_eq!(status.entry_unread, Some(7));
+    }
+
+    /// #173 R4-5: the blocked set is read once for a list and is empty while the session is
+    /// open, so the list's lock flags follow the session.
+    #[tokio::test]
+    async fn the_blocked_set_names_locked_chats_only_while_the_session_is_closed() {
+        let (_directory, state) = ready_state(Some("gate-pass")).await;
+        state
+            .chat_lock_set(&chat_key(dm()), true, gate("gate-pass"))
+            .await
+            .unwrap();
+        assert!(state.chat_lock_blocked_targets().contains(&dm()));
+        assert!(state.chat_lock_blocks(dm()));
+
+        state.chat_lock_set_session_for_test(true);
+
+        assert!(state.chat_lock_blocked_targets().is_empty());
+        assert!(!state.chat_lock_blocks(dm()));
+
+        state.chat_lock_set_session_for_test(false);
+
+        assert!(state.chat_lock_blocked_targets().contains(&dm()));
+        assert!(state.chat_lock_blocks(dm()));
     }
 
     /// #173 R4-3: counting a locked DM's unread binds the device once and never opens the DM,
