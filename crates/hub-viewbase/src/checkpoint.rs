@@ -825,17 +825,10 @@ fn reduce_account_sources_inner(
     anchor_generation: u32,
 ) -> AccountSourceReductions {
     let mut diagnostics = Vec::new();
-    let mut candidates = documents.map_or_else(Vec::new, |documents| {
-        checkpoint_candidates(
-            account_id,
-            governance,
-            chains,
-            manifests,
-            admission,
-            documents,
-            &mut diagnostics,
-        )
-    });
+    let (mut candidates, unreadable) = documents.map_or_else(
+        || (Vec::new(), BTreeSet::new()),
+        |documents| checkpoint_candidates(account_id, chains, documents),
+    );
     // Rule M (AP-5): judge candidates in ascending rank, keeping the one that applies so far. A
     // higher candidate never lowers what the candidate below it covers, so B is exactly what
     // would apply if C did not exist, and every device holding the same containers agrees.
@@ -911,9 +904,17 @@ fn reduce_account_sources_inner(
         mut current,
     }) = best
     else {
+        let reductions = reduce_chains(account_id, governance, chains, manifests, None, admission);
+        report_unknown_checkpoints(
+            account_id,
+            governance,
+            &unreadable,
+            &reductions,
+            &mut diagnostics,
+        );
         return AccountSourceReductions {
             checkpoint: None,
-            reductions: reduce_chains(account_id, governance, chains, manifests, None, admission),
+            reductions,
             diagnostics,
         };
     };
@@ -974,6 +975,13 @@ fn reduce_account_sources_inner(
             }
         }
     }
+    report_unknown_checkpoints(
+        account_id,
+        governance,
+        &unreadable,
+        &reductions,
+        &mut diagnostics,
+    );
     current.insert(candidate.operation_id);
     AccountSourceReductions {
         checkpoint: Some(AppliedAccountCheckpoint {
@@ -991,20 +999,15 @@ fn reduce_account_sources_inner(
 
 /// The rotating checkpoints of `chains`: account checkpoints placed in an account core of
 /// generation two or more. One in generation one is never a candidate. An unreadable checkpoint
-/// is reported only when its author is an active device of the current manifest and its own
-/// source reduction accepts it; a removed or frozen-out author stays a silent skip.
-#[allow(clippy::too_many_arguments)]
+/// is returned with its selector, not as a candidate, so the reducer can report it under the
+/// reductions that finally apply.
 fn checkpoint_candidates(
     account_id: AccountId,
-    governance: &CompleteGovernance,
     chains: &BTreeMap<SourceSelectorKey, Vec<SignedOp>>,
-    manifests: &ManifestCatalog,
-    admission: SourceAdmission<'_>,
     documents: &DocumentCatalog,
-    diagnostics: &mut Vec<RotationDiagnostic>,
-) -> Vec<Candidate> {
+) -> (Vec<Candidate>, BTreeSet<(SourceSelectorKey, OperationId)>) {
     let mut candidates = BTreeMap::new();
-    let mut own_reductions = BTreeMap::new();
+    let mut unreadable = BTreeSet::new();
     for (selector, operations) in chains {
         for operation in operations {
             let body = &operation.unsigned.id_body;
@@ -1032,20 +1035,7 @@ fn checkpoint_candidates(
                     Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(_)))
                         if payload_names_account_checkpoint(body.payload.as_slice()) =>
                     {
-                        if unknown_checkpoint_is_reported(
-                            account_id,
-                            *selector,
-                            operation.unsigned.operation_id,
-                            governance,
-                            operations,
-                            manifests,
-                            admission,
-                            &mut own_reductions,
-                        ) {
-                            diagnostics.push(RotationDiagnostic::UnknownToThisBuild {
-                                checkpoint: operation.unsigned.operation_id,
-                            });
-                        }
+                        unreadable.insert((*selector, operation.unsigned.operation_id));
                         continue;
                     }
                     Err(_) => continue,
@@ -1072,25 +1062,47 @@ fn checkpoint_candidates(
                 });
         }
     }
-    candidates.into_values().collect()
+    (candidates.into_values().collect(), unreadable)
 }
 
-/// Whether an unreadable checkpoint operation is loud: `(device, generation)` is an active device
-/// of the current manifest, and its own source reduction, under no candidate, accepts the
-/// operation. A removed device, or one whose source rejects the operation (`FreezeExcluded`
-/// included), keeps the silent skip this build had before the diagnostic existed.
-#[allow(clippy::too_many_arguments)]
-fn unknown_checkpoint_is_reported(
+/// Push `UnknownToThisBuild` for each unreadable checkpoint whose author is an active device of
+/// the current manifest and whose final source reduction accepts the operation. A removed device,
+/// or one whose source does not accept the operation (`FreezeExcluded` included), keeps the silent
+/// skip this build had before the diagnostic existed.
+fn report_unknown_checkpoints(
     account_id: AccountId,
-    selector: SourceSelectorKey,
-    operation_id: OperationId,
     governance: &CompleteGovernance,
-    operations: &[SignedOp],
-    manifests: &ManifestCatalog,
-    admission: SourceAdmission<'_>,
-    own_reductions: &mut BTreeMap<SourceSelectorKey, Option<SourceReduction>>,
+    unreadable: &BTreeSet<(SourceSelectorKey, OperationId)>,
+    reductions: &BTreeMap<SourceSelectorKey, Result<SourceReduction, SourceReduceError>>,
+    diagnostics: &mut Vec<RotationDiagnostic>,
+) {
+    for (selector, operation_id) in unreadable {
+        if !device_is_active(account_id, governance, *selector) {
+            continue;
+        }
+        let accepted = reductions.get(selector).is_some_and(|reduction| {
+            reduction.as_ref().is_ok_and(|reduction| {
+                reduction
+                    .accepted()
+                    .iter()
+                    .any(|accepted| accepted.operation().unsigned.operation_id == *operation_id)
+            })
+        });
+        if accepted {
+            diagnostics.push(RotationDiagnostic::UnknownToThisBuild {
+                checkpoint: *operation_id,
+            });
+        }
+    }
+}
+
+/// Whether `selector` is an active device of `governance`'s current manifest.
+fn device_is_active(
+    account_id: AccountId,
+    governance: &CompleteGovernance,
+    selector: SourceSelectorKey,
 ) -> bool {
-    let active = governance
+    governance
         .reduction()
         .manifest
         .as_ref()
@@ -1104,25 +1116,6 @@ fn unknown_checkpoint_is_reported(
                     .any(|entry| {
                         entry.device_id == selector.0 && entry.device_generation == selector.1
                     })
-        });
-    if !active {
-        return false;
-    }
-    own_reductions
-        .entry(selector)
-        .or_insert_with(|| {
-            reduce_covered_source_generation(
-                account_id, selector.0, selector.1, governance, operations, manifests, None,
-                admission,
-            )
-            .ok()
-        })
-        .as_ref()
-        .is_some_and(|reduction| {
-            reduction
-                .accepted()
-                .iter()
-                .any(|accepted| accepted.operation().unsigned.operation_id == operation_id)
         })
 }
 

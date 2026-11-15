@@ -932,6 +932,174 @@ fn a_malformed_checkpoint_body_does_not_stop_rotation() {
     );
 }
 
+/// Forward compatibility: a device holding only the rotation containers still reports an active
+/// sibling's unreadable checkpoint, even though its copy of the author's chain does not start at
+/// source sequence one. The lower checkpoint stays applied.
+#[test]
+fn a_device_holding_only_the_rotation_containers_reports_an_unreadable_checkpoint() {
+    let fixture = Fixture::new("al6-unreadable-rotation-only");
+    let mut sibling = fixture.authorize_sibling();
+    fixture.declare_sibling(&mut sibling);
+    let features = encode_canonical_body(&DeviceFeatures {
+        version: WireVersion::new(),
+        features: 0,
+        ext: Default::default(),
+    })
+    .unwrap();
+    for _ in 0..2 {
+        let operation = fixture.sibling_operation(
+            &mut sibling,
+            1,
+            AccountOperationKind::DEVICE_FEATURES,
+            features.clone(),
+        );
+        fixture.deliver(1, std::slice::from_ref(&operation));
+    }
+    let unlocked = fixture.unlock();
+    let device = unlocked.signing_device();
+    fixture.edit(device, "one");
+    fixture.edit(device, "two");
+    fixture.edit(device, "three");
+    let applied = fixture
+        .maintain(device)
+        .rotated
+        .expect("the first rotation is due");
+
+    let prepared = fixture.prepared();
+    let (mut unreadable, _) = prepare_rotating_account_checkpoint(
+        prepared.applied_checkpoint.as_ref(),
+        &prepared.sources,
+        &prepared.base.profile().heads,
+    )
+    .unwrap();
+    unreadable.ext = Default::default();
+    let mut body = encode_canonical_body(&unreadable).unwrap();
+    body.extend([0x02, 0x03, 0x00]);
+    let unreadable = fixture.sibling_payload_operation(&mut sibling, 3, checkpoint_payload(body));
+
+    // A second store seeded with the same identity receives only the two containers; the
+    // sibling's first two operations stay in the source store's generation one.
+    let recipient = fixture.empty_backup_recipient("al6-unreadable-rotation-only-recipient");
+    let generation_two =
+        AccountDocumentDescriptor::account_core_generation(fixture.account_id, 2).unwrap();
+    let bytes = fixture
+        .app()
+        .store()
+        .documents()
+        .get(fixture.account_id, generation_two.document_id)
+        .unwrap()
+        .unwrap()
+        .bytes;
+    let (extracted, _) =
+        SignedOpDocument::extract_saved(generation_two, &bytes, DocumentLimits::production())
+            .unwrap();
+    recipient.deliver(2, &extracted.operations);
+    recipient.deliver(3, std::slice::from_ref(&unreadable));
+    assert_eq!(
+        recipient.core_generations(),
+        vec![2, 3],
+        "the recipient holds only the rotation containers"
+    );
+
+    let prepared = recipient.prepared();
+    assert!(
+        prepared
+            .rotation_diagnostics
+            .iter()
+            .any(|diagnostic| matches!(
+                diagnostic,
+                RotationDiagnostic::UnknownToThisBuild { checkpoint }
+                    if *checkpoint == unreadable.unsigned.operation_id
+            )),
+        "the active sibling's unreadable checkpoint is reported from the containers alone"
+    );
+    assert_eq!(
+        prepared.applied_checkpoint.as_ref().unwrap().operation_id(),
+        applied,
+        "the lower checkpoint stays applied"
+    );
+}
+
+/// Forward compatibility: the acceptance half on its own. An unreadable checkpoint whose author
+/// stays active but whose final source does not accept the operation is a silent skip.
+#[test]
+fn an_active_authors_unaccepted_unreadable_checkpoint_is_silent() {
+    let fixture = Fixture::new("al6-unreadable-unaccepted");
+    let mut sibling = fixture.authorize_sibling();
+    fixture.declare_sibling(&mut sibling);
+    let unlocked = fixture.unlock();
+    let device = unlocked.signing_device();
+    fixture.edit(device, "one");
+    fixture.edit(device, "two");
+    fixture.edit(device, "three");
+    let applied = fixture
+        .maintain(device)
+        .rotated
+        .expect("the first rotation is due");
+
+    let prepared = fixture.prepared();
+    let (mut unreadable, _) = prepare_rotating_account_checkpoint(
+        prepared.applied_checkpoint.as_ref(),
+        &prepared.sources,
+        &prepared.base.profile().heads,
+    )
+    .unwrap();
+    unreadable.ext = Default::default();
+    let mut body = encode_canonical_body(&unreadable).unwrap();
+    body.extend([0x02, 0x03, 0x00]);
+    // A gap above the lower checkpoint's covered head: no checkpoint vouches for the missing
+    // predecessor, so the author's final source buffers the operation.
+    let descriptor =
+        AccountDocumentDescriptor::account_core_generation(fixture.account_id, 3).unwrap();
+    let manifest = fixture
+        .app()
+        .current_manifest_authority(fixture.account_id)
+        .unwrap()
+        .manifest()
+        .manifest_id;
+    let unreadable = build_operation_with_payload(
+        &sibling.key,
+        manifest,
+        &descriptor,
+        Some(SourceHead {
+            source_seq: 8,
+            operation_id: OperationId::from_bytes([0x99; 32]),
+        }),
+        checkpoint_payload(body),
+        NOW,
+    )
+    .unwrap();
+    fixture.deliver(3, std::slice::from_ref(&unreadable));
+
+    let prepared = fixture.prepared();
+    assert!(
+        !prepared
+            .rotation_diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, RotationDiagnostic::UnknownToThisBuild { .. })),
+        "an operation the author's final source does not accept is a silent skip"
+    );
+    assert_eq!(
+        prepared.applied_checkpoint.as_ref().unwrap().operation_id(),
+        applied,
+        "the lower checkpoint stays applied"
+    );
+    assert!(
+        fixture
+            .app()
+            .current_manifest_authority(fixture.account_id)
+            .unwrap()
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|entry| entry.device_id == sibling.key.device_id()
+                && entry.device_generation == sibling.key.generation()),
+        "the fixture keeps the author active"
+    );
+}
+
 /// Rule H (AP-5): the rotation carries every covered head operation into its container, so any
 /// device holding only the container can prove each covered head.
 #[test]
