@@ -126,13 +126,12 @@ async fn serve(
     let stream = connection.accept_bi().await?;
     let (mut send, mut recv) = stream.into_parts();
 
+    // One deadline covers the whole handshake: an optional frame this build skips never
+    // restarts it, so an endpoint cannot hold a handler open frame by frame.
+    let deadline = tokio::time::Instant::now() + HANDSHAKE_TIMEOUT;
     let hello_frame = loop {
-        let raw = read_frame(
-            recv.recv_mut(),
-            &[MessageType::DmHistoryShare],
-            HANDSHAKE_TIMEOUT,
-        )
-        .await?;
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let raw = read_frame(recv.recv_mut(), &[MessageType::DmHistoryShare], remaining).await?;
         match decode_share_frame(&raw)? {
             DecodedFrame::Known(frame) => break frame,
             DecodedFrame::UnknownEven => continue,

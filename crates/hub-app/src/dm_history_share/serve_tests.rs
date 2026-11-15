@@ -594,6 +594,21 @@ impl FriendServer {
     }
 }
 
+/// A frame of an unknown kind, as its postcard body: the canonical body leaves an empty
+/// extension region off the end.
+fn raw_frame_body(kind: u16, grant_id: [u8; 16], payload: &[u8]) -> Vec<u8> {
+    let frame = DmHistoryShareFrame {
+        version: WireVersion::new(),
+        kind: DmHistoryShareKind::from_code(kind).unwrap(),
+        grant_id,
+        payload: BoundedBytes::new(payload.to_vec()).unwrap(),
+        ext: Default::default(),
+    };
+    let mut body = postcard::to_allocvec(&frame).unwrap();
+    assert_eq!(body.pop(), Some(0));
+    body
+}
+
 struct ShareClient {
     send: hub_net::HubSendStream,
     recv: hub_net::HubRecvStream,
@@ -623,16 +638,7 @@ impl ShareClient {
 
     /// Writes a frame of a kind this build does not know; only the peer's decoder validates it.
     async fn send_raw(&mut self, kind: u16, grant_id: [u8; 16], payload: &[u8]) {
-        let frame = DmHistoryShareFrame {
-            version: WireVersion::new(),
-            kind: DmHistoryShareKind::from_code(kind).unwrap(),
-            grant_id,
-            payload: BoundedBytes::new(payload.to_vec()).unwrap(),
-            ext: Default::default(),
-        };
-        let mut body = postcard::to_allocvec(&frame).unwrap();
-        // The canonical body leaves an empty extension region off the end.
-        assert_eq!(body.pop(), Some(0));
+        let body = raw_frame_body(kind, grant_id, payload);
         write_frame(
             self.send.send_mut(),
             MessageType::DmHistoryShare,
@@ -1855,5 +1861,59 @@ async fn an_unknown_odd_frame_is_answered_unsupported() {
     );
     drop(client);
 
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn skipped_frames_do_not_restart_the_handshake_deadline() {
+    let requester = account(REQUESTER_WORDS, &[66]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[67]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let server = FriendServer::start(&friend);
+    let ShareClient { mut send, mut recv } = ShareClient::connect(&requester, &friend).await;
+    let sender = tokio::spawn(async move {
+        for _ in 0..12 {
+            let body = raw_frame_body(2, GRANT_ID, &[]);
+            if write_frame(
+                send.send_mut(),
+                MessageType::DmHistoryShare,
+                &body,
+                FRAME_TIMEOUT,
+            )
+            .await
+            .is_err()
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    });
+    let started = tokio::time::Instant::now();
+    let read = read_frame(
+        recv.recv_mut(),
+        &[MessageType::DmHistoryShare],
+        Duration::from_secs(15),
+    )
+    .await;
+    let elapsed = started.elapsed();
+    assert!(read.is_err(), "the server closes at the handshake deadline");
+    assert!(
+        elapsed >= Duration::from_secs(9),
+        "closed before the handshake deadline: {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(13),
+        "a skipped frame restarted the handshake deadline: {elapsed:?}"
+    );
+    assert!(
+        friend
+            .app
+            .store()
+            .dm_history_share_incoming(friend.account, requester.account)
+            .unwrap()
+            .is_none(),
+        "the handshake never reached authorize"
+    );
+    sender.abort();
     server.shutdown().await;
 }
