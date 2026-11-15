@@ -336,6 +336,60 @@ async fn every_range_arrives_newest_first_and_ends_done() {
     server.shutdown().await;
 }
 
+/// The approving device is offline; the pull dials the friend's other current device and gets
+/// the whole range there instead of backing off at the first failed dial.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_next_device_is_dialed_when_the_signing_device_is_offline() {
+    let requester = account(REQUESTER_WORDS, &[77]).await.pop().unwrap();
+    let friends = account(FRIEND_WORDS, &[87, 88]).await;
+    let signer = &friends[0];
+    let second = &friends[1];
+    befriend_all_at(
+        &requester,
+        &[signer, second],
+        now_ms().saturating_sub(8 * day()),
+    );
+    crate::friend_test_support::install_peer_card(
+        &requester.app,
+        &second.card(),
+        second.authority().operations(),
+    );
+    archive_message_at(
+        second,
+        requester.account,
+        1,
+        now_ms().saturating_sub(60_000),
+    );
+    // Only the second device listens; the signing device is offline.
+    let server = FriendServer::start(second);
+    let until = now_ms();
+    let request_id = [0x45; 16];
+    let grant = signed_grant_range(signer, &requester, request_id, 0, until);
+    requester
+        .app
+        .store()
+        .put_dm_history_share_outgoing(&getting_row(
+            &requester, signer, request_id, 0, grant, until,
+        ))
+        .unwrap();
+
+    let report = pull_share(
+        &requester.app,
+        &requester.endpoint,
+        requester.identity(),
+        Arc::clone(&requester.device),
+        signer.account,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(report.state, OutgoingShareState::Done);
+    assert_eq!(report.imported, 1);
+    assert!(!report.retry);
+    assert!(message_origin(&requester, 1).is_some());
+    server.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_dropped_link_resumes_from_its_stored_cursor_without_a_gap_or_a_duplicate() {
     let requester = account(REQUESTER_WORDS, &[67]).await.pop().unwrap();

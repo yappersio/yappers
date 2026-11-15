@@ -81,6 +81,7 @@ pub(crate) async fn pull_share(
     if candidates.is_empty() {
         return Ok(Some(retry_report(&row)));
     }
+    let mut every_device_gone = true;
     for candidate in candidates {
         let pulled = pull_device(
             app,
@@ -95,18 +96,16 @@ pub(crate) async fn pull_share(
         .await;
         let result = match pulled {
             Ok(result) => result,
-            // A drop, a refused dial or a timeout backs off from the stored cursor.
+            // A drop, a refused dial or a timeout moves on to the next device: the approving
+            // device may be offline while another current one can serve.
             Err(
                 dm_history::DmHistoryError::Connect(_)
                 | dm_history::DmHistoryError::Stream(_)
                 | dm_history::DmHistoryError::Frame(_)
                 | dm_history::DmHistoryError::Timeout,
             ) => {
-                let row = app
-                    .store()
-                    .dm_history_share_outgoing(identity.account_id(), peer_account)?
-                    .unwrap_or(row);
-                return Ok(Some(retry_report(&row)));
+                every_device_gone = false;
+                continue;
             }
             Err(error) => return Err(error),
         };
@@ -122,7 +121,11 @@ pub(crate) async fn pull_share(
         .store()
         .dm_history_share_outgoing(identity.account_id(), peer_account)?
         .unwrap_or(row);
-    Ok(Some(finish_ended(app, &row)?))
+    if every_device_gone {
+        Ok(Some(finish_ended(app, &row)?))
+    } else {
+        Ok(Some(retry_report(&row)))
+    }
 }
 
 /// What one friend device answered.

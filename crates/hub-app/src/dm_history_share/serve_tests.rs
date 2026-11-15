@@ -104,7 +104,7 @@ impl TestDevice {
     }
 
     /// This device's hub card, carrying its route and its account's current manifest.
-    fn card(&self) -> HubCard {
+    pub(super) fn card(&self) -> HubCard {
         let authority = self.authority();
         let mut operations = authority.operations().to_vec();
         operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
