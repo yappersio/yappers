@@ -198,7 +198,7 @@ impl Viewer {
                 encoding: self.video.then_some(self.encoding),
                 max_temporal: self.max_temporal.min(MAX_TEMPORAL),
                 decoders: self.decoders,
-                // M4: the page's probe reports the tile size and H.264 level.
+                // The page's probe reports the tile size and H.264 level.
                 max_height: 0,
                 ext: StreamSubscribeExtensions::default(),
             },
@@ -1389,7 +1389,7 @@ mod tests {
         ));
         assert!(!carries_codec(&screen, AudioCodecProfile::VP8));
         // A later build's codec is not one this stream announced, so a
-        // viewer that cannot decode it drops it (a relay forwards it).
+        // viewer that cannot decode it drops it.
         assert!(!carries_codec(
             &screen,
             AudioCodecProfile::from_code(77).unwrap()

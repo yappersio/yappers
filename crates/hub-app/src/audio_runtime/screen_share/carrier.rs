@@ -65,7 +65,7 @@ impl FrameLane {
 }
 
 /// One control from a link's control reader: a stream control, or the
-/// link-level video key a sender grants before its frames. M2: one `LinkMux`
+/// link-level video key a sender grants before its frames. One `LinkMux`
 /// owns the key chain and a lane per publication.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
