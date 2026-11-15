@@ -131,7 +131,7 @@ function SyncStatusRowView({ row, number, now, localeTag, onClose }: {
           className="hub-has-scope hub-scope-sync-status hub-has-part hub-part-text">
           {fileSummary(row, number, text)}
         </span>
-        <HubProgress value={row.fraction ?? undefined} label={text.files.openDownloads}
+        <HubProgress value={row.fraction ?? undefined} label={text.files.progressLabel}
           valueText={row.fraction === null ? undefined
             : text.files.percent(number.format(Math.round(row.fraction * 100)))} />
         <HubButton type="button" variant="quiet" size="sm" onClick={() => {

@@ -37,6 +37,7 @@ export const syncStatusMessages = {
     downloading: (formatted: string, percent: string) => `${formatted} downloading · ${percent}`,
     downloadingPlain: (formatted: string) => `${formatted} downloading`,
     percent: (formatted: string) => `${formatted}%`,
+    progressLabel: "File transfers",
     openDownloads: "Open Downloads",
   },
   backup: {

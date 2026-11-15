@@ -36,6 +36,7 @@ export const syncStatusMessages: MessageCatalog["syncStatus"] = {
     downloading: (formatted: string, percent: string) => `${formatted} indiriliyor · ${percent}`,
     downloadingPlain: (formatted: string) => `${formatted} indiriliyor`,
     percent: (formatted: string) => `%${formatted}`,
+    progressLabel: "Dosya aktarımları",
     openDownloads: "İndirilenleri aç",
   },
   backup: {
