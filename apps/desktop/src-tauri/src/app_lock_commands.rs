@@ -114,6 +114,8 @@ pub async fn app_lock(
 ) -> Result<AppLockStatusResponse, CommandError> {
     let status = state.app_lock()?;
     state.screen_share_lock_stop().await;
+    // App lock ends a shown pairing code; restore the standing cover.
+    crate::commands::restore_pairing_code_capture(&app, &state);
     emit(&app, status);
     Ok(status)
 }

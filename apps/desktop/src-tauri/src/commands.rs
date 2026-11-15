@@ -1278,6 +1278,8 @@ pub async fn approve_pairing(
     state: State<'_, DesktopState>,
 ) -> Result<ApprovedPairingResponse, CommandError> {
     let result = state.approve_pairing(pairing_code).await;
+    // `approve_pairing` ends any shown code first; its capture exclusion is gone either way.
+    restore_pairing_code_capture(&app, &state);
     match result {
         Ok(response) => {
             emit_revision(&app, response.revision());
@@ -1304,6 +1306,26 @@ fn set_pairing_code_capture(app: &AppHandle, protected: bool) {
     let _ = (app, protected);
 }
 
+/// L10: after the shown code is gone, restore the standing privacy cover. On a phone it is
+/// the app-password setting (`mirror_privacy_cover(status.password_set())`); the desktop
+/// capture exclusion is off because nothing else uses it.
+pub(crate) fn restore_pairing_code_capture(app: &AppHandle, state: &DesktopState) {
+    #[cfg(any(windows, target_os = "macos"))]
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_content_protected(false);
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let covered = state
+            .app_lock_status()
+            .is_ok_and(|status| status.password_set());
+        #[cfg(target_os = "android")]
+        crate::android_background::secure_window(covered);
+        #[cfg(target_os = "ios")]
+        crate::mirror_privacy_cover(covered);
+    }
+    let _ = (app, state);
+}
 #[tauri::command]
 pub async fn show_pairing_code(
     app: AppHandle,
@@ -1316,14 +1338,10 @@ pub async fn show_pairing_code(
     set_pairing_code_capture(&app, true);
     let task_app = app.clone();
     let task = tokio::spawn(async move {
-        let claimed = handle.claimed().await;
-        match claimed {
+        match handle.claimed().await {
             Ok(claimed) => {
                 let state = task_app.state::<DesktopState>();
-                set_pairing_code_capture(
-                    &task_app,
-                    state.app_lock_status().is_ok_and(|status| status.locked()),
-                );
+                restore_pairing_code_capture(&task_app, &state);
                 if let Some(revision) = state.note_pairing_invitation_claimed(session_id) {
                     emit_revision(&task_app, revision);
                 }
@@ -1342,10 +1360,7 @@ pub async fn show_pairing_code(
                 {
                     emit_revision(&task_app, revision);
                 }
-                set_pairing_code_capture(
-                    &task_app,
-                    state.app_lock_status().is_ok_and(|status| status.locked()),
-                );
+                restore_pairing_code_capture(&task_app, &state);
             }
             Err(end) => {
                 let state = task_app.state::<DesktopState>();
@@ -1355,10 +1370,7 @@ pub async fn show_pairing_code(
                 ) {
                     emit_revision(&task_app, revision);
                 }
-                set_pairing_code_capture(
-                    &task_app,
-                    state.app_lock_status().is_ok_and(|status| status.locked()),
-                );
+                restore_pairing_code_capture(&task_app, &state);
             }
         }
     });
@@ -1378,10 +1390,7 @@ pub async fn cancel_pairing_code(
     let snapshot = state
         .cancel_pairing_invitation(session_id)
         .map_err(CommandError::from)?;
-    set_pairing_code_capture(
-        &app,
-        state.app_lock_status().is_ok_and(|status| status.locked()),
-    );
+    restore_pairing_code_capture(&app, &state);
     emit_revision(&app, snapshot.revision());
     Ok(snapshot)
 }
