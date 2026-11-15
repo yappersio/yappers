@@ -257,10 +257,11 @@ export function createRegressionFixture({ prefix, executable, chromium, log }) {
         ? value.account.pairing
         : null;
     }, "joiner pairing did not start");
-    await invoke(owner, "approve_pairing", { pairingCode: pairing.pairing_code });
-    // T49 adds four comparison words to every pairing. Answer them when the
-    // build has the command, so this helper works before and after that merge.
-    if (await commandExists(owner, "answer_pairing_words")) {
+    // T49 adds four comparison words to every pairing. The approval call waits
+    // for them, so answer them while it is in flight.
+    const wordsSupported = await commandExists(owner, "answer_pairing_words");
+    const approving = invoke(owner, "approve_pairing", { pairingCode: pairing.pairing_code });
+    if (wordsSupported) {
       const comparison = await wait(async () => {
         const [ownerValue, joinerValue] = await Promise.all([snapshot(owner), snapshot(joiner)]);
         const prompt = ownerValue.account.pairingApproval ??
@@ -279,6 +280,7 @@ export function createRegressionFixture({ prefix, executable, chromium, log }) {
         matches: true,
       });
     }
+    await approving;
     const ready = await wait(async () => {
       const value = await snapshot(joiner);
       return value.account.state === "ready" ? value.account : null;
