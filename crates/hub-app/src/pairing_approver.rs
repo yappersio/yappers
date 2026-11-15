@@ -49,7 +49,7 @@ impl PairingApproverServer {
             if hub_net::wait_until_reachable_or_last_resort(
                 node.endpoint(),
                 mode,
-                crate::pairing_joiner::pairing_relay_wait(mode),
+                crate::pairing_address::pairing_relay_wait(mode),
                 &hub_net::last_resort_relay_map(),
             )
             .await
@@ -176,17 +176,60 @@ impl PairingApproverServer {
                 }
             };
             let authorizing_app = Arc::clone(&app);
-            let (authorized, root) = tokio::task::spawn_blocking(move || {
+            #[cfg(test)]
+            let test_session_id = transcript.offer.session_id;
+            let joined = tokio::task::spawn_blocking(move || {
+                #[cfg(test)]
+                if peek_authorization_failure_for_test(test_session_id)
+                    == Some(ApproverAuthorizationFailure::Authorize)
+                {
+                    let _ = take_authorization_failure_for_test(test_session_id);
+                    return Err(PairingApproverError::Approval(Box::new(
+                        PairingApprovalError::Expired,
+                    )));
+                }
                 let approval = authorizing_app.pairing_approval();
                 let (authorized, root) =
                     approval.authorize_with_root(root, prepared_authorization)?;
+                #[cfg(test)]
+                match take_authorization_failure_for_test(test_session_id) {
+                    Some(ApproverAuthorizationFailure::Activation) => {
+                        return Err(PairingApproverError::AccountNotInitialized);
+                    }
+                    Some(ApproverAuthorizationFailure::Panic) => {
+                        panic!("pairing approval blocking task panic after authorization");
+                    }
+                    Some(ApproverAuthorizationFailure::Authorize) | None => {}
+                }
                 authorizing_app
                     .activate_local_account()?
                     .ok_or(PairingApproverError::AccountNotInitialized)?;
                 Ok::<_, PairingApproverError>((authorized, root))
             })
-            .await
-            .map_err(|_| PairingApproverError::BlockingTask)??;
+            .await;
+            // The comparison is over even when this approval cannot go on: close code 3 ends
+            // the joiner instead of leaving it to wait out its bootstrap window.
+            let (authorized, root) = match joined {
+                Ok(Ok(value)) => value,
+                Ok(Err(error)) => {
+                    crate::account_pairing_approval::end_joiner_comparison(
+                        node.endpoint(),
+                        destination.clone(),
+                        &transcript,
+                    )
+                    .await;
+                    return Err(error);
+                }
+                Err(_) => {
+                    crate::account_pairing_approval::end_joiner_comparison(
+                        node.endpoint(),
+                        destination.clone(),
+                        &transcript,
+                    )
+                    .await;
+                    return Err(PairingApproverError::BlockingTask);
+                }
+            };
             Ok::<_, PairingApproverError>((destination, authorized, root))
         };
         let (destination, authorized, root) = match authorizing.await {
@@ -204,56 +247,45 @@ impl PairingApproverServer {
         {
             Ok(prepared) => prepared,
             Err(error) => {
-                let error =
-                    withdraw_after_pairing_error(&app, root, &authorized, error.into()).await;
-                node.shutdown().await;
-                return Err(error);
+                return match withdraw_after_pairing_error(
+                    &app,
+                    root,
+                    &authorized,
+                    error.into(),
+                )
+                .await
+                {
+                    Ok(report) => {
+                        let authorized_manifest = authorized.manifest().clone();
+                        let (_, device, endpoint) = node.into_runtime_parts();
+                        let router = build_pairing_approver_router(
+                            &app,
+                            device,
+                            endpoint,
+                            authorized_manifest,
+                            authorized.account_id(),
+                        )
+                        .await?;
+                        Ok(Self { router, report })
+                    }
+                    Err(error) => {
+                        node.shutdown().await;
+                        Err(error)
+                    }
+                };
             }
         };
 
         let authorized_manifest = authorized.manifest().clone();
         let (_, device, endpoint) = node.into_runtime_parts();
-        let closing = endpoint.clone();
-        let router = (|| {
-            let catalog = DeviceCatalogIngress::new_with_manifest(
-                Arc::clone(&app),
-                Arc::clone(&device),
-                authorized_manifest.clone(),
-            )
-            .map_err(|error| PairingApproverError::DeviceCatalog(Box::new(error)))?;
-            let peer_governance = PeerGovernanceIngress::new_with_manifest(
-                Arc::clone(&app),
-                Arc::clone(&device),
-                authorized_manifest,
-            )?;
-            let router = HubRouterBuilder::new(endpoint)
-                .accept_handler(
-                    HubProtocol::DeviceCatalog,
-                    DeviceCatalogHandler::new(catalog),
-                )?
-                .accept_handler(
-                    HubProtocol::DeviceSync,
-                    DeviceSyncHandler::new(
-                        Arc::clone(&app),
-                        device,
-                        DeviceSyncRuntimeConfig::production(),
-                    )
-                    .with_local_diagnostics(authorized.account_id()),
-                )?
-                .accept_handler(
-                    HubProtocol::PeerGovernance,
-                    PeerGovernanceHandler::new(peer_governance),
-                )?
-                .spawn()?;
-            Ok::<_, PairingApproverError>(router)
-        })();
-        let router = match router {
-            Ok(router) => router,
-            Err(error) => {
-                closing.close().await;
-                return Err(error);
-            }
-        };
+        let router = build_pairing_approver_router(
+            &app,
+            device,
+            endpoint,
+            authorized_manifest,
+            authorized.account_id(),
+        )
+        .await?;
         let report_result = app
             .pairing_approval()
             .send_bootstrap_retrying(
@@ -274,9 +306,13 @@ impl PairingApproverServer {
         let report = match report_result {
             Ok(report) => report,
             Err(error) => {
-                let error = withdraw_after_pairing_error(&app, root, &authorized, error).await;
-                let _ = router.shutdown().await;
-                return Err(error);
+                return match withdraw_after_pairing_error(&app, root, &authorized, error).await {
+                    Ok(report) => Ok(Self { router, report }),
+                    Err(error) => {
+                        let _ = router.shutdown().await;
+                        Err(error)
+                    }
+                };
             }
         };
         root.lock();
@@ -311,22 +347,76 @@ impl fmt::Debug for PairingApproverServer {
     }
 }
 
+async fn build_pairing_approver_router(
+    app: &Arc<HubApp>,
+    device: Arc<hub_crypto::DeviceKeyBundle>,
+    endpoint: hub_net::IrohEndpoint,
+    authorized_manifest: hub_core::manifest::DeviceManifest,
+    account_id: hub_core::ids::AccountId,
+) -> Result<HubRouter, PairingApproverError> {
+    let closing = endpoint.clone();
+    let router = (|| {
+        let catalog = DeviceCatalogIngress::new_with_manifest(
+            Arc::clone(app),
+            Arc::clone(&device),
+            authorized_manifest.clone(),
+        )
+        .map_err(|error| PairingApproverError::DeviceCatalog(Box::new(error)))?;
+        let peer_governance = PeerGovernanceIngress::new_with_manifest(
+            Arc::clone(app),
+            Arc::clone(&device),
+            authorized_manifest,
+        )?;
+        let router = HubRouterBuilder::new(endpoint)
+            .accept_handler(
+                HubProtocol::DeviceCatalog,
+                DeviceCatalogHandler::new(catalog),
+            )?
+            .accept_handler(
+                HubProtocol::DeviceSync,
+                DeviceSyncHandler::new(
+                    Arc::clone(app),
+                    device,
+                    DeviceSyncRuntimeConfig::production(),
+                )
+                .with_local_diagnostics(account_id),
+            )?
+            .accept_handler(
+                HubProtocol::PeerGovernance,
+                PeerGovernanceHandler::new(peer_governance),
+            )?
+            .spawn()?;
+        Ok::<_, PairingApproverError>(router)
+    })();
+    match router {
+        Ok(router) => Ok(router),
+        Err(error) => {
+            closing.close().await;
+            Err(error)
+        }
+    }
+}
+
 async fn withdraw_after_pairing_error(
     app: &HubApp,
     root: hub_crypto::RootVaultSession,
     authorized: &AuthorizedPairingDevice,
     pairing: PairingApproverError,
-) -> PairingApproverError {
+) -> Result<PairingBootstrapReport, PairingApproverError> {
     match app
         .pairing_approval()
         .withdraw_abandoned_pairing(root, authorized)
         .await
     {
-        Ok(()) => pairing,
-        Err(withdrawal) => PairingApproverError::PairingAndWithdrawal {
+        Ok(crate::pairing_approval::AbandonedPairingWithdrawal::Activated) => Ok(authorized.bootstrap_report()),
+        Ok(
+            crate::pairing_approval::AbandonedPairingWithdrawal::Withdrawn
+            | crate::pairing_approval::AbandonedPairingWithdrawal::AlreadyRevoked,
+        ) => Err(pairing),
+        Err(withdrawal) => Err(PairingApproverError::PairingAndWithdrawal {
             pairing: Box::new(pairing),
             withdrawal: Box::new(withdrawal),
-        },
+        }),
     }
 }
 
@@ -402,5 +492,137 @@ impl From<PairingClientError> for PairingApproverError {
             }
             error => Self::PairingClient(error),
         }
+    }
+}
+
+/// Test-only failure injected into the standalone approver's locked authorization task.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ApproverAuthorizationFailure {
+    Authorize,
+    Activation,
+    Panic,
+}
+
+#[cfg(test)]
+pub(crate) fn fail_approver_authorization_for_test(
+    session_id: hub_core::ids::PairingSessionId,
+    failure: ApproverAuthorizationFailure,
+) {
+    failed_approver_authorizations()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(session_id, failure);
+}
+
+#[cfg(test)]
+fn take_authorization_failure_for_test(
+    session_id: hub_core::ids::PairingSessionId,
+) -> Option<ApproverAuthorizationFailure> {
+    failed_approver_authorizations()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&session_id)
+}
+
+#[cfg(test)]
+fn peek_authorization_failure_for_test(
+    session_id: hub_core::ids::PairingSessionId,
+) -> Option<ApproverAuthorizationFailure> {
+    failed_approver_authorizations()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&session_id)
+        .copied()
+}
+
+#[cfg(test)]
+fn failed_approver_authorizations() -> &'static std::sync::Mutex<
+    std::collections::BTreeMap<
+        hub_core::ids::PairingSessionId,
+        ApproverAuthorizationFailure,
+    >,
+> {
+    static FAILED: std::sync::OnceLock<
+        std::sync::Mutex<
+            std::collections::BTreeMap<
+                hub_core::ids::PairingSessionId,
+                ApproverAuthorizationFailure,
+            >,
+        >,
+    > = std::sync::OnceLock::new();
+    FAILED.get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use crate::{
+        DevicePairingError, HubApp, InitialVaultProtector, PairingComparisonDecision,
+        PendingDevicePairing,
+    };
+
+    const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
+        abandon abandon abandon about";
+
+    /// The standalone approver must close with code 3 on each failure after the comparison:
+    /// the joiner ends instead of waiting out its bootstrap window.
+    async fn failed_approval_closes_the_joiner(failure: ApproverAuthorizationFailure) {
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            let approver_directory = tempfile::tempdir().unwrap();
+            let approver = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());
+            approver
+                .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
+                .unwrap();
+            let joiner_directory = tempfile::tempdir().unwrap();
+            let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
+            let pending = PendingDevicePairing::start(
+                Arc::clone(&joiner),
+                EndpointMode::LocalOnly,
+                &RelayChoice::Default,
+            )
+            .await
+            .unwrap();
+            let qr = hub_core::pairing_code::decode_pairing_qr(pending.pairing_code().expect("forward pairing code")).unwrap();
+            fail_approver_authorization_for_test(qr.offer.session_id, failure);
+            let joiner_task = tokio::spawn(pending.complete_with_match_for_test());
+            let gate = crate::pairing_comparison::testing::RecordingGate::new(vec![
+                PairingComparisonDecision::Match,
+            ]);
+            let approved = PairingApproverServer::approve(
+                Arc::clone(&approver),
+                &qr,
+                EndpointMode::LocalOnly,
+                &RelayChoice::Default,
+                &gate,
+            )
+            .await;
+            assert!(approved.is_err(), "the injected failure must fail the approval");
+            let joined = tokio::time::timeout(std::time::Duration::from_secs(10), joiner_task)
+                .await
+                .expect("the joiner must not wait out its bootstrap window")
+                .unwrap();
+            assert!(
+                matches!(joined, Err(DevicePairingError::ComparisonRejected)),
+                "the joiner must learn the comparison ended: {joined:?}"
+            );
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn authorize_failure_sends_the_comparison_ended_close() {
+        failed_approval_closes_the_joiner(ApproverAuthorizationFailure::Authorize).await;
+    }
+
+    #[tokio::test]
+    async fn activation_failure_sends_the_comparison_ended_close() {
+        failed_approval_closes_the_joiner(ApproverAuthorizationFailure::Activation).await;
+    }
+
+    #[tokio::test]
+    async fn blocking_task_failure_after_authorization_sends_the_comparison_ended_close() {
+        failed_approval_closes_the_joiner(ApproverAuthorizationFailure::Panic).await;
     }
 }

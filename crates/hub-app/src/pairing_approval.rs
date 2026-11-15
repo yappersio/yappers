@@ -173,6 +173,8 @@ impl PairingGovernanceProvider for CurrentPairingGovernanceProvider<'_, '_> {
 /// Runs the comparison exchange with `gate` and then asks the joiner for its authorization
 /// proposal. This is the product path for a caller that finished C1 and keeps the remaining
 /// approval steps itself; the confirmed comparison never leaves the crate.
+///
+/// Only integration fixtures use this bridge; product code runs the three approval steps.
 pub async fn request_pairing_authorization(
     app: &Arc<HubApp>,
     endpoint: &IrohEndpoint,
@@ -192,9 +194,22 @@ pub async fn request_pairing_authorization(
         gate,
     )
     .await?;
-    app.pairing_approval()
-        .request_authorization(confirmed, endpoint, destination, transcript)
+    match app
+        .pairing_approval()
+        .request_authorization(confirmed, endpoint, destination.clone(), transcript.clone())
         .await
+    {
+        Ok(received) => Ok(received),
+        Err(error) => {
+            crate::account_pairing_approval::end_joiner_comparison(
+                endpoint,
+                destination,
+                &transcript,
+            )
+            .await;
+            Err(error)
+        }
+    }
 }
 
 impl<'app> PairingApprovalUseCases<'app> {
@@ -344,17 +359,22 @@ impl<'app> PairingApprovalUseCases<'app> {
         &self,
         root: RootVaultSession,
         authorized: &AuthorizedPairingDevice,
-    ) -> Result<(), PairingApprovalError> {
-        if !authorized.created() {
-            root.lock();
-            return Ok(());
-        }
+    ) -> Result<AbandonedPairingWithdrawal, PairingApprovalError> {
         let account_id = authorized.account_id();
         let device_id = authorized.device_id();
         let device_generation = authorized.device_generation();
-        if !authorized_pending(self.app.store(), account_id, device_id, device_generation)? {
+        let state = pairing_generation_state(self.app.store(), account_id, device_id, device_generation)?;
+        // DEV-03: the joiner's activation through pairing recovery may have won before the
+        // bootstrap failure: the device is then active and this approval is a success.
+        if state == PairingGenerationState::Active {
             root.lock();
-            return Ok(());
+            return Ok(AbandonedPairingWithdrawal::Activated);
+        }
+        // This call added nothing (the offer was already authorized) and the generation is not
+        // active: there is nothing it may withdraw.
+        if !authorized.created() || state == PairingGenerationState::Revoked {
+            root.lock();
+            return Ok(AbandonedPairingWithdrawal::AlreadyRevoked);
         }
         let prepared = self
             .app
@@ -362,18 +382,27 @@ impl<'app> PairingApprovalUseCases<'app> {
             .prepare_revoke(device_id, device_generation)
             .map_err(PairingApprovalError::Withdraw)?;
         match self.app.devices().commit_revoke(root, prepared) {
-            Ok(_) => Ok(()),
+            Ok(_) => Ok(AbandonedPairingWithdrawal::Withdrawn),
             // The joiner's activation committed while the removal was prepared: it completed
             // the handover and the removal no longer applies.
-            Err(crate::DeviceManagementError::StaleRevokeCeremony)
-                if !authorized_pending(
+            Err(crate::DeviceManagementError::StaleRevokeCeremony) => {
+                let state = pairing_generation_state(
                     self.app.store(),
                     account_id,
                     device_id,
                     device_generation,
-                )? =>
-            {
-                Ok(())
+                )?;
+                match state {
+                    PairingGenerationState::Active => Ok(AbandonedPairingWithdrawal::Activated),
+                    PairingGenerationState::Revoked => {
+                        Ok(AbandonedPairingWithdrawal::AlreadyRevoked)
+                    }
+                    PairingGenerationState::Pending => {
+                        Err(PairingApprovalError::Withdraw(
+                            crate::DeviceManagementError::StaleRevokeCeremony,
+                        ))
+                    }
+                }
             }
             Err(error) => Err(PairingApprovalError::Withdraw(error)),
         }
@@ -445,8 +474,11 @@ impl<'app> PairingApprovalUseCases<'app> {
     ) -> Result<PairingBootstrapReport, PairingApprovalError> {
         let source = &prepared.source;
         #[cfg(test)]
-        if take_failed_bootstrap_for_test(source.transcript().offer.session_id) {
-            return Err(PairingClientError::BootstrapBundleMismatch.into());
+        {
+            wait_for_held_bootstrap_for_test(source.transcript().offer.session_id).await;
+            if take_failed_bootstrap_for_test(source.transcript().offer.session_id) {
+                return Err(PairingClientError::BootstrapBundleMismatch.into());
+            }
         }
         let bundle = source.bundle();
         let manifest = source.manifest()?;
@@ -518,6 +550,18 @@ impl AuthorizedPairingDevice {
         self.authorization.manifest()
     }
 
+    /// The normal approval report this authorization would have produced, without a bootstrap.
+    #[must_use]
+    pub(crate) fn bootstrap_report(&self) -> PairingBootstrapReport {
+        PairingBootstrapReport {
+            account_id: self.account_id(),
+            manifest_id: self.manifest().manifest_id,
+            device_id: self.device_id(),
+            device_generation: self.device_generation(),
+            authorization_operation_id: self.authorization.operation().unsigned.governance_op_id,
+        }
+    }
+
     /// Whether this ceremony added the pending authorization, rather than finding it.
     #[must_use]
     pub(crate) const fn created(&self) -> bool {
@@ -532,6 +576,12 @@ impl AuthorizedPairingDevice {
     #[must_use]
     pub const fn device_id(&self) -> DeviceId {
         self.transcript.offer.initiator_device_id
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn device_session_id(&self) -> hub_core::ids::PairingSessionId {
+        self.transcript.offer.session_id
     }
 
     #[must_use]
@@ -586,34 +636,128 @@ impl fmt::Debug for PreparedPairingBootstrapDelivery {
     }
 }
 
-/// Whether the exact device generation is still a pending authorization: not activated by the
-/// joiner and not yet revoked by an abandoned-approval rollback.
-fn authorized_pending(
+/// What an abandoned-approval withdrawal found and did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AbandonedPairingWithdrawal {
+    /// The generation was still pending and its authorization was revoked.
+    Withdrawn,
+    /// The joiner's activation won: the generation is active and the approval is a success.
+    Activated,
+    /// No pending generation of this call remained (already revoked, never created here).
+    AlreadyRevoked,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PairingGenerationState {
+    Pending,
+    Active,
+    Revoked,
+}
+
+/// The current state of one exact device generation in the account's governance.
+fn pairing_generation_state(
     store: &hub_store::Store,
     account_id: AccountId,
     device_id: DeviceId,
     device_generation: u32,
-) -> Result<bool, PairingApprovalError> {
+) -> Result<PairingGenerationState, PairingApprovalError> {
     let governance = load_current_governance(store, account_id)?;
-    Ok(governance
-        .complete()
-        .reduction()
-        .devices
-        .iter()
-        .find(|device| device.device_id == device_id)
-        .and_then(|device| {
-            device
-                .generations
-                .iter()
-                .find(|generation| generation.device_generation == device_generation)
-        })
-        .is_some_and(|generation| generation.pending && !generation.active))
+    Ok(
+        match governance
+            .complete()
+            .reduction()
+            .devices
+            .iter()
+            .find(|device| device.device_id == device_id)
+            .and_then(|device| {
+                device
+                    .generations
+                    .iter()
+                    .find(|generation| generation.device_generation == device_generation)
+            }) {
+            Some(generation) if generation.active => PairingGenerationState::Active,
+            Some(generation) if generation.pending => PairingGenerationState::Pending,
+            _ => PairingGenerationState::Revoked,
+        },
+    )
 }
 
 /// Test-only failpoint: the next bootstrap for `session_id` fails before it dials the joiner.
 #[cfg(test)]
 pub(crate) fn fail_bootstrap_for_test(session_id: hub_core::ids::PairingSessionId) {
     fail_bootstrap_after_for_test(session_id, || {});
+}
+
+/// Test-only failpoint: the bootstrap for `session_id` waits until the test releases it, then
+/// fails. The wait is async, so the joiner's own recovery can run first.
+#[cfg(test)]
+pub(crate) fn hold_bootstrap_for_test(
+    session_id: hub_core::ids::PairingSessionId,
+) -> tokio::sync::oneshot::Sender<()> {
+    let (release, hold) = tokio::sync::oneshot::channel();
+    held_bootstraps()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push((session_id, hold));
+    release
+}
+
+#[cfg(test)]
+async fn wait_for_held_bootstrap_for_test(session_id: hub_core::ids::PairingSessionId) {
+    let hold = {
+        let mut held = held_bootstraps()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        held.iter()
+            .position(|(session, _)| *session == session_id)
+            .map(|index| held.remove(index).1)
+    };
+    if let Some(hold) = hold {
+        let _ = hold.await;
+    }
+}
+
+#[cfg(test)]
+type HeldBootstrap = (
+    hub_core::ids::PairingSessionId,
+    tokio::sync::oneshot::Receiver<()>,
+);
+
+#[cfg(test)]
+fn held_bootstraps() -> &'static std::sync::Mutex<Vec<HeldBootstrap>> {
+    static HELD: std::sync::OnceLock<std::sync::Mutex<Vec<HeldBootstrap>>> =
+        std::sync::OnceLock::new();
+    HELD.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+/// Test-only failpoint: the authorization/activation blocking task panics after the
+/// authorization commit, before the bootstrap is prepared.
+#[cfg(test)]
+pub(crate) fn fail_activation_after_authorization_for_test(
+    session_id: hub_core::ids::PairingSessionId,
+) {
+    failed_activations()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(session_id);
+}
+
+#[cfg(test)]
+pub(crate) fn take_failed_activation_for_test(
+    session_id: hub_core::ids::PairingSessionId,
+) -> bool {
+    failed_activations()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&session_id)
+}
+
+#[cfg(test)]
+fn failed_activations() -> &'static std::sync::Mutex<std::collections::BTreeSet<hub_core::ids::PairingSessionId>> {
+    static FAILED: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::BTreeSet<hub_core::ids::PairingSessionId>>,
+    > = std::sync::OnceLock::new();
+    FAILED.get_or_init(|| std::sync::Mutex::new(std::collections::BTreeSet::new()))
 }
 
 /// Test-only failpoint with a step that runs first, for state that must change between
