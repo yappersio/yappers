@@ -300,9 +300,6 @@ impl VoiceStateUnsigned {
         if leaving && self.flags.known() != VoiceStateFlags::LEAVING {
             return Err(VoiceStateShapeError::LeavingWithMediaFlags);
         }
-        if leaving && self.ext.tracks.is_some_and(|tracks| !tracks.is_empty()) {
-            return Err(VoiceStateShapeError::LeavingWithMediaFlags);
-        }
         if self.created_at_ms == 0 {
             return Err(VoiceStateShapeError::ZeroCreatedAt);
         }
@@ -437,7 +434,7 @@ pub enum VoiceStateShapeError {
     ZeroJoinId,
     #[error("voice state sequence must start at 1")]
     ZeroSequence,
-    #[error("a leaving voice state carries no mute, deafen or track flag")]
+    #[error("a leaving voice state carries no mute or deafen flag")]
     LeavingWithMediaFlags,
     #[error("voice state creation time must be nonzero")]
     ZeroCreatedAt,

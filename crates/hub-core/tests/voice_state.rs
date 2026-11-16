@@ -393,7 +393,7 @@ fn voice_state_ext_round_trips_and_a_bare_state_reads_capacity_as_zero() {
 }
 
 #[test]
-fn leaving_state_carries_no_mute_deafen_or_track_flag() {
+fn leaving_state_carries_no_mute_or_deafen_flag_and_ignores_its_tracks() {
     with_flags(VoiceStateFlags::LEAVING)
         .validate_shape()
         .unwrap();
@@ -415,10 +415,14 @@ fn leaving_state_carries_no_mute_deafen_or_track_flag() {
             Err(VoiceStateShapeError::LeavingWithMediaFlags)
         );
     }
+    // Tracks are an even, ignorable field: a leaving state that names them
+    // stays a valid leave, also when a bit is one this build does not know.
     for tracks in [
         PublishedTracks::CAMERA,
         PublishedTracks::SCREEN,
         PublishedTracks::SCREEN | PublishedTracks::SCREEN_SOUND,
+        PublishedTracks::from_bits(1 << 5),
+        PublishedTracks::from_bits(u32::MAX),
     ] {
         assert_eq!(
             VoiceStateUnsigned {
@@ -426,7 +430,7 @@ fn leaving_state_carries_no_mute_deafen_or_track_flag() {
                 ..with_tracks(tracks)
             }
             .validate_shape(),
-            Err(VoiceStateShapeError::LeavingWithMediaFlags),
+            Ok(()),
             "{tracks:?}"
         );
     }
