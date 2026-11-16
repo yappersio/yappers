@@ -157,4 +157,97 @@ mod tests {
         let active = host.active().unwrap();
         assert!(std::ptr::eq(&*active, &*installed));
     }
+
+    /// The scan is text, so it also covers the mobile files this PC cannot compile.
+    #[test]
+    fn no_command_or_lookup_bypasses_the_host() {
+        // `account_host.rs` owns the old type's name in the docs and the extractor.
+        const ALLOWED: [&str; 1] = ["account_host.rs"];
+        let source_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut bypasses = Vec::new();
+        for path in rust_sources(&source_root) {
+            if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| ALLOWED.contains(&name))
+            {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let name = path.strip_prefix(&source_root).unwrap_or(&path);
+            for (index, line) in text.lines().enumerate() {
+                let manages_state = matches!(
+                    name.file_name().and_then(|file| file.to_str()),
+                    Some("lib.rs" | "startup_recovery.rs")
+                ) && manages_a_state_value(line);
+                if state_parameter(line) || state_lookup(line) || manages_state {
+                    bypasses.push(format!("{}:{}: {}", name.display(), index + 1, line.trim()));
+                }
+            }
+        }
+        assert!(
+            bypasses.is_empty(),
+            "commands or lookups bypass the account host:\n{}",
+            bypasses.join("\n")
+        );
+    }
+
+    fn rust_sources(directory: &Path) -> Vec<std::path::PathBuf> {
+        let mut sources = Vec::new();
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources.extend(rust_sources(&path));
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                sources.push(path);
+            }
+        }
+        sources.sort();
+        sources
+    }
+
+    fn state_parameter(line: &str) -> bool {
+        let mut rest = line;
+        while let Some(start) = rest.find("State<") {
+            let after = &rest[start + "State<".len()..];
+            if after.starts_with('\'')
+                && let Some(end) = after.find('>')
+                && let Some((_, kind)) = after[..end].split_once(',')
+                && kind.trim().ends_with("DesktopState")
+            {
+                return true;
+            }
+            rest = &rest[start + 1..];
+        }
+        false
+    }
+
+    fn state_lookup(line: &str) -> bool {
+        let mut rest = line;
+        while let Some(start) = rest.find("state::<") {
+            let after = &rest[start + "state::<".len()..];
+            if let Some(end) = after.find('>')
+                && after[..end].trim().ends_with("DesktopState")
+            {
+                return true;
+            }
+            rest = &rest[start + 1..];
+        }
+        false
+    }
+
+    fn manages_a_state_value(line: &str) -> bool {
+        let mut rest = line;
+        while let Some(start) = rest.find(".manage(") {
+            let after = rest[start + ".manage(".len()..].trim_start();
+            if let Some(tail) = after.strip_prefix("state")
+                && !tail
+                    .starts_with(|character: char| character.is_alphanumeric() || character == '_')
+            {
+                return true;
+            }
+            rest = &rest[start + 1..];
+        }
+        false
+    }
 }
