@@ -7737,14 +7737,15 @@ pub(super) fn require_content(
 
 /// Whether `lane`'s chain holds an `OPENED` (design section 3.6): one point read.
 /// The anchor `lane`'s operations are written under from its last recorded
-/// `ANCHORED` on (P-SPACE-AUTHZ), with when that operation was created;
-/// `None` before its first. One read of the chain's last anchor row.
+/// `ANCHORED` on (P-SPACE-AUTHZ), with its position, and when that operation
+/// was created; `None` before its first. One read of the chain's last anchor
+/// row.
 pub(super) fn lane_anchor_at(
     store: &Store,
     room_id: RoomId,
     lane: LaneChainId,
     seq: u64,
-) -> Result<Option<(RoomScopedAnchor, u64)>, ScopedRoomError> {
+) -> Result<Option<(u64, RoomScopedAnchor, u64)>, ScopedRoomError> {
     let chain = IndexChain::of(room_id, lane)?;
     let (start, end) = chain.positions(0, seq);
     let Some((key, value)) = store
@@ -7753,9 +7754,10 @@ pub(super) fn lane_anchor_at(
     else {
         return Ok(None);
     };
-    let (_, operation_id) = position_of(&key)?;
+    let (anchor_seq, operation_id) = position_of(&key)?;
     let created_at_ms = history_position_time(store, operation_id)?.ok_or_else(corrupt)?;
     Ok(Some((
+        anchor_seq,
         decode_canonical_body::<RoomScopedAnchor>(&value)?,
         created_at_ms,
     )))
@@ -7829,7 +7831,8 @@ pub(super) fn revision_anchor(
     let row = IndexBatch::new(app, room)
         .content(revision)?
         .ok_or(ScopedRoomError::Pending { missing: 1 })?;
-    lane_anchor_at(app.store(), room, row.chain.lane, row.seq)
+    Ok(lane_anchor_at(app.store(), room, row.chain.lane, row.seq)?
+        .map(|(_, anchor, created_at_ms)| (anchor, created_at_ms)))
 }
 
 pub(super) fn lane_open(
