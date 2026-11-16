@@ -741,8 +741,15 @@ fn sweep_jitter() -> Duration {
 /// SEC-1: when this watcher next pays `room_id`'s owed rotations, and the
 /// due time it passes then: the room's earliest row, or `None` when it owes
 /// none. A row still due after a pass waits for the watcher's ordinary sweep
-/// interval rather than retrying in a loop of its own.
-fn next_owed_wake(app: &Arc<HubApp>, room_id: RoomId, after_pay: bool) -> (Option<Instant>, u64) {
+/// interval rather than retrying in a loop of its own (`after_pay`), and
+/// `current`, a wake already set, is never pulled earlier for a row that is
+/// already due.
+fn next_owed_wake(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    after_pay: bool,
+    current: Option<Instant>,
+) -> (Option<Instant>, u64) {
     let due_at_ms = match app.store().room_scoped_owed_rotation_earliest(room_id) {
         Ok(Some(due_at_ms)) => due_at_ms,
         Ok(None) => return (None, 0),
@@ -759,10 +766,15 @@ fn next_owed_wake(app: &Arc<HubApp>, room_id: RoomId, after_pay: bool) -> (Optio
         wait_ms = u64::try_from((SCOPED_SYNC_ANTI_ENTROPY_INTERVAL + sweep_jitter()).as_millis())
             .unwrap_or(u64::MAX);
     }
-    (
-        Some(Instant::now() + Duration::from_millis(wait_ms)),
-        due_at_ms,
-    )
+    let candidate = Instant::now() + Duration::from_millis(wait_ms);
+    let at = if after_pay {
+        Some(candidate)
+    } else if wait_ms == 0 {
+        current.or(Some(candidate))
+    } else {
+        Some(current.map_or(candidate, |current| current.min(candidate)))
+    };
+    (at, due_at_ms)
 }
 
 /// A uniformly random number below `bound`, from OS entropy; zero should
@@ -915,7 +927,7 @@ async fn watch_room(
                         tracing::warn!(?error, "scoped sweep: an owed rotation task failed");
                     }
                 }
-                (owed_at, owed_due_ms) = next_owed_wake(&app, room_id, true);
+                (owed_at, owed_due_ms) = next_owed_wake(&app, room_id, true, owed_at);
             }
             () = tokio::time::sleep_until(notice_at.unwrap_or_else(Instant::now)),
                 if notice_at.is_some() =>
@@ -1047,6 +1059,14 @@ async fn watch_room(
             }
             received = admissions.recv() => {
                 source_retry = true;
+                let authored = matches!(
+                    &received,
+                    Ok(admission)
+                        if admission.operations.iter().any(|live| {
+                            live.path == ScopedAdmissionPath::Broadcast
+                        })
+                );
+                let lagged = matches!(received, Err(RecvError::Lagged(_)));
                 if let Ok(admission) = &received {
                     attest_checkpoints(&app, &device, room_id, admission);
                     let sealed = own.map_or_else(BTreeSet::new, |own| {
@@ -1091,9 +1111,14 @@ async fn watch_room(
                 if let Some((target, floor_ms, trigger)) = asked {
                     due = Some(join_due(due.take(), target, floor_ms, trigger));
                 }
-                // SEC-1: a loss in this batch may have recorded a rotation it
-                // skipped, which this watcher now knows to pay.
-                (owed_at, owed_due_ms) = next_owed_wake(&app, room_id, false);
+                // SEC-1: only this device's own loss batch can have recorded a
+                // rotation it skipped; a chat message or another device's
+                // batch must not re-read the table. A lagged broadcast may
+                // have hidden one.
+                if authored || lagged {
+                    (owed_at, owed_due_ms) =
+                        next_owed_wake(&app, room_id, false, owed_at);
+                }
             }
         }
         if super::key_bundle::BUNDLE_ROTATIONS_ENABLED && source_retry {

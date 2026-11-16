@@ -647,6 +647,77 @@ async fn the_watcher_pays_a_row_due_in_sixty_seconds() {
     sweeps.shutdown().await;
 }
 
+/// SEC-1: a watcher starts before the loss, so the row exists only in the
+/// watcher's own running life: the authored loss batch re-arms it, and the
+/// next due row is paid. Without the re-arm the watcher sleeps for ever.
+#[tokio::test(start_paused = true)]
+async fn a_watcher_started_before_the_loss_pays_the_row_it_records() {
+    let owner = TestAccount::create("sec1-live-owner");
+    let bob = TestAccount::create("sec1-live-bob");
+    let carol = TestAccount::create("sec1-live-carol");
+    let dave = TestAccount::create("sec1-live-dave");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let room_id = space_with_members(&owner, &[&bob, &carol, &dave], 1_000);
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .expect("create a public channel");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), now_ms - 1_000)
+        .expect("the first kick rotates in its batch");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), now_ms)
+        .expect("the second kick records a row");
+    let before = current_epoch(&owner, room_id, channel);
+
+    let cancel = CancellationToken::new();
+    let mut sweeps = ScopedSweeps::new(cancel.clone());
+    sweeps.watch(&owner.app, &owner.shared_device(), [room_id]);
+    advance_until_watcher(|| {
+        current_epoch(&owner, room_id, channel) != before
+            && owner
+                .app
+                .store()
+                .room_scoped_owed_rotation_earliest(room_id)
+                .expect("read the owed rotation")
+                .is_none()
+    })
+    .await;
+    let paid = current_epoch(&owner, room_id, channel);
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, dave.account_id(), now_ms + 10)
+        .expect("a later loss inside the window records a new row");
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id)
+            .expect("read the owed rotation"),
+        Some(now_ms + 60_010)
+    );
+    advance_until_watcher(|| {
+        current_epoch(&owner, room_id, channel) != paid
+            && owner
+                .app
+                .store()
+                .room_scoped_owed_rotation_earliest(room_id)
+                .expect("read the owed rotation")
+                .is_none()
+    })
+    .await;
+
+    cancel.cancel();
+    sweeps.shutdown().await;
+}
+
 /// SEC-1: the pay itself rotates the exposed line and clears its row in the
 /// same write.
 #[test]
