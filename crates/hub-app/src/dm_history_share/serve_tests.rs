@@ -87,6 +87,24 @@ pub(super) struct TestDevice {
 }
 
 impl TestDevice {
+    /// Wraps an app that already holds its identity, as a restored device does.
+    pub(super) fn from_app(
+        app: Arc<HubApp>,
+        device: Arc<DeviceKeyBundle>,
+        endpoint: IrohEndpoint,
+    ) -> Self {
+        let identity = app.store().local_identity().unwrap().unwrap();
+        let route = signed_route(identity.account_id(), &device, &endpoint);
+        Self {
+            app,
+            device,
+            account: identity.account_id(),
+            endpoint,
+            _directory: tempfile::tempdir().unwrap(),
+            route,
+        }
+    }
+
     pub(super) fn endpoint_id(&self) -> IrohEndpointId {
         IrohEndpointId::from_bytes(*self.endpoint.id().as_bytes())
     }
@@ -298,6 +316,12 @@ pub(super) fn befriend_all_at(requester: &TestDevice, accepters: &[&TestDevice],
     for accepter in accepters {
         crate::friend_test_support::know_peer(&accepter.app, &requester.app);
     }
+    befriend_installed(requester, accepters, now);
+}
+
+/// [`befriend_all_at`] once both sides' cards and authority are installed, for an app that
+/// cannot publish its own discovery, such as a restored store.
+pub(super) fn befriend_installed(requester: &TestDevice, accepters: &[&TestDevice], now: u64) {
     let requested = requester
         .app
         .friend_authoring()

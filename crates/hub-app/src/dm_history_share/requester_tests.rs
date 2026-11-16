@@ -1452,3 +1452,139 @@ async fn an_offline_friend_is_dialed_on_the_backoff_schedule_not_once_per_event(
         "one dial on the first try, three wakes and the new grant"
     );
 }
+
+/// Spec test 21: after a real restore, a 30-day ask still passes `plan_grant` (the restored
+/// store reads its standing `CONTACT_ACCEPTED` with `load_event`) and the history returns.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restored_device_asks_thirty_days_and_receives_history() {
+    use hub_crypto::VaultPassword;
+    use hub_net::EndpointMode;
+
+    let fixture = crate::account_restore_tests::joined_friend_restore_fixture().await;
+    fixture.runtime.shutdown().await.unwrap();
+    let restored = Arc::clone(&fixture.restored);
+    let node = restored
+        .unlock_local_device_password(&VaultPassword::new("joined-local-handoff"), now_ms())
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let (_, device, endpoint) = node.into_runtime_parts();
+    let requester = TestDevice::from_app(Arc::clone(&restored), device, endpoint);
+    let friend = account(FRIEND_WORDS, &[95]).await.pop().unwrap();
+    // A restored device publishes its local mailbox authority before it can author a request;
+    // the fixture's restore stops at "mailbox unavailable", so that half is installed here.
+    let mnemonic = hub_crypto::AccountMnemonic::import(REQUESTER_WORDS).unwrap();
+    restored
+        .store()
+        .hub_cards()
+        .remove_account(requester.account)
+        .unwrap();
+    crate::friend_test_support::install_local(
+        &restored,
+        &mnemonic,
+        &requester.device,
+        requester.authority().operations(),
+    );
+    // The friend's card and request discovery install on the restored device; the restored
+    // device's own discovery is not available, so its card and authority install on the friend
+    // directly.
+    crate::friend_test_support::know_peer(&restored, &friend.app);
+    crate::friend_test_support::install_peer_authority(
+        &friend.app,
+        requester.account,
+        requester.authority().operations(),
+    );
+    crate::friend_test_support::install_peer_card(
+        &friend.app,
+        &requester.card(),
+        requester.authority().operations(),
+    );
+    super::serve_tests::befriend_installed(
+        &requester,
+        &[&friend],
+        now_ms().saturating_sub(8 * day()),
+    );
+    let base = now_ms();
+    archive_message_at(
+        &friend,
+        requester.account,
+        1,
+        base.saturating_sub(20 * day()),
+    );
+    archive_message_at(
+        &friend,
+        requester.account,
+        2,
+        base.saturating_sub(40 * day()),
+    );
+    let server = FriendServer::start(&friend);
+    let now = now_ms();
+    let row = super::ask(
+        &restored,
+        &requester.device,
+        requester.account,
+        friend.account,
+        30,
+        now,
+        &mut PatternEntropy(95),
+    )
+    .unwrap();
+    assert_eq!(row.days, 30);
+    let manifest = crate::delivery_retry::recipient_devices::current_manifest(
+        &restored,
+        requester.account,
+        friend.account,
+    )
+    .unwrap();
+    let grant = signed_grant_range(
+        &friend,
+        &requester,
+        row.request_id,
+        super::grant_since_ms(30, now),
+        now,
+    );
+    let plaintext = encode_canonical_body(&DmHistoryShareGrantPacket {
+        version: WireVersion::new(),
+        grant,
+        estimated_entries: 1,
+        ext: Default::default(),
+    })
+    .unwrap();
+    let outcome = super::plan_grant(
+        &restored,
+        requester.account,
+        requester.device.device_id(),
+        requester.device.generation(),
+        friend.account,
+        &manifest,
+        &plaintext,
+        now + 1,
+    )
+    .unwrap();
+    let super::GrantOutcome::Ready(planned) = outcome else {
+        panic!("the restored store's standing contact must accept its grant");
+    };
+    restored
+        .store()
+        .put_dm_history_share_outgoing(&planned)
+        .unwrap();
+    let report = pull_share(
+        &restored,
+        &requester.endpoint,
+        requester.identity(),
+        Arc::clone(&requester.device),
+        friend.account,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(report.state, OutgoingShareState::Done);
+    assert_eq!(report.imported, 1, "only the message inside thirty days");
+    assert!(message_origin(&requester, 1).is_some());
+    assert!(message_origin(&requester, 2).is_none());
+    server.shutdown().await;
+    fixture.holder_router.shutdown().await.unwrap();
+    fixture.holder_node.shutdown().await;
+}
