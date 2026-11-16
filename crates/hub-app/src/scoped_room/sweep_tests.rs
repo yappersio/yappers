@@ -1394,6 +1394,7 @@ fn a_failed_pay_leaves_the_row_for_the_next_pass() {
         .kick_member(owner.device(), room_id, carol.account_id(), now_ms)
         .expect("the second kick leaves an owed rotation");
 
+    let reopens = owner.app.store().database_reopens();
     owner.app.store().set_disk_full_for_test(true);
     owner
         .app
@@ -1401,6 +1402,18 @@ fn a_failed_pay_leaves_the_row_for_the_next_pass() {
         .pay_owed_rotations(owner.device(), room_id, now_ms + 60_000)
         .expect("a failed rotation is kept for the next pass");
     owner.app.store().set_disk_full_for_test(false);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while owner.app.store().database_reopens() == reopens {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the database never opened again after the full disk"
+        );
+        let _ = owner
+            .app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
     assert_eq!(current_epoch(&owner, room_id, general), before);
     assert_eq!(
         owner
