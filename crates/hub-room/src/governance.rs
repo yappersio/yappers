@@ -273,7 +273,9 @@ mod cuts;
 mod graph;
 
 #[cfg(test)]
-pub(crate) use checkpoint::{without_digest_cross_check, without_stub_cross_check};
+pub(crate) use checkpoint::{
+    without_coverage_cross_check, without_digest_cross_check, without_stub_cross_check,
+};
 
 /// Test-only: runs `run` with every loss keeping its whole frontier (see
 /// `graph::Graph::derive_reduced_frontier`).
@@ -499,6 +501,9 @@ pub(crate) struct GovernanceMeasurement {
     pub(crate) coverage_walks: u64,
     pub(crate) coverage_walk_visits: u64,
     pub(crate) coverage_nanos: u64,
+    pub(crate) incremental_coverage_walks: u64,
+    pub(crate) incremental_coverage_visits: u64,
+    pub(crate) incremental_coverage_nanos: u64,
     pub(crate) checkpoints_seen_nanos: u64,
     pub(crate) stub_check_nanos: u64,
     pub(crate) stub_covered_nanos: u64,
@@ -662,6 +667,9 @@ impl GovernanceEvaluator {
             coverage_walks: self.graph.coverage_walks.load(Relaxed),
             coverage_walk_visits: self.graph.coverage_walk_visits.load(Relaxed),
             coverage_nanos: self.graph.coverage_nanos.load(Relaxed),
+            incremental_coverage_walks: self.graph.incremental_coverage_walks.load(Relaxed),
+            incremental_coverage_visits: self.graph.incremental_coverage_visits.load(Relaxed),
+            incremental_coverage_nanos: self.graph.incremental_coverage_nanos.load(Relaxed),
             checkpoints_seen_nanos: self.graph.checkpoints_seen_nanos.load(Relaxed),
             stub_check_nanos: self.graph.stub_check_nanos.load(Relaxed),
             stub_covered_nanos: self.graph.stub_covered_nanos.load(Relaxed),

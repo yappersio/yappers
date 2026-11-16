@@ -7486,6 +7486,7 @@ fn measure_five_thousand_member_fallbacks_and_frontier_memory() {
 fn measure_checkpoint_scan_cost_over_a_space_life() {
     let _no_cross_check = crate::governance::without_digest_cross_check();
     let _no_stub_cross_check = crate::governance::without_stub_cross_check();
+    let _no_coverage_cross_check = crate::governance::without_coverage_cross_check();
     for checkpoints in [10_usize, 20, 40] {
         let fixture_started = std::time::Instant::now();
         let cast = cast();
@@ -7620,6 +7621,7 @@ fn report_checkpoint_scan_measurement(
         - stubs_millis
         - stub_commit_millis;
     let coverage_millis = millis(measured.coverage_nanos);
+    let incremental_coverage_millis = millis(measured.incremental_coverage_nanos);
     let seen_millis = millis(measured.checkpoints_seen_nanos);
     let stub_check_millis = millis(measured.stub_check_nanos);
     let stub_covered_millis = millis(measured.stub_covered_nanos);
@@ -7641,7 +7643,8 @@ fn report_checkpoint_scan_measurement(
     eprintln!(
         "N6 [{mode}]: {checkpoints} checkpoints judged in {elapsed:?} ({total_millis:.1} ms); {} \
          judgments; {} checkpoint records scanned ({} per checkpoint, {:.2}x the {pairs} pairs); \
-         coverage: {} full-past walks, {} visits in {coverage_millis:.1} ms; checkpoints_seen \
+         coverage: {} full-past walks, {} visits in {coverage_millis:.1} ms; {} incremental walks, \
+         {} visits in {incremental_coverage_millis:.1} ms; checkpoints_seen \
          {seen_millis:.1} \
          ms ({} scans, {} reaches visits); stub check {stub_check_millis:.1} ms (covered \
          {stub_covered_millis:.1}, judged {stub_judged_millis:.1}); digests: {} ({digest_millis:.1} \
@@ -7661,6 +7664,8 @@ fn report_checkpoint_scan_measurement(
         },
         measured.coverage_walks,
         measured.coverage_walk_visits,
+        measured.incremental_coverage_walks,
+        measured.incremental_coverage_visits,
         measured.checkpoint_subject_scans,
         measured.checkpoint_reaches_visits,
         measured.digest_replays,
@@ -8280,6 +8285,32 @@ fn channel_checkpoint_fixture() -> (Vec<GovernanceInput>, Vec<RoomOperationId>) 
         .unwrap();
     let second = story.channel_record(0, channel, &checkpoint_control(&digest, Some(first)), heads);
     (story.inputs(), vec![first, second])
+}
+
+/// The kept coverage of a chained checkpoint is one delta walk from its
+/// predecessor: a chain of six measures one full past and five deltas, each
+/// equal to the full walk by the always-on cross-check.
+#[test]
+fn checkpoint_coverage_is_measured_from_the_previous_checkpoint() {
+    let _no_coverage_cross_check = crate::governance::without_coverage_cross_check();
+    let (inputs, checkpoints) = six_checkpoint_fixture();
+    let evaluator = evaluate(&inputs);
+    let measured = evaluator.measurements();
+    assert_eq!(
+        measured.coverage_walks, 1,
+        "only the first checkpoint needs the full past"
+    );
+    assert_eq!(
+        measured.incremental_coverage_walks,
+        checkpoints.len() as u64 - 1,
+        "every later checkpoint walks only its delta"
+    );
+    for (checkpoint, _) in &checkpoints {
+        assert_eq!(
+            verdict(&evaluator, *checkpoint),
+            GovernanceVerdict::Effective
+        );
+    }
 }
 
 /// A channel checkpoint extends from the previous one in the channel scope
