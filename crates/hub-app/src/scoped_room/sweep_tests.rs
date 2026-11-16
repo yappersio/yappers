@@ -1788,6 +1788,84 @@ fn three_hundred_inbound_losses_write_the_row_once() {
     );
 }
 
+/// SEC-1: a loss that fell out of a lagged admission broadcast still gets
+/// this manager device's durable owed row.
+#[tokio::test(start_paused = true)]
+async fn a_lagged_admission_broadcast_still_owes_the_room_rotation() {
+    let owner = TestAccount::create("sec1-lag-owner");
+    let manager = TestAccount::create("sec1-lag-manager");
+    let carol = TestAccount::create("sec1-lag-carol");
+    let dave = TestAccount::create("sec1-lag-dave");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let room_id = space_with_members(&owner, &[&manager, &carol, &dave], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .appoint_admin(owner.device(), room_id, manager.account_id(), 1_100)
+        .expect("appoint the manager");
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_200)
+        .expect("create a public channel");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), now_ms - 1_000)
+        .expect("the first kick rotates in its batch");
+    import_space(&owner, &manager, room_id);
+    import_channel(&owner, &manager, room_id, channel);
+    import_lane(&owner, &manager, room_id, channel);
+    let line = space_state(&manager, room_id).space_line();
+
+    let cancel = CancellationToken::new();
+    let mut sweeps = ScopedSweeps::new(cancel.clone());
+    sweeps.watch(&manager.app, &manager.shared_device(), [room_id]);
+    // The watcher subscribes when its task first runs; let it start before
+    // the loss it must admit.
+    tokio::time::advance(Duration::from_secs(1)).await;
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+
+    let mut captured = manager.app.scoped_room_runtime.subscribe_live(room_id);
+    // A non-loss admission to queue behind the loss: a repeated loss would
+    // itself owe the row once the watcher caught up past the lag.
+    send(&owner, room_id, channel, "filler", now_ms + 1);
+    import_lane(&owner, &manager, room_id, channel);
+    let filler = captured
+        .try_recv()
+        .expect("the message admission is on the live broadcast");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, dave.account_id(), now_ms)
+        .expect("the second kick leaves an owed rotation");
+    // No await between the loss and the flood: the watcher cannot consume the
+    // loss before more than its broadcast capacity is queued behind it.
+    import_space(&owner, &manager, room_id);
+    import_channel(&owner, &manager, room_id, channel);
+    import_lane(&owner, &manager, room_id, channel);
+    for _ in 0..300 {
+        manager
+            .app
+            .scoped_room_runtime
+            .publish_live(room_id, filler.clone());
+    }
+    advance_until_watcher(|| {
+        manager
+            .app
+            .store()
+            .room_scoped_owed_rotation(room_id, line)
+            .expect("read the owed rotation")
+            .is_some()
+    })
+    .await;
+
+    cancel.cancel();
+    sweeps.shutdown().await;
+}
+
 /// SEC-1 (coordinator decision): a manager's own leave asks for no in-batch
 /// rotation, but it still carries the room's owed rotation.
 #[test]

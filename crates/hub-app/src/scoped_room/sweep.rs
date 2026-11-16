@@ -1130,6 +1130,9 @@ async fn watch_room(
                         });
                     owes = inbound_loss && owe_room_rotation(&app, &device, room_id);
                 }
+                // SEC-1: a loss hidden in the lag gets this manager device's
+                // durable row too, as the authority-change arm already does.
+                owes |= lagged && owe_room_rotation(&app, &device, room_id);
                 if checkpoint_at.is_none() && !matches!(received, Err(RecvError::Closed)) {
                     checkpoint_at =
                         checkpoint_wait(&app, room_id).map(|wait| Instant::now() + wait);
