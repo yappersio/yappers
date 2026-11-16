@@ -130,4 +130,46 @@ impl HubApp {
         self.schedule_backup_friend_resync(owner, None);
         Ok(counts)
     }
+
+    /// BKP-03: the ignores and the owner's own buddy statements the backup carried. An ignore
+    /// keeps in force for an account this device holds no row of (its old request did not come
+    /// back); a statement counts only once its root signature verifies, and only above the one
+    /// this device holds.
+    pub(super) fn restore_backup_policies(
+        &self,
+        owner: AccountId,
+        snapshot: &AccountStateExport,
+        restored: &hub_core::account_view::AccountViewCheckpoint,
+    ) -> Result<(), AccountBackupImportError> {
+        let held = &restored.snapshot.id_body.contacts;
+        let ignores: BTreeMap<_, _> = snapshot
+            .ext
+            .ignores
+            .as_ref()
+            .map_or(&[][..], |ignores| ignores.as_slice())
+            .iter()
+            .filter(|ignore| {
+                !held
+                    .as_slice()
+                    .iter()
+                    .any(|contact| contact.peer_account == ignore.account_id)
+            })
+            .map(|ignore| (ignore.account_id, ignore.ignored_at_ms))
+            .collect();
+        self.store().keep_restored_ignores(owner, &ignores)?;
+        for statement in snapshot
+            .ext
+            .buddy_trust
+            .as_ref()
+            .map_or(&[][..], |statements| statements.as_slice())
+        {
+            if statement.unsigned.grantor != owner {
+                continue;
+            }
+            if let Err(error) = self.record_backup_trust(owner, statement) {
+                tracing::warn!(%error, "backup: a carried buddy statement is left out");
+            }
+        }
+        Ok(())
+    }
 }

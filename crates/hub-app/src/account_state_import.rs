@@ -513,6 +513,7 @@ impl HubApp {
             &restored,
             returning.as_ref().map(|returning| &returning.friends),
         )?;
+        self.restore_backup_policies(owner, &snapshot, &restored)?;
         let _ = self.publish_state_invalidation(
             owner,
             [

@@ -27,8 +27,33 @@ crate::codec::extensions! {
         /// lists its friends by name before their signed profile cards arrive. Display data
         /// only, at most [`MAX_EXPORT_CONTACT_NAME_BYTES`] in all.
         6 => contact_names: BoundedVec<ExportContactName, { crate::limits::MAX_RELATIONSHIP_PEERS }>,
+        /// BKP-03: when each ignored request was ignored, by account, one per IGNORED contact,
+        /// so a restored account keeps the ignore in force -- a new request inside its
+        /// cooldown is filed with it -- without the old request itself.
+        8 => ignores: BoundedVec<ExportIgnore, { crate::limits::MAX_RELATIONSHIP_PEERS }>,
+        /// BKP-03: the owner's own root-signed backup-buddy statements, one per friend, so a
+        /// restored device lists its buddies at once. Each is verified again on adoption.
+        10 => buddy_trust: BoundedVec<
+            crate::account_backup_buddy::SignedBackupTrust,
+            { crate::limits::MAX_RELATIONSHIP_PEERS },
+        >,
     }
 }
+
+/// BKP-03: an ignored account and the signed time of its ignore; never friendship authority.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportIgnore {
+    pub account_id: AccountId,
+    pub ignored_at_ms: u64,
+}
+
+/// BKP-03: the encoded bytes all [`AccountStateExportExt::ignores`] may take: an account and
+/// a varint time each.
+pub const MAX_EXPORT_IGNORE_BYTES: usize = crate::limits::MAX_RELATIONSHIP_PEERS * (32 + 10) + 8;
+
+/// BKP-03: the encoded bytes all [`AccountStateExportExt::buddy_trust`] may take: one signed
+/// statement (about 140 bytes) per friend.
+pub const MAX_EXPORT_BUDDY_TRUST_BYTES: usize = crate::limits::MAX_RELATIONSHIP_PEERS * 160;
 
 /// #181: the encoded bytes all [`AccountStateExportExt::contact_names`] may take: about 45
 /// bytes a friend with a typical name (32-byte account, length, name), so every friend of a
@@ -161,12 +186,23 @@ impl CanonicalBody for AccountStateExport {
         for nested_1 in value.account_carry.as_slice() {
             crate::codec::validate_nested_body(nested_1)?;
         }
+        for statement in value
+            .ext
+            .buddy_trust
+            .as_ref()
+            .map_or(&[][..], |v| v.as_slice())
+        {
+            crate::codec::validate_nested_body(statement)?;
+        }
         Ok(())
     }
 
     const BODY_NAME: &'static str = "account-state-export-v3";
     const MAX_BODY_BYTES: usize = MAX_ACCOUNT_STATE_EXPORT_BYTES;
-    const MAX_EXTENSION_BYTES: usize = 4096 + MAX_EXPORT_CONTACT_NAME_BYTES;
+    const MAX_EXTENSION_BYTES: usize = 4096
+        + MAX_EXPORT_CONTACT_NAME_BYTES
+        + MAX_EXPORT_IGNORE_BYTES
+        + MAX_EXPORT_BUDDY_TRUST_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
     }
@@ -264,6 +300,41 @@ impl CanonicalBody for AccountStateExport {
                 }))
         {
             return Err(bad());
+        }
+        // BKP-03: one ignore per IGNORED contact, sorted by account.
+        if let Some(ignores) = &self.ext.ignores
+            && (!ignores
+                .as_slice()
+                .windows(2)
+                .all(|p| p[0].account_id < p[1].account_id)
+                || ignores.as_slice().iter().any(|ignore| {
+                    !self
+                        .contacts
+                        .as_slice()
+                        .binary_search_by_key(&ignore.account_id, |contact| contact.peer_account)
+                        .is_ok_and(|index| {
+                            self.contacts.as_slice()[index].state
+                                == crate::wire::ContactState::IGNORED
+                        })
+                }))
+        {
+            return Err(bad());
+        }
+        // BKP-03: only the owner's own statements, one per friend, sorted by friend.
+        if let Some(statements) = &self.ext.buddy_trust {
+            if !statements
+                .as_slice()
+                .windows(2)
+                .all(|p| p[0].unsigned.grantee < p[1].unsigned.grantee)
+            {
+                return Err(bad());
+            }
+            for statement in statements.as_slice() {
+                statement.validate_shape().map_err(|_| bad())?;
+                if statement.unsigned.grantor != self.owner {
+                    return Err(bad());
+                }
+            }
         }
         for space in self.spaces.as_slice() {
             space.validate_shape().map_err(|_| bad())?;

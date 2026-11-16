@@ -1955,6 +1955,8 @@ impl DesktopState {
             Some(&crate::startup_recovery::set_startup_phase),
         )?;
         let app = Arc::new(app);
+        #[cfg(feature = "runtime-e2e")]
+        crate::runtime_e2e::install_registry(&app);
         let schema_version = app.store().schema_version()?;
         let pairing_recovery = app.pairing_recovery_status()?;
         let pending_restore = app.account_restore_status()?;

@@ -1,7 +1,7 @@
-//! BKP-03: an account that blocked a friend, blocked a stranger and ignored a request seals a
-//! backup its buddy holds, and a device restored from the words gets the copy back with the
-//! friend and its name and both blocks, never lists the ignored requester as a friend being
-//! restored, and seals a new copy itself.
+//! BKP-03: an account that blocked a friend, blocked a stranger, ignored a request and trusts
+//! two buddies seals a backup one buddy holds, and a device restored from the words gets the
+//! copy back with the friend and its name, both blocks, the ignore still in force, and both
+//! buddies listed while the second is offline, and seals a new copy itself.
 use super::*;
 use crate::AccountContactState;
 use hub_core::codec::decode_canonical_body;
@@ -31,17 +31,20 @@ fn state(app: &HubApp, owner: AccountId, peer: AccountId) -> Option<AccountConta
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_blocked_friend_a_blocked_stranger_and_an_ignored_request_survive_a_buddy_restore() {
+async fn blocks_an_ignore_and_two_buddies_survive_a_buddy_restore() {
     let (owner, _owner_dir) = account();
     let (buddy, _buddy_dir) = account();
+    let (second, _second_dir) = account();
     let (blocked, _blocked_dir) = account();
     let (asker, _asker_dir) = account();
     let owner_server = bounded(BuddyServer::start(owner.clone())).await;
     let buddy_server = bounded(BuddyServer::start(buddy.clone())).await;
     let blocked_server = bounded(BuddyServer::start(blocked.clone())).await;
     let asker_server = bounded(BuddyServer::start(asker.clone())).await;
+    let second_server = bounded(BuddyServer::start(second.clone())).await;
     let local = owner_server.account();
     befriend(&owner, &owner_server, &buddy, &buddy_server).await;
+    befriend(&owner, &owner_server, &second, &second_server).await;
     befriend(&owner, &owner_server, &blocked, &blocked_server).await;
     // The friend is blocked as the product blocks one: the block, then the friendship ends.
     owner
@@ -125,12 +128,26 @@ async fn a_blocked_friend_a_blocked_stranger_and_an_ignored_request_survive_a_bu
     buddy
         .set_backup_buddy(Some(&buddy_root), local, true)
         .unwrap();
+    owner
+        .set_backup_buddy(Some(&owner_root), second_server.account(), true)
+        .unwrap();
+    second
+        .set_backup_buddy(Some(&root(&second)), local, true)
+        .unwrap();
     let backup = owner
         .export_account_state(Some(&owner_root), preferences(), &mut OsEntropy)
         .expect("a blocked friend, a blocked stranger and an ignored request export");
     let snapshot: hub_core::account_state_export::AccountStateExport =
         decode_canonical_body(&owner_root.open_account_backup(backup.bytes()).unwrap()).unwrap();
     assert_eq!(snapshot.blocks.len(), 2);
+    assert_eq!(
+        snapshot.ext.ignores.as_ref().map(|ignores| ignores.len()),
+        Some(1)
+    );
+    assert_eq!(
+        snapshot.ext.buddy_trust.as_ref().map(|trust| trust.len()),
+        Some(2)
+    );
     owner
         .keep_own_backup_for_buddies(backup.bytes(), now_ms())
         .unwrap();
@@ -142,6 +159,10 @@ async fn a_blocked_friend_a_blocked_stranger_and_an_ignored_request_survive_a_bu
     ))
     .await
     .unwrap();
+
+    // The second buddy goes offline before the loss.
+    let second_account = second_server.account();
+    bounded(second_server.shutdown()).await;
 
     // Full loss: a device restored from the words fetches the copy from the online buddy.
     let (target, _target_dir) = fresh_sibling(&owner);
@@ -184,16 +205,98 @@ async fn a_blocked_friend_a_blocked_stranger_and_an_ignored_request_survive_a_bu
         Some(AccountContactState::Blocked),
         "the blocked friend stays blocked"
     );
-    // An ignored request is not a friendship to win back: never listed as restoring.
-    assert_ne!(
+    // An ignored request is not a friendship to win back: the ignore stays in force.
+    assert_eq!(
         state(&target, local, asker_server.account()),
-        Some(AccountContactState::Restoring),
-        "the ignored requester is not a friend being restored"
+        Some(AccountContactState::Ignored),
+        "the ignored requester stays ignored"
     );
     assert_eq!(
         state(&target, local, stranger),
         Some(AccountContactState::Blocked),
         "the blocked stranger stays blocked"
+    );
+    // Both buddies list at once from the carried statements, the second one offline.
+    let buddies = target.backup_buddies_status().unwrap().buddies;
+    for peer in [buddy_server.account(), second_account] {
+        assert!(
+            buddies
+                .iter()
+                .any(|buddy| buddy.account == peer && buddy.trusted),
+            "a buddy of the lost device is a buddy at once"
+        );
+    }
+    // A new request from the ignored account inside the cooldown is filed with the ignore:
+    // listed ignored at once, then ignored for real by the friend re-sync.
+    crate::friend_test_support::know_peer(&target, &asker);
+    let target_card = target
+        .prepared_local_hub_card(now_ms())
+        .unwrap()
+        .unwrap()
+        .card()
+        .clone();
+    let asked_again = asker
+        .friend_authoring()
+        .request(
+            asker_server.node.shared_signing_device(),
+            asker
+                .current_manifest_authority(asker_server.account())
+                .unwrap(),
+            asker
+                .prepared_local_hub_card(now_ms())
+                .unwrap()
+                .unwrap()
+                .card(),
+            &target_card,
+            hub_core::friend::FriendDisplayName::new("Asker".to_owned()).unwrap(),
+            now_ms(),
+            &mut OsEntropy,
+        )
+        .unwrap();
+    crate::friend_test_support::admit_request(
+        &target,
+        target_server.node.signing_device(),
+        &asked_again.request,
+        asker
+            .current_manifest_authority(asker_server.account())
+            .unwrap()
+            .operations(),
+        now_ms(),
+    )
+    .unwrap();
+    target.rebuild_account_view(local).unwrap();
+    assert_eq!(
+        state(&target, local, asker_server.account()),
+        Some(AccountContactState::Ignored),
+        "a new request inside the cooldown lists ignored"
+    );
+    let view = target.current_account_view(local).unwrap();
+    crate::friend_resync::settle_restored_ignores(
+        &target,
+        target_server.node.signing_device(),
+        &view,
+        local,
+        Some(asker_server.account()),
+    );
+    target.rebuild_account_view(local).unwrap();
+    assert!(target.store().restored_ignores(local).unwrap().is_empty());
+    let view = target.current_account_view(local).unwrap();
+    assert!(
+        view.snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .any(|contact| {
+                contact.peer_account == asker_server.account()
+                    && contact.state == hub_core::wire::ContactState::IGNORED
+                    && contact.request_id == Some(asked_again.request_id)
+            }),
+        "the new request is ignored for real"
+    );
+    assert_eq!(
+        state(&target, local, asker_server.account()),
+        Some(AccountContactState::Ignored)
     );
     // The restored device seals its own copy.
     let again = target
