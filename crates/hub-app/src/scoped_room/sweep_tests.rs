@@ -1261,10 +1261,28 @@ fn one_pay_skips_a_private_channel_the_manager_does_not_read() {
             owner.device(),
             room_id,
             "staff",
-            &[(member_grantee(&owner, room_id, &carol), READ_WRITE)],
+            &[
+                (member_grantee(&owner, room_id, &manager), READ_WRITE),
+                (member_grantee(&owner, room_id, &carol), READ_WRITE),
+            ],
             2_000,
         )
-        .expect("create a private channel for carol");
+        .expect("create a private channel for the manager and carol");
+    import_channel(&owner, &manager, room_id, staff);
+    import_lane(&owner, &manager, room_id, staff);
+    let manager_grant = space_state(&owner, room_id)
+        .live_access_grants(staff)
+        .into_iter()
+        .find(|(_, (grantee, _))| *grantee == member_grantee(&owner, room_id, &manager))
+        .map(|(grant_id, _)| grant_id)
+        .expect("the manager's grant is live");
+    owner
+        .app
+        .scoped_rooms()
+        .revoke_channel_access(owner.device(), room_id, staff, manager_grant, now_ms - 500)
+        .expect("take the private channel from the manager");
+    import_channel(&owner, &manager, room_id, staff);
+    import_lane(&owner, &manager, room_id, staff);
     owner
         .app
         .scoped_rooms()
@@ -1306,6 +1324,9 @@ fn one_pay_skips_a_private_channel_the_manager_does_not_read() {
     let staff_epochs_before = space_state(&owner, room_id)
         .channel_key_epochs(staff)
         .count();
+    let manager_staff_before = manager_state
+        .channel_key_epoch(staff)
+        .map(|epoch| epoch.epoch_id);
 
     manager
         .app
@@ -1329,6 +1350,13 @@ fn one_pay_skips_a_private_channel_the_manager_does_not_read() {
             .count(),
         staff_epochs_before,
         "the private channel gains no epoch"
+    );
+    assert_eq!(
+        space_state(&manager, room_id)
+            .channel_key_epoch(staff)
+            .map(|epoch| epoch.epoch_id),
+        manager_staff_before,
+        "the manager authors no epoch in the private channel"
     );
     assert_eq!(
         manager
