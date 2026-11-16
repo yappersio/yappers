@@ -4,6 +4,7 @@ import type { MessageCatalog } from "../../types";
 export const syncStatusMessages: MessageCatalog["syncStatus"] = {
   label: "Eşitleme durumu",
   title: "Eşitleme durumu",
+  catchingUpTitle: "Eşitleniyor",
   unavailable: "Durum kullanılamıyor.",
   retry: "Tekrar dene",
   connection: {

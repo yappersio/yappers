@@ -5,6 +5,7 @@
 export const syncStatusMessages = {
   label: "Sync status",
   title: "Sync status",
+  catchingUpTitle: "Catching up",
   unavailable: "Status unavailable.",
   retry: "Try again",
   connection: {
