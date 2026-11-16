@@ -93,10 +93,14 @@ fn message_codes_are_explicit_and_closed() {
         MessageType::from_code(0x002c),
         Some(MessageType::FriendRecoveryFrame)
     );
-    assert_eq!(MessageType::from_code(0x002d), None);
+    assert_eq!(
+        MessageType::from_code(0x002d),
+        Some(MessageType::DmHistoryShare)
+    );
+    assert_eq!(MessageType::from_code(0x002e), None);
     assert_eq!(MessageType::from_code(u16::MAX), None);
 
-    let invalid_postcard_code = [0x2d];
+    let invalid_postcard_code = [0x2e];
     assert!(postcard::from_bytes::<MessageType>(&invalid_postcard_code).is_err());
 
     // The retired message types' codes are reserved: no type holds one, and a frame naming one is
