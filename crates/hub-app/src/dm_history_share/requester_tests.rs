@@ -1584,6 +1584,25 @@ async fn a_restored_device_asks_thirty_days_and_receives_history() {
     assert_eq!(report.imported, 1, "only the message inside thirty days");
     assert!(message_origin(&requester, 1).is_some());
     assert!(message_origin(&requester, 2).is_none());
+
+    // A standing acceptance whose stored event is missing is not a reason to serve a grant.
+    let friendships = crate::relationship_authoring::standing_friendships(
+        &restored,
+        requester.account,
+        friend.account,
+    )
+    .unwrap();
+    assert!(!friendships.is_empty());
+    for (event_id, _) in friendships {
+        restored
+            .store()
+            .relationships()
+            .remove_event_for_test(requester.account, event_id)
+            .unwrap();
+    }
+    assert!(
+        !super::grant_after_friendship(&restored, requester.account, friend.account, now).unwrap()
+    );
     server.shutdown().await;
     fixture.holder_router.shutdown().await.unwrap();
     fixture.holder_node.shutdown().await;

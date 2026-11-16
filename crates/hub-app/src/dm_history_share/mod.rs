@@ -126,11 +126,14 @@ pub(crate) fn grant_after_friendship(
     }
     let mut accepted_at_ms = 0;
     for (event_id, _) in friendships {
-        let event = app
+        let Some(event) = app
             .store()
             .relationships()
             .load_event(local_account, event_id)?
-            .ok_or(DmHistoryShareError::Gone)?;
+        else {
+            // A standing acceptance whose event is missing here is not a grant we can judge.
+            return Ok(false);
+        };
         accepted_at_ms = accepted_at_ms.max(event.unsigned.id_body.created_at_ms);
     }
     let lifted_at_ms = app
