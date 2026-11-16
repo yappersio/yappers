@@ -9031,16 +9031,20 @@ fn checkpoint_above_stub_fixture() -> (
     (inputs, kept, BTreeMap::from([(first, stub)]), checkpoint)
 }
 
-/// A channel record anchored at a Space name that rests on an earlier Space
-/// name, the earlier pruned to a stub: the channel checkpoint reaches the stub
-/// only through the covered record's cross-scope named authority, so its
-/// per-record stub reach decides the answer.
-fn channel_checkpoint_above_cross_scope_stub_fixture() -> (
+/// A pruned-stub fixture: its kept records, the stubs to seed, the checkpoint
+/// whose answer is read, and the stub id that answer must be.
+type StubReachFixture = (
     Vec<GovernanceInput>,
     BTreeMap<RoomOperationId, crate::GovernanceStub>,
     RoomOperationId,
     RoomOperationId,
-) {
+);
+
+/// A channel record anchored at a Space name that rests on an earlier Space
+/// name, the earlier pruned to a stub: the channel checkpoint reaches the stub
+/// only through the covered record's cross-scope named authority, so its
+/// per-record stub reach decides the answer.
+fn channel_checkpoint_above_cross_scope_stub_fixture() -> StubReachFixture {
     let name = |text: &str| {
         RoomScopedControlAction::space_updated(
             &hub_core::room_scoped_control::RoomSpaceUpdatedAction {
@@ -9105,14 +9109,7 @@ fn channel_checkpoint_above_cross_scope_stub_fixture() -> (
 /// Space name, a channel name above it pruned to a stub, a lower-id Space stub
 /// below that name through the loss's anchor, and a channel checkpoint above
 /// it all.
-fn second_stub_through_a_stub_loss(
-    seed: u64,
-) -> Option<(
-    Vec<GovernanceInput>,
-    BTreeMap<RoomOperationId, crate::GovernanceStub>,
-    RoomOperationId,
-    RoomOperationId,
-)> {
+fn second_stub_through_a_stub_loss(seed: u64) -> Option<StubReachFixture> {
     let name = |text: &str| {
         RoomScopedControlAction::space_updated(
             &hub_core::room_scoped_control::RoomSpaceUpdatedAction {
@@ -9200,12 +9197,7 @@ fn second_stub_through_a_stub_loss(
 
 /// The first seed whose lower Space stub is below the channel stub its newest
 /// loss hangs from: the fixed story [`second_stub_through_a_stub_loss`].
-fn second_stub_through_a_stub_loss_fixture() -> (
-    Vec<GovernanceInput>,
-    BTreeMap<RoomOperationId, crate::GovernanceStub>,
-    RoomOperationId,
-    RoomOperationId,
-) {
+fn second_stub_through_a_stub_loss_fixture() -> StubReachFixture {
     (100..200)
         .find_map(second_stub_through_a_stub_loss)
         .expect("a seed whose lower stub id comes first")
