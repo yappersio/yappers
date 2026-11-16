@@ -251,7 +251,6 @@ impl Fixture {
                 initiator_endpoint_id: requester_endpoint,
                 responder_endpoint_id: responder_endpoint,
                 request_nonce: CatalogRequestNonce::from_bytes([54; 32]),
-                known_catalog_id: None,
                 limit: self.snapshot.bundle.catch_up.document_catalog_page_records,
             })
             .unwrap();

@@ -1,7 +1,9 @@
 //! Audience root identity and authenticated channel derivation context.
 use crate::{
     channel_key_epoch::ChannelKeyEpochIdBody,
-    codec::{CanonicalShapeError, CanonicalWireError, canonical_body, encode_canonical_body},
+    codec::{
+        CanonicalShapeError, CanonicalWireError, canonical_body, encode_canonical_body, extensions,
+    },
     ids::{AccountId, ChannelKeyEpochId, DeviceId, RoomChannelId, RoomId},
     room_scoped_operation::RoomScopedAnchor,
     wire::WireVersion,
@@ -158,6 +160,18 @@ pub fn derive_audience_root_epoch_id(
     ))
 }
 
+extensions! {
+    /// An audience root context's extension region (P-FORWARD-COMPAT).
+    pub struct AudienceRootContextExtensions {
+        /// Opens the previous root's key and history root key to a holder of this root's
+        /// history root key (`hub_crypto::audience_key::open_audience_history_link`). Absent on
+        /// a first root, and when the announcer could not open the previous root. Ignorable: a
+        /// reader that skips it opens no history before this root, as if the link were absent,
+        /// and keeps the bytes the grants' AAD authenticates.
+        2 => history_link: crate::wire::ChannelKeyHistoryLink,
+    }
+}
+
 /// Signed root announcement fields also authenticated by each root grant's HPKE AAD.
 /// Bundle ciphertext commitment lives in the enclosing announcement, avoiding an AAD cycle.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,10 +182,7 @@ pub struct AudienceRootContext {
     pub history_commitment: [u8; 32],
     pub anchor: RoomScopedAnchor,
     pub previous_root_id: Option<[u8; 32]>,
-    /// Opens the previous root's key and history root key to a holder of this
-    /// root's history root key (`hub_crypto::audience_key::open_audience_history_link`).
-    /// Absent on a first root, and when the announcer could not open the previous root.
-    pub history_link: Option<crate::wire::ChannelKeyHistoryLink>,
+    pub ext: AudienceRootContextExtensions,
 }
 impl AudienceRootContext {
     pub fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -180,8 +191,8 @@ impl AudienceRootContext {
             || self.history_commitment == [0; 32]
             || self.anchor.validate_shape().is_err()
             || self.previous_root_id == Some([0; 32])
-            || (self.history_link.is_some() && self.previous_root_id.is_none())
-            || self.history_link.is_some_and(|link| {
+            || (self.ext.history_link.is_some() && self.previous_root_id.is_none())
+            || self.ext.history_link.is_some_and(|link| {
                 link.as_bytes() == &[0; crate::wire::ChannelKeyHistoryLink::BYTE_LEN]
             })
         {
@@ -211,7 +222,8 @@ canonical_body!(
     AudienceRootContext,
     "audience-root-context-v1",
     4096,
-    Self::validate_shape
+    Self::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 
 #[cfg(test)]
@@ -244,14 +256,14 @@ mod tests {
                 channel: BoundedVec::new(vec![]).unwrap(),
             },
             previous_root_id: None,
-            history_link: None,
+            ext: AudienceRootContextExtensions::default(),
         }
     }
 
     fn linked_root_context() -> AudienceRootContext {
         let mut root = root_context();
         root.previous_root_id = Some([9; 32]);
-        root.history_link = Some(ChannelKeyHistoryLink::from_bytes(
+        root.ext.history_link = Some(ChannelKeyHistoryLink::from_bytes(
             [10; ChannelKeyHistoryLink::BYTE_LEN],
         ));
         root
@@ -266,10 +278,32 @@ mod tests {
         assert!(no_previous.validate_shape().is_err());
 
         let mut zero_link = linked_root_context();
-        zero_link.history_link = Some(ChannelKeyHistoryLink::from_bytes(
+        zero_link.ext.history_link = Some(ChannelKeyHistoryLink::from_bytes(
             [0; ChannelKeyHistoryLink::BYTE_LEN],
         ));
         assert!(zero_link.validate_shape().is_err());
+    }
+
+    /// A region holding one field `field` with a one-byte value.
+    fn one_field_region(field: u8) -> [u8; 4] {
+        [3, field, 1, 0xa5]
+    }
+
+    #[test]
+    fn a_root_context_keeps_an_unknown_ignorable_field_and_refuses_an_unknown_critical_one() {
+        let plain = encode_canonical_body(&root_context()).unwrap();
+        let ignorable = [plain.as_slice(), &one_field_region(6)].concat();
+        let read = decode_canonical_body::<AudienceRootContext>(&ignorable).unwrap();
+        assert_eq!(read.ext.history_link, None);
+        assert_eq!(encode_canonical_body(&read).unwrap(), ignorable);
+
+        let critical = [plain.as_slice(), &one_field_region(7)].concat();
+        assert!(matches!(
+            decode_canonical_body::<AudienceRootContext>(&critical),
+            Err(CanonicalWireError::Unknown(
+                crate::codec::UnknownPart::CriticalField(7)
+            ))
+        ));
     }
 
     #[test]
@@ -295,7 +329,7 @@ mod tests {
         let hex: String = encoded.iter().map(|byte| format!("{byte:02x}")).collect();
         assert_eq!(
             hex,
-            "01010101010101010101010101010101010101010101010101010101010101010107070707070707070707070707070707070707070707070707070707070707070103030303030303030303030303030303030303030303030303030303030303030404040404040404040404040404040404040404040404040404040404040404010808080808080808080808080808080808080808080808080808080808080808cd24f9a0df11d1d2797ddaafa9f7562c97f9d36b636b088bdaf2d3bae09ebff40505050505050505050505050505050505050505050505050505050505050505060606060606060606060606060606060606060606060606060606060606060601090909090909090909090909090909090909090909090909090909090909090900010909090909090909090909090909090909090909090909090909090909090909010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+            "01010101010101010101010101010101010101010101010101010101010101010107070707070707070707070707070707070707070707070707070707070707070103030303030303030303030303030303030303030303030303030303030303030404040404040404040404040404040404040404040404040404040404040404010808080808080808080808080808080808080808080808080808080808080808cd24f9a0df11d1d2797ddaafa9f7562c97f9d36b636b088bdaf2d3bae09ebff405050505050505050505050505050505050505050505050505050505050505050606060606060606060606060606060606060606060606060606060606060606010909090909090909090909090909090909090909090909090909090909090909000109090909090909090909090909090909090909090909090909090909090909096a02680a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
         );
     }
 

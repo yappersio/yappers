@@ -7144,7 +7144,7 @@ fn a_root_carrier_committing_to_a_bundle_has_effect() {
         history_commitment: [8; 32],
         anchor: anchor.clone(),
         previous_root_id: None,
-        history_link: None,
+        ext: hub_core::audience_key::AudienceRootContextExtensions::default(),
     };
     let carrier = ChannelKeyEpochAnnouncementAction {
         version: WireVersion::new(),
