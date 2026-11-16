@@ -568,6 +568,23 @@ describe("resolveNativeCallPermission", () => {
     expect(dmCallAcceptPermission).toHaveBeenCalledWith(CALL_ID, OWNER, true, false);
   });
 
+  it("opens a video answer's camera when both permissions were granted", async () => {
+    const video = { ...WAITING, cameraOnAccept: true,
+      call: call({ direction: "incoming", phase: "connecting", video: true }) };
+    const store = activeStore(video);
+    const granted: CallPermissionProbe = async () => ({ microphone: true, camera: true });
+    vi.mocked(dmCallAcceptPermission).mockResolvedValue(state({
+      call: call({ direction: "incoming", phase: "connecting", video: true }),
+      mediaActive: true,
+      cameraOnAccept: true,
+    }));
+
+    await resolveNativeCallPermission(store, deps(undefined, granted).deps);
+
+    expect(dmCallAcceptPermission).toHaveBeenCalledWith(CALL_ID, OWNER, true, true);
+    expect(store.getState().state.cameraOnAccept).toBe(true);
+  });
+
   it("leaves the call connected muted when the microphone is refused", async () => {
     const store = activeStore(WAITING);
     const refused: CallPermissionProbe = async () => ({ microphone: false, camera: false });
