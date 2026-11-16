@@ -1589,6 +1589,139 @@ async fn a_manager_device_that_admits_anothers_loss_owes_a_rotation() {
     sweeps.shutdown().await;
 }
 
+/// SEC-1: two manager devices that admit one loss owe the room at different,
+/// stable instants; the earlier one rotates, and the later one sees that
+/// rotation and pays nothing.
+#[test]
+fn two_manager_devices_owe_the_room_at_different_instants() {
+    let owner = TestAccount::create("sec1-spread-owner");
+    let manager_a = TestAccount::create("sec1-spread-manager-a");
+    let manager_b = TestAccount::create("sec1-spread-manager-b");
+    let manager_c = TestAccount::create("sec1-spread-manager-c");
+    let carol = TestAccount::create("sec1-spread-carol");
+    let dave = TestAccount::create("sec1-spread-dave");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let managers = [&manager_a, &manager_b, &manager_c];
+    let room_id = space_with_members(
+        &owner,
+        &[&manager_a, &manager_b, &manager_c, &carol, &dave],
+        1_000,
+    );
+    for manager in managers {
+        owner
+            .app
+            .scoped_rooms()
+            .appoint_admin(owner.device(), room_id, manager.account_id(), 1_100)
+            .expect("appoint the manager");
+    }
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_200)
+        .expect("create a public channel");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), now_ms - 1_000)
+        .expect("the first kick rotates in its batch");
+    let before = current_epoch(&owner, room_id, channel);
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, dave.account_id(), now_ms)
+        .expect("the second kick leaves an owed rotation");
+    for manager in managers {
+        import_space(&owner, manager, room_id);
+        import_channel(&owner, manager, room_id, channel);
+        import_lane(&owner, manager, room_id, channel);
+    }
+    let line = space_state(&manager_a, room_id).space_line();
+    let spread = |manager: &TestAccount| {
+        super::sweep::owed_rotation_spread_ms(manager.device().device_id(), room_id)
+    };
+    let mut pair = None;
+    for (index, first) in managers.iter().enumerate() {
+        for second in &managers[index + 1..] {
+            if spread(first) != spread(second) {
+                pair = Some((*first, *second));
+                break;
+            }
+        }
+        if pair.is_some() {
+            break;
+        }
+    }
+    let (first, second) = pair.expect("two manager devices have different spreads");
+    let due = |manager: &TestAccount| {
+        manager
+            .app
+            .store()
+            .room_scoped_owed_rotation(room_id, line)
+            .expect("read the owed rotation")
+    };
+    let owe_start_ms = current_time_ms().expect("the local clock is readable");
+    assert!(
+        super::sweep::owe_room_rotation(&first.app, first.device(), room_id),
+        "the first manager owes the room"
+    );
+    assert!(
+        super::sweep::owe_room_rotation(&second.app, second.device(), room_id),
+        "the second manager owes the room"
+    );
+    let owe_end_ms = current_time_ms().expect("the local clock is readable");
+    let first_due = due(first).expect("the first manager's row");
+    let second_due = due(second).expect("the second manager's row");
+    let expected = |at_ms: u64, manager: &TestAccount| at_ms + 60_000 + spread(manager);
+    assert!((expected(owe_start_ms, first)..=expected(owe_end_ms, first)).contains(&first_due));
+    assert!((expected(owe_start_ms, second)..=expected(owe_end_ms, second)).contains(&second_due));
+    assert_ne!(first_due, second_due, "the managers are spread apart");
+    let (earlier, earlier_due, later, later_due) = if first_due < second_due {
+        (first, first_due, second, second_due)
+    } else {
+        (second, second_due, first, first_due)
+    };
+
+    earlier
+        .app
+        .scoped_rooms()
+        .pay_owed_rotations(earlier.device(), room_id, earlier_due)
+        .expect("the earlier manager pays its rotation");
+    let rotated = current_epoch(earlier, room_id, channel);
+    assert_ne!(rotated, before, "the earlier manager rotates the channel");
+    assert_eq!(due(earlier), None, "the earlier manager clears its row");
+
+    import_space(earlier, later, room_id);
+    import_channel(earlier, later, room_id, channel);
+    import_lane(earlier, later, room_id, channel);
+    assert_eq!(
+        current_epoch(later, room_id, channel),
+        rotated,
+        "the later manager sees the earlier rotation"
+    );
+    let epochs = space_state(later, room_id)
+        .channel_key_epochs(channel)
+        .count();
+
+    later
+        .app
+        .scoped_rooms()
+        .pay_owed_rotations(later.device(), room_id, later_due)
+        .expect("the later manager pays nothing");
+    assert_eq!(
+        current_epoch(later, room_id, channel),
+        rotated,
+        "the later manager authors no second rotation"
+    );
+    assert_eq!(
+        space_state(later, room_id)
+            .channel_key_epochs(channel)
+            .count(),
+        epochs,
+        "the later manager gains no epoch"
+    );
+    assert_eq!(due(later), None, "the later manager clears its row");
+}
+
 /// SEC-1 (coordinator decision): a manager's own leave asks for no in-batch
 /// rotation, but it still carries the room's owed rotation.
 #[test]

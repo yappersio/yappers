@@ -245,6 +245,13 @@ const MAX_RANK_WAIT: u32 = 40;
 const SWEEP_RANK_CONTEXT: &str = "hub.sweep-rank.v1";
 /// The context of [`rank_wait`]'s spread past [`MAX_RANK_WAIT`].
 const SWEEP_SPREAD_CONTEXT: &str = "hub.sweep-spread.v1";
+/// SEC-1: how far an inbound owed rotation's due time spreads past
+/// [`super::denial::OWED_ROTATION_DELAY_MS`], so the manager devices that
+/// admit one loss do not all rotate in the same second (see
+/// [`owed_rotation_spread_ms`]).
+const OWED_ROTATION_SPREAD_MS: u64 = 30_000;
+/// The context of [`owed_rotation_spread_ms`]'s hash.
+const OWED_ROTATION_SPREAD_CONTEXT: &str = "hub.owed-rotation-spread.v1";
 
 /// The ranked steps of one channel (see the module doc's "Who acts").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1047,7 +1054,7 @@ async fn watch_room(
                         let accounts = Some(BTreeSet::from([account_id]));
                         let target = SweepTarget::devices_of(accounts, true);
                         due = Some(join_due(due.take(), target, 0, account_id.into_bytes()));
-                        owes = owe_room_rotation(&app, room_id);
+                        owes = owe_room_rotation(&app, &device, room_id);
                     }
                     // Plan slice S37e: only the room's members' devices are
                     // this watcher's to check: a rotation away from a revoked
@@ -1060,14 +1067,14 @@ async fn watch_room(
                             // SEC-1: a device removal is a reader loss too; it
                             // gets the room's durable owed rotation here, on
                             // every manager device that learns of it.
-                            owes = owe_room_rotation(&app, room_id);
+                            owes = owe_room_rotation(&app, &device, room_id);
                         }
                     }
                     // What fell out of the broadcast is unknown, so every
                     // member's devices are checked.
                     Err(RecvError::Lagged(_)) => {
                         (due, deferred) = schedule_devices(due, deferred, None, [0; 32]);
-                        owes = owe_room_rotation(&app, room_id);
+                        owes = owe_room_rotation(&app, &device, room_id);
                     }
                     // The registry keeps the sender for the app's life; a
                     // closed one only disables this arm, which would
@@ -1121,7 +1128,7 @@ async fn watch_room(
                                 .as_ref()
                                 .is_some_and(|losses| !losses.is_empty())
                         });
-                    owes = inbound_loss && owe_room_rotation(&app, room_id);
+                    owes = inbound_loss && owe_room_rotation(&app, &device, room_id);
                 }
                 if checkpoint_at.is_none() && !matches!(received, Err(RecvError::Closed)) {
                     checkpoint_at =
@@ -1381,9 +1388,17 @@ fn room_member(app: &Arc<HubApp>, room_id: RoomId, account_id: AccountId) -> boo
 
 /// SEC-1: records, on a `manage_channels` device, that `room_id` owes a
 /// rotation at the next due time, coalesced into the room's one Space-line
-/// row. A device that does not manage channels writes nothing. Returns
-/// whether a row was written, so the watcher can arm for it.
-fn owe_room_rotation(app: &Arc<HubApp>, room_id: RoomId) -> bool {
+/// row. A device that does not manage channels writes nothing. An inbound
+/// row waits [`super::denial::OWED_ROTATION_DELAY_MS`] plus
+/// [`owed_rotation_spread_ms`], so the managers that admit one loss do not
+/// all rotate together; a row already present is left as it is, so a raid
+/// costs one write. Returns whether the room has a row, so the watcher can
+/// arm for it.
+pub(super) fn owe_room_rotation(
+    app: &Arc<HubApp>,
+    device: &DeviceKeyBundle,
+    room_id: RoomId,
+) -> bool {
     let Some(now_ms) = current_time_ms() else {
         return false;
     };
@@ -1400,17 +1415,33 @@ fn owe_room_rotation(app: &Arc<HubApp>, room_id: RoomId) -> bool {
     {
         return false;
     }
-    match app.store().record_room_scoped_owed_rotation(
-        room_id,
-        state.space_line(),
-        now_ms.saturating_add(super::denial::OWED_ROTATION_DELAY_MS),
-    ) {
+    let line = state.space_line();
+    let due_at_ms = now_ms
+        .saturating_add(super::denial::OWED_ROTATION_DELAY_MS)
+        .saturating_add(owed_rotation_spread_ms(device.device_id(), room_id));
+    match app
+        .store()
+        .record_room_scoped_owed_rotation(room_id, line, due_at_ms)
+    {
         Ok(()) => true,
         Err(error) => {
             tracing::warn!(room = ?room_id, ?error, "scoped sweep: recording an owed rotation failed");
             false
         }
     }
+}
+
+/// SEC-1: the stable wait an inbound owed rotation adds past
+/// [`super::denial::OWED_ROTATION_DELAY_MS`], derived from `device_id` and
+/// `room_id` alone: a restart keeps the same due time, and two manager
+/// devices of one room usually differ.
+pub(super) fn owed_rotation_spread_ms(device_id: DeviceId, room_id: RoomId) -> u64 {
+    let mut hasher = blake3::Hasher::new_derive_key(OWED_ROTATION_SPREAD_CONTEXT);
+    hasher.update(device_id.as_bytes());
+    hasher.update(room_id.as_bytes());
+    let mut first = [0; 8];
+    first.copy_from_slice(&hasher.finalize().as_bytes()[..8]);
+    u64::from_be_bytes(first) % OWED_ROTATION_SPREAD_MS
 }
 
 /// SEC-1: wakes the Space's reads after a notice appears or goes: the channel
