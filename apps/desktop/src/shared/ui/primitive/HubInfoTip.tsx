@@ -32,6 +32,7 @@ export function HubInfoTip({
   icon,
   className,
   placement = "top-start",
+  size = "sm",
 }: {
   /** The button's accessible name, e.g. "What is a relay?". */
   label: string;
@@ -43,6 +44,8 @@ export function HubInfoTip({
   className?: string;
   /** A control near a window edge opens its note into the room it has. */
   placement?: "top-start" | "bottom-start";
+  /** The note's width: one or two short sentences (`sm`), or a short list (`md`). */
+  size?: "sm" | "md";
 }) {
   const [open, setOpen] = useState(false);
   const id = useId();
@@ -108,7 +111,7 @@ export function HubInfoTip({
               role="tooltip"
               data-scope="hover-card"
               data-part="content"
-              data-size="sm"
+              data-size={size}
               data-status={floating.status}
               data-side={floating.side}
               className="hub-has-scope hub-scope-hover-card hub-has-part hub-part-content"

@@ -14,6 +14,16 @@ import { ALL_PERMISSIONS, findMember, permissionsOf } from "./scoped-state.mjs";
 const OVERRIDABLE_PERMISSIONS = ["add_reactions", "attach_files", "pin_messages", "stream"];
 
 /**
+ * #197: the Space relays this preview device already uses, by their canonical URL, and what
+ * its live read answers for them; every other pin is address only. One Space holds all three
+ * states the popover can show.
+ */
+const LIVE_SPACE_RELAYS = new Map([
+  ["https://night-relay.example.org/", "connected"],
+  ["https://radio-relay.example.org/", "connecting"],
+]);
+
+/**
  * R7-4: how this device trusts `space`'s relays: `changed` once it pins one the user did not
  * trust (`trustedRelays`, the pins when trusted).
  */
@@ -657,6 +667,18 @@ export function governanceHandlers(context) {
     scoped_space_relays(args) {
       const space = context.memberSpace(args.spaceId);
       return { relays: [...(space.relays ?? [])], trust: relayTrust(space) };
+    },
+    // #197: the live state this device already knows for the Space's pins, never a dial.
+    scoped_space_relay_status(args) {
+      const space = context.memberSpace(args.spaceId);
+      return {
+        relays: (space.relays ?? []).map((url) => {
+          const connection = LIVE_SPACE_RELAYS.get(new URL(url).href);
+          return connection === undefined
+            ? { url, trusted: false }
+            : { url, trusted: true, connection };
+        }),
+      };
     },
     // R7-4: the device-local trust of the relays a Space pinned when the user trusted it.
     scoped_set_space_relay_trust(args) {

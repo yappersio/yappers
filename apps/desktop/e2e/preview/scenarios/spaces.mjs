@@ -47,6 +47,31 @@ export const SPACES_SCENARIOS = [
     world: "default",
     route: `/spaces/${spaceId("tokyo")}`,
   },
+  // #197: the cover's relay popover with one connected, one connecting and one untrusted
+  // relay, opened the way a tap does.
+  {
+    id: "space-relays-live",
+    world: "default",
+    route: `/spaces/${spaceId("night-owls")}`,
+    steps: [
+      { kind: "wait-for", selector: ".space-cover-relays" },
+      { kind: "click-target", selector: ".space-cover-relays" },
+      { kind: "wait-for", selector: '[data-space-relay-status="connected"]' },
+    ],
+  },
+  // The phone keeps the cover in its left drawer; a tap opens the drawer first, then the
+  // relay key, as a person does.
+  {
+    id: "space-relays-live-phone",
+    world: "default",
+    route: `/spaces/${spaceId("night-owls")}`,
+    steps: [
+      { kind: "click-target", selector: '[data-mobile-action="left"]' },
+      { kind: "wait-for", selector: ".space-cover-relays" },
+      { kind: "click-target", selector: ".space-cover-relays" },
+      { kind: "wait-for", selector: '[data-space-relay-status="connected"]' },
+    ],
+  },
   {
     id: "spaces-text",
     world: "default",

@@ -895,6 +895,7 @@ pub(crate) const FREE: &[&str] = &[
     "scoped_space_members_page",
     "scoped_space_moderation",
     "scoped_space_presence",
+    "scoped_space_relay_status",
     "scoped_space_relays",
     "scoped_space_roles",
     "scoped_spaces_dashboard",
