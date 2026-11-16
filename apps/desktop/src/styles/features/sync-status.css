@@ -2,25 +2,27 @@
    No mark while idle, a quiet ring while syncing, a dot for a real problem.
    Every colour, radius and motion value is a look token. */
 
+/* The ring around the header bird: the mark's glyph (`--hub-icon-2xl`, the header's bird in
+   every look) and a 3 px gap on each side. */
+.hub-sync-logo,
+.hub-sync-logo-mark {
+  --hub-sync-ring: calc(var(--hub-icon-2xl) + 6px);
+}
+
 .hub-sync-logo {
   position: relative;
   display: inline-flex;
   align-items: center;
 }
 
-/* Sits over the mark alone: the wordmark's own name stays the Home link. Centred on
-   the measured bird (SyncStatusLogo), so each look's own bird size and offset hold;
-   out of flow, so the header layout never moves. */
+/* Covers the mark's fixed box (the title bar's shared control box), whose centre is the
+   bird's; out of flow, so the header layout never moves. */
 .hub-sync-logo-trigger {
   position: absolute;
-  left: var(--hub-sync-mark-x, 15px);
-  top: var(--hub-sync-mark-y, 50%);
-  translate: -50% -50%;
-  inline-size: var(--hub-sync-mark-size, 34px);
-  block-size: var(--hub-sync-mark-size, 34px);
+  inset: 0;
   padding: 0;
   border: 0;
-  border-radius: 50%;
+  border-radius: var(--_hit-radius, var(--hub-radius-control));
   background: transparent;
   color: inherit;
   cursor: pointer;
@@ -36,8 +38,8 @@
   position: relative;
   display: inline-grid;
   place-items: center;
-  inline-size: 30px;
-  block-size: 30px;
+  inline-size: var(--hub-icon-2xl);
+  block-size: var(--hub-icon-2xl);
 }
 
 .hub-sync-logo-trigger::after,
@@ -47,13 +49,9 @@
   pointer-events: none;
 }
 
-.hub-sync-logo-trigger::after {
-  inset: 0;
-  border-radius: 50%;
-}
-
+.hub-sync-logo-trigger::after,
 .hub-sync-logo-mark::after {
-  inset: -3px;
+  inset: calc(50% - var(--hub-sync-ring) / 2);
   border-radius: 50%;
 }
 
@@ -69,8 +67,8 @@
 .hub-sync-logo[data-sync-state="attention"] .hub-sync-logo-trigger::after,
 .hub-sync-logo-mark[data-sync-state="attention"]::after {
   inset: auto;
-  inset-block-start: 0;
-  inset-inline-end: 0;
+  inset-block-start: calc(50% - var(--hub-sync-ring) / 2);
+  inset-inline-end: calc(50% - var(--hub-sync-ring) / 2);
   inline-size: 7px;
   block-size: 7px;
   border-radius: 50%;

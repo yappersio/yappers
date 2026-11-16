@@ -262,6 +262,68 @@ fn space_relays_are_bounded_ordered_and_secondary_to_the_stored_choice() {
     );
 }
 
+/// The per-relay read is a cached pass: a relay the choice does not name is address only,
+/// and asking about another relay never dials it. A chosen relay reads connected with its
+/// home, connecting while it has not connected, and unreachable once a monitor says so.
+#[tokio::test]
+async fn reading_relays_never_dials_and_tells_trusted_from_not() {
+    let (_map_a, relay_a, server_a) = run_relay_server().await.expect("start relay A");
+    let (_map_b, relay_b, server_b) = run_relay_server().await.expect("start relay B");
+    crate::EndpointConfig::with_local_test_network(None, async {
+        let choice_a = RelayChoice::Custom(CustomRelays::parse(&[relay_a.as_str()]).unwrap());
+        let endpoint = crate::EndpointConfig::new(
+            SecretKey::from_bytes(&[0x4a; 32]),
+            crate::EndpointMode::RelayOnly,
+        )
+        .relays(choice_a.clone())
+        .insecure_test_relays()
+        .test_pkarr_relays(Vec::new())
+        .bind()
+        .await
+        .expect("bind the endpoint on relay A");
+        tokio::time::timeout(Duration::from_secs(20), endpoint.online())
+            .await
+            .expect("relay A connects");
+        let relays = [relay_a.clone(), relay_b.clone()];
+
+        let readings = read_relay_states(&endpoint, &choice_a, &relays);
+        assert_eq!(readings[0].state, Some(RelayConnection::Connected));
+        assert_eq!(readings[0].latency, None);
+        assert_eq!(readings[1].state, None, "relay B is address only");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(
+            server_b.metrics().server.accepts.get(),
+            0,
+            "the read never dialed relay B"
+        );
+
+        let both = RelayChoice::Custom(
+            CustomRelays::parse(&[relay_a.as_str(), relay_b.as_str()]).unwrap(),
+        );
+        let readings = read_relay_states(&endpoint, &both, &relays);
+        assert_eq!(readings[1].state, Some(RelayConnection::Connecting));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(
+            server_b.metrics().server.accepts.get(),
+            0,
+            "a trusted relay it never reached is still not dialed"
+        );
+
+        unreachable::set_unreachable(
+            endpoint.id(),
+            unreachable::DeadBy::Liveness,
+            [relay_b.clone()],
+        );
+        let readings = read_relay_states(&endpoint, &both, &relays);
+        assert_eq!(readings[1].state, Some(RelayConnection::Unreachable));
+        unreachable::clear_unreachable(endpoint.id(), unreachable::DeadBy::Liveness);
+        endpoint.close().await;
+    })
+    .await;
+    server_a.shutdown().await.expect("stop relay A");
+    server_b.shutdown().await.expect("stop relay B");
+}
+
 /// R7-4: n0's relays are told by host, for every host iroh's n0 maps name, however a URL
 /// writes it: with or without the trailing dot, in any case, with a port or a path. A
 /// lookalike host, another relay and an IP literal are not n0's.

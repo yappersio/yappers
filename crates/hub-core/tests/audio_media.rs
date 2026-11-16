@@ -168,14 +168,22 @@ fn media_frame_aad_rejects_zero_selectors() {
 }
 
 #[test]
-fn media_frame_aad_rejects_unknown_codec_code() {
+fn media_frame_aad_binds_an_unknown_codec_code() {
     let aad = frame_aad_fixture();
     let mut bytes = encode_canonical_body(&aad).unwrap();
     // `codec` is the trailing field and Opus's code (1) encodes to one byte.
     let last = bytes.len() - 1;
     assert_eq!(bytes[last], 1);
     bytes[last] = 0;
-    assert!(decode_canonical_body::<MediaFrameAad>(&bytes).is_err());
+    // The codec registry is open on purpose: the AAD binds the code so a later
+    // codec's frame seals and opens at every hop. It is not a decode decision;
+    // a consumer that cannot play the codec drops the frame.
+    let decoded =
+        decode_canonical_body::<MediaFrameAad>(&bytes).expect("an unknown codec is bound");
+    let unknown = decoded.codec;
+    assert_eq!(unknown.code(), 0);
+    assert!(!unknown.is_known(), "code 0 reads as an unknown codec");
+    assert_eq!(encode_canonical_body(&decoded).unwrap(), bytes);
 }
 
 #[test]

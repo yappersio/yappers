@@ -455,7 +455,11 @@ crate::codec::canonical_body!(
     ChannelKeyEpochAnnouncementAction, "channel-key-epoch-announcement-action-v1",
     CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES + CHANNEL_KEY_EPOCH_EXTENSION_BYTES,
     Self::validate_shape => |_| CanonicalShapeError::new("invalid channel key epoch announcement");
-    ext = CHANNEL_KEY_EPOCH_EXTENSION_BYTES
+    ext = CHANNEL_KEY_EPOCH_EXTENSION_BYTES;
+    nested = |value: &ChannelKeyEpochAnnouncementAction| match &value.ext.audience_root {
+        Some(root) => crate::codec::validate_nested_body(root),
+        None => Ok(()),
+    }
 );
 canonical!(
     RoomSpaceAvatarSetAction,

@@ -32,7 +32,6 @@ fn request_unsigned(device: &DeviceKeyBundle) -> CatalogRequestUnsigned {
         initiator_endpoint_id: IrohEndpointId::from_bytes([3; 32]),
         responder_endpoint_id: IrohEndpointId::from_bytes([4; 32]),
         request_nonce: CatalogRequestNonce::from_bytes([5; 32]),
-        known_catalog_id: None,
         limit: 16,
     }
 }

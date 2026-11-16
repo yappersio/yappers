@@ -445,7 +445,7 @@ fn audience_fixture() -> (
             channel: hub_core::bounded::BoundedVec::new(vec![]).unwrap(),
         },
         previous_root_id: None,
-        history_link: None,
+        ext: hub_core::audience_key::AudienceRootContextExtensions::default(),
     };
     let channel = hub_core::channel_key_epoch::ChannelKeyEpochIdBody {
         version: WireVersion::new(),

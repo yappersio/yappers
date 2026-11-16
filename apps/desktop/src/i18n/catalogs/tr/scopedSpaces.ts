@@ -21,6 +21,10 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
     priority: "Kendi bağlantı ayarların önceliklidir.",
     change: "Değiştir", view: "Görüntüle",
     server: (position: number) => `${position}. sunucu`,
+    connected: "Bağlı",
+    connecting: "Bağlanıyor",
+    unreachable: "Ulaşılamıyor",
+    latency: (milliseconds: number) => `${milliseconds} ms`,
     saved: "Space aktarma sunucuları güncellendi.",
     none: "Bu Space için sunucu seçilmedi.",
     invalid: "Yol içermeyen, birbirinden farklı en fazla üç HTTPS sunucu adresi gir.",
@@ -98,6 +102,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
 
   timelineLoading: "Mesajlar yükleniyor…",
   timelineErrorTitle: "Mesajlar kullanılamıyor",
+  catchingUpLine: "Bu kanal Space üyelerinden alınıyor.",
   timelineLabel: (channelName: string) => `${channelName} kanalındaki mesajlar`,
   loadOlder: "Eskileri yükle",
   loadingOlder: "Daha eski mesajlar yükleniyor…",

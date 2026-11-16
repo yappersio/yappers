@@ -146,12 +146,13 @@ pub use recovery_paged_io::{ACCOUNT_RECOVERY_PAGED_DIRECTION_BYTES, AccountRecov
 pub use relay_date::relay_clock_offset;
 pub use relays::{
     AttemptRelayTrust, BUNDLED_RELAY_URLS, CustomRelays, CustomRelaysError, LastResortTask,
-    LastResortTimings, MAX_CUSTOM_RELAYS, RelayChoice, RelayFallbackTask, RelayFallbackTimings,
-    RelayLivenessTask, RelayLivenessTimings, RelayProbeError, RelayRouteStatus,
-    RelayStatusPublisher, RelayStatusUpdate, avoid_dead_custom_relays, avoid_dead_relays,
-    default_relay_map, is_chosen_relay, last_resort_allowed, last_resort_relay_map,
-    names_only_untrusted_relays, probe_relay, spawn_last_resort, spawn_relay_fallback,
-    spawn_relay_liveness, trust_own_device_relays, trust_relay_choice, trust_relays_for_attempt,
+    LastResortTimings, MAX_CUSTOM_RELAYS, RelayChoice, RelayConnection, RelayFallbackTask,
+    RelayFallbackTimings, RelayLivenessTask, RelayLivenessTimings, RelayProbeError, RelayReading,
+    RelayRouteStatus, RelayStatusPublisher, RelayStatusUpdate, avoid_dead_custom_relays,
+    avoid_dead_relays, default_relay_map, is_chosen_relay, last_resort_allowed,
+    last_resort_relay_map, names_only_untrusted_relays, probe_relay, read_relay_states,
+    spawn_last_resort, spawn_relay_fallback, spawn_relay_liveness, trust_own_device_relays,
+    trust_relay_choice, trust_relays_for_attempt,
 };
 pub use request_work::solve_request_work;
 pub use resources::{

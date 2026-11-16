@@ -13,6 +13,11 @@
 //! generation, a random nonzero number per share start, so a control of an
 //! earlier share never acts on a later one.
 //!
+//! `StreamCapacity`, `StreamParent`, `StreamChild`, `StreamReparent` and
+//! `StreamProgress` carry no extension region: a later field there is a new
+//! control tag in the open tag byte, the sanctioned growth path of ADR 0064.
+//! The bodies that already carry a region keep it.
+//!
 //! ## Frames
 //!
 //! Every video frame travels on a QUIC unidirectional stream of its own: its
@@ -33,7 +38,7 @@
 //! Shape and bounds only. A decoded carrier proves nothing about a
 //! signature, a grant's key or a peer's right to watch.
 
-use std::{fmt, ops::BitOr};
+use std::{collections::BTreeSet, fmt, ops::BitOr};
 
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
@@ -42,16 +47,15 @@ use serde::{
 };
 
 use crate::{
-    audio_media::SignedMediaKeyGrant,
+    bounded::BoundedVec,
     codec::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, UnknownPart,
         decode_canonical_body, encode_canonical_body, extensions, private,
     },
     ids::{AccountId, AudioSessionId, DeviceId, RoomChannelId, RoomId},
     limits::{
-        SMALL_EXTENSION_BYTES, STREAM_CONTROL_BYTES, STREAM_MAX_CHILDREN, STREAM_MAX_DEPTH,
-        VIDEO_FRAME_HEADER_BYTES, VIDEO_FRAME_MAX_BYTES, VIDEO_FRAME_ORIGIN_BYTES,
-        VIDEO_FRAME_PAYLOAD_MAX_BYTES, VIDEO_MAX_DIMENSION, VIDEO_MAX_FPS,
+        SMALL_EXTENSION_BYTES, STREAM_CONTROL_BYTES, VIDEO_FRAME_HEADER_BYTES,
+        VIDEO_FRAME_MAX_BYTES, VIDEO_FRAME_ORIGIN_BYTES, VIDEO_FRAME_PAYLOAD_MAX_BYTES,
     },
     wire::{AudioCodecProfile, Ed25519Signature, VideoPayloadDigest, WireVersion},
 };
@@ -65,7 +69,10 @@ pub const VIDEO_PAYLOAD_DIGEST_CONTEXT: &str = "hub.video-frame-payload-digest.v
 /// BLAKE3 derive-key context of [`derive_call_video_session_id`].
 pub const CALL_VIDEO_SESSION_CONTEXT: &str = "hub.call-video-session-id.v1";
 
-macro_rules! closed_u8_registry {
+/// Declares an open one-byte registry (P-FORWARD-COMPAT D3): every byte
+/// decodes and `is_known` says whether this build knows the code. A later
+/// value is read as unknown by its reader, never as a malformed frame.
+macro_rules! open_u8_registry {
     (
         $(#[$meta:meta])*
         $name:ident {
@@ -84,11 +91,14 @@ macro_rules! closed_u8_registry {
                 self.0
             }
 
-            pub const fn from_code(code: u8) -> Result<Self, VideoShapeError> {
-                match code {
-                    $($code => Ok(Self::$constant),)+
-                    _ => Err(VideoShapeError::UnknownCode),
-                }
+            #[must_use]
+            pub const fn is_known(self) -> bool {
+                false $(|| self.0 == $code)+
+            }
+
+            #[must_use]
+            pub const fn from_code(code: u8) -> Self {
+                Self(code)
             }
         }
 
@@ -100,15 +110,16 @@ macro_rules! closed_u8_registry {
 
         impl<'de> Deserialize<'de> for $name {
             fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                Self::from_code(u8::deserialize(deserializer)?).map_err(de::Error::custom)
+                Ok(Self::from_code(u8::deserialize(deserializer)?))
             }
         }
     };
 }
 
-closed_u8_registry!(
+open_u8_registry!(
     /// Why a sharer refused a watch. A block is reported as `UNAVAILABLE`,
-    /// never as a block.
+    /// never as a block. Open: a code this build does not know reads as
+    /// `UNAVAILABLE`, and the refusal is acted on all the same.
     StreamRefusal {
         /// The relay tree has no place left, even at the lowest bitrate.
         FULL = 1,
@@ -120,8 +131,21 @@ closed_u8_registry!(
     }
 );
 
-closed_u8_registry!(
-    /// What a sharer tells a relaying viewer about one of its children.
+impl StreamRefusal {
+    /// This refusal, or `UNAVAILABLE` for a code a later build named.
+    #[must_use]
+    pub const fn effective(self) -> Self {
+        if self.is_known() {
+            self
+        } else {
+            Self::UNAVAILABLE
+        }
+    }
+}
+
+open_u8_registry!(
+    /// What a sharer tells a relaying viewer about one of its children. Open:
+    /// a code this build does not know is ignored.
     ChildAction {
         /// Feed this child from now on.
         ADD = 1,
@@ -134,8 +158,9 @@ closed_u8_registry!(
     }
 );
 
-closed_u8_registry!(
-    /// Why a viewer asks its sharer for another parent.
+open_u8_registry!(
+    /// Why a viewer asks its sharer for another parent. Open: a code this
+    /// build does not know is ignored.
     ReparentReason {
         /// The parent's link closed or it stopped relaying.
         PARENT_GONE = 1,
@@ -190,9 +215,10 @@ impl<'de> Deserialize<'de> for VideoFrameFlags {
 
 /// The video codecs one viewer device decodes, a bit set. A bit this build
 /// does not know is a newer viewer's codec: it is kept, so the watch keeps
-/// its canonical encoding, and no codec this build sends matches it.
+/// its canonical encoding, and no codec this build sends matches it. A
+/// `u32`, so later codecs need no wire change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct VideoDecoders(u8);
+pub struct VideoDecoders(u32);
 
 impl VideoDecoders {
     pub const NONE: Self = Self(0);
@@ -200,12 +226,12 @@ impl VideoDecoders {
     pub const VP8: Self = Self(1 << 1);
 
     #[must_use]
-    pub const fn bits(self) -> u8 {
+    pub const fn bits(self) -> u32 {
         self.0
     }
 
     #[must_use]
-    pub const fn from_bits(bits: u8) -> Self {
+    pub const fn from_bits(bits: u32) -> Self {
         Self(bits)
     }
 
@@ -232,13 +258,13 @@ impl BitOr for VideoDecoders {
 
 impl Serialize for VideoDecoders {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_u8(self.0)
+        serializer.serialize_u32(self.0)
     }
 }
 
 impl<'de> Deserialize<'de> for VideoDecoders {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Ok(Self::from_bits(u8::deserialize(deserializer)?))
+        Ok(Self::from_bits(u32::deserialize(deserializer)?))
     }
 }
 
@@ -258,100 +284,202 @@ impl StreamPeer {
     }
 }
 
-/// A viewer asks its sharer for the stream. `video: false` keeps its place
-/// but pauses its video: its stage is hidden.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StreamWatch {
-    pub video: bool,
-    pub decoders: VideoDecoders,
-}
+/// What one publication carries. An open one-byte code: this build knows the
+/// camera and the screen, and a code it does not know decodes and is ignored
+/// (controls) or dropped (frames). `0` is never a track.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TrackKind(u8);
 
-/// What a share shows: a screen or window, or (DM calls) the sharer's
-/// camera. An open code: a code this build does not know shows as a screen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct StreamSource(u8);
-
-impl StreamSource {
-    pub const SCREEN: Self = Self(0);
+impl TrackKind {
     pub const CAMERA: Self = Self(1);
+    pub const SCREEN: Self = Self(2);
 
     #[must_use]
     pub const fn code(self) -> u8 {
         self.0
     }
 
+    pub const fn from_code(code: u8) -> Result<Self, VideoShapeError> {
+        if code == 0 {
+            return Err(VideoShapeError::ZeroTrack);
+        }
+        Ok(Self(code))
+    }
+
     #[must_use]
     pub const fn is_camera(self) -> bool {
         self.0 == Self::CAMERA.0
     }
+
+    #[must_use]
+    pub const fn is_screen(self) -> bool {
+        self.0 == Self::SCREEN.0
+    }
+
+    /// Whether this build knows the track. A code it does not know is
+    /// dropped (frames) or ignored (controls).
+    #[must_use]
+    pub const fn is_known(self) -> bool {
+        self.is_camera() || self.is_screen()
+    }
+}
+
+impl Serialize for TrackKind {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u8(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for TrackKind {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::from_code(u8::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
+/// A viewer asks its sharer for one track: an encoding (`None` keeps the
+/// viewer's place but sends no video), how many temporal layers it decodes,
+/// the codecs it decodes, and the pixel height of its tile as a hint for the
+/// publisher's main size. Per-codec decoder limits live in the extension
+/// region, one even field per codec, so a newer codec is additive.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamSubscribe {
+    pub encoding: Option<u8>,
+    pub max_temporal: u8,
+    pub decoders: VideoDecoders,
+    pub max_height: u16,
+    pub ext: StreamSubscribeExtensions,
 }
 
 extensions! {
-    /// P-FORWARD-COMPAT: the fields a stream info gained after v1's core.
-    pub struct StreamInfoExtensions {
-        /// Ignorable: an older reader shows the stream as a screen. Absent
-        /// for a screen.
-        2 => source: StreamSource,
+    /// P-FORWARD-COMPAT: per-codec decoder limits a publisher may ignore.
+    pub struct StreamSubscribeExtensions {
+        /// The highest H.264 `level_idc` this viewer decodes; absent or 0
+        /// means it did not report a limit. Even, so an older publisher
+        /// ignores it. Later codecs take 4 (VP9), 6 (AV1), and so on.
+        2 => h264_level: u8,
     }
 }
 
-/// The stream a viewer gets, sent as a watch is accepted, on every change,
-/// and to every linked peer as the share starts. Its extension region is the
-/// last element of every body that carries it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StreamInfo {
-    pub generation: u64,
-    pub codec: AudioCodecProfile,
-    pub width: u16,
-    pub height: u16,
-    pub fps: u8,
-    /// The stream carries sound.
-    pub audio: bool,
-    pub ext: StreamInfoExtensions,
-}
-
-impl StreamInfo {
-    /// What the stream shows; a screen when the field is absent or unknown.
-    #[must_use]
-    pub fn source(&self) -> StreamSource {
-        match self.ext.source {
-            Some(source) if source.is_camera() => StreamSource::CAMERA,
-            _ => StreamSource::SCREEN,
-        }
-    }
-
-    /// Sets the source: a screen leaves the field absent, the old encoding.
-    pub fn set_source(&mut self, source: StreamSource) {
-        self.ext.source = (source != StreamSource::SCREEN).then_some(source);
-    }
-
-    /// A codec this build does not know is a newer sharer's video codec:
-    /// the info stands, and a viewer that decodes none of it cannot watch.
+impl StreamSubscribe {
     pub fn validate_shape(&self) -> Result<(), VideoShapeError> {
-        if self.generation == 0 {
-            return Err(VideoShapeError::ZeroGeneration);
-        }
-        if self.codec.is_known() && !self.codec.is_video() {
-            return Err(VideoShapeError::NotAVideoCodec);
-        }
-        if !(1..=VIDEO_MAX_DIMENSION).contains(&self.width)
-            || !(1..=VIDEO_MAX_DIMENSION).contains(&self.height)
-        {
-            return Err(VideoShapeError::InvalidDimensions);
-        }
-        if !(1..=VIDEO_MAX_FPS).contains(&self.fps) {
-            return Err(VideoShapeError::InvalidFrameRate);
+        // `max_temporal` is a product limit of the viewer that asks and of
+        // the publisher that reads it, not a shape rule: any byte fits.
+        if self.ext.encoded_len() > SMALL_EXTENSION_BYTES {
+            return Err(VideoShapeError::ExtensionTooLarge);
         }
         Ok(())
     }
 }
 
-/// What a viewer saw of the stream over one report interval, sent to the
+/// One encoding a publication offers: `0` is the main encoding, `1` the
+/// camera's low one. Its codec may be one this build does not know: the info
+/// still decodes, and a viewer that decodes none of its codecs cannot watch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EncodingInfo {
+    pub id: u8,
+    pub codec: AudioCodecProfile,
+    pub width: u16,
+    pub height: u16,
+    pub fps: u8,
+    pub bitrate_kbps: u16,
+    pub temporal_layers: u8,
+    pub ext: crate::codec::OpaqueExtensions,
+}
+
+impl EncodingInfo {
+    pub fn validate_shape(&self) -> Result<(), VideoShapeError> {
+        if self.codec.is_known() && !self.codec.is_video() {
+            return Err(VideoShapeError::NotAVideoCodec);
+        }
+        // Size, frame rate and temporal layers are the author's product
+        // limits: a reader accepts any value that fits these fields and
+        // clamps or ignores it, so one over-limit encoding never malforms a
+        // whole stream info. A bitrate is still required.
+        if self.bitrate_kbps == 0 {
+            return Err(VideoShapeError::InvalidEncoding);
+        }
+        if self.ext.encoded_len() > SMALL_EXTENSION_BYTES {
+            return Err(VideoShapeError::ExtensionTooLarge);
+        }
+        Ok(())
+    }
+}
+
+/// The stream one track of a publication offers, sent as a subscription is
+/// accepted, on every change, and to every linked peer as the publication
+/// starts. Its extension region is the last element of every body that
+/// carries it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamInfo {
+    pub generation: u64,
+    /// The track carries screen sound, a lane apart from its video.
+    pub sound: bool,
+    /// At least one and at most three encodings, each id unique.
+    pub encodings: BoundedVec<EncodingInfo, 3>,
+    pub ext: crate::codec::OpaqueExtensions,
+}
+
+impl StreamInfo {
+    /// The encoding with `id`, if this publication offers one.
+    #[must_use]
+    pub fn encoding(&self, id: u8) -> Option<&EncodingInfo> {
+        self.encodings.as_slice().iter().find(|info| info.id == id)
+    }
+
+    /// The main encoding, `0`.
+    #[must_use]
+    pub fn main_encoding(&self) -> Option<&EncodingInfo> {
+        self.encoding(0)
+    }
+
+    /// The main encoding's codec, when the info lists one.
+    #[must_use]
+    pub fn codec(&self) -> Option<AudioCodecProfile> {
+        self.main_encoding().map(|encoding| encoding.codec)
+    }
+
+    /// The main encoding's width, when the info lists one.
+    #[must_use]
+    pub fn width(&self) -> Option<u16> {
+        self.main_encoding().map(|encoding| encoding.width)
+    }
+
+    /// The main encoding's height, when the info lists one.
+    #[must_use]
+    pub fn height(&self) -> Option<u16> {
+        self.main_encoding().map(|encoding| encoding.height)
+    }
+
+    /// The main encoding's frame rate, when the info lists one.
+    #[must_use]
+    pub fn fps(&self) -> Option<u8> {
+        self.main_encoding().map(|encoding| encoding.fps)
+    }
+
+    pub fn validate_shape(&self) -> Result<(), VideoShapeError> {
+        if self.generation == 0 {
+            return Err(VideoShapeError::ZeroGeneration);
+        }
+        if self.encodings.is_empty() {
+            return Err(VideoShapeError::NoEncodings);
+        }
+        let mut ids = BTreeSet::new();
+        for encoding in self.encodings.as_slice() {
+            encoding.validate_shape()?;
+            if !ids.insert(encoding.id) {
+                return Err(VideoShapeError::DuplicateEncoding);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What a viewer saw of one encoding over one report interval, sent to the
 /// sharer about once a second.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamReport {
     pub generation: u64,
+    pub encoding: u8,
     pub interval_ms: u16,
     pub received_frames: u16,
     /// Frames skipped to reach a keyframe, or never filled in time.
@@ -359,7 +487,15 @@ pub struct StreamReport {
     pub late_frames: u16,
     /// Frames waiting in the viewer's decoder.
     pub decoder_queue: u16,
+    /// Frames this viewer decoded in the interval.
+    pub decoded_frames: u16,
     pub received_bytes: u32,
+    /// How far the newest delivered frame sat above the viewer's playout
+    /// floor, in milliseconds.
+    pub delay_ms: u16,
+    /// How long this encoding stayed frozen in the interval, in milliseconds.
+    pub frozen_ms: u16,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl StreamReport {
@@ -367,15 +503,19 @@ impl StreamReport {
         if self.generation == 0 {
             return Err(VideoShapeError::ZeroGeneration);
         }
-        if self.interval_ms == 0 || self.late_frames > self.received_frames {
+        if self.interval_ms == 0 {
             return Err(VideoShapeError::InvalidReport);
+        }
+        if self.ext.encoded_len() > SMALL_EXTENSION_BYTES {
+            return Err(VideoShapeError::ExtensionTooLarge);
         }
         Ok(())
     }
 }
 
 /// How many children a viewer can feed now: at most
-/// [`STREAM_MAX_CHILDREN`], of which at most `relayed_children` over a relay.
+/// [`crate::limits::STREAM_MAX_CHILDREN`], of which at most
+/// `relayed_children` over a relay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamCapacity {
     pub generation: u64,
@@ -411,53 +551,122 @@ pub struct StreamReparent {
     pub reason: ReparentReason,
 }
 
-/// The sharer's newest frame sequence, so a viewer tells a stalled parent
-/// from a still screen.
+/// The sharer's newest frame sequence of one encoding, so a viewer tells a
+/// stalled parent from a still screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamProgress {
     pub generation: u64,
+    pub encoding: u8,
     pub sequence: u64,
 }
 
-/// One screen-share control frame (see the module doc). Every kind encodes
-/// as a (tag, body) pair, a kind without a body carrying a zero-byte unit.
-/// The tag is open (P-FORWARD-COMPAT D3): a control of a tag this build does
-/// not know decodes as `CanonicalWireError::Unknown`, and so does every body
-/// that carries it.
+/// What a viewer gets now, when a publisher lowers it from what was asked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamServing {
+    pub generation: u64,
+    /// The encoding now served, `None` while the viewer keeps its place but
+    /// receives no video.
+    pub encoding: Option<u8>,
+    /// `UPLOAD` or `RELAY_BUDGET`; a code this build does not know is still
+    /// a lowering it acts on. A `u16`, so later reasons need no wire change.
+    pub reason: u16,
+    pub ext: crate::codec::OpaqueExtensions,
+}
+
+impl StreamServing {
+    pub const UPLOAD: u16 = 1;
+    pub const RELAY_BUDGET: u16 = 2;
+
+    pub fn validate_shape(&self) -> Result<(), VideoShapeError> {
+        nonzero_generation(self.generation)?;
+        if self.reason == 0 {
+            return Err(VideoShapeError::InvalidServing);
+        }
+        if self.ext.encoded_len() > SMALL_EXTENSION_BYTES {
+            return Err(VideoShapeError::ExtensionTooLarge);
+        }
+        Ok(())
+    }
+}
+
+/// One media control frame (see the module doc). Every kind encodes as a
+/// `(tag, track, body)` triple: the tag says what, the track says which
+/// publication, and the body names the rest. A kind without a body carries a
+/// zero-byte unit. The tag is open (P-FORWARD-COMPAT D3): a control of a tag
+/// this build does not know decodes as `CanonicalWireError::Unknown`, and so
+/// does every body that carries it. A track code this build does not know is
+/// kept and the control is ignored by its reader.
 #[derive(Clone, Debug, PartialEq, Eq)]
 // Control frames keep key grants inline rather than allocating on the reliable stream.
 #[allow(clippy::large_enum_variant)]
 pub enum StreamControl {
-    /// Tag 1, viewer to sharer: send me the stream, or pause its video.
-    Watch(StreamWatch),
-    /// Tag 2, viewer to sharer: stop sending to me; I leave the tree.
-    Stop,
-    /// Tag 3, sharer to viewer: the stream this viewer gets.
-    Info(StreamInfo),
-    /// Tag 4, sharer to viewer: the watch is refused.
-    Refused(StreamRefusal),
-    /// Tag 5, sharer to viewer: the share stopped.
-    Ended { generation: u64 },
-    /// Tag 6, viewer to sharer: the decoder needs a keyframe.
-    KeyframeRequest { generation: u64 },
+    /// Tag 1, viewer to sharer: send me this track, at this encoding and
+    /// quality, or keep my place with no video.
+    Subscribe {
+        track: TrackKind,
+        request: StreamSubscribe,
+    },
+    /// Tag 2, viewer to sharer: stop sending this track to me; I leave its
+    /// tree.
+    Unsubscribe { track: TrackKind },
+    /// Tag 3, sharer to viewer: the track this viewer gets.
+    Info { track: TrackKind, info: StreamInfo },
+    /// Tag 4, sharer to viewer: the subscription is refused.
+    Refused {
+        track: TrackKind,
+        reason: StreamRefusal,
+    },
+    /// Tag 5, sharer to viewer: the publication stopped.
+    Ended { track: TrackKind, generation: u64 },
+    /// Tag 6, viewer to sharer: the decoder of `encoding` needs a keyframe.
+    KeyframeRequest {
+        track: TrackKind,
+        generation: u64,
+        encoding: u8,
+    },
     /// Tag 7, viewer to sharer: about once a second.
-    Report(StreamReport),
-    /// Tag 8, one hop's sender to its receiver: the video key of this link
-    /// in the sender's direction.
-    KeyGrant(SignedMediaKeyGrant),
+    Report {
+        track: TrackKind,
+        report: StreamReport,
+    },
     /// Tag 9, viewer to sharer.
-    Capacity(StreamCapacity),
+    Capacity {
+        track: TrackKind,
+        capacity: StreamCapacity,
+    },
     /// Tag 10, sharer to viewer.
-    Parent(StreamParent),
+    Parent {
+        track: TrackKind,
+        parent: StreamParent,
+    },
     /// Tag 11, sharer to a relaying viewer.
-    Child(StreamChild),
+    Child {
+        track: TrackKind,
+        child: StreamChild,
+    },
     /// Tag 12, viewer to sharer.
-    Reparent(StreamReparent),
+    Reparent {
+        track: TrackKind,
+        reparent: StreamReparent,
+    },
     /// Tag 13, one hop's sender to its receiver: frames up to the next
-    /// keyframe were skipped for this receiver.
-    CatchingUp { generation: u64 },
+    /// keyframe of `encoding` were skipped for this receiver.
+    CatchingUp {
+        track: TrackKind,
+        generation: u64,
+        encoding: u8,
+    },
     /// Tag 14, sharer to viewer, about once a second while frames flow.
-    Progress(StreamProgress),
+    Progress {
+        track: TrackKind,
+        progress: StreamProgress,
+    },
+    /// Tag 15, sharer to viewer: what this viewer gets now, when it differs
+    /// from what it asked.
+    Serving {
+        track: TrackKind,
+        serving: StreamServing,
+    },
     /// A tag this build does not know. Only decoding produces it, and the
     /// codec reports such a control as `CanonicalWireError::Unknown` without
     /// reading past the tag, so no decoded control carries it and no build
@@ -468,58 +677,77 @@ pub enum StreamControl {
 impl StreamControl {
     pub fn validate_shape(&self) -> Result<(), VideoShapeError> {
         match self {
-            Self::Watch(_) | Self::Stop | Self::Refused(_) => Ok(()),
-            Self::Info(info) => info.validate_shape(),
-            Self::Ended { generation }
-            | Self::KeyframeRequest { generation }
-            | Self::CatchingUp { generation } => nonzero_generation(*generation),
-            Self::Report(report) => report.validate_shape(),
-            Self::KeyGrant(grant) => grant
-                .validate_shape()
-                .map_err(|_| VideoShapeError::InvalidMediaKeyGrant),
-            Self::Capacity(capacity) => {
-                nonzero_generation(capacity.generation)?;
-                if capacity.children > STREAM_MAX_CHILDREN
-                    || capacity.relayed_children > capacity.children
-                {
-                    return Err(VideoShapeError::InvalidCapacity);
-                }
-                Ok(())
+            Self::Subscribe { request, .. } => request.validate_shape(),
+            Self::Unsubscribe { .. } => Ok(()),
+            Self::Info { info, .. } => info.validate_shape(),
+            Self::Refused { .. } => Ok(()),
+            Self::Ended {
+                generation: value, ..
             }
-            Self::Parent(parent) => {
+            | Self::KeyframeRequest {
+                generation: value, ..
+            }
+            | Self::CatchingUp {
+                generation: value, ..
+            } => nonzero_generation(*value),
+            Self::Report { report, .. } => report.validate_shape(),
+            // What a node can feed and how deep the tree placed a viewer are
+            // the publisher's product limits. A reader clamps them.
+            Self::Capacity { capacity, .. } => nonzero_generation(capacity.generation),
+            Self::Parent { parent, .. } => {
                 nonzero_generation(parent.generation)?;
-                let valid_depth = match parent.parent {
-                    None => parent.depth == 1,
-                    Some(peer) => {
-                        peer.validate_shape()?;
-                        (2..=STREAM_MAX_DEPTH).contains(&parent.depth)
-                    }
-                };
-                if !valid_depth {
-                    return Err(VideoShapeError::InvalidDepth);
+                if let Some(peer) = parent.parent {
+                    peer.validate_shape()?;
                 }
                 Ok(())
             }
-            Self::Child(child) => {
+            Self::Child { child, .. } => {
                 nonzero_generation(child.generation)?;
                 child.child.validate_shape()
             }
-            Self::Reparent(reparent) => {
+            Self::Reparent { reparent, .. } => {
                 nonzero_generation(reparent.generation)?;
                 reparent.parent.validate_shape()
             }
-            Self::Progress(progress) => nonzero_generation(progress.generation),
+            Self::Progress { progress, .. } => nonzero_generation(progress.generation),
+            Self::Serving { serving, .. } => serving.validate_shape(),
             Self::Unknown { .. } => Err(VideoShapeError::UnknownCode),
         }
     }
 
-    /// This control's extension region, the last element of its encoding:
-    /// a stream info's. Every body that carries a control last hands it on.
+    /// This control's extension region, the last element of its encoding: a
+    /// subscribe's, a stream info's, a report's or a serving notice's. Every
+    /// body that carries a control last hands it on.
     #[must_use]
     pub fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         match self {
-            Self::Info(info) => Some(&info.ext),
+            Self::Subscribe { request, .. } => Some(&request.ext),
+            Self::Info { info, .. } => Some(&info.ext),
+            Self::Report { report, .. } => Some(&report.ext),
+            Self::Serving { serving, .. } => Some(&serving.ext),
             _ => None,
+        }
+    }
+
+    /// The publication this control names.
+    #[must_use]
+    pub const fn track(&self) -> Option<TrackKind> {
+        match self {
+            Self::Subscribe { track, .. }
+            | Self::Unsubscribe { track }
+            | Self::Info { track, .. }
+            | Self::Refused { track, .. }
+            | Self::Ended { track, .. }
+            | Self::KeyframeRequest { track, .. }
+            | Self::Report { track, .. }
+            | Self::Capacity { track, .. }
+            | Self::Parent { track, .. }
+            | Self::Child { track, .. }
+            | Self::Reparent { track, .. }
+            | Self::CatchingUp { track, .. }
+            | Self::Progress { track, .. }
+            | Self::Serving { track, .. } => Some(*track),
+            Self::Unknown { .. } => None,
         }
     }
 
@@ -527,21 +755,21 @@ impl StreamControl {
     #[must_use]
     pub const fn generation(&self) -> Option<u64> {
         match self {
-            Self::Watch(_)
-            | Self::Stop
-            | Self::Refused(_)
-            | Self::KeyGrant(_)
+            Self::Subscribe { .. }
+            | Self::Unsubscribe { .. }
+            | Self::Refused { .. }
             | Self::Unknown { .. } => None,
-            Self::Info(info) => Some(info.generation),
-            Self::Ended { generation }
-            | Self::KeyframeRequest { generation }
-            | Self::CatchingUp { generation } => Some(*generation),
-            Self::Report(report) => Some(report.generation),
-            Self::Capacity(capacity) => Some(capacity.generation),
-            Self::Parent(parent) => Some(parent.generation),
-            Self::Child(child) => Some(child.generation),
-            Self::Reparent(reparent) => Some(reparent.generation),
-            Self::Progress(progress) => Some(progress.generation),
+            Self::Info { info, .. } => Some(info.generation),
+            Self::Ended { generation, .. }
+            | Self::KeyframeRequest { generation, .. }
+            | Self::CatchingUp { generation, .. } => Some(*generation),
+            Self::Report { report, .. } => Some(report.generation),
+            Self::Capacity { capacity, .. } => Some(capacity.generation),
+            Self::Parent { parent, .. } => Some(parent.generation),
+            Self::Child { child, .. } => Some(child.generation),
+            Self::Reparent { reparent, .. } => Some(reparent.generation),
+            Self::Progress { progress, .. } => Some(progress.generation),
+            Self::Serving { serving, .. } => Some(serving.generation),
         }
     }
 }
@@ -555,66 +783,89 @@ const fn nonzero_generation(generation: u64) -> Result<(), VideoShapeError> {
 
 impl Serialize for StreamControl {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut tuple = serializer.serialize_tuple(2)?;
+        let mut tuple = serializer.serialize_tuple(3)?;
         match self {
-            Self::Watch(watch) => {
+            Self::Subscribe { track, request } => {
                 tuple.serialize_element(&1_u8)?;
-                tuple.serialize_element(watch)?;
+                tuple.serialize_element(track)?;
+                tuple.serialize_element(request)?;
             }
-            Self::Stop => {
+            Self::Unsubscribe { track } => {
                 tuple.serialize_element(&2_u8)?;
+                tuple.serialize_element(track)?;
                 tuple.serialize_element(&())?;
             }
-            Self::Info(info) => {
+            Self::Info { track, info } => {
                 tuple.serialize_element(&3_u8)?;
+                tuple.serialize_element(track)?;
                 tuple.serialize_element(info)?;
             }
-            Self::Refused(reason) => {
+            Self::Refused { track, reason } => {
                 tuple.serialize_element(&4_u8)?;
+                tuple.serialize_element(track)?;
                 tuple.serialize_element(reason)?;
             }
-            Self::Ended { generation } => {
+            Self::Ended { track, generation } => {
                 tuple.serialize_element(&5_u8)?;
+                tuple.serialize_element(track)?;
                 tuple.serialize_element(generation)?;
             }
-            Self::KeyframeRequest { generation } => {
+            Self::KeyframeRequest {
+                track,
+                generation,
+                encoding,
+            } => {
                 tuple.serialize_element(&6_u8)?;
-                tuple.serialize_element(generation)?;
+                tuple.serialize_element(track)?;
+                tuple.serialize_element(&(generation, encoding))?;
             }
-            Self::Report(report) => {
+            Self::Report { track, report } => {
                 tuple.serialize_element(&7_u8)?;
+                tuple.serialize_element(track)?;
                 tuple.serialize_element(report)?;
             }
-            Self::KeyGrant(grant) => {
-                tuple.serialize_element(&8_u8)?;
-                tuple.serialize_element(grant)?;
-            }
-            Self::Capacity(capacity) => {
+            Self::Capacity { track, capacity } => {
                 tuple.serialize_element(&9_u8)?;
+                tuple.serialize_element(track)?;
                 tuple.serialize_element(capacity)?;
             }
-            Self::Parent(parent) => {
+            Self::Parent { track, parent } => {
                 tuple.serialize_element(&10_u8)?;
+                tuple.serialize_element(track)?;
                 tuple.serialize_element(parent)?;
             }
-            Self::Child(child) => {
+            Self::Child { track, child } => {
                 tuple.serialize_element(&11_u8)?;
+                tuple.serialize_element(track)?;
                 tuple.serialize_element(child)?;
             }
-            Self::Reparent(reparent) => {
+            Self::Reparent { track, reparent } => {
                 tuple.serialize_element(&12_u8)?;
+                tuple.serialize_element(track)?;
                 tuple.serialize_element(reparent)?;
             }
-            Self::CatchingUp { generation } => {
+            Self::CatchingUp {
+                track,
+                generation,
+                encoding,
+            } => {
                 tuple.serialize_element(&13_u8)?;
-                tuple.serialize_element(generation)?;
+                tuple.serialize_element(track)?;
+                tuple.serialize_element(&(generation, encoding))?;
             }
-            Self::Progress(progress) => {
+            Self::Progress { track, progress } => {
                 tuple.serialize_element(&14_u8)?;
+                tuple.serialize_element(track)?;
                 tuple.serialize_element(progress)?;
+            }
+            Self::Serving { track, serving } => {
+                tuple.serialize_element(&15_u8)?;
+                tuple.serialize_element(track)?;
+                tuple.serialize_element(serving)?;
             }
             Self::Unknown { tag } => {
                 tuple.serialize_element(tag)?;
+                tuple.serialize_element(&())?;
                 tuple.serialize_element(&())?;
             }
         }
@@ -622,14 +873,21 @@ impl Serialize for StreamControl {
     }
 }
 
-/// The body after a tag; its absence is a short tuple.
+/// The body after a tag and a track; its absence is a short tuple.
 fn body<'de, A: SeqAccess<'de>, T: Deserialize<'de>>(
     sequence: &mut A,
     expected: &dyn de::Expected,
 ) -> Result<T, A::Error> {
     sequence
         .next_element()?
-        .ok_or_else(|| de::Error::invalid_length(1, expected))
+        .ok_or_else(|| de::Error::invalid_length(2, expected))
+}
+
+/// The track after a known tag.
+fn track<'de, A: SeqAccess<'de>>(sequence: &mut A) -> Result<TrackKind, A::Error> {
+    sequence
+        .next_element()?
+        .ok_or_else(|| de::Error::invalid_length(1, &"a stream control track"))
 }
 
 impl<'de> Deserialize<'de> for StreamControl {
@@ -650,29 +908,77 @@ impl<'de> Deserialize<'de> for StreamControl {
                     .next_element::<u8>()?
                     .ok_or_else(|| de::Error::invalid_length(0, &self))?;
                 let control = match tag {
-                    1 => StreamControl::Watch(body(&mut sequence, &self)?),
+                    1 => StreamControl::Subscribe {
+                        track: track(&mut sequence)?,
+                        request: body(&mut sequence, &self)?,
+                    },
                     2 => {
+                        let track = track(&mut sequence)?;
                         body::<A, ()>(&mut sequence, &self)?;
-                        StreamControl::Stop
+                        StreamControl::Unsubscribe { track }
                     }
-                    3 => StreamControl::Info(body(&mut sequence, &self)?),
-                    4 => StreamControl::Refused(body(&mut sequence, &self)?),
+                    3 => StreamControl::Info {
+                        track: track(&mut sequence)?,
+                        info: body(&mut sequence, &self)?,
+                    },
+                    4 => StreamControl::Refused {
+                        track: track(&mut sequence)?,
+                        reason: body(&mut sequence, &self)?,
+                    },
                     5 => StreamControl::Ended {
+                        track: track(&mut sequence)?,
                         generation: body(&mut sequence, &self)?,
                     },
-                    6 => StreamControl::KeyframeRequest {
-                        generation: body(&mut sequence, &self)?,
+                    6 => {
+                        let track = track(&mut sequence)?;
+                        let (generation, encoding) = body(&mut sequence, &self)?;
+                        StreamControl::KeyframeRequest {
+                            track,
+                            generation,
+                            encoding,
+                        }
+                    }
+                    7 => StreamControl::Report {
+                        track: track(&mut sequence)?,
+                        report: body(&mut sequence, &self)?,
                     },
-                    7 => StreamControl::Report(body(&mut sequence, &self)?),
-                    8 => StreamControl::KeyGrant(body(&mut sequence, &self)?),
-                    9 => StreamControl::Capacity(body(&mut sequence, &self)?),
-                    10 => StreamControl::Parent(body(&mut sequence, &self)?),
-                    11 => StreamControl::Child(body(&mut sequence, &self)?),
-                    12 => StreamControl::Reparent(body(&mut sequence, &self)?),
-                    13 => StreamControl::CatchingUp {
-                        generation: body(&mut sequence, &self)?,
+                    8 => {
+                        // Retired: the grant is a link-level control now.
+                        return Ok(StreamControl::Unknown { tag });
+                    }
+                    9 => StreamControl::Capacity {
+                        track: track(&mut sequence)?,
+                        capacity: body(&mut sequence, &self)?,
                     },
-                    14 => StreamControl::Progress(body(&mut sequence, &self)?),
+                    10 => StreamControl::Parent {
+                        track: track(&mut sequence)?,
+                        parent: body(&mut sequence, &self)?,
+                    },
+                    11 => StreamControl::Child {
+                        track: track(&mut sequence)?,
+                        child: body(&mut sequence, &self)?,
+                    },
+                    12 => StreamControl::Reparent {
+                        track: track(&mut sequence)?,
+                        reparent: body(&mut sequence, &self)?,
+                    },
+                    13 => {
+                        let track = track(&mut sequence)?;
+                        let (generation, encoding) = body(&mut sequence, &self)?;
+                        StreamControl::CatchingUp {
+                            track,
+                            generation,
+                            encoding,
+                        }
+                    }
+                    14 => StreamControl::Progress {
+                        track: track(&mut sequence)?,
+                        progress: body(&mut sequence, &self)?,
+                    },
+                    15 => StreamControl::Serving {
+                        track: track(&mut sequence)?,
+                        serving: body(&mut sequence, &self)?,
+                    },
                     // Not this build's to read past: the control stops here,
                     // and the codec reports it unknown.
                     tag => StreamControl::Unknown { tag },
@@ -680,12 +986,12 @@ impl<'de> Deserialize<'de> for StreamControl {
                 Ok(control)
             }
         }
-        deserializer.deserialize_tuple(2, ControlVisitor)
+        deserializer.deserialize_tuple(3, ControlVisitor)
     }
 }
 
-/// What the sharer signs for one frame: which share and frame, its capture
-/// time, its flags and codec, and its payload's digest.
+/// What the sharer signs for one frame: which publication, encoding and
+/// frame, its capture time, its flags and codec, and its payload's digest.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VideoFrameOrigin {
     pub version: WireVersion,
@@ -693,11 +999,24 @@ pub struct VideoFrameOrigin {
     pub channel_id: RoomChannelId,
     pub sharer_device_id: DeviceId,
     pub generation: u64,
-    /// The sharer's frame number within its share and kind, video or sound,
+    pub track: TrackKind,
+    /// `0` is a publication's main encoding, `1` a camera's low one.
+    pub encoding: u8,
+    /// This frame's temporal layer inside its encoding; `0` is the base.
+    pub temporal: u8,
+    /// The sharer's frame number within its publication, track and encoding,
     /// from 0, with no gaps: every frame the encoder hands over gets the
     /// next.
     pub sequence: u64,
+    /// The sequence of the one earlier frame this frame needs. A keyframe
+    /// names itself.
+    pub depends_on: u64,
     pub capture_timestamp_us: u64,
+    /// The same capture on the Unix clock, in microseconds, when the
+    /// producer knows it; 0 when it does not. Sound and video use separate
+    /// capture clocks, so this one field lets a later receiver put both on
+    /// one time line without another wire change.
+    pub capture_unix_us: u64,
     pub flags: VideoFrameFlags,
     pub codec: AudioCodecProfile,
     pub payload_digest: VideoPayloadDigest,
@@ -713,8 +1032,25 @@ impl VideoFrameOrigin {
             return Err(VideoShapeError::ZeroIdentifier);
         }
         nonzero_generation(self.generation)?;
-        if !self.codec.is_share_media() {
+        // A codec this build does not know is a later build's codec. A
+        // generation-1 relay forwards such a frame without understanding it;
+        // only a known codec that no share carries is malformed.
+        if self.codec.is_known() && !self.codec.is_share_media() {
             return Err(VideoShapeError::NotAShareCodec);
+        }
+        if self.flags.is_keyframe() {
+            if self.depends_on != self.sequence {
+                return Err(VideoShapeError::InvalidDependency);
+            }
+        } else if !self.codec.is_known() || self.codec.is_stream_audio() {
+            // A share's sound is one lane, not a video decode chain, and an
+            // unknown codec's chain is not this build's to check: its first
+            // frame has no earlier frame to name.
+            if self.depends_on > self.sequence {
+                return Err(VideoShapeError::InvalidDependency);
+            }
+        } else if self.depends_on >= self.sequence {
+            return Err(VideoShapeError::InvalidDependency);
         }
         Ok(())
     }
@@ -816,14 +1152,16 @@ pub struct SignedVideoFrameParts {
     pub payload_offset: usize,
 }
 
-/// The fixed header opening one video frame stream (`HVF1`). Its codec,
-/// flags, generation and capture time repeat the signed origin's, and a
-/// receiver checks that they do; its key epoch and sequence name the hop's
-/// sealing.
+/// The fixed header opening one video frame stream (`HVF1`). Its track,
+/// encoding, codec, flags, generation and capture time repeat the signed
+/// origin's, and a receiver checks that they do; its key epoch and sequence
+/// name the hop's sealing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VideoFrameHeader {
     pub codec: AudioCodecProfile,
     pub flags: VideoFrameFlags,
+    pub track: u8,
+    pub encoding: u8,
     pub generation: u64,
     pub key_epoch: u32,
     pub sequence: u64,
@@ -834,8 +1172,12 @@ pub struct VideoFrameHeader {
 
 impl VideoFrameHeader {
     pub fn validate(&self) -> Result<(), VideoFrameError> {
-        if !self.codec.is_share_media() {
+        // A later build's codec is forwarded, not refused.
+        if self.codec.is_known() && !self.codec.is_share_media() {
             return Err(VideoFrameError::Header(VideoShapeError::NotAShareCodec));
+        }
+        if self.track == 0 {
+            return Err(VideoFrameError::Header(VideoShapeError::ZeroTrack));
         }
         nonzero_generation(self.generation).map_err(VideoFrameError::Header)?;
         if self.key_epoch == 0 {
@@ -855,11 +1197,13 @@ impl VideoFrameHeader {
         bytes[4..6].copy_from_slice(&VIDEO_FRAME_VERSION.to_le_bytes());
         bytes[6..8].copy_from_slice(&self.codec.code().to_le_bytes());
         bytes[8] = self.flags.bits();
-        bytes[9..17].copy_from_slice(&self.generation.to_le_bytes());
-        bytes[17..21].copy_from_slice(&self.key_epoch.to_le_bytes());
-        bytes[21..29].copy_from_slice(&self.sequence.to_le_bytes());
-        bytes[29..37].copy_from_slice(&self.capture_timestamp_us.to_le_bytes());
-        bytes[37..41].copy_from_slice(&self.ciphertext_len.to_le_bytes());
+        bytes[9] = self.track;
+        bytes[10] = self.encoding;
+        bytes[11..19].copy_from_slice(&self.generation.to_le_bytes());
+        bytes[19..23].copy_from_slice(&self.key_epoch.to_le_bytes());
+        bytes[23..31].copy_from_slice(&self.sequence.to_le_bytes());
+        bytes[31..39].copy_from_slice(&self.capture_timestamp_us.to_le_bytes());
+        bytes[39..43].copy_from_slice(&self.ciphertext_len.to_le_bytes());
         Ok(bytes)
     }
 
@@ -876,11 +1220,13 @@ impl VideoFrameHeader {
         let header = Self {
             codec,
             flags: VideoFrameFlags::from_bits(bytes[8]),
-            generation: u64::from_le_bytes(array(&bytes[9..17])),
-            key_epoch: u32::from_le_bytes(array(&bytes[17..21])),
-            sequence: u64::from_le_bytes(array(&bytes[21..29])),
-            capture_timestamp_us: u64::from_le_bytes(array(&bytes[29..37])),
-            ciphertext_len: u32::from_le_bytes(array(&bytes[37..41])),
+            track: bytes[9],
+            encoding: bytes[10],
+            generation: u64::from_le_bytes(array(&bytes[11..19])),
+            key_epoch: u32::from_le_bytes(array(&bytes[19..23])),
+            sequence: u64::from_le_bytes(array(&bytes[23..31])),
+            capture_timestamp_us: u64::from_le_bytes(array(&bytes[31..39])),
+            ciphertext_len: u32::from_le_bytes(array(&bytes[39..43])),
         };
         header.validate()?;
         Ok(header)
@@ -892,6 +1238,8 @@ impl VideoFrameHeader {
     pub fn matches(&self, origin: &VideoFrameOrigin) -> bool {
         self.codec == origin.codec
             && self.flags == origin.flags
+            && self.track == origin.track.code()
+            && self.encoding == origin.encoding
             && self.generation == origin.generation
             && self.capture_timestamp_us == origin.capture_timestamp_us
     }
@@ -927,10 +1275,37 @@ fn all_zero(bytes: &[u8]) -> bool {
 impl private::Sealed for StreamControl {}
 impl CanonicalBody for StreamControl {
     /// A control of a tag this build does not know is reported here, so
-    /// every body carrying one is unknown alike, whatever follows it.
+    /// every body carrying one is unknown alike, whatever follows it. The
+    /// nested extension regions of a subscribe, an encoding, a report and a
+    /// serving notice are checked here, as their critical fields make the
+    /// whole control unknown.
     fn validate_nested_regions(&self) -> Result<(), CanonicalWireError> {
         match self {
-            Self::KeyGrant(grant) => crate::codec::validate_nested_body(grant),
+            Self::Subscribe { request, .. } => crate::codec::validate_nested_region(
+                &request.ext,
+                SMALL_EXTENSION_BYTES,
+                "stream-subscribe-v1",
+            ),
+            Self::Info { info, .. } => {
+                for encoding in info.encodings.as_slice() {
+                    crate::codec::validate_nested_region(
+                        &encoding.ext,
+                        SMALL_EXTENSION_BYTES,
+                        "encoding-info-v1",
+                    )?;
+                }
+                Ok(())
+            }
+            Self::Report { report, .. } => crate::codec::validate_nested_region(
+                &report.ext,
+                SMALL_EXTENSION_BYTES,
+                "stream-report-v1",
+            ),
+            Self::Serving { serving, .. } => crate::codec::validate_nested_region(
+                &serving.ext,
+                SMALL_EXTENSION_BYTES,
+                "stream-serving-v1",
+            ),
             Self::Unknown { tag } => Err(CanonicalWireError::Unknown(UnknownPart::Kind(
                 u16::from(*tag),
             ))),
@@ -977,6 +1352,8 @@ pub enum VideoShapeError {
     VersionMismatch,
     #[error("stream control code is unknown")]
     UnknownCode,
+    #[error("track code must be nonzero")]
+    ZeroTrack,
     #[error("share generation must be nonzero")]
     ZeroGeneration,
     #[error("stream identifiers must not be zero")]
@@ -985,16 +1362,20 @@ pub enum VideoShapeError {
     NotAVideoCodec,
     #[error("the codec is neither a video codec nor a screen share's sound")]
     NotAShareCodec,
-    #[error("stream dimensions are outside their bounds")]
-    InvalidDimensions,
-    #[error("stream frame rate is outside its bounds")]
-    InvalidFrameRate,
-    #[error("stream capacity is outside its bounds")]
-    InvalidCapacity,
-    #[error("relay tree depth is outside its bounds")]
-    InvalidDepth,
+    #[error("stream encoding is outside its bounds")]
+    InvalidEncoding,
+    #[error("stream info carries no encoding")]
+    NoEncodings,
+    #[error("stream info repeats an encoding id")]
+    DuplicateEncoding,
     #[error("stream report is outside its bounds")]
     InvalidReport,
+    #[error("stream serving reason is invalid")]
+    InvalidServing,
+    #[error("a nested extension region is over its cap")]
+    ExtensionTooLarge,
+    #[error("a frame depends on itself or a later frame")]
+    InvalidDependency,
     #[error("stream key grant is malformed")]
     InvalidMediaKeyGrant,
 }

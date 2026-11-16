@@ -122,8 +122,8 @@ use hub_core::{
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{RoomScopedFrame, RoomScopedFrameKind, RoomScopedVoiceStates},
     voice_state::{
-        SignedVoiceState, VoiceFeatures, VoiceJoinId, VoiceStateExt, VoiceStateFlags,
-        VoiceStateUnsigned,
+        PublishedTracks, SignedVoiceState, VoiceFeatures, VoiceJoinId, VoiceStateExt,
+        VoiceStateFlags, VoiceStateUnsigned,
     },
     wire::WireVersion,
 };
@@ -278,13 +278,13 @@ impl HeldState {
     }
 
     /// What a participant list shows of it; nothing for a leaving state.
-    fn shown(&self) -> Option<(RoomChannelId, VoiceJoinId, VoiceStateFlags, bool)> {
+    fn shown(&self) -> Option<(RoomChannelId, VoiceJoinId, VoiceStateFlags, PublishedTracks)> {
         let unsigned = &self.state.unsigned;
         (!unsigned.flags.contains(VoiceStateFlags::LEAVING)).then_some((
             unsigned.channel_id,
             unsigned.join_id,
             unsigned.flags,
-            unsigned.ext.video.is_some(),
+            unsigned.ext.tracks(),
         ))
     }
 
@@ -318,8 +318,6 @@ struct LocalJoin {
     /// Flags and media hints asked for before [`VOICE_CHANGE_INTERVAL_MS`] passed
     /// since `state`, authored once it has.
     pending: Option<(VoiceStateFlags, VoiceStateExt)>,
-    camera_requested: bool,
-    share_source: Option<hub_core::video_media::StreamSource>,
 }
 
 impl LocalJoin {
@@ -337,10 +335,14 @@ impl LocalJoin {
     fn next_with(
         &self,
         flags: VoiceStateFlags,
-        ext: VoiceStateExt,
+        mut ext: VoiceStateExt,
         now_ms: u64,
     ) -> Result<SignedVoiceState, ScopedRoomError> {
         let last = &self.state.unsigned;
+        if flags.contains(VoiceStateFlags::LEAVING) {
+            // A leaving state carries no track set.
+            ext.tracks = None;
+        }
         let unsigned = VoiceStateUnsigned {
             sequence: last
                 .sequence
@@ -640,7 +642,7 @@ impl ScopedVoicePresence {
             join_id: unsigned.join_id,
             muted: flags.contains(VoiceStateFlags::SELF_MUTED),
             deafened: flags.contains(VoiceStateFlags::SELF_DEAFENED),
-            video: join.ext().video.is_some(),
+            video: join.ext().tracks().contains(PublishedTracks::CAMERA),
         })
     }
 
@@ -713,7 +715,7 @@ impl ScopedVoicePresence {
             }
             let leaving = previous.next(VoiceStateFlags::LEAVING, now_ms)?;
             // The share stays in the channel it was in.
-            flags = previous.flags().without(VoiceStateFlags::STREAMING);
+            flags = previous.flags();
             created_at_ms = created_at_ms.max(leaving.unsigned.created_at_ms.saturating_add(1));
             left = Some((previous.room_id, previous.topic, leaving));
         }
@@ -732,7 +734,7 @@ impl ScopedVoicePresence {
                 voice_features: Some(VoiceFeatures::FORWARDED_RECEIVE),
                 forward_capacity: (capacity > 0).then_some(capacity),
                 joined_at_ms: Some(created_at_ms),
-                video: video.then_some(()),
+                tracks: video.then_some(PublishedTracks::CAMERA),
                 ..VoiceStateExt::default()
             },
         };
@@ -774,8 +776,6 @@ impl ScopedVoicePresence {
             topic,
             state: joined,
             pending: None,
-            camera_requested: video,
-            share_source: None,
         });
         Ok(effects)
     }
@@ -834,26 +834,21 @@ impl ScopedVoicePresence {
             .ok_or(ScopedRoomError::NotInVoiceChannel)?;
         let mut ext = join.ext().clone();
         let flags = join.flags();
-        let flags = match change {
+        let tracks = match change {
+            // A camera request names the camera alone: a screen published
+            // beside it keeps its place in the set.
             MediaPresence::CameraRequest(video) => {
-                join.camera_requested = video;
-                flags
-            }
-            MediaPresence::ShareSource(source) => {
-                join.share_source = source;
-                if source.is_some() {
-                    join.camera_requested = false;
-                }
-                if source.is_some_and(|source| !source.is_camera()) {
-                    flags | VoiceStateFlags::STREAMING
+                let published = ext.tracks.unwrap_or_default();
+                if video {
+                    published | PublishedTracks::CAMERA
                 } else {
-                    flags.without(VoiceStateFlags::STREAMING)
+                    published.without(PublishedTracks::CAMERA)
                 }
             }
+            // The hub reports every published track, the screen's sound too.
+            MediaPresence::PublishedTracks(tracks) => tracks,
         };
-        let video =
-            join.camera_requested || join.share_source.is_some_and(|source| source.is_camera());
-        ext.video = video.then_some(());
+        ext.tracks = (!tracks.is_empty()).then_some(tracks);
         if ext == *join.ext() && flags == join.flags() {
             return Ok(Effects::default());
         }
@@ -1139,8 +1134,9 @@ impl ScopedVoicePresence {
             .filter(|held| {
                 let unsigned = &held.state.unsigned;
                 own.filter(|join| join.state.unsigned.join_id == unsigned.join_id)
-                    .map_or(unsigned.flags, LocalJoin::flags)
-                    .contains(VoiceStateFlags::STREAMING)
+                    .map_or(&unsigned.ext, LocalJoin::ext)
+                    .tracks()
+                    .contains(PublishedTracks::SCREEN)
             })
             .map(|held| {
                 (
@@ -1189,8 +1185,8 @@ impl ScopedVoicePresence {
                     video: own
                         .filter(|join| join.state.unsigned.join_id == unsigned.join_id)
                         .map_or(&unsigned.ext, LocalJoin::ext)
-                        .video
-                        .is_some(),
+                        .tracks()
+                        .contains(PublishedTracks::CAMERA),
                     muted: flags.contains(VoiceStateFlags::SELF_MUTED),
                     deafened: flags.contains(VoiceStateFlags::SELF_DEAFENED),
                     since_ms: held.since_ms,
@@ -1493,7 +1489,8 @@ impl SessionVoice {
 
 enum MediaPresence {
     CameraRequest(bool),
-    ShareSource(Option<hub_core::video_media::StreamSource>),
+    /// The tracks the hub publishes now; presence follows the hub.
+    PublishedTracks(PublishedTracks),
 }
 
 fn publish_local_change(
@@ -1737,19 +1734,15 @@ impl ScopedRoomUseCases {
     }
 }
 
-/// T13: this device's participation shows it shares its screen, or no
-/// longer; nothing when it takes part nowhere.
-pub(super) fn set_streaming(
-    app: &HubApp,
-    join_id: VoiceJoinId,
-    source: Option<hub_core::video_media::StreamSource>,
-) {
+/// T13: this device's participation shows the tracks its hub publishes now,
+/// or none; nothing when it takes part nowhere.
+pub(super) fn set_streaming(app: &HubApp, join_id: VoiceJoinId, tracks: PublishedTracks) {
     let Some(now_ms) = presence_now_ms() else {
         return;
     };
     match app.scoped_room_runtime.voice_presence().media_state(
         join_id,
-        MediaPresence::ShareSource(source),
+        MediaPresence::PublishedTracks(tracks),
         now_ms,
     ) {
         Ok(effects) => effects.apply(app),

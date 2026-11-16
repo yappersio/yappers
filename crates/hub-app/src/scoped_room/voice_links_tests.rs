@@ -25,6 +25,7 @@ use hub_core::{
     message::MessageType,
     room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
     room_scoped_session::ROOM_SCOPED_SESSION_ALPN,
+    video_media::TrackKind,
     voice_link::{
         VoiceLinkCloseReason, VoiceLinkFrame, VoiceLinkFrameKind, VoiceLinkHello, VoiceLinkRole,
         VoiceLinkTranscript,
@@ -1469,7 +1470,8 @@ fn share_settings() -> ShareSettings {
             height: 720,
             fps: 30,
             audio: false,
-            source: hub_core::video_media::StreamSource::SCREEN,
+            source: hub_core::video_media::TrackKind::SCREEN,
+            low: false,
         },
     }
 }
@@ -1498,6 +1500,9 @@ fn encode(
                 _ = ticks.tick() => {
                     captured += 1;
                     let frame = EncodedVideoFrame {
+                        track: TrackKind::SCREEN,
+                        encoding: 0,
+                        temporal: 0,
                         keyframe,
                         capture_timestamp_us: captured,
                         codec: AudioCodecProfile::H264_ANNEXB,
@@ -1600,7 +1605,11 @@ async fn a_space_share_reaches_a_viewer_over_its_voice_link_and_shows_live() {
     let mut watch = member
         .app
         .screen_share()
-        .watch(stream_peer(&owner), VideoDecoders::H264_ANNEXB)
+        .watch(
+            stream_peer(&owner),
+            TrackKind::SCREEN,
+            VideoDecoders::H264_ANNEXB,
+        )
         .await
         .expect("the member watches");
     let first = next_video_frame(&mut watch).await;
@@ -1614,6 +1623,7 @@ async fn a_space_share_reaches_a_viewer_over_its_voice_link_and_shows_live() {
     let state = owner.app.screen_share().state();
     let viewers: Vec<StreamPeer> = state
         .live
+        .get(&TrackKind::SCREEN)
         .expect("the owner is live")
         .viewers
         .iter()
@@ -1624,7 +1634,7 @@ async fn a_space_share_reaches_a_viewer_over_its_voice_link_and_shows_live() {
     owner
         .app
         .screen_share()
-        .stop()
+        .stop(TrackKind::SCREEN)
         .await
         .expect("the owner stops");
     assert_eq!(watch_end(&mut watch).await, WatchEnd::StreamEnded);
@@ -1683,7 +1693,11 @@ async fn a_kick_ends_the_kicked_viewers_watch() {
     let mut watch = member
         .app
         .screen_share()
-        .watch(stream_peer(&owner), VideoDecoders::H264_ANNEXB)
+        .watch(
+            stream_peer(&owner),
+            TrackKind::SCREEN,
+            VideoDecoders::H264_ANNEXB,
+        )
         .await
         .expect("the member watches");
     next_video_frame(&mut watch).await;
@@ -1704,6 +1718,7 @@ async fn a_kick_ends_the_kicked_viewers_watch() {
             .screen_share()
             .state()
             .live
+            .get(&TrackKind::SCREEN)
             .is_some_and(|live| live.viewers.is_empty())
     };
     assert!(
@@ -1803,7 +1818,11 @@ async fn a_listen_standing_ends_the_share_and_a_blocked_viewer_is_refused() {
     let mut refused = member
         .app
         .screen_share()
-        .watch(stream_peer(&owner), VideoDecoders::H264_ANNEXB)
+        .watch(
+            stream_peer(&owner),
+            TrackKind::SCREEN,
+            VideoDecoders::H264_ANNEXB,
+        )
         .await
         .expect("the watch starts");
     assert_eq!(watch_end(&mut refused).await, WatchEnd::Unavailable);
@@ -1895,7 +1914,11 @@ async fn voice_stays_clear_under_video_with_loss_and_a_throttle() {
     let mut watch = member
         .app
         .screen_share()
-        .watch(stream_peer(&owner), VideoDecoders::H264_ANNEXB)
+        .watch(
+            stream_peer(&owner),
+            TrackKind::SCREEN,
+            VideoDecoders::H264_ANNEXB,
+        )
         .await
         .expect("the member watches");
     next_video_frame(&mut watch).await;

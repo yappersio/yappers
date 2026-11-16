@@ -27,6 +27,19 @@ pub async fn scoped_space_relays(
         .map_err(Into::into)
 }
 
+/// #197: the Space's pinned relays with the live state this device already knows, read
+/// without dialing; a relay it does not use comes back address only.
+#[tauri::command]
+pub async fn scoped_space_relay_status(
+    space_id: String,
+    state: Active,
+) -> Result<crate::state::ScopedSpaceRelayStatusResponse, CommandError> {
+    state
+        .scoped_space_relay_status(space_id)
+        .await
+        .map_err(Into::into)
+}
+
 #[tauri::command]
 pub async fn scoped_set_space_relays(
     space_id: String,

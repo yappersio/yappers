@@ -15,11 +15,6 @@ export function Wordmark({ size }: { size: "sm" | "md" | "lg" }) {
       >
         <BrandBird size={size === "lg" ? 48 : 32} />
       </span>
-      <span data-scope="wordmark" data-part="sign" aria-hidden="true"
-        className="hub-has-scope hub-scope-wordmark hub-has-part hub-part-sign"
-      >
-        {messages.common.appName}
-      </span>
       <HubVisuallyHidden lang="en">{messages.common.appName}</HubVisuallyHidden>
     </span>
   );

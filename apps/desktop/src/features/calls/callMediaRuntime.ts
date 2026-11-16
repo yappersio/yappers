@@ -47,7 +47,6 @@ export function createCallMediaRuntime(deps: Dependencies = {
   const stageHolds = new Map<object, string>();
   let receiveLimit = 1;
   let page = 0;
-  let preparedPage: string | null = null;
   let screen: StreamPeer | null = null;
   let screenOpened = false;
   /** The generation the screen watch showed, so a stream announced before its end is new. */
@@ -57,7 +56,6 @@ export function createCallMediaRuntime(deps: Dependencies = {
   // A share that starts again within a minute keeps its viewers; `at` spreads their asks.
   let restart: Restart | null = null;
   let restartTimer: ReturnType<typeof setTimeout> | null = null;
-  let retryPrepare: ReturnType<typeof setTimeout> | null = null;
   let releaseScreen: (() => void) | null = null;
   let revision = 0;
   let work = Promise.resolve();
@@ -82,8 +80,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
   };
   const clearTimers = () => {
     clearTimeout(restartTimer ?? undefined);
-    clearTimeout(retryPrepare ?? undefined);
-    restartTimer = retryPrepare = null;
+    restartTimer = null;
   };
 
   const authorized = (peer: StreamPeer) => session?.participants.some(
@@ -251,26 +248,12 @@ export function createCallMediaRuntime(deps: Dependencies = {
     work = work.then(async () => {
       await Promise.all(stopping);
       if (mine !== revision) return;
-      await receive(mine, shown, cameras, wanted);
+      await receive(mine, shown, wanted);
     }).catch(() => undefined);
   }
 
   async function receive(mine: number, shown: boolean,
-    cameras: readonly { sharer: StreamPeer }[],
     wanted: ReadonlyMap<string, { sharer: StreamPeer; generation: string | null }>) {
-    let prepared = true;
-    if (session?.prepareReception) {
-      const peers = cameras.map(camera => camera.sharer);
-      const key = `${session.key}:${peers.map(mediaPeerKey).join(",")}`;
-      if (preparedPage !== key) {
-        prepared = await session.prepareReception(peers).then(() => true, () => false);
-        if (prepared) preparedPage = key;
-        // A page the hub refused shows its cameras as unavailable and is asked for again.
-        else if (mine === revision) {
-          retryPrepare ??= setTimeout(() => { retryPrepare = null; sync(); }, PREPARE_RETRY_MS);
-        }
-      }
-    }
     if (mine !== revision || !visible || !shown || !session?.ready || !session.current()) return;
     if (screen !== null) {
       if (authorized(screen)) {
@@ -290,7 +273,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
         controller: deps.camera(), reason: null, active: false, unsubscribe: () => {},
         fullDelay: null });
     }
-    if (prepared) openCameras();
+    openCameras();
     publish();
   }
 
@@ -336,10 +319,6 @@ export function createCallMediaRuntime(deps: Dependencies = {
       releaseScreen?.();
       releaseScreen = deps.screen.subscribe(observeScreen);
       clearTimers();
-      if (session?.prepareReception) {
-        retiring.push(session.prepareReception([]).catch(() => undefined));
-      }
-      preparedPage = null;
       cancelCapture(session?.granted === true || capture.active());
       for (const watch of watches.values()) retire(watch);
       watches.clear();
@@ -361,10 +340,6 @@ export function createCallMediaRuntime(deps: Dependencies = {
           releaseScreen?.();
           releaseScreen = null;
           clearTimers();
-          if (session?.prepareReception) {
-            retiring.push(session.prepareReception([]).catch(() => undefined));
-          }
-          preparedPage = null;
           cancelCapture(session?.granted === true || capture.active());
           backgroundStopped = false;
           session = null;
@@ -438,7 +413,6 @@ export function createCallMediaRuntime(deps: Dependencies = {
 
 /** How long after a watched screen ended the sharer's next screen is watched on its own. */
 export const RESTART_WAIT_MS = 60_000;
-const PREPARE_RETRY_MS = 15_000;
 
 export type CallMediaRuntime = ReturnType<typeof createCallMediaRuntime>;
 

@@ -66,6 +66,7 @@ fn frame_message(generation: u64, sequence: u64, keyframe: bool, payload: &[u8])
 fn hold_share(state: &DesktopState, generation: u64) {
     *lock(&state.screen_share.share) = Some(ShareSlot {
         gate: PushGate::new(generation),
+        track: hub_app::TrackKind::SCREEN,
         sound: None,
         #[cfg(target_os = "macos")]
         native: None,
@@ -257,7 +258,7 @@ fn the_settings_answer_lists_the_presets_and_no_capture_without_a_guard() {
     let value = serde_json::to_value(&settings).unwrap();
     assert_eq!(value["helpRelay"], json!(true));
     assert_eq!(value["privacyMode"], json!(false));
-    assert_eq!(value["uploadEstimateBps"], json!(4_000_000));
+    assert_eq!(value["uploadEstimateBps"], json!(6_000_000));
     assert_eq!(
         value["capture"],
         json!("none"),
@@ -333,9 +334,8 @@ async fn sound_is_refused_until_the_platform_said_it_captures_it() {
         kind_of(state.screen_share_start(settings_with_sound(), sink).await),
         ScreenShareErrorKind::SoundUnavailable
     );
-    assert_eq!(
-        state.app.screen_share().state().live,
-        None,
+    assert!(
+        state.app.screen_share().state().live.is_empty(),
         "the share never went live"
     );
     // Outside a share, turning sound on reaches hub-app, which is in no
@@ -355,7 +355,7 @@ async fn saving_help_relay_answers_with_it_and_reaches_hub_app() {
     let relay = state.app.screen_share().relay_settings();
     assert!(!relay.help_relay);
     assert!(!relay.privacy_mode);
-    assert_eq!(relay.upload_estimate_bps, 4_000_000);
+    assert_eq!(relay.upload_estimate_bps, 6_000_000);
     assert!(!DesktopScreenShare::open(directory.path()).help_relay());
 
     state.screen_share_set_help_relay(true).await.unwrap();
@@ -715,12 +715,9 @@ async fn camera_slots_isolate_stale_completion_and_lock_cancellation() {
     }
 }
 
-fn accepted_watch(id: u64, camera: bool) -> (WatchSession, mpsc::Sender<ViewerEvent>) {
+fn accepted_watch(id: u64, _camera: bool) -> (WatchSession, mpsc::Sender<ViewerEvent>) {
     let (events, receiver) = mpsc::channel(64);
-    let mut info = forward::tests::info(7);
-    if camera {
-        info.set_source(hub_app::StreamSource::CAMERA);
-    }
+    let info = forward::tests::info(7);
     events.try_send(ViewerEvent::Info(info)).unwrap();
     let sharer = hub_app::StreamPeer {
         account_id: hub_core::ids::AccountId::from_bytes([id as u8; 32]),
@@ -766,17 +763,21 @@ async fn stale_completions_and_retired_cancellation_preserve_newer_frames_and_ac
         let (sink, seen) = forward::tests::recording_sink(100);
         let old_cancel;
         if retired {
-            state.attach_watch(old, 11, Arc::new(|_| true)).unwrap();
+            state
+                .attach_watch(old, 11, Arc::new(|_| true), false)
+                .unwrap();
             old_cancel = Arc::clone(&lock(&state.screen_share.watch)[&11].cancel);
             state.screen_share.finish_watch(11, 1);
-            state.attach_watch(new, 22, sink).unwrap();
+            state.attach_watch(new, 22, sink, false).unwrap();
             old_cancel.notify_one();
         } else {
             old_events
                 .try_send(ViewerEvent::Ended(WatchEnd::Stopped))
                 .unwrap();
-            state.attach_watch(new, 22, sink).unwrap();
-            state.attach_watch(old, 11, Arc::new(|_| true)).unwrap();
+            state.attach_watch(new, 22, sink, false).unwrap();
+            state
+                .attach_watch(old, 11, Arc::new(|_| true), false)
+                .unwrap();
             old_cancel = Arc::clone(&lock(&state.screen_share.watch)[&11].cancel);
         }
         timeout(Duration::from_secs(1), old_events.closed())

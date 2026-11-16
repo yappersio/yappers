@@ -81,7 +81,6 @@
     0 8px 20px -10px rgba(2, 9, 26, 0.7);
   --horizon-pill-hover: rgba(11, 21, 42, 0.6);
   /* .brand: the wordmark's shadows */
-  --horizon-brand-shadow: 0 1px 8px rgba(2, 10, 30, 0.6);
   --horizon-brand-mark-shadow: drop-shadow(0 1px 6px rgba(2, 10, 30, 0.5));
   /* .live-dot: the online dot's halo */
   --horizon-live-halo: 0 0 0 3px rgba(61, 220, 132, 0.18);
@@ -507,14 +506,7 @@
 
   .hub-scope-shell.hub-part-brand {
     z-index: var(--hub-layer-local-overlay);
-    height: 32px;
-    gap: 9px;
-    padding: 0;
     color: var(--hub-text-primary);
-    font: var(--hub-type-brand);
-    font-stretch: var(--hub-type-brand-stretch);
-    letter-spacing: var(--hub-type-brand-tracking);
-    text-shadow: var(--horizon-brand-shadow);
     position: relative;
   }
 

@@ -749,6 +749,163 @@ fn non_member_cannot_list_channel_messages() {
     ));
 }
 
+/// SPC-02: a member's device that has not completed an opening exchange in the Space yet does
+/// not know a private channel's scope or its own grant. The read says it is catching up, not
+/// that the member cannot access the channel.
+#[test]
+fn a_member_device_without_an_exchange_catches_up_on_a_channel_it_cannot_read() {
+    let owner = TestAccount::create("spc02-fresh-owner");
+    let member = TestAccount::create("spc02-fresh-member");
+    let (room_id, _membership) = setup_space_membership(&owner, &member, 1_000);
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "private", 1_100)
+        .unwrap();
+    assert!(!member.app.scoped_room_runtime.room_exchanged(room_id));
+
+    let error = member
+        .app
+        .scoped_rooms()
+        .messages(
+            member.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ScopedProjectionError::Room(ScopedRoomError::ChannelCatchingUp {
+                room_id: named,
+                channel_id: named_channel,
+            }) if named == room_id && named_channel == channel_id
+        ),
+        "expected catching up, got {error:?}"
+    );
+}
+
+/// SPC-02: once one opening exchange completed in the Space since the process started, the same
+/// channel is a real refusal again.
+#[test]
+fn after_an_exchange_the_same_channel_is_no_access() {
+    let owner = TestAccount::create("spc02-exchanged-owner");
+    let member = TestAccount::create("spc02-exchanged-member");
+    let (room_id, _membership) = setup_space_membership(&owner, &member, 1_000);
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "private", 1_100)
+        .unwrap();
+    member.app.scoped_room_runtime.note_room_exchanged(room_id);
+
+    let error = member
+        .app
+        .scoped_rooms()
+        .messages(
+            member.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ScopedProjectionError::Room(ScopedRoomError::NoChannelAccess {
+                room_id: named,
+                channel_id: named_channel,
+                ..
+            }) if named == room_id && named_channel == channel_id
+        ),
+        "expected no access, got {error:?}"
+    );
+}
+
+/// SPC-02: a non-member never catches up: the channel read keeps today's refusal, and the
+/// Space-level surfaces keep their `scoped_not_member` path.
+#[test]
+fn a_non_member_never_catches_up() {
+    let owner = TestAccount::create("spc02-outsider-owner");
+    let outsider = TestAccount::create("spc02-outsider");
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .unwrap();
+    assert!(!outsider.app.scoped_room_runtime.room_exchanged(room_id));
+
+    let error = outsider
+        .app
+        .scoped_rooms()
+        .messages(
+            outsider.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ScopedProjectionError::Room(ScopedRoomError::NoChannelAccess { .. })
+        ),
+        "expected no access, got {error:?}"
+    );
+    let error = outsider
+        .app
+        .scoped_rooms()
+        .space_members(room_id)
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ScopedProjectionError::Room(ScopedRoomError::NotSpaceMember { .. })
+        ),
+        "expected not a member, got {error:?}"
+    );
+}
+
+/// SPC-02: a member with access reads normally before any exchange; only the refusal changes.
+#[test]
+fn a_member_with_access_reads_before_any_exchange() {
+    let owner = TestAccount::create("spc02-access-owner");
+    let member = TestAccount::create("spc02-access-member");
+    let (room_id, channel_id) = setup_shared_channel(&owner, &member, 1_000);
+    assert!(!member.app.scoped_room_runtime.room_exchanged(room_id));
+
+    let page = member
+        .app
+        .scoped_rooms()
+        .messages(
+            member.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .expect("a member with access reads before any exchange");
+    assert!(page.messages.is_empty());
+}
+
 #[test]
 fn paging_returns_newest_first_with_cursor() {
     let owner = TestAccount::create("s7-owner-5");

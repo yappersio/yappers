@@ -211,6 +211,28 @@ impl RelayTree {
         let Some(node) = self.nodes.remove(&viewer) else {
             return Vec::new();
         };
+        self.orphan_children(node)
+    }
+
+    /// Takes `viewer` off its place but keeps its node, so the parents it
+    /// refused stay excluded when it is placed again; returns its children,
+    /// each waiting for a place of its own with its subtree.
+    pub(super) fn orphan(&mut self, viewer: StreamPeer) -> Vec<StreamPeer> {
+        self.detach(viewer);
+        let Some(node) = self.nodes.get_mut(&viewer) else {
+            return Vec::new();
+        };
+        let children = std::mem::take(&mut node.children);
+        for child in &children {
+            if let Some(child) = self.nodes.get_mut(child) {
+                child.parent = None;
+                child.attached = false;
+            }
+        }
+        children.into_iter().collect()
+    }
+
+    fn orphan_children(&mut self, node: Node) -> Vec<StreamPeer> {
         for child in &node.children {
             if let Some(child) = self.nodes.get_mut(child) {
                 child.parent = None;

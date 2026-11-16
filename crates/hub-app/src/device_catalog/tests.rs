@@ -56,7 +56,6 @@ fn summary_pages_split_by_bytes_and_preserve_local_planning() {
         initiator_endpoint_id: IrohEndpointId::from_bytes([13; 32]),
         responder_endpoint_id: IrohEndpointId::from_bytes([14; 32]),
         request_nonce: CatalogRequestNonce::from_bytes([15; 32]),
-        known_catalog_id: None,
         limit: 256,
     };
     let request = device.sign_catalog_request(unsigned).unwrap();
@@ -234,7 +233,6 @@ fn catalog_authority_subject_and_signer_fail_closed_before_proof_use() {
         initiator_endpoint_id: IrohEndpointId::from_bytes([41; 32]),
         responder_endpoint_id: IrohEndpointId::from_bytes([42; 32]),
         request_nonce: hub_core::wire::CatalogRequestNonce::from_bytes([43; 32]),
-        known_catalog_id: None,
         limit: 1,
     };
     let request = CatalogRequest {
@@ -340,7 +338,6 @@ async fn catalog_requests_are_authorized_first_and_only_a_signed_ahead_sibling_w
             initiator_endpoint_id: endpoint,
             responder_endpoint_id: endpoint,
             request_nonce: CatalogRequestNonce::from_bytes([nonce; 32]),
-            known_catalog_id: None,
             limit: 1,
         };
         signer.sign_catalog_request(unsigned).unwrap()
@@ -712,7 +709,6 @@ fn a_catalog_page_keeps_a_newer_document_kind_and_the_fetch_skips_only_that_entr
             initiator_endpoint_id: IrohEndpointId::from_bytes([13; 32]),
             responder_endpoint_id: IrohEndpointId::from_bytes([14; 32]),
             request_nonce: CatalogRequestNonce::from_bytes([15; 32]),
-            known_catalog_id: None,
             limit: 256,
         })
         .unwrap();
@@ -800,7 +796,6 @@ fn head_heavy_catalog_uses_byte_bounded_pages() {
             initiator_endpoint_id: IrohEndpointId::from_bytes([13; 32]),
             responder_endpoint_id: IrohEndpointId::from_bytes([14; 32]),
             request_nonce: CatalogRequestNonce::from_bytes([15; 32]),
-            known_catalog_id: None,
             limit: 256,
         })
         .unwrap();
@@ -866,7 +861,6 @@ fn manifest_pagination_cursor_follows_own_manifests() {
             initiator_endpoint_id: IrohEndpointId::from_bytes([82; 32]),
             responder_endpoint_id: IrohEndpointId::from_bytes([83; 32]),
             request_nonce: CatalogRequestNonce::from_bytes([84; 32]),
-            known_catalog_id: None,
             limit: 1,
         })
         .unwrap();
@@ -1073,7 +1067,6 @@ fn catalog_pages_omit_a_retired_peers_entry_and_summary() {
         initiator_endpoint_id: endpoint,
         responder_endpoint_id: endpoint,
         request_nonce: CatalogRequestNonce::from_bytes([61; 32]),
-        known_catalog_id: None,
         limit: 256,
     };
     let request = device.sign_catalog_request(unsigned).unwrap();
@@ -1143,7 +1136,10 @@ fn serve_catalog(
         .unwrap()
         .iroh_endpoint_id;
     let unsigned = CatalogRequestUnsigned {
-        ext: Default::default(),
+        ext: hub_core::device_catalog::CatalogRequestExtensions {
+            known_catalog_id,
+            ..Default::default()
+        },
         version: WireVersion::new(),
         account_id: account,
         requester_device_id: device.device_id(),
@@ -1152,7 +1148,6 @@ fn serve_catalog(
         initiator_endpoint_id: endpoint,
         responder_endpoint_id: endpoint,
         request_nonce: CatalogRequestNonce::from_bytes([nonce; 32]),
-        known_catalog_id,
         limit: 256,
     };
     let request = device.sign_catalog_request(unsigned).unwrap();

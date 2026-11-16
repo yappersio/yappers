@@ -100,6 +100,11 @@ export function messageHandlers(context) {
     ? new URLSearchParams() : new URLSearchParams(window.location.search);
   const waitMode = waitParams.get("attachmentWait");
   const waitFile = waitParams.get("attachmentFile");
+  // SPC-02: `?catchingUp=<ms>` answers every channel read with the catching-up refusal until
+  // that many milliseconds passed since the page mounted, then the channel's messages -- the
+  // first exchange arriving late, as a restarted device sees it.
+  const catchingUpMs = Number(waitParams.get("catchingUp") ?? 0);
+  const catchingUpSince = Date.now();
   if ((waitMode === "paused" || waitMode === "retrying") && waitFile !== null) {
     for (const space of state.spaces) {
       for (const channel of space.channels) {
@@ -294,6 +299,9 @@ export function messageHandlers(context) {
       return previewSafety(attachment.fileName);
     },
     scoped_channel_messages(args) {
+      if (catchingUpMs > 0 && Date.now() - catchingUpSince < catchingUpMs) {
+        refuse("scoped_channel_catching_up");
+      }
       const { channel } = readableTextChannel(args);
       const limit = clampLimit(args.limit);
       let end = channel.messages.length;

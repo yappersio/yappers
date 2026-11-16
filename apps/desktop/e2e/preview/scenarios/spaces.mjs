@@ -47,10 +47,44 @@ export const SPACES_SCENARIOS = [
     world: "default",
     route: `/spaces/${spaceId("tokyo")}`,
   },
+  // #197: the cover's relay popover with one connected, one connecting and one untrusted
+  // relay, opened the way a tap does.
+  {
+    id: "space-relays-live",
+    world: "default",
+    route: `/spaces/${spaceId("night-owls")}`,
+    steps: [
+      { kind: "wait-for", selector: ".space-cover-relays" },
+      { kind: "click-target", selector: ".space-cover-relays" },
+      { kind: "wait-for", selector: '[data-space-relay-status="connected"]' },
+    ],
+  },
+  // The phone keeps the cover in its left drawer; a tap opens the drawer first, then the
+  // relay key, as a person does.
+  {
+    id: "space-relays-live-phone",
+    world: "default",
+    route: `/spaces/${spaceId("night-owls")}`,
+    steps: [
+      { kind: "click-target", selector: '[data-mobile-action="left"]' },
+      { kind: "wait-for", selector: ".space-cover-relays" },
+      { kind: "click-target", selector: ".space-cover-relays" },
+      { kind: "wait-for", selector: '[data-space-relay-status="connected"]' },
+    ],
+  },
   {
     id: "spaces-text",
     world: "default",
     route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+  },
+  // SPC-02: a restarted device reads the channel before its first exchange in the Space, so the
+  // backend refuses with the catching-up code for 15 s and then answers the messages.
+  {
+    id: "spc02-catching-up",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+    params: { catchingUp: "15000" },
+    steps: [{ kind: "wait-for", selector: '[data-part="catching-up"]' }],
   },
   // The channel header's side panels, opened as a reader would. At docked widths Members is the
   // default panel, so `spaces-text` shows it; `spaces-text-members` opens it where it starts

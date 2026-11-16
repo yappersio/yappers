@@ -272,6 +272,9 @@ mod checkpoint;
 mod cuts;
 mod graph;
 
+#[cfg(test)]
+pub(crate) use checkpoint::without_digest_cross_check;
+
 /// Test-only: runs `run` with every loss keeping its whole frontier (see
 /// `graph::Graph::derive_reduced_frontier`).
 #[cfg(test)]
@@ -331,6 +334,36 @@ pub const REMOVED_CHAIN_BOUND: usize = 256;
 /// dependency changes one this often, so a debug build asserts it is never
 /// hit: reaching it means a verdict oscillates.
 pub const MAX_VERDICT_CHANGES: u32 = 64;
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: every insert reports one capped record while set. A real
+    /// cap means an oscillating verdict, which the debug assert in
+    /// `propagate` rejects, so a debug test reaches the cap through this.
+    static FORCED_CAPPED_INSERTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Test-only guard that restores the forced-capped flag on drop.
+#[cfg(test)]
+pub(crate) struct ForcedCappedInserts(bool);
+
+#[cfg(test)]
+impl Drop for ForcedCappedInserts {
+    fn drop(&mut self) {
+        FORCED_CAPPED_INSERTS.with(|flag| flag.set(self.0));
+    }
+}
+
+/// Test-only: every insert reports one capped record while the guard lives.
+#[cfg(test)]
+pub(crate) fn force_capped_inserts() -> ForcedCappedInserts {
+    FORCED_CAPPED_INSERTS.with(|flag| ForcedCappedInserts(flag.replace(true)))
+}
+
+#[cfg(test)]
+fn forced_capped_inserts() -> bool {
+    FORCED_CAPPED_INSERTS.with(std::cell::Cell::get)
+}
 
 /// One governance record as the evaluator takes it: the signed operation
 /// and its header, which since plan slice S46m its body carries
@@ -465,9 +498,23 @@ pub(crate) struct GovernanceMeasurement {
     pub(crate) max_clock_entries: u64,
     pub(crate) coverage_walks: u64,
     pub(crate) coverage_walk_visits: u64,
+    pub(crate) coverage_nanos: u64,
+    pub(crate) checkpoints_seen_nanos: u64,
+    pub(crate) stub_check_nanos: u64,
+    pub(crate) stub_covered_nanos: u64,
+    pub(crate) stub_judged_nanos: u64,
+    pub(crate) judgment_nanos: u64,
+    pub(crate) checkpoint_judgment_nanos: u64,
+    pub(crate) invite_judgment_nanos: u64,
+    pub(crate) cut_refresh_nanos: u64,
+    pub(crate) settle_nanos: u64,
+    pub(crate) trim_nanos: u64,
     pub(crate) checkpoint_reaches_visits: u64,
     pub(crate) digest_replays: u64,
     pub(crate) digest_replay_nanos: u64,
+    pub(crate) digest_fresh_builds: u64,
+    pub(crate) digest_extensions: u64,
+    pub(crate) digest_extended_records: u64,
 }
 
 /// Test-only frontier memory a finished evaluation keeps (N5).
@@ -605,9 +652,23 @@ impl GovernanceEvaluator {
             max_clock_entries: self.graph.max_clock_entries.load(Relaxed),
             coverage_walks: self.graph.coverage_walks.load(Relaxed),
             coverage_walk_visits: self.graph.coverage_walk_visits.load(Relaxed),
+            coverage_nanos: self.graph.coverage_nanos.load(Relaxed),
+            checkpoints_seen_nanos: self.graph.checkpoints_seen_nanos.load(Relaxed),
+            stub_check_nanos: self.graph.stub_check_nanos.load(Relaxed),
+            stub_covered_nanos: self.graph.stub_covered_nanos.load(Relaxed),
+            stub_judged_nanos: self.graph.stub_judged_nanos.load(Relaxed),
+            judgment_nanos: self.graph.judgment_nanos.load(Relaxed),
+            checkpoint_judgment_nanos: self.graph.checkpoint_judgment_nanos.load(Relaxed),
+            invite_judgment_nanos: self.graph.invite_judgment_nanos.load(Relaxed),
+            cut_refresh_nanos: self.graph.cut_refresh_nanos.load(Relaxed),
+            settle_nanos: self.graph.settle_nanos.load(Relaxed),
+            trim_nanos: self.graph.trim_nanos.load(Relaxed),
             checkpoint_reaches_visits: self.graph.checkpoint_reaches_visits.load(Relaxed),
             digest_replays: self.graph.digest_replays.load(Relaxed),
             digest_replay_nanos: self.graph.digest_replay_nanos.load(Relaxed),
+            digest_fresh_builds: self.graph.digest_fresh_builds.load(Relaxed),
+            digest_extensions: self.graph.digest_extensions.load(Relaxed),
+            digest_extended_records: self.graph.digest_extended_records.load(Relaxed),
         }
     }
 
@@ -627,6 +688,81 @@ impl GovernanceEvaluator {
     #[cfg(test)]
     pub(crate) fn past_walk_agrees(&self, node: usize, other: usize) -> bool {
         self.graph.in_past(node, other) == self.graph.in_past_oracle(node, other)
+    }
+
+    /// The past-walk answer and the full-walk oracle for two records, and
+    /// their depths, for the fork-below-a-stub test.
+    #[cfg(test)]
+    pub(crate) fn past_walk_answers(
+        &self,
+        node: RoomOperationId,
+        other: RoomOperationId,
+    ) -> Option<(u32, u32, bool, bool)> {
+        let node = self.graph.get(node)?;
+        let other = self.graph.get(other)?;
+        Some((
+            self.graph.nodes[node].depth,
+            self.graph.nodes[other].depth,
+            self.graph.in_past(node, other),
+            self.graph.in_past_oracle(node, other),
+        ))
+    }
+
+    /// Whether a checkpoint's kept coverage holds the list of checkpoints in
+    /// its past (`None` after a stub or a restored boundary).
+    #[cfg(test)]
+    pub(crate) fn checkpoint_coverage_has_checkpoint_list(
+        &self,
+        operation_id: RoomOperationId,
+    ) -> Option<bool> {
+        let node = self.graph.get(operation_id)?;
+        self.graph.nodes[node]
+            .coverage
+            .get()
+            .map(|coverage| coverage.seen.is_some())
+    }
+
+    /// Derives (or reads) a checkpoint's kept frontier, for the trim tests.
+    #[cfg(test)]
+    pub(crate) fn derive_checkpoint_frontier(
+        &self,
+        operation_id: RoomOperationId,
+    ) -> Option<Frontier> {
+        let node = self.graph.get(operation_id)?;
+        Some(self.graph.checkpoint_frontier(node).public.clone())
+    }
+
+    /// Runs the checkpoint-frontier trim, for the trim tests.
+    #[cfg(test)]
+    pub(crate) fn trim_checkpoint_frontiers(&mut self) {
+        self.graph.trim_checkpoint_frontiers();
+    }
+
+    /// How many checkpoint frontiers the graph holds, restored ones included.
+    #[cfg(test)]
+    pub(crate) fn checkpoint_frontiers_held(&self) -> usize {
+        self.graph
+            .nodes
+            .iter()
+            .filter(|record| record.checkpoint_frontier.get().is_some())
+            .count()
+    }
+
+    /// Whether a record's kept checkpoint frontier was restored from the
+    /// store rather than derived.
+    #[cfg(test)]
+    pub(crate) fn checkpoint_frontier_is_restored(
+        &self,
+        operation_id: RoomOperationId,
+    ) -> Option<bool> {
+        let node = self.graph.get(operation_id)?;
+        Some(self.graph.nodes[node].restored_checkpoint_frontier)
+    }
+
+    /// How many non-restored checkpoint frontiers the trim keeps.
+    #[cfg(test)]
+    pub(crate) fn kept_checkpoint_frontier_limit() -> usize {
+        graph::KEPT_CHECKPOINT_FRONTIERS
     }
 
     /// The frontier memory this evaluation keeps, by record kind, for the
@@ -686,7 +822,14 @@ impl GovernanceEvaluator {
             return report;
         }
         self.reads.resize(self.graph.nodes.len(), Vec::new());
+        #[cfg(test)]
+        let started = std::time::Instant::now();
         let settled = self.graph.settle(&added);
+        #[cfg(test)]
+        self.graph.settle_nanos.fetch_add(
+            started.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let mut dirty = BTreeSet::new();
         for node in added.iter().chain(&settled) {
             self.mark(&mut dirty, *node);
@@ -698,6 +841,19 @@ impl GovernanceEvaluator {
             touch(&mut self.tracker, &self.graph, node);
         }
         report.capped = self.propagate(dirty, &mut report.changed);
+        #[cfg(test)]
+        if forced_capped_inserts() {
+            report.capped = report.capped.max(1);
+        }
+        #[cfg(test)]
+        let started = std::time::Instant::now();
+        self.graph.trim_checkpoint_frontiers();
+        #[cfg(test)]
+        self.graph.trim_nanos.fetch_add(
+            started.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        self.graph.release_stale_digest_scratch(self.now_ms);
         report
     }
 
@@ -790,9 +946,22 @@ impl GovernanceEvaluator {
         for node in &self.future_dated {
             self.mark(&mut dirty, *node);
         }
+        let judged = !dirty.is_empty();
         let mut changed = BTreeSet::new();
         self.propagate(dirty, &mut changed);
+        if judged {
+            self.graph.trim_checkpoint_frontiers();
+            self.graph.release_stale_digest_scratch(self.now_ms);
+        }
         changed
+    }
+
+    /// Drops the nested evaluator the last checkpoint digest kept for the
+    /// next checkpoint of its scope (N6) once `now_ms` is its idle lifetime
+    /// past the last digest: a room that goes quiet right after one holds no
+    /// copy until another checkpoint needs it, while a busy sync keeps it.
+    pub fn release_digest_scratch(&self, now_ms: u64) {
+        self.graph.release_stale_digest_scratch(now_ms);
     }
 
     /// The number of record slots held: every stored record, and every
@@ -1093,7 +1262,27 @@ impl GovernanceEvaluator {
                     self.graph
                         .judgments
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    #[cfg(test)]
+                    let started = std::time::Instant::now();
                     let verdict = ctx.judge(node);
+                    #[cfg(test)]
+                    {
+                        use std::sync::atomic::Ordering::Relaxed;
+                        let nanos = started.elapsed().as_nanos() as u64;
+                        self.graph.judgment_nanos.fetch_add(nanos, Relaxed);
+                        use hub_core::room_scoped_control::DecodedRoomScopedControlAction;
+                        match &self.graph.nodes[node].action {
+                            DecodedRoomScopedControlAction::GovernanceCheckpoint(_) => {
+                                self.graph
+                                    .checkpoint_judgment_nanos
+                                    .fetch_add(nanos, Relaxed);
+                            }
+                            DecodedRoomScopedControlAction::TargetInviteCreated(_) => {
+                                self.graph.invite_judgment_nanos.fetch_add(nanos, Relaxed);
+                            }
+                            _ => {}
+                        }
+                    }
                     (verdict, ctx.into_reads())
                 };
                 self.replace_reads(node, reads);
@@ -1131,10 +1320,16 @@ impl GovernanceEvaluator {
             if cut_seeds.is_empty() {
                 break;
             }
-            for loss in self
-                .cuts
-                .refresh_many(&self.graph, std::mem::take(&mut cut_seeds))
-            {
+            let seeds = std::mem::take(&mut cut_seeds);
+            #[cfg(test)]
+            let started = std::time::Instant::now();
+            let refreshed = self.cuts.refresh_many(&self.graph, seeds);
+            #[cfg(test)]
+            self.graph.cut_refresh_nanos.fetch_add(
+                started.elapsed().as_nanos() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            for loss in refreshed {
                 *causes.entry(loss).or_default().entry(loss).or_insert(0) += 1;
                 dirty.insert((self.graph.nodes[loss].depth, loss));
                 touch(&mut self.tracker, &self.graph, loss);

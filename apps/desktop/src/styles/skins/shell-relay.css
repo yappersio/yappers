@@ -93,14 +93,9 @@
   border-bottom: 1px solid var(--hub-line-subtle);
   background: var(--hub-surface-chrome-solid);
   user-select: none;
-  padding-inline-start: var(--hub-space-3);
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-brand {
-  width: max-content;
-  gap: 6px;
-  min-inline-size: 0;
-  padding: 0;
   border-right: 0;
 }
 
@@ -124,14 +119,6 @@
   letter-spacing: var(--hub-type-brand-tracking);
   text-transform: uppercase;
   white-space: nowrap;
-}
-
-/* With the drawer button in the brand area (below 900 px), the wordmark still fits on one line. */
-@container hub-shell (width < 900px) {
-  .hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-brand {
-    gap: 4px;
-    padding-inline-start: 6px;
-  }
 }
 
 /* Tabs (owner 2026-09-28): an icon and the label in condensed caps, never bare numbers; a

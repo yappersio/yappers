@@ -187,6 +187,13 @@ export function applyScopedInvalidation(
         break;
       case "spaceChannels":
         keys.add(scopedChannelsKey(scope.spaceId));
+        // SPC-02: the room's first completed exchange publishes this scope. Re-read the Space's
+        // cached channel pages too, so a channel view still catching up reads again at once
+        // instead of waiting for its fallback timer (only an on-screen page reads; the rest are
+        // marked stale).
+        for (const [key, entry] of Object.entries(store.getState().entries)) {
+          if (entry.kind === "messages" && entry.spaceId === scope.spaceId) keys.add(key);
+        }
         break;
       case "spaceModeration":
         keys.add(scopedModerationKey(scope.spaceId));
