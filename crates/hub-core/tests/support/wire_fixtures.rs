@@ -71,11 +71,6 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     body(&mut vectors, "BODY_PACKET_ID", &graph.packet_id_body);
     body(&mut vectors, "BODY_PACKET_SIGNABLE", &graph.packet_signable);
     body(&mut vectors, "BODY_PAIRING", &graph.pairing);
-    body(
-        &mut vectors,
-        "BODY_PAYLOAD_DESCRIPTOR",
-        &graph.payload_descriptor,
-    );
     body(&mut vectors, "BODY_RECEIPT", &graph.receipt);
     body(
         &mut vectors,
@@ -242,7 +237,7 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     ]);
 
     vectors.sort_unstable_by_key(|(name, _)| *name);
-    assert_eq!(vectors.len(), 66, "golden fixture vector count changed");
+    assert_eq!(vectors.len(), 65, "golden fixture vector count changed");
     assert!(
         vectors.windows(2).all(|pair| pair[0].0 != pair[1].0),
         "golden fixture names must be unique"

@@ -4,7 +4,7 @@ use region_growth::encode_canonical_body;
 
 use hub_core::{
     bounded::BoundedVec,
-    codec::decode_canonical_body,
+    codec::{CanonicalWireError, UnknownPart, decode_canonical_body},
     device_catalog::{
         CatalogEntry, CatalogHubCardHash, CatalogHubCardRef, CatalogIdBody, CatalogPage,
         CatalogPageUnsigned, CatalogRequest, CatalogRequestUnsigned, DeviceCatalogBody,
@@ -27,7 +27,10 @@ use hub_core::{
         derive_manifest_authority_binding_id,
     },
     message::MessageType,
-    wire::{CatalogRequestNonce, DocumentKind, Ed25519PublicKey, Ed25519Signature, WireVersion},
+    wire::{
+        CatalogRequestNonce, DocumentKind, Ed25519PublicKey, Ed25519Signature,
+        SyncDocumentDescriptorKind, WireVersion,
+    },
 };
 
 fn descriptors(account: AccountId) -> Vec<SyncDocumentDescriptor> {
@@ -229,6 +232,25 @@ fn page(request: &CatalogRequest, complete: bool) -> CatalogPage {
         unsigned,
         responder_signature: Ed25519Signature::from_bytes([12; 64]),
     }
+}
+
+#[test]
+fn an_unknown_document_kind_with_an_account_body_is_unknown_not_a_catalog_entry() {
+    let request = request();
+    let page = page(&request, true);
+    assert_eq!(
+        decode_canonical_body::<CatalogPage>(&encode_canonical_body(&page).unwrap()).unwrap(),
+        page
+    );
+
+    let mut unknown = page;
+    let mut entries = unknown.unsigned.entries.as_slice().to_vec();
+    entries[0].descriptor.descriptor_kind = SyncDocumentDescriptorKind::from_code(3).unwrap();
+    unknown.unsigned.entries = BoundedVec::new(entries).unwrap();
+    assert!(matches!(
+        decode_canonical_body::<CatalogPage>(&postcard::to_allocvec(&unknown).unwrap()),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(3)))
+    ));
 }
 
 #[test]

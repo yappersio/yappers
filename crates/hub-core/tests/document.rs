@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, fmt::Write as _};
 
 use hub_core::{
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalWireError, UnknownPart, decode_canonical_body, encode_canonical_body},
     document::{
         PersistedDocumentDescriptor, RelationshipDocumentIdBody, SyncDocumentDescriptor,
         derive_relationship_document_id,
@@ -222,14 +222,12 @@ fn malformed_descriptor_selection_and_relationship_shape_fail_closed() {
         account: None,
         relationship: None,
     };
-    assert_eq!(
+    assert!(matches!(
         decode_canonical_body::<SyncDocumentDescriptor>(
-            &encode_canonical_body(&unknown_document).unwrap()
-        )
-        .unwrap(),
-        unknown_document,
-        "a later document kind decodes so a sibling can answer SESSION_ERROR"
-    );
+            &postcard::to_allocvec(&unknown_document).unwrap()
+        ),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(3)))
+    ));
 }
 
 #[test]
