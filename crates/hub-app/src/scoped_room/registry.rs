@@ -1970,6 +1970,20 @@ impl ScopedRoomRuntime {
             .is_some()
     }
 
+    /// SEC-1: the earliest first-seen time of `room_id`'s exposures that is
+    /// later than `after_ms`, for the watcher to arm the next notice after one
+    /// fell due.
+    pub(super) fn next_exposure_first_seen(&self, room_id: RoomId, after_ms: u64) -> Option<u64> {
+        self.exposure_first_seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|((room, _), _)| *room == room_id)
+            .map(|(_, (_, first_seen_ms))| *first_seen_ms)
+            .filter(|first_seen_ms| *first_seen_ms > after_ms)
+            .min()
+    }
+
     /// P-SPACE-SCALE SS6: how many equal digest exchanges on `topic` of `room_id` with a peer of
     /// another account this device has had ([`Self::note_digest_exchange`]). A sweep step
     /// deferred by its rank acts only once this grew after it was deferred: what an earlier rank

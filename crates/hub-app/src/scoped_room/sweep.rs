@@ -934,6 +934,17 @@ async fn watch_room(
             {
                 notice_at = None;
                 publish_space_invalidation(&app, room_id, own);
+                if let Some(now_ms) = current_time_ms() {
+                    let after_ms =
+                        now_ms.saturating_sub(epoch_rotation::REMOVED_MEMBER_NOTICE_AFTER_MS);
+                    notice_at = app
+                        .scoped_room_runtime
+                        .next_exposure_first_seen(room_id, after_ms)
+                        .map(|first_seen_ms| {
+                            let wait_ms = epoch_rotation::notice_wait_ms(first_seen_ms, now_ms);
+                            Instant::now() + Duration::from_millis(wait_ms)
+                        });
+                }
             }
             _ = source_wake.notified() => source_retry = true,
             () = tokio::time::sleep_until(source_due.unwrap_or_else(Instant::now)),
