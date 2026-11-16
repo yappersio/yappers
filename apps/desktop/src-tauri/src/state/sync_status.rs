@@ -308,7 +308,7 @@ impl DesktopState {
 pub(crate) fn spawn_sync_status_forwarder(app: AppHandle) {
     crate::crash_capture::spawn_logged(async move {
         let (invalidations, generations) = {
-            let state = app.state::<DesktopState>();
+            let state = crate::account_host::required(app.app_handle());
             (
                 state.subscribe_state_invalidations(),
                 state.network_generation.subscribe(),
@@ -320,7 +320,11 @@ pub(crate) fn spawn_sync_status_forwarder(app: AppHandle) {
             generations,
             move || {
                 let app = read_app.clone();
-                async move { app.state::<DesktopState>().sync_status().await }
+                async move {
+                    crate::account_host::required(app.app_handle())
+                        .sync_status()
+                        .await
+                }
             },
             move |status| app.emit(SYNC_STATUS_CHANGED_EVENT, status).is_ok(),
         )

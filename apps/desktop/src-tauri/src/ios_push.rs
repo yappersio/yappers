@@ -147,13 +147,13 @@ pub unsafe extern "C" fn hub_ios_push_event(payload: *const c_char, id: u64) {
             notified.as_mut().enable();
             if APP
                 .get()
-                .and_then(|app| app.try_state::<DesktopState>())
+                .and_then(|app| crate::account_host::current(app.app_handle()))
                 .is_none()
             {
                 notified.await;
             }
             let app = APP.get()?;
-            let state = app.try_state::<DesktopState>()?;
+            let state = crate::account_host::current(app.app_handle())?;
             match event {
                 Event::Tokens {
                     environment,

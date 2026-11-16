@@ -22,13 +22,14 @@
 //! voice channel's `scoped_voice_set_peer_volume` and
 //! `scoped_voice_peer_volumes`: it applies to the call's media as well.
 
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::{sync::broadcast::error::RecvError, time::Instant};
 
+use crate::account_host::Active;
 use crate::commands::CommandError;
 use crate::scoped_voice_commands::{EventThrottle, VOICE_EVENT_INTERVAL, until};
 use crate::state::{
-    DesktopState, DmCallLogResponse, DmCallOwnerDto, DmCallSpeakersResponse, DmCallStartResponse,
+    DmCallLogResponse, DmCallOwnerDto, DmCallSpeakersResponse, DmCallStartResponse,
     DmCallStateResponse, incoming_ring,
 };
 
@@ -42,7 +43,7 @@ pub async fn dm_call_start(
     peer_account_id: String,
     owner: DmCallOwnerDto,
     video: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DmCallStartResponse, CommandError> {
     state
         .dm_call_start(peer_account_id, owner, video)
@@ -55,7 +56,7 @@ pub async fn dm_call_accept(
     call_id: String,
     owner: DmCallOwnerDto,
     video: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DmCallStateResponse, CommandError> {
     state
         .dm_call_accept(call_id, owner, video)
@@ -83,7 +84,7 @@ pub async fn dm_call_accept_permission(
 pub async fn dm_call_decline(
     call_id: String,
     owner: DmCallOwnerDto,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DmCallStateResponse, CommandError> {
     state
         .dm_call_decline(call_id, owner)
@@ -95,7 +96,7 @@ pub async fn dm_call_decline(
 pub async fn dm_call_hang_up(
     call_id: String,
     owner: DmCallOwnerDto,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DmCallStateResponse, CommandError> {
     state
         .dm_call_hang_up(call_id, owner)
@@ -109,7 +110,7 @@ pub async fn dm_call_set_flags(
     owner: DmCallOwnerDto,
     muted: bool,
     deafened: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DmCallStateResponse, CommandError> {
     state
         .dm_call_set_flags(call_id, owner, muted, deafened)
@@ -118,21 +119,19 @@ pub async fn dm_call_set_flags(
 }
 
 #[tauri::command]
-pub async fn dm_call_state(
-    state: State<'_, DesktopState>,
-) -> Result<DmCallStateResponse, CommandError> {
+pub async fn dm_call_state(state: Active) -> Result<DmCallStateResponse, CommandError> {
     state.dm_call_state().await.map_err(Into::into)
 }
 
 #[tauri::command]
-pub fn dm_call_speakers(state: State<'_, DesktopState>) -> DmCallSpeakersResponse {
+pub fn dm_call_speakers(state: Active) -> DmCallSpeakersResponse {
     state.dm_call_speakers()
 }
 
 #[tauri::command]
 pub fn dm_call_log(
     peer_account_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DmCallLogResponse, CommandError> {
     state.dm_call_log(peer_account_id).map_err(Into::into)
 }
@@ -141,7 +140,7 @@ pub fn dm_call_log(
 /// events (see the module doc); it ends once a subscription closed.
 pub(crate) fn spawn_events(app: AppHandle) {
     let (mut calls, mut media, mut speaking, mut ended) = {
-        let state = app.state::<DesktopState>();
+        let state = crate::account_host::required(app.app_handle());
         (
             state.subscribe_dm_call(),
             state.subscribe_dm_call_media(),
@@ -189,7 +188,7 @@ pub(crate) fn spawn_events(app: AppHandle) {
                 }
                 entry = ended.recv() => match entry {
                     Ok(entry) => {
-                        if app.state::<DesktopState>().dm_call_notice_is_current(&entry.owner) {
+                        if crate::account_host::required(app.app_handle()).dm_call_notice_is_current(&entry.owner) {
                             let _ = app.emit(DM_CALL_ENDED_EVENT, entry);
                         }
                     }
@@ -203,7 +202,7 @@ pub(crate) fn spawn_events(app: AppHandle) {
 
 /// Sends the DM call state as it is now.
 async fn emit_state(app: &AppHandle) {
-    let state = app.state::<DesktopState>();
+    let state = crate::account_host::required(app.app_handle());
     if let Ok(response) = state.dm_call_state().await {
         let _ = app.emit(DM_CALL_CHANGED_EVENT, response);
     }
@@ -211,7 +210,7 @@ async fn emit_state(app: &AppHandle) {
 
 /// Sends who speaks in the call as it is now.
 fn emit_speakers(app: &AppHandle) {
-    let speakers = app.state::<DesktopState>().dm_call_speakers();
+    let speakers = crate::account_host::required(app.app_handle()).dm_call_speakers();
     let _ = app.emit(DM_CALL_SPEAKING_EVENT, speakers);
 }
 

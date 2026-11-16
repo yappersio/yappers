@@ -1,8 +1,9 @@
 //! Native agents install a NativePushAdapter when their platform plugin is available.
 //! Builds without it return Unsupported("no native push") without requesting tokens.
+use crate::account_host::Active;
 use crate::{
     commands::CommandError,
-    state::{DesktopState, DesktopStateError, PushSettingsResponse, PushWakeResponse},
+    state::{DesktopStateError, PushSettingsResponse, PushWakeResponse},
 };
 use hub_app::push_registration::{
     LastPushRegistration, PushAttemptError, PushFuture, PushHost, PushRegistration, PushSnapshot,
@@ -10,7 +11,7 @@ use hub_app::push_registration::{
 };
 use hub_core::push::{PushRegistrationPlain, PushWakeClass};
 use std::{sync::Arc, time::Duration};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// Install before start_services. Enable must report permission failure or request a fresh
 /// token callback, and a late native answer as `Retry`; APNs/PushKit tokens are raw bytes, and
@@ -63,7 +64,7 @@ impl PushHost for Host {
         Box::pin(async move {
             let clearing = tokens.is_none();
             let result = tokio::time::timeout(Duration::from_secs(30), async {
-                let state = self.0.state::<DesktopState>();
+                let state = crate::account_host::required(self.0.app_handle());
                 let (generation, _, context) = state.push_network_context().await;
                 let context = context.ok_or(PushAttemptError::Retry)?;
                 let selection = context.registration_selection().await?;
@@ -114,7 +115,7 @@ pub(crate) async fn run(
     registration: Arc<PushRegistration>,
     mut changes: tokio::sync::watch::Receiver<()>,
 ) {
-    let state = app.state::<DesktopState>();
+    let state = crate::account_host::required(app.app_handle());
     let (mut generation, mut privacy, mut context) = state.push_network_context().await;
     // Nothing registers before this device runs an account (owner, 2026-10-25): the native
     // enable asks for notifications, and the first launch asks for them in onboarding's
@@ -172,15 +173,13 @@ pub(crate) async fn run(
 }
 
 #[tauri::command]
-pub(crate) async fn push_settings_get(
-    state: State<'_, DesktopState>,
-) -> Result<PushSettingsResponse, CommandError> {
+pub(crate) async fn push_settings_get(state: Active) -> Result<PushSettingsResponse, CommandError> {
     state.push_settings_get().map_err(Into::into)
 }
 #[tauri::command]
 pub(crate) async fn push_settings_set(
     enabled: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<PushSettingsResponse, CommandError> {
     let result = state
         .push_settings_set(enabled)
@@ -198,7 +197,7 @@ pub(crate) async fn push_token_updated(
     token: Vec<u8>,
     voip_token: Option<Vec<u8>>,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<PushSettingsResponse, CommandError> {
     if !native_available(&app) {
         return state.push_settings_get().map_err(Into::into);
@@ -208,10 +207,7 @@ pub(crate) async fn push_token_updated(
         .map_err(Into::into)
 }
 #[tauri::command]
-pub(crate) async fn push_wake(
-    class: u8,
-    state: State<'_, DesktopState>,
-) -> Result<PushWakeResponse, CommandError> {
+pub(crate) async fn push_wake(class: u8, state: Active) -> Result<PushWakeResponse, CommandError> {
     let class = match class {
         1 => PushWakeClass::MESSAGE,
         2 => PushWakeClass::CALL,

@@ -20,6 +20,7 @@ use super::scoped_spaces::{
 };
 use super::settings_file::write_settings_file;
 use super::{DesktopState, DesktopStateError, LocalDeviceBinding, ScopedErrorKind, encode_id};
+use crate::account_host::Active;
 use crate::commands::CommandError;
 use hub_core::ids::RoomId;
 use hub_core::sync::LockExt;
@@ -33,7 +34,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// The event a revoked mirror is told by, once per Space.
 pub(crate) const SCOPED_MIRROR_REVOKED_EVENT: &str = "scoped-mirror-revoked";
@@ -571,14 +572,15 @@ impl DesktopState {
 /// consent and the `scoped-mirror-revoked` event (see the module doc); it
 /// ends once hub-app's revocation watch is gone.
 pub(crate) fn spawn_revocation_events(app: AppHandle) {
-    let mut revocations = app
-        .state::<DesktopState>()
+    let mut revocations = crate::account_host::required(app.app_handle())
         .app
         .scoped_rooms()
         .subscribe_mirror_revocations();
     crate::crash_capture::spawn_logged(async move {
         loop {
-            let events = app.state::<DesktopState>().take_mirror_revocations().await;
+            let events = crate::account_host::required(app.app_handle())
+                .take_mirror_revocations()
+                .await;
             for event in &events {
                 let _ = app.emit(SCOPED_MIRROR_REVOKED_EVENT, event);
             }
@@ -590,22 +592,20 @@ pub(crate) fn spawn_revocation_events(app: AppHandle) {
 }
 
 #[tauri::command]
-pub async fn scoped_mirror_spaces(
-    state: State<'_, DesktopState>,
-) -> Result<MirrorSpacesResponse, CommandError> {
+pub async fn scoped_mirror_spaces(state: Active) -> Result<MirrorSpacesResponse, CommandError> {
     state.mirror_spaces_response().await.map_err(Into::into)
 }
 #[tauri::command]
 pub async fn scoped_set_mirror_space(
     request: MirrorSpaceInput,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<MirrorSpacesResponse, CommandError> {
     state.set_mirror_space(request).await.map_err(Into::into)
 }
 #[tauri::command]
 pub async fn scoped_set_mirror_limit(
     request: MirrorLimitInput,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<MirrorSpacesResponse, CommandError> {
     state.set_mirror_limit(request).await.map_err(Into::into)
 }

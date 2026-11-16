@@ -108,14 +108,14 @@ impl DesktopState {
 /// No network/operation lock spans the event wait.
 pub(crate) fn spawn_status_forwarder(app: AppHandle) {
     crate::crash_capture::spawn_logged(async move {
-        let state = app.state::<DesktopState>();
+        let state = crate::account_host::required(app.app_handle());
         let mut lifecycle = state.network.lock().await.subscribe_dm_history_lifecycle();
         let mut generations = state.network_generation.subscribe();
         let mut receiver = None::<watch::Receiver<DmHistoryRuntimeSnapshot>>;
         let mut last = None::<DmHistorySyncStatusResponse>;
         loop {
             {
-                let state = app.state::<DesktopState>();
+                let state = crate::account_host::required(app.app_handle());
                 // Match account/lifecycle mutation order. Emission is synchronous metadata-only.
                 // `network` first and on its own (code review P5 #3).
                 let (running, live) = {
@@ -143,8 +143,8 @@ pub(crate) fn spawn_status_forwarder(app: AppHandle) {
                     snapshot,
                 );
                 if last.as_ref() != Some(&response)
-                    && app.state::<DesktopState>().event_account_id() == account
-                    && app.state::<DesktopState>().event_session_id() == session
+                    && crate::account_host::required(app.app_handle()).event_account_id() == account
+                    && crate::account_host::required(app.app_handle()).event_session_id() == session
                 {
                     if let Err(error) = app.emit(DM_HISTORY_SYNC_CHANGED_EVENT, &response) {
                         tracing::debug!(?error, "DM history status event was not delivered");

@@ -28,8 +28,6 @@ use hub_app::ContentResourceCondition;
 use hub_app::ContentResourceSignals;
 use tauri::{AppHandle, Manager};
 
-use crate::state::DesktopState;
-
 #[cfg(windows)]
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -64,10 +62,10 @@ pub(crate) fn spawn(app: AppHandle) {
             .await
             {
                 let restored = network_restored(&mut previously_connected, connected);
-                app.state::<DesktopState>()
+                crate::account_host::required(app.app_handle())
                     .set_content_resource_signals(signals);
                 if restored {
-                    let state = app.state::<DesktopState>();
+                    let state = crate::account_host::required(app.app_handle());
                     let generation = state.network_change_generation();
                     state.notify_network_change(generation).await;
                 }

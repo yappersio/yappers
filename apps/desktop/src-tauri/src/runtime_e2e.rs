@@ -119,7 +119,7 @@ fn emit_drop(
         "tauri://drag-over",
         serde_json::json!({ "position": position }),
     )?;
-    if let Some(state) = window.try_state::<crate::state::DesktopState>() {
+    if let Some(state) = crate::account_host::current(window.app_handle()) {
         state.grant_dropped_paths(&paths);
     }
     emit(

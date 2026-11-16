@@ -4,8 +4,9 @@
 //! `app-lock-changed` does.
 
 use serde::Deserialize;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager};
 
+use crate::account_host::Active;
 use crate::commands::CommandError;
 use crate::state::{ChatLockGate, ChatLockSession, ChatLockStatus, DesktopState};
 
@@ -34,7 +35,7 @@ impl ChatLockGateCopy {
 #[tauri::command]
 pub async fn chat_lock_status(
     refresh_device_auth: Option<bool>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ChatLockStatus, CommandError> {
     state
         .chat_lock_status(refresh_device_auth.unwrap_or(false))
@@ -44,10 +45,7 @@ pub async fn chat_lock_status(
 /// Real input while the Locked view is open: the webview sends it from the app lock's input
 /// events, at most once a minute. It carries no setting and no duration: the host owns the limit.
 #[tauri::command]
-pub async fn chat_lock_touch(
-    app: AppHandle,
-    state: State<'_, DesktopState>,
-) -> Result<(), CommandError> {
+pub async fn chat_lock_touch(app: AppHandle, state: Active) -> Result<(), CommandError> {
     if state.chat_lock_touch() {
         arm_idle_close(&app, &state);
     }
@@ -59,7 +57,7 @@ pub async fn chat_lock_open(
     password: Option<String>,
     copy: ChatLockGateCopy,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ChatLockSession, CommandError> {
     let session = state
         .chat_lock_open(ChatLockGate {
@@ -77,7 +75,7 @@ pub async fn chat_lock_open(
 pub async fn chat_lock_open_with_code(
     code: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ChatLockSession, CommandError> {
     if code.chars().count() > 256 {
         return Err(CommandError::from_code("chat_lock_no_match"));
@@ -91,7 +89,7 @@ pub async fn chat_lock_open_with_code(
 #[tauri::command]
 pub async fn chat_lock_close(
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ChatLockStatus, CommandError> {
     state.chat_lock_close();
     state.disarm_chat_lock_idle_close();
@@ -107,7 +105,7 @@ pub async fn chat_lock_set(
     password: Option<String>,
     copy: ChatLockGateCopy,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ChatLockStatus, CommandError> {
     let status = state
         .chat_lock_set(
@@ -129,7 +127,7 @@ pub async fn chat_lock_set(
 pub async fn chat_lock_set_code(
     code: Option<String>,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ChatLockSession, CommandError> {
     let session = state.chat_lock_set_code(code.as_deref()).await?;
     arm_idle_close(&app, &state);
@@ -141,7 +139,7 @@ pub async fn chat_lock_set_code(
 pub async fn chat_lock_set_entry_hidden(
     hidden: bool,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ChatLockSession, CommandError> {
     let session = state.chat_lock_set_entry_hidden(hidden).await?;
     arm_idle_close(&app, &state);
@@ -154,7 +152,7 @@ pub async fn chat_lock_reset_code(
     password: Option<String>,
     copy: ChatLockGateCopy,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ChatLockStatus, CommandError> {
     let status = state
         .chat_lock_reset_code(ChatLockGate {
@@ -186,7 +184,7 @@ fn emit(app: &AppHandle, status: &ChatLockStatus) {
 pub(crate) fn emit_current(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let Some(state) = app.try_state::<DesktopState>() else {
+        let Some(state) = crate::account_host::current(app.app_handle()) else {
             return;
         };
         if let Ok(status) = state.chat_lock_event_status().await {

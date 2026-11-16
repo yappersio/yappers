@@ -39,7 +39,10 @@ async fn tell_bursts() {
             continue;
         };
         // A failed startup has no state yet; its retry binds on the network that runs then.
-        let Some(state) = APP.get().and_then(|app| app.try_state::<DesktopState>()) else {
+        let Some(state) = APP
+            .get()
+            .and_then(|app| crate::account_host::current(app.app_handle()))
+        else {
             continue;
         };
         let told = state.notify_network_change(generation).await;
@@ -57,7 +60,10 @@ pub extern "system" fn Java_io_yappers_app_MainActivity_nativeNetworkChanged(
     _env: JNIEnv<'_>,
     _this: JObject<'_>,
 ) {
-    let Some(state) = APP.get().and_then(|app| app.try_state::<DesktopState>()) else {
+    let Some(state) = APP
+        .get()
+        .and_then(|app| crate::account_host::current(app.app_handle()))
+    else {
         return;
     };
     let generation = state.network_change_generation();

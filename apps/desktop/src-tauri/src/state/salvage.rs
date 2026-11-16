@@ -561,7 +561,7 @@ struct SalvageTask {
 
 impl Drop for SalvageTask {
     fn drop(&mut self) {
-        if let Some(state) = self.app.try_state::<DesktopState>() {
+        if let Some(state) = crate::account_host::current(self.app.app_handle()) {
             fail_interrupted_journal(&data_dir(&state));
         }
     }
@@ -659,7 +659,7 @@ impl DesktopState {
             };
             let result = run_import(task_app.clone(), password).await;
             if let Err(error) = result {
-                let state = task_app.state::<DesktopState>();
+                let state = crate::account_host::required(task_app.app_handle());
                 let directory = data_dir(&state);
                 if let Some(mut journal) = load_journal(&directory) {
                     journal.error = Some(error.to_owned());
@@ -793,10 +793,10 @@ async fn run_import(
     app: AppHandle,
     password: Option<Zeroizing<String>>,
 ) -> Result<(), &'static str> {
-    let state = app.state::<DesktopState>();
+    let state = crate::account_host::required(app.app_handle());
     let task_app = app.clone();
     let mut start_network = move || crate::spawn_network_start(task_app.clone());
-    run_import_state(state.inner(), password, &mut start_network).await
+    run_import_state(&state, password, &mut start_network).await
 }
 
 async fn run_import_state(

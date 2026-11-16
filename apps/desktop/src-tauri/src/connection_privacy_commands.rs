@@ -1,12 +1,13 @@
+use crate::account_host::Active;
 use crate::{
     commands::{CommandError, emit_revision},
-    state::{ConnectionPrivacy, ConnectionPrivacyResponse, DesktopState},
+    state::{ConnectionPrivacy, ConnectionPrivacyResponse},
 };
-use tauri::{AppHandle, State};
+use tauri::AppHandle;
 
 #[tauri::command]
 pub async fn connection_privacy_get(
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ConnectionPrivacyResponse, CommandError> {
     Ok(state.connection_privacy_get())
 }
@@ -15,7 +16,7 @@ pub async fn connection_privacy_get(
 pub async fn connection_privacy_set(
     choice: ConnectionPrivacy,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ConnectionPrivacyResponse, CommandError> {
     let result = state.connection_privacy_set(choice).await;
     emit_revision(&app, state.revision());

@@ -1,16 +1,14 @@
 //! Commands for private Space reports.
+use crate::account_host::Active;
 use crate::{
     commands::CommandError,
-    state::{
-        DesktopState, ReportFactsResponse, ReportInput, ReportReceiptResponse, ReportsResponse,
-    },
+    state::{ReportFactsResponse, ReportInput, ReportReceiptResponse, ReportsResponse},
 };
-use tauri::State;
 #[tauri::command]
 pub async fn report_delivery_status(
     space_id: String,
     report_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ReportReceiptResponse, CommandError> {
     state
         .report_delivery_status(space_id, report_id)
@@ -21,7 +19,7 @@ pub async fn report_delivery_status(
 pub async fn private_report_facts(
     space_id: String,
     cursor: Option<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ReportFactsResponse, CommandError> {
     state
         .private_report_facts(space_id, cursor)
@@ -31,7 +29,7 @@ pub async fn private_report_facts(
 #[tauri::command]
 pub async fn submit_private_report(
     input: ReportInput,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ReportReceiptResponse, CommandError> {
     state.submit_private_report(input).await.map_err(Into::into)
 }
@@ -39,7 +37,7 @@ pub async fn submit_private_report(
 pub async fn private_reports(
     space_id: String,
     cursor: Option<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ReportsResponse, CommandError> {
     state
         .private_reports(space_id, cursor)
@@ -51,7 +49,7 @@ pub async fn resolve_private_report(
     space_id: String,
     report_id: String,
     terminal: hub_core::reporting::ReportState,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<(), CommandError> {
     state
         .resolve_private_report(space_id, report_id, terminal)
