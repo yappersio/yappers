@@ -379,10 +379,12 @@ describe("brand", () => {
     expect(link).not.toContain("<button");
   });
 
-  it("keeps the wordmark decorative otherwise", () => {
+  it("shows the bird alone otherwise, named as the app, with no wordmark beside it", () => {
     const html = render(<Brand />);
     expect(countRole(html, "link")).toBe(0);
-    expect(hasPart(html, "wordmark", "root")).toBe(true);
+    expect(byRole(html, "img", "Yappers")).not.toBeNull();
+    expect(hasPart(html, "wordmark", "root")).toBe(false);
+    expect(html).not.toMatch(/>\s*Yappers\s*</);
   });
 });
 

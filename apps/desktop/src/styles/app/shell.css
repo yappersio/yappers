@@ -205,12 +205,10 @@
   pointer-events: auto;
 }
 
+/* Its spacing and the mark's box live with the title bar's other controls (titlebar-hit.css). */
 .hub-scope-shell.hub-part-brand {
   display: flex;
   align-items: center;
-  gap: var(--hub-space-1);
-  flex: none;
-  padding-inline-end: var(--hub-space-2);
 }
 
 .hub-scope-shell.hub-part-wordmark {

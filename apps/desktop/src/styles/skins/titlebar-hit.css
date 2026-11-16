@@ -28,12 +28,14 @@ header.hub-scope-shell.hub-part-titlebar .hub-scope-sysnav[data-fit-axis="horizo
   border-radius: var(--_hit-radius);
 }
 
-/* The icon-only items and buttons: a square at the box's height. */
+/* The icon-only items and buttons, the drawer toggle (below 900 px) among them: a square at the
+   box's height. */
 header.hub-scope-shell.hub-part-titlebar :is(
   .hub-scope-sysnav[data-fit-axis="horizontal"][data-nav-mode="icons"] .hub-scope-sysnav.hub-part-item,
   .hub-scope-sysnav[data-fit-axis="horizontal"] .hub-scope-sysnav.hub-part-item[data-kind="settings"],
   .hub-scope-sysnav[data-fit-axis="horizontal"] [data-destination="overflow"] > .hub-scope-icon-button,
-  [data-shell-part="search"], [data-shell-part="downloads"], [data-shell-part="context-toggle"]
+  [data-shell-part="search"], [data-shell-part="downloads"], [data-shell-part="context-toggle"],
+  [data-shell-part="drawer-toggle"]
 ) {
   inline-size: var(--_hit);
   min-inline-size: var(--_hit);
@@ -102,6 +104,47 @@ header.hub-scope-shell.hub-part-titlebar :is(
   [data-shell-part="search"], [data-shell-part="downloads"], [data-shell-part="context-toggle"]
 ):hover:not(:disabled) {
   color: var(--hub-text-primary);
+}
+
+/* The brand cluster (the drawer toggle below 900 px, then the mark): one gap, no padding of its
+   own, so the mark's left edge is the bar's own start padding in every look. */
+header.hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-brand {
+  flex: none;
+  align-self: center;
+  gap: var(--hub-space-2);
+  margin: 0;
+  padding: 0;
+}
+
+/* The app's mark (owner 2026-11-16): the look's bird alone, in the same square box as the search
+   and the bell, on the header's centre line, at the bar's own start padding. Every look keeps its
+   own bird art but no size or offset of its own; the bird is `--hub-icon-2xl` (HEADER_MARK_PX). */
+header.hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-home-mark {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  align-self: center;
+  inline-size: var(--_hit);
+  block-size: var(--_hit);
+  margin: 0;
+  padding: 0;
+  border-radius: var(--_hit-radius);
+  color: inherit;
+  text-decoration: none;
+}
+
+/* The sync status trigger lies over the mark, so the hover reads on the pair. */
+header.hub-scope-shell.hub-part-titlebar :is(
+  a.hub-scope-shell.hub-part-home-mark:hover, .hub-sync-logo:hover > .hub-part-home-mark
+) {
+  background: var(--_hit-hover);
+}
+
+header.hub-scope-shell.hub-part-titlebar :is(
+  a.hub-scope-shell.hub-part-home-mark:active, .hub-sync-logo:active > .hub-part-home-mark
+) {
+  background: var(--_hit-pressed);
 }
 
 /* The window's caption buttons (0.0.1 test #148), in every look whose title bar is taller than the

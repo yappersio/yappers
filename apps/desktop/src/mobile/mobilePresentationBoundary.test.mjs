@@ -20,6 +20,11 @@ const primitives = new Set([
   "features/profile/ProfilePhotoZoom.tsx",
   // The motion benchmark's host renders nothing; both shells lend it their navigation.
   "features/perfDiagnostics/PerfTourHost.tsx",
+  // Shared phone and desktop presentations, approved by the owner on 2026-11-16: the Downloads
+  // window (a dialog on desktop, a page on the phone) and the sync status rows (the desktop
+  // popover and the phone's sheet).
+  "features/downloads/DownloadsWindow.tsx",
+  "features/sync/SyncStatusBody.tsx",
 ]);
 function files(folder) {
   return readdirSync(folder).flatMap(name => {

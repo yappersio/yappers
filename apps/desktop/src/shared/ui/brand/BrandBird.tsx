@@ -13,6 +13,9 @@ import { useLogoMotion } from "./useLogoMotion";
 const VECTOR_VIEWBOX = "-2 20.5 126 105";
 const PIXEL_VIEWBOX = "0 1 16 16";
 
+/** The bird in the app header, desktop and phone, in every look: `--hub-icon-2xl`. */
+export const HEADER_MARK_PX = 24;
+
 /** One approved silhouette; look tokens paint it. It adds no accessible words. */
 export function BrandBird(props: { size?: number; mode?: "brand" | "typing"; typing?: boolean }) {
   const experience = useStore(appliedAppearanceStore, (s) => s.effective.experience);

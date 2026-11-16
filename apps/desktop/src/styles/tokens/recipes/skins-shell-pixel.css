@@ -1,12 +1,5 @@
 /* Scoped recipes consumed by styles/skins/shell-pixel.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
 
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-wordmark[aria-current="page"] .hub-part-sign {
-
-    --hub-shadow-skins-shell-pixel-1: 0 calc(-1 * var(--hub-px)) 0 var(--_nc),
-    0 var(--hub-px) 0 var(--_nc),
-    calc(-1 * var(--hub-px)) 0 0 var(--_nc),
-    var(--hub-px) 0 0 var(--_nc);
-}
 .hub-exp-pixel [data-layout="pixel"] :is(
   .hub-scope-sysnav.hub-part-root,
   .hub-scope-switcher[data-presentation="empty"] [data-switcher-item]

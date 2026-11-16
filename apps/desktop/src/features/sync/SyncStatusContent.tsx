@@ -6,7 +6,7 @@ import { useMemo, type ReactNode } from "react";
 import type { SyncStatus } from "../../bridge/syncStatusBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
-import { openDownloadsMenu } from "../downloads/DownloadsMenu";
+import { openDownloadsWindow } from "../downloads/downloadsWindowStore";
 import { lastSeenAgo } from "../../shared/presence/personPresence";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubProgress } from "../../shared/ui/primitive/HubProgress";
@@ -136,7 +136,7 @@ function SyncStatusRowView({ row, number, now, localeTag, onClose }: {
             : text.files.percent(number.format(Math.round(row.fraction * 100)))} />
         <HubButton type="button" variant="quiet" size="sm" onClick={() => {
           onClose();
-          openDownloadsMenu();
+          openDownloadsWindow();
         }}>
           {text.files.openDownloads}
         </HubButton>
