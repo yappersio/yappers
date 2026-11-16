@@ -229,7 +229,6 @@ const OWNERS: &[&str] = &[
     "PairingRecoveryInstalledUnsigned",
     "PairingRecoveryRequestUnsigned",
     "PairingStableDeviceProofUnsigned",
-    "PayloadDescriptor",
     "PeerGovernanceBody",
     "PeerGovernancePageUnsigned",
     "PeerGovernanceRequestUnsigned",

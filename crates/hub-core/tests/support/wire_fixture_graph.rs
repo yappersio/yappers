@@ -19,14 +19,14 @@ use hub_core::{
         ManifestProofBytes, RelayUrls, derive_manifest_id,
     },
     packet::{
-        KeySlotAad, PacketAad, PacketEnvelope, PacketIdBody, PacketSignable, PayloadDescriptor,
-        RecipientKeySlot, derive_packet_id,
+        KeySlotAad, PacketAad, PacketEnvelope, PacketIdBody, PacketSignable, RecipientKeySlot,
+        derive_packet_id,
     },
     receipt::{Receipt, ReceiptUnsigned},
     wire::{
-        CapabilitySecret, ContentType, DescriptorCarrierKind, DeviceOperationKind, DocumentKind,
-        Ed25519PublicKey, Ed25519Signature, GovernanceActionKind, HpkeEncapsulation, KeyWrapSuite,
-        PacketKind, PacketNonce, PairingCarrierKind, PayloadClass, ReceiptStatus, WireVersion,
+        CapabilitySecret, ContentType, DeviceOperationKind, DocumentKind, Ed25519PublicKey,
+        Ed25519Signature, GovernanceActionKind, HpkeEncapsulation, KeyWrapSuite, PacketKind,
+        PacketNonce, PairingCarrierKind, PayloadClass, ReceiptStatus, WireVersion,
         WrappedKeyCiphertext, X25519PublicKey, derive_encryption_key_id,
     },
 };
@@ -57,7 +57,6 @@ pub(super) struct FixtureGraph {
     pub(super) packet_id_body: PacketIdBody,
     pub(super) packet_signable: PacketSignable,
     pub(super) packet: PacketEnvelope,
-    pub(super) payload_descriptor: PayloadDescriptor,
     pub(super) receipt_unsigned: ReceiptUnsigned,
     pub(super) receipt: Receipt,
     pub(super) friend_request: FriendRequestBody,
@@ -277,14 +276,6 @@ impl FixtureGraph {
         );
         let packet_id_body = packet.packet_id_body();
         let packet_signable = packet.packet_signable();
-        let payload_descriptor = PayloadDescriptor {
-            ext: Default::default(),
-            version,
-            descriptor_kind: DescriptorCarrierKind::OPAQUE_DESCRIPTOR,
-            schema_version: 1,
-            descriptor_bytes: BoundedBytes::new(vec![2])
-                .expect("fixture descriptor payload must fit"),
-        };
         let receipt_unsigned = ReceiptUnsigned {
             version,
             delivery_id: packet.delivery_id,
@@ -366,7 +357,6 @@ impl FixtureGraph {
             packet_id_body,
             packet_signable,
             packet,
-            payload_descriptor,
             receipt_unsigned,
             receipt,
             friend_request,

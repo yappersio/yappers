@@ -1120,10 +1120,6 @@ closed_u16_registry!(
         SOURCE = 2,
     }
 );
-open_u16_registry!(
-    /// Versioned opaque payload-descriptor registry.
-    DescriptorCarrierKind { OPAQUE_DESCRIPTOR = 1 }
-);
 
 /// HPKE KEM/KDF/AEAD identifiers of a recipient key slot. V1 knows one suite; a newer sender's
 /// suite decodes, and the body naming it is unknown to this build, never malformed.
