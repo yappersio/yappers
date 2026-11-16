@@ -1467,6 +1467,64 @@ fn a_room_that_owes_nothing_costs_no_write_at_start() {
     );
 }
 
+/// SEC-1: a pay whose first exposure pass finds nothing takes no room lock:
+/// the row is only cleared, while another writer holds the lock.
+#[test]
+fn a_pay_that_finds_nothing_exposed_never_takes_the_room_lock() {
+    let owner = TestAccount::create("sec1-pay-unlocked-owner");
+    let bob = TestAccount::create("sec1-pay-unlocked-bob");
+    let carol = TestAccount::create("sec1-pay-unlocked-carol");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let (room_id, channel) = space_with_an_owed_rotation(&owner, &bob, &carol, now_ms);
+    let state = space_state(&owner, room_id);
+    owner
+        .app
+        .scoped_rooms()
+        .rotate_channel_epoch(owner.device(), &state, channel, now_ms)
+        .expect("a rotation ahead of the pay leaves nothing exposed");
+    assert_eq!(
+        epoch_rotation::epoch_refresh_with_bundles(
+            &owner.app,
+            &space_state(&owner, room_id),
+            channel,
+        )
+        .expect("read the exposure"),
+        epoch_rotation::EpochRefresh::Fresh,
+        "nothing is left exposed"
+    );
+
+    let use_cases = owner.app.scoped_rooms();
+    let room = use_cases.room_owner(room_id).expect("the room's lock");
+    let _held = room
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    let app = Arc::clone(&owner.app);
+    let device = owner.shared_device();
+    let (sent, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let paid = app
+            .scoped_rooms()
+            .pay_owed_rotations(&device, room_id, now_ms + 60_000);
+        let _ = sent.send(paid.is_ok());
+    });
+    assert!(
+        received
+            .recv_timeout(Duration::from_secs(5))
+            .expect("a pay with nothing exposed never waits for the room lock"),
+        "the pay succeeds"
+    );
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id)
+            .expect("read the owed rotation"),
+        None,
+        "the pay clears the row"
+    );
+}
+
 /// SEC-1: a kick whose rotations do not fit the batch leaves an owed row due
 /// a minute later, and the pay rotates what it left exposed.
 #[test]

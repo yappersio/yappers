@@ -980,7 +980,9 @@ impl ScopedRoomUseCases {
     /// signed with the local clock at this pass, and the row is cleared in a
     /// small write once nothing it covers is left exposed. A line no longer
     /// exposed is only cleared. A device whose account no longer holds
-    /// `manage_channels` clears every row of the room and authors nothing. A
+    /// `manage_channels` clears every row of the room and authors nothing. The
+    /// first exposure pass runs without the room lock; the lock is taken only
+    /// when a channel is exposed, and the state is read again under it. A
     /// rotation that fails leaves its row for the watcher's next pass, and
     /// never stops the other channels from rotating.
     pub(super) fn pay_owed_rotations(
@@ -998,8 +1000,6 @@ impl ScopedRoomUseCases {
         {
             return Ok(());
         }
-        let owner = self.room_owner(room_id)?;
-        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
         let local_account_id = self.local_account_id()?;
         let state = governance::state(&self.app, room_id)?;
         if !state
@@ -1046,6 +1046,8 @@ impl ScopedRoomUseCases {
             } else {
                 Vec::new()
             };
+            // The first exposure pass runs unlocked: in the ordinary case a
+            // ranked sweep already rotated, and this pass only clears the row.
             let mut exposed = Vec::new();
             let mut failed = false;
             for channel_id in channels {
@@ -1067,6 +1069,35 @@ impl ScopedRoomUseCases {
             if failed {
                 continue;
             }
+            if exposed.is_empty() {
+                self.clear_owed_rotation(room_id, line)?;
+                continue;
+            }
+            // Something is exposed: take the room lock and re-read the state
+            // under it before authoring anything.
+            let owner = self.room_owner(room_id)?;
+            let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+            let state = governance::state(&self.app, room_id)?;
+            if !state
+                .permission_of(local_account_id)
+                .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
+            {
+                self.app.store().clear_room_scoped_owed_rotations(room_id)?;
+                return Ok(());
+            }
+            if state.is_archived() {
+                self.clear_owed_rotation(room_id, line)?;
+                continue;
+            }
+            let exposed: Vec<RoomChannelId> = exposed
+                .into_iter()
+                .filter(|channel_id| {
+                    !state.is_channel_archived(*channel_id)
+                        && state
+                            .channel_lane_basis(*channel_id, local_account_id)
+                            .is_some()
+                })
+                .collect();
             if exposed.is_empty() {
                 self.clear_owed_rotation(room_id, line)?;
                 continue;
