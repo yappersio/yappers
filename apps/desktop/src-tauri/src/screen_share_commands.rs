@@ -49,10 +49,9 @@ use tauri::{
 use crate::account_host::Active;
 use crate::commands::{CommandError, json_body_bytes};
 use crate::state::{
-    CaptureGate, CodecDto, DesktopState, EncoderReportInput, PushOutcomeDto,
-    ScreenShareSettingsResponse, ScreenShareStartedResponse, ScreenShareStateResponse,
-    ScreenShareStreamersResponse, ShareSettingsInput, SharerEventDto, SharerSink, StreamPeerDto,
-    ViewerMessage, ViewerSink,
+    CaptureGate, CodecDto, EncoderReportInput, PushOutcomeDto, ScreenShareSettingsResponse,
+    ScreenShareStartedResponse, ScreenShareStateResponse, ScreenShareStreamersResponse,
+    ShareSettingsInput, SharerEventDto, SharerSink, StreamPeerDto, ViewerMessage, ViewerSink,
 };
 
 pub(crate) const SCREEN_SHARE_CHANGED_EVENT: &str = "screen-share-changed";
@@ -265,13 +264,13 @@ pub async fn screen_share_stop_watches(state: Active) -> Result<(), CommandError
 /// `screen-share-changed` event (see the module doc), after handing hub-app
 /// the relay settings; it ends once the subscription closed.
 pub(crate) fn spawn_events(app: AppHandle) {
-    let mut changes = app.state::<DesktopState>().subscribe_screen_share();
+    let mut changes = crate::account_host::required(app.app_handle()).subscribe_screen_share();
     tauri::async_runtime::spawn(async move {
-        app.state::<DesktopState>()
+        crate::account_host::required(app.app_handle())
             .apply_screen_share_relay_settings()
             .await;
         while changes.changed().await.is_ok() {
-            let state = app.state::<DesktopState>().screen_share_state();
+            let state = crate::account_host::required(app.app_handle()).screen_share_state();
             let _ = app.emit(SCREEN_SHARE_CHANGED_EVENT, state);
         }
     });
@@ -281,7 +280,7 @@ pub(crate) fn spawn_events(app: AppHandle) {
 /// doc), on the platforms whose webview captures.
 #[cfg_attr(target_os = "android", allow(dead_code))]
 pub(crate) fn install_capture_guard(app: &AppHandle) {
-    let gate = app.state::<DesktopState>().screen_share_capture_gate();
+    let gate = crate::account_host::required(app.app_handle()).screen_share_capture_gate();
     install_platform_guard(app, gate);
 }
 

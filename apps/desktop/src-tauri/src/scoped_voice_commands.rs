@@ -40,7 +40,7 @@ use tokio::{sync::watch, time::Instant};
 use crate::account_host::Active;
 use crate::commands::CommandError;
 use crate::state::{
-    DesktopState, ScopedVoiceDevicesResponse, ScopedVoiceLevel, ScopedVoiceMicTestResponse,
+    ScopedVoiceDevicesResponse, ScopedVoiceLevel, ScopedVoiceMicTestResponse,
     ScopedVoiceParticipantsResponse, ScopedVoicePeerVolumeResponse, ScopedVoicePeerVolumesResponse,
     ScopedVoiceSpeakersResponse, ScopedVoiceStateResponse, ScopedVoiceTransmitResponse,
 };
@@ -309,7 +309,7 @@ enum Subscription {
 /// (see the module doc's "Events"); it ends once every subscription closed.
 pub(crate) fn spawn_events(app: AppHandle) {
     let (mut changes, mut call, mut links, mut speakers, mut level, mut mic_test) = {
-        let state = app.state::<DesktopState>();
+        let state = crate::account_host::required(app.app_handle());
         (
             Some(state.subscribe_voice_changes()),
             Some(state.subscribe_voice_call()),
@@ -415,7 +415,7 @@ fn emit_changed(app: &AppHandle, event: VoiceChangedEvent) {
 
 /// Sends the speaking set as it is now.
 fn emit_speakers(app: &AppHandle) {
-    let speakers = app.state::<DesktopState>().scoped_voice_speakers();
+    let speakers = crate::account_host::required(app.app_handle()).scoped_voice_speakers();
     let _ = app.emit(VOICE_SPEAKING_EVENT, speakers);
 }
 

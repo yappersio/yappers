@@ -29,7 +29,7 @@ use crate::account_host::Active;
 use crate::commands::CommandError;
 use crate::scoped_voice_commands::{EventThrottle, VOICE_EVENT_INTERVAL, until};
 use crate::state::{
-    DesktopState, DmCallLogResponse, DmCallOwnerDto, DmCallSpeakersResponse, DmCallStartResponse,
+    DmCallLogResponse, DmCallOwnerDto, DmCallSpeakersResponse, DmCallStartResponse,
     DmCallStateResponse, incoming_ring,
 };
 
@@ -124,7 +124,7 @@ pub fn dm_call_log(
 /// events (see the module doc); it ends once a subscription closed.
 pub(crate) fn spawn_events(app: AppHandle) {
     let (mut calls, mut media, mut speaking, mut ended) = {
-        let state = app.state::<DesktopState>();
+        let state = crate::account_host::required(app.app_handle());
         (
             state.subscribe_dm_call(),
             state.subscribe_dm_call_media(),
@@ -172,7 +172,7 @@ pub(crate) fn spawn_events(app: AppHandle) {
                 }
                 entry = ended.recv() => match entry {
                     Ok(entry) => {
-                        if app.state::<DesktopState>().dm_call_notice_is_current(&entry.owner) {
+                        if crate::account_host::required(app.app_handle()).dm_call_notice_is_current(&entry.owner) {
                             let _ = app.emit(DM_CALL_ENDED_EVENT, entry);
                         }
                     }
@@ -186,7 +186,7 @@ pub(crate) fn spawn_events(app: AppHandle) {
 
 /// Sends the DM call state as it is now.
 async fn emit_state(app: &AppHandle) {
-    let state = app.state::<DesktopState>();
+    let state = crate::account_host::required(app.app_handle());
     if let Ok(response) = state.dm_call_state().await {
         let _ = app.emit(DM_CALL_CHANGED_EVENT, response);
     }
@@ -194,7 +194,7 @@ async fn emit_state(app: &AppHandle) {
 
 /// Sends who speaks in the call as it is now.
 fn emit_speakers(app: &AppHandle) {
-    let speakers = app.state::<DesktopState>().dm_call_speakers();
+    let speakers = crate::account_host::required(app.app_handle()).dm_call_speakers();
     let _ = app.emit(DM_CALL_SPEAKING_EVENT, speakers);
 }
 

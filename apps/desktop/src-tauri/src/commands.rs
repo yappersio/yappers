@@ -1102,8 +1102,7 @@ fn spawn_joiner_pairing(app: AppHandle, started: StartedJoinerPairing) -> AppSna
     let pairing_task = tokio::spawn(async move {
         attempt
             .complete(cancel, move |progress| {
-                if let Some(revision) = progress_app
-                    .state::<DesktopState>()
+                if let Some(revision) = crate::account_host::required(progress_app.app_handle())
                     .update_joiner_pairing_progress(attempt_id, progress)
                 {
                     emit_revision(&progress_app, revision);
@@ -1116,8 +1115,7 @@ fn spawn_joiner_pairing(app: AppHandle, started: StartedJoinerPairing) -> AppSna
             Ok(result) => result,
             Err(_) => Err(JoinerPairingAttemptError::TaskFailed),
         };
-        if let Some(completion) = task_app
-            .state::<DesktopState>()
+        if let Some(completion) = crate::account_host::required(task_app.app_handle())
             .finish_joiner_pairing(attempt_id, result)
             .await
         {
@@ -1341,7 +1339,7 @@ pub async fn show_pairing_code(app: AppHandle, state: Active) -> Result<AppSnaps
     set_pairing_code_capture(&app, true);
     let task_app = app.clone();
     let task = tokio::spawn(async move {
-        let state = task_app.state::<DesktopState>();
+        let state = crate::account_host::required(task_app.app_handle());
         let result = state
             .drive_pairing_invitation(handle, session_id, |update| {
                 emit_revision(&task_app, update.revision());
@@ -1977,7 +1975,7 @@ pub async fn remove_devices(
             emit_revision(&app, response.revision());
             let background = app.clone();
             crate::crash_capture::spawn_logged(async move {
-                let state = background.state::<DesktopState>();
+                let state = crate::account_host::required(background.app_handle());
                 let revision = state.finish_device_removal(follow_up).await;
                 emit_revision(&background, revision);
             });

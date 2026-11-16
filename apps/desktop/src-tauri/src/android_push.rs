@@ -91,7 +91,7 @@ pub extern "system" fn Java_io_yappers_app_AndroidPushBridge_nativeEnabled(
     _this: JObject<'_>,
 ) -> tauri::tao::platform::android::prelude::jni::sys::jboolean {
     APP.get()
-        .and_then(|app| app.try_state::<crate::state::DesktopState>())
+        .and_then(|app| crate::account_host::current(app.app_handle()))
         .is_some_and(|state| {
             state
                 .push_registration()
@@ -107,7 +107,7 @@ pub extern "system" fn Java_io_yappers_app_AndroidPushBridge_nativeToken(
     token: JString<'_>,
 ) {
     let Some(app) = APP.get() else { return };
-    let Some(state) = app.try_state::<crate::state::DesktopState>() else {
+    let Some(state) = crate::account_host::current(app.app_handle()) else {
         return;
     };
     if !state
@@ -136,7 +136,7 @@ pub extern "system" fn Java_io_yappers_app_AndroidPushBridge_nativeWake(
         _ => return 1,
     };
     let Some(app) = APP.get() else { return 0 };
-    let Some(state) = app.try_state::<crate::state::DesktopState>() else {
+    let Some(state) = crate::account_host::current(app.app_handle()) else {
         return 0;
     };
     if !state
@@ -180,7 +180,7 @@ pub extern "system" fn Java_io_yappers_app_MainActivity_nativeAcceptColdCall(
 
 /// Called by normal app-lock changes and the user's Activity resume, never by a cold FCM service.
 pub(crate) fn try_pending_accept(app: &AppHandle) {
-    let Some(state) = app.try_state::<crate::state::DesktopState>() else {
+    let Some(state) = crate::account_host::current(app.app_handle()) else {
         return;
     };
     if !state.app_lock_status().is_ok_and(|status| !status.locked()) {
@@ -218,7 +218,7 @@ pub(crate) fn try_pending_accept(app: &AppHandle) {
         if receipt.remaining_ms == 0 || receipt.remaining_ms > 60_000 {
             return;
         }
-        let Some(state) = app.try_state::<crate::state::DesktopState>() else {
+        let Some(state) = crate::account_host::current(app.app_handle()) else {
             return;
         };
         if !state

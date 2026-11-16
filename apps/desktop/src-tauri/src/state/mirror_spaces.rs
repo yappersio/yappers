@@ -572,14 +572,15 @@ impl DesktopState {
 /// consent and the `scoped-mirror-revoked` event (see the module doc); it
 /// ends once hub-app's revocation watch is gone.
 pub(crate) fn spawn_revocation_events(app: AppHandle) {
-    let mut revocations = app
-        .state::<DesktopState>()
+    let mut revocations = crate::account_host::required(app.app_handle())
         .app
         .scoped_rooms()
         .subscribe_mirror_revocations();
     crate::crash_capture::spawn_logged(async move {
         loop {
-            let events = app.state::<DesktopState>().take_mirror_revocations().await;
+            let events = crate::account_host::required(app.app_handle())
+                .take_mirror_revocations()
+                .await;
             for event in &events {
                 let _ = app.emit(SCOPED_MIRROR_REVOKED_EVENT, event);
             }

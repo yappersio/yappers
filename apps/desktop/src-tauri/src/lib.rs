@@ -249,7 +249,7 @@ pub(crate) fn shutdown_on_worker(
 ) -> Option<state::DesktopShutdownOutcome> {
     let app = app.clone();
     block_on_worker(async move {
-        let state = app.try_state::<state::DesktopState>()?;
+        let state = crate::account_host::current(app.app_handle())?;
         let outcome = tokio::time::timeout(timeout, state.shutdown_network())
             .await
             .ok();
@@ -928,7 +928,7 @@ pub fn run() {
             else {
                 return;
             };
-            if let Some(state) = window.try_state::<state::DesktopState>() {
+            if let Some(state) = crate::account_host::current(window.app_handle()) {
                 state.grant_dropped_paths(paths);
             }
         });
@@ -1089,7 +1089,7 @@ fn start_services(app: &AppHandle) {
     spawn_content_gc(app.clone());
     spawn_backup_production(app.clone());
     spawn_device_cleanup_resume(app.clone());
-    if let Ok(status) = app.state::<state::DesktopState>().app_lock_status() {
+    if let Ok(status) = crate::account_host::required(app.app_handle()).app_lock_status() {
         mirror_privacy_cover(status.password_set());
     }
     content_signals::spawn(app.clone());
@@ -1098,7 +1098,7 @@ fn start_services(app: &AppHandle) {
 /// L5: finishes a removed device's message cleanup a quit or crash left half done.
 fn spawn_device_cleanup_resume(app: AppHandle) {
     crash_capture::spawn_logged(async move {
-        app.state::<state::DesktopState>()
+        crate::account_host::required(app.app_handle())
             .resume_device_cleanups()
             .await;
     });
@@ -1112,7 +1112,7 @@ fn spawn_backup_production(app: AppHandle) {
     use tokio::sync::broadcast::error::RecvError;
     const QUIET: std::time::Duration = std::time::Duration::from_secs(30);
     const MIN_GAP: std::time::Duration = std::time::Duration::from_secs(10 * 60);
-    let state = app.state::<state::DesktopState>();
+    let state = crate::account_host::required(app.app_handle());
     let mut invalidations = state.subscribe_state_invalidations();
     let wake = state.backup_production_wake();
     crash_capture::spawn_logged(async move {
@@ -1138,8 +1138,7 @@ fn spawn_backup_production(app: AppHandle) {
             tokio::time::sleep_until(not_before).await;
             // What arrived meanwhile is part of this production.
             while invalidations.try_recv().is_ok() {}
-            if app
-                .state::<state::DesktopState>()
+            if crate::account_host::required(app.app_handle())
                 .produce_backup_for_buddies()
                 .await
             {
@@ -1151,16 +1150,14 @@ fn spawn_backup_production(app: AppHandle) {
 
 fn spawn_network_start(app: AppHandle) {
     crash_capture::spawn_logged(async move {
-        app.state::<state::DesktopState>()
+        crate::account_host::required(app.app_handle())
             .keep_starting_network(|revision| commands::emit_revision(&app, revision))
             .await;
     });
 }
 
 fn spawn_restore_progress(app: AppHandle) {
-    let mut progress = app
-        .state::<state::DesktopState>()
-        .subscribe_restore_progress();
+    let mut progress = crate::account_host::required(app.app_handle()).subscribe_restore_progress();
     crash_capture::spawn_logged(async move {
         while progress.changed().await.is_ok() {
             let revision = *progress.borrow_and_update();
@@ -1175,7 +1172,7 @@ fn spawn_restore_progress(app: AppHandle) {
 /// not open (SW-22: the network runs without it meanwhile).
 fn spawn_content_storage_start(app: AppHandle) {
     crash_capture::spawn_logged(async move {
-        app.state::<state::DesktopState>()
+        crate::account_host::required(app.app_handle())
             .keep_opening_content_storage(|revision| commands::emit_revision(&app, revision))
             .await;
     });
@@ -1187,7 +1184,7 @@ fn spawn_content_gc(app: AppHandle) {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let app = &app;
         content_gc_loop(interval, CONTENT_GC_TIMING, |run| async move {
-            let state = app.state::<state::DesktopState>();
+            let state = crate::account_host::required(app.app_handle());
             let before = state.revision();
             let result = match run {
                 ContentGcRun::Maintenance => state.run_content_gc_maintenance().await,

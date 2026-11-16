@@ -19,7 +19,7 @@ use hub_core::ids::{RoomChannelId, RoomId};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::state::{DesktopState, ScopedChannelTypers};
+use crate::state::ScopedChannelTypers;
 
 pub(crate) const SCOPED_TYPING_EVENT: &str = "scoped-typing-changed";
 
@@ -62,7 +62,7 @@ fn catch_up(shown: &mut Shown, snapshot: Vec<ScopedTypingChange>) -> Vec<ScopedT
 /// `scoped-typing-changed` event (see the module doc); it ends once the
 /// app's typing book is gone.
 pub(crate) fn spawn_events(app: AppHandle) {
-    let mut changes = app.state::<DesktopState>().subscribe_typing();
+    let mut changes = crate::account_host::required(app.app_handle()).subscribe_typing();
     crate::crash_capture::spawn_logged(async move {
         let mut shown = Shown::new();
         loop {
@@ -72,7 +72,8 @@ pub(crate) fn spawn_events(app: AppHandle) {
                     vec![change]
                 }
                 Err(RecvError::Lagged(_)) => {
-                    let snapshot = app.state::<DesktopState>().typing_snapshot();
+                    let snapshot =
+                        crate::account_host::required(app.app_handle()).typing_snapshot();
                     catch_up(&mut shown, snapshot)
                 }
                 Err(RecvError::Closed) => return,

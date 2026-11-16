@@ -21,7 +21,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::account_host::Active;
 use crate::commands::CommandError;
 use crate::deadhand_commands::{emit_deadhand_status, wipe_and_restart};
-use crate::state::{AppLockStatusResponse, AppUnlock, DesktopState, LockIndicatorsResponse};
+use crate::state::{AppLockStatusResponse, AppUnlock, LockIndicatorsResponse};
 
 pub(crate) const APP_LOCK_CHANGED_EVENT: &str = "app-lock-changed";
 
@@ -126,7 +126,7 @@ pub async fn app_lock(
 /// Sends the current status as `app-lock-changed`, for a change made outside
 /// these commands (an account created or imported with a password).
 pub(crate) fn emit_app_lock_status(app: &AppHandle) {
-    if let Some(state) = app.try_state::<DesktopState>()
+    if let Some(state) = crate::account_host::current(app.app_handle())
         && let Ok(status) = state.app_lock_status()
     {
         emit(app, status);
@@ -139,8 +139,7 @@ pub(crate) fn emit_status(app: &AppHandle, status: AppLockStatusResponse) {
 }
 
 fn emit(app: &AppHandle, status: AppLockStatusResponse) {
-    let chat_lock_open = app
-        .try_state::<DesktopState>()
+    let chat_lock_open = crate::account_host::current(app.app_handle())
         .is_some_and(|state| state.chat_lock_session_open());
     crate::mirror_privacy_cover(status.password_set() || chat_lock_open);
     let _ = app.emit(APP_LOCK_CHANGED_EVENT, status);

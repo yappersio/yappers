@@ -17,7 +17,7 @@
 use tauri::{Manager, Runtime, ipc::Invoke};
 
 use crate::commands::CommandError;
-use crate::state::{AppLockErrorKind, DesktopState, DesktopStateError};
+use crate::state::{AppLockErrorKind, DesktopStateError};
 
 pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "account_backup_status",
@@ -454,10 +454,7 @@ pub(crate) fn guarded<R: Runtime>(
 ) -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
     move |invoke| {
         if !ALLOWED_WHILE_LOCKED.contains(&invoke.message.command())
-            && invoke
-                .message
-                .webview()
-                .try_state::<DesktopState>()
+            && crate::account_host::current(invoke.message.webview().app_handle())
                 .is_some_and(|state| state.app_ui_locked())
         {
             invoke

@@ -184,7 +184,7 @@ fn emit(app: &AppHandle, status: &ChatLockStatus) {
 pub(crate) fn emit_current(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let Some(state) = app.try_state::<DesktopState>() else {
+        let Some(state) = crate::account_host::current(app.app_handle()) else {
             return;
         };
         if let Ok(status) = state.chat_lock_event_status().await {

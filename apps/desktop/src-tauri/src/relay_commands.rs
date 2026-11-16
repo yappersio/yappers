@@ -21,9 +21,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::account_host::Active;
 use crate::commands::{CommandError, emit_revision};
-use crate::state::{
-    DesktopState, RelaySetting, RelaySettingsResponse, RelayStatusDto, RelayTestResponse,
-};
+use crate::state::{RelaySetting, RelaySettingsResponse, RelayStatusDto, RelayTestResponse};
 
 pub(crate) const RELAY_STATUS_EVENT: &str = "relay-status-changed";
 
@@ -122,7 +120,7 @@ fn relay_notice(
 /// `relay-status-changed` event (see the module doc); it ends once the
 /// status publisher is gone.
 pub(crate) fn spawn_events(app: AppHandle) {
-    let mut statuses = app.state::<DesktopState>().subscribe_relay_status();
+    let mut statuses = crate::account_host::required(app.app_handle()).subscribe_relay_status();
     crate::crash_capture::spawn_logged(async move {
         // The status the task starts from brings no notice.
         let (mut pending, _, mut last_resort) = {
@@ -159,7 +157,7 @@ pub(crate) fn spawn_events(app: AppHandle) {
 /// a revision after each rebind.
 pub(crate) fn spawn_last_resort_rebind(app: AppHandle) {
     crate::crash_capture::spawn_logged(async move {
-        let state = app.state::<DesktopState>();
+        let state = crate::account_host::required(app.app_handle());
         state
             .run_last_resort_rebind(|revision| {
                 emit_revision(&app, revision);

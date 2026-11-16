@@ -156,7 +156,7 @@ fn restore_wipe_window(was_visible: bool, wiping: bool, show: impl FnOnce()) {
 /// Sends the current status as `deadhand-changed`, for a change made outside
 /// these commands (the app password set, changed or removed).
 pub(crate) fn emit_deadhand_status(app: &AppHandle) {
-    if let Some(state) = app.try_state::<DesktopState>()
+    if let Some(state) = crate::account_host::current(app.app_handle())
         && let Ok(status) = state.deadhand_status()
     {
         emit(app, &status);
@@ -167,7 +167,7 @@ pub(crate) fn emit_deadhand_status(app: &AppHandle) {
 /// file caches outside the data folder) once more when this start finished a wipe (a clear the
 /// wiped process asked for may not have landed), and starts the running inactivity timer.
 pub(crate) fn install(app: &AppHandle) {
-    let state = app.state::<DesktopState>();
+    let state = crate::account_host::required(app.app_handle());
     if state.deadhand_wiped_at_start()
         && let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL)
     {
@@ -182,7 +182,7 @@ pub(crate) fn install(app: &AppHandle) {
         // Code review P5 #7: it sleeps until its next deadline, or until its settings, the
         // password or the lock change; with the timer off it only waits for a change.
         loop {
-            let state = app.state::<DesktopState>();
+            let state = crate::account_host::required(app.app_handle());
             if inactivity_timer_step(
                 &state,
                 state.deadhand_tick_now(),

@@ -104,14 +104,14 @@ impl<'de, R: Runtime> tauri::ipc::CommandArg<'de, R> for Active {
 }
 
 /// The account that is open now, for an app-level lookup that can do nothing without one.
-pub(crate) fn current(app: &AppHandle) -> Option<Arc<DesktopState>> {
+pub(crate) fn current<R: Runtime>(app: &AppHandle<R>) -> Option<Arc<DesktopState>> {
     app.try_state::<AccountHost>()
         .and_then(|host| host.current())
 }
 
 /// The account that is open now. Panics when none is, as Tauri's `state()` did before the
 /// holder existed. This is a bridge for this slice only: H1 deletes it.
-pub(crate) fn required(app: &AppHandle) -> Arc<DesktopState> {
+pub(crate) fn required<R: Runtime>(app: &AppHandle<R>) -> Arc<DesktopState> {
     current(app).unwrap_or_else(|| panic!("no desktop account is open"))
 }
 
