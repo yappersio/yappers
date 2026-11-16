@@ -191,6 +191,12 @@ impl PublishedTracks {
         self.0 & tracks.0 == tracks.0
     }
 
+    /// `self` without `tracks`' bits.
+    #[must_use]
+    pub const fn without(self, tracks: Self) -> Self {
+        Self(self.0 & !tracks.0)
+    }
+
     #[must_use]
     pub const fn is_empty(self) -> bool {
         self.0 == 0

@@ -318,7 +318,6 @@ struct LocalJoin {
     /// Flags and media hints asked for before [`VOICE_CHANGE_INTERVAL_MS`] passed
     /// since `state`, authored once it has.
     pending: Option<(VoiceStateFlags, VoiceStateExt)>,
-    camera_requested: bool,
 }
 
 impl LocalJoin {
@@ -777,7 +776,6 @@ impl ScopedVoicePresence {
             topic,
             state: joined,
             pending: None,
-            camera_requested: video,
         });
         Ok(effects)
     }
@@ -837,12 +835,14 @@ impl ScopedVoicePresence {
         let mut ext = join.ext().clone();
         let flags = join.flags();
         let tracks = match change {
+            // A camera request names the camera alone: a screen published
+            // beside it keeps its place in the set.
             MediaPresence::CameraRequest(video) => {
-                join.camera_requested = video;
+                let published = ext.tracks.unwrap_or_default();
                 if video {
-                    PublishedTracks::CAMERA
+                    published | PublishedTracks::CAMERA
                 } else {
-                    PublishedTracks::NONE
+                    published.without(PublishedTracks::CAMERA)
                 }
             }
             // The hub reports every published track, the screen's sound too.

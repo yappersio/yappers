@@ -1206,6 +1206,40 @@ async fn camera_presence_is_atomic_source_aware_and_guarded_by_join_incarnation(
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_camera_request_adds_and_removes_only_the_camera_track() {
+    let owner = TestAccount::create("camera-request-track-owner").await;
+    let (room, _) = space_with_members(&owner, &[], 1_000);
+    let voice = open_voice_channel(&owner, room, "Camera request", 1_100);
+    let rooms = owner.app.scoped_rooms();
+    rooms.join_voice(&owner.device, room, voice).unwrap();
+    let presence = owner.app.scoped_room_runtime.voice_presence();
+    let (_, joined) = presence.own_state(room).unwrap();
+    let join = joined.unsigned.join_id;
+
+    tokio::time::sleep(Duration::from_millis(1_001)).await;
+    voice_presence::set_streaming(&owner.app, join, PublishedTracks::SCREEN);
+    tokio::time::sleep(Duration::from_millis(1_001)).await;
+    rooms.set_voice_video(join, true).unwrap();
+    let (_, on) = presence.own_state(room).unwrap();
+    let tracks = on.unsigned.ext.tracks();
+    assert!(
+        tracks.contains(PublishedTracks::SCREEN),
+        "the screen share stays published"
+    );
+    assert!(tracks.contains(PublishedTracks::CAMERA));
+
+    tokio::time::sleep(Duration::from_millis(1_001)).await;
+    rooms.set_voice_video(join, false).unwrap();
+    let (_, off) = presence.own_state(room).unwrap();
+    let tracks = off.unsigned.ext.tracks();
+    assert!(
+        tracks.contains(PublishedTracks::SCREEN),
+        "the screen share stays published"
+    );
+    assert!(!tracks.contains(PublishedTracks::CAMERA));
+}
+
+#[tokio::test(start_paused = true)]
 async fn camera_and_screen_changes_coalesce_with_flags_in_the_pending_heartbeat_path() {
     let owner = TestAccount::create("media-throttle-owner").await;
     let member = TestAccount::create("media-throttle-member").await;
