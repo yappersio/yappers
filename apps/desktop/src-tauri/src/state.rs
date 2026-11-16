@@ -290,7 +290,9 @@ use mailbox_settings::DesktopMailboxSettings;
 pub use mailbox_settings::{MailboxSetting, MailboxSettingsResponse, MailboxTestResponse};
 pub(crate) mod mirror_spaces;
 mod presence_settings;
+mod space_relay_status;
 mod space_relay_trust;
+pub use space_relay_status::ScopedSpaceRelayStatusResponse;
 mod sync_status;
 mod syncing_spaces;
 pub use sync_status::SyncStatusResponse;
@@ -402,7 +404,7 @@ pub use scoped_word_filter::{
 use screen_share::DesktopScreenShare;
 pub(crate) use screen_share::{CaptureGate, SharerSink, ViewerMessage, ViewerSink};
 pub use screen_share::{
-    CodecDto, EncoderReportInput, PushOutcomeDto, ScreenShareSettingsResponse,
+    CodecDto, EncoderReportInput, MediaErrorInput, PushOutcomeDto, ScreenShareSettingsResponse,
     ScreenShareStartedResponse, ScreenShareStateResponse, ScreenShareStreamersResponse,
     ShareSettingsInput, SharerEventDto, StreamPeerDto,
 };

@@ -227,8 +227,8 @@ impl DesktopState {
             || self.app.scoped_rooms().group_call_ringing();
         self.voice.media_hub.live_media().is_some()
             || ringing
-            || share.live.is_some()
-            || share.watching.is_some()
+            || !share.live.is_empty()
+            || !share.watching.is_empty()
     }
 
     /// B3/B10: the host's rebuildable caches go while the window sits dormant in the tray.
@@ -1918,7 +1918,8 @@ mod tests {
                 height: 720,
                 fps: 30,
                 audio: false,
-                source: hub_app::StreamSource::SCREEN,
+                source: hub_app::TrackKind::SCREEN,
+                low: false,
             },
         };
         tokio::time::timeout(Duration::from_secs(10), async {
@@ -1937,7 +1938,7 @@ mod tests {
     }
 
     fn share_is_live(state: &DesktopState) -> bool {
-        state.app.screen_share().state().live.is_some()
+        !state.app.screen_share().state().live.is_empty()
     }
 
     /// Owner bug 2026-10-03: a sound card turned off and on mid-call cut the

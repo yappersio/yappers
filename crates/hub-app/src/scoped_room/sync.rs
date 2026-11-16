@@ -2240,7 +2240,20 @@ async fn run_scoped_sync_loop_body(
     // The same reason the runtime disables its own drained channels
     // (`session_runtime.rs`'s `commands_closed`/`listener_closed`).
     let mut permit_commands_closed = false;
+    // SPC-02: the first completed opening exchange in this room since the process started ends
+    // the "catching up" refusal and wakes an open channel view once. A persistent session never
+    // ends, so the visit-end check in `session_runtime` alone would miss it.
+    let mut room_exchange_noted = false;
     loop {
+        if !room_exchange_noted && peer.opening.exchanged() {
+            room_exchange_noted = true;
+            if app.scoped_room_runtime.note_room_exchanged(room_id) {
+                let _ = app.publish_state_invalidation(
+                    local_account_id,
+                    [crate::StateInvalidationScope::SpaceChannels { room_id }],
+                );
+            }
+        }
         if !peer.opening_settled && peer.opening.status() == OpeningStatus::Complete {
             peer.opening_settled = true;
             opening_settled(app, device, room_id, peer_account_id);

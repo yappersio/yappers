@@ -7,10 +7,13 @@ import {
   loadScopedChannelMessages,
   markScopedChannelRead,
   readNewestScopedMessages,
+  retryScopedChannelCatchingUp,
+  SCOPED_CATCHING_UP_RETRY_MS,
 } from "./scopedChannelMessagesQuery";
 import { fetchScopedSpaceChannels } from "./scopedSpaceQueries";
 import { coalesceLoad, scopedChannelMessagesKey, scopedChannelsKey } from "./scopedSpaceQueryRuntime";
 import { createScopedSpaceQueryStore, type ScopedSpaceChannelsEntry } from "./scopedSpaceQueryStore";
+import { scopedListPhase } from "./scopedSpaceViewModel";
 
 vi.mock("../../bridge/scopedMessagesBridge", () => ({
   scopedChannelMessages: vi.fn(),
@@ -80,6 +83,75 @@ describe("loadScopedChannelMessages", () => {
 
     const entry = store.getState().entries[KEY];
     expect(entry).toMatchObject({ messages: [message("3", 3)], nextCursor: null });
+  });
+});
+
+describe("a channel still catching up (SPC-02)", () => {
+  it("reads as the catching-up phase, never as an error, and a later read settles it", async () => {
+    const store = createScopedSpaceQueryStore();
+    vi.mocked(scopedChannelMessages).mockRejectedValueOnce({
+      code: "scoped_channel_catching_up",
+    });
+    await loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+
+    const catchingUp = store.getState().entries[KEY];
+    expect(catchingUp).toMatchObject({
+      kind: "messages",
+      status: "catchingUp",
+      errorCode: null,
+      messages: [],
+    });
+    if (catchingUp?.kind !== "messages") throw new Error("expected a messages entry");
+    expect(scopedListPhase(catchingUp, catchingUp.messages.length)).toBe("catchingUp");
+
+    vi.mocked(scopedChannelMessages).mockResolvedValueOnce({
+      messages: [message("1", 1)],
+      nextCursor: null,
+    });
+    await loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+    expect(store.getState().entries[KEY]).toMatchObject({
+      status: "ready",
+      messages: [message("1", 1)],
+      errorCode: null,
+    });
+  });
+
+  it("keeps scoped_no_channel_access as the error phase", async () => {
+    const store = createScopedSpaceQueryStore();
+    vi.mocked(scopedChannelMessages).mockRejectedValueOnce({
+      code: "scoped_no_channel_access",
+    });
+    await loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+
+    const error = store.getState().entries[KEY];
+    expect(error).toMatchObject({
+      status: "error",
+      errorCode: "scoped_no_channel_access",
+    });
+    expect(scopedListPhase(error ?? null, 0)).toBe("error");
+  });
+
+  it("re-reads every five seconds while catching up, and stops when the view goes", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = createScopedSpaceQueryStore();
+      vi.mocked(scopedChannelMessages).mockRejectedValue({
+        code: "scoped_channel_catching_up",
+      });
+      await loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+      expect(scopedChannelMessages).toHaveBeenCalledTimes(1);
+
+      const stop = retryScopedChannelCatchingUp(store, SPACE_ID, CHANNEL_ID);
+      await vi.advanceTimersByTimeAsync(SCOPED_CATCHING_UP_RETRY_MS);
+      expect(scopedChannelMessages).toHaveBeenCalledTimes(2);
+      expect(store.getState().entries[KEY]).toMatchObject({ status: "catchingUp" });
+
+      stop();
+      await vi.advanceTimersByTimeAsync(SCOPED_CATCHING_UP_RETRY_MS * 3);
+      expect(scopedChannelMessages).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

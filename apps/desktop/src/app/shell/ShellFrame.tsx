@@ -107,7 +107,7 @@ import { useSwitcherPrefetch } from "./switcherPrefetch";
 import { SystemNav } from "./SystemNav";
 import { NetworkPanel } from "../../features/home/HomeContext";
 import { Brand, HeaderActivityToggle, HeaderSearch } from "./TitleStrip";
-import { HeaderDownloads } from "../../features/downloads/DownloadsMenu";
+import { HeaderDownloads } from "./HeaderDownloads";
 import type { SwitcherProps, SwitcherStatus } from "./useSwitcherItem";
 import { VoiceChip } from "./VoiceChip";
 import { WindowControls } from "./WindowControls";

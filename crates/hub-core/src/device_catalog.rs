@@ -163,12 +163,19 @@ pub struct CatalogRequestUnsigned {
     pub initiator_endpoint_id: IrohEndpointId,
     pub responder_endpoint_id: IrohEndpointId,
     pub request_nonce: CatalogRequestNonce,
-    /// The catalog id the requester last verified from this responder, when its own state has
-    /// not changed since; the responder may then answer with one empty page that carries the
-    /// same id.
-    pub known_catalog_id: Option<CatalogId>,
     pub limit: u16,
-    pub ext: crate::codec::OpaqueExtensions,
+    pub ext: CatalogRequestExtensions,
+}
+
+extensions! {
+    /// A catalog request's extension region (P-FORWARD-COMPAT).
+    pub struct CatalogRequestExtensions {
+        /// The catalog id the requester last verified from this responder, when its own state
+        /// has not changed since; the responder may then answer with one empty page that carries
+        /// the same id. Ignorable: a responder that skips it sends the whole catalog, which the
+        /// requester verifies as always.
+        2 => known_catalog_id: CatalogId,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -326,6 +333,7 @@ impl CatalogRequestUnsigned {
         if self.requester_device_generation == 0
             || !(1..=256).contains(&self.limit)
             || self
+                .ext
                 .known_catalog_id
                 .is_some_and(|catalog_id| catalog_id.as_bytes().iter().all(|byte| *byte == 0))
         {

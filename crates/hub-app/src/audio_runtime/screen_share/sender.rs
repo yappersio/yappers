@@ -1,22 +1,26 @@
-//! Sending one share's frames on one link (`docs/design/screen-share.md`,
-//! "Loss and lateness"), as the sharer does to its children and a relaying
-//! viewer to its own.
+//! Sending every publication's frames on one link (`docs/design/screen-share.md`,
+//! "Loss and lateness"): the link's mux owns one video key chain for the
+//! direction and one bounded lane per publication it sends -- this device's
+//! own camera or screen, or a publication it relays. The sharer and a
+//! relaying viewer both hand frames to the mux.
 //!
-//! The link's queue holds at most its bound -- half a second of the
-//! stream's bitrate or two keyframes, whichever is more, set by the hub with
-//! each frame -- and a frame that does not fit skips the link to the next
-//! keyframe: the queue empties and every frame up to a keyframe is dropped,
+//! Each lane's queue holds at most its bound -- half a second of the
+//! encoding's bitrate or two keyframes, whichever is more, set with each
+//! frame -- and a frame that does not fit skips that lane to the next
+//! keyframe: the lane empties and every frame up to a keyframe is dropped,
 //! and the hub asks for one and tells the receiver it is catching up. A
-//! keyframe supersedes whatever still waits. A new link, and a paused one
-//! that resumes, starts at a keyframe.
+//! keyframe supersedes whatever still waits before it in its lane. Inside a
+//! lane an older frame always goes first, and a keyframe before the frames
+//! it supersedes; across lanes the oldest queued frame goes first. A new
+//! lane, and a paused one that resumes, starts at a keyframe.
 //!
-//! The link's task seals each frame with the link's video key and sends it
+//! The mux's task seals each frame with the link's one video key and sends it
 //! on a stream of its own, a bounded number in flight. It resets a frame's
-//! stream once a newer keyframe goes out after it, or once it is older than
-//! a second. It rotates the link's key every 60 seconds, granting the new
-//! one on the control stream before sealing with it.
+//! stream once a newer keyframe of the same lane goes out after it, or once
+//! it is older than a second. It rotates the link's key every 60 seconds,
+//! granting the new one on the control stream before sealing with it.
 //!
-//! The share's sound has a lane of its own in the same queue: at most 500 ms
+//! A screen's sound has a lane of its own in the same queue: at most 500 ms
 //! of it waits, the oldest giving way, and it goes out ahead of any video,
 //! on streams the link writes ahead of the video's. Neither a pause nor a
 //! skip to a keyframe touches it -- a hidden stage still plays the sound --
@@ -32,8 +36,11 @@ use std::{
     time::Duration,
 };
 
-use hub_core::limits::VIDEO_FRAME_HEADER_BYTES;
-use hub_core::video_media::{EncryptedVideoFrame, StreamControl};
+use hub_core::{
+    audio_media::SignedMediaKeyGrant,
+    limits::VIDEO_FRAME_HEADER_BYTES,
+    video_media::{EncryptedVideoFrame, StreamPeer, TrackKind},
+};
 use hub_net::voice_link::write_video_frame;
 use tokio::{
     sync::{Notify, mpsc},
@@ -66,17 +73,48 @@ const SOUND_QUEUE_FRAMES: usize = 25;
 /// How often the link's video key rotates.
 const KEY_ROTATION: Duration = Duration::from_secs(60);
 
+/// Which publication one lane carries: this device's own track, or one it
+/// relays from `sharer`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum LaneSource {
+    Own(TrackKind),
+    Relayed(StreamPeer, TrackKind),
+}
+
+/// One lane of a link: a publication and one of its encodings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct LaneKey {
+    pub(super) source: LaneSource,
+    pub(super) encoding: u8,
+}
+
+impl LaneKey {
+    pub(super) const fn own(track: TrackKind, encoding: u8) -> Self {
+        Self {
+            source: LaneSource::Own(track),
+            encoding,
+        }
+    }
+
+    pub(super) const fn relayed(sharer: StreamPeer, track: TrackKind, encoding: u8) -> Self {
+        Self {
+            source: LaneSource::Relayed(sharer, track),
+            encoding,
+        }
+    }
+}
+
 /// What became of one frame handed to a link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Pushed {
     Queued,
     Dropped,
-    /// It did not fit: the link skips to the next keyframe from here on.
+    /// It did not fit: the lane skips to the next keyframe from here on.
     StartedSkipping,
 }
 
-/// One link's sending state (see the module doc): its queue and its task.
-pub(super) struct LinkSender {
+/// One link's sending state (see the module doc): its lanes and its task.
+pub(super) struct LinkMux {
     queue: Arc<SendQueue>,
     task: JoinHandle<()>,
 }
@@ -160,6 +198,41 @@ struct QueuedVideo {
     at: Instant,
 }
 
+struct LaneState {
+    /// The frames waiting, oldest sequence first.
+    frames: BTreeMap<u64, QueuedVideo>,
+    bytes: usize,
+    bound: usize,
+    skipping: bool,
+    paused: bool,
+    /// A keyframe took every older frame; an older one arriving later is
+    /// dropped.
+    last_keyframe: Option<u64>,
+    /// Frames dropped since the last check.
+    dropped: u32,
+}
+
+impl LaneState {
+    fn new() -> Self {
+        Self {
+            frames: BTreeMap::new(),
+            bytes: 0,
+            bound: usize::MAX,
+            skipping: true,
+            paused: false,
+            last_keyframe: None,
+            dropped: 0,
+        }
+    }
+
+    fn clear(&mut self) -> u32 {
+        let dropped = u32::try_from(self.frames.len()).unwrap_or(u32::MAX);
+        self.frames.clear();
+        self.bytes = 0;
+        dropped
+    }
+}
+
 struct SendQueue {
     state: Mutex<QueueState>,
     wake: Notify,
@@ -167,21 +240,15 @@ struct SendQueue {
 }
 
 struct QueueState {
-    frames: VecDeque<QueuedVideo>,
-    /// The share's sound, apart from the video.
-    sound: VecDeque<Arc<ShareFrame>>,
-    bytes: usize,
-    bound: usize,
-    skipping: bool,
-    paused: bool,
+    lanes: BTreeMap<LaneKey, LaneState>,
+    /// The screens' sound, apart from the video and in arrival order.
+    sound: VecDeque<(LaneKey, Arc<ShareFrame>)>,
     closed: bool,
-    /// Frames dropped since the last check.
-    dropped: u32,
     upload: UploadCounters,
     activity_start: UploadCounters,
     activity: Arc<()>,
-    pending_video: u32,
-    congestion_skip: bool,
+    /// Frames in flight, by lane, added as they are sealed.
+    pending: BTreeMap<LaneKey, u32>,
 }
 
 impl SendQueue {
@@ -190,95 +257,110 @@ impl SendQueue {
     }
 }
 
-impl LinkSender {
-    /// Starts sending on `carrier` with `sealer`, whose grant went out
-    /// already; the link's key epochs continue from `epochs`, and rotated
-    /// keys are granted on `controls`.
+impl LinkMux {
+    /// Starts a link's mux with `sealer`, whose grant went out already; the
+    /// link's key epochs continue from `epochs`, and rotated keys are granted
+    /// on `video_keys`.
     pub(super) fn spawn(
         carrier: Arc<dyn StreamCarrier>,
         sealer: VideoSealer,
         epochs: Arc<AtomicU32>,
-        controls: mpsc::Sender<StreamControl>,
+        video_keys: mpsc::Sender<SignedMediaKeyGrant>,
     ) -> Self {
         let queue = Arc::new(SendQueue {
             state: Mutex::new(QueueState {
-                frames: VecDeque::new(),
+                lanes: BTreeMap::new(),
                 sound: VecDeque::with_capacity(SOUND_QUEUE_FRAMES),
-                bytes: 0,
-                bound: usize::MAX,
-                skipping: true,
-                paused: false,
                 closed: false,
-                dropped: 0,
                 upload: UploadCounters::default(),
                 activity_start: UploadCounters::default(),
                 activity: Arc::new(()),
-                pending_video: 0,
-                congestion_skip: false,
+                pending: BTreeMap::new(),
             }),
             wake: Notify::new(),
             identity: Arc::new(()),
         });
-        let task = tokio::spawn(run(Arc::clone(&queue), carrier, sealer, epochs, controls));
+        let task = tokio::spawn(run(Arc::clone(&queue), carrier, sealer, epochs, video_keys));
         Self { queue, task }
     }
 
-    /// Hands `frame` to the link, the queue bounded to `bound` bytes.
-    pub(super) fn push(&self, frame: &Arc<ShareFrame>, bound: usize) -> Pushed {
+    /// Hands `frame` to `lane`, the queue bounded to `bound` bytes.
+    pub(super) fn push(&self, lane: LaneKey, frame: &Arc<ShareFrame>, bound: usize) -> Pushed {
         let pushed = {
             let mut state = self.queue.state();
-            state.bound = bound;
             if state.closed {
                 return Pushed::Dropped;
             }
-            if state.paused {
-                state.skipping = true;
-                return Pushed::Dropped;
-            }
-            if frame.is_keyframe() || !state.skipping || state.congestion_skip {
-                state.upload.offered_bytes = state
-                    .upload
-                    .offered_bytes
-                    .saturating_add(u64::try_from(frame.len()).unwrap_or(u64::MAX));
-            }
-            if frame.is_keyframe() {
-                let superseded = u32::try_from(state.frames.len()).unwrap_or(u32::MAX);
-                state.dropped = state.dropped.saturating_add(superseded);
-                state.upload.intentional_retirements = state
-                    .upload
-                    .intentional_retirements
-                    .saturating_add(u64::from(superseded));
-                state.frames.clear();
-                state.bytes = 0;
-                state.skipping = false;
-                state.congestion_skip = false;
-            } else if state.skipping {
-                state.dropped = state.dropped.saturating_add(1);
-                if state.congestion_skip {
-                    state.upload.congested_drops = state.upload.congested_drops.saturating_add(1);
+            let margin = frame.len();
+            let (pushed, offered, retired, congested) = {
+                let lane_state = state.lanes.entry(lane).or_insert_with(LaneState::new);
+                lane_state.bound = bound;
+                if lane_state.paused {
+                    lane_state.skipping = true;
+                    return Pushed::Dropped;
                 }
-                return Pushed::Dropped;
-            }
-            if !state.frames.is_empty() && state.bytes.saturating_add(frame.len()) > bound {
-                let skipped = u32::try_from(state.frames.len() + 1).unwrap_or(u32::MAX);
-                state.dropped = state.dropped.saturating_add(skipped);
-                state.upload.congested_drops = state
-                    .upload
-                    .congested_drops
-                    .saturating_add(u64::from(skipped));
-                state.frames.clear();
-                state.bytes = 0;
-                state.skipping = true;
-                state.congestion_skip = true;
-                Pushed::StartedSkipping
-            } else {
-                state.bytes = state.bytes.saturating_add(frame.len());
-                state.frames.push_back(QueuedVideo {
-                    frame: Arc::clone(frame),
-                    at: Instant::now(),
-                });
-                Pushed::Queued
-            }
+                let offered = if frame.is_keyframe() || !lane_state.skipping {
+                    margin
+                } else {
+                    0
+                };
+                let mut retired = 0;
+                let mut congested = 0;
+                let pushed = if frame.is_keyframe() {
+                    retired = usize::try_from(lane_state.clear()).unwrap_or(usize::MAX);
+                    lane_state.skipping = false;
+                    lane_state.last_keyframe = Some(frame.sequence());
+                    lane_state.bytes = margin;
+                    lane_state.frames.insert(
+                        frame.sequence(),
+                        QueuedVideo {
+                            frame: Arc::clone(frame),
+                            at: Instant::now(),
+                        },
+                    );
+                    Pushed::Queued
+                } else if lane_state.skipping
+                    || lane_state
+                        .last_keyframe
+                        .is_some_and(|keyframe| frame.sequence() <= keyframe)
+                {
+                    lane_state.dropped = lane_state.dropped.saturating_add(1);
+                    Pushed::Dropped
+                } else if !lane_state.frames.is_empty()
+                    && lane_state.bytes.saturating_add(margin) > bound
+                {
+                    congested = usize::try_from(lane_state.clear()).unwrap_or(usize::MAX) + 1;
+                    lane_state.dropped = lane_state
+                        .dropped
+                        .saturating_add(u32::try_from(congested).unwrap_or(u32::MAX));
+                    lane_state.skipping = true;
+                    Pushed::StartedSkipping
+                } else {
+                    lane_state.bytes = lane_state.bytes.saturating_add(margin);
+                    lane_state.frames.insert(
+                        frame.sequence(),
+                        QueuedVideo {
+                            frame: Arc::clone(frame),
+                            at: Instant::now(),
+                        },
+                    );
+                    Pushed::Queued
+                };
+                (pushed, offered, retired, congested)
+            };
+            state.upload.offered_bytes = state
+                .upload
+                .offered_bytes
+                .saturating_add(u64::try_from(offered).unwrap_or(u64::MAX));
+            state.upload.intentional_retirements = state
+                .upload
+                .intentional_retirements
+                .saturating_add(u64::try_from(retired).unwrap_or(u64::MAX));
+            state.upload.congested_drops = state
+                .upload
+                .congested_drops
+                .saturating_add(u64::try_from(congested).unwrap_or(u64::MAX));
+            pushed
         };
         if pushed == Pushed::Queued {
             self.queue.wake.notify_one();
@@ -286,9 +368,9 @@ impl LinkSender {
         pushed
     }
 
-    /// Hands a frame of the share's sound to the link; the oldest waiting
+    /// Hands a frame of a screen's sound to the link; the oldest waiting
     /// gives way when the lane is full.
-    pub(super) fn push_audio(&self, frame: &Arc<ShareFrame>) {
+    pub(super) fn push_audio(&self, lane: LaneKey, frame: &Arc<ShareFrame>) {
         {
             let mut state = self.queue.state();
             if state.closed {
@@ -297,79 +379,120 @@ impl LinkSender {
             if state.sound.len() == SOUND_QUEUE_FRAMES {
                 state.sound.pop_front();
             }
-            state.sound.push_back(Arc::clone(frame));
+            state.sound.push_back((lane, Arc::clone(frame)));
         }
         self.queue.wake.notify_one();
     }
 
-    /// The numbers of the sound frames waiting, oldest first.
-    #[cfg(test)]
-    pub(super) fn sound_waiting(&self) -> Vec<u64> {
+    /// Pauses one lane's video (its receiver's stage is hidden, or it asked
+    /// for no video), or resumes it from the next keyframe.
+    pub(super) fn set_paused(&self, lane: LaneKey, paused: bool) {
+        let mut state = self.queue.state();
+        state.activity = Arc::new(());
+        state.activity_start = state.upload;
+        state.pending.clear();
+        let lane_state = state.lanes.entry(lane).or_insert_with(LaneState::new);
+        if lane_state.paused != paused || lane_state.skipping {
+            lane_state.clear();
+        }
+        lane_state.paused = paused;
+        lane_state.skipping = true;
+    }
+
+    pub(super) fn is_paused(&self, lane: LaneKey) -> bool {
         self.queue
             .state()
-            .sound
-            .iter()
-            .map(|frame| frame.sequence())
-            .collect()
+            .lanes
+            .get(&lane)
+            .is_none_or(|state| state.paused)
     }
 
-    /// Pauses the link's video (its receiver's stage is hidden), or resumes
-    /// it, from the next keyframe.
-    pub(super) fn set_paused(&self, paused: bool) {
+    /// Takes `lane` off the link; the mux is empty once no lane remains.
+    pub(super) fn remove_lane(&self, lane: LaneKey) {
         let mut state = self.queue.state();
-        if state.paused != paused {
-            // Tokens remain owned by old snapshots/flights: no pointer ABA.
-            state.activity = Arc::new(());
-            state.activity_start = state.upload;
-            state.pending_video = 0;
-        }
-        state.paused = paused;
-        state.frames.clear();
-        state.bytes = 0;
-        state.skipping = true;
-        state.congestion_skip = false;
+        state.lanes.remove(&lane);
+        state.sound.retain(|(key, _)| *key != lane);
+        state.pending.remove(&lane);
     }
 
-    pub(super) fn is_paused(&self) -> bool {
-        self.queue.state().paused
+    pub(super) fn is_empty(&self) -> bool {
+        let state = self.queue.state();
+        state.lanes.is_empty() && state.sound.is_empty()
+    }
+
+    /// Whether `lane` is on this link now.
+    #[cfg(test)]
+    pub(super) fn has_lane(&self, lane: LaneKey) -> bool {
+        self.queue.state().lanes.contains_key(&lane)
     }
 
     pub(super) fn upload_snapshot(&self, now: Instant) -> UploadSnapshot {
         let state = self.queue.state();
+        let queued_bytes = state.lanes.values().map(|lane| lane.bytes).sum::<usize>();
+        let bound = state.lanes.values().map(|lane| lane.bound).sum::<usize>();
         UploadSnapshot {
             sender: Arc::clone(&self.queue.identity),
             activity: Arc::clone(&state.activity),
             counters: state.upload.since(state.activity_start),
-            paused: state.paused,
-            queued_bytes: state.bytes,
-            bound: state.bound,
-            pending_video: state.pending_video,
+            paused: state.lanes.is_empty() || state.lanes.values().all(|lane| lane.paused),
+            queued_bytes,
+            bound,
+            pending_video: state.pending.values().copied().sum(),
             oldest_queued_age: state
-                .frames
-                .front()
-                .and_then(|frame| now.checked_duration_since(frame.at)),
+                .lanes
+                .values()
+                .filter_map(|lane| lane.frames.values().next())
+                .filter_map(|frame| now.checked_duration_since(frame.at))
+                .min(),
             transport: None,
         }
     }
 
     /// Whether the link could not keep up since the last check: it dropped
-    /// frames, or more than half its bound waits.
+    /// frames, or more than half of its video bound waits.
     pub(super) fn take_congested(&self) -> bool {
         let mut state = self.queue.state();
-        let congested = state.dropped > 0 || state.bytes > state.bound / 2;
-        state.dropped = 0;
-        congested && !state.paused
+        let bound = state.lanes.values().map(|lane| lane.bound).sum::<usize>();
+        let queued = state.lanes.values().map(|lane| lane.bytes).sum::<usize>();
+        let dropped: u32 = state.lanes.values().map(|lane| lane.dropped).sum();
+        for lane in state.lanes.values_mut() {
+            lane.dropped = 0;
+        }
+        let paused = state.lanes.values().all(|lane| lane.paused);
+        (dropped > 0 || queued > bound / 2) && !paused
+    }
+
+    /// The sound frames waiting on `lane`, oldest first.
+    #[cfg(test)]
+    pub(super) fn sound_waiting(&self, lane: LaneKey) -> Vec<u64> {
+        self.queue
+            .state()
+            .sound
+            .iter()
+            .filter(|(key, _)| *key == lane)
+            .map(|(_, frame)| frame.sequence())
+            .collect()
+    }
+
+    /// The video frames waiting on `lane`, oldest sequence first.
+    #[cfg(test)]
+    pub(super) fn video_waiting(&self, lane: LaneKey) -> Vec<u64> {
+        self.queue
+            .state()
+            .lanes
+            .get(&lane)
+            .map(|state| state.frames.keys().copied().collect())
+            .unwrap_or_default()
     }
 }
 
-impl Drop for LinkSender {
+impl Drop for LinkMux {
     fn drop(&mut self) {
         {
             let mut state = self.queue.state();
             state.closed = true;
-            state.frames.clear();
+            state.lanes.clear();
             state.sound.clear();
-            state.bytes = 0;
         }
         self.queue.wake.notify_one();
         self.task.abort();
@@ -377,24 +500,46 @@ impl Drop for LinkSender {
 }
 
 /// The next frame to send -- sound first, while `sound` has room in flight,
-/// then video, while `video` has -- or `None` once the link closed.
+/// then the oldest queued video across lanes, while `video` has room -- or
+/// `None` once the link closed.
 async fn next_frame(
     queue: &SendQueue,
     sound: bool,
     video: bool,
-) -> Option<(Arc<ShareFrame>, Arc<()>)> {
+) -> Option<(LaneKey, Arc<ShareFrame>, Arc<()>)> {
     loop {
         {
             let mut state = queue.state();
             if state.closed {
                 return None;
             }
-            if sound && let Some(frame) = state.sound.pop_front() {
-                return Some((frame, Arc::clone(&state.activity)));
+            if sound && let Some((lane, frame)) = state.sound.pop_front() {
+                return Some((lane, frame, Arc::clone(&state.activity)));
             }
-            if video && let Some(frame) = state.frames.pop_front() {
-                state.bytes = state.bytes.saturating_sub(frame.frame.len());
-                return Some((frame.frame, Arc::clone(&state.activity)));
+            if video {
+                let next = state
+                    .lanes
+                    .iter()
+                    .filter_map(|(lane, state)| {
+                        state
+                            .frames
+                            .values()
+                            .next()
+                            .map(|queued| (queued.at, *lane, queued.frame.sequence()))
+                    })
+                    .min()
+                    .map(|(_, lane, sequence)| (lane, sequence));
+                if let Some((lane, sequence)) = next
+                    && let Some(queued) = state
+                        .lanes
+                        .get_mut(&lane)
+                        .and_then(|state| state.frames.remove(&sequence))
+                {
+                    if let Some(state) = state.lanes.get_mut(&lane) {
+                        state.bytes = state.bytes.saturating_sub(queued.frame.len());
+                    }
+                    return Some((lane, queued.frame, Arc::clone(&state.activity)));
+                }
             }
         }
         queue.wake.notified().await;
@@ -403,8 +548,9 @@ async fn next_frame(
 
 /// One frame's stream in flight.
 struct Flight {
+    lane: LaneKey,
     started: Instant,
-    /// A frame of the share's sound: no keyframe supersedes it, and its
+    /// A frame of a screen's sound: no keyframe supersedes it, and its
     /// stream lives half as long.
     sound: bool,
     cancel: CancellationToken,
@@ -414,6 +560,7 @@ struct Flight {
 #[derive(Clone)]
 struct FlightIdentity {
     id: u64,
+    lane: LaneKey,
     sound: bool,
     activity: Arc<()>,
 }
@@ -443,7 +590,7 @@ async fn run(
     carrier: Arc<dyn StreamCarrier>,
     mut sealer: VideoSealer,
     epochs: Arc<AtomicU32>,
-    controls: mpsc::Sender<StreamControl>,
+    video_keys: mpsc::Sender<SignedMediaKeyGrant>,
 ) {
     let mut writes = JoinSet::new();
     let mut flights: BTreeMap<u64, Flight> = BTreeMap::new();
@@ -465,7 +612,7 @@ async fn run(
                 };
                 match sealer.rotate(epoch, now_ms, Instant::now() + KEY_SWITCH_DELAY) {
                     Ok(grant) => {
-                        if controls.try_send(StreamControl::KeyGrant(grant)).is_err() {
+                        if video_keys.try_send(grant).is_err() {
                             sealer.abort_rotation();
                         }
                     }
@@ -478,8 +625,15 @@ async fn run(
                 if let Ok(FlightDone { identity, outcome }) = done {
                     let removed = flights.remove(&identity.id).is_some();
                     let mut state = queue.state();
-                    if !identity.sound && !state.paused && Arc::ptr_eq(&identity.activity, &state.activity) {
-                        if removed { state.pending_video = state.pending_video.saturating_sub(1); }
+                    if !identity.sound && !Arc::ptr_eq(&identity.activity, &state.activity) {
+                        continue;
+                    }
+                    if !identity.sound {
+                        if removed
+                            && let Some(pending) = state.pending.get_mut(&identity.lane)
+                        {
+                            *pending = pending.saturating_sub(1);
+                        }
                         match outcome {
                             WriteOutcome::Complete(bytes) => {
                                 state.upload.completed_bytes = state.upload.completed_bytes.saturating_add(bytes);
@@ -497,9 +651,11 @@ async fn run(
                     let expired = now >= flight.deadline();
                     if expired {
                         let mut state = queue.state();
-                        if !flight.sound && !state.paused && Arc::ptr_eq(&flight.activity, &state.activity) {
+                        if !flight.sound && Arc::ptr_eq(&flight.activity, &state.activity) {
                             state.upload.stalls = state.upload.stalls.saturating_add(1);
-                            state.pending_video = state.pending_video.saturating_sub(1);
+                            if let Some(pending) = state.pending.get_mut(&flight.lane) {
+                                *pending = pending.saturating_sub(1);
+                            }
                         }
                         flight.cancel.cancel();
                     }
@@ -507,22 +663,25 @@ async fn run(
                 });
             }
             frame = next_frame(&queue, sound_room, video_room), if sound_room || video_room => {
-                let Some((frame, activity)) = frame else {
+                let Some((lane, frame, activity)) = frame else {
                     break;
                 };
                 let sound = frame.origin.codec.is_stream_audio();
                 if !sound && frame.is_keyframe() {
-                    // Every older video frame is superseded.
+                    // Every older frame of this lane is superseded; another
+                    // lane's flights are untouched.
                     flights.retain(|_, flight| {
-                        if !flight.sound {
+                        if !flight.sound && flight.lane == lane {
                             let mut state = queue.state();
                             if Arc::ptr_eq(&flight.activity, &state.activity) {
                                 state.upload.intentional_retirements = state.upload.intentional_retirements.saturating_add(1);
-                                state.pending_video = state.pending_video.saturating_sub(1);
+                                if let Some(pending) = state.pending.get_mut(&flight.lane) {
+                                    *pending = pending.saturating_sub(1);
+                                }
                             }
                             flight.cancel.cancel();
                         }
-                        flight.sound
+                        flight.sound || flight.lane != lane
                     });
                 }
                 let sealed = match sealer.seal(&frame, Instant::now()) {
@@ -543,20 +702,21 @@ async fn run(
                 next_flight = next_flight.wrapping_add(1);
                 if !sound {
                     let mut state = queue.state();
-                    if !state.paused && Arc::ptr_eq(&activity, &state.activity) {
-                        state.pending_video = state.pending_video.saturating_add(1);
+                    if Arc::ptr_eq(&activity, &state.activity) {
+                        *state.pending.entry(lane).or_default() += 1;
                     }
                 }
                 flights.insert(
                     id,
                     Flight {
+                        lane,
                         started: Instant::now(),
                         sound,
                         cancel: cancel.clone(),
                         activity: Arc::clone(&activity),
                     },
                 );
-                writes.spawn(send_one(Arc::clone(&carrier), sealed, cancel, FlightIdentity { id, sound, activity }));
+                writes.spawn(send_one(Arc::clone(&carrier), sealed, cancel, FlightIdentity { id, lane, sound, activity }));
             }
         }
     }
@@ -578,6 +738,8 @@ async fn send_one(
         .unwrap_or(u64::MAX);
     let lane = if identity.sound {
         FrameLane::Sound
+    } else if frame.header.track == TrackKind::CAMERA.code() {
+        FrameLane::Camera
     } else {
         FrameLane::Video
     };
@@ -615,5 +777,175 @@ async fn until(deadline: Option<Instant>) {
     match deadline {
         Some(deadline) => sleep_until(deadline).await,
         None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use hub_core::{
+        ids::{AccountId, AudioSessionId, DeviceId, RoomChannelId, RoomId},
+        video_media::{
+            SignedVideoFrame, StreamPeer, TrackKind, VideoFrameFlags, VideoFrameOrigin,
+            video_payload_digest,
+        },
+        wire::{AudioCodecProfile, Ed25519Signature, WireVersion},
+    };
+    use hub_crypto::{DeviceKeyBundle, OsEntropy};
+    use tokio::sync::mpsc;
+    use tokio::time::Instant;
+
+    use super::{LaneKey, LinkMux, Pushed};
+    use crate::audio_runtime::screen_share::{
+        carrier::{CarrierError, CarrierFuture, CarrierPeer, FrameLane, StreamCarrier},
+        frame::ShareFrame,
+        keys::{LinkKeys, VideoSealer},
+    };
+    use hub_net::{
+        ScopedRecvStream,
+        voice_link::{VideoSendStream, VoiceLinkStats},
+    };
+
+    struct NeverOpens;
+
+    impl StreamCarrier for NeverOpens {
+        fn peer(&self) -> CarrierPeer {
+            CarrierPeer {
+                peer: StreamPeer {
+                    account_id: AccountId::from_bytes([1; 32]),
+                    device_id: DeviceId::from_bytes([2; 32]),
+                },
+                device_generation: 1,
+                signing_public_key: DeviceKeyBundle::generate(1, &mut OsEntropy)
+                    .unwrap()
+                    .signing_key()
+                    .public_key(),
+                encryption_public_key: DeviceKeyBundle::generate(1, &mut OsEntropy)
+                    .unwrap()
+                    .encryption_key()
+                    .public_key(),
+            }
+        }
+        fn video_session_id(&self) -> AudioSessionId {
+            AudioSessionId::from_bytes([3; 16])
+        }
+        fn send_control(
+            &self,
+            _control: hub_core::video_media::StreamControl,
+        ) -> CarrierFuture<'_, Result<(), CarrierError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn send_video_key(
+            &self,
+            _grant: hub_core::audio_media::SignedMediaKeyGrant,
+        ) -> CarrierFuture<'_, Result<(), CarrierError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn open_frame_stream(
+            &self,
+            _lane: FrameLane,
+        ) -> CarrierFuture<'_, Result<VideoSendStream, CarrierError>> {
+            Box::pin(std::future::pending())
+        }
+        fn accept_frame_stream(&self) -> CarrierFuture<'_, Result<ScopedRecvStream, CarrierError>> {
+            Box::pin(std::future::pending())
+        }
+        fn stats(&self) -> VoiceLinkStats {
+            VoiceLinkStats {
+                path: hub_net::HubTransportPath::Direct,
+                rtt: None,
+                congestion_window_bytes: None,
+                lost_packets: 0,
+                sent_bytes: 0,
+            }
+        }
+    }
+
+    fn frame(sequence: u64, keyframe: bool) -> Arc<ShareFrame> {
+        let payload = vec![0x42; 64];
+        let origin = VideoFrameOrigin {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            room_id: RoomId::from_bytes([4; 32]),
+            channel_id: RoomChannelId::from_bytes([5; 32]),
+            sharer_device_id: DeviceId::from_bytes([6; 32]),
+            generation: 7,
+            track: TrackKind::SCREEN,
+            encoding: 0,
+            temporal: 0,
+            sequence,
+            depends_on: if keyframe {
+                sequence
+            } else {
+                sequence.saturating_sub(1)
+            },
+            capture_timestamp_us: sequence,
+            capture_unix_us: 1,
+            flags: if keyframe {
+                VideoFrameFlags::KEYFRAME
+            } else {
+                VideoFrameFlags::NONE
+            },
+            codec: AudioCodecProfile::H264_ANNEXB,
+            payload_digest: video_payload_digest(&payload),
+        };
+        let signed = SignedVideoFrame {
+            origin,
+            signature: Ed25519Signature::from_bytes([9; 64]),
+            payload,
+        };
+        Arc::new(ShareFrame::parse(signed.encode().unwrap()).unwrap())
+    }
+
+    fn mux() -> LinkMux {
+        let local = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+        let peer = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+        let keys = LinkKeys {
+            local_device: Arc::new(local),
+            local_account_id: AccountId::from_bytes([1; 32]),
+            peer: CarrierPeer {
+                peer: StreamPeer {
+                    account_id: AccountId::from_bytes([2; 32]),
+                    device_id: peer.device_id(),
+                },
+                device_generation: peer.generation(),
+                signing_public_key: peer.signing_key().public_key(),
+                encryption_public_key: peer.encryption_key().public_key(),
+            },
+            session_id: AudioSessionId::from_bytes([3; 16]),
+            room_id: RoomId::from_bytes([4; 32]),
+            channel_id: RoomChannelId::from_bytes([5; 32]),
+        };
+        let (sealer, _grant) =
+            VideoSealer::new(keys, 1, crate::audio_runtime::runtime_time_ms().unwrap()).unwrap();
+        let (controls, _) = mpsc::channel(8);
+        LinkMux::spawn(
+            Arc::new(NeverOpens),
+            sealer,
+            Arc::new(std::sync::atomic::AtomicU32::new(2)),
+            controls,
+        )
+    }
+
+    /// MD-03: inside a lane an older frame outranks a newer one, and a
+    /// keyframe outranks the frames before it.
+    #[tokio::test]
+    async fn older_frames_and_keyframes_lead_their_lane() {
+        let mux = mux();
+        let lane = LaneKey::own(TrackKind::SCREEN, 0);
+        mux.set_paused(lane, false);
+        assert_eq!(mux.push(lane, &frame(0, true), 1 << 20), Pushed::Queued);
+        for sequence in [3, 1, 2] {
+            assert_eq!(
+                mux.push(lane, &frame(sequence, false), 1 << 20),
+                Pushed::Queued
+            );
+        }
+        assert_eq!(mux.video_waiting(lane), [0, 1, 2, 3]);
+        assert_eq!(mux.push(lane, &frame(5, true), 1 << 20), Pushed::Queued);
+        assert_eq!(mux.video_waiting(lane), [5]);
+        assert_eq!(mux.push(lane, &frame(4, false), 1 << 20), Pushed::Dropped);
+        let _ = Instant::now();
     }
 }

@@ -210,6 +210,11 @@ const HUB_DEV = {
 const NIGHT_OWLS = {
   key: "night-owls",
   name: "Night Owls",
+  relays: [
+    "https://Night-Relay.Example.org",
+    "https://Radio-Relay.Example.org",
+    "https://Archive-Relay.Example.org",
+  ],
   owner: "mert",
   admins: [],
   avatar: { from: "#141e30", to: "#4b6cb7", glyph: "NO", available: false },

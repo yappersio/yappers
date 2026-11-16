@@ -155,7 +155,6 @@ mod tests {
                 initiator_endpoint_id: identity.iroh_endpoint_id(),
                 responder_endpoint_id: identity.iroh_endpoint_id(),
                 request_nonce: CatalogRequestNonce::from_bytes([1; 32]),
-                known_catalog_id: None,
                 limit: 256,
                 ext: Default::default(),
             })

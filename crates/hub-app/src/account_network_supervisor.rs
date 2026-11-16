@@ -10,7 +10,7 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy};
 use hub_net::{
-    EndpointMode, IrohEndpointAddr,
+    EndpointMode, IrohEndpointAddr, IrohRelayUrl, RelayChoice,
     short_code_registry::{PkarrShortCodeRegistry, ShortCodeRegistry},
 };
 #[cfg(test)]
@@ -326,6 +326,26 @@ impl AccountNetworkSupervisor {
         self.active_runtime()
             .ok()
             .map(AccountNetworkRuntime::route_report)
+    }
+
+    /// What the running endpoint already knows of `relays` under `choice`, never dialing;
+    /// every relay is address only while no runtime runs.
+    #[must_use]
+    pub fn relay_states(
+        &self,
+        choice: &RelayChoice,
+        relays: &[IrohRelayUrl],
+    ) -> Vec<hub_net::RelayReading> {
+        self.active_runtime().map_or_else(
+            |_| {
+                relays
+                    .iter()
+                    .cloned()
+                    .map(hub_net::RelayReading::address_only)
+                    .collect()
+            },
+            |runtime| runtime.relay_states(choice, relays),
+        )
     }
 
     #[must_use]

@@ -21,7 +21,7 @@ import type { ScopedQueryStatus } from "./scopedSpaceQueryStore";
  */
 export const SCOPED_CHANNEL_UNREAD_COUNT_CAP = 100;
 
-export type ScopedListPhase = "loading" | "error" | "empty" | "ready";
+export type ScopedListPhase = "loading" | "catchingUp" | "error" | "empty" | "ready";
 
 /**
  * Resolves which of the "Every UI slice checks" states
@@ -43,6 +43,7 @@ export function scopedListPhase(
   if (itemCount === 0 && (entry.status === "loading" || entry.status === "idle")) {
     return "loading";
   }
+  if (itemCount === 0 && entry.status === "catchingUp") return "catchingUp";
   if (itemCount === 0 && entry.status === "error") return "error";
   if (itemCount === 0) return "empty";
   return "ready";

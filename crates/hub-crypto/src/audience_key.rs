@@ -231,7 +231,7 @@ fn history_link_aad(root: &AudienceRootContext) -> Result<Zeroizing<[u8; 64]>, C
 
 /// Seals `root`'s history link: the previous root's key and history root key
 /// (zero when `previous_history` is absent) under a key only `history` derives.
-/// `root` is the NEW root's context with `history_link` still `None`.
+/// `root` is the NEW root's context with `ext.history_link` still `None`.
 pub fn seal_audience_history_link(
     root: &AudienceRootContext,
     history: &AudienceHistoryRootKey,
@@ -275,7 +275,7 @@ pub fn open_audience_history_link(
     {
         return Err(CryptoError::SelectorMismatch);
     }
-    let link = root.history_link.ok_or(CryptoError::KeyUnwrapFailed)?;
+    let link = root.ext.history_link.ok_or(CryptoError::KeyUnwrapFailed)?;
     let key = history_link_key(history, root);
     let aad = history_link_aad(root)?;
     let opened = Zeroizing::new(open_payload(
@@ -339,7 +339,7 @@ mod tests {
                 channel: BoundedVec::new(vec![]).unwrap(),
             },
             previous_root_id,
-            history_link: None,
+            ext: hub_core::audience_key::AudienceRootContextExtensions::default(),
         }
     }
 
@@ -358,7 +358,7 @@ mod tests {
             &mut OsEntropy,
         )
         .unwrap();
-        root.history_link = Some(link);
+        root.ext.history_link = Some(link);
         let (opened_key, opened_history) = open_audience_history_link(&root, &history).unwrap();
         assert_eq!(
             opened_key.commitment(&previous.root_id),
@@ -378,7 +378,7 @@ mod tests {
         let mut root = context(&previous_key, &history, Some(previous.root_id), 2);
         let link = seal_audience_history_link(&root, &history, &previous_key, None, &mut OsEntropy)
             .unwrap();
-        root.history_link = Some(link);
+        root.ext.history_link = Some(link);
         let (_, opened_history) = open_audience_history_link(&root, &history).unwrap();
         assert!(opened_history.is_none());
     }
@@ -398,10 +398,10 @@ mod tests {
             &mut OsEntropy,
         )
         .unwrap();
-        root.history_link = Some(link);
+        root.ext.history_link = Some(link);
 
         let mut another = context(&previous_key, &history, Some(previous.root_id), 3);
-        another.history_link = Some(link);
+        another.ext.history_link = Some(link);
         assert!(open_audience_history_link(&another, &history).is_err());
 
         let wrong_history = AudienceHistoryRootKey::generate(&mut OsEntropy).unwrap();

@@ -11,10 +11,8 @@ fn peer() -> StreamPeer {
 fn binding() -> UploadBinding {
     UploadBinding {
         serial: 11,
-        relay: true,
         peer: peer(),
         session: AudioSessionId::from_bytes([3; 16]),
-        generation: 7,
         sender: Arc::new(()),
         activity: Arc::new(()),
     }
@@ -40,12 +38,17 @@ fn snapshot(binding: &UploadBinding, bytes: u64) -> UploadSnapshot {
 fn report() -> StreamReport {
     StreamReport {
         generation: 7,
+        encoding: 0,
         interval_ms: 1000,
         received_frames: 30,
         received_bytes: 312_500,
         skipped_frames: 0,
         late_frames: 0,
         decoder_queue: 0,
+        decoded_frames: 0,
+        delay_ms: 0,
+        frozen_ms: 0,
+        ext: Default::default(),
     }
 }
 fn healthy(bytes: u64) -> UploadWindow {
@@ -266,10 +269,6 @@ fn exact_child_session_generation_activity_and_local_window_bind_feedback() {
             ..child.clone()
         },
         UploadBinding {
-            generation: 8,
-            ..child.clone()
-        },
-        UploadBinding {
             serial: 12,
             ..child.clone()
         },
@@ -349,7 +348,7 @@ fn write_completion_does_not_override_a_receiver_reporting_no_delivery_or_skips(
         received_bytes: 0,
         ..report()
     };
-    assert!(sampler.feedback(child.clone(), missing, start));
+    assert!(sampler.feedback(child.clone(), missing.clone(), start));
     let window = sampler.sample(
         vec![(
             child.clone(),
@@ -365,7 +364,7 @@ fn write_completion_does_not_override_a_receiver_reporting_no_delivery_or_skips(
     assert_eq!(estimate.admission_bps(), 4_000_000);
     for second in 2..=3 {
         let now = start + Duration::from_secs(second);
-        assert!(sampler.feedback(child.clone(), missing, now));
+        assert!(sampler.feedback(child.clone(), missing.clone(), now));
         let window = sampler.sample(
             vec![(
                 child.clone(),
@@ -396,7 +395,7 @@ fn old_publishers_and_settings_tokens_cannot_overwrite_new_ram_history() {
 }
 
 #[test]
-fn explicit_priming_invalidates_changed_stream_generation_and_session_but_not_a_new_probe_child() {
+fn explicit_priming_invalidates_changed_session_but_not_a_new_probe_child() {
     let start = Instant::now();
     let old = binding();
     let mut sampler = UploadSampler::default();
@@ -429,24 +428,6 @@ fn explicit_priming_invalidates_changed_stream_generation_and_session_but_not_a_
             new_session.clone(),
             HubTransportPath::Direct,
             snapshot(&new_session, 2),
-        )],
-        start,
-    );
-    assert!(next.reset && next.invalidate_proof);
-    let new_generation = UploadBinding {
-        generation: 8,
-        ..new_session
-    };
-    sampler.prime(
-        new_generation.clone(),
-        HubTransportPath::Direct,
-        snapshot(&new_generation, 2),
-    );
-    let next = sampler.sample(
-        vec![(
-            new_generation.clone(),
-            HubTransportPath::Direct,
-            snapshot(&new_generation, 3),
         )],
         start,
     );
@@ -533,7 +514,7 @@ fn receiver_pressure_blocks_a_clean_raise_without_halving_source_admission_or_gr
         let mut estimate = UploadEstimate::new(4_000_000, start);
         for second in 1..=12 {
             let now = start + Duration::from_secs(second);
-            assert!(sampler.feedback(child.clone(), report, now));
+            assert!(sampler.feedback(child.clone(), report.clone(), now));
             let window = sampler.sample(
                 vec![(
                     child.clone(),
@@ -608,7 +589,12 @@ fn an_initial_empty_report_does_not_halve_and_healthy_receipt_clears_its_silence
         ..report()
     };
     let mut estimate = UploadEstimate::new(4_000_000, start);
-    for (second, feedback) in [(1, empty), (2, report()), (3, empty), (4, report())] {
+    for (second, feedback) in [
+        (1, empty.clone()),
+        (2, report()),
+        (3, empty.clone()),
+        (4, report()),
+    ] {
         let now = start + Duration::from_secs(second);
         assert!(sampler.feedback(child.clone(), feedback, now));
         let window = sampler.sample(

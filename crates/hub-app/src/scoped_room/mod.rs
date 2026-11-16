@@ -737,6 +737,14 @@ pub enum ScopedRoomError {
         channel_id: RoomChannelId,
         account_id: AccountId,
     },
+    /// SPC-02: the local member's device has not finished its first exchange in this Space since
+    /// it started, so a channel it cannot read yet may still arrive. Not a denial: the read asks
+    /// again once the exchange completes.
+    #[error("room {room_id:?} channel {channel_id:?} is still catching up")]
+    ChannelCatchingUp {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    },
     /// ADR 0055 plan slice S34d: [`ScopedRoomUseCases::revoke_channel_access`]'s
     /// own refusal when `grant_operation_id` names no live access grant of
     /// `channel_id` in this device's local state -- unknown here, without

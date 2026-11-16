@@ -29,6 +29,37 @@ pub fn relationship_lane_evidence(
     hub_app::swarm_hooks::relationship_lane_evidence(&state.app, owner, peer)
 }
 
+/// Read-only: the active devices in this device's current peer-governance manifest for
+/// `peer`, so a probe can wait for a restored device before asking through it.
+pub fn peer_devices(state: &DesktopState, peer: String) -> Result<serde_json::Value, String> {
+    let peer = super::parse_account_id(&peer).map_err(|_| "invalid peer account ID".to_owned())?;
+    let account = state.event_account_id().ok_or("account missing")?;
+    let (_snapshot, guard) = state
+        .app
+        .store()
+        .peer_governance()
+        .snapshot_with_guard(account, peer)
+        .map_err(|error| error.to_string())?;
+    let devices: Vec<_> = guard
+        .current_manifest()
+        .map(|manifest| {
+            manifest
+                .id_body
+                .active_devices
+                .as_slice()
+                .iter()
+                .map(|device| {
+                    serde_json::json!({
+                        "deviceId": super::encode_id(device.device_id.as_bytes()),
+                        "deviceGeneration": device.device_generation,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(serde_json::json!({ "devices": devices }))
+}
+
 /// Reads the admitted create's signed time without walking its channel or members.
 pub fn space_message_time(
     state: &DesktopState,

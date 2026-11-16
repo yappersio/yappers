@@ -43,6 +43,8 @@ import { commandErrorCode } from "../../bridge/backend";
 import {
   getScreenShareState,
   getScreenShareStreamers,
+  reportMediaError,
+  reportPageMediaError,
   watchScreenShare,
   type ScreenShareCodec,
   type StreamInfo,
@@ -363,6 +365,7 @@ export function createWatchController(dependencies: WatchControllerDependencies)
     },
     onFailed: (failure: DecodeFailure) => {
       if (session.over) return;
+      void reportMediaError({ source: "decoder", name: failure }).catch(() => undefined);
       const handle = session.handle;
       closeSession(session);
       void handle?.stop().catch(() => undefined);
@@ -471,6 +474,7 @@ export function createWatchController(dependencies: WatchControllerDependencies)
       syncVideo();
       return { ok: true };
     } catch (error) {
+      reportPageMediaError("decoder", error);
       closeSession(session);
       await handle.stop().catch(() => undefined);
       return { ok: false, code: "screen_share_decode_failed" };

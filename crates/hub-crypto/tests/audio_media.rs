@@ -99,6 +99,24 @@ fn media_frame_round_trips() {
 }
 
 #[test]
+fn media_frame_round_trips_an_aad_of_an_unknown_codec() {
+    let sender = device(1, 1);
+    let receiver = device(2, 1);
+    let mut sealer = MediaFrameSealer::new(key(26), 1).unwrap();
+    let mut opener = MediaFrameOpener::new(key(26), 1).unwrap();
+
+    // The AAD's codec binds the frame; it is not a decode decision, so a
+    // later build's codec travels like any other.
+    let mut aad = frame_aad(&sender, &receiver, 1, 0);
+    aad.codec = AudioCodecProfile::from_code(77).unwrap();
+    let (sequence, ciphertext) = sealer.seal(&aad, b"future-codec-frame").unwrap();
+    assert_eq!(
+        opener.open(&aad, sequence, &ciphertext).unwrap(),
+        b"future-codec-frame"
+    );
+}
+
+#[test]
 fn media_frame_rejects_aad_mismatch_for_each_field() {
     let sender = device(1, 1);
     let receiver = device(2, 1);

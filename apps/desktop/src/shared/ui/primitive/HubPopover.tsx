@@ -405,7 +405,16 @@ function PopoverSurface({
     if (!open || floating.status !== "initial" || !floating.isPositioned) return;
     const element = content.current;
     if (element === null) return;
-    if (morphFrom && trigger.current !== null) playMorph(element, trigger.current.getBoundingClientRect());
+    if (morphFrom && trigger.current !== null) {
+      const morph = playMorph(element, trigger.current.getBoundingClientRect());
+      if (morph !== null) {
+        // While it grows out of its trigger the surface covers it: a press there meanwhile is the
+        // trigger's (a quick click on a hover preview pins it), not the surface's.
+        element.style.pointerEvents = "none";
+        const settle = () => element.style.removeProperty("pointer-events");
+        morph.finished.then(settle, settle);
+      }
+    }
     if (focusOnOpen) initialFocusTarget(element).focus({ preventScroll: true });
   }, [content, floating.isPositioned, floating.status, focusOnOpen, morphFrom, open, trigger]);
 

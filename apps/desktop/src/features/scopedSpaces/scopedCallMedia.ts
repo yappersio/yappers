@@ -1,5 +1,4 @@
 import { useEffect } from "react";
-import { prepareCameraWatches } from "../../bridge/screenShareBridge";
 import { scopedVoiceSetVideo } from "../../bridge/scopedVoiceBridge";
 import { callMediaRuntime, type CallMediaRuntime } from "../calls/callMediaRuntime";
 import { bindCallMedia, callMediaVisible, useCallMediaBinding } from "../calls/useCallMedia";
@@ -21,8 +20,7 @@ export function bindScopedCallMedia(store: ScopedVoiceStore, runtime: CallMediaR
   facts: () => { available: boolean | null; visible: boolean; participants: readonly StreamPeer[];
     streams: readonly AnnouncedStream[]; cameraHints?: readonly StreamPeer[]; self?: StreamPeer;
     cap: 2 | 4 },
-  publish: typeof scopedVoiceSetVideo = scopedVoiceSetVideo,
-  prepare: typeof prepareCameraWatches = prepareCameraWatches) {
+  publish: typeof scopedVoiceSetVideo = scopedVoiceSetVideo) {
   let queued = Promise.resolve(), observedJoin: string | null = null;
   return bindCallMedia(runtime, () => {
     const state = store.getState(), channel = state.voice?.channel, now = facts();
@@ -59,7 +57,6 @@ export function bindScopedCallMedia(store: ScopedVoiceStore, runtime: CallMediaR
       requested: channel.video, granted: channel.video && state.cameraJoinId === channel.joinId,
       mayShare: channel.canShare, ...now, current,
       synchronizeCamera,
-      prepareReception: peers => prepare(channel.joinId, peers),
     } };
   }, [update => store.subscribe((next, before) => {
     if (next.voice !== before.voice || next.activation !== before.activation ||

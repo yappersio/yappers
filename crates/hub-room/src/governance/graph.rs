@@ -27,7 +27,7 @@ use hub_core::{
 
 use super::{
     GovernanceRejectReason, GovernanceVerdict, GovernanceWait,
-    checkpoint::CheckpointDigest,
+    checkpoint::{CheckpointDigest, KEPT_DIGEST_IDLE_MS},
     member_chains::MemberChains,
     stub::Stub,
     subject::{self, SubjectId},
@@ -280,6 +280,10 @@ thread_local! {
         const { std::cell::Cell::new(false) };
 }
 
+/// How many non-restored checkpoint frontiers a finished insert keeps. The
+/// rest are derived again on demand ([`Graph::checkpoint_frontier`]).
+pub(super) const KEPT_CHECKPOINT_FRONTIERS: usize = 4;
+
 /// Every stored record, indexed.
 #[derive(Default)]
 pub(super) struct Graph {
@@ -290,6 +294,15 @@ pub(super) struct Graph {
     /// replays nothing again.
     pub(super) checkpoint_digests:
         Mutex<std::collections::VecDeque<([u8; 32], super::checkpoint::CheckpointDigest)>>,
+    /// The one nested evaluator the last digest left for the next checkpoint
+    /// of its scope to extend (P-SPACE-CHECKPOINTS N6): one copy of the
+    /// covered governance, extended in place instead of replayed. Dropped by
+    /// [`Graph::remove`] and when it goes 60 s without a digest. Keyed by
+    /// operation id, so a compaction does not matter.
+    pub(super) last_digest: Mutex<Option<Box<super::checkpoint::KeptDigest>>>,
+    /// Every non-restored checkpoint frontier derived lazily, so a trim skips
+    /// its scan while no more than [`KEPT_CHECKPOINT_FRONTIERS`] exist.
+    checkpoint_frontiers_derived: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     pub(super) ancestry_walk_visits: std::sync::atomic::AtomicU64,
     /// Every judgment of a record, for tests that bound the work a batch
@@ -322,6 +335,36 @@ pub(super) struct Graph {
     /// Every record and stub those walks visited, for the scale measurements.
     #[cfg(test)]
     pub(super) coverage_walk_visits: std::sync::atomic::AtomicU64,
+    /// The nanoseconds those walks took, for the scale measurements.
+    #[cfg(test)]
+    pub(super) coverage_nanos: std::sync::atomic::AtomicU64,
+    /// The nanoseconds `checkpoints_seen` took, for the scale measurements.
+    #[cfg(test)]
+    pub(super) checkpoints_seen_nanos: std::sync::atomic::AtomicU64,
+    /// The nanoseconds `unresolved_stub` took, and its covered walk and
+    /// judged-from walk parts, for the scale measurements.
+    #[cfg(test)]
+    pub(super) stub_check_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) stub_covered_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) stub_judged_nanos: std::sync::atomic::AtomicU64,
+    /// The nanoseconds every `Ctx::judge` took, all records and every
+    /// re-judgment, for the scale measurements.
+    #[cfg(test)]
+    pub(super) judgment_nanos: std::sync::atomic::AtomicU64,
+    /// The checkpoint, invite and cut-refresh parts of those judgments.
+    #[cfg(test)]
+    pub(super) checkpoint_judgment_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) invite_judgment_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) cut_refresh_nanos: std::sync::atomic::AtomicU64,
+    /// The nanoseconds `Graph::settle` and the checkpoint-frontier trim took.
+    #[cfg(test)]
+    pub(super) settle_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) trim_nanos: std::sync::atomic::AtomicU64,
     /// Every causal-past visit `reaches` made from `checkpoints_seen`, for
     /// the scale measurements.
     #[cfg(test)]
@@ -333,6 +376,16 @@ pub(super) struct Graph {
     /// The nanoseconds those replays took, for the scale measurements.
     #[cfg(test)]
     pub(super) digest_replay_nanos: std::sync::atomic::AtomicU64,
+    /// Every nested evaluator a digest built from scratch, for the scale
+    /// measurements.
+    #[cfg(test)]
+    pub(super) digest_fresh_builds: std::sync::atomic::AtomicU64,
+    /// Every digest that extended the kept evaluator instead of replaying,
+    /// and the records those extensions inserted, for the scale measurements.
+    #[cfg(test)]
+    pub(super) digest_extensions: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) digest_extended_records: std::sync::atomic::AtomicU64,
     pub(super) nodes: Vec<Node>,
     pub(super) by_id: BTreeMap<RoomOperationId, NodeId>,
     pub(super) chains: Vec<Chain>,
@@ -712,6 +765,9 @@ impl Graph {
         for operation_id in operation_ids {
             self.waiting.remove(&operation_id);
         }
+        // A kept digest evaluator holds the records as they were before the
+        // removal; only a fresh replay may answer for them again.
+        self.release_digest_scratch();
     }
 
     /// One node's part of [`Graph::remove`], returning its operation id.
@@ -803,6 +859,10 @@ impl Graph {
         }
         self.namers.remove(&operation_id);
         let record = &mut self.nodes[node];
+        if record.checkpoint_frontier.get().is_some() && !record.restored_checkpoint_frontier {
+            self.checkpoint_frontiers_derived
+                .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
         record.removed = true;
         record.presence = Presence::Waiting(Vec::new());
         record.up = Vec::new();
@@ -820,6 +880,32 @@ impl Graph {
     /// How many slots removed records hold ([`Graph::remove`]).
     pub(super) fn removed_slots(&self) -> usize {
         self.nodes.len() - self.by_id.len()
+    }
+
+    /// Drops the nested evaluator the last digest kept for the next
+    /// checkpoint of its scope, if any. Only [`Graph::remove`] uses this
+    /// unconditional drop; a timed sweep releases only a stale one.
+    pub(super) fn release_digest_scratch(&self) {
+        *self
+            .last_digest
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = None;
+    }
+
+    /// Drops the kept digest evaluator once `now_ms` is
+    /// [`KEPT_DIGEST_IDLE_MS`] past its last use: while checkpoints keep
+    /// arriving it stays, so a cold sync keeps extending it.
+    pub(super) fn release_stale_digest_scratch(&self, now_ms: u64) {
+        let mut kept = self
+            .last_digest
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if kept
+            .as_ref()
+            .is_some_and(|kept| now_ms.saturating_sub(kept.last_used_ms) >= KEPT_DIGEST_IDLE_MS)
+        {
+            *kept = None;
+        }
     }
 
     /// Drops every removed record's slot, with its operation, header and
@@ -1132,9 +1218,38 @@ impl Graph {
     /// Lazily derives a checkpoint's covered frontier. Loading an old stored digest must not
     /// invoke this; the fresh digest computation or the member-count consumer asks on first need.
     pub(super) fn checkpoint_frontier(&self, node: NodeId) -> &Derived {
-        self.nodes[node]
-            .checkpoint_frontier
-            .get_or_init(|| self.derive_frontier(node))
+        self.nodes[node].checkpoint_frontier.get_or_init(|| {
+            self.checkpoint_frontiers_derived
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.derive_frontier(node)
+        })
+    }
+
+    /// Drops every non-restored checkpoint frontier beyond the deepest
+    /// [`KEPT_CHECKPOINT_FRONTIERS`]; readers derive a dropped one again on
+    /// demand. A restored frontier was loaded from the store and is never
+    /// dropped. Called once after a batch judges, never inside a judgment.
+    pub(super) fn trim_checkpoint_frontiers(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.checkpoint_frontiers_derived.load(Relaxed) <= KEPT_CHECKPOINT_FRONTIERS {
+            return;
+        }
+        let mut candidates: Vec<(u32, NodeId)> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| {
+                !record.restored_checkpoint_frontier && record.checkpoint_frontier.get().is_some()
+            })
+            .map(|(node, record)| (record.depth, node))
+            .collect();
+        candidates.sort_unstable();
+        let keep = candidates.len().min(KEPT_CHECKPOINT_FRONTIERS);
+        let drop_count = candidates.len() - keep;
+        for (_, node) in candidates.drain(..drop_count) {
+            let _ = self.nodes[node].checkpoint_frontier.take();
+        }
+        self.checkpoint_frontiers_derived.store(keep, Relaxed);
     }
 
     fn index_member(&mut self, node: NodeId) {
@@ -1575,9 +1690,14 @@ impl Graph {
 
     /// Whether `other` lies in `node`'s causal past in its own scope: the
     /// fallback for a truncated clock that omits `other`'s chain (erratum
-    /// E10), walking only records deeper than `other`: one no deeper never
-    /// rests on it.
+    /// E10). Without a stub it walks only records deeper than `other`: one no
+    /// deeper never rests on it. A stub makes a chain linear by sequence
+    /// below it (P-SPACE-CHECKPOINTS SC4b), so a fork there can sit at any
+    /// depth and the full walk decides.
     pub(super) fn in_past(&self, node: NodeId, other: NodeId) -> bool {
+        if !self.stubs.is_empty() {
+            return self.in_past_through_stubs(node, other);
+        }
         let floor = self.nodes[other].depth;
         if node == other || self.nodes[node].depth <= floor {
             return false;
@@ -1604,8 +1724,33 @@ impl Graph {
         false
     }
 
+    /// The full causal-past walk, for a graph holding a stub: no depth bound,
+    /// since a record below a stub is inside it by its chain sequence alone.
+    fn in_past_through_stubs(&self, node: NodeId, other: NodeId) -> bool {
+        let mut visited = BTreeSet::new();
+        let mut stack = vec![node];
+        while let Some(current) = stack.pop() {
+            #[cfg(test)]
+            self.ancestry_walk_visits
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if current == other && current != node {
+                return true;
+            }
+            if visited.insert(current) {
+                if self
+                    .stub_edges(current)
+                    .any(|stub| self.stub_holds(stub, other))
+                {
+                    return true;
+                }
+                stack.extend(self.walk_edges(current));
+            }
+        }
+        false
+    }
+
     /// Test oracle for [`Graph::in_past`]: the full causal-past walk it ran
-    /// before the depth bound.
+    /// before the depth bound, kept as an independent copy of the fallback.
     #[cfg(test)]
     pub(super) fn in_past_oracle(&self, node: NodeId, other: NodeId) -> bool {
         let mut visited = BTreeSet::new();
@@ -1638,4 +1783,74 @@ fn chain_ref(body: &RoomScopedOperationIdBody) -> Option<ChainRef> {
         device_generation: body.author_device_generation,
     })
     .ok()
+}
+
+#[cfg(test)]
+impl Graph {
+    /// Estimated bytes of this graph's own structures, excluding the signed
+    /// operation bodies every record shares by `Arc`: what a kept digest
+    /// evaluator costs on top of the live graph.
+    pub(super) fn estimated_bytes(&self) -> usize {
+        use std::mem::size_of;
+        fn index_bytes<K>(map: &BTreeMap<K, Vec<NodeId>>) -> usize {
+            map.len() * 48
+                + map
+                    .values()
+                    .map(|nodes| nodes.capacity() * size_of::<NodeId>())
+                    .sum::<usize>()
+        }
+        let mut bytes = size_of::<Self>();
+        for record in &self.nodes {
+            bytes += size_of::<Node>();
+            bytes += record.up.capacity() * size_of::<NodeId>();
+            bytes += record.newest_losses.capacity() * size_of::<NodeId>();
+            bytes += record.self_leaves_seen.capacity() * size_of::<NodeId>();
+            bytes += record.self_denials_seen.capacity() * size_of::<NodeId>();
+            bytes += size_of_val(record.header.writes.as_slice());
+            bytes += size_of_val(record.header.reads.as_slice());
+            bytes += size_of_val(record.header.authority.as_slice());
+            for frontier in [record.frontier.as_ref(), record.checkpoint_frontier.get()]
+                .into_iter()
+                .flatten()
+            {
+                // The frontier's own struct sits inline in the node; only its
+                // maps are heap.
+                bytes += super::derived_frontier_size(frontier)
+                    .1
+                    .saturating_sub(size_of::<Derived>());
+            }
+            if let Some(coverage) = record.coverage.get() {
+                bytes += coverage
+                    .seen
+                    .as_ref()
+                    .map_or(0, |seen| seen.capacity() * size_of::<RoomOperationId>());
+            }
+        }
+        bytes += self.by_id.len() * (size_of::<(RoomOperationId, NodeId)>() + 24);
+        for chain in &self.chains {
+            bytes += size_of::<Chain>() + chain.nodes.capacity() * size_of::<NodeId>();
+        }
+        bytes += self.chain_by_ref.len() * (size_of::<(ChainRef, usize)>() + 24);
+        bytes += index_bytes(&self.waiting)
+            + index_bytes(&self.namers)
+            + index_bytes(&self.offers_by_link)
+            + index_bytes(&self.acceptances_by_offer)
+            + index_bytes(&self.closes_by_offer)
+            + index_bytes(&self.self_losses_by_key)
+            + index_bytes(&self.foreign_denials)
+            + index_bytes(&self.buckets);
+        for stub in self.stubs.values() {
+            bytes += size_of::<Stub>() + stub.newest_losses.capacity() * size_of::<NodeId>();
+        }
+        for frontier in self.seeded_frontiers.values() {
+            bytes += size_of::<Frontier>()
+                + frontier
+                    .maxima
+                    .values()
+                    .map(|maxima| maxima.capacity() * size_of::<RoomOperationId>() + 24)
+                    .sum::<usize>();
+        }
+        bytes += self.seeded_digests.len() * size_of::<CheckpointDigest>();
+        bytes
+    }
 }

@@ -2755,6 +2755,35 @@ mod tests {
         ));
     }
 
+    /// The closure's work limit counts operations: a chain of 40 reads whole
+    /// under a limit of 40 and is refused under 39, although its walk takes
+    /// two steps for each operation.
+    #[test]
+    fn a_closure_work_limit_counts_operations_not_walk_steps() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let account = Account::new(FIRST_MNEMONIC, 1, 1);
+        let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
+        let generation_id = room_scoped_durable::genesis_generation_id(scope_id).unwrap();
+        let mut previous = None;
+        for seq in 1..=40_u64 {
+            let operation = commit_message(&store, &account, seq, previous, seq as u8);
+            previous = Some(operation.unsigned.operation_id);
+        }
+        let heads = store.room_scoped_heads(scope_id, generation_id).unwrap();
+        assert_eq!(
+            store
+                .room_scoped_durable_closure(scope_id, &heads, &[], 40)
+                .unwrap()
+                .len(),
+            40
+        );
+        assert!(matches!(
+            store.room_scoped_durable_closure(scope_id, &heads, &[], 39),
+            Err(room_scoped_durable::RoomScopedDurableStoreError::WorkLimit)
+        ));
+    }
+
     /// `ROOM`'s scope-log heads in `store`.
     fn scope_log_heads(store: &Store) -> Vec<RoomOperationId> {
         let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();

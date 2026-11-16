@@ -27,6 +27,7 @@ use hub_core::{
     ids::{AccountId, DeviceId, IrohEndpointId as CoreEndpointId, RoomChannelId, RoomId},
     room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
     room_scoped_session::ROOM_SCOPED_SESSION_ALPN,
+    video_media::TrackKind,
     wire::AudioCodecProfile,
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
@@ -413,7 +414,8 @@ fn share_settings() -> ShareSettings {
             height: 720,
             fps: 30,
             audio: false,
-            source: hub_core::video_media::StreamSource::SCREEN,
+            source: hub_core::video_media::TrackKind::SCREEN,
+            low: false,
         },
     }
 }
@@ -442,6 +444,9 @@ fn encode(
                 _ = ticks.tick() => {
                     captured += 1;
                     let frame = EncodedVideoFrame {
+                        track: TrackKind::SCREEN,
+                        encoding: 0,
+                        temporal: 0,
                         keyframe,
                         capture_timestamp_us: captured,
                         codec: AudioCodecProfile::H264_ANNEXB,
@@ -697,9 +702,21 @@ async fn fourteen_participants_switch_to_forwarders_and_everyone_hears_a_speaker
         "the call never settled on forwarders"
     );
     let forwarders = call.forwarders_seen_by(&call.accounts[0]);
-    // At the default upload each forwarder feeds ten or twelve: two carry
-    // the twelve others, and one more is headroom.
-    assert_eq!(forwarders.len(), 3, "{forwarders:?}");
+    // The need: the fewest forwarders whose slots, less the largest one's
+    // (the headroom), hold every listener, each reporting what this device's
+    // unmeasured voice upload gives it (ten each, so three).
+    // A claim that crossed another's keeps one surplus forwarder: only a
+    // surplus of more than one retires (`election`'s module doc).
+    let need = (2..joined.len())
+        .find(|count| {
+            let slots = usize::from(voice_links::local_capacity(&call.accounts[0].app, *count));
+            (count - 1) * slots >= joined.len() - count
+        })
+        .expect("some forwarders carry the call");
+    assert!(
+        (need..=need + 1).contains(&forwarders.len()),
+        "need {need}: {forwarders:?}"
+    );
     let listener = joined
         .iter()
         .copied()
@@ -870,7 +887,11 @@ async fn a_listener_watches_another_listeners_share_over_a_share_only_link() {
     let mut watch = viewer
         .app
         .screen_share()
-        .watch(sharer.stream_peer(), VideoDecoders::H264_ANNEXB)
+        .watch(
+            sharer.stream_peer(),
+            TrackKind::SCREEN,
+            VideoDecoders::H264_ANNEXB,
+        )
         .await
         .expect("the viewer watches");
     let first = next_video_frame(&mut watch).await;
@@ -889,7 +910,7 @@ async fn a_listener_watches_another_listeners_share_over_a_share_only_link() {
     sharer
         .app
         .screen_share()
-        .stop()
+        .stop(TrackKind::SCREEN)
         .await
         .expect("the sharer stops");
     assert_eq!(watch_end(&mut watch).await, WatchEnd::StreamEnded);

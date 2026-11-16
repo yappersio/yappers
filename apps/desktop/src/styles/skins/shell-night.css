@@ -220,7 +220,6 @@
  * Route bar (the mockup's `.routebar`)
  * ====================================================================================== */
 .hub-exp-night .hub-scope-shell.hub-part-titlebar {
-  padding-inline-start: 14px;
   background: none;
 }
 
@@ -235,9 +234,6 @@
 }
 
 .hub-exp-night .hub-scope-shell.hub-part-titlebar > .hub-scope-shell.hub-part-brand {
-  gap: var(--hub-space-2);
-  padding-inline-end: 0;
-  margin-inline-end: 0;
   color: var(--hub-text-primary);
 }
 

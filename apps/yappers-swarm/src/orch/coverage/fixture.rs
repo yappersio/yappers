@@ -33,6 +33,8 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
         if base.activity_ms > 150_000 { 12 } else { 10 }
     } else if rank == 35 {
         5
+    } else if rank == 38 {
+        4
     } else if matches!(rank, 32 | 34) {
         3
     } else if rank == 19 && base.activity_ms > 150_000 {
@@ -83,6 +85,17 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
             id: format!("cov{rank:02}-f{index}"),
             requester: plan.accounts[0].id.clone(),
             target: plan.accounts[index].id.clone(),
+            method: "invite".into(),
+            at_ms: None,
+        });
+    }
+    if rank == 38 {
+        // The restored pair, and a second fresh pair whose friend declines.
+        plan.friendships.truncate(1);
+        plan.friendships.push(PlanFriendship {
+            id: "cov38-f2".into(),
+            requester: plan.accounts[2].id.clone(),
+            target: plan.accounts[3].id.clone(),
             method: "invite".into(),
             at_ms: None,
         });
@@ -220,7 +233,7 @@ mod isolation_tests {
         let mut devices = std::collections::BTreeSet::new();
         for rank in (1..=13)
             .chain(16..=27)
-            .chain([30, 31, 32, 33, 34, 35, 36, 37])
+            .chain([30, 31, 32, 33, 34, 35, 36, 37, 38])
         {
             let plan = fixture_plan(&base, rank);
             for device in &plan.devices {
@@ -289,6 +302,23 @@ mod isolation_tests {
             );
             assert_eq!(plan.friendships.len(), 1, "rank {rank}");
         }
+    }
+
+    #[test]
+    fn dm_history_fixture_has_a_restored_pair_and_a_second_fresh_pair() {
+        let base = crate::orch::plan::generate(&crate::config::Config::default());
+        let plan = fixture_plan(&base, 38);
+        assert_eq!(plan.accounts.len(), 4);
+        assert!(
+            plan.accounts
+                .iter()
+                .all(|account| account.devices.len() == 1)
+        );
+        assert_eq!(plan.friendships.len(), 2);
+        assert_eq!(plan.friendships[0].requester, plan.accounts[0].id);
+        assert_eq!(plan.friendships[0].target, plan.accounts[1].id);
+        assert_eq!(plan.friendships[1].requester, plan.accounts[2].id);
+        assert_eq!(plan.friendships[1].target, plan.accounts[3].id);
     }
 
     #[test]

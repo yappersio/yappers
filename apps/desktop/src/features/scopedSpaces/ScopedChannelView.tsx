@@ -28,6 +28,7 @@ import type { OlderStatus } from "../../shared/ui/composite/HubTimeline";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkeleton";
+import { HubStatusStage } from "../../shared/ui/overlay/HubStatusDialog";
 import { id8, TRACE_LATENCY, traceLatency } from "../../shared/trace/latencyTrace";
 import type { PlaceRef } from "../../state/appearance/spaceArtStore";
 import { visiblePendingRows } from "../../state/sendQueue";
@@ -43,6 +44,7 @@ import {
   loadOlderScopedChannelMessages,
   loadScopedChannelMessages,
   noteScopedReader,
+  retryScopedChannelCatchingUp,
 } from "./scopedChannelMessagesQuery";
 import {
   pendingScopedMessage,
@@ -232,7 +234,13 @@ export const ScopedChannelView = memo(function ScopedChannelView({
     requestAnimationFrame(() => traceLatency("row.paint", { newest }));
   }, [newestOperationId]);
   const readOnly = channel.mode === "read_only";
-  useStageComposer(placement === "stage" && phase !== "error");
+  useStageComposer(placement === "stage" && phase !== "error" && phase !== "catchingUp");
+  // SPC-02: while the Space's first exchange is still on its way, the channel reads again every
+  // few seconds in case the invalidation that ends the wait was missed. Stopped with the view.
+  useEffect(() => {
+    if (phase !== "catchingUp") return undefined;
+    return retryScopedChannelCatchingUp(scopedSpaceQueryStore, spaceId, channelId);
+  }, [channelId, phase, spaceId]);
 
   // What was unread when the channel opened decides the divider's place,
   // once, from the first page that arrives.
@@ -402,6 +410,17 @@ export const ScopedChannelView = memo(function ScopedChannelView({
       <div data-scope="space-channel" data-part="messages" className="hub-empty-body hub-has-scope hub-scope-space-channel hub-has-part hub-part-messages">
         {phase === "loading" && <ScopedChannelSkeleton />}
 
+        {phase === "catchingUp" && (
+          <div data-scope="space-channel" data-part="catching-up" className="hub-empty-region hub-has-scope hub-scope-space-channel hub-has-part hub-part-catching-up">
+            <div data-scope="space-status" data-part="screen" className="hub-has-scope hub-scope-space-status hub-has-part hub-part-screen">
+              <h2 data-scope="space-channel" data-part="catching-up-title" data-type="panel-title" className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-catching-up-title">
+                {messages.syncStatus.catchingUpTitle}
+              </h2>
+              <HubStatusStage step={text.catchingUpLine} />
+            </div>
+          </div>
+        )}
+
         {phase === "error" && (
           <HubEmptyState
             kind="error"
@@ -478,7 +497,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
 
       <ScopedRemovedMemberNotice shown={channel.removedMemberMayRead} />
 
-      {phase !== "error" && profilePreview("composer", (
+      {phase !== "error" && phase !== "catchingUp" && profilePreview("composer", (
         <ScopedComposer
           accountId={accountId}
           spaceId={spaceId}
