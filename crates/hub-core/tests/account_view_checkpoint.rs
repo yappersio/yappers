@@ -6,7 +6,7 @@ use hub_core::{
         derive_account_view_id,
     },
     bounded::BoundedVec,
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalWireError, UnknownPart, decode_canonical_body, encode_canonical_body},
     device_sync::SyncHeads,
     document::SyncDocumentDescriptor,
     governance::{
@@ -18,7 +18,7 @@ use hub_core::{
     },
     manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
     view::{ContactView, RelationshipEventProvenance},
-    wire::{ContactState, DocumentKind, WireVersion},
+    wire::{ContactState, DocumentKind, SyncDocumentDescriptorKind, WireVersion},
 };
 
 fn manifest(account_id: AccountId) -> DeviceManifest {
@@ -116,6 +116,36 @@ fn frontier_rejects_foreign_account_document_scope() {
         heads: SyncHeads::new(Vec::new()).unwrap(),
     };
     assert!(frontier.validate_shape(local).is_err());
+}
+
+#[test]
+fn an_unknown_document_kind_with_an_account_body_is_unknown_not_a_document_frontier() {
+    let mut checkpoint = checkpoint_fixture();
+    let account_id = checkpoint.account_id;
+    let body = DocumentIdBody {
+        version: WireVersion::new(),
+        scope_id: derive_scope_id(&ScopeIdBody::account(account_id)).unwrap(),
+        document_kind: DocumentKind::ACCOUNT_CORE,
+        partition: 0,
+        generation: 1,
+    };
+    let document_id = derive_document_id(&body).unwrap();
+    let mut descriptor = SyncDocumentDescriptor::account(body);
+    descriptor.descriptor_kind = SyncDocumentDescriptorKind::from_code(3).unwrap();
+    checkpoint.frontier.documents = AccountDocumentFrontiers::new(vec![AccountDocumentFrontier {
+        document_id,
+        descriptor,
+        revision: 1,
+        heads: SyncHeads::new(Vec::new()).unwrap(),
+    }])
+    .unwrap();
+
+    assert!(matches!(
+        decode_canonical_body::<AccountEvidenceFrontier>(
+            &postcard::to_allocvec(&checkpoint.frontier).unwrap()
+        ),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(3)))
+    ));
 }
 
 #[test]

@@ -912,9 +912,9 @@ open_u16_registry!(
     reserved [3]
 );
 open_u16_registry!(
-    /// account and relationship document descriptor registry. Open: a sibling
-    /// that opens a later document kind is answered `SESSION_ERROR`, not a
-    /// malformed open.
+    /// Account and relationship document descriptor registry. Open: a kind this
+    /// build does not know reads as unknown and is refused, never dispatched as
+    /// one of the known document bodies.
     SyncDocumentDescriptorKind {
         ACCOUNT = 1,
         RELATIONSHIP = 2,
