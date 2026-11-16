@@ -2194,6 +2194,114 @@ async fn a_changed_frame_is_dropped_and_its_relay_left() {
     }
 }
 
+/// A frame whose AAD names a codec this build does not know seals and opens at
+/// its hop, and the viewer drops it instead of playing it: a later codec is
+/// not this build's to decode, and its frames do not end the watch.
+#[tokio::test(start_paused = true)]
+async fn a_frame_whose_aad_names_an_unknown_codec_is_dropped_and_the_watch_goes_on() {
+    let viewer = Node::new(1, relay(WIDE_UPLOAD));
+    let sharer = RawPeer::new(0);
+    let mut to_sharer = connect_raw(&viewer, &sharer);
+
+    let mut watch = viewer
+        .runtime
+        .watch(sharer.peer, TrackKind::SCREEN, both())
+        .await
+        .expect("the watch starts");
+    assert!(matches!(
+        to_sharer.next_control().await,
+        StreamControl::Subscribe { .. }
+    ));
+    let generation = 91;
+    to_sharer
+        .inbox
+        .deliver(info_control(TRACK, stream_info(generation, false)));
+    assert!(matches!(next_event(&mut watch).await, ViewerEvent::Info(_)));
+    to_sharer.inbox.deliver(parent_control(
+        TRACK,
+        StreamParent {
+            generation,
+            parent: None,
+            depth: 1,
+        },
+    ));
+
+    let keys = LinkKeys {
+        local_device: Arc::clone(&sharer.device),
+        local_account_id: sharer.peer.account_id,
+        peer: viewer.carrier_peer(),
+        session_id: to_sharer.end.session,
+        room_id: ROOM,
+        channel_id: CHANNEL,
+    };
+    let (mut sealer, grant) =
+        VideoSealer::new(keys, 1, runtime_time_ms().expect("a clock")).expect("a video key");
+    to_sharer.inbox.deliver_video_key(grant);
+    let signed = |codec: AudioCodecProfile, sequence: u64| {
+        ShareFrame::sign(
+            &sharer.device,
+            (ROOM, CHANNEL),
+            TRACK,
+            generation,
+            0,
+            0,
+            sequence,
+            sequence,
+            EncodedVideoFrame {
+                track: TrackKind::SCREEN,
+                encoding: 0,
+                temporal: 0,
+                keyframe: true,
+                capture_timestamp_us: 1 + sequence,
+                codec,
+                payload: vec![0x44; 100],
+            },
+        )
+        .expect("the sharer signs")
+    };
+
+    let future = AudioCodecProfile::from_code(77).expect("an open codec code");
+    assert!(!future.is_known());
+    to_sharer
+        .send_frame(
+            &sealer
+                .seal(&signed(future, 0), Instant::now())
+                .expect("the AAD of an unknown codec seals"),
+        )
+        .await;
+    sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        viewer
+            .runtime
+            .watch_status(watch.id)
+            .await
+            .expect("the watch runs")
+            .totals
+            .received_frames,
+        0,
+        "an unknown codec never reaches the viewer"
+    );
+    while let Ok(event) = watch.events.try_recv() {
+        assert!(
+            !matches!(event, ViewerEvent::Frame(_) | ViewerEvent::Ended(_)),
+            "an unknown codec plays nothing and ends nothing: {event:?}"
+        );
+    }
+
+    // The announced codec still plays on the same watch: the receiver dropped
+    // one frame, it did not end the call.
+    to_sharer
+        .send_frame(
+            &sealer
+                .seal(&signed(AudioCodecProfile::H264_ANNEXB, 0), Instant::now())
+                .expect("sealed"),
+        )
+        .await;
+    let played = next_frame(&mut watch).await;
+    assert_eq!(played.sequence, 0);
+    assert_eq!(played.codec, AudioCodecProfile::H264_ANNEXB);
+}
+
 #[tokio::test(start_paused = true)]
 async fn privacy_mode_viewers_feed_no_children() {
     let sharer = Node::new(0, relay(5_000_000));
