@@ -27,7 +27,7 @@ use hub_core::{
 
 use super::{
     GovernanceRejectReason, GovernanceVerdict, GovernanceWait,
-    checkpoint::{CheckpointDigest, KEPT_DIGEST_IDLE_MS},
+    checkpoint::{CheckpointDigest, KEPT_DIGEST_IDLE_MS, KeptCoverage},
     member_chains::MemberChains,
     stub::Stub,
     subject::{self, SubjectId},
@@ -300,9 +300,14 @@ pub(super) struct Graph {
     /// [`Graph::remove`] and when it goes 60 s without a digest. Keyed by
     /// operation id, so a compaction does not matter.
     pub(super) last_digest: Mutex<Option<Box<super::checkpoint::KeptDigest>>>,
+    /// Each scope's last measured checkpoint coverage: its covered set as one
+    /// bit per record number, with its per-chain tops, counts and checkpoint
+    /// list. Dropped by [`Graph::remove`] and [`Graph::compact`], whose record
+    /// numbers change; a full walk replaces it.
+    pub(super) kept_coverage: Mutex<BTreeMap<Option<RoomChannelId>, KeptCoverage>>,
     /// Every non-restored checkpoint frontier derived lazily, so a trim skips
     /// its scan while no more than [`KEPT_CHECKPOINT_FRONTIERS`] exist.
-    checkpoint_frontiers_derived: std::sync::atomic::AtomicUsize,
+    pub(super) checkpoint_frontiers_derived: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     pub(super) ancestry_walk_visits: std::sync::atomic::AtomicU64,
     /// Every judgment of a record, for tests that bound the work a batch
@@ -338,6 +343,21 @@ pub(super) struct Graph {
     /// The nanoseconds those walks took, for the scale measurements.
     #[cfg(test)]
     pub(super) coverage_nanos: std::sync::atomic::AtomicU64,
+    /// Every checkpoint coverage measured from the kept set, the records its
+    /// delta walk visited and the nanoseconds it took, for the scale
+    /// measurements.
+    #[cfg(test)]
+    pub(super) incremental_coverage_walks: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) incremental_coverage_visits: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) incremental_coverage_nanos: std::sync::atomic::AtomicU64,
+    /// Every checkpoint frontier built from a kept one, and the nanoseconds
+    /// all frontier builds on the incremental coverage path took.
+    #[cfg(test)]
+    pub(super) incremental_frontier_extensions: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) incremental_frontier_nanos: std::sync::atomic::AtomicU64,
     /// The nanoseconds `checkpoints_seen` took, for the scale measurements.
     #[cfg(test)]
     pub(super) checkpoints_seen_nanos: std::sync::atomic::AtomicU64,
@@ -373,9 +393,30 @@ pub(super) struct Graph {
     /// scale measurements.
     #[cfg(test)]
     pub(super) digest_replays: std::sync::atomic::AtomicU64,
-    /// The nanoseconds those replays took, for the scale measurements.
+    /// The nanoseconds those replays took, and their split for the scale
+    /// measurements: frontier derivation, the nested insert, the nested
+    /// evaluator's own coverage walks, `current_state`, row encoding, the
+    /// state commit, `stubs()` and the stub commit.
     #[cfg(test)]
     pub(super) digest_replay_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) digest_frontier_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) digest_extension_insert_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) digest_replay_insert_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) digest_nested_coverage_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) digest_current_state_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) digest_row_encode_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) digest_state_commit_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) digest_stubs_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) digest_stub_commit_nanos: std::sync::atomic::AtomicU64,
     /// Every nested evaluator a digest built from scratch, for the scale
     /// measurements.
     #[cfg(test)]
@@ -773,6 +814,7 @@ impl Graph {
         // A kept digest evaluator holds the records as they were before the
         // removal; only a fresh replay may answer for them again.
         self.release_digest_scratch();
+        self.release_kept_coverage();
     }
 
     /// One node's part of [`Graph::remove`], returning its operation id.
@@ -898,6 +940,15 @@ impl Graph {
             .unwrap_or_else(|poison| poison.into_inner()) = None;
     }
 
+    /// Drops every scope's kept coverage: its record numbers no longer name
+    /// the records the set held.
+    pub(super) fn release_kept_coverage(&self) {
+        self.kept_coverage
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clear();
+    }
+
     /// Drops the kept digest evaluator once `now_ms` is
     /// [`KEPT_DIGEST_IDLE_MS`] past its last use: while checkpoints keep
     /// arriving it stays, so a cold sync keeps extending it.
@@ -919,6 +970,7 @@ impl Graph {
     /// number's new one, `None` for a slot dropped: what every index outside
     /// the graph renumbers by.
     pub(super) fn compact(&mut self) -> Vec<Option<NodeId>> {
+        self.release_kept_coverage();
         let mut map = Vec::with_capacity(self.nodes.len());
         let mut next = 0;
         for record in &self.nodes {
@@ -1568,7 +1620,7 @@ impl Graph {
 
     /// Walks a present record's causal past in its own scope once and keeps
     /// every chain's maximal operations there.
-    fn derive_frontier(&self, node: NodeId) -> Derived {
+    pub(super) fn derive_frontier(&self, node: NodeId) -> Derived {
         let mut visited = BTreeSet::new();
         let mut stack: Vec<NodeId> = self.walk_edges(node).collect();
         let mut past = Vec::new();
