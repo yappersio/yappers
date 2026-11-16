@@ -232,6 +232,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_GOV_FRONTIERS)?;
     write.open_table(schema::ROOM_SCOPED_GOV_CHAINS)?;
     write.open_table(schema::ROOM_SCOPED_LANE_ANCHORS)?;
+    write.open_table(schema::ROOM_SCOPED_ANCHOR_TIMES)?;
     write.open_table(schema::ROOM_SCOPED_MENTIONS)?;
     write.open_table(schema::ROOM_SCOPED_OP_ROWS)?;
     write.open_table(schema::ROOM_SCOPED_POSTINGS)?;

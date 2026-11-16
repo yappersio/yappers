@@ -145,6 +145,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "restore_rendezvous_grants_sent",
     "room_scoped_admission_objects",
     "room_scoped_admission_scopes",
+    "room_scoped_anchor_times",
     "room_scoped_attachment_refs",
     "room_scoped_backfill_cursors",
     "room_scoped_chain_rows",

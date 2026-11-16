@@ -464,6 +464,7 @@ fn every_logical_table_has_its_own_place() {
     let all = [
         T::ChainPositions,
         T::LaneAnchors,
+        T::AnchorTimes,
         T::Content,
         T::Chains,
         T::HeldChains,

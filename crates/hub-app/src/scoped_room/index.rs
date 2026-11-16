@@ -143,11 +143,11 @@ use hub_room::{
 };
 use hub_store::{
     LANE_CHAIN_KEY_BYTES, RoomScopedIndexDelta, RoomScopedIndexTable, RoomScopedReadMarkerPosition,
-    Store, chain_positions_key, chain_touches_key, content_key, epoch_content_key, fallout_key,
-    fingerprints_key, held_chains_key, index_meta_key, key_grants_key, lane_chain_key, lanes_key,
-    late_unread_key, late_unread_range, loss_snapshots_key, mentions_key, message_ids_key,
-    messages_key, refusals_key, seal_holders_key, seal_recipients_key, timeline_key, touches_key,
-    unread_counters_key,
+    Store, anchor_times_key, anchor_times_value, chain_positions_key, chain_touches_key,
+    content_key, epoch_content_key, fallout_key, fingerprints_key, held_chains_key, index_meta_key,
+    key_grants_key, lane_chain_key, lanes_key, late_unread_key, late_unread_range,
+    loss_snapshots_key, mentions_key, message_ids_key, messages_key, refusals_key,
+    seal_holders_key, seal_recipients_key, timeline_key, touches_key, unread_counters_key,
 };
 
 use super::{
@@ -2381,12 +2381,34 @@ impl<'a> IndexBatch<'a> {
         let desired = accepted
             .then(|| encode_canonical_body(&anchor))
             .transpose()?;
-        if self.rows.get(Table::LaneAnchors, &key)? == desired {
+        let topic = channel_topic(self.room_id, chain.lane.channel_id)?;
+        let time_key = anchor_times_key(
+            topic,
+            operation.unsigned.id_body.created_at_ms,
+            operation.unsigned.operation_id,
+        );
+        let time_value = anchor_times_value(
+            chain.lane_scope,
+            chain.lane.device_id,
+            chain.lane.device_generation,
+            seq,
+        );
+        let anchor_row = self.rows.get(Table::LaneAnchors, &key)?;
+        let time_row = self.rows.get(Table::AnchorTimes, &time_key)?;
+        let time_desired = desired.as_ref().map(|_| time_value.as_slice());
+        if anchor_row.as_deref() == desired.as_deref() && time_row.as_deref() == time_desired {
             return Ok(false);
         }
         match desired {
-            Some(value) => self.rows.put(Table::LaneAnchors, &key, value),
-            None => self.rows.delete(Table::LaneAnchors, &key),
+            Some(value) => {
+                self.rows.put(Table::LaneAnchors, &key, value);
+                self.rows
+                    .put(Table::AnchorTimes, &time_key, time_value.to_vec());
+            }
+            None => {
+                self.rows.delete(Table::LaneAnchors, &key);
+                self.rows.delete(Table::AnchorTimes, &time_key);
+            }
         }
         Ok(true)
     }
@@ -2446,6 +2468,11 @@ impl<'a> IndexBatch<'a> {
             return Ok(false);
         }
         self.rows.delete(Table::LaneAnchors, &key);
+        let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
+        self.rows.delete(
+            Table::AnchorTimes,
+            &anchor_times_key(topic, row.created_at_ms, operation_id),
+        );
         Ok(true)
     }
 
@@ -10572,9 +10599,10 @@ pub(super) fn force_stale_for_test(store: &Store, room_id: RoomId) -> Result<(),
 /// content table, not the fallout queue, the index meta or this device's
 /// own snapshots and refusals.
 #[cfg(test)]
-pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 17] = [
+pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 18] = [
     Table::ChainPositions,
     Table::LaneAnchors,
+    Table::AnchorTimes,
     Table::Content,
     Table::Chains,
     Table::HeldChains,
