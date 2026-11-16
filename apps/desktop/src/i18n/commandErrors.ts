@@ -156,6 +156,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["scoped_ownership_offer_self", "You can't offer the Space to yourself.", "Space'i kendine teklif edemezsin."],
   ["scoped_not_a_group", "This Space is not a group conversation.", "Bu Space bir grup sohbeti değil."],
   ["scoped_no_channel_access", "You cannot access this channel. Ask a Space admin for access.", "Bu kanala erişimin yok. Bir Space yöneticisinden iste."],
+  ["scoped_channel_catching_up", "Still catching up with this Space.", "Bu Space hâlâ eşitleniyor."],
   ["scoped_no_stream_access", "You can't turn on a camera or share here. Ask a Space admin.", "Burada kamera açamaz ya da paylaşım yapamazsın. Bir Space yöneticisine sor."],
   ["scoped_not_found", "That Space item is unavailable. Refresh the Space and choose again.", "Bu Space'te bu öğe artık yok. Space'i yenileyip tekrar seç."],
   ["scoped_space_full", "This Space is full. Ask an admin to make room before joining.", "Bu Space dolu. Bir yöneticiden yer açmasını iste."],

@@ -1198,6 +1198,86 @@ async fn pending_gossip_push_is_forwarded_once_its_dependency_is_admitted() {
     let _ = owner_session.stop().await;
 }
 
+/// SPC-02: the first completed opening exchange of a room is noted once since the process
+/// started, and publishes the Space's channel scope exactly once, so a channel read refused
+/// while the device was catching up reads again. A second exchange of the same room adds
+/// nothing.
+#[tokio::test(start_paused = true)]
+async fn the_first_completed_opening_notes_the_room_and_invalidates_its_channels_once() {
+    let owner = TestAccount::create("spc02-opening-owner").await;
+    let member = TestAccount::create("spc02-opening-member").await;
+    let (room_id, _channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+    let mut invalidations = member.app.subscribe_state_invalidations();
+
+    assert!(
+        !member.app.scoped_room_runtime.room_exchanged(room_id),
+        "no exchange completed before the first session"
+    );
+    let network = MemoryNetwork::new();
+    let (first_member, first_owner) =
+        session_with_owner(&network, &member, &owner, room_id, (60, 61)).await;
+    await_room_exchanged(&member, room_id).await;
+    let _ = first_member.stop().await;
+    let _ = first_owner.stop().await;
+    assert_eq!(
+        channel_invalidations(&mut invalidations, room_id),
+        1,
+        "the first exchange publishes the room's channel scope once"
+    );
+
+    let (second_member, second_owner) =
+        session_with_owner(&network, &member, &owner, room_id, (62, 63)).await;
+    await_room_exchanged(&member, room_id).await;
+    let _ = second_member.stop().await;
+    let _ = second_owner.stop().await;
+    assert_eq!(
+        channel_invalidations(&mut invalidations, room_id),
+        0,
+        "a later exchange in the same room publishes nothing new"
+    );
+}
+
+/// Waits until `account` notes a completed opening exchange of `room_id`, bounded by
+/// [`WAIT_FOR_HARD_BOUND`] of virtual time.
+async fn await_room_exchanged(account: &TestAccount, room_id: RoomId) {
+    let deadline = tokio::time::Instant::now() + WAIT_FOR_HARD_BOUND;
+    while !account.app.scoped_room_runtime.room_exchanged(room_id) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no opening exchange in {room_id:?} completed within {WAIT_FOR_HARD_BOUND:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// How many pending invalidations are exactly `room_id`'s channel scope, draining the receiver.
+/// An admission publishes that scope beside the Space's own, so only the opening's own event
+/// (the one scope alone) counts.
+fn channel_invalidations(
+    invalidations: &mut tokio::sync::broadcast::Receiver<crate::StateInvalidation>,
+    room_id: RoomId,
+) -> usize {
+    let mut count = 0;
+    loop {
+        match invalidations.try_recv() {
+            Ok(event) => {
+                let scopes = event.scopes.as_slice();
+                count += usize::from(
+                    scopes.len() == 1
+                        && matches!(
+                            scopes[0],
+                            crate::StateInvalidationScope::SpaceChannels { room_id: named }
+                                if named == room_id
+                        ),
+                );
+            }
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty) => return count,
+            Err(tokio::sync::broadcast::error::TryRecvError::Closed) => return count,
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
+        }
+    }
+}
+
 /// ADR 0055 plan slice M11c: a Space of 20 members (the owner plus 19), each
 /// on its own session runtime under owner decision 24's default fan-out,
 /// delivers the owner's messages to every member at no more than 1.3

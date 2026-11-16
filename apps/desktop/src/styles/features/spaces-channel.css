@@ -639,6 +639,18 @@
   color: var(--hub-text-tertiary);
 }
 
+/* SPC-02: a member's device still fetching this channel with the Space's members shows the
+ * shared status layout (#184), centred like a Space still syncing: its title, the one quiet
+ * animation and its one line, never the error screen and never a composer. */
+.hub-scope-space-channel.hub-part-catching-up > .hub-scope-space-status.hub-part-screen {
+  inline-size: min(100%, 520px);
+}
+
+.hub-scope-space-channel.hub-part-catching-up-title {
+  margin: 0;
+  color: var(--hub-text-primary);
+}
+
 /* The channel's start (THEME2): the look's small mark beside two short lines -- the welcome, and
  * the start with the encryption note -- the same compact block in every look. It stands on the
  * messages' own columns (0.0.1 test #108): the mark on the avatar column, its lines on the text

@@ -51,6 +51,9 @@ pub(crate) enum ScopedErrorKind {
     AlreadyInCall,
     ClockUnavailable,
     NoChannelAccess,
+    /// SPC-02: this member's device has not finished its first exchange in the Space since it
+    /// started, so a channel it cannot read yet may still arrive.
+    ChannelCatchingUp,
     /// The member may speak in the channel but not turn on a camera or share (no STREAM).
     NoStreamAccess,
     NotFound,
@@ -147,6 +150,7 @@ impl ScopedErrorKind {
             Self::AlreadyInCall => "already_in_call",
             Self::ClockUnavailable => "clock_unavailable",
             Self::NoChannelAccess => "scoped_no_channel_access",
+            Self::ChannelCatchingUp => "scoped_channel_catching_up",
             Self::NoStreamAccess => "scoped_no_stream_access",
             Self::NotFound => "scoped_not_found",
             Self::Rejected => "scoped_rejected",
@@ -1284,6 +1288,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::HeldMessageNotFound { .. } => ScopedErrorKind::NotFound,
         E::AuthorityUnavailable { .. } | E::NotSpaceMember { .. } => ScopedErrorKind::NotMember,
         E::NoChannelAccess { .. } => ScopedErrorKind::NoChannelAccess,
+        E::ChannelCatchingUp { .. } => ScopedErrorKind::ChannelCatchingUp,
         E::RoomLockUnavailable
         | E::AuthorSequenceExhausted
         | E::GrantSequenceExhausted

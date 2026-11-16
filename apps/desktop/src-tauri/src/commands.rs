@@ -2620,6 +2620,7 @@ mod tests {
             ScopedErrorKind::InvalidInput.code(),
             ScopedErrorKind::NotMember.code(),
             ScopedErrorKind::NoChannelAccess.code(),
+            ScopedErrorKind::ChannelCatchingUp.code(),
             ScopedErrorKind::NotFound.code(),
             ScopedErrorKind::Rejected.code(),
             ScopedErrorKind::NetworkUnavailable.code(),

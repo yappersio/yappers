@@ -1495,12 +1495,9 @@ impl ScopedRoomUseCases {
         let local_account_id = self.local_account_id()?;
         let state = governance::state(&self.app, room_id)?;
         if state.channel_access(local_account_id, channel_id).is_none() {
-            return Err(ScopedRoomError::NoChannelAccess {
-                room_id,
-                channel_id,
-                account_id: local_account_id,
-            }
-            .into());
+            return Err(self
+                .channel_refusal(&state, room_id, channel_id, local_account_id)
+                .into());
         }
         super::channel_settings::require_live_channel(&state, channel_id)?;
         let participants = self
@@ -2226,25 +2223,45 @@ impl ScopedRoomUseCases {
             .channel_lane_basis(channel_id, local_account_id)
             .is_none()
         {
-            return Err(ScopedRoomError::NoChannelAccess {
-                room_id,
-                channel_id,
-                account_id: local_account_id,
-            }
-            .into());
+            return Err(self
+                .channel_refusal(&state, room_id, channel_id, local_account_id)
+                .into());
         }
         super::channel_settings::require_live_channel(&state, channel_id)?;
         // `channel_lane_basis` just confirmed access, so a history always
         // resolves too (`GovernanceState::channel_history`'s own contract).
-        let history = state.channel_history(local_account_id, channel_id).ok_or(
+        let history = state
+            .channel_history(local_account_id, channel_id)
+            .ok_or_else(|| self.channel_refusal(&state, room_id, channel_id, local_account_id))?;
+        index::ensure_index_ready(&self.app, room_id)?;
+        Ok((local_account_id, state, history))
+    }
+
+    /// SPC-02: the refusal a channel read gives when `channel_id` has no basis for `account_id`.
+    /// A member whose device has not completed its first opening exchange in `room_id` since
+    /// this process started may still be waiting for the channel's scope and the member's own
+    /// grant, so the channel may arrive: that is [`ScopedRoomError::ChannelCatchingUp`], not a
+    /// denial. Once one exchange completed in the room, or for a non-member, the refusal is
+    /// [`ScopedRoomError::NoChannelAccess`] as before.
+    fn channel_refusal(
+        &self,
+        state: &GovernanceState,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        account_id: AccountId,
+    ) -> ScopedRoomError {
+        if state.is_member(account_id) && !self.app.scoped_room_runtime.room_exchanged(room_id) {
+            ScopedRoomError::ChannelCatchingUp {
+                room_id,
+                channel_id,
+            }
+        } else {
             ScopedRoomError::NoChannelAccess {
                 room_id,
                 channel_id,
-                account_id: local_account_id,
-            },
-        )?;
-        index::ensure_index_ready(&self.app, room_id)?;
-        Ok((local_account_id, state, history))
+                account_id,
+            }
+        }
     }
 
     /// One newest-first page of at most `limit` messages strictly before
