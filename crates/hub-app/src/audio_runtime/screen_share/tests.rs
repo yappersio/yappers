@@ -1217,6 +1217,75 @@ async fn an_encoding_switch_resets_the_viewers_origin_window_and_reorder_state()
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_low_camera_viewer_moves_to_main_when_the_publisher_withdraws_low() {
+    let publisher = Node::new(0, relay(WIDE_UPLOAD));
+    let viewer = Node::new(1, relay(WIDE_UPLOAD));
+    connect(&publisher, &viewer);
+    let share = publisher
+        .runtime
+        .start(camera_settings(true))
+        .await
+        .expect("the camera starts");
+    let _events = share.events;
+    let mut watch = viewer.watch_track(&publisher, TrackKind::CAMERA).await;
+    assert!(matches!(next_event(&mut watch).await, ViewerEvent::Info(_)));
+    until_state(&publisher, |state| {
+        state
+            .live
+            .get(&TrackKind::CAMERA)
+            .is_some_and(|live| live.viewers.len() == 1)
+    })
+    .await;
+
+    // The viewer watches the low encoding.
+    viewer.end_to(&publisher).deliver(camera_subscribe(1));
+    catching_up(&mut watch).await;
+    push_camera_frames(&publisher, 1, 0, 1, 0x22, |_| true).await;
+    assert_eq!(next_frame(&mut watch).await.payload, vec![0x22; 1_000]);
+
+    // The publisher withdraws the low encoding within the same generation.
+    publisher
+        .runtime
+        .update_share(TrackKind::CAMERA, share.generation, camera_settings(false))
+        .await
+        .expect("the camera keeps sharing");
+    until_state(&viewer, |state| {
+        state
+            .streams
+            .get(&(publisher.peer, TrackKind::CAMERA))
+            .is_some_and(|info| {
+                info.encodings
+                    .as_slice()
+                    .iter()
+                    .all(|encoding| encoding.id == 0)
+            })
+    })
+    .await;
+    assert!(
+        viewer
+            .end_to(&publisher)
+            .sent_controls()
+            .iter()
+            .any(|control| matches!(
+                control,
+                StreamControl::Subscribe { request, .. }
+                    if request.encoding == Some(0)
+            )),
+        "the viewer asks for main again instead of ending its watch"
+    );
+
+    // Main frames reach the viewer, whose watch never ended.
+    tokio::join!(
+        push_camera_frames(&publisher, 0, 100, 60, 0x11, |sequence| {
+            sequence.is_multiple_of(15)
+        }),
+        async {
+            assert_eq!(next_frame(&mut watch).await.payload, vec![0x11; 1_000]);
+        }
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_low_camera_viewer_relays_low_frames_and_never_main() {
     let publisher = Node::new(0, relay(300_000));
     let low_viewer = Node::new(1, relay(WIDE_UPLOAD));

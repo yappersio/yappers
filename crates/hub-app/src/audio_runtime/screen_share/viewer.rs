@@ -804,9 +804,7 @@ impl ShareHub {
             .map(|encoding| (encoding.id, encoding.codec))
             .collect::<BTreeMap<_, _>>();
         let mut other = None;
-        let end = if !hash.contains_key(&viewer.encoding) {
-            Some(WatchEnd::Unavailable)
-        } else if viewer
+        let end = if viewer
             .generation()
             .is_some_and(|generation| generation != info.generation)
         {
@@ -819,8 +817,10 @@ impl ShareHub {
             .get(&viewer.encoding)
             .is_some_and(|codec| viewer.decoders.decodes(*codec))
         {
-            // The encoding watched is undecodable now, but another may not
-            // be: a newer codec can sit on the main encoding later.
+            // The watched encoding went away or is undecodable now, but
+            // another may not be: a publisher that withdraws its low encoding
+            // is the case, and a newer codec can sit on the main encoding
+            // later. Move to the lowest id this build decodes and ask again.
             match hash
                 .iter()
                 .find(|(_, codec)| viewer.decoders.decodes(**codec))
