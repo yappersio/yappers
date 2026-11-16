@@ -1,6 +1,6 @@
 // Title strip parts (design-system 9.4) that are not regions of their own:
-// the brand node (the nav drawer's toggle below 900 px, then the `Wordmark`
-// slot, which is the Home link in the layouts that ask for it), the search
+// the brand node (the nav drawer's toggle below 900 px, then the bird mark,
+// which is the Home link in the layouts that ask for it), the search
 // icon button, which opens the command palette (its shortcut lives in the tooltip), and the
 // details toggle, in one place on every page (0.0.1 test #35, #138). The
 // system navigation, switcher, status and window controls are their own
@@ -13,7 +13,7 @@ import { Link, useLocation } from "react-router";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { SyncStatusLogo } from "../../features/sync/SyncStatusLogo";
-import { useDecor } from "../../shared/theme/decorSlots";
+import { BrandBird, HEADER_MARK_PX } from "../../shared/ui/brand/BrandBird";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { toggleCommandPalette } from "../command/CommandSurface";
@@ -22,8 +22,10 @@ import { SHORTCUT_TABLE, shortcutKeyNames } from "./shortcuts";
 import { useShellDrawer, useShellMetrics } from "./RegionSlots";
 
 /**
- * The brand node. With `homeFor` (the account), the Wordmark is the Home
- * link; the drawer toggle stays a sibling button, never inside the link.
+ * The brand node: the look's bird alone, in the title bar's shared control box
+ * (`titlebar-hit.css`), with no product name beside it. With `homeFor` (the
+ * account), the mark is the Home link; the drawer toggle stays a sibling
+ * button, never inside the link.
  */
 export function Brand({ homeFor = null, accountId = null }: {
   homeFor?: string | null;
@@ -31,13 +33,13 @@ export function Brand({ homeFor = null, accountId = null }: {
 }) {
   const { messages } = useI18n();
   const { pathname } = useLocation();
-  const Wordmark = useDecor("Wordmark");
   const drawer = useShellDrawer();
   const { drawer: drawerMode } = useShellMetrics();
   const home = productRoutePaths.home;
-  const wordmark = homeFor === null ? (
-    <span data-scope="shell" data-part="wordmark" className="hub-has-scope hub-scope-shell hub-has-part hub-part-wordmark">
-      <Wordmark size="md" />
+  const mark = homeFor === null ? (
+    <span role="img" aria-label={messages.common.appName} data-scope="shell" data-part="home-mark"
+      className="hub-has-scope hub-scope-shell hub-has-part hub-part-home-mark">
+      <BrandBird size={HEADER_MARK_PX} />
     </span>
   ) : (
     <Link
@@ -46,11 +48,11 @@ export function Brand({ homeFor = null, accountId = null }: {
       aria-label={messages.shell.routes.home}
       aria-current={pathname === home ? "page" : undefined}
       data-scope="shell"
-      data-part="wordmark"
+      data-part="home-mark"
       data-link=""
-      data-route-focus-fallback="" className="hub-has-scope hub-scope-shell hub-has-part hub-part-wordmark"
+      data-route-focus-fallback="" className="hub-has-scope hub-scope-shell hub-has-part hub-part-home-mark"
     >
-      <Wordmark size="md" />
+      <BrandBird size={HEADER_MARK_PX} />
     </Link>
   );
   return (
@@ -67,7 +69,7 @@ export function Brand({ homeFor = null, accountId = null }: {
           onClick={() => drawer.setOpen(!drawer.open)}
         />
       )}
-      {accountId === null ? wordmark : <SyncStatusLogo accountId={accountId}>{wordmark}</SyncStatusLogo>}
+      {accountId === null ? mark : <SyncStatusLogo accountId={accountId}>{mark}</SyncStatusLogo>}
     </div>
   );
 }

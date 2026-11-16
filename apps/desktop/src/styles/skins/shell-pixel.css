@@ -211,7 +211,8 @@
 .hub-exp-pixel [data-layout="pixel"] > .hub-scope-shell.hub-part-titlebar {
   position: relative;
   height: var(--hub-layout-chrome-h);
-  padding: 0;
+  padding-block: 0;
+  padding-inline-end: 0;
   overflow: hidden;
   color: var(--hub-text-on-chrome);
   user-select: none;
@@ -285,31 +286,15 @@
   image-rendering: pixelated;
 }
 
-/* The home dome: the wordmark as the Home link, its sign on the ground, inset from the window's
- * edge so the sign never meets it (0.0.1 test #36). */
+/* The header's mark stands in the shared control box (titlebar-hit.css), raised over the
+ * street scene. */
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-brand {
   z-index: var(--hub-layer-local-raised);
-  display: flex;
-  gap: 0;
-  width: 64px;
-  height: var(--hub-layout-chrome-h);
-  margin-inline-start: var(--hub-space-3);
-  padding: 0;
   position: relative;
 }
 
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-wordmark {
-  position: relative;
-  display: block;
-  width: 64px;
-  height: 100%;
-  border-radius: 0;
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-home-mark {
   color: var(--pixel-cream);
-}
-
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-wordmark .hub-scope-wordmark.hub-part-root {
-  position: absolute;
-  inset: 0;
 }
 
 .hub-exp-pixel .hub-scope-wordmark.hub-part-root {
@@ -317,69 +302,10 @@
   align-items: flex-end;
 }
 
-.hub-exp-pixel .hub-scope-wordmark.hub-part-sign {
-  display: none;
-}
-
-/* The bird flies on the bar's control line, the centre of the dock plate, the search and the
- * drawer toggle (#36, #90). */
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-wordmark.hub-part-mark {
-  position: absolute;
-  left: 50%;
-  top: var(--pixel-bar-line);
-  transform: translate(-50%, -50%);
-  transition: transform var(--hub-motion-micro) steps(2, jump-end);
-}
-
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-wordmark.hub-part-mark .hub-scope-pixel-sprite {
-  filter: drop-shadow(var(--hub-px) 0 0 var(--pixel-sprite-drop));
-}
-
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-wordmark:hover .hub-part-mark {
-  transform: translate(-50%, calc(-50% - var(--hub-px)));
-}
-
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-wordmark.hub-part-sign {
-  position: absolute;
-  left: 50%;
-  bottom: 5px;
-  display: flex;
-  align-items: center;
-  height: 16px;
-  padding: 0 5px;
-  transform: translateX(-50%);
-  color: var(--pixel-cream);
-  font: var(--hub-type-brand);
-  font-stretch: var(--hub-type-brand-stretch);
-  letter-spacing: var(--hub-type-brand-tracking);
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-wordmark[aria-current="page"] .hub-part-sign {
-  --_nc: var(--pixel-cream);
-  color: var(--pixel-plate-ink);
-  background: var(--_nc);
-  box-shadow:
-    var(--hub-shadow-skins-shell-pixel-1);
-}
-
-/* Below 900 px the drawer toggle stands at the bar's start, on the control line, and the dome
- * steps aside for it. */
+/* Below 900 px the drawer toggle stands before the mark, on the same centre line. */
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-brand [data-shell-part="drawer-toggle"] {
-  position: absolute;
-  top: var(--hub-space-4);
-  left: 0;
-  inline-size: var(--hub-control-md);
-  block-size: var(--hub-control-md);
-  z-index: var(--hub-layer-local-raised);
   border-radius: 0;
   color: var(--hub-text-on-chrome);
-}
-
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-brand:has([data-shell-part="drawer-toggle"]) .hub-part-wordmark {
-  margin-inline-start: var(--hub-space-8);
-  width: 40px;
 }
 
 /* The personal dock (the system navigation): its keys on a cream plate. */
@@ -1671,8 +1597,7 @@
   }
 
   .hub-exp-pixel [data-layout="pixel"] [data-presentation="dock"]
-    .hub-scope-switcher.hub-part-label,
-  .hub-exp-pixel [data-layout="pixel"] .hub-scope-wordmark.hub-part-sign {
+    .hub-scope-switcher.hub-part-label {
     color: CanvasText;
   }
 
@@ -1745,7 +1670,8 @@
   background: var(--hub-accent);
 }
 
-.hub-exp-pixel .hub-part-header-nav {
+/* Every control of the bar, the mark included, sits on its control line, not the street's. */
+.hub-exp-pixel :is(.hub-part-header-nav, .hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-brand) {
   align-self: flex-start;
   margin-block-start: var(--hub-space-4);
 }
@@ -1754,11 +1680,6 @@
   block-size: var(--hub-control-md);
   margin-block-start: var(--hub-space-4);
 }
-.hub-exp-pixel [data-layout="pixel"]
-  .hub-scope-shell.hub-part-brand:has([data-shell-part="drawer-toggle"]) {
-  inline-size: calc(var(--hub-space-8) + var(--hub-space-10));
-}
-
 .hub-exp-pixel .hub-scope-switcher [data-switcher-item] > .hub-part-badge {
   position: absolute;
   inset: var(--hub-space-0-5) var(--hub-space-0-5) auto auto;
