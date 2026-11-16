@@ -83,6 +83,8 @@ pub struct MailboxPollRuntimeSnapshot {
     pub trigger: MailboxPollTrigger,
     /// Actual observation, without inferred recipient persistence.
     pub outcome: MailboxPollRuntimeOutcome,
+    /// When the last opportunity finished, in Unix milliseconds; zero before one did.
+    pub last_checked_at_ms: u64,
 }
 
 /// Account-owned current fetch worker, sharing the existing endpoint and inbox.
@@ -170,6 +172,12 @@ impl MailboxPollRuntime {
     /// Settings/lifecycle observer; no caller can reset the active opportunity budget.
     pub fn subscribe(&self) -> watch::Receiver<Option<MailboxPollRuntimeSnapshot>> {
         self.handle.1.clone()
+    }
+
+    /// The latest opportunity, without waiting for a change.
+    #[must_use]
+    pub fn snapshot(&self) -> Option<MailboxPollRuntimeSnapshot> {
+        *self.handle.1.borrow()
     }
     /// Existing runtime completion edge, without replaying transport authority.
     pub fn subscribe_completions(&self) -> broadcast::Receiver<MailboxPollRuntimeSnapshot> {

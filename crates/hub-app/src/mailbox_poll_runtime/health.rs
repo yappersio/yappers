@@ -89,12 +89,14 @@ mod tests {
                     }),
                     ..MailboxPollReport::default()
                 }),
+                last_checked_at_ms: 0,
             }));
             assert_eq!(handle.delivery_health(&providers), expected);
         }
         updates.send_replace(Some(MailboxPollRuntimeSnapshot {
             trigger: MailboxPollTrigger::Manual,
             outcome: MailboxPollRuntimeOutcome::Running,
+            last_checked_at_ms: 0,
         }));
         assert_eq!(handle.delivery_health(&providers), DeliveryHealth::Unknown);
         drop(receiver);
@@ -120,6 +122,7 @@ mod tests {
                 connected_store_ids: [Some(current), None],
                 ..MailboxPollReport::default()
             }),
+            last_checked_at_ms: 0,
         }));
         let handle = MailboxPollHandle(commands, snapshots);
         assert_eq!(handle.delivery_health(&[current]), DeliveryHealth::Healthy);

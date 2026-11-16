@@ -20,6 +20,7 @@ import { buildPreviewWorld } from "./scenarios.mjs";
 import { createSalvageBackend } from "./salvage-backend.mjs";
 import { createScopedBackend } from "./scoped-backend.mjs";
 import { installScreenShareFakes } from "./screen-share-page.mjs";
+import { createSyncStatusBackend } from "./sync-status-backend.mjs";
 
 /** How often the speaking set moves on: well under the backend's ten times a second. */
 const SPEAKING_TICK_MS = 650;
@@ -106,6 +107,10 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
   const pairing = createPairingBackend();
   const pendingSends = createPendingSendsBackend();
   const salvage = createSalvageBackend(world);
+  const syncStatus = createSyncStatusBackend({
+    emit: host.emit,
+    state: new URLSearchParams(window.location.search).get("syncState") ?? "idle",
+  });
   if (world.salvage?.autoOffer === true) {
     window.localStorage.setItem("hub.recovery.offer.v1", "pending");
   }
@@ -158,6 +163,7 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
     if (startupError !== null && (command === "get_app_snapshot" || command === "app_password_status")) {
       throw { code: startupError };
     }
+    if (command === "sync_status") return syncStatus.status();
     if (pendingSends.handles(command)) return pendingSends.invoke(command,args);
     if (salvage.handles(command)) return salvage.invoke(command, args);
     if (world.delayMs > 0 && !isInstant(command)) {
@@ -210,6 +216,6 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
   }
   // For poking at the preview from the devtools console, and for a
   // scenario's steps to pick a pairing script before starting one.
-  window.__HUB_PREVIEW__ = { scenario, backend: scoped, pairing, appLock, deadhand, restore, salvage };
+  window.__HUB_PREVIEW__ = { scenario, backend: scoped, pairing, appLock, deadhand, restore, salvage, syncStatus };
   return { defaultRoute: world.defaultRoute };
 }

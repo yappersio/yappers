@@ -674,6 +674,14 @@ impl DesktopNetwork {
         }
     }
 
+    /// The mailbox's latest receive opportunity, content-free.
+    pub fn mailbox_poll_snapshot(&self) -> Option<hub_app::MailboxPollRuntimeSnapshot> {
+        match self.owner.as_ref() {
+            Some(DesktopNetworkOwner::Full(supervisor)) => supervisor.mailbox_poll_snapshot(),
+            _ => None,
+        }
+    }
+
     /// R-STORE-8: the optional subsystems the running full network runs
     /// without; empty without one.
     pub fn degraded_subsystems(&self) -> Vec<hub_app::AccountNetworkDegradation> {
