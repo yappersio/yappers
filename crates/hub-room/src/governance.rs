@@ -273,7 +273,7 @@ mod cuts;
 mod graph;
 
 #[cfg(test)]
-pub(crate) use checkpoint::without_digest_cross_check;
+pub(crate) use checkpoint::{without_digest_cross_check, without_stub_cross_check};
 
 /// Test-only: runs `run` with every loss keeping its whole frontier (see
 /// `graph::Graph::derive_reduced_frontier`).

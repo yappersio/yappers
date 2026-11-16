@@ -41,6 +41,7 @@ mod account_backup;
 mod account_backup_adoption;
 mod account_backup_friends;
 mod contact_last_known_names;
+mod restored_ignores;
 pub use account_backup_friends::PendingBackupFriend;
 mod canonical_value;
 pub mod dm_history_share;

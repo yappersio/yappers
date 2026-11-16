@@ -29,6 +29,25 @@ pub(crate) fn place_in_background(window: &mut WindowConfig) {
     window.y = Some(OFFSCREEN);
 }
 
+/// BKP-03: set by the runtime harness to one directory for every client of a run; the clients
+/// publish and look up short codes and restore locators there instead of a pkarr relay, which
+/// local-only mode never reaches.
+const REGISTRY_ENV: &str = "HUB_E2E_REGISTRY_DIR";
+
+/// Points `app`'s short codes and restore locators at the harness's shared directory, when the
+/// harness set one.
+pub(crate) fn install_registry(app: &hub_app::HubApp) {
+    let Some(directory) = std::env::var_os(REGISTRY_ENV) else {
+        return;
+    };
+    match hub_net::short_code_registry::file::FileShortCodeRegistry::new(directory) {
+        Ok(registry) => app
+            .short_codes()
+            .use_registry(std::sync::Arc::new(registry)),
+        Err(error) => tracing::warn!(%error, "runtime-e2e: the shared registry is unavailable"),
+    }
+}
+
 /// The path the next backup export/import/stage command answers for its native dialog, set by
 /// the runtime harness over CDP. One path is consumed per command, so a run can import several
 /// files without a dialog ever opening; a product build does not compile this module.

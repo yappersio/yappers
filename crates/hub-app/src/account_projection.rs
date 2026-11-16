@@ -378,6 +378,41 @@ impl HubApp {
             contacts,
             self.store().account_blocks(account_id)?.into_keys(),
         );
+        // BKP-03: an ignore a restored backup carried stays in force without its old request:
+        // the account lists ignored, and its new request inside the ignore's cooldown is filed
+        // with it (the friend re-sync then ignores that request itself).
+        let now = self
+            .message_clock()
+            .now_ms(hub_core::time::unix_now_ms_saturating());
+        for (peer, ignored_at) in self.store().restored_ignores(account_id)? {
+            match contacts.get_mut(&peer) {
+                Some(contact) => {
+                    if contact.can_ignore
+                        && now
+                            < ignored_at.saturating_add(
+                                hub_viewbase::relationship_projection::IGNORE_COOLDOWN_MS,
+                            )
+                    {
+                        contact.state = AccountContactState::Ignored;
+                        contact.can_ignore = false;
+                    }
+                }
+                None => {
+                    contacts.insert(
+                        peer,
+                        AccountContact {
+                            account_id: peer,
+                            state: AccountContactState::Ignored,
+                            request_id: None,
+                            profile: last_known.remove(&peer),
+                            can_accept: false,
+                            can_ignore: false,
+                            can_block: true,
+                        },
+                    );
+                }
+            }
+        }
         for pending in self.store().pending_backup_friends(
             account_id,
             None,
@@ -408,8 +443,8 @@ impl HubApp {
                 );
             }
         }
-        // #181: a name kept for someone no longer a friend -- removed, blocked, declined --
-        // goes with the friendship.
+        // #181: a name kept for someone no longer a friend -- removed, blocked -- goes with
+        // the friendship; an ignored account keeps it for its row (BKP-03).
         let gone = named
             .into_iter()
             .filter(|peer| {
@@ -419,6 +454,7 @@ impl HubApp {
                         AccountContactState::Accepted
                             | AccountContactState::Restoring
                             | AccountContactState::Pending
+                            | AccountContactState::Ignored
                     )
                 })
             })

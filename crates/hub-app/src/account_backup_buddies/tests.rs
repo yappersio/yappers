@@ -637,6 +637,7 @@ async fn an_offer_waits_for_the_holders_work_permits() {
     bounded(mailbox.close()).await;
 }
 
+mod blocks;
 mod merge;
 mod removal_cutoffs;
 mod restore;

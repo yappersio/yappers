@@ -39,6 +39,8 @@ mod backup;
 mod history;
 mod scan;
 mod worker;
+#[cfg(test)]
+pub(crate) use backup::settle_restored_ignores;
 pub(crate) use history::adopt_history;
 use scan::{crossed_request, unanswered_request};
 use worker::run_check;

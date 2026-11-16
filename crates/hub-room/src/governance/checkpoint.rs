@@ -213,7 +213,47 @@ pub(super) fn restored_boundary_matches(
         && covered_frontier_matches(graph, node)
 }
 
+/// The lowest-id stub a checkpoint's judgment rests on, from the kept
+/// [`Coverage`] its due check already measured: no walk is repeated per
+/// judgment. A graph with no stubs answers at once; a coverage taken from a
+/// restored boundary (or a record no checkpoint coverage covers) falls back
+/// to the full walk, which stays as the test oracle.
 pub(super) fn unresolved_stub(graph: &Graph, node: NodeId) -> Option<RoomOperationId> {
+    #[cfg(test)]
+    let started = std::time::Instant::now();
+    if graph.stubs.is_empty() {
+        return None;
+    }
+    let kept = graph.nodes[node]
+        .coverage
+        .get()
+        .and_then(|coverage| match coverage.stub {
+            CoverageStub::Known(stub) => Some(stub),
+            CoverageStub::Unknown => None,
+        });
+    let answer = match kept {
+        Some(stub) => stub,
+        None => unresolved_stub_walk(graph, node),
+    };
+    #[cfg(test)]
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        if kept.is_some() && cross_check_unresolved_stubs() {
+            assert_eq!(
+                answer,
+                unresolved_stub_walk(graph, node),
+                "the kept unresolved-stub answer differs for {node}"
+            );
+        }
+        graph
+            .stub_check_nanos
+            .fetch_add(started.elapsed().as_nanos() as u64, Relaxed);
+    }
+    answer
+}
+
+/// The full covered-past and judged-set walks, kept as the oracle.
+fn unresolved_stub_walk(graph: &Graph, node: NodeId) -> Option<RoomOperationId> {
     #[cfg(test)]
     let started = std::time::Instant::now();
     let (nodes, ids) = covered_with_stubs(graph, &[node], false);
@@ -230,9 +270,6 @@ pub(super) fn unresolved_stub(graph: &Graph, node: NodeId) -> Option<RoomOperati
             started.elapsed().saturating_sub(covered).as_nanos() as u64,
             Relaxed,
         );
-        graph
-            .stub_check_nanos
-            .fetch_add(started.elapsed().as_nanos() as u64, Relaxed);
     }
     judged_ids.into_iter().next()
 }
@@ -283,6 +320,7 @@ fn at_heads(graph: &Graph, scope: RoomScopeIdBody, heads: &[NodeId]) -> Checkpoi
         chains,
         root,
         seen: None,
+        stub: CoverageStub::Unknown,
     };
     if let Some(digest) = cached_digest(graph, coverage.root) {
         return digest;
@@ -372,6 +410,36 @@ pub(super) struct Coverage {
     /// ascending; `None` when the walk met a stub or the counts came from a
     /// restored boundary: then the pairwise walk decides.
     pub(super) seen: Option<Vec<RoomOperationId>>,
+    /// The lowest-id stub the recorded judgment rests on.
+    pub(super) stub: CoverageStub,
+}
+
+/// Whether [`Coverage`] measured the stub its judgment rests on.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum CoverageStub {
+    /// The counts came from a restored boundary, measured without a walk.
+    Unknown,
+    /// The walk ran; its answer, none when it met no stub.
+    Known(Option<RoomOperationId>),
+}
+
+/// The lowest-id stub among the same-scope stubs the covered walk met and
+/// the ones its covered records reach in any scope (see
+/// [`super::graph::Graph`]'s fixed per-record answer).
+fn covered_stub(
+    graph: &Graph,
+    covered: &BTreeSet<NodeId>,
+    covered_stubs: &BTreeSet<RoomOperationId>,
+) -> Option<RoomOperationId> {
+    let mut least = covered_stubs.iter().next().copied();
+    for node in covered {
+        if let Some(stub) = graph.stub_reach.get(&graph.nodes[*node].id())
+            && least.is_none_or(|current| *stub < current)
+        {
+            least = Some(*stub);
+        }
+    }
+    least
 }
 
 /// Measures `node`'s own causal past and the checkpoints in it.
@@ -403,6 +471,11 @@ fn measure_coverage(graph: &Graph, node: NodeId) -> Coverage {
         seen.sort_unstable();
         seen
     });
+    let stub = CoverageStub::Known(if graph.stubs.is_empty() {
+        None
+    } else {
+        covered_stub(graph, &covered, &stubs)
+    });
     #[cfg(test)]
     graph.coverage_nanos.fetch_add(
         started.elapsed().as_nanos() as u64,
@@ -414,6 +487,7 @@ fn measure_coverage(graph: &Graph, node: NodeId) -> Coverage {
         chains,
         root,
         seen,
+        stub,
     }
 }
 
@@ -438,6 +512,7 @@ pub(super) fn coverage_of(
             chains: digest.covered_chains,
             root: digest.covered_root,
             seen: None,
+            stub: CoverageStub::Unknown,
         }
     } else {
         measure_coverage(graph, node)
@@ -772,6 +847,7 @@ fn digest_fresh(
         chains,
         root,
         seen: None,
+        stub: CoverageStub::Unknown,
     };
     replay(graph, scope, covered, covered_stubs, &coverage).1
 }
@@ -820,11 +896,21 @@ thread_local! {
     /// scale measurement turns it off.
     static CROSS_CHECK_EXTENDED_DIGESTS: std::cell::Cell<bool> =
         const { std::cell::Cell::new(true) };
+    /// Test-only: every unresolved-stub answer read from a kept `Coverage` is
+    /// also walked again and compared. On by default; the scale measurement
+    /// turns it off.
+    static CROSS_CHECK_UNRESOLVED_STUBS: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(true) };
 }
 
 #[cfg(test)]
 fn cross_check_extended_digests() -> bool {
     CROSS_CHECK_EXTENDED_DIGESTS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn cross_check_unresolved_stubs() -> bool {
+    CROSS_CHECK_UNRESOLVED_STUBS.with(std::cell::Cell::get)
 }
 
 /// Test-only guard that restores the extended-digest cross-check on drop.
@@ -843,6 +929,30 @@ impl Drop for DigestCrossCheckGuard {
 #[cfg(test)]
 pub(crate) fn without_digest_cross_check() -> DigestCrossCheckGuard {
     CROSS_CHECK_EXTENDED_DIGESTS.with(|flag| DigestCrossCheckGuard(flag.replace(false)))
+}
+
+/// Test-only guard that restores the unresolved-stub cross-check on drop.
+#[cfg(test)]
+pub(crate) struct StubCrossCheckGuard(bool);
+
+#[cfg(test)]
+impl Drop for StubCrossCheckGuard {
+    fn drop(&mut self) {
+        CROSS_CHECK_UNRESOLVED_STUBS.with(|flag| flag.set(self.0));
+    }
+}
+
+/// Test-only: turns the unresolved-stub cross-check off while the guard
+/// lives.
+#[cfg(test)]
+pub(crate) fn without_stub_cross_check() -> StubCrossCheckGuard {
+    CROSS_CHECK_UNRESOLVED_STUBS.with(|flag| StubCrossCheckGuard(flag.replace(false)))
+}
+
+/// Test-only: the full-walk oracle for [`unresolved_stub`].
+#[cfg(test)]
+pub(super) fn unresolved_stub_oracle(graph: &Graph, node: NodeId) -> Option<RoomOperationId> {
+    unresolved_stub_walk(graph, node)
 }
 
 /// A list's entry count and root.
@@ -1151,6 +1261,42 @@ impl GovernanceEvaluator {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .is_some()
+    }
+
+    /// The unresolved-stub answer the judgment path reads, for the equality
+    /// test.
+    pub(crate) fn unresolved_stub_kept(
+        &self,
+        operation_id: RoomOperationId,
+    ) -> Option<Option<RoomOperationId>> {
+        let node = self.graph.get(operation_id)?;
+        Some(unresolved_stub(&self.graph, node))
+    }
+
+    /// What a checkpoint's kept coverage recorded for its unresolved-stub
+    /// answer: whether the walk ran, and the stub it met. For the equality
+    /// test.
+    pub(crate) fn checkpoint_coverage_stub(
+        &self,
+        operation_id: RoomOperationId,
+    ) -> Option<(bool, Option<RoomOperationId>)> {
+        let node = self.graph.get(operation_id)?;
+        self.graph.nodes[node]
+            .coverage
+            .get()
+            .map(|coverage| match coverage.stub {
+                CoverageStub::Unknown => (false, None),
+                CoverageStub::Known(stub) => (true, stub),
+            })
+    }
+
+    /// The full-walk unresolved-stub oracle, for the equality test.
+    pub(crate) fn unresolved_stub_oracle(
+        &self,
+        operation_id: RoomOperationId,
+    ) -> Option<Option<RoomOperationId>> {
+        let node = self.graph.get(operation_id)?;
+        Some(unresolved_stub_oracle(&self.graph, node))
     }
 
     /// The records and bytes of the nested evaluator the last digest kept:
