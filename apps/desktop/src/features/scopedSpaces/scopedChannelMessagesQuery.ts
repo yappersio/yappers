@@ -233,7 +233,14 @@ async function loadNewestOnce(
       errorCode: null,
     });
   } else if (current.status !== "loadingMore") {
-    const status = current.messages.length > 0 ? "refreshing" : "loading";
+    // A catching-up entry keeps its quiet status while it reads again, so the view never
+    // flashes the empty channel or drops the fallback timer between attempts.
+    const status =
+      current.status === "catchingUp"
+        ? "catchingUp"
+        : current.messages.length > 0
+          ? "refreshing"
+          : "loading";
     store.getState().replace(key, {
       ...current,
       ...scopedWindowFields(changed),
