@@ -4,12 +4,12 @@
 //! method; see `state/scoped_spaces.rs` for the guards, DTOs and error
 //! mapping.
 
-use tauri::State;
-
+use crate::account_host::Active;
 use crate::commands::CommandError;
 use crate::state::ScopedSpacesDashboardResponse;
+use crate::state::{PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse};
 use crate::state::{
-    DesktopState, ScopedCancelInviteResponse, ScopedChannelAccessChoice, ScopedChannelType,
+    ScopedCancelInviteResponse, ScopedChannelAccessChoice, ScopedChannelType,
     ScopedCreateChannelResponse, ScopedCreateSpaceResponse, ScopedDeleteMessageResponse,
     ScopedInviteLinkResponse, ScopedMarkChannelReadResponse, ScopedMarkSpaceReadResponse,
     ScopedMessagePageResponse, ScopedMessageReactorsResponse, ScopedMessageSentResponse,
@@ -19,11 +19,10 @@ use crate::state::{
     ScopedSpaceMembersByIdResponse, ScopedSpaceMembersPageResponse,
     ScopedSyncingSpaceLeaveResponse, ScopedTargetedInvitesResponse,
 };
-use crate::state::{PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse};
 
 #[tauri::command]
 pub async fn scoped_spaces_dashboard(
-    state: State<'_, DesktopState>,
+    state: Active,
     space_ids: Option<Vec<String>>,
 ) -> Result<ScopedSpacesDashboardResponse, CommandError> {
     match space_ids {
@@ -34,9 +33,7 @@ pub async fn scoped_spaces_dashboard(
 }
 
 #[tauri::command]
-pub async fn scoped_list_spaces(
-    state: State<'_, DesktopState>,
-) -> Result<ScopedSpaceListResponse, CommandError> {
+pub async fn scoped_list_spaces(state: Active) -> Result<ScopedSpaceListResponse, CommandError> {
     state.scoped_list_spaces().await.map_err(Into::into)
 }
 
@@ -44,7 +41,7 @@ pub async fn scoped_list_spaces(
 #[tauri::command]
 pub async fn scoped_retry_syncing_space(
     space_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<(), CommandError> {
     state
         .scoped_retry_syncing_space(space_id)
@@ -57,7 +54,7 @@ pub async fn scoped_retry_syncing_space(
 #[tauri::command]
 pub async fn scoped_remove_syncing_space(
     space_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedSyncingSpaceLeaveResponse, CommandError> {
     state
         .scoped_remove_syncing_space(space_id)
@@ -72,7 +69,7 @@ pub async fn scoped_remove_syncing_space(
 #[tauri::command]
 pub async fn scoped_create_space(
     name: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedCreateSpaceResponse, CommandError> {
     state
         .scoped_create_space_with_default_channels(name)
@@ -83,7 +80,7 @@ pub async fn scoped_create_space(
 #[tauri::command]
 pub async fn scoped_space_channels(
     space_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedSpaceChannelsResponse, CommandError> {
     state
         .scoped_space_channels(space_id)
@@ -98,7 +95,7 @@ pub async fn scoped_create_channel(
     access: ScopedChannelAccessChoice,
     channel_type: ScopedChannelType,
     icon: Option<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedCreateChannelResponse, CommandError> {
     match channel_type {
         ScopedChannelType::Text => {
@@ -123,7 +120,7 @@ pub async fn scoped_channel_messages(
     before: Option<String>,
     after: Option<String>,
     limit: usize,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedMessagePageResponse, CommandError> {
     match after {
         Some(after) => {
@@ -148,7 +145,7 @@ pub async fn scoped_channel_messages_around(
     channel_id: String,
     create_operation_id: String,
     limit: usize,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedMessagesAroundResponse, CommandError> {
     state
         .scoped_channel_messages_around(space_id, channel_id, create_operation_id, limit)
@@ -172,7 +169,7 @@ pub async fn scoped_send_message(
     mentions: Option<Vec<String>>,
     references: Option<Vec<crate::state::ScopedTextReferenceInput>>,
     request_id: Option<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedMessageSentResponse, CommandError> {
     state
         .scoped_send_text_for_request(
@@ -195,7 +192,7 @@ pub async fn scoped_edit_message(
     create_operation_id: String,
     text: String,
     references: Option<Vec<crate::state::ScopedTextReferenceInput>>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedMessageSentResponse, CommandError> {
     state
         .scoped_edit_message(space_id, channel_id, create_operation_id, text, references)
@@ -208,7 +205,7 @@ pub async fn scoped_delete_message(
     space_id: String,
     channel_id: String,
     create_operation_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedDeleteMessageResponse, CommandError> {
     state
         .scoped_delete_message(space_id, channel_id, create_operation_id)
@@ -220,7 +217,7 @@ pub async fn scoped_delete_message(
 pub async fn scoped_channel_read_marker(
     space_id: String,
     channel_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<Option<String>, CommandError> {
     state
         .scoped_channel_read_marker(space_id, channel_id)
@@ -233,7 +230,7 @@ pub async fn scoped_mark_channel_read(
     space_id: String,
     channel_id: String,
     operation_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedMarkChannelReadResponse, CommandError> {
     state
         .scoped_mark_channel_read(space_id, channel_id, operation_id)
@@ -245,7 +242,7 @@ pub async fn scoped_mark_channel_read(
 #[tauri::command]
 pub async fn scoped_mark_space_read(
     space_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedMarkSpaceReadResponse, CommandError> {
     state
         .scoped_mark_space_read(space_id)
@@ -260,7 +257,7 @@ pub async fn scoped_space_members_page(
     space_id: String,
     after: Option<String>,
     limit: usize,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedSpaceMembersPageResponse, CommandError> {
     state
         .scoped_space_members_page(space_id, after, limit)
@@ -273,7 +270,7 @@ pub async fn scoped_space_members_page(
 pub async fn scoped_space_members_by_id(
     space_id: String,
     account_ids: Vec<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedSpaceMembersByIdResponse, CommandError> {
     state
         .scoped_space_members_by_id(space_id, account_ids)
@@ -285,7 +282,7 @@ pub async fn scoped_space_members_by_id(
 #[tauri::command]
 pub async fn scoped_shared_spaces(
     account_ids: Vec<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedSharedSpacesResponse, CommandError> {
     state.scoped_shared_spaces(account_ids).map_err(Into::into)
 }
@@ -297,7 +294,7 @@ pub async fn scoped_search_space_members(
     query: String,
     after: Option<String>,
     limit: usize,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedSpaceMemberSearchResponse, CommandError> {
     state
         .scoped_search_space_members(space_id, query, after, limit)
@@ -311,7 +308,7 @@ pub async fn scoped_search_space_members(
 pub async fn scoped_request_member_cards(
     space_id: String,
     account_ids: Vec<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<(), CommandError> {
     state
         .scoped_request_member_cards(space_id, account_ids)
@@ -325,7 +322,7 @@ pub async fn scoped_request_member_cards(
 pub async fn scoped_member_photo(
     space_id: String,
     account_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<tauri::ipc::Response, CommandError> {
     let bytes = state.scoped_member_photo(space_id, account_id).await?;
     // Only a clean re-encoding of the peer's photo reaches the webview.
@@ -340,7 +337,7 @@ pub async fn scoped_member_photo(
 pub async fn scoped_set_on_screen(
     space_id: Option<String>,
     channel_id: Option<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<(), CommandError> {
     state
         .scoped_set_on_screen(space_id, channel_id)
@@ -351,7 +348,7 @@ pub async fn scoped_set_on_screen(
 pub async fn scoped_create_invite_link(
     space_id: String,
     target_account_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedInviteLinkResponse, CommandError> {
     state
         .scoped_create_invite_link(space_id, target_account_id)
@@ -363,7 +360,7 @@ pub async fn scoped_create_invite_link(
 pub async fn scoped_cancel_invite(
     space_id: String,
     invite_operation_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedCancelInviteResponse, CommandError> {
     state
         .scoped_cancel_invite(space_id, invite_operation_id)
@@ -375,7 +372,7 @@ pub async fn scoped_cancel_invite(
 pub async fn scoped_targeted_invites(
     space_id: String,
     cursor: Option<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedTargetedInvitesResponse, CommandError> {
     state
         .scoped_targeted_invites(space_id, cursor)
@@ -386,7 +383,7 @@ pub async fn scoped_targeted_invites(
 #[tauri::command]
 pub async fn scoped_redeem_invite_link(
     link_text: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedRedeemInviteLinkResponse, CommandError> {
     state
         .scoped_redeem_invite_link(link_text)
@@ -401,7 +398,7 @@ pub async fn scoped_redeem_invite_link(
 pub async fn scoped_space_presence(
     space_id: String,
     channel_id: Option<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedSpacePresenceResponse, CommandError> {
     state
         .scoped_space_presence(space_id, channel_id)
@@ -415,7 +412,7 @@ pub async fn scoped_set_typing(
     space_id: String,
     channel_id: String,
     typing: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<(), CommandError> {
     state
         .scoped_set_typing(space_id, channel_id, typing)
@@ -428,7 +425,7 @@ pub async fn scoped_set_typing(
 pub async fn scoped_channel_typers(
     space_id: String,
     channel_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedChannelTypers, CommandError> {
     state
         .scoped_channel_typers(space_id, channel_id)
@@ -438,9 +435,7 @@ pub async fn scoped_channel_typers(
 /// Plan slices S44f and S45c: this device's status sharing and typing
 /// indicators.
 #[tauri::command]
-pub async fn get_presence_settings(
-    state: State<'_, DesktopState>,
-) -> Result<PresenceSettings, CommandError> {
+pub async fn get_presence_settings(state: Active) -> Result<PresenceSettings, CommandError> {
     Ok(state.presence_settings())
 }
 
@@ -450,7 +445,7 @@ pub async fn get_presence_settings(
 pub async fn set_presence_settings(
     share_status: bool,
     typing_indicators: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<PresenceSettings, CommandError> {
     state
         .set_presence_settings(PresenceSettings {
@@ -470,7 +465,7 @@ pub async fn scoped_set_reaction(
     message_id: String,
     emoji: String,
     present: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_set_reaction(space_id, channel_id, message_id, emoji, present)
@@ -486,7 +481,7 @@ pub async fn scoped_message_reactors(
     message_id: String,
     emoji: String,
     limit: usize,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedMessageReactorsResponse, CommandError> {
     state
         .scoped_message_reactors(space_id, channel_id, message_id, emoji, limit)
@@ -500,7 +495,7 @@ pub async fn scoped_pin_message(
     space_id: String,
     channel_id: String,
     message_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_pin_message(space_id, channel_id, message_id)
@@ -514,7 +509,7 @@ pub async fn scoped_unpin_message(
     space_id: String,
     channel_id: String,
     message_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationsResponse, CommandError> {
     state
         .scoped_unpin_message(space_id, channel_id, message_id)
@@ -529,7 +524,7 @@ pub async fn scoped_pinned_messages(
     space_id: String,
     channel_id: String,
     before: Option<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedPinnedMessagesResponse, CommandError> {
     state
         .scoped_pinned_messages(space_id, channel_id, before)
@@ -539,7 +534,7 @@ pub async fn scoped_pinned_messages(
 
 #[tauri::command]
 pub async fn contact_presence(
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<crate::state::ContactPresenceResponse, CommandError> {
     state.contact_presence().await.map_err(Into::into)
 }

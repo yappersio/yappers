@@ -4,46 +4,45 @@
 //! A friend request by code or to a Space member changes the app snapshot as
 //! `request_friend` does, so it announces the revision the same way.
 
-use tauri::{AppHandle, State};
+use tauri::AppHandle;
 
+use crate::account_host::Active;
 use crate::commands::{CommandError, emit_friend_result};
 use crate::state::{
-    CurrentFriendShortCodeResponse, DesktopState, FriendControlResponse, FriendShortCodeResponse,
+    CurrentFriendShortCodeResponse, FriendControlResponse, FriendShortCodeResponse,
     PermanentFriendCodeResponse, ResolvedShortCodeResponse, RevokeSpaceShortCodeResponse,
     ScopedRedeemJoinLinkResponse, SpaceShortCodeDto, SpaceShortCodesResponse,
 };
 
 #[tauri::command]
 pub async fn current_friend_short_code(
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<CurrentFriendShortCodeResponse, CommandError> {
     state.current_friend_short_code().await.map_err(Into::into)
 }
 
 #[tauri::command]
-pub async fn friend_short_code(
-    state: State<'_, DesktopState>,
-) -> Result<FriendShortCodeResponse, CommandError> {
+pub async fn friend_short_code(state: Active) -> Result<FriendShortCodeResponse, CommandError> {
     state.friend_short_code().await.map_err(Into::into)
 }
 
 #[tauri::command]
 pub async fn rotate_friend_short_code(
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<FriendShortCodeResponse, CommandError> {
     state.rotate_friend_short_code().await.map_err(Into::into)
 }
 
 #[tauri::command]
 pub async fn permanent_friend_code(
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<PermanentFriendCodeResponse, CommandError> {
     state.permanent_friend_code().await.map_err(Into::into)
 }
 
 #[tauri::command]
 pub async fn rotate_permanent_friend_code(
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<PermanentFriendCodeResponse, CommandError> {
     state
         .rotate_permanent_friend_code()
@@ -55,7 +54,7 @@ pub async fn rotate_permanent_friend_code(
 pub async fn create_space_short_code(
     space_id: String,
     target_account_id: Option<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<SpaceShortCodeDto, CommandError> {
     state
         .create_space_short_code(space_id, target_account_id)
@@ -67,7 +66,7 @@ pub async fn create_space_short_code(
 pub async fn space_join_link_code(
     space_id: String,
     link_operation_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<SpaceShortCodeDto, CommandError> {
     state
         .space_join_link_code(space_id, link_operation_id)
@@ -78,7 +77,7 @@ pub async fn space_join_link_code(
 #[tauri::command]
 pub async fn space_short_codes(
     space_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<SpaceShortCodesResponse, CommandError> {
     // Code review P5 #5: on a runtime worker, never the UI thread; the store read hands the
     // worker's other tasks on.
@@ -88,7 +87,7 @@ pub async fn space_short_codes(
 #[tauri::command]
 pub async fn revoke_space_short_code(
     code: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<RevokeSpaceShortCodeResponse, CommandError> {
     state
         .revoke_space_short_code(code)
@@ -99,7 +98,7 @@ pub async fn revoke_space_short_code(
 #[tauri::command]
 pub async fn resolve_short_code(
     code: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ResolvedShortCodeResponse, CommandError> {
     state.resolve_short_code(code).await.map_err(Into::into)
 }
@@ -110,7 +109,7 @@ pub async fn request_friend_by_code(
     display_name: String,
     expected_account_id: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<FriendControlResponse, CommandError> {
     emit_friend_result(
         &app,
@@ -127,7 +126,7 @@ pub async fn request_friend_from_space(
     account_id: String,
     display_name: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<FriendControlResponse, CommandError> {
     emit_friend_result(
         &app,
@@ -144,7 +143,7 @@ pub async fn join_space_by_code(
     display_name: Option<String>,
     note: Option<String>,
     expected_space_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedRedeemJoinLinkResponse, CommandError> {
     state
         .join_space_by_code(code, display_name, note, expected_space_id)

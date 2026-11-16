@@ -8,13 +8,13 @@
 
 use std::path::PathBuf;
 
-use tauri::State;
 use tauri::ipc::{InvokeBody, Request};
 
+use crate::account_host::Active;
 use crate::commands::{CommandError, json_body_bytes};
 use crate::state::{
-    AttachmentSelectionBase, DesktopState, DesktopStateError, PASTED_HEADER,
-    PASTED_PIECE_MAX_BYTES, PasteProgress, PickSpaceAttachmentsResponse, pasted_header,
+    AttachmentSelectionBase, DesktopStateError, PASTED_HEADER, PASTED_PIECE_MAX_BYTES,
+    PasteProgress, PickSpaceAttachmentsResponse, pasted_header,
 };
 
 /// Takes one piece of a paste -- the request's raw body, or one base64 string in `piece` where
@@ -24,7 +24,7 @@ use crate::state::{
 #[tauri::command]
 pub async fn stage_pasted_attachment(
     request: Request<'_>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<PasteProgress, CommandError> {
     let header = request
         .headers()
@@ -58,7 +58,7 @@ pub async fn add_dropped_space_attachments(
     channel_id: String,
     base: Option<AttachmentSelectionBase>,
     paths: Vec<PathBuf>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<PickSpaceAttachmentsResponse, CommandError> {
     state
         .add_dropped_space_attachments(space_id, channel_id, base, paths)
@@ -71,7 +71,7 @@ pub async fn add_dropped_dm_attachments(
     peer_account_id: String,
     base: Option<AttachmentSelectionBase>,
     paths: Vec<PathBuf>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<PickSpaceAttachmentsResponse, CommandError> {
     state
         .add_dropped_dm_attachments(peer_account_id, base, paths)

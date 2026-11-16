@@ -16,8 +16,9 @@
 //!
 //! `app_lock` stops a screen share and a watch (T13, `state/screen_share.rs`).
 
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager};
 
+use crate::account_host::Active;
 use crate::commands::CommandError;
 use crate::deadhand_commands::{emit_deadhand_status, wipe_and_restart};
 use crate::state::{AppLockStatusResponse, AppUnlock, DesktopState, LockIndicatorsResponse};
@@ -36,9 +37,7 @@ pub async fn app_password_status(app: AppHandle) -> Result<AppLockStatusResponse
 /// app is locked (counts and the connection mode only). The store read runs on
 /// a worker, never the UI thread.
 #[tauri::command]
-pub async fn lock_indicators(
-    state: State<'_, DesktopState>,
-) -> Result<LockIndicatorsResponse, CommandError> {
+pub async fn lock_indicators(state: Active) -> Result<LockIndicatorsResponse, CommandError> {
     Ok(hub_app::run_store_work(|| state.lock_indicators()))
 }
 
@@ -47,7 +46,7 @@ pub async fn app_password_set(
     current_password: Option<String>,
     new_password: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<AppLockStatusResponse, CommandError> {
     let status = state
         .app_password_set(current_password, new_password)
@@ -63,7 +62,7 @@ pub async fn app_password_set(
 pub async fn app_password_remove(
     current_password: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<AppLockStatusResponse, CommandError> {
     let status = state.app_password_remove(current_password).await?;
     #[cfg(target_os = "ios")]
@@ -80,7 +79,7 @@ pub async fn app_password_remove(
 pub async fn app_unlock(
     password: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<AppLockStatusResponse, CommandError> {
     let outcome = state.app_unlock(password).await.inspect_err(|error| {
         if let Some(startup) = app.try_state::<crate::startup_recovery::DesktopStartup>() {
@@ -111,7 +110,7 @@ pub async fn app_unlock(
 #[tauri::command]
 pub async fn app_lock(
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<AppLockStatusResponse, CommandError> {
     let status = state.app_lock()?;
     // #173 D5: the Locked chats session closes with the app lock.

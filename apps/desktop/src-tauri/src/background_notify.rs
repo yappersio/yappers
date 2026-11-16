@@ -197,7 +197,7 @@ static TOLD_COUNTS: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None);
 /// is only logged and never leaves the device without one.
 #[tauri::command]
 pub fn set_background_notify_policy(
-    state: tauri::State<'_, crate::state::DesktopState>,
+    state: crate::account_host::Active,
     policy: Option<Policy>,
 ) -> Result<(), String> {
     let policy = match policy {

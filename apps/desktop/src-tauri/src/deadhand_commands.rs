@@ -16,8 +16,9 @@
 //! changed or removed (which makes the triggers available, or turns them
 //! off), and a successful password or biometric unlock.
 
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager};
 
+use crate::account_host::Active;
 use crate::commands::CommandError;
 use crate::state::{DeadhandProofInput, DeadhandStatusResponse, DeadhandTick, DesktopState};
 
@@ -25,9 +26,7 @@ pub(crate) const DEADHAND_CHANGED_EVENT: &str = "deadhand-changed";
 const MAIN_WINDOW_LABEL: &str = "main";
 
 #[tauri::command]
-pub async fn deadhand_status(
-    state: State<'_, DesktopState>,
-) -> Result<DeadhandStatusResponse, CommandError> {
+pub async fn deadhand_status(state: Active) -> Result<DeadhandStatusResponse, CommandError> {
     // Code review P5 #5: on a runtime worker, never the UI thread; the store read hands the
     // worker's other tasks on.
     hub_app::run_store_work(|| state.deadhand_status()).map_err(Into::into)
@@ -39,7 +38,7 @@ pub async fn deadhand_set_panic(
     shortcut: Option<String>,
     proof: Option<DeadhandProofInput>,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DeadhandStatusResponse, CommandError> {
     let status = state.deadhand_set_panic(password, shortcut, proof).await?;
     emit(&app, &status);
@@ -52,7 +51,7 @@ pub async fn deadhand_set_duress(
     duress_password: Option<String>,
     proof: Option<DeadhandProofInput>,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DeadhandStatusResponse, CommandError> {
     let status = state
         .deadhand_set_duress(password, duress_password, proof)
@@ -67,7 +66,7 @@ pub async fn deadhand_set_inactivity(
     days: Option<u16>,
     proof: Option<DeadhandProofInput>,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DeadhandStatusResponse, CommandError> {
     let status = state.deadhand_set_inactivity(password, days, proof).await?;
     emit(&app, &status);
@@ -80,7 +79,7 @@ pub async fn deadhand_set_inactivity(
 pub async fn deadhand_panic(
     password: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<(), CommandError> {
     state.deadhand_confirm_panic(password).await?;
     wipe_and_restart(&app, &state).await

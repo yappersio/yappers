@@ -4,19 +4,18 @@
 //! `state/scoped_channel_permissions.rs` for the guards, DTOs, target and
 //! permission names and error mapping.
 
-use tauri::State;
-
+use crate::account_host::Active;
 use crate::commands::CommandError;
 use crate::state::{
-    DesktopState, ScopedCategoryPermissionsResponse, ScopedChannelPermissionsResponse,
-    ScopedOperationResponse, ScopedPermissionTargetInput,
+    ScopedCategoryPermissionsResponse, ScopedChannelPermissionsResponse, ScopedOperationResponse,
+    ScopedPermissionTargetInput,
 };
 
 #[tauri::command]
 pub async fn scoped_channel_permissions(
     space_id: String,
     channel_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedChannelPermissionsResponse, CommandError> {
     state
         .scoped_channel_permissions(space_id, channel_id)
@@ -31,7 +30,7 @@ pub async fn scoped_set_channel_permission_override(
     target: ScopedPermissionTargetInput,
     allow: Vec<String>,
     deny: Vec<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_set_channel_permission_override(space_id, channel_id, target, allow, deny)
@@ -44,7 +43,7 @@ pub async fn scoped_set_channel_permission_override(
 pub async fn scoped_category_permissions(
     space_id: String,
     category_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedCategoryPermissionsResponse, CommandError> {
     state
         .scoped_category_permissions(space_id, category_id)
@@ -59,7 +58,7 @@ pub async fn scoped_set_category_permission_override(
     target: ScopedPermissionTargetInput,
     allow: Vec<String>,
     deny: Vec<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_set_category_permission_override(space_id, category_id, target, allow, deny)
@@ -71,7 +70,7 @@ pub async fn scoped_set_category_permission_override(
 pub async fn scoped_sync_channel_permissions(
     space_id: String,
     channel_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_sync_channel_permissions(space_id, channel_id)
@@ -83,7 +82,7 @@ pub async fn scoped_sync_channel_permissions(
 pub async fn scoped_keep_own_channel_permissions(
     space_id: String,
     channel_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_keep_own_channel_permissions(space_id, channel_id)

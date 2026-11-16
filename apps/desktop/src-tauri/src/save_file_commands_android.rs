@@ -70,7 +70,7 @@ pub async fn export_account_backup(
     input: crate::state::account_state_export::AccountExportInput,
     root_password: Option<String>,
     app: AppHandle,
-    state: tauri::State<'_, DesktopState>,
+    state: crate::account_host::Active,
 ) -> Result<Option<SavedAccountBackup>, E> {
     let password = root_password.map(Zeroizing::new);
     let prepared = state.prepare_desktop_account_export(input).await?;
@@ -98,7 +98,7 @@ pub async fn import_account_backup(
     root_password: Option<String>,
     path: String,
     app: AppHandle,
-    state: tauri::State<'_, DesktopState>,
+    state: crate::account_host::Active,
 ) -> Result<Option<crate::state::account_state_import::BackupImportResponse>, E> {
     let file = opened(&app, &path)?;
     let password = root_password.map(Zeroizing::new);
@@ -119,7 +119,7 @@ pub async fn import_account_backup(
 #[tauri::command]
 pub async fn stage_restore_account_backup(
     app: AppHandle,
-    state: tauri::State<'_, DesktopState>,
+    state: crate::account_host::Active,
     account_id: String,
     path: String,
 ) -> Result<Option<crate::state::restore_backup_selection::RestoreBackupStageResponse>, E> {

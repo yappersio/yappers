@@ -2,7 +2,7 @@ use crate::account_host::Active;
 use crate::invalidation::InvalidationScope;
 use serde::{Deserialize, Serialize};
 use std::{future::Future, pin::Pin};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager};
 
 use crate::state::{
     AccountBackupResponse, ActivityCursorSnapshot, ActivityPageResponse, AppSnapshot,
@@ -32,7 +32,7 @@ pub struct CommandError {
 type BoxedCommandFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, CommandError>> + Send + 'a>>;
 
 #[tauri::command]
-pub fn recovery_words_available(state: State<'_, DesktopState>) -> bool {
+pub fn recovery_words_available(state: Active) -> bool {
     state.recovery_words_available()
 }
 
@@ -45,7 +45,7 @@ pub async fn reveal_recovery_words(
     password: Option<String>,
     language: RecoveryConfirmLocale,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<hub_app::RecoveryWords, CommandError> {
     state
         .reveal_recovery_words(password, language.presence_reason(), move || {
@@ -701,9 +701,7 @@ fn delivery_retry_diagnostic(
 }
 
 #[tauri::command]
-pub async fn get_network_diagnostic(
-    state: State<'_, DesktopState>,
-) -> Result<NetworkDiagnostic, CommandError> {
+pub async fn get_network_diagnostic(state: Active) -> Result<NetworkDiagnostic, CommandError> {
     let network_diagnostic = state.network_diagnostic_snapshot().await;
     let friend_packet_rejections = state
         .friend_packet_rejection_diagnostics()
@@ -734,7 +732,7 @@ pub async fn get_network_diagnostic(
 
 #[tauri::command]
 pub async fn get_connected_peers(
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<crate::state::ConnectedPeersResponse, CommandError> {
     state.connected_peers().await.map_err(Into::into)
 }
@@ -792,7 +790,7 @@ pub struct AccountSyncDiagnosticReport {
 
 #[tauri::command]
 pub async fn get_account_sync_diagnostic(
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<Option<AccountSyncDiagnostic>, CommandError> {
     let Some(snapshot) = state.account_sync_diagnostic().await else {
         return Ok(None);
@@ -888,7 +886,7 @@ pub async fn get_account_sync_diagnostic(
 
 #[tauri::command]
 pub async fn get_dm_history_sync_status(
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<crate::state::DmHistorySyncStatusResponse, CommandError> {
     state.get_dm_history_sync_status().await.map_err(Into::into)
 }
@@ -930,8 +928,8 @@ fn sync_diagnostic(record: hub_app::LocalDiagnosticRecord) -> DeviceSyncDiagnost
 pub fn create_account(
     password: Option<String>,
     app: AppHandle,
-    state: State<'_, DesktopState>,
-) -> BoxedCommandFuture<'_, AccountBackupResponse> {
+    state: Active,
+) -> BoxedCommandFuture<'static, AccountBackupResponse> {
     Box::pin(async move {
         let response = state
             .create_account_with_password(password)
@@ -945,9 +943,7 @@ pub fn create_account(
 }
 
 #[tauri::command]
-pub async fn resume_account_backup(
-    state: State<'_, DesktopState>,
-) -> Result<AccountBackupResponse, CommandError> {
+pub async fn resume_account_backup(state: Active) -> Result<AccountBackupResponse, CommandError> {
     state
         .resume_account_backup()
         .await
@@ -958,7 +954,7 @@ pub async fn resume_account_backup(
 pub async fn confirm_account_backup(
     verification_words: Vec<String>,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<AppSnapshot, CommandError> {
     let snapshot = state
         .confirm_account_backup(verification_words)
@@ -975,8 +971,8 @@ pub fn import_account(
     words: String,
     password: Option<String>,
     app: AppHandle,
-    state: State<'_, DesktopState>,
-) -> BoxedCommandFuture<'_, AppSnapshot> {
+    state: Active,
+) -> BoxedCommandFuture<'static, AppSnapshot> {
     Box::pin(async move {
         let snapshot = state
             .import_account_with_password(words, password.map(zeroize::Zeroizing::new))
@@ -993,8 +989,8 @@ pub fn import_account(
 #[tauri::command(async)]
 pub fn abandon_account_restore(
     app: AppHandle,
-    state: State<'_, DesktopState>,
-) -> BoxedCommandFuture<'_, AppSnapshot> {
+    state: Active,
+) -> BoxedCommandFuture<'static, AppSnapshot> {
     Box::pin(async move {
         let snapshot = state
             .abandon_account_restore()
@@ -1012,7 +1008,7 @@ pub fn abandon_account_restore(
 #[tauri::command]
 pub fn start_account_restore_empty(
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<AppSnapshot, CommandError> {
     let snapshot = state.start_account_restore_empty()?;
     emit_revision(&app, snapshot.revision());
@@ -1023,7 +1019,7 @@ pub fn start_account_restore_empty(
 pub async fn enable_device_admin(
     words: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<AppSnapshot, CommandError> {
     let snapshot = state
         .enable_device_admin(words)
@@ -1036,7 +1032,7 @@ pub async fn enable_device_admin(
 #[tauri::command]
 pub async fn start_device_pairing(
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<AppSnapshot, CommandError> {
     let started = match state.prepare_joiner_pairing().await {
         Ok(started) => started,
@@ -1052,7 +1048,7 @@ pub async fn start_device_pairing(
 pub async fn resume_device_pairing(
     session_id: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<AppSnapshot, CommandError> {
     let action = match state.prepare_pairing_recovery(&session_id).await {
         Ok(action) => action,
@@ -1068,7 +1064,7 @@ pub async fn resume_device_pairing(
 pub async fn cancel_device_pairing(
     session_id: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<AppSnapshot, CommandError> {
     let action = state
         .cancel_joiner_pairing(&session_id)
@@ -1144,7 +1140,7 @@ pub async fn remove_ignored_request(
     peer_account_id: String,
     request_id: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<AppSnapshot, CommandError> {
     let result = state
         .remove_ignored_request(peer_account_id, request_id)
@@ -1166,7 +1162,7 @@ pub async fn ignore_contact(
     peer_account_id: String,
     request_id: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<AppSnapshot, CommandError> {
     let result = state.ignore_contact(peer_account_id, request_id).await;
     match result {
@@ -1185,7 +1181,7 @@ pub async fn ignore_contact(
 pub async fn block_contact(
     peer_account_id: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<AppSnapshot, CommandError> {
     let result = state.block_contact(peer_account_id).await;
     match result {
@@ -1205,7 +1201,7 @@ pub async fn block_contact(
 pub async fn unblock_contact(
     peer_account_id: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<AppSnapshot, CommandError> {
     let result = state.unblock_contact(peer_account_id).await;
     match result {
@@ -1225,7 +1221,7 @@ pub async fn unblock_contact(
 pub async fn remove_friend(
     peer_account_id: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<AppSnapshot, CommandError> {
     let result = state.remove_friend(peer_account_id).await;
     match result {
@@ -1255,7 +1251,7 @@ pub async fn update_profile(
     avatar: Option<crate::state::ProfileAvatarInput>,
     banner: Option<crate::state::ProfileBannerInput>,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<AppSnapshot, CommandError> {
     let result = state
         .update_profile(display_name, about, status, avatar, banner)
@@ -1272,7 +1268,7 @@ pub async fn update_profile(
 #[tauri::command]
 pub async fn profile_avatar(
     account_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<tauri::ipc::Response, CommandError> {
     let bytes = state.profile_avatar(account_id)?;
     // Only a clean re-encoding of the peer's photo reaches the webview.
@@ -1285,7 +1281,7 @@ pub async fn profile_avatar(
 pub async fn approve_pairing(
     pairing_code: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ApprovedPairingResponse, CommandError> {
     let result = state.approve_pairing(pairing_code).await;
     // `approve_pairing` ends any shown code first; its capture exclusion is gone either way.
@@ -1337,10 +1333,7 @@ pub(crate) fn restore_pairing_code_capture(app: &AppHandle, state: &DesktopState
     let _ = (app, state);
 }
 #[tauri::command]
-pub async fn show_pairing_code(
-    app: AppHandle,
-    state: State<'_, DesktopState>,
-) -> Result<AppSnapshot, CommandError> {
+pub async fn show_pairing_code(app: AppHandle, state: Active) -> Result<AppSnapshot, CommandError> {
     let (snapshot, handle, session_id) = state
         .begin_pairing_invitation()
         .await
@@ -1369,7 +1362,7 @@ pub async fn show_pairing_code(
 pub async fn cancel_pairing_code(
     session_id: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<AppSnapshot, CommandError> {
     let session_id =
         crate::state::parse_pairing_session_id(&session_id).map_err(CommandError::from)?;
@@ -1385,7 +1378,7 @@ pub async fn cancel_pairing_code(
 pub async fn start_device_pairing_from_code(
     pairing_code: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<AppSnapshot, CommandError> {
     let started = match state.start_device_pairing_from_code(pairing_code).await {
         Ok(started) => started,
@@ -1402,7 +1395,7 @@ pub fn answer_pairing_words(
     session_id: String,
     matches: bool,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<AppSnapshot, CommandError> {
     emit_snapshot_result(
         &app,
@@ -1414,7 +1407,7 @@ pub fn answer_pairing_words(
 #[tauri::command]
 pub async fn prepare_friend_invite(
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<AppSnapshot, CommandError> {
     emit_snapshot_result(&app, &state, state.prepare_friend_invite().await)
 }
@@ -1424,7 +1417,7 @@ pub async fn request_friend(
     friend_invite: String,
     display_name: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<FriendControlResponse, CommandError> {
     emit_friend_result(
         &app,
@@ -1437,7 +1430,7 @@ pub async fn request_friend(
 pub async fn accept_contact(
     request_id: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<FriendControlResponse, CommandError> {
     emit_friend_result(&app, &state, state.accept_contact(request_id).await)
 }
@@ -1448,7 +1441,7 @@ pub async fn send_packet(
     content_type: String,
     payload: Vec<u8>,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<PacketDeliveryResponse, CommandError> {
     let result = state
         .send_packet(peer_account_id, content_type, payload)
@@ -1457,9 +1450,7 @@ pub async fn send_packet(
 }
 
 #[tauri::command]
-pub async fn get_recent_activity(
-    state: State<'_, DesktopState>,
-) -> Result<RecentActivityResponse, CommandError> {
+pub async fn get_recent_activity(state: Active) -> Result<RecentActivityResponse, CommandError> {
     state.recent_activity().await.map_err(Into::into)
 }
 
@@ -1467,7 +1458,7 @@ pub async fn get_recent_activity(
 pub async fn get_message_deliveries(
     peer_account_id: String,
     delivery_ids: Vec<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<Vec<MessageDeliverySnapshot>, CommandError> {
     state
         .message_deliveries(peer_account_id, delivery_ids)
@@ -1480,7 +1471,7 @@ pub async fn pick_space_attachments(
     space_id: String,
     channel_id: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<Option<PickSpaceAttachmentsResponse>, CommandError> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
@@ -1521,7 +1512,7 @@ pub fn discard_space_attachment_selection(
     space_id: String,
     channel_id: String,
     selection_token: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DiscardSpaceAttachmentSelectionResponse, CommandError> {
     state
         .discard_space_attachment_selection(space_id, channel_id, selection_token)
@@ -1535,7 +1526,7 @@ pub fn remove_space_attachment_selection_file(
     selection_token: String,
     attachment_index: u32,
     expected_selection_generation: u32,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<RemoveSpaceAttachmentSelectionFileResponse, CommandError> {
     state
         .remove_space_attachment_selection_file(
@@ -1553,7 +1544,7 @@ pub fn remove_space_attachment_selection_file(
 pub async fn get_conversation_page(
     peer_account_id: String,
     before_seq: Option<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ConversationPageResponse, CommandError> {
     state
         .conversation_page(peer_account_id, before_seq)
@@ -1575,7 +1566,7 @@ pub struct DmSummaryPageResponse {
 #[tauri::command]
 pub async fn get_dm_summary_pages(
     peer_account_ids: Vec<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<Vec<DmSummaryPageResponse>, CommandError> {
     match state.dm_summary_pages(peer_account_ids.clone()).await {
         Ok(rows) => Ok(rows
@@ -1614,7 +1605,7 @@ pub async fn get_dm_summary_pages(
 #[tauri::command]
 pub async fn get_conversation_placeholders(
     peer_account_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<Vec<ConversationPlaceholderSnapshot>, CommandError> {
     state
         .conversation_placeholders(peer_account_id)
@@ -1628,7 +1619,7 @@ pub async fn get_conversation_placeholders(
 pub async fn get_conversation_page_around(
     peer_account_id: String,
     delivery_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ConversationAroundResponse, CommandError> {
     state
         .conversation_page_around(peer_account_id, delivery_id)
@@ -1644,7 +1635,7 @@ pub async fn get_conversation_page_around(
 pub async fn pending_sends_put(
     request_id: String,
     intent: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<(), CommandError> {
     state
         .pending_sends_put(request_id, intent)
@@ -1655,7 +1646,7 @@ pub async fn pending_sends_put(
 /// FE-02: this device's unsent messages for the ready account, in order.
 #[tauri::command]
 pub async fn pending_sends_list(
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<Vec<crate::state::PendingSendSnapshot>, CommandError> {
     state.pending_sends_list().await.map_err(Into::into)
 }
@@ -1666,7 +1657,7 @@ pub async fn pending_sends_mark(
     request_id: String,
     failed: bool,
     error_code: Option<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<bool, CommandError> {
     state
         .pending_sends_mark(request_id, failed, error_code)
@@ -1678,7 +1669,7 @@ pub async fn pending_sends_mark(
 #[tauri::command]
 pub async fn pending_sends_discard(
     request_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<bool, CommandError> {
     state
         .pending_sends_discard(request_id)
@@ -1695,7 +1686,7 @@ pub async fn send_direct_message(
     reply_to: Option<String>,
     request_id: Option<String>,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<PacketDeliveryResponse, CommandError> {
     let result = state
         .send_direct_message_for_request(peer_account_id, text, reply_to, request_id)
@@ -1711,7 +1702,7 @@ pub async fn edit_direct_message(
     delivery_id: String,
     text: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<PacketDeliveryResponse, CommandError> {
     let result = state
         .edit_direct_message(peer_account_id, delivery_id, text)
@@ -1726,7 +1717,7 @@ pub async fn react_to_direct_message(
     emoji: String,
     present: bool,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<PacketDeliveryResponse, CommandError> {
     let result = state
         .react_to_direct_message(peer_account_id, delivery_id, emoji, present)
@@ -1740,7 +1731,7 @@ pub async fn pin_direct_message(
     peer_account_id: String,
     delivery_id: String,
     pinned: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<(), CommandError> {
     state
         .pin_direct_message(peer_account_id, delivery_id, pinned)
@@ -1753,7 +1744,7 @@ pub async fn pin_direct_message(
 pub async fn pinned_direct_messages(
     peer_account_id: String,
     before: Option<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DirectPinnedMessagesResponse, CommandError> {
     state
         .pinned_direct_messages(peer_account_id, before)
@@ -1768,7 +1759,7 @@ pub async fn delete_direct_message(
     peer_account_id: String,
     delivery_id: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<PacketDeliveryResponse, CommandError> {
     let result = state
         .delete_direct_message(peer_account_id, delivery_id)
@@ -1781,7 +1772,7 @@ pub async fn mark_conversation_read(
     peer_account_id: String,
     archive_seq: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<MarkConversationReadResponse, CommandError> {
     let scopes = conversation_scope(&peer_account_id);
     let response = state
@@ -1796,7 +1787,7 @@ pub async fn mark_conversation_read(
 pub async fn clear_conversation_history(
     peer_account_id: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ClearConversationHistoryResponse, CommandError> {
     let scopes = conversation_scope(&peer_account_id);
     let response = state
@@ -1816,7 +1807,7 @@ fn conversation_scope(peer_account_id: &str) -> Vec<InvalidationScope> {
 
 #[tauri::command]
 pub async fn get_content_resource_settings(
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ContentResourceSettingsResponse, CommandError> {
     state.content_resource_settings().await.map_err(Into::into)
 }
@@ -1824,7 +1815,7 @@ pub async fn get_content_resource_settings(
 #[tauri::command]
 pub async fn remove_download(
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
     binding: crate::state::LocalDeviceBinding,
     target: hub_app::downloads::DownloadTarget,
     expected: crate::state::attachment_safety::ReceivedAttachmentExpectedMetadata,
@@ -1842,7 +1833,7 @@ pub async fn remove_download(
 /// `DesktopState::content_cache_usage`).
 #[tauri::command]
 pub async fn content_cache_usage(
-    state: State<'_, DesktopState>,
+    state: Active,
     binding: crate::state::LocalDeviceBinding,
 ) -> Result<crate::state::ContentCacheUsageResponse, CommandError> {
     state
@@ -1861,7 +1852,7 @@ pub async fn content_cache_usage(
 #[tauri::command]
 pub async fn clear_content_cache(
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
     binding: crate::state::LocalDeviceBinding,
 ) -> Result<crate::state::ContentCacheClearedResponse, CommandError> {
     let result = state.clear_content_cache(binding).await;
@@ -1876,7 +1867,7 @@ pub async fn clear_content_cache(
 #[tauri::command]
 pub async fn preview_content_resource_settings(
     settings: ContentResourcePolicyInput,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ContentResourcePreviewResponse, CommandError> {
     state
         .preview_content_resource_settings(settings)
@@ -1886,7 +1877,7 @@ pub async fn preview_content_resource_settings(
 
 #[tauri::command]
 pub async fn current_device_revocation(
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<CurrentDeviceRevocationResponse, CommandError> {
     state.current_device_revocation().await.map_err(Into::into)
 }
@@ -1895,7 +1886,7 @@ pub async fn current_device_revocation(
 pub async fn update_content_resource_settings(
     settings: ContentResourcePolicyInput,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ContentResourceSettingsResponse, CommandError> {
     let result = state.replace_content_resource_settings(settings).await;
     match result {
@@ -1915,7 +1906,7 @@ pub async fn revoke_device(
     device_id: String,
     device_generation: u32,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DeviceRevokeResponse, CommandError> {
     let result = state.revoke_device(device_id, device_generation).await;
     match result {
@@ -1937,7 +1928,7 @@ pub async fn count_device_messages(
     device_id: String,
     device_generation: u32,
     window_ms: u64,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<u32, CommandError> {
     state
         .count_device_messages(device_id, device_generation, window_ms)
@@ -1951,7 +1942,7 @@ pub async fn delete_device_messages(
     device_id: String,
     device_generation: u32,
     window_ms: u64,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<u32, CommandError> {
     state
         .delete_device_messages(device_id, device_generation, window_ms)
@@ -1974,7 +1965,7 @@ pub struct DeviceTargetInput {
 pub async fn remove_devices(
     devices: Vec<DeviceTargetInput>,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<crate::state::DevicesRemoveResponse, CommandError> {
     let targets = devices
         .into_iter()
@@ -2002,7 +1993,7 @@ pub async fn remove_devices(
 /// #34: the restore step's device list.
 #[tauri::command]
 pub async fn restore_device_review(
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<Vec<crate::state::OwnDeviceResponse>, CommandError> {
     // Code review P5 #5: on a runtime worker, never the UI thread; the store read hands the
     // worker's other tasks on.
@@ -2015,7 +2006,7 @@ pub fn keep_unused_device(
     device_id: String,
     device_generation: u32,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<(), CommandError> {
     let revision = state.keep_unused_device(device_id, device_generation)?;
     emit_revision(&app, revision);
@@ -2025,7 +2016,7 @@ pub fn keep_unused_device(
 /// #32: the trusted-friend backup search's progress, and an installed copy's settings once.
 #[tauri::command]
 pub async fn restore_backup_search(
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<crate::state::RestoreBackupSearchResponse, CommandError> {
     state.restore_backup_search().await.map_err(Into::into)
 }
@@ -2035,7 +2026,7 @@ pub async fn restore_backup_search(
 pub async fn confirm_restore_backup(
     install: bool,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<crate::state::RestoreBackupSearchResponse, CommandError> {
     let result = state.confirm_restore_backup(install).await;
     emit_revision(&app, state.revision());
@@ -2048,7 +2039,7 @@ pub async fn ask_friend_for_restore_backup(
     code: Option<String>,
     account_id: Option<String>,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<crate::state::RestoreBackupAskResponse, CommandError> {
     let result = state.ask_friend_for_restore_backup(code, account_id).await;
     emit_revision(&app, state.revision());
@@ -2059,7 +2050,7 @@ pub async fn ask_friend_for_restore_backup(
 #[tauri::command]
 pub async fn merge_friend_backup(
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<crate::state::BackupMergeResponse, CommandError> {
     let result = state.merge_friend_backup().await;
     emit_revision(&app, state.revision());
@@ -2068,26 +2059,26 @@ pub async fn merge_friend_backup(
 
 /// Owner request 2026-11-06: drops the friend's copy the person reviewed.
 #[tauri::command]
-pub fn decline_friend_backup(state: State<'_, DesktopState>) -> Result<(), CommandError> {
+pub fn decline_friend_backup(state: Active) -> Result<(), CommandError> {
     state.decline_friend_backup().map_err(Into::into)
 }
 
 /// #59: whether "Get your backup from a trusted friend" offers itself after a restore.
 #[tauri::command]
-pub fn restore_backup_available(state: State<'_, DesktopState>) -> Result<bool, CommandError> {
+pub fn restore_backup_available(state: Active) -> Result<bool, CommandError> {
     state.restore_backup_available().map_err(Into::into)
 }
 
 /// #32: "Continue without backup".
 #[tauri::command]
-pub fn skip_restore_backup_search(state: State<'_, DesktopState>) -> Result<(), CommandError> {
+pub fn skip_restore_backup_search(state: Active) -> Result<(), CommandError> {
     state.skip_restore_backup_search().map_err(Into::into)
 }
 
 #[tauri::command]
 pub async fn get_activity_page(
     after: Option<ActivityCursorSnapshot>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ActivityPageResponse, CommandError> {
     state.activity_page(after).await.map_err(Into::into)
 }
@@ -2097,7 +2088,7 @@ pub async fn retry_delivery(
     peer_account_id: String,
     delivery_id: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DeliveryActionResponse, CommandError> {
     let scopes = delivery_scopes(&peer_account_id, &delivery_id);
     let result = state.retry_delivery(peer_account_id, delivery_id).await;
@@ -2109,7 +2100,7 @@ pub async fn cancel_delivery(
     peer_account_id: String,
     delivery_id: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DeliveryActionResponse, CommandError> {
     let scopes = delivery_scopes(&peer_account_id, &delivery_id);
     let result = state.cancel_delivery(peer_account_id, delivery_id).await;
@@ -2763,7 +2754,7 @@ mod tests {
 pub async fn send_dm_typing(
     peer_account_id: String,
     active: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<crate::state::DmTypingResponse, CommandError> {
     state
         .send_dm_typing(peer_account_id, active)
@@ -2775,6 +2766,6 @@ pub async fn send_dm_typing(
 /// when that is worth telling the user; `null` otherwise. The `messageClock` invalidation
 /// scope says when it changed.
 #[tauri::command]
-pub fn message_clock_notice(state: State<'_, DesktopState>) -> Option<i64> {
+pub fn message_clock_notice(state: Active) -> Option<i64> {
     state.message_clock_notice()
 }

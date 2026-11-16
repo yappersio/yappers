@@ -3,14 +3,10 @@
 //! JSON and no base64; an empty answer means no thumbnail. The bridge reads the size from the
 //! PNG header.
 
-use tauri::State;
-
+use crate::account_host::Active;
 use crate::{
     commands::CommandError,
-    state::{
-        DesktopState,
-        attachment_thumbnails::{AttachmentThumbnailTarget, StoredAttachmentThumbnailTarget},
-    },
+    state::attachment_thumbnails::{AttachmentThumbnailTarget, StoredAttachmentThumbnailTarget},
 };
 
 fn png_response(thumbnail: Option<hub_app::AttachmentThumbnail>) -> tauri::ipc::Response {
@@ -23,7 +19,7 @@ pub async fn attachment_selection_thumbnail(
     selection_token: String,
     generation: u32,
     attachment_index: u32,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<tauri::ipc::Response, CommandError> {
     state
         .attachment_selection_thumbnail(target, selection_token, generation, attachment_index)
@@ -35,7 +31,7 @@ pub async fn attachment_selection_thumbnail(
 #[tauri::command]
 pub async fn attachment_stored_thumbnail(
     target: StoredAttachmentThumbnailTarget,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<tauri::ipc::Response, CommandError> {
     state
         .attachment_stored_thumbnail(target)

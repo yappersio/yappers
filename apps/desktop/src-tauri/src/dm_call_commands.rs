@@ -22,9 +22,10 @@
 //! voice channel's `scoped_voice_set_peer_volume` and
 //! `scoped_voice_peer_volumes`: it applies to the call's media as well.
 
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::{sync::broadcast::error::RecvError, time::Instant};
 
+use crate::account_host::Active;
 use crate::commands::CommandError;
 use crate::scoped_voice_commands::{EventThrottle, VOICE_EVENT_INTERVAL, until};
 use crate::state::{
@@ -42,7 +43,7 @@ pub async fn dm_call_start(
     peer_account_id: String,
     owner: DmCallOwnerDto,
     video: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DmCallStartResponse, CommandError> {
     state
         .dm_call_start(peer_account_id, owner, video)
@@ -55,7 +56,7 @@ pub async fn dm_call_accept(
     call_id: String,
     owner: DmCallOwnerDto,
     video: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DmCallStateResponse, CommandError> {
     state
         .dm_call_accept(call_id, owner, video)
@@ -67,7 +68,7 @@ pub async fn dm_call_accept(
 pub async fn dm_call_decline(
     call_id: String,
     owner: DmCallOwnerDto,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DmCallStateResponse, CommandError> {
     state
         .dm_call_decline(call_id, owner)
@@ -79,7 +80,7 @@ pub async fn dm_call_decline(
 pub async fn dm_call_hang_up(
     call_id: String,
     owner: DmCallOwnerDto,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DmCallStateResponse, CommandError> {
     state
         .dm_call_hang_up(call_id, owner)
@@ -93,7 +94,7 @@ pub async fn dm_call_set_flags(
     owner: DmCallOwnerDto,
     muted: bool,
     deafened: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DmCallStateResponse, CommandError> {
     state
         .dm_call_set_flags(call_id, owner, muted, deafened)
@@ -102,21 +103,19 @@ pub async fn dm_call_set_flags(
 }
 
 #[tauri::command]
-pub async fn dm_call_state(
-    state: State<'_, DesktopState>,
-) -> Result<DmCallStateResponse, CommandError> {
+pub async fn dm_call_state(state: Active) -> Result<DmCallStateResponse, CommandError> {
     state.dm_call_state().await.map_err(Into::into)
 }
 
 #[tauri::command]
-pub fn dm_call_speakers(state: State<'_, DesktopState>) -> DmCallSpeakersResponse {
+pub fn dm_call_speakers(state: Active) -> DmCallSpeakersResponse {
     state.dm_call_speakers()
 }
 
 #[tauri::command]
 pub fn dm_call_log(
     peer_account_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DmCallLogResponse, CommandError> {
     state.dm_call_log(peer_account_id).map_err(Into::into)
 }

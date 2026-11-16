@@ -1,5 +1,6 @@
 //! Native agents install a NativePushAdapter when their platform plugin is available.
 //! Builds without it return Unsupported("no native push") without requesting tokens.
+use crate::account_host::Active;
 use crate::{
     commands::CommandError,
     state::{DesktopState, DesktopStateError, PushSettingsResponse, PushWakeResponse},
@@ -10,7 +11,7 @@ use hub_app::push_registration::{
 };
 use hub_core::push::{PushRegistrationPlain, PushWakeClass};
 use std::{sync::Arc, time::Duration};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// Install before start_services. Enable must report permission failure or request a fresh
 /// token callback, and a late native answer as `Retry`; APNs/PushKit tokens are raw bytes, and
@@ -172,15 +173,13 @@ pub(crate) async fn run(
 }
 
 #[tauri::command]
-pub(crate) async fn push_settings_get(
-    state: State<'_, DesktopState>,
-) -> Result<PushSettingsResponse, CommandError> {
+pub(crate) async fn push_settings_get(state: Active) -> Result<PushSettingsResponse, CommandError> {
     state.push_settings_get().map_err(Into::into)
 }
 #[tauri::command]
 pub(crate) async fn push_settings_set(
     enabled: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<PushSettingsResponse, CommandError> {
     let result = state
         .push_settings_set(enabled)
@@ -198,7 +197,7 @@ pub(crate) async fn push_token_updated(
     token: Vec<u8>,
     voip_token: Option<Vec<u8>>,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<PushSettingsResponse, CommandError> {
     if !native_available(&app) {
         return state.push_settings_get().map_err(Into::into);
@@ -208,10 +207,7 @@ pub(crate) async fn push_token_updated(
         .map_err(Into::into)
 }
 #[tauri::command]
-pub(crate) async fn push_wake(
-    class: u8,
-    state: State<'_, DesktopState>,
-) -> Result<PushWakeResponse, CommandError> {
+pub(crate) async fn push_wake(class: u8, state: Active) -> Result<PushWakeResponse, CommandError> {
     let class = match class {
         1 => PushWakeClass::MESSAGE,
         2 => PushWakeClass::CALL,

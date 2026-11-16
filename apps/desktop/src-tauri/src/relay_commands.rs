@@ -17,8 +17,9 @@
 
 use hub_net::{RelayChoice, RelayRouteStatus};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager};
 
+use crate::account_host::Active;
 use crate::commands::{CommandError, emit_revision};
 use crate::state::{
     DesktopState, RelaySetting, RelaySettingsResponse, RelayStatusDto, RelayTestResponse,
@@ -27,9 +28,7 @@ use crate::state::{
 pub(crate) const RELAY_STATUS_EVENT: &str = "relay-status-changed";
 
 #[tauri::command]
-pub async fn relay_settings(
-    state: State<'_, DesktopState>,
-) -> Result<RelaySettingsResponse, CommandError> {
+pub async fn relay_settings(state: Active) -> Result<RelaySettingsResponse, CommandError> {
     state.relay_settings().await.map_err(Into::into)
 }
 
@@ -37,7 +36,7 @@ pub async fn relay_settings(
 pub async fn set_relay_settings(
     settings: RelaySetting,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<RelaySettingsResponse, CommandError> {
     let result = state.set_relay_settings(settings).await;
     emit_revision(&app, state.revision());
@@ -46,10 +45,7 @@ pub async fn set_relay_settings(
 
 /// Answers with the test's outcome, a refused URL included; never fails.
 #[tauri::command]
-pub async fn test_relay(
-    url: String,
-    state: State<'_, DesktopState>,
-) -> Result<RelayTestResponse, CommandError> {
+pub async fn test_relay(url: String, state: Active) -> Result<RelayTestResponse, CommandError> {
     Ok(state.test_relay(url).await)
 }
 

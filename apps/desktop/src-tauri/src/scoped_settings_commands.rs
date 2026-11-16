@@ -5,22 +5,21 @@
 //! method; see `state/scoped_space_settings.rs` for the guards, DTOs and
 //! error mapping.
 
-use tauri::State;
-
+use crate::account_host::Active;
 use crate::commands::CommandError;
 use crate::state::{
-    DesktopState, ScopedApproveJoinRequestResponse, ScopedCreateCategoryResponse,
-    ScopedDenyJoinRequestResponse, ScopedFetchSpaceAvatarResponse, ScopedHistoryPolicyResponse,
-    ScopedJoinGuardResponse, ScopedJoinLinkResponse, ScopedJoinLinksResponse,
-    ScopedJoinPolicyResponse, ScopedJoinRequestCountsResponse, ScopedMessageSearchResponse,
-    ScopedOperationResponse, ScopedPendingJoinRequestsResponse, ScopedPendingJoinsResponse,
-    ScopedRedeemJoinLinkResponse, ScopedSpaceAvatarImageResponse,
+    ScopedApproveJoinRequestResponse, ScopedCreateCategoryResponse, ScopedDenyJoinRequestResponse,
+    ScopedFetchSpaceAvatarResponse, ScopedHistoryPolicyResponse, ScopedJoinGuardResponse,
+    ScopedJoinLinkResponse, ScopedJoinLinksResponse, ScopedJoinPolicyResponse,
+    ScopedJoinRequestCountsResponse, ScopedMessageSearchResponse, ScopedOperationResponse,
+    ScopedPendingJoinRequestsResponse, ScopedPendingJoinsResponse, ScopedRedeemJoinLinkResponse,
+    ScopedSpaceAvatarImageResponse,
 };
 
 #[tauri::command]
 pub async fn scoped_space_relays(
     space_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<crate::state::ScopedSpaceRelaysResponse, CommandError> {
     state
         .scoped_space_relays(space_id)
@@ -32,7 +31,7 @@ pub async fn scoped_space_relays(
 pub async fn scoped_set_space_relays(
     space_id: String,
     relays: Vec<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_set_space_relays(space_id, relays)
@@ -47,7 +46,7 @@ pub async fn scoped_set_space_relay_trust(
     space_id: String,
     relays: Vec<String>,
     trusted: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<crate::state::ScopedSpaceRelaysResponse, CommandError> {
     state
         .scoped_set_space_relay_trust(space_id, relays, trusted)
@@ -59,7 +58,7 @@ pub async fn scoped_set_space_relay_trust(
 pub async fn scoped_create_category(
     space_id: String,
     name: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedCreateCategoryResponse, CommandError> {
     state
         .scoped_create_category(space_id, name)
@@ -72,7 +71,7 @@ pub async fn scoped_rename_category(
     space_id: String,
     category_id: String,
     name: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_rename_category(space_id, category_id, name)
@@ -84,7 +83,7 @@ pub async fn scoped_rename_category(
 pub async fn scoped_archive_category(
     space_id: String,
     category_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_archive_category(space_id, category_id)
@@ -100,7 +99,7 @@ pub async fn scoped_move_channel_and_sync(
     category_id: String,
     after_channel_id: Option<String>,
     before_channel_id: Option<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<crate::state::ScopedMoveAndSyncResponse, CommandError> {
     state
         .scoped_move_channel_and_sync(
@@ -121,7 +120,7 @@ pub async fn scoped_move_channel(
     category_id: Option<String>,
     after_channel_id: Option<String>,
     before_channel_id: Option<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_move_channel(
@@ -144,7 +143,7 @@ pub async fn scoped_update_channel(
     name: Option<String>,
     topic: Option<String>,
     icon: Option<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_update_channel(space_id, channel_id, name, topic, icon)
@@ -158,7 +157,7 @@ pub async fn scoped_set_voice_chat(
     space_id: String,
     channel_id: String,
     chat_channel_id: Option<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_set_voice_chat(space_id, channel_id, chat_channel_id)
@@ -171,7 +170,7 @@ pub async fn scoped_set_voice_chat(
 pub async fn scoped_delete_channel(
     space_id: String,
     channel_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_delete_channel(space_id, channel_id)
@@ -184,7 +183,7 @@ pub async fn scoped_delete_channel(
 pub async fn scoped_rename_space(
     space_id: String,
     name: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_rename_space(space_id, name)
@@ -196,7 +195,7 @@ pub async fn scoped_rename_space(
 #[tauri::command]
 pub async fn scoped_delete_space(
     space_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_delete_space(space_id)
@@ -211,7 +210,7 @@ pub async fn scoped_search_messages(
     query: String,
     cursor: Option<String>,
     limit: usize,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedMessageSearchResponse, CommandError> {
     state
         .scoped_search_messages(space_id, channel_id, query, cursor, limit)
@@ -223,7 +222,7 @@ pub async fn scoped_search_messages(
 pub async fn scoped_set_space_avatar(
     space_id: String,
     avatar_base64: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_set_space_avatar(space_id, avatar_base64)
@@ -234,7 +233,7 @@ pub async fn scoped_set_space_avatar(
 #[tauri::command]
 pub async fn scoped_clear_space_avatar(
     space_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_clear_space_avatar(space_id)
@@ -245,7 +244,7 @@ pub async fn scoped_clear_space_avatar(
 #[tauri::command]
 pub async fn scoped_space_avatar_image(
     space_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedSpaceAvatarImageResponse, CommandError> {
     let response = state.scoped_space_avatar_image(space_id).await?;
     Ok(response.into_clean().await)
@@ -254,7 +253,7 @@ pub async fn scoped_space_avatar_image(
 #[tauri::command]
 pub async fn scoped_fetch_space_avatar(
     space_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedFetchSpaceAvatarResponse, CommandError> {
     state
         .scoped_fetch_space_avatar(space_id)
@@ -265,7 +264,7 @@ pub async fn scoped_fetch_space_avatar(
 #[tauri::command]
 pub async fn scoped_join_policy(
     space_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedJoinPolicyResponse, CommandError> {
     state.scoped_join_policy(space_id).await.map_err(Into::into)
 }
@@ -274,7 +273,7 @@ pub async fn scoped_join_policy(
 pub async fn scoped_set_join_policy(
     space_id: String,
     policy: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_set_join_policy(space_id, policy)
@@ -285,7 +284,7 @@ pub async fn scoped_set_join_policy(
 #[tauri::command]
 pub async fn scoped_history_policy(
     space_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedHistoryPolicyResponse, CommandError> {
     state
         .scoped_history_policy(space_id)
@@ -297,7 +296,7 @@ pub async fn scoped_history_policy(
 pub async fn scoped_set_history_policy(
     space_id: String,
     policy: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_set_history_policy(space_id, policy)
@@ -311,7 +310,7 @@ pub async fn scoped_set_history_policy(
 pub async fn scoped_choose_join_history(
     space_id: String,
     history: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<(), CommandError> {
     state
         .scoped_choose_join_history(space_id, history)
@@ -325,7 +324,7 @@ pub async fn scoped_create_join_link(
     expires_in_ms: Option<u64>,
     max_uses: Option<u16>,
     requires_approval: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedJoinLinkResponse, CommandError> {
     state
         .scoped_create_join_link(space_id, expires_in_ms, max_uses, requires_approval)
@@ -337,7 +336,7 @@ pub async fn scoped_create_join_link(
 pub async fn scoped_join_link_text(
     space_id: String,
     link_operation_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedJoinLinkResponse, CommandError> {
     state
         .scoped_join_link_text(space_id, link_operation_id)
@@ -348,7 +347,7 @@ pub async fn scoped_join_link_text(
 #[tauri::command]
 pub async fn scoped_join_links(
     space_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedJoinLinksResponse, CommandError> {
     state.scoped_join_links(space_id).await.map_err(Into::into)
 }
@@ -356,7 +355,7 @@ pub async fn scoped_join_links(
 #[tauri::command]
 pub async fn scoped_join_guard(
     space_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedJoinGuardResponse, CommandError> {
     state.scoped_join_guard(space_id).await.map_err(Into::into)
 }
@@ -365,7 +364,7 @@ pub async fn scoped_join_guard(
 pub async fn scoped_revoke_join_link(
     space_id: String,
     link_operation_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_revoke_join_link(space_id, link_operation_id)
@@ -378,7 +377,7 @@ pub async fn scoped_redeem_join_link(
     link_text: String,
     display_name: Option<String>,
     note: Option<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedRedeemJoinLinkResponse, CommandError> {
     state
         .scoped_redeem_join_link(link_text, display_name, note)
@@ -389,7 +388,7 @@ pub async fn scoped_redeem_join_link(
 /// #36: the waiting join requests per Space.
 #[tauri::command]
 pub async fn scoped_join_request_counts(
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedJoinRequestCountsResponse, CommandError> {
     state.scoped_join_request_counts().await.map_err(Into::into)
 }
@@ -397,7 +396,7 @@ pub async fn scoped_join_request_counts(
 /// #35: the join requests this device waits on.
 #[tauri::command]
 pub async fn scoped_pending_joins(
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedPendingJoinsResponse, CommandError> {
     state.scoped_pending_joins().await.map_err(Into::into)
 }
@@ -406,7 +405,7 @@ pub async fn scoped_pending_joins(
 #[tauri::command]
 pub async fn scoped_cancel_pending_join(
     space_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<bool, CommandError> {
     state
         .scoped_cancel_pending_join(space_id)
@@ -417,7 +416,7 @@ pub async fn scoped_cancel_pending_join(
 #[tauri::command]
 pub async fn scoped_pending_join_requests(
     space_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedPendingJoinRequestsResponse, CommandError> {
     state
         .scoped_pending_join_requests(space_id)
@@ -429,7 +428,7 @@ pub async fn scoped_pending_join_requests(
 pub async fn scoped_approve_join_request(
     space_id: String,
     requester_account_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedApproveJoinRequestResponse, CommandError> {
     state
         .scoped_approve_join_request(space_id, requester_account_id)
@@ -441,7 +440,7 @@ pub async fn scoped_approve_join_request(
 pub async fn scoped_deny_join_request(
     space_id: String,
     requester_account_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedDenyJoinRequestResponse, CommandError> {
     state
         .scoped_deny_join_request(space_id, requester_account_id)
