@@ -9,6 +9,7 @@ import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 
 import type { DmCallState, DmCallOwner, DmCallInitiation } from "../../../bridge/dmCallsBridge";
+import type { CallPermissionStep } from "../../calls/callPermissions";
 
 import { IDLE_DM_CALL_STATE } from "./dmCallModel";
 
@@ -33,9 +34,15 @@ export interface DmCallSessionState {
    * so the call hangs up as soon as its answer names it.
    */
   outgoing: { peerAccountId: string; cancelled: boolean } | null;
+  /**
+   * The OS permission the call start or accept is asking for now (#187): the stage and the
+   * incoming card say "Allow microphone" or "Allow camera" meanwhile, never a silent wait.
+   */
+  allow: CallPermissionStep | null;
   beginOutgoing(peerAccountId: string): void;
   cancelOutgoing(): void;
   endOutgoing(): void;
+  setAllow(allow: CallPermissionStep | null): void;
   setPendingOwner(owner: DmCallOwner): void;
   noteInitiated(receipt: DmCallInitiation): void;
   /** Whether the device was muted when it deafened, which undeafening restores. */
@@ -71,6 +78,7 @@ export function createDmCallStore(): DmCallStore {
     pendingOwner: null,
     initiated: null,
     outgoing: null,
+    allow: null,
     mutedBeforeDeafen: false,
     activateAccount: (accountId, current = () => accountId !== null, acceptsOwner = (owner) => owner.accountId === accountId) =>
       set({
@@ -84,6 +92,7 @@ export function createDmCallStore(): DmCallStore {
         pendingOwner: null,
         initiated: null,
         outgoing: null,
+        allow: null,
         mutedBeforeDeafen: false,
       }),
     applyState: (generation, state) =>
@@ -101,7 +110,8 @@ export function createDmCallStore(): DmCallStore {
       outgoing: { ...current.outgoing, cancelled: true },
     }),
     endOutgoing: () => set({ outgoing: null }),
-    finish: () => set({ pending: null, pendingOwner: null }),
+    setAllow: (allow) => set({ allow }),
+    finish: () => set({ pending: null, pendingOwner: null, allow: null }),
     setMutedBeforeDeafen: (mutedBeforeDeafen) => set({ mutedBeforeDeafen }),
   }));
 }

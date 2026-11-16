@@ -27,6 +27,10 @@ import { toast } from "../../../shared/ui/overlay/toast";
 import { callArbiter } from "../../calls/callArbiterRuntime";
 import type { CallArbiter, VoiceSide } from "../../calls/callArbiter";
 import { callErrorMessage } from "../../calls/callErrors";
+import {
+  requestCallPermissions,
+  type CallPermissionProbe,
+} from "../../calls/callPermissions";
 import { callMessages } from "../../../i18n/callMessages";
 import { scopedSpaceQueryStore } from "../../scopedSpaces/scopedSpaceQueryStore";
 import { voiceSideOf } from "../../scopedSpaces/scopedVoiceActions";
@@ -44,6 +48,8 @@ export interface DmCallActionDeps {
   messages(): MessageCatalog;
   /** A quiet notice (a toast). */
   notify(notice: { tone: "info" | "warning"; title: string }): void;
+  /** The one OS permission step before a ring or an accept (#187). */
+  permissions: CallPermissionProbe;
 }
 
 const productionDeps: DmCallActionDeps = {
@@ -51,6 +57,7 @@ const productionDeps: DmCallActionDeps = {
   voice: voiceSideOf(scopedVoiceStore, scopedSpaceQueryStore),
   messages: callMessages,
   notify: (notice) => void toast.show(notice),
+  permissions: requestCallPermissions,
 };
 
 /**
@@ -108,9 +115,19 @@ export async function startDmCall(
       async () => {
         if (!current()) return null;
         // The arbiter has said yes (a voice channel or another call is out of the way): from here
-        // the conversation shows "Calling…" with Cancel until the answer lands (#8).
+        // the conversation shows the permission being asked, then "Calling…" with Cancel until
+        // the answer lands (#8). The friend rings only after the system grant (#187).
         store.getState().beginOutgoing(peerAccountId);
-        const response = await dmCallStart(peerAccountId, owner, video);
+        const live = () => current() && store.getState().outgoing?.cancelled !== true;
+        const permission = await deps.permissions({
+          video,
+          onStep: (step) => { if (current()) store.getState().setAllow(step); },
+          current: live,
+        });
+        if (!current()) return null;
+        store.getState().setAllow(null);
+        if (!permission.microphone || !live()) return null;
+        const response = await dmCallStart(peerAccountId, owner, video && permission.camera);
         if (!current()) return null;
         initiated = response.initiation.callId;
         store.getState().noteInitiated(response.initiation);
@@ -143,8 +160,23 @@ export async function acceptDmCall(
   deps: DmCallActionDeps = productionDeps,
 ): Promise<void> {
   const accepted = await runDmCallCommand(store, deps, "accept", async (current, owner) => {
-    const result = await deps.arbiter.run({ kind: "acceptDm", callId }, deps.voice, () =>
-      current() ? dmCallAccept(callId, owner, video) : Promise.resolve(null),
+    const result = await deps.arbiter.run(
+      { kind: "acceptDm", callId },
+      deps.voice,
+      async () => {
+        if (!current()) return null;
+        // The system grant comes before this device joins the call's media (#187); the card says
+        // "Allow microphone" or "Allow camera" while it waits.
+        const permission = await deps.permissions({
+          video,
+          onStep: (step) => { if (current()) store.getState().setAllow(step); },
+          current,
+        });
+        if (!current()) return null;
+        store.getState().setAllow(null);
+        if (!permission.microphone) return null;
+        return dmCallAccept(callId, owner, video && permission.camera);
+      },
       current,
     );
     return result.status === "done" ? result.value : null;

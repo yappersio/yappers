@@ -64,6 +64,8 @@ export function dmCallWorldFor(scenario) {
     "dm-call-incoming-in-voice": "incoming",
     "dm-call-ringing-out": "ringing-out",
     "dm-call-in-call": "in-call",
+    "dm-call-permission-caller": null,
+    "dm-call-permission-callee": "incoming",
     "screen-share-dm": "in-call",
     "dm-call-log": null,
   };
@@ -72,5 +74,7 @@ export function dmCallWorldFor(scenario) {
   const log = video ? [{ ...entry("aiko-video-missed", "aiko", "incoming", "missed", 2),
     video: true }]
     : aikoCallLog();
-  return { script: scripts[scenario], peerKey: "aiko", log, video, camera: video };
+  // The two #187 states: the OS probe is still waiting, so the asking state is what shows.
+  const permission = scenario.startsWith("dm-call-permission-") ? "microphone" : null;
+  return { script: scripts[scenario], peerKey: "aiko", log, video, camera: video, permission };
 }

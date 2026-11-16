@@ -5,6 +5,7 @@ import "../../../mobile/MobileCalls.css";
 
 import { buildConversationRoute, productLocationState } from "../../../app/router/routeDescriptors";
 import type { DmCall } from "../../../bridge/dmCallsBridge";
+import type { CallPermissionStep } from "../../calls/callPermissions";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { HubAvatar } from "../../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../../shared/ui/primitive/HubButton";
@@ -35,6 +36,7 @@ function ConnectedIncomingCard({ accountId, ring }: { accountId: string; ring: D
   const navigate = useNavigate();
   const name = usePeerName(ring.peerAccountId);
   const pending = useDmCallStore((state) => state.pending);
+  const allow = useDmCallStore((state) => state.allow);
   const voiceChannel = useScopedVoiceStore((state) => state.voice?.channel ?? null);
   const sharing = useSharing();
   const channels = useScopedSpaceQuery(accountId, scopedChannelsKey(voiceChannel?.spaceId ?? ""));
@@ -59,6 +61,7 @@ function ConnectedIncomingCard({ accountId, ring }: { accountId: string; ring: D
       video={ring.video}
       leaves={voiceChannel === null ? null : { channelName, stopsStream: sharing }}
       pending={pending}
+      allow={pending === "accept" ? allow : null}
       onAccept={() => {
         void navigate(buildConversationRoute(ring.peerAccountId), {
           state: productLocationState(accountId),
@@ -82,6 +85,7 @@ export function DmCallIncomingCard({
   video,
   leaves,
   pending,
+  allow = null,
   onAccept,
   onDecline,
 }: {
@@ -94,6 +98,8 @@ export function DmCallIncomingCard({
    */
   leaves: { channelName: string | null; stopsStream: boolean } | null;
   pending: DmCallCommand | null;
+  /** The permission the accepted call is asking for now, if any (#187). */
+  allow?: CallPermissionStep | null;
   onAccept(): void;
   onDecline(): void;
 }) {
@@ -102,6 +108,7 @@ export function DmCallIncomingCard({
   const busy = pending !== null;
   return (
     <section data-scope="dm-call-card" data-part="root"
+      data-allow={allow ?? undefined}
       aria-label={video ? text.incomingVideoCall : text.incomingLabel}
       className="hub-has-scope hub-scope-dm-call-card hub-has-part hub-part-root"
     >
@@ -124,9 +131,12 @@ export function DmCallIncomingCard({
           {name}
         </p>
         <p data-scope="dm-call-card" data-part="caption" data-type="caption"
+          role={allow !== null ? "status" : undefined}
           className="hub-has-scope hub-scope-dm-call-card hub-has-part hub-part-caption"
         >
-          {video ? text.incomingVideoCall : text.incomingCaption}
+          {allow === "microphone" ? text.allowMicrophone
+            : allow === "camera" ? text.allowCamera
+              : video ? text.incomingVideoCall : text.incomingCaption}
         </p>
         {leaves !== null && (
           <p data-scope="dm-call-card" data-part="leaves" data-type="caption"

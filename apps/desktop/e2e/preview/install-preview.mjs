@@ -138,8 +138,9 @@ export function installPreviewBackend({ scenario, previewId, delayMs, liveClock,
       document.documentElement.style.visibility = "hidden";
     },
   });
-  // The webview's screen capture and the frames of a stream someone else shares (T13).
-  installScreenShareFakes();
+  // The webview's screen capture and the frames of a stream someone else shares (T13), and the
+  // system permission probe a call start makes (#187).
+  installScreenShareFakes(world.dmCall?.permission);
   // `?startupError=<code>`: the store did not open (a stale store's `store_schema_reset_required`,
   // say), so the snapshot and the lock status both refuse with that code, as the desktop does.
   const startupError = new URLSearchParams(window.location.search).get("startupError");

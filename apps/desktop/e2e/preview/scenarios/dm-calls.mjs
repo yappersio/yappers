@@ -39,6 +39,17 @@ export const DM_CALLS_SCENARIOS = [
   { id: "dm-call-incoming", world: "dm-call-incoming", route: TOKYO_GENERAL_ROUTE },
   { id: "dm-call-incoming-in-voice", world: "dm-call-incoming-in-voice", route: TOKYO_GENERAL_ROUTE },
   { id: "dm-call-ringing-out", world: "dm-call-ringing-out", route: AIKO_ROUTE },
+  { id: "dm-call-permission-caller", world: "dm-call-permission-caller", route: AIKO_ROUTE, steps: [
+    { kind: "wait-for", selector: "[data-call-kind=voice]:not([aria-disabled=true])" },
+    { kind: "click-target", selector: "[data-call-kind=voice]" },
+    { kind: "wait-for", selector: "[data-call-permission=microphone]" },
+  ] },
+  { id: "dm-call-permission-callee", world: "dm-call-permission-callee",
+    route: TOKYO_GENERAL_ROUTE, steps: [
+      { kind: "wait-for", selector: "[data-scope=dm-call-card] [data-part=actions] button" },
+      { kind: "click", role: "button", nameKey: "calls.accept" },
+      { kind: "wait-for", selector: "[data-scope=dm-call-card][data-allow=microphone]" },
+    ] },
   { id: "dm-call-in-call", world: "dm-call-in-call", route: AIKO_ROUTE },
   { id: "dm-call-log", world: "dm-call-log", route: AIKO_ROUTE },
 ];

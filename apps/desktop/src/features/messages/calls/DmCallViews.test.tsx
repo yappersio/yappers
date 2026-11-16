@@ -98,6 +98,17 @@ describe("DmCallIncomingCard", () => {
     );
   });
 
+  it("says which permission accepting is asking for", () => {
+    const microphone = card({ pending: "accept", allow: "microphone" });
+    expect(microphone).toContain("Allow microphone");
+    expect(microphone).toContain('data-allow="microphone"');
+    const camera = card({ pending: "accept", allow: "camera" });
+    expect(camera).toContain("Allow camera");
+    expect(camera).toContain('data-allow="camera"');
+    const turkish = card({ pending: "accept", allow: "microphone" }, "tr");
+    expect(turkish).toContain("Mikrofona izin ver");
+  });
+
   it("waits on a command in flight: both controls disabled, the running one busy", () => {
     const accepting = card({ pending: "accept" });
     expect(isDisabled(accepting, ACCEPT_AIKO)).toBe(true);

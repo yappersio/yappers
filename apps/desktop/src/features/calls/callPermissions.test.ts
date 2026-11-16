@@ -1,0 +1,103 @@
+import { describe, expect, it } from "vitest";
+
+import { enCatalog } from "../../i18n/catalogs/en";
+import type { MessageCatalog } from "../../i18n/types";
+
+import {
+  requestCallPermissions,
+  type CallPermissionDeps,
+  type CallPermissionStep,
+  type CallPermissionOutcome,
+} from "./callPermissions";
+
+function stream(stopped: string[] = [], name = "track"): MediaStream {
+  return {
+    getTracks: () => [{ stop: () => stopped.push(name) }],
+  } as unknown as MediaStream;
+}
+
+function denied(name: string): Error {
+  return Object.assign(new Error("Permission denied"), { name });
+}
+
+function fixture(answer: (constraints: MediaStreamConstraints) => Promise<MediaStream>) {
+  const stopped: string[] = [];
+  const notices: { title: string; action?: { label: string; onAction(): void } }[] = [];
+  let settingsOpened = 0;
+  const deps: CallPermissionDeps = {
+    getUserMedia: answer,
+    notify: (notice) => notices.push(notice),
+    openSettings: () => { settingsOpened += 1; },
+    text: () => enCatalog as MessageCatalog,
+  };
+  const steps: (CallPermissionStep | null)[] = [];
+  const run = (video: boolean): Promise<CallPermissionOutcome> =>
+    requestCallPermissions({
+      video,
+      onStep: (step) => steps.push(step),
+      current: () => true,
+    }, deps);
+  return { run, steps, stopped, notices, settingsOpened: () => settingsOpened };
+}
+
+describe("requestCallPermissions", () => {
+  it("asks the microphone, then the camera of a video call, and stops both probes", async () => {
+    const f = fixture(async (constraints) => stream(f.stopped,
+      constraints.audio === true ? "microphone" : "camera"));
+
+    const outcome = await f.run(true);
+
+    expect(outcome).toEqual({ microphone: true, camera: true });
+    expect(f.steps).toEqual(["microphone", "camera", null]);
+    expect(f.stopped).toEqual(["microphone", "camera"]);
+    expect(f.notices).toEqual([]);
+  });
+
+  it("asks only the microphone of a voice call", async () => {
+    const f = fixture(async () => stream(f.stopped, "microphone"));
+
+    const outcome = await f.run(false);
+
+    expect(outcome).toEqual({ microphone: true, camera: false });
+    expect(f.steps).toEqual(["microphone", null]);
+    expect(f.stopped).toEqual(["microphone"]);
+  });
+
+  it("stops at a refused microphone, asks no camera, and offers Open settings", async () => {
+    const f = fixture(async () => { throw denied("NotAllowedError"); });
+
+    const outcome = await f.run(true);
+
+    expect(outcome).toEqual({ microphone: false, camera: false });
+    expect(f.steps).toEqual(["microphone", null]);
+    expect(f.notices).toHaveLength(1);
+    expect(f.notices[0]!.title).toBe(enCatalog.calls.microphoneDenied);
+    expect(f.notices[0]!.action?.label).toBe(enCatalog.voice.openSettings);
+    f.notices[0]!.action?.onAction();
+    expect(f.settingsOpened()).toBe(1);
+  });
+
+  it("keeps the microphone and says the call is voice only when the camera is refused", async () => {
+    let calls = 0;
+    const f = fixture(async () => {
+      calls += 1;
+      if (calls === 2) throw denied("NotAllowedError");
+      return stream(f.stopped, "microphone");
+    });
+
+    const outcome = await f.run(true);
+
+    expect(outcome).toEqual({ microphone: true, camera: false });
+    expect(f.steps).toEqual(["microphone", "camera", null]);
+    expect(f.notices[0]!.title).toBe(enCatalog.calls.cameraDeniedVoiceOnly);
+  });
+
+  it("does not call a missing media API a refusal", async () => {
+    const f = fixture(async () => { throw new Error("media_devices_unavailable"); });
+
+    const outcome = await f.run(false);
+
+    expect(outcome).toEqual({ microphone: true, camera: false });
+    expect(f.notices).toEqual([]);
+  });
+});

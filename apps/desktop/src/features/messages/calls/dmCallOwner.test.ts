@@ -278,11 +278,18 @@ describe("a call that ended", () => {
     h.handlers.changed?.({ ...IDLE_DM_CALL_STATE, owner: OWNER }); await loadDmCallLog(h.logStore, PEER);
     vi.mocked(uiSound).mockClear();
     let answer!: (response: DmCallStartResponse) => void;
-    vi.mocked(dmCallStart).mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    let asked = false;
+    vi.mocked(dmCallStart).mockImplementationOnce(() => new Promise((resolve) => {
+      asked = true;
+      answer = resolve;
+    }));
     const deps: DmCallActionDeps = { arbiter: { run: async (_intent, _voice, act) => ({ status: "done", value: await act() }) },
       voice: { read: () => null, busy: () => false, subscribe: () => () => {}, leave: async () => true },
-      messages: () => enCatalog, notify: vi.fn() };
+      messages: () => enCatalog, notify: vi.fn(),
+      permissions: async ({ video }) => ({ microphone: true, camera: video }) };
     const starting = startDmCall(h.store, PEER, false, deps);
+    // The permission step runs first (#187); the native start is what must be in flight here.
+    await vi.waitFor(() => expect(asked).toBe(true));
     const event = { ...ended("unavailable", "outgoing"), reason: "authority_changed" as const };
     h.handlers.ended?.(event); expect(h.notices).toHaveLength(0);
     answer({ state: { ...IDLE_DM_CALL_STATE, owner: OWNER }, initiation: { owner: OWNER, callId: CALL_ID } });
@@ -296,11 +303,18 @@ describe("a call that ended", () => {
     const h = harness(); h.owner.start("acc-1"); await h.settle();
     h.handlers.changed?.({ ...IDLE_DM_CALL_STATE, owner: OWNER }); vi.mocked(uiSound).mockClear();
     let answer!: (response: DmCallStartResponse) => void;
-    vi.mocked(dmCallStart).mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    let asked = false;
+    vi.mocked(dmCallStart).mockImplementationOnce(() => new Promise((resolve) => {
+      asked = true;
+      answer = resolve;
+    }));
     const deps: DmCallActionDeps = { arbiter: { run: async (_intent, _voice, act) => ({ status: "done", value: await act() }) },
       voice: { read: () => null, busy: () => false, subscribe: () => () => {}, leave: async () => true },
-      messages: () => enCatalog, notify: vi.fn() };
+      messages: () => enCatalog, notify: vi.fn(),
+      permissions: async ({ video }) => ({ microphone: true, camera: video }) };
     const starting = startDmCall(h.store, PEER, false, deps);
+    // The permission step runs first (#187); the native start is what must be in flight here.
+    await vi.waitFor(() => expect(asked).toBe(true));
     h.handlers.ended?.({ ...ended("failed", "outgoing"), reason: "contact_ended" });
     if (boundary === "account") { h.owner.start("acc-2"); h.owner.start("acc-1"); }
     else { h.owner.start("acc-1", { current: () => true, accepts: () => true, locked: true }); h.owner.start("acc-1"); }

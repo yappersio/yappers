@@ -240,14 +240,26 @@ export async function encodeDesktopClip({ frames = 30, fps = 15, source = "scree
 
 /**
  * Installs the fakes in this page: `getDisplayMedia`, and `__HUB_SCREEN_SHARE_FEED__`, the frames
- * of a stream someone else shares (`clip()` encodes once, on first use).
+ * of a stream someone else shares (`clip()` encodes once, on first use). `permissions` scripts
+ * the microphone and camera probe of a call start (#187): `"hold"` leaves it waiting so the
+ * asking state is the screenshot, `"denied"` refuses it, and anything else grants it at once.
  */
-export function installScreenShareFakes() {
+export function installScreenShareFakes(permissions = {}) {
+  const gate = (kind, produce) => {
+    const answer = permissions?.[kind] ?? "granted";
+    if (answer === "hold") return new Promise(() => {});
+    if (answer === "denied") {
+      return Promise.reject(new DOMException("Permission denied", "NotAllowedError"));
+    }
+    return produce();
+  };
   if (typeof navigator !== "undefined" && navigator.mediaDevices !== undefined) {
     navigator.mediaDevices.getDisplayMedia = fakeGetDisplayMedia;
-    navigator.mediaDevices.getUserMedia = options => fakeGetDisplayMedia({
-      video: { ...options.video, displaySurface: "camera" }, audio: false,
-    });
+    navigator.mediaDevices.getUserMedia = options => options?.audio && !options?.video
+      ? gate("microphone", () => Promise.resolve(new MediaStream()))
+      : gate("camera", () => fakeGetDisplayMedia({
+        video: { ...options.video, displaySurface: "camera" }, audio: false,
+      }));
     navigator.mediaDevices.enumerateDevices = async () =>
       [{ kind: "videoinput", deviceId: "", groupId: "", label: "" }];
   }
