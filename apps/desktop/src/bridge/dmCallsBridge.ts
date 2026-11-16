@@ -1,5 +1,5 @@
 import { BridgeValidationError } from "./commandErrors";
-// DM voice calls (`docs/design/dm-calls.md`). Mirrors the eight `dm_call_*` Tauri commands
+// DM voice calls (`docs/design/dm-calls.md`). Mirrors the nine `dm_call_*` Tauri commands
 // registered from `src-tauri/src/dm_call_commands.rs`, whose state methods live in
 // `src-tauri/src/state/dm_calls.rs`, and the four events that module sends.
 //

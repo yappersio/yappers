@@ -1,4 +1,4 @@
-// DM voice calls for the scoped preview backend (`docs/design/dm-calls.md`): the eight `dm_call_*`
+// DM voice calls for the scoped preview backend (`docs/design/dm-calls.md`): the nine `dm_call_*`
 // commands (`src/bridge/dmCallsBridge.ts`) and the four events, over one call state that the
 // commands really change. A friend answers as `FRIEND_ANSWERS` says (fixtures/dm-calls.mjs): the
 // call rings after a moment, then they answer, decline, are busy, cannot be reached, or say

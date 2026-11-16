@@ -172,7 +172,7 @@ command, over state that mutations really change, emitting `app-state-changed`
 invalidations, `scoped-voice-changed`, a `scoped-voice-speaking` set that moves
 every 650 ms while this device is in a voice channel, and
 `scoped-typing-changed`. `dm-backend.mjs` gives each friend a conversation of
-its own. `dm-call-backend.mjs` answers the eight `dm_call_*` commands over one
+its own. `dm-call-backend.mjs` answers the nine `dm_call_*` commands over one
 call state they really change (`dm-call-changed`, `dm-call-incoming` and
 `dm-call-ended` events; a hang-up answers with the call still up and ends it a
 moment later, as the real call task does), moves a `dm-call-speaking` set on
