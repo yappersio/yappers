@@ -3,6 +3,7 @@ import { createScopedVoiceStore } from "./scopedVoiceStore";
 import { DEFAULT_SCOPED_VOICE_SHORTCUT_PREFERENCE as shortcuts } from "./scopedVoiceKeyBinding";
 import { bindScopedCallMedia } from "./scopedCallMedia";
 import { createCallMediaRuntime } from "../calls/callMediaRuntime";
+import type { CallMediaSession } from "../calls/callMediaModel";
 import { enCatalog } from "../../i18n/catalogs/en";
 import { dmCallStore } from "../messages/calls/dmCallStore";
 import { IDLE_DM_CALL_STATE } from "../messages/calls/dmCallModel";
@@ -46,6 +47,10 @@ function fixture() {
   const runtime = createCallMediaRuntime({ camera, screen, start, stop,
     cameraShared: () => start.mock.calls.length > stop.mock.calls.length,
     text: () => enCatalog.screenShare, notify });
+  // Every session this binding hands the shared runtime, as the stage receives it.
+  const entered: CallMediaSession[] = [];
+  const enter = runtime.enter.bind(runtime);
+  runtime.enter = session => { entered.push(session); return enter(session); };
   let streams: AnnouncedStream[] = [];
   let visible = true, available = true;
   const publish = vi.fn(async (_join: string, on: boolean): Promise<ScopedVoiceState> => {
@@ -53,13 +58,12 @@ function fixture() {
     return { ...current, channel: { ...current.channel!, video: on } };
   });
   const binding = bindScopedCallMedia(store, runtime, () => ({ visible, available,
-    streams, participants: streams.map(stream => stream.sharer), cap: 4 }), publish,
-    vi.fn(async () => {}));
+    streams, participants: streams.map(stream => stream.sharer), cap: 4 }), publish);
   const requestKey = `a:voice:${voice.channel!.joinId}`;
   // The call stage shows, as `useCallMediaStage` holds it.
   runtime.holdStage(requestKey);
   return { store, voice, runtime, start, stop, screen, publish, notify, binding, requestKey,
-    controllers, listeners,
+    controllers, listeners, entered,
     remote() {
       streams = [{ sharer: { accountId: "remote", deviceId: "device" },
         info: { source: "camera", generation: "1" } }] as AnnouncedStream[];
@@ -156,6 +160,16 @@ it("a camera join completed while hidden clears its pending hint without capture
   expect(f.publish).toHaveBeenCalledWith(f.voice.channel!.joinId, false);
   f.visible(true); await settle();
   expect(f.start).not.toHaveBeenCalled();
+  await f.dispose();
+});
+
+it("opens a Space call's remote camera with no prepare step", async () => {
+  const f = fixture(); f.remote(); await settle();
+  expect(f.entered.at(-1)).not.toHaveProperty("prepareReception");
+  expect(f.runtime.getSnapshot().mode).toBe("cameras");
+  expect(f.runtime.getSnapshot().cameras.map(camera => camera.reason)).toEqual([null]);
+  expect(f.controllers).toHaveLength(1);
+  expect(f.controllers[0]?.controller.watch).toHaveBeenCalledTimes(1);
   await f.dispose();
 });
 

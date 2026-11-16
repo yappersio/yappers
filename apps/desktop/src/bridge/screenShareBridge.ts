@@ -51,7 +51,6 @@ import {
   assertClosedValue,
   assertScopedId,
   assertSafeCount,
-  assertVoiceJoinId,
   exactKeys,
   record,
 } from "./scopedValidation";
@@ -1104,13 +1103,4 @@ export async function watchScreenShare(
       await invoke<unknown>("screen_share_unwatch", { channel: frames.id }).catch(ifOver);
     },
   };
-}
-
-/** Select bounded camera links before their stream info arrives in a forwarded voice call. */
-export async function prepareCameraWatches(
-  joinId: string, peers: readonly StreamPeer[],
-): Promise<void> {
-  assertVoiceJoinId(joinId);
-  const checked = peers.map(peer => parsePeer(peer, "Camera peer"));
-  await invoke("screen_share_prepare_cameras", { joinId, peers: checked });
 }
