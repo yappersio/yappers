@@ -285,7 +285,14 @@ pub(super) fn of_record(graph: &Graph, node: NodeId, now_ms: u64) -> &Checkpoint
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         #[cfg(test)]
         let started = std::time::Instant::now();
+        #[cfg(test)]
+        let frontier_started = std::time::Instant::now();
         graph.checkpoint_frontier(node);
+        #[cfg(test)]
+        graph.digest_frontier_nanos.fetch_add(
+            frontier_started.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let record = &graph.nodes[node];
         let coverage = record
             .coverage
@@ -676,6 +683,14 @@ fn extend_digest(
         return None;
     }
     let added = extension_records(graph, kept, node)?;
+    #[cfg(test)]
+    let nested_before = kept
+        .evaluator
+        .graph
+        .coverage_nanos
+        .load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    let insert_started = std::time::Instant::now();
     kept.evaluator
         .seed(frontier_seeds(graph, added.iter()), BTreeMap::new());
     let report = kept.evaluator.insert(
@@ -684,6 +699,21 @@ fn extend_digest(
             .map(|node| governance_input(graph, *node))
             .collect(),
     );
+    #[cfg(test)]
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        graph
+            .digest_extension_insert_nanos
+            .fetch_add(insert_started.elapsed().as_nanos() as u64, Relaxed);
+        graph.digest_nested_coverage_nanos.fetch_add(
+            kept.evaluator
+                .graph
+                .coverage_nanos
+                .load(Relaxed)
+                .saturating_sub(nested_before),
+            Relaxed,
+        );
+    }
     // A fresh replay defers nothing here; keep both paths capped or neither.
     // An extension that capped is not the new checkpoint's past, so drop it
     // and let the caller replay fresh.
@@ -693,7 +723,7 @@ fn extend_digest(
     }
     kept.checkpoint = graph.nodes[node].id();
     kept.last_used_ms = now_ms;
-    let digest = digest_of_evaluator(&mut kept.evaluator, scope, coverage);
+    let digest = digest_of_evaluator(graph, &mut kept.evaluator, scope, coverage);
     #[cfg(test)]
     {
         use std::sync::atomic::Ordering::Relaxed;
@@ -757,7 +787,7 @@ fn replay(
     coverage: &Coverage,
 ) -> (GovernanceEvaluator, CheckpointDigest, InsertReport) {
     let (mut evaluator, report) = replay_evaluator(graph, scope, covered, covered_stubs);
-    let digest = digest_of_evaluator(&mut evaluator, scope, coverage);
+    let digest = digest_of_evaluator(graph, &mut evaluator, scope, coverage);
     (evaluator, digest, report)
 }
 
@@ -781,12 +811,34 @@ fn replay_evaluator(
     // Transfer the original evidence's matching loss/checkpoint frontiers,
     // never a cached state row or an unrelated checkpoint's authority.
     evaluator.seed(frontier_seeds(graph, judged.iter()), BTreeMap::new());
+    #[cfg(test)]
+    let nested_before = evaluator
+        .graph
+        .coverage_nanos
+        .load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    let insert_started = std::time::Instant::now();
     let report = evaluator.insert(
         judged
             .iter()
             .map(|node| governance_input(graph, *node))
             .collect(),
     );
+    #[cfg(test)]
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        graph
+            .digest_replay_insert_nanos
+            .fetch_add(insert_started.elapsed().as_nanos() as u64, Relaxed);
+        graph.digest_nested_coverage_nanos.fetch_add(
+            evaluator
+                .graph
+                .coverage_nanos
+                .load(Relaxed)
+                .saturating_sub(nested_before),
+            Relaxed,
+        );
+    }
     (evaluator, report)
 }
 
@@ -854,29 +906,67 @@ fn digest_fresh(
 
 /// The digest of a nested evaluator's state, through `current_state`.
 fn digest_of_evaluator(
+    graph: &Graph,
     evaluator: &mut GovernanceEvaluator,
     scope: RoomScopeIdBody,
     coverage: &Coverage,
 ) -> CheckpointDigest {
+    #[cfg(test)]
+    let started = std::time::Instant::now();
     let state = evaluator.current_state();
-    digest_from_state(evaluator, scope, coverage, &state)
+    #[cfg(test)]
+    graph.digest_current_state_nanos.fetch_add(
+        started.elapsed().as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    digest_from_state(graph, evaluator, scope, coverage, &state)
 }
 
 /// The digest of a nested evaluator's `state`.
 fn digest_from_state(
+    graph: &Graph,
     evaluator: &GovernanceEvaluator,
     scope: RoomScopeIdBody,
     coverage: &Coverage,
     state: &super::GovernanceState,
 ) -> CheckpointDigest {
+    let _ = graph;
+    #[cfg(test)]
+    let rows_started = std::time::Instant::now();
     let state_entries = match scope.channel_id {
         Some(channel_id) => state.channel_checkpoint_entries(channel_id),
         None => state.space_checkpoint_entries(),
     };
+    #[cfg(test)]
+    graph.digest_row_encode_nanos.fetch_add(
+        rows_started.elapsed().as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    #[cfg(test)]
+    let stubs_started = std::time::Instant::now();
     let stub_entries = stubs(&evaluator.graph, evaluator, scope, state);
+    #[cfg(test)]
+    graph.digest_stubs_nanos.fetch_add(
+        stubs_started.elapsed().as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
 
+    #[cfg(test)]
+    let state_commit_started = std::time::Instant::now();
     let (state_rows, state_root) = commit(CheckpointList::State, state_entries);
+    #[cfg(test)]
+    graph.digest_state_commit_nanos.fetch_add(
+        state_commit_started.elapsed().as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    #[cfg(test)]
+    let stub_commit_started = std::time::Instant::now();
     let (stub_count, stub_root) = commit(CheckpointList::Stubs, stub_entries);
+    #[cfg(test)]
+    graph.digest_stub_commit_nanos.fetch_add(
+        stub_commit_started.elapsed().as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     CheckpointDigest {
         covered_records: coverage.records,
         covered_bytes: coverage.bytes,
@@ -1251,7 +1341,13 @@ impl GovernanceEvaluator {
         let (covered, stubs) = covered_with_stubs(&self.graph, &[node], false);
         let (evaluator, _) = replay_evaluator(&self.graph, scope, &covered, &stubs);
         let state = evaluator.state();
-        Some(digest_from_state(&evaluator, scope, &coverage, &state))
+        Some(digest_from_state(
+            &self.graph,
+            &evaluator,
+            scope,
+            &coverage,
+            &state,
+        ))
     }
 
     /// Whether a digest evaluator is being kept for the next checkpoint.

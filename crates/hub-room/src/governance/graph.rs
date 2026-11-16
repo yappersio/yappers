@@ -373,9 +373,30 @@ pub(super) struct Graph {
     /// scale measurements.
     #[cfg(test)]
     pub(super) digest_replays: std::sync::atomic::AtomicU64,
-    /// The nanoseconds those replays took, for the scale measurements.
+    /// The nanoseconds those replays took, and their split for the scale
+    /// measurements: frontier derivation, the nested insert, the nested
+    /// evaluator's own coverage walks, `current_state`, row encoding, the
+    /// state commit, `stubs()` and the stub commit.
     #[cfg(test)]
     pub(super) digest_replay_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) digest_frontier_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) digest_extension_insert_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) digest_replay_insert_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) digest_nested_coverage_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) digest_current_state_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) digest_row_encode_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) digest_state_commit_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) digest_stubs_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) digest_stub_commit_nanos: std::sync::atomic::AtomicU64,
     /// Every nested evaluator a digest built from scratch, for the scale
     /// measurements.
     #[cfg(test)]

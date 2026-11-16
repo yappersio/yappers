@@ -7601,6 +7601,24 @@ fn report_checkpoint_scan_measurement(
     };
     let millis = |nanos: u64| nanos as f64 / 1_000_000.0;
     let digest_total_millis = millis(measured.digest_replay_nanos);
+    let frontier_millis = millis(measured.digest_frontier_nanos);
+    let extension_insert_millis = millis(measured.digest_extension_insert_nanos);
+    let replay_insert_millis = millis(measured.digest_replay_insert_nanos);
+    let nested_coverage_millis = millis(measured.digest_nested_coverage_nanos);
+    let current_state_millis = millis(measured.digest_current_state_nanos);
+    let row_encode_millis = millis(measured.digest_row_encode_nanos);
+    let state_commit_millis = millis(measured.digest_state_commit_nanos);
+    let stubs_millis = millis(measured.digest_stubs_nanos);
+    let stub_commit_millis = millis(measured.digest_stub_commit_nanos);
+    let digest_other_millis = digest_total_millis
+        - frontier_millis
+        - extension_insert_millis
+        - replay_insert_millis
+        - current_state_millis
+        - row_encode_millis
+        - state_commit_millis
+        - stubs_millis
+        - stub_commit_millis;
     let coverage_millis = millis(measured.coverage_nanos);
     let seen_millis = millis(measured.checkpoints_seen_nanos);
     let stub_check_millis = millis(measured.stub_check_nanos);
@@ -7653,6 +7671,14 @@ fn report_checkpoint_scan_measurement(
         checkpoint_frontier.1,
         checkpoint_frontier.2,
         fixture_elapsed
+    );
+    eprintln!(
+        "N6 digest split [{mode}]: total {digest_total_millis:.1} ms; frontier \
+         {frontier_millis:.1}; extension insert {extension_insert_millis:.1} (nested coverage \
+         {nested_coverage_millis:.1}); replay insert {replay_insert_millis:.1}; current_state \
+         {current_state_millis:.1}; row encode {row_encode_millis:.1}; state commit \
+         {state_commit_millis:.1}; stubs {stubs_millis:.1}; stub commit {stub_commit_millis:.1}; \
+         other {digest_other_millis:.1} ms"
     );
     match kept {
         Some(kept) => eprintln!(
