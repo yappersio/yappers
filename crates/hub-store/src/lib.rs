@@ -41,6 +41,7 @@ mod account_backup;
 mod account_backup_adoption;
 mod account_backup_friends;
 mod contact_last_known_names;
+mod restored_ignores;
 pub use account_backup_friends::PendingBackupFriend;
 mod canonical_value;
 pub mod dm_history_share;
@@ -163,6 +164,7 @@ pub use room_scoped_last_seen::{
 mod room_scoped_member_profile;
 mod room_scoped_outgoing_join;
 mod room_scoped_owed_join_seals;
+pub mod room_scoped_owed_rotation;
 pub use room_scoped_member_profile::{
     ROOM_SCOPED_MEMBER_PROFILE_CACHE_ROWS, RoomScopedMemberName, RoomScopedMemberProfileError,
     RoomScopedMemberProfilePut, RoomScopedMemberProfilePuts,

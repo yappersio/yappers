@@ -3,8 +3,10 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useShellDrawer } from "../../app/shell/RegionSlots";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import {
-  scopedSetSpaceRelayTrust, scopedSetSpaceRelays, scopedSpaceRelays, type ScopedSpaceRelayTrust,
+  scopedSetSpaceRelayTrust, scopedSetSpaceRelays, scopedSpaceRelayStatus, scopedSpaceRelays,
+  type ScopedSpaceRelayStatus, type ScopedSpaceRelayTrust,
 } from "../../bridge/scopedRelayBridge";
+import { listenForRelayStatus } from "../../bridge/relaySettingsBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { useI18n } from "../../i18n/I18nProvider";
 import { loadConnectionPrivacy, useConnectionPrivacy } from "../connectionPrivacy/connectionPrivacyStore";
@@ -16,18 +18,52 @@ import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkeleton";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
+import { spaceRelayRows, spaceRelayTone } from "./spaceRelayStatusModel";
 import { spaceRelayTrustRow } from "./spaceRelayTrustModel";
 import { HubInfoTip, HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
 import "./ScopedSpaceRelayControls.css";
 
-/** The cover's relay key: the Space's pinned relays in the shared hover/tap card, never the settings modal. */
-export function SpaceRelaysTip({ relays }: { relays: readonly string[] }) {
+/**
+ * The cover's relay key: the Space's pinned relays in the shared hover/tap card, never the
+ * settings modal. A relay this device already uses shows its live state; every other one is
+ * address only. Live updates come from `relay-status-changed` and never dial anything.
+ */
+export function SpaceRelaysTip({ spaceId, relays }: { spaceId: string; relays: readonly string[] }) {
   const text = useI18n().messages.scopedSpaces.relays;
+  const [statuses, setStatuses] = useState<ScopedSpaceRelayStatus[] | null>(null);
+  useEffect(() => {
+    let current = true;
+    let generation = 0;
+    let unlisten: (() => void) | null = null;
+    const load = () => {
+      const requested = ++generation;
+      void scopedSpaceRelayStatus(spaceId).then((rows) => {
+        if (current && requested === generation) setStatuses(rows);
+      }, () => { if (current && requested === generation) setStatuses(null); });
+    };
+    load();
+    void listenForRelayStatus(() => load()).then((off) => {
+      if (current) unlisten = off;
+      else off();
+    }, () => {});
+    return () => {
+      current = false;
+      unlisten?.();
+    };
+  }, [spaceId]);
+  const rows = spaceRelayRows(relays, statuses);
   return <HubInfoTip label={text.title} icon={<Network aria-hidden="true" />} placement="bottom-start"
-    className="hub-scope-icon-button hub-part-root space-cover-relays">
+    size="md" className="hub-scope-icon-button hub-part-root space-cover-relays">
     <ul className="space-cover-relays-list">
-      {relays.map((relay, index) => <li key={`${relay}:${index}`}>
-        <span dir="ltr" data-user-text="">{relay}</span>
+      {rows.map((row, index) => <li key={`${row.address}:${index}`}>
+        <span className="space-cover-relay-address" dir="ltr" data-user-text="">{row.address}</span>
+        {row.kind === "state" && <span className="space-cover-relay-state"
+          data-tone={spaceRelayTone(row.connection)} data-space-relay-status={row.connection}>
+          <span className="space-cover-relay-dot" aria-hidden="true" />
+          {row.connection === "connected" ? text.connected
+            : row.connection === "connecting" ? text.connecting : text.unreachable}
+          {row.latencyMs !== null && <span className="space-cover-relay-latency">{text.latency(row.latencyMs)}</span>}
+        </span>}
       </li>)}
     </ul>
   </HubInfoTip>;

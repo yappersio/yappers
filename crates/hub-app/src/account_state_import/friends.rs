@@ -42,6 +42,11 @@ impl HubApp {
             if only.is_some_and(|only| !only.contains(&contact.peer_account)) {
                 continue;
             }
+            // BKP-03: an ignored request or a block is not a friendship to win back; its own
+            // records restore it, and a recovery intent would list it as restoring.
+            if matches!(contact.state, ContactState::IGNORED | ContactState::BLOCKED) {
+                continue;
+            }
             let actual = restored
                 .snapshot
                 .id_body
@@ -124,5 +129,50 @@ impl HubApp {
         }
         self.schedule_backup_friend_resync(owner, None);
         Ok(counts)
+    }
+
+    /// BKP-03: the ignores and the owner's own buddy statements the backup carried. On a full
+    /// restore an ignore keeps in force for an account this device holds no row of (its old
+    /// request did not come back); a merge into a working device brings back none, so an
+    /// ignore removed here stays removed. A statement counts only once its root signature
+    /// verifies, and only above the one this device holds.
+    pub(super) fn restore_backup_policies(
+        &self,
+        owner: AccountId,
+        snapshot: &AccountStateExport,
+        restored: &hub_core::account_view::AccountViewCheckpoint,
+        merge: bool,
+    ) -> Result<(), AccountBackupImportError> {
+        let held = &restored.snapshot.id_body.contacts;
+        let ignores: BTreeMap<_, _> = snapshot
+            .ext
+            .ignores
+            .as_ref()
+            .filter(|_| !merge)
+            .map_or(&[][..], |ignores| ignores.as_slice())
+            .iter()
+            .filter(|ignore| {
+                !held
+                    .as_slice()
+                    .iter()
+                    .any(|contact| contact.peer_account == ignore.account_id)
+            })
+            .map(|ignore| (ignore.account_id, ignore.ignored_at_ms))
+            .collect();
+        self.store().keep_restored_ignores(owner, &ignores)?;
+        for statement in snapshot
+            .ext
+            .buddy_trust
+            .as_ref()
+            .map_or(&[][..], |statements| statements.as_slice())
+        {
+            if statement.unsigned.grantor != owner {
+                continue;
+            }
+            if let Err(error) = self.record_backup_trust(owner, statement) {
+                tracing::warn!(%error, "backup: a carried buddy statement is left out");
+            }
+        }
+        Ok(())
     }
 }

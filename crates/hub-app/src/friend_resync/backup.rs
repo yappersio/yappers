@@ -80,6 +80,57 @@ pub(super) fn run_one(
     }
 }
 
+/// BKP-03: an ignore a restored backup carried ends once this device holds a row of its own for
+/// the account. A request from it inside the ignore's cooldown is ignored here, as the old one
+/// was; the projection already listed it ignored.
+pub(crate) fn settle_restored_ignores(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    checkpoint: &AccountViewCheckpoint,
+    local: AccountId,
+    only: Option<AccountId>,
+) {
+    let ignores = match app.store().restored_ignores(local) {
+        Ok(ignores) => ignores,
+        Err(error) => {
+            tracing::warn!(?error, "restored ignores unreadable");
+            return;
+        }
+    };
+    let now = app
+        .message_clock()
+        .now_ms(hub_core::time::unix_now_ms_saturating());
+    for (peer, ignored_at) in ignores
+        .into_iter()
+        .filter(|(peer, _)| only.is_none_or(|only| only == *peer))
+    {
+        let Some(contact) = checkpoint
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .find(|contact| contact.peer_account == peer)
+        else {
+            continue;
+        };
+        if let Some(request_id) = contact.request_id.filter(|_| contact.is_pending_inbound())
+            && now
+                < ignored_at
+                    .saturating_add(hub_viewbase::relationship_projection::IGNORE_COOLDOWN_MS)
+            && let Err(error) = app
+                .friend_private_decisions()
+                .ignore(device, peer, request_id, now)
+        {
+            tracing::warn!(%error, ?peer, "a restored ignore awaits its request's ignore");
+            continue;
+        }
+        if let Err(error) = app.store().forget_restored_ignore(local, peer) {
+            tracing::warn!(?error, ?peer, "a restored ignore stays");
+        }
+    }
+}
+
 /// How many recovered friends are re-linked at once.
 const BATCH: usize = 8;
 /// How long one friend's re-link may take before it waits for its next turn.

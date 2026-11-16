@@ -45,6 +45,8 @@ import { commandErrorCode } from "../../bridge/backend";
 import {
   armScreenCapture,
   disarmScreenCapture,
+  reportMediaError,
+  reportPageMediaError,
   startScreenShare,
   type EncoderReport,
   type EncoderTargets,
@@ -324,6 +326,7 @@ export function createShareController(
       return { ok: true, stream, track };
     } catch (error) {
       const name = error instanceof Error ? error.name : "UnknownError";
+      reportPageMediaError("camera", error);
       // A refused camera is no closed picker: it is shown.
       if (name === "NotAllowedError" || name === "SecurityError") {
         return { ok: false, failure: { reason: "capture_denied" } };
@@ -358,6 +361,7 @@ export function createShareController(
       track.contentHint = contentHintFor(fps);
       return { ok: true, stream, track };
     } catch (error) {
+      reportPageMediaError("screen", error);
       return { ok: false, failure: classifyCaptureError(error) };
     } finally {
       await dependencies.disarm().catch(() => undefined);
@@ -567,7 +571,10 @@ export function createShareController(
         onFrame: (frame) => {
           if (running(candidate)) candidate.pipeline?.accept(frame);
         },
-        onError: () => void teardown(candidate, "encoder_failed", true),
+        onError: () => {
+          void reportMediaError({ source: "encoder", name: "EncoderError" }).catch(() => undefined);
+          void teardown(candidate, "encoder_failed", true);
+        },
       });
       candidate.encoder = encoder;
       candidate.pipeline = createPushPipeline(
@@ -588,6 +595,7 @@ export function createShareController(
         keyframeIntervalMs: candidate.facing === null ? undefined : CAMERA_KEYFRAME_INTERVAL_MS,
       });
     } catch (error) {
+      reportPageMediaError("encoder", error);
       await teardown(candidate, "encoder_failed", true);
       return { ok: false, reason: "capture_failed", name: error instanceof Error ? error.name : "Error" };
     }

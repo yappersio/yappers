@@ -19,7 +19,7 @@ use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId},
     pairing::PairingQrPayload,
 };
-use hub_net::{EndpointMode, RelayChoice, RelayStatusPublisher};
+use hub_net::{EndpointMode, IrohRelayUrl, RelayChoice, RelayReading, RelayStatusPublisher};
 use hub_store::LocalIdentity;
 
 mod dm_attachment;
@@ -664,6 +664,30 @@ impl DesktopNetwork {
         match self.owner.as_ref() {
             Some(DesktopNetworkOwner::Full(supervisor)) => supervisor.route_report(),
             _ => None,
+        }
+    }
+
+    /// What the running endpoint already knows of `relays` under `choice`, read from cached
+    /// statuses and monitors alone, never dialing: every relay is address only while the
+    /// local-only network or no full network runs.
+    pub(crate) fn relay_states(
+        &self,
+        choice: &RelayChoice,
+        relays: &[IrohRelayUrl],
+    ) -> Vec<RelayReading> {
+        let address_only = || {
+            relays
+                .iter()
+                .cloned()
+                .map(RelayReading::address_only)
+                .collect()
+        };
+        if self.endpoint_mode() == EndpointMode::LocalOnly {
+            return address_only();
+        }
+        match self.full_supervisor() {
+            Some(supervisor) => supervisor.relay_states(choice, relays),
+            None => address_only(),
         }
     }
 

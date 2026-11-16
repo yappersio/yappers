@@ -33,13 +33,50 @@
 }
 .space-cover-relays-list {
   display: grid;
-  gap: var(--hub-space-1);
+  gap: var(--hub-space-2);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 .space-cover-relays-list li {
+  display: grid;
+  gap: 2px;
+  min-inline-size: 0;
+}
+.space-cover-relay-address {
   overflow-wrap: anywhere;
   font: var(--hub-type-mono);
   text-transform: none;
+}
+.space-cover-relay-state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+  text-transform: none;
+}
+.space-cover-relay-dot {
+  flex: none;
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-text-muted);
+}
+.space-cover-relay-state[data-tone="positive"] .space-cover-relay-dot {
+  background: var(--hub-positive);
+}
+.space-cover-relay-state[data-tone="busy"] .space-cover-relay-dot {
+  background: var(--hub-accent);
+}
+.space-cover-relay-state[data-tone="warning"] .space-cover-relay-dot {
+  background: var(--hub-warning);
+}
+.space-cover-relay-latency {
+  color: var(--hub-text-muted);
+}
+@media (forced-colors: active) {
+  .space-cover-relay-dot {
+    background: CanvasText;
+  }
 }

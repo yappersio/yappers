@@ -90,7 +90,14 @@ const TOKYO_CREW = {
       unread: 3,
       topic: "Trip planning, food and everyday chatter for the crew",
     },
-    { key: "trip-planning", category: "chat", access: open, unread: 12 },
+    {
+      key: "trip-planning",
+      category: "chat",
+      access: open,
+      unread: 12,
+      // SEC-1: the preview case that shows the removed-member notice.
+      removedMemberMayRead: true,
+    },
     { key: "food-spots", category: "chat", access: open, unread: 1 },
     {
       key: "mods",
@@ -203,6 +210,11 @@ const HUB_DEV = {
 const NIGHT_OWLS = {
   key: "night-owls",
   name: "Night Owls",
+  relays: [
+    "https://Night-Relay.Example.org",
+    "https://Radio-Relay.Example.org",
+    "https://Archive-Relay.Example.org",
+  ],
   owner: "mert",
   admins: [],
   avatar: { from: "#141e30", to: "#4b6cb7", glyph: "NO", available: false },

@@ -365,12 +365,10 @@ it("stage holds survive owner attachment; an old stage cannot hide its successor
   expect(f.runtime.getSnapshot().cameras).toHaveLength(0);
 });
 
-it("prepares only the selected pending page, then opens once after its real info", async () => {
-  const f = fixture(), prepareReception = vi.fn(async () => {});
-  const session = { ...f.session, streams: [], cameraHints: f.session.participants,
-    prepareReception };
+it("opens a hinted camera once its real info arrives, without a prepare step", async () => {
+  const f = fixture();
+  const session = { ...f.session, streams: [], cameraHints: f.session.participants };
   const lease = await enter(f, session);
-  expect(prepareReception).toHaveBeenLastCalledWith(session.participants.slice(0, 2));
   expect(f.runtime.getSnapshot().cameras).toHaveLength(2);
   expect(f.controllers).toHaveLength(3);
   expect(f.controllers.slice(1).every(c => vi.mocked(c.watch).mock.calls.length === 0)).toBe(true);
@@ -378,9 +376,9 @@ it("prepares only the selected pending page, then opens once after its real info
   expect(f.controllers).toHaveLength(3);
   expect(f.controllers.slice(1).every(c => vi.mocked(c.watch).mock.calls.length === 1)).toBe(true);
   f.runtime.setPage(1); await settle();
-  expect(prepareReception).toHaveBeenLastCalledWith(session.participants.slice(2, 4));
+  expect(f.controllers).toHaveLength(5);
+  expect(f.controllers.slice(3).every(c => vi.mocked(c.watch).mock.calls.length === 1)).toBe(true);
   lease.release(); await settle();
-  expect(prepareReception).toHaveBeenLastCalledWith([]);
 });
 
 it.each(["full", "dismissed", "stream_ended"] as const)(
@@ -530,28 +528,6 @@ it("takes a new stream that was announced before the watched one ended", async (
     await vi.advanceTimersByTimeAsync(1_500);
     expect(f.screen.watch).toHaveBeenCalledTimes(asked + 1);
     expect(f.runtime.getSnapshot().mode).toBe("screen");
-    lease.release(); await settle();
-  } finally { vi.useRealTimers(); }
-});
-
-it("shows a refused camera page as unavailable and asks for it again after 15 s", async () => {
-  vi.useFakeTimers();
-  try {
-    const f = fixture();
-    let refuse = true;
-    const prepareReception = vi.fn(async (peers: readonly unknown[]) => {
-      if (peers.length > 0 && refuse) { refuse = false; throw new Error("refused"); }
-    });
-    const lease = await enter(f, { ...f.session, prepareReception });
-    const reasons = () => f.runtime.getSnapshot().cameras.map(camera => camera.reason);
-    const opened = () => f.controllers.slice(1).map(c => vi.mocked(c.watch).mock.calls.length);
-    expect(reasons()).toEqual(["unavailable", "unavailable"]);
-    expect(opened()).toEqual([0, 0]);
-    await vi.advanceTimersByTimeAsync(14_999);
-    expect(opened()).toEqual([0, 0]);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(reasons()).toEqual([null, null]);
-    expect(opened()).toEqual([1, 1]);
     lease.release(); await settle();
   } finally { vi.useRealTimers(); }
 });

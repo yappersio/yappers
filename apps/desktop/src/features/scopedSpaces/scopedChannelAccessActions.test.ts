@@ -49,6 +49,7 @@ const CHANNEL = {
   topic: null,
   icon: null,
   pinnedCount: 0,
+  removedMemberMayRead: false,
 };
 
 beforeEach(() => {

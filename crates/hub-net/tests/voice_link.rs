@@ -159,6 +159,8 @@ async fn voice_link_opens_over_a_local_iroh_router_and_carries_direct_media() {
     let header = VideoFrameHeader {
         codec: AudioCodecProfile::H264_ANNEXB,
         flags: VideoFrameFlags::KEYFRAME,
+        track: 1,
+        encoding: 0,
         generation: 7,
         key_epoch: 1,
         sequence: 0,

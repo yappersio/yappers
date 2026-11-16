@@ -41,6 +41,7 @@ function channel(channelId: string, unreadCount: number, channelType: "text" | "
     topic: null,
     icon: null,
     pinnedCount: 0,
+    removedMemberMayRead: false,
   };
 }
 

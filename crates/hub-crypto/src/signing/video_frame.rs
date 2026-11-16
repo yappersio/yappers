@@ -40,7 +40,7 @@ mod tests {
     use hub_core::{
         domains::SignatureDomain,
         ids::{DeviceId, RoomChannelId, RoomId},
-        video_media::{VideoFrameFlags, VideoFrameOrigin, video_payload_digest},
+        video_media::{TrackKind, VideoFrameFlags, VideoFrameOrigin, video_payload_digest},
         wire::{AudioCodecProfile, WireVersion},
     };
     use zeroize::Zeroizing;
@@ -71,8 +71,13 @@ mod tests {
             channel_id: RoomChannelId::from_bytes([0x22; 32]),
             sharer_device_id: device.device_id(),
             generation: 7,
+            track: TrackKind::CAMERA,
+            encoding: 1,
+            temporal: 0,
             sequence: 3,
+            depends_on: 3,
             capture_timestamp_us: 1_790_000_000_000_000,
+            capture_unix_us: 1_790_000_000_123_456,
             flags: VideoFrameFlags::KEYFRAME,
             codec: AudioCodecProfile::H264_ANNEXB,
             payload_digest: video_payload_digest(b"frame"),
@@ -105,7 +110,20 @@ mod tests {
                 ..origin.clone()
             },
             VideoFrameOrigin {
+                track: TrackKind::SCREEN,
+                ..origin.clone()
+            },
+            VideoFrameOrigin {
+                encoding: 0,
+                ..origin.clone()
+            },
+            VideoFrameOrigin {
+                temporal: 2,
+                ..origin.clone()
+            },
+            VideoFrameOrigin {
                 sequence: 4,
+                depends_on: 4,
                 ..origin.clone()
             },
             VideoFrameOrigin {
@@ -136,6 +154,28 @@ mod tests {
             verify_video_frame_signature(device(6).signing_key().public_key(), &origin, signature)
                 .is_err()
         );
+        // A dependent frame's `depends_on` is signed too; it must name an
+        // earlier frame either way.
+        let dependent = VideoFrameOrigin {
+            flags: VideoFrameFlags::NONE,
+            depends_on: 2,
+            ..origin.clone()
+        };
+        let dependent_signature = sharer.sign_video_frame(&dependent).unwrap();
+        verify_video_frame_signature(public_key, &dependent, dependent_signature).unwrap();
+        for depends_on in [1, 3] {
+            assert!(
+                verify_video_frame_signature(
+                    public_key,
+                    &VideoFrameOrigin {
+                        depends_on,
+                        ..dependent.clone()
+                    },
+                    dependent_signature
+                )
+                .is_err()
+            );
+        }
         // A device signs only its own frames, and only well-formed ones.
         assert!(matches!(
             device(6).sign_video_frame(&origin),

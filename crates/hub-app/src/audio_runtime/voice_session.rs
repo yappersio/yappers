@@ -194,6 +194,18 @@ pub fn start_voice_session(
     media: LiveAudioMediaIo,
 ) -> Result<(VoiceSession, VoiceSessionLinks), LiveAudioTransportError> {
     let (commands, receiver) = mpsc::channel(LINK_COMMAND_CAPACITY);
+    let device = local_device
+        .as_bytes()
+        .iter()
+        .take(4)
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    tracing::info!(call_kind = "voice", device, "media: call start");
+    tracing::info!(
+        capture = "microphone",
+        track = "microphone",
+        "media: local capture start"
+    );
     let session = VoiceSession::new(
         app,
         local_device,
@@ -651,6 +663,21 @@ impl VoiceSession {
         let closed = self.core.finish_all(LiveAudioSessionEnd::LocalStop);
         self.media.clear_capture();
         self.media.stop_token().cancel();
+        tracing::info!(
+            duration_ms = duration_ms(started.elapsed()),
+            reason = if result.is_ok() {
+                "local-stop"
+            } else {
+                "failed"
+            },
+            "media: call end"
+        );
+        tracing::info!(
+            capture = "microphone",
+            track = "microphone",
+            reason = "call-end",
+            "media: local capture stop"
+        );
         result?;
         closed?;
         Ok(VoiceSessionReport {
@@ -706,6 +733,12 @@ impl SessionCore {
         }
         self.link_accounts.insert(link, peer.account_id);
         self.links.insert(link, entry);
+        tracing::info!(
+            call_kind = "voice",
+            link = ?link,
+            peer = %peer.device_id.as_bytes().iter().take(4).map(|byte| format!("{byte:02x}")).collect::<String>(),
+            "media: link up"
+        );
         self.engine
             .set_account_volume(peer.account_id, self.settings.peer_volume(peer.account_id));
         Ok(link)
@@ -1030,6 +1063,7 @@ impl SessionCore {
             return Ok(());
         };
         tracing::debug!(?link, ?end, "voice session: a link ended");
+        tracing::info!(call_kind = "voice", link = ?link, "media: link down");
         self.link_accounts.remove(&link);
         let receive = match self.engine.remove_link(link) {
             Ok(receive) => receive.unwrap_or_default(),

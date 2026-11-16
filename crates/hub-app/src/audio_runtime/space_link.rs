@@ -523,6 +523,17 @@ fn spawn_space_link_tasks(
                         }
                         continue;
                     }
+                    Ok(VoiceLinkControl::VideoKey(grant)) => {
+                        if !stream_admission.admit(tokio::time::Instant::now()) {
+                            link.close(hub_core::voice_link::VoiceLinkCloseReason::DONE)
+                                .await;
+                            return;
+                        }
+                        if let Some(inbox) = &stream_inbox {
+                            inbox.deliver_video_key(grant);
+                        }
+                        continue;
+                    }
                     Ok(VoiceLinkControl::Forward(control)) => {
                         if !forward_admission.admit(tokio::time::Instant::now())
                             || !forward_inbox.deliver(ForwardInbound { link: id, control })

@@ -87,6 +87,16 @@ fn with_flags(flags: VoiceStateFlags) -> VoiceStateUnsigned {
     }
 }
 
+fn with_tracks(tracks: PublishedTracks) -> VoiceStateUnsigned {
+    VoiceStateUnsigned {
+        ext: VoiceStateExt {
+            tracks: Some(tracks),
+            ..VoiceStateExt::default()
+        },
+        ..unsigned()
+    }
+}
+
 #[test]
 fn voice_state_matches_independent_vectors() {
     for (name, expected) in [("state", unsigned()), ("leaving", leaving())] {
@@ -256,19 +266,21 @@ fn unknown_voice_state_flag_bits_are_kept_and_ignored() {
     assert_eq!(VoiceStateFlags::SELF_MUTED.bits(), 1);
     assert_eq!(VoiceStateFlags::SELF_DEAFENED.bits(), 2);
     assert_eq!(VoiceStateFlags::LEAVING.bits(), 4);
-    assert_eq!(VoiceStateFlags::STREAMING.bits(), 8);
     for bits in 0..=u8::MAX {
         let flags = VoiceStateFlags::from_bits(bits);
         assert_eq!(flags.bits(), bits);
-        assert_eq!(flags.known().bits(), bits & 0x0f);
+        assert_eq!(flags.known().bits(), bits & 0x07);
     }
     let both = VoiceStateFlags::SELF_MUTED | VoiceStateFlags::SELF_DEAFENED;
     assert!(both.contains(VoiceStateFlags::SELF_MUTED));
     assert!(both.contains(VoiceStateFlags::SELF_DEAFENED));
     assert!(!both.contains(VoiceStateFlags::LEAVING));
-    let live = both | VoiceStateFlags::STREAMING;
-    assert!(live.contains(VoiceStateFlags::STREAMING));
-    assert_eq!(live.without(VoiceStateFlags::STREAMING), both);
+    // Bit 3 is unassigned now that tracks live in the extension region: a
+    // newer build's bit is kept and means nothing here.
+    let future = VoiceStateFlags::from_bits(1 << 3);
+    let live = both | future;
+    assert!(live.contains(future));
+    assert_eq!(live.without(future), both);
 
     // Every flags byte decodes, an unknown bit included, and re-encodes as
     // received, so the signature still covers it; a leaving state with an
@@ -283,6 +295,28 @@ fn unknown_voice_state_flag_bits_are_kept_and_ignored() {
     }
 }
 
+/// WF-15: the retired streaming flag bit and video field are recorded as
+/// reserved, so neither number is reused by a later field.
+#[test]
+fn the_retired_streaming_flag_bit_and_video_field_stay_reserved() {
+    assert_eq!(VoiceStateFlags::RESERVED_BITS, 1 << 3);
+    assert_eq!(
+        VoiceStateFlags::from_bits(1 << 3).known(),
+        VoiceStateFlags::NONE
+    );
+    assert_eq!(VoiceStateExt::RESERVED_FIELDS, &[10]);
+
+    // Field 10 travels as an unknown, ignorable field, byte for byte.
+    let mut encoded = vector("state.unsigned");
+    encoded.extend_from_slice(&[3, 10, 1, 1]);
+    let decoded = decode_canonical_body::<VoiceStateUnsigned>(&encoded).unwrap();
+    assert_eq!(
+        decoded.ext.unknown.iter().collect::<Vec<_>>(),
+        [(10, [1_u8].as_slice())]
+    );
+    assert_eq!(encode_canonical_body(&decoded).unwrap(), encoded);
+}
+
 #[test]
 fn voice_state_ext_round_trips_and_a_bare_state_reads_capacity_as_zero() {
     // A state without a region is a mesh-only build: no features, capacity
@@ -292,6 +326,7 @@ fn voice_state_ext_round_trips_and_a_bare_state_reads_capacity_as_zero() {
     assert_eq!(old.ext.features(), VoiceFeatures::NONE);
     assert_eq!(old.ext.capacity(), 0);
     assert!(!old.ext.is_forwarding());
+    assert_eq!(old.ext.tracks(), PublishedTracks::NONE);
 
     let forwarder = VoiceStateUnsigned {
         ext: VoiceStateExt {
@@ -337,7 +372,7 @@ fn voice_state_ext_round_trips_and_a_bare_state_reads_capacity_as_zero() {
     // An unknown ignorable field is kept byte for byte; an empty region
     // written out, and a zero join time, are refused.
     let mut unknown = core.clone();
-    unknown.extend_from_slice(&[3, 12, 1, 0x2a]);
+    unknown.extend_from_slice(&[3, 14, 1, 0x2a]);
     let kept = decode_canonical_body::<VoiceStateUnsigned>(&unknown).unwrap();
     assert_eq!(kept.ext.unknown.len(), 1);
     assert_eq!(encode_canonical_body(&kept).unwrap(), unknown);
@@ -358,19 +393,45 @@ fn voice_state_ext_round_trips_and_a_bare_state_reads_capacity_as_zero() {
 }
 
 #[test]
-fn leaving_state_carries_no_mute_or_deafen_flag() {
+fn leaving_state_carries_no_mute_or_deafen_flag_and_ignores_its_tracks() {
     with_flags(VoiceStateFlags::LEAVING)
         .validate_shape()
         .unwrap();
+    assert_eq!(
+        VoiceStateUnsigned {
+            flags: VoiceStateFlags::LEAVING,
+            ..with_tracks(PublishedTracks::NONE)
+        }
+        .validate_shape(),
+        Ok(())
+    );
     for flags in [
         VoiceStateFlags::LEAVING | VoiceStateFlags::SELF_MUTED,
         VoiceStateFlags::LEAVING | VoiceStateFlags::SELF_DEAFENED,
         VoiceStateFlags::LEAVING | VoiceStateFlags::SELF_MUTED | VoiceStateFlags::SELF_DEAFENED,
-        VoiceStateFlags::LEAVING | VoiceStateFlags::STREAMING,
     ] {
         assert_eq!(
             with_flags(flags).validate_shape(),
             Err(VoiceStateShapeError::LeavingWithMediaFlags)
+        );
+    }
+    // Tracks are an even, ignorable field: a leaving state that names them
+    // stays a valid leave, also when a bit is one this build does not know.
+    for tracks in [
+        PublishedTracks::CAMERA,
+        PublishedTracks::SCREEN,
+        PublishedTracks::SCREEN | PublishedTracks::SCREEN_SOUND,
+        PublishedTracks::from_bits(1 << 5),
+        PublishedTracks::from_bits(u32::MAX),
+    ] {
+        assert_eq!(
+            VoiceStateUnsigned {
+                flags: VoiceStateFlags::LEAVING,
+                ..with_tracks(tracks)
+            }
+            .validate_shape(),
+            Ok(()),
+            "{tracks:?}"
         );
     }
 
@@ -568,29 +629,46 @@ fn voice_state_topic_is_its_channel_authority_scope() {
 }
 
 #[test]
-fn camera_hint_is_optional_signed_extension_ten_and_has_no_positional_fields() {
+fn published_tracks_are_optional_signed_extension_twelve_and_keep_unknown_bits() {
     let plain = unsigned();
     let old = encode_canonical_body(&plain).unwrap();
     let mut camera = plain.clone();
-    camera.ext.video = Some(());
+    camera.ext.tracks = Some(PublishedTracks::CAMERA);
     let bytes = encode_canonical_body(&camera).unwrap();
     assert_eq!(&bytes[..old.len()], old.as_slice());
-    assert_eq!(&bytes[old.len()..], &[2, 10, 0]);
-    assert!(
-        decode_canonical_body::<VoiceStateUnsigned>(&bytes)
-            .unwrap()
-            .ext
-            .video
-            .is_some()
-    );
+    // Region length 3, field 12 (even, ignorable), value length 1, value 1.
+    assert_eq!(&bytes[old.len()..], &[3, 12, 1, 1]);
+    let decoded = decode_canonical_body::<VoiceStateUnsigned>(&bytes).unwrap();
+    assert_eq!(decoded.ext.tracks(), PublishedTracks::CAMERA);
     assert!(
         decode_canonical_body::<VoiceStateUnsigned>(&old)
             .unwrap()
             .ext
-            .video
-            .is_none()
+            .tracks()
+            .is_empty()
     );
+    let mut camera_and_screen = plain.clone();
+    camera_and_screen.ext.tracks =
+        Some(PublishedTracks::CAMERA | PublishedTracks::SCREEN | PublishedTracks::SCREEN_SOUND);
+    let decoded = decode_canonical_body::<VoiceStateUnsigned>(
+        &encode_canonical_body(&camera_and_screen).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(decoded.ext.tracks(), camera_and_screen.ext.tracks.unwrap());
+    assert!(decoded.ext.tracks().contains(PublishedTracks::CAMERA));
+    assert!(decoded.ext.tracks().contains(PublishedTracks::SCREEN));
+    assert!(decoded.ext.tracks().contains(PublishedTracks::SCREEN_SOUND));
+
+    // A newer build's track bit is kept, and the field stays ignorable; the
+    // set is a u32, so a track past the eighth bit fits.
+    let mut unknown = plain.clone();
+    unknown.ext.tracks = Some(PublishedTracks::from_bits(1 << 20));
+    let encoded = encode_canonical_body(&unknown).unwrap();
+    let decoded = decode_canonical_body::<VoiceStateUnsigned>(&encoded).unwrap();
+    assert_eq!(decoded.ext.tracks().bits(), 1 << 20);
+    assert_eq!(encode_canonical_body(&decoded).unwrap(), encoded);
+
     let mut malformed = old.clone();
-    malformed.extend_from_slice(&[3, 10, 1, 1]);
+    malformed.extend_from_slice(&[4, 12, 1, 1]);
     assert!(decode_canonical_body::<VoiceStateUnsigned>(&malformed).is_err());
 }

@@ -114,17 +114,18 @@ const CAMERA_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5
 
 /// Forwards a watch's events and frames to `sink`, up to the event that ends
 /// it. `acked` is the webview's count of received frames; `cancel` stops the
-/// forwarder at once, sending nothing more.
+/// forwarder at once, sending nothing more. M4: the Info names its track, so
+/// `camera` goes.
 pub(super) async fn forward_viewer_events(
     mut events: mpsc::Receiver<ViewerEvent>,
     sink: &ViewerSink,
     mut acked: watch::Receiver<u64>,
     cancel: &Notify,
+    camera: bool,
 ) -> ForwardEnd {
     let mut sent: u64 = 0;
     // The share the stream info named last: frames carry its number.
     let mut generation: Option<u64> = None;
-    let mut camera = false;
     loop {
         let event = tokio::select! {
             biased;
@@ -136,9 +137,15 @@ pub(super) async fn forward_viewer_events(
         };
         let message = match event {
             ViewerEvent::Info(info) => {
-                camera = info.source().is_camera();
                 generation = Some(info.generation);
-                ViewerMessage::Event(ViewerEventDto::info(info))
+                ViewerMessage::Event(ViewerEventDto::info(
+                    info,
+                    if camera {
+                        hub_app::TrackKind::CAMERA
+                    } else {
+                        hub_app::TrackKind::SCREEN
+                    },
+                ))
             }
             ViewerEvent::Notice(notice) => ViewerMessage::Event(ViewerEventDto::notice(notice)),
             ViewerEvent::Ended(end) => {
@@ -208,11 +215,20 @@ pub(super) mod tests {
     pub(in crate::state::screen_share) fn info(generation: u64) -> StreamInfo {
         StreamInfo {
             generation,
-            codec: AudioCodecProfile::H264_ANNEXB,
-            width: 1_280,
-            height: 720,
-            fps: 30,
-            audio: false,
+            sound: false,
+            encodings: hub_core::bounded::BoundedVec::new(vec![
+                hub_core::video_media::EncodingInfo {
+                    id: 0,
+                    codec: AudioCodecProfile::H264_ANNEXB,
+                    width: 1_280,
+                    height: 720,
+                    fps: 30,
+                    bitrate_kbps: 2_500,
+                    temporal_layers: 0,
+                    ext: Default::default(),
+                },
+            ])
+            .unwrap(),
             ext: Default::default(),
         }
     }
@@ -329,7 +345,7 @@ pub(super) mod tests {
             .unwrap();
         events.send(frame(9, false)).await.unwrap();
 
-        let end = forward_viewer_events(receiver, &sink, acked, &cancel).await;
+        let end = forward_viewer_events(receiver, &sink, acked, &cancel, false).await;
         assert_eq!(end, ForwardEnd::Ended);
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 5, "nothing after the end");
@@ -375,7 +391,7 @@ pub(super) mod tests {
         events.send(frame(2, true)).await.unwrap();
         drop(events);
 
-        let end = forward_viewer_events(receiver, &sink, acked, &cancel).await;
+        let end = forward_viewer_events(receiver, &sink, acked, &cancel, false).await;
         assert_eq!(end, ForwardEnd::Closed);
         assert_eq!(frames_seen(&seen), 1);
     }
@@ -394,7 +410,7 @@ pub(super) mod tests {
             for event in events {
                 sender.send(event).await.unwrap();
             }
-            let end = forward_viewer_events(receiver, &sink, acked, &cancel).await;
+            let end = forward_viewer_events(receiver, &sink, acked, &cancel, false).await;
             assert_eq!(end, ForwardEnd::SinkClosed);
         }
     }
@@ -412,7 +428,7 @@ pub(super) mod tests {
         }
         let task = tokio::spawn({
             let cancel = Arc::clone(&cancel);
-            async move { forward_viewer_events(receiver, &sink, acked, &cancel).await }
+            async move { forward_viewer_events(receiver, &sink, acked, &cancel, false).await }
         });
 
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -459,7 +475,7 @@ pub(super) mod tests {
         }
         let task = tokio::spawn({
             let cancel = Arc::clone(&cancel);
-            async move { forward_viewer_events(receiver, &sink, acked, &cancel).await }
+            async move { forward_viewer_events(receiver, &sink, acked, &cancel, false).await }
         });
         tokio::time::sleep(Duration::from_millis(50)).await;
         let before = seen.lock().unwrap().len();
@@ -494,7 +510,7 @@ pub(super) mod tests {
 
         let end = timeout(
             Duration::from_secs(2),
-            forward_viewer_events(receiver, &sink, acked, &cancel),
+            forward_viewer_events(receiver, &sink, acked, &cancel, false),
         )
         .await
         .unwrap();
@@ -519,7 +535,7 @@ pub(super) mod tests {
         }
         let task = tokio::spawn({
             let cancel = Arc::clone(&cancel);
-            async move { forward_viewer_events(receiver, &sink, acked, &cancel).await }
+            async move { forward_viewer_events(receiver, &sink, acked, &cancel, false).await }
         });
         tokio::time::sleep(CAMERA_ACK_TIMEOUT * 2).await;
         assert!(!task.is_finished());
@@ -543,16 +559,14 @@ pub(super) mod tests {
         let (_acks, acked) = FrameAcks::new();
         let cancel = Arc::new(Notify::new());
         let (sink, seen) = recording_sink(100);
-        let mut camera = info(7);
-        camera.set_source(hub_core::video_media::StreamSource::CAMERA);
+        let camera = info(7);
         events.send(ViewerEvent::Info(camera)).await.unwrap();
         for sequence in 0..=MAX_FRAMES_IN_FLIGHT {
             events.send(frame(sequence, sequence == 0)).await.unwrap();
         }
-        let task =
-            tokio::spawn(
-                async move { forward_viewer_events(receiver, &sink, acked, &cancel).await },
-            );
+        let task = tokio::spawn(async move {
+            forward_viewer_events(receiver, &sink, acked, &cancel, true).await
+        });
         assert_eq!(task.await.unwrap(), ForwardEnd::Stalled);
         assert_eq!(frames_seen(&seen), MAX_FRAMES_IN_FLIGHT as usize);
         assert_eq!(

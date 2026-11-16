@@ -290,7 +290,9 @@ use mailbox_settings::DesktopMailboxSettings;
 pub use mailbox_settings::{MailboxSetting, MailboxSettingsResponse, MailboxTestResponse};
 pub(crate) mod mirror_spaces;
 mod presence_settings;
+mod space_relay_status;
 mod space_relay_trust;
+pub use space_relay_status::ScopedSpaceRelayStatusResponse;
 mod sync_status;
 mod syncing_spaces;
 pub use sync_status::SyncStatusResponse;
@@ -402,7 +404,7 @@ pub use scoped_word_filter::{
 use screen_share::DesktopScreenShare;
 pub(crate) use screen_share::{CaptureGate, SharerSink, ViewerMessage, ViewerSink};
 pub use screen_share::{
-    CodecDto, EncoderReportInput, PushOutcomeDto, ScreenShareSettingsResponse,
+    CodecDto, EncoderReportInput, MediaErrorInput, PushOutcomeDto, ScreenShareSettingsResponse,
     ScreenShareStartedResponse, ScreenShareStateResponse, ScreenShareStreamersResponse,
     ShareSettingsInput, SharerEventDto, StreamPeerDto,
 };
@@ -1955,6 +1957,8 @@ impl DesktopState {
             Some(&crate::startup_recovery::set_startup_phase),
         )?;
         let app = Arc::new(app);
+        #[cfg(feature = "runtime-e2e")]
+        crate::runtime_e2e::install_registry(&app);
         let schema_version = app.store().schema_version()?;
         let pairing_recovery = app.pairing_recovery_status()?;
         let pending_restore = app.account_restore_status()?;
@@ -3249,14 +3253,15 @@ impl DesktopState {
             .await
     }
 
-    /// Takes an ignored request off the Ignored list (test 0.0.1 #62).
+    /// Takes an ignored request off the Ignored list (test 0.0.1 #62). Without a request id it
+    /// lifts an ignore a restored backup carried without its request (BKP-03).
     pub async fn remove_ignored_request(
         &self,
         peer_account_id: String,
-        request_id: String,
+        request_id: Option<String>,
     ) -> Result<AppSnapshot, DesktopStateError> {
         let peer_account = parse_account_id(&peer_account_id)?;
-        let request_id = parse_request_id(&request_id)?;
+        let request_id = request_id.as_deref().map(parse_request_id).transpose()?;
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::FriendNetworkUnavailable);
         }
@@ -3274,11 +3279,13 @@ impl DesktopState {
                 device.lock();
                 return Err(DesktopStateError::FriendNetworkUnavailable);
             }
-            let result = self
-                .app
-                .friend_private_decisions()
-                .remove_ignored(device.signing_device(), peer_account, request_id, now_ms()?)
-                .map(|_| ());
+            let decisions = self.app.friend_private_decisions();
+            let result = match request_id {
+                Some(request_id) => decisions
+                    .remove_ignored(device.signing_device(), peer_account, request_id, now_ms()?)
+                    .map(|_| ()),
+                None => decisions.remove_restored_ignore(peer_account),
+            };
             device.lock();
             let mutation_revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
             (result, mutation_revision)

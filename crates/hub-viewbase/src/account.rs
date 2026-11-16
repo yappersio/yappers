@@ -147,9 +147,16 @@ pub struct AccountRelationshipView {
     pending_inbound: bool,
     retired: Option<OperationId>,
     block_intervals: Vec<BlockInterval>,
+    ignored_at_ms: Option<u64>,
 }
 
 impl AccountRelationshipView {
+    /// BKP-03: the signed time of the ignore an IGNORED contact stands on.
+    #[must_use]
+    pub fn ignored_at_ms(&self) -> Option<u64> {
+        self.ignored_at_ms
+    }
+
     /// The pair's contact, `None` when nothing stands between the two.
     #[must_use]
     pub fn contact(&self) -> Option<&ContactView> {
@@ -178,6 +185,17 @@ pub fn project_account_relationship(
         private_policies,
     })?;
     let retirement = retirement_verdict(public_pair, projection.contact(), private_policies)?;
+    let ignored_at_ms = projection
+        .contact()
+        .filter(|contact| contact.state == ContactState::IGNORED)
+        .and_then(|contact| contact.private_policy_operation_id)
+        .and_then(|operation_id| {
+            private_policies
+                .accepted()
+                .iter()
+                .find(|policy| policy.operation_id == operation_id)
+        })
+        .map(|policy| policy.created_at_ms);
     Ok(AccountRelationshipView {
         local_account: public_pair.local_account(),
         peer_account: public_pair.peer_account(),
@@ -187,6 +205,7 @@ pub fn project_account_relationship(
         pending_inbound: projection.pending_inbound(),
         retired: retirement.retired(),
         block_intervals: private_policies.block_intervals(),
+        ignored_at_ms,
     })
 }
 
@@ -585,6 +604,7 @@ mod tests {
                     }),
                     retired: None,
                     block_intervals: Vec::new(),
+                    ignored_at_ms: None,
                 });
                 let descriptor = RelationshipDocumentIdBody {
                     version: WireVersion::new(),

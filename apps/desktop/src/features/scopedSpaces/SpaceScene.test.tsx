@@ -47,6 +47,7 @@ function channel(
     topic: null,
     icon: null,
     pinnedCount: 0,
+    removedMemberMayRead: false,
   };
 }
 

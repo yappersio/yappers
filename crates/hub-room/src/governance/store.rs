@@ -9,7 +9,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use hub_core::{
     ids::{ChainRef, RoomOperationId},
     room_scope::RoomScopeIdBody,
-    room_scoped_control::decode_room_scoped_control_action,
+    room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
     room_scoped_governance::{SubjectKey, decode_governance_record},
 };
 
@@ -170,8 +170,26 @@ impl GovernanceEvaluator {
         &self,
         operation_id: RoomOperationId,
     ) -> Vec<(ChainRef, u64, Vec<RoomOperationId>)> {
-        let Some(frontier) = self.frontier(operation_id) else {
-            return Vec::new();
+        let frontier = match self.frontier(operation_id) {
+            Some(frontier) => frontier,
+            None => {
+                // The frontier trim drops all but the deepest few derived
+                // checkpoint frontiers after a batch. A stored boundary must
+                // still be written for every checkpoint whose digest was
+                // computed here, so derive a dropped one again.
+                let Some(node) = self.graph.get(operation_id) else {
+                    return Vec::new();
+                };
+                let record = &self.graph.nodes[node];
+                if !matches!(
+                    record.action,
+                    DecodedRoomScopedControlAction::GovernanceCheckpoint(_)
+                ) || record.digest.get().is_none()
+                {
+                    return Vec::new();
+                }
+                &self.graph.checkpoint_frontier(node).public
+            }
         };
         frontier
             .chains()

@@ -31,7 +31,12 @@ mod liveness;
 pub(crate) mod trusted;
 pub(crate) mod unreachable;
 
-use std::{collections::BTreeSet, net::IpAddr, sync::OnceLock, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::IpAddr,
+    sync::OnceLock,
+    time::Duration,
+};
 
 use hub_core::limits::RELAY_URL_BYTES;
 use iroh::{
@@ -561,6 +566,80 @@ impl RelayStatusPublisher {
     pub fn subscribe(&self) -> watch::Receiver<RelayStatusUpdate> {
         self.sender.subscribe()
     }
+}
+
+/// What this device knows of one of its own relays' connections.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelayConnection {
+    /// The endpoint is connected to the relay.
+    Connected,
+    /// The endpoint uses the relay and is not connected yet; no monitor has found it down.
+    Connecting,
+    /// A monitor found the relay down, or its last connection attempt failed.
+    Unreachable,
+}
+
+/// One relay as this device reads it without a dial: `state` is set only for a relay the
+/// device uses, and `latency` stays `None` until a source reports one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelayReading {
+    pub relay: RelayUrl,
+    pub state: Option<RelayConnection>,
+    pub latency: Option<Duration>,
+}
+
+impl RelayReading {
+    /// A relay this device does not use: address only.
+    #[must_use]
+    pub const fn address_only(relay: RelayUrl) -> Self {
+        Self {
+            relay,
+            state: None,
+            latency: None,
+        }
+    }
+}
+
+/// Reads what `endpoint` already knows of `relays` under `choice`, never opening a
+/// connection: an O(relays) pass over the cached home-relay statuses and the monitors' dead
+/// sets. A relay the device uses (the bundled defaults or the choice) is `Connected` when
+/// the endpoint reports a connection, `Unreachable` when its last attempt failed or a monitor
+/// found it down, and `Connecting` otherwise; every other relay is address only (no state).
+#[must_use]
+pub fn read_relay_states(
+    endpoint: &Endpoint,
+    choice: &RelayChoice,
+    relays: &[RelayUrl],
+) -> Vec<RelayReading> {
+    let home: BTreeMap<RelayUrl, (bool, bool)> = endpoint
+        .home_relay_status()
+        .get()
+        .into_iter()
+        .map(|status| {
+            (
+                status.url().clone(),
+                (status.is_connected(), status.last_error().is_some()),
+            )
+        })
+        .collect();
+    let defaults = default_relay_map();
+    let preferred = choice.preferred_urls();
+    relays
+        .iter()
+        .map(|relay| {
+            let mut reading = RelayReading::address_only(relay.clone());
+            if !defaults.contains(relay) && !preferred.contains(relay) {
+                return reading;
+            }
+            reading.state = Some(match home.get(relay) {
+                Some((true, _)) => RelayConnection::Connected,
+                Some((false, true)) => RelayConnection::Unreachable,
+                _ if unreachable::is_dead(endpoint.id(), relay) => RelayConnection::Unreachable,
+                _ => RelayConnection::Connecting,
+            });
+            reading
+        })
+        .collect()
 }
 
 /// The fallback monitor's timings.

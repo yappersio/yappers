@@ -14,12 +14,12 @@ use hub_core::{
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_net::{
-    EndpointMode, FilesystemBlobStore, IrohEndpoint, IrohEndpointAddr, IrohScopedDialer,
-    KnownPeerGroup, LastResortTask, LastResortTimings, RelayChoice, RelayFallbackTask,
-    RelayFallbackTimings, RelayLivenessTask, RelayLivenessTimings, RelayRouteStatus,
-    RelayStatusPublisher, ScopedDialer, ScopedLink, ScopedLinkError, ScopedLinkFuture,
-    ScopedListener, default_relay_map, endpoint_addr_from_device_route, last_resort_relay_map,
-    spawn_last_resort, spawn_relay_fallback, spawn_relay_liveness,
+    EndpointMode, FilesystemBlobStore, IrohEndpoint, IrohEndpointAddr, IrohRelayUrl,
+    IrohScopedDialer, KnownPeerGroup, LastResortTask, LastResortTimings, RelayChoice,
+    RelayFallbackTask, RelayFallbackTimings, RelayLivenessTask, RelayLivenessTimings,
+    RelayRouteStatus, RelayStatusPublisher, ScopedDialer, ScopedLink, ScopedLinkError,
+    ScopedLinkFuture, ScopedListener, default_relay_map, endpoint_addr_from_device_route,
+    last_resort_relay_map, spawn_last_resort, spawn_relay_fallback, spawn_relay_liveness,
 };
 use hub_store::{DeviceRouteSelector, LocalIdentity};
 use tokio::{sync::mpsc, time::Instant};
@@ -883,6 +883,17 @@ impl AccountNetworkRuntime {
     #[must_use]
     pub fn endpoint(&self) -> &IrohEndpoint {
         self.server.endpoint()
+    }
+
+    /// What this runtime's endpoint already knows of `relays` under `choice`, read from its
+    /// cached home-relay statuses and the monitors' dead sets; it never opens a connection.
+    #[must_use]
+    pub fn relay_states(
+        &self,
+        choice: &RelayChoice,
+        relays: &[IrohRelayUrl],
+    ) -> Vec<hub_net::RelayReading> {
+        hub_net::read_relay_states(self.endpoint(), choice, relays)
     }
 
     pub(crate) fn invitation_registry(&self) -> Arc<crate::PairingInvitationRegistry> {

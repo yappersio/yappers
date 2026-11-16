@@ -171,6 +171,13 @@ describe("a People row's menu", () => {
       "block",
     ]);
   });
+
+  it("offers Remove for an ignore a restored backup carried, which has no request id (BKP-03)", () => {
+    expect(contactMenuItemIds(contact("ignored"), { ...all, removeIgnored: true })).toEqual([
+      "block",
+      "remove-ignored",
+    ]);
+  });
 });
 
 describe("the interface sound of a removed friend", () => {

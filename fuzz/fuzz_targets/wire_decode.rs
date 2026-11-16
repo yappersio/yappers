@@ -19,10 +19,7 @@ use hub_core::{
         DeviceManifestCheckpointUnsigned, DeviceManifestCheckpoint, DeviceManifest,
         DeviceRouteEnvelope, DeviceRouteUnsigned, ManifestGovernanceProof, ManifestIdBody,
     },
-    packet::{
-        KeySlotAad, PacketAad, PacketEnvelope, PacketIdBody, PacketSignable,
-        PayloadDescriptor,
-    },
+    packet::{KeySlotAad, PacketAad, PacketEnvelope, PacketIdBody, PacketSignable},
     receipt::{ReceiptUnsigned, Receipt},
 };
 use libfuzzer_sys::fuzz_target;
@@ -67,7 +64,6 @@ fn exercise(data: &[u8]) {
     decode_body::<PacketIdBody>(data);
     decode_body::<PacketSignable>(data);
     decode_body::<PacketEnvelope>(data);
-    decode_body::<PayloadDescriptor>(data);
     decode_body::<ReceiptUnsigned>(data);
     decode_body::<Receipt>(data);
 
