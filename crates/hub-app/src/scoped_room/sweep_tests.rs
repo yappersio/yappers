@@ -735,7 +735,10 @@ fn paying_an_owed_rotation_rotates_and_clears_it() {
             .app
             .store()
             .room_scoped_owed_rotations_due(room_id, now_ms + 60_000)
-            .expect("read due rows"),
+            .expect("read due rows")
+            .into_iter()
+            .map(|(line, _)| line)
+            .collect::<Vec<_>>(),
         vec![line]
     );
     assert_eq!(
@@ -1525,6 +1528,99 @@ fn a_pay_that_finds_nothing_exposed_never_takes_the_room_lock() {
     );
 }
 
+/// SEC-1 round 4: a loss this device authors after the pay's unlocked exposure
+/// pass has read nothing refreshes the row; the clear keeps it, and the next
+/// pass rotates what that loss exposed.
+#[test]
+fn a_loss_authored_after_the_exposure_pass_keeps_its_owed_rotation() {
+    let owner = TestAccount::create("sec1-interleave-owner");
+    let bob = TestAccount::create("sec1-interleave-bob");
+    let carol = TestAccount::create("sec1-interleave-carol");
+    let dave = TestAccount::create("sec1-interleave-dave");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let room_id = space_with_members(&owner, &[&bob, &carol, &dave], 1_000);
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .expect("create a public channel");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), now_ms - 1_000)
+        .expect("the first kick rotates in its batch");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), now_ms)
+        .expect("the second kick leaves an owed rotation");
+    let state = space_state(&owner, room_id);
+    owner
+        .app
+        .scoped_rooms()
+        .rotate_channel_epoch(owner.device(), &state, channel, now_ms)
+        .expect("a rotation ahead of the pay leaves nothing exposed");
+    let before = current_epoch(&owner, room_id, channel);
+    let line = space_state(&owner, room_id).space_line();
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_owed_rotation(room_id, line)
+            .expect("read the owed rotation")
+            .map(|row| row.due_at_ms),
+        Some(now_ms + 60_000)
+    );
+
+    // The row is read and the exposure pass is done; this loss lands before
+    // the clear, as an authored loss under the room lock can.
+    let app = Arc::clone(&owner.app);
+    let device = owner.shared_device();
+    let dave_id = dave.account_id();
+    epoch_rotation::set_before_owed_rotation_clear_for_test(Some(Box::new(move || {
+        app.scoped_rooms()
+            .kick_member(&device, room_id, dave_id, now_ms)
+            .expect("the authored loss refreshes the row");
+    })));
+    owner
+        .app
+        .scoped_rooms()
+        .pay_owed_rotations(owner.device(), room_id, now_ms + 60_000)
+        .expect("the empty pass clears only the row it read");
+
+    let kept = owner
+        .app
+        .store()
+        .room_scoped_owed_rotation(room_id, line)
+        .expect("read the owed rotation")
+        .expect("the row a later loss refreshed survives the clear");
+    assert_eq!(
+        kept.due_at_ms,
+        now_ms + 60_000,
+        "the loss coalesced into the row as the pass read it"
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .pay_owed_rotations(owner.device(), room_id, now_ms + 60_000)
+        .expect("the next pass pays the kept row");
+    assert_ne!(
+        current_epoch(&owner, room_id, channel),
+        before,
+        "the next pass rotates the channel the authored loss exposed"
+    );
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id)
+            .expect("read the owed rotation"),
+        None,
+        "the next pass clears the row"
+    );
+}
+
 /// SEC-1: a kick whose rotations do not fit the batch leaves an owed row due
 /// a minute later, and the pay rotates what it left exposed.
 #[test]
@@ -1716,6 +1812,7 @@ fn two_manager_devices_owe_the_room_at_different_instants() {
             .store()
             .room_scoped_owed_rotation(room_id, line)
             .expect("read the owed rotation")
+            .map(|row| row.due_at_ms)
     };
     let owe_start_ms = current_time_ms().expect("the local clock is readable");
     assert!(
@@ -1820,7 +1917,7 @@ fn three_hundred_inbound_losses_write_the_row_once() {
         manager.device(),
         room_id
     ));
-    let due = manager
+    let first = manager
         .app
         .store()
         .room_scoped_owed_rotation(room_id, line)
@@ -1841,7 +1938,7 @@ fn three_hundred_inbound_losses_write_the_row_once() {
             .store()
             .room_scoped_owed_rotation(room_id, line)
             .expect("read the owed rotation"),
-        Some(due),
+        Some(first),
         "nothing changed the row"
     );
 }

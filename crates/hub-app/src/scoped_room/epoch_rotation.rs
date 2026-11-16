@@ -138,7 +138,7 @@ use hub_crypto::{
 use hub_room::{
     AcceptedRoomAccountAuthority, GovernanceState, ScopedChannelHistory, ScopedChannelKeyEpoch,
 };
-use hub_store::Store;
+use hub_store::{Store, room_scoped_owed_rotation::OwedRotationRow};
 
 use super::{
     ScopedRoomError, ScopedRoomUseCases,
@@ -982,9 +982,12 @@ impl ScopedRoomUseCases {
     /// exposed is only cleared. A device whose account no longer holds
     /// `manage_channels` clears every row of the room and authors nothing. The
     /// first exposure pass runs without the room lock; the lock is taken only
-    /// when a channel is exposed, and the state is read again under it. A
-    /// rotation that fails leaves its row for the watcher's next pass, and
-    /// never stops the other channels from rotating.
+    /// when a channel is exposed, and the state is read again under it. Every
+    /// clear compares the row with the value read before the pass decided to
+    /// clear it, so a loss this device authors on another task while the
+    /// unlocked pass runs keeps its row for the next pass. A rotation that
+    /// fails leaves its row for the watcher's next pass, and never stops the
+    /// other channels from rotating.
     pub(super) fn pay_owed_rotations(
         &self,
         device: &DeviceKeyBundle,
@@ -992,12 +995,8 @@ impl ScopedRoomUseCases {
         due_by_ms: u64,
     ) -> Result<(), ScopedRoomError> {
         // A room that owes nothing costs one read, never a write or a lock.
-        if self
-            .app
-            .store()
-            .room_scoped_owed_rotation_earliest(room_id)?
-            .is_none()
-        {
+        let owed = self.app.store().room_scoped_owed_rotations(room_id)?;
+        if owed.is_empty() {
             return Ok(());
         }
         let local_account_id = self.local_account_id()?;
@@ -1006,7 +1005,9 @@ impl ScopedRoomUseCases {
             .permission_of(local_account_id)
             .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
         {
-            self.app.store().clear_room_scoped_owed_rotations(room_id)?;
+            self.app
+                .store()
+                .clear_room_scoped_owed_rotations_if_unchanged(room_id, &owed)?;
             return Ok(());
         }
         let due = self
@@ -1014,13 +1015,13 @@ impl ScopedRoomUseCases {
             .store()
             .room_scoped_owed_rotations_due(room_id, due_by_ms)?;
         let now_ms = super::session_runtime::current_time_ms().unwrap_or(due_by_ms);
-        for line in due {
+        for (line, read) in due {
             // The Space's line carries every public channel's audience root;
             // one rotation of it is every exposed public channel's, as a loss
             // batch does. A private channel's line is the channel itself.
             let state = governance::state(&self.app, room_id)?;
             if state.is_archived() {
-                self.clear_owed_rotation(room_id, line)?;
+                self.clear_owed_rotation(room_id, line, read)?;
                 continue;
             }
             // A channel this account does not read can hold no key and no
@@ -1070,7 +1071,9 @@ impl ScopedRoomUseCases {
                 continue;
             }
             if exposed.is_empty() {
-                self.clear_owed_rotation(room_id, line)?;
+                #[cfg(test)]
+                run_before_owed_rotation_clear_for_test();
+                self.clear_owed_rotation(room_id, line, read)?;
                 continue;
             }
             // Something is exposed: take the room lock and re-read the state
@@ -1082,11 +1085,13 @@ impl ScopedRoomUseCases {
                 .permission_of(local_account_id)
                 .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
             {
-                self.app.store().clear_room_scoped_owed_rotations(room_id)?;
+                self.app
+                    .store()
+                    .clear_room_scoped_owed_rotations_if_unchanged(room_id, &owed)?;
                 return Ok(());
             }
             if state.is_archived() {
-                self.clear_owed_rotation(room_id, line)?;
+                self.clear_owed_rotation(room_id, line, read)?;
                 continue;
             }
             let exposed: Vec<RoomChannelId> = exposed
@@ -1099,7 +1104,7 @@ impl ScopedRoomUseCases {
                 })
                 .collect();
             if exposed.is_empty() {
-                self.clear_owed_rotation(room_id, line)?;
+                self.clear_owed_rotation(room_id, line, read)?;
                 continue;
             }
             for channel_id in &exposed {
@@ -1155,22 +1160,24 @@ impl ScopedRoomUseCases {
                 }
             }
             if !still_exposed {
-                self.clear_owed_rotation(room_id, line)?;
+                self.clear_owed_rotation(room_id, line, read)?;
             }
         }
         Ok(())
     }
 
     /// SEC-1: drops `line`'s owed rotation of `room_id`, after finding it no
-    /// longer exposed.
+    /// longer exposed, only when the row still holds `read`: a loss that
+    /// refreshed it since the pass read it keeps it for the next pass.
     fn clear_owed_rotation(
         &self,
         room_id: RoomId,
         line: RoomChannelId,
+        read: OwedRotationRow,
     ) -> Result<(), ScopedRoomError> {
         self.app
             .store()
-            .clear_room_scoped_owed_rotation(room_id, line)?;
+            .clear_room_scoped_owed_rotation_if_unchanged(room_id, line, read)?;
         Ok(())
     }
 
@@ -1687,6 +1694,27 @@ pub(super) fn history_lacking_with_bundles(
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: runs after a pay's unlocked exposure pass found nothing and
+    /// before it clears the row, so a test can author a loss in between.
+    static BEFORE_OWED_ROTATION_CLEAR: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(None);
+}
+
+#[cfg(test)]
+pub(super) fn set_before_owed_rotation_clear_for_test(hook: Option<Box<dyn FnOnce()>>) {
+    BEFORE_OWED_ROTATION_CLEAR.with(|slot| *slot.borrow_mut() = hook);
+}
+
+#[cfg(test)]
+fn run_before_owed_rotation_clear_for_test() {
+    let hook = BEFORE_OWED_ROTATION_CLEAR.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
 }
 
 #[cfg(test)]

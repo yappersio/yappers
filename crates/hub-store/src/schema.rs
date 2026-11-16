@@ -556,7 +556,7 @@ pub(crate) const ROOM_SCOPED_OWED_JOIN_SEALS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_owed_join_seals");
 
 // SEC-1: the channel-key rotations this device still owes, room || line -> due at (Unix ms)
-// (`room_scoped_owed_rotation`). Device-local and never synced.
+// and a write generation (`room_scoped_owed_rotation`). Device-local and never synced.
 pub(crate) const ROOM_SCOPED_OWED_ROTATIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_owed_rotation");
 

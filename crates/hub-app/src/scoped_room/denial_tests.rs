@@ -693,7 +693,10 @@ async fn a_loss_inside_the_window_owes_one_rotation_and_keeps_its_first_due_time
             .app
             .store()
             .room_scoped_owed_rotations_due(room_id, 820_000)
-            .expect("read the owed rotations"),
+            .expect("read the owed rotations")
+            .into_iter()
+            .map(|(line, _)| line)
+            .collect::<Vec<_>>(),
         vec![line]
     );
 }
