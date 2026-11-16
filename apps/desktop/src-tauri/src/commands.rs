@@ -1144,7 +1144,7 @@ fn spawn_joiner_pairing(app: AppHandle, started: StartedJoinerPairing) -> AppSna
 #[tauri::command]
 pub async fn remove_ignored_request(
     peer_account_id: String,
-    request_id: String,
+    request_id: Option<String>,
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> Result<AppSnapshot, CommandError> {

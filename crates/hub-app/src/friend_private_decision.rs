@@ -172,6 +172,25 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         Ok(outcome)
     }
 
+    /// BKP-03: takes an ignore a restored backup carried, with no request of its own here, off
+    /// the Ignored list. Device-local: nothing is signed, and nothing else changes.
+    pub fn remove_restored_ignore(
+        &self,
+        peer_account: AccountId,
+    ) -> Result<(), FriendPrivateDecisionError> {
+        let account_id = self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?
+            .account_id();
+        self.app
+            .store()
+            .forget_restored_ignore(account_id, peer_account)?;
+        self.app.notify_account_projection_changed(account_id);
+        Ok(())
+    }
+
     /// Blocks `peer_account`: a signed private policy published into the
     /// account core, which only this account's devices read. Anyone may be
     /// blocked, as on Discord (plan slice S40c): a friend, a pending or

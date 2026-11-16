@@ -23,7 +23,7 @@ export function isRequestIgnored(peerAccountId: string): boolean {
 /** The confirmation (pure): deletes the request while it stays open and hands the snapshot on. */
 export function removeIgnoredRequestConfirm(
   peerAccountId: string,
-  requestId: string,
+  requestId: string | null,
   name: string,
   text: PeopleText,
   onSnapshot: (snapshot: AppSnapshot) => void,

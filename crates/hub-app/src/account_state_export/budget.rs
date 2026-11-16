@@ -1,5 +1,6 @@
 //! Fixed allocations keep the recovery list independent of optional signed carry.
 use super::*;
+use hub_core::account_backup_buddy::SignedBackupTrust;
 use hub_core::{
     codec::decode_canonical_body,
     domain::{AccountCheckpoint, AccountOperationPayload},
@@ -104,7 +105,59 @@ pub(crate) fn fit(
             .take()
             .map_or(0, |names| names.len() as u32);
     }
+    snapshot.omitted.metadata += policies(
+        snapshot,
+        hub_core::account_state_export::MAX_ACCOUNT_STATE_EXPORT_BYTES,
+    )?;
     Ok(())
+}
+
+/// BKP-03: the own buddy statements a copy carries, at most one list's worth: every standing
+/// grant first, then the newest revocations while room remains (a revocation is what beats a
+/// replayed grant), sorted by friend.
+pub(crate) fn own_statements(mut statements: Vec<SignedBackupTrust>) -> Vec<SignedBackupTrust> {
+    statements.sort_by_key(|statement| {
+        (
+            !statement.unsigned.granted,
+            Reverse(statement.unsigned.sequence),
+            statement.unsigned.grantee,
+        )
+    });
+    statements.truncate(hub_core::limits::MAX_RELATIONSHIP_PEERS);
+    statements.sort_by_key(|statement| statement.unsigned.grantee);
+    statements
+}
+
+/// BKP-03, the last resort past every other step: the buddy revocations go, then the ignores'
+/// times (their contacts stay listed ignored); how many were left out.
+fn policies(
+    snapshot: &mut AccountStateExport,
+    limit: usize,
+) -> Result<u32, AccountStateExportError> {
+    let mut omitted = 0;
+    if size(snapshot)? > limit
+        && let Some(statements) = snapshot.ext.buddy_trust.take()
+    {
+        let before = statements.len();
+        let grants: Vec<_> = statements
+            .into_inner()
+            .into_iter()
+            .filter(|statement| statement.unsigned.granted)
+            .collect();
+        omitted += (before - grants.len()) as u32;
+        snapshot.ext.buddy_trust = (!grants.is_empty())
+            .then(|| BoundedVec::new(grants))
+            .transpose()
+            .map_err(|_| AccountStateExportError::Snapshot)?;
+    }
+    if size(snapshot)? > limit {
+        omitted += snapshot
+            .ext
+            .ignores
+            .take()
+            .map_or(0, |ignores| ignores.len() as u32);
+    }
+    Ok(omitted)
 }
 
 /// #181: friends' names within [`MAX_EXPORT_CONTACT_NAME_BYTES`], the most recently active
@@ -290,6 +343,123 @@ mod tests {
             },
             device_signature: Ed25519Signature::from_bytes([3; 64]),
         }
+    }
+
+    fn statement(grantee: u32, sequence: u64, granted: bool) -> SignedBackupTrust {
+        let mut bytes = [0; 32];
+        bytes[..4].copy_from_slice(&grantee.to_be_bytes());
+        bytes[31] = 1;
+        SignedBackupTrust {
+            version: WireVersion::new(),
+            unsigned: hub_core::account_backup_buddy::BackupTrustUnsigned {
+                version: WireVersion::new(),
+                grantor: AccountId::from_bytes([0xee; 32]),
+                grantee: AccountId::from_bytes(bytes),
+                sequence,
+                granted,
+                ext: Default::default(),
+            },
+            root_signature: Ed25519Signature::from_bytes([3; 64]),
+        }
+    }
+
+    /// BKP-03: past one list's worth of own statements every grant stays, then the newest
+    /// revocations, and the list is sorted by friend; the export never fails on the count.
+    #[test]
+    fn own_statements_keep_every_grant_then_the_newest_revocations() {
+        let max = hub_core::limits::MAX_RELATIONSHIP_PEERS;
+        let mut statements: Vec<_> = (0..max as u32 + 200)
+            .map(|index| statement(index, u64::from(index) + 1, false))
+            .collect();
+        statements.extend((0..3).map(|index| statement(900_000 + index, 1, true)));
+        let kept = own_statements(statements);
+        assert_eq!(kept.len(), max);
+        assert_eq!(kept.iter().filter(|s| s.unsigned.granted).count(), 3);
+        let oldest_kept = kept
+            .iter()
+            .filter(|s| !s.unsigned.granted)
+            .map(|s| s.unsigned.sequence)
+            .min()
+            .unwrap();
+        assert_eq!(oldest_kept, (max as u64 + 200) - (max as u64 - 3) + 1);
+        assert!(
+            kept.windows(2)
+                .all(|pair| pair[0].unsigned.grantee < pair[1].unsigned.grantee)
+        );
+        assert!(BoundedVec::<_, { hub_core::limits::MAX_RELATIONSHIP_PEERS }>::new(kept).is_ok());
+    }
+
+    /// BKP-03: a copy still too large after every other step drops the buddy revocations, then
+    /// the ignores' times, and keeps the grants.
+    #[test]
+    fn a_tight_copy_drops_revocations_then_ignores() {
+        let mut snapshot = AccountStateExport {
+            version: WireVersion::new(),
+            owner: AccountId::from_bytes([0xee; 32]),
+            profile: None,
+            photo: None,
+            contacts: BoundedVec::new(Vec::new()).unwrap(),
+            contact_reachability: BoundedVec::new(Vec::new()).unwrap(),
+            blocks: BoundedVec::new(Vec::new()).unwrap(),
+            spaces: BoundedVec::new(Vec::new()).unwrap(),
+            preferences: hub_core::account_state_export::ExportPreferences {
+                language: BoundedString::new("en".to_owned()).unwrap(),
+                theme: BoundedString::new("dark".to_owned()).unwrap(),
+                requests_with_code: None,
+                requests_from_spaces: None,
+                protect_trusted_friends: None,
+                nicknames: BoundedVec::new(Vec::new()).unwrap(),
+                spaces: BoundedVec::new(Vec::new()).unwrap(),
+                desktop_documents: BoundedVec::new(Vec::new()).unwrap(),
+                ext: Default::default(),
+            },
+            relationships: BoundedVec::new(Vec::new()).unwrap(),
+            account_carry: BoundedVec::new(Vec::new()).unwrap(),
+            applied_checkpoint: None,
+            omitted: Default::default(),
+            origin_descriptors: BoundedVec::new(Vec::new()).unwrap(),
+            ext: Default::default(),
+        };
+        snapshot.ext.buddy_trust = Some(
+            BoundedVec::new(own_statements(
+                (0..40)
+                    .map(|index| statement(index, 1, index < 2))
+                    .collect(),
+            ))
+            .unwrap(),
+        );
+        snapshot.ext.ignores = Some(
+            BoundedVec::new(
+                (0..40_u8)
+                    .map(|byte| hub_core::account_state_export::ExportIgnore {
+                        account_id: AccountId::from_bytes([byte; 32]),
+                        ignored_at_ms: 1,
+                    })
+                    .collect(),
+            )
+            .unwrap(),
+        );
+        let full = size(&snapshot).unwrap();
+        assert_eq!(
+            policies(&mut snapshot, full).unwrap(),
+            0,
+            "a copy that fits keeps both"
+        );
+        assert_eq!(snapshot.ext.buddy_trust.as_ref().unwrap().len(), 40);
+
+        assert_eq!(policies(&mut snapshot, full - 1).unwrap(), 38);
+        let kept = snapshot.ext.buddy_trust.as_ref().unwrap();
+        assert!(kept.len() == 2 && kept.as_slice().iter().all(|s| s.unsigned.granted));
+        assert_eq!(
+            snapshot.ext.ignores.as_ref().unwrap().len(),
+            40,
+            "revocations go first"
+        );
+
+        let tighter = size(&snapshot).unwrap() - 1;
+        assert_eq!(policies(&mut snapshot, tighter).unwrap(), 40);
+        assert!(snapshot.ext.ignores.is_none());
+        assert_eq!(snapshot.ext.buddy_trust.as_ref().unwrap().len(), 2);
     }
 
     /// Rule H (AP-5): when the budget keeps the applied checkpoint but drops a covered head's

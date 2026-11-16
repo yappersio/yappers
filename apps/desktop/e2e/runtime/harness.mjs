@@ -199,7 +199,13 @@ export async function runtimeNetworkEnvironment(
   });
   const mailbox = await state.mailbox;
   if (startMailbox) await mailbox.start();
-  return { ...mailbox.env, HUB_NETWORK_LOCAL_ONLY: "1" };
+  // BKP-03: one directory stands in for the pkarr relay, so a client restoring from its words
+  // finds the restore locators its friends' clients published (runtime-e2e builds only).
+  return {
+    ...mailbox.env,
+    HUB_NETWORK_LOCAL_ONLY: "1",
+    HUB_E2E_REGISTRY_DIR: path.join(root, "registry"),
+  };
 }
 
 /** Stops the run's local mailbox but keeps its directory and ports for a later start. */
@@ -249,6 +255,7 @@ export async function launchDesktopClient({
     delete env.HUB_NETWORK_DISABLED;
     delete env.HUB_NETWORK_LOCAL_ONLY;
     delete env.HUB_SWARM_MAILBOX_ENDPOINT_HINTS;
+    delete env.HUB_E2E_REGISTRY_DIR;
     env.HUB_DATA_DIR = client.dataDir;
     Object.assign(env, await runtimeNetworkEnvironment(client.owner, NETWORK_MODE, {
       startMailbox: !mailboxStopped,

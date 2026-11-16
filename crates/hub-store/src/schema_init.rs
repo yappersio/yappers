@@ -77,6 +77,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?;
     write.open_table(schema::ACCOUNT_BACKUP_FRIENDS)?;
     write.open_table(schema::CONTACT_LAST_KNOWN_NAMES)?;
+    write.open_table(schema::RESTORED_IGNORES)?;
     write.open_table(schema::BACKUP_TRUST_RECORDS)?;
     write.open_table(schema::BACKUP_HELD_COPIES)?;
     write.open_table(schema::BACKUP_HELD_META)?;
