@@ -126,7 +126,8 @@ export function dmCallBackend(context) {
     if (call === null) return;
     record(call, outcome);
     state.call = null;
-    Object.assign(state, { mediaActive: false, mediaError: null, muted: false, deafened: false });
+    Object.assign(state, { mediaActive: false, mediaError: null, muted: false, deafened: false,
+      permissionPending: false, permissionDenied: false });
     changed();
   }
 
