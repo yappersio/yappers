@@ -104,6 +104,8 @@ pub struct ConversationMessage {
     pub pinned_at_ms: u64,
     /// #142: whether this account made the newest pin action, false when it is not pinned.
     pub pinned_by_me: bool,
+    /// #182: a friend's shared copy, never counted as unread.
+    pub friend_copy: bool,
 }
 
 /// One message of the shared pinned list (#142), with when it was pinned and
@@ -727,7 +729,12 @@ impl<'app> MessageHistoryUseCases<'app> {
             created_at_ms: message.created_at_ms(),
             content_type: ContentType::new(content_type.to_owned())?,
             body: BoundedBytes::new(body)?,
-            ext: Default::default(),
+            ext: hub_core::dm_history_share::DmHistoryMessageExt {
+                origin: message
+                    .is_friend_copy()
+                    .then_some(hub_core::dm_history_share::DM_HISTORY_SHARE_ORIGIN_FRIEND_COPY),
+                ..Default::default()
+            },
         };
         Ok(DmHistoryEntry::encode(
             history_seq,
@@ -1093,6 +1100,7 @@ impl<'app> MessageHistoryUseCases<'app> {
                     .filter(|pin| pin.pinned)
                     .map_or(0, |pin| pin.changed_at_ms),
                 pinned_by_me: pin.is_some_and(|pin| pin.pinned && pin.actor == local_account),
+                friend_copy: message.is_friend_copy(),
             });
         }
         Ok(ConversationHistoryPage {

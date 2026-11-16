@@ -873,7 +873,7 @@ mod tests {
     #[tokio::test]
     async fn current_friend_code_peek_preserves_an_unreadable_book_instead_of_regenerating() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("short-codes.v3");
+        let path = directory.path().join("short-codes.v4");
         let old = b"unreadable existing short code book";
         let state = DesktopState::open(Some(directory.path())).unwrap();
         state.create_account().await.unwrap();

@@ -51,6 +51,7 @@ fn copied_message_rolls_back_with_caller_and_live_retry_deduplicates() {
         account,
         copied,
         3000,
+        crate::message_archive::model::ArchivedMessageOrigin::Delivered,
         &mut TestEntropy(31),
     )
     .unwrap();

@@ -131,7 +131,6 @@ export const deviceMessages: MessageCatalog["devices"] = {
   showCodeInstead: "Bunun yerine kod göster",
   codeExpired: "Bu kodun süresi doldu.",
   newCode: "Yeni kod",
-  keepCodePrivate: "Bu kodu kimler görebilir?",
   keepCodePrivateBody:
     "Yalnızca kendi cihazınla tara. Ekran paylaşımında ya da fotoğrafta gösterme.",
   reachingNewDevice: "Bağlanıyor…",

@@ -13,10 +13,12 @@ use super::*;
 use crate::{CopiedArchiveMessage, MessageArchiveRepository, PacketActivityRecord};
 use hub_core::wire::{ActivityDirection, ContentType};
 
+use super::super::model::ArchivedMessageOrigin;
+
 /// Closed local encryption and identity validation prepared before taking a writer.
 pub(crate) struct PreparedCopiedMessage {
     record: PreparedMessageArchiveInsert,
-    activity: PacketActivityRecord,
+    activity: Option<PacketActivityRecord>,
 }
 
 /// Validates and seals a copied message using the existing archive rules.
@@ -26,6 +28,7 @@ pub(crate) fn prepare_copied_message(
     account: AccountId,
     copied: CopiedArchiveMessage<'_>,
     admitted_at_ms: u64,
+    origin: ArchivedMessageOrigin,
     entropy: &mut impl EntropySource,
 ) -> Result<PreparedCopiedMessage, MessageArchiveStoreError> {
     if copied.created_at_ms == 0
@@ -52,6 +55,7 @@ pub(crate) fn prepare_copied_message(
         &body,
         admitted_at_ms,
         true,
+        origin,
         entropy,
     )?;
     let activity = PacketActivityRecord {
@@ -73,7 +77,11 @@ pub(crate) fn prepare_copied_message(
             .map_err(|_| MessageArchiveStoreError::InvalidEnvelope)?,
         created_at_ms: copied.created_at_ms,
     };
-    Ok(PreparedCopiedMessage { record, activity })
+    Ok(PreparedCopiedMessage {
+        record,
+        // #182: a friend copy never adds a packet-activity row.
+        activity: (!origin.is_friend_copy()).then_some(activity),
+    })
 }
 
 /// [`prepare_copied_message`] against `write`, for a batch whose earlier rows are not committed
@@ -86,6 +94,7 @@ pub(crate) fn prepare_copied_message_in_write(
     account: AccountId,
     copied: CopiedArchiveMessage<'_>,
     admitted_at_ms: u64,
+    origin: ArchivedMessageOrigin,
     entropy: &mut impl EntropySource,
 ) -> Result<PreparedCopiedMessage, MessageArchiveStoreError> {
     if copied.created_at_ms == 0
@@ -113,6 +122,7 @@ pub(crate) fn prepare_copied_message_in_write(
         &body,
         admitted_at_ms,
         true,
+        origin,
         entropy,
     )?;
     let activity = PacketActivityRecord {
@@ -134,7 +144,11 @@ pub(crate) fn prepare_copied_message_in_write(
             .map_err(|_| MessageArchiveStoreError::InvalidEnvelope)?,
         created_at_ms: copied.created_at_ms,
     };
-    Ok(PreparedCopiedMessage { record, activity })
+    Ok(PreparedCopiedMessage {
+        record,
+        // #182: a friend copy never adds a packet-activity row.
+        activity: (!origin.is_friend_copy()).then_some(activity),
+    })
 }
 
 /// Applies archive identity/body dedup, pending effects and activity in one writer.
@@ -143,8 +157,10 @@ pub(crate) fn apply_copied_message_in_write(
     prepared: &PreparedCopiedMessage,
 ) -> Result<MessageArchiveInsertOutcome, MessageArchiveStoreError> {
     let outcome = apply_prepared_in_write(write, &prepared.record, true)?;
-    if matches!(outcome, MessageArchiveInsertOutcome::Inserted { .. }) {
-        crate::local_packet_activity::insert_in_write(write, &prepared.activity)?;
+    if matches!(outcome, MessageArchiveInsertOutcome::Inserted { .. })
+        && let Some(activity) = &prepared.activity
+    {
+        crate::local_packet_activity::insert_in_write(write, activity)?;
     }
     Ok(outcome)
 }
@@ -160,6 +176,45 @@ impl MessageArchiveRepository<'_> {
         admitted_at_ms: u64,
         entropy: &mut impl EntropySource,
     ) -> Result<MessageArchiveInsertOutcome, MessageArchiveStoreError> {
+        self.admit_copied_message(
+            device,
+            account,
+            copied,
+            admitted_at_ms,
+            ArchivedMessageOrigin::Delivered,
+            entropy,
+        )
+    }
+
+    /// #182: admits one entry of a friend's shared page. A held delivery always wins, a held
+    /// friend copy is replaced only by an authoritative copy, and no activity row is written.
+    pub fn admit_friend_copy(
+        &self,
+        device: &DeviceKeyBundle,
+        account: AccountId,
+        copied: CopiedArchiveMessage<'_>,
+        admitted_at_ms: u64,
+        entropy: &mut impl EntropySource,
+    ) -> Result<MessageArchiveInsertOutcome, MessageArchiveStoreError> {
+        self.admit_copied_message(
+            device,
+            account,
+            copied,
+            admitted_at_ms,
+            ArchivedMessageOrigin::FriendCopy,
+            entropy,
+        )
+    }
+
+    fn admit_copied_message(
+        &self,
+        device: &DeviceKeyBundle,
+        account: AccountId,
+        copied: CopiedArchiveMessage<'_>,
+        admitted_at_ms: u64,
+        origin: ArchivedMessageOrigin,
+        entropy: &mut impl EntropySource,
+    ) -> Result<MessageArchiveInsertOutcome, MessageArchiveStoreError> {
         for attempt in 0..MAX_COPIED_PREPARED_ATTEMPTS {
             let prepared = prepare_copied_message(
                 self.store,
@@ -167,6 +222,7 @@ impl MessageArchiveRepository<'_> {
                 account,
                 copied,
                 admitted_at_ms,
+                origin,
                 entropy,
             )?;
             let write = crate::durable_write(&self.store.database())?;

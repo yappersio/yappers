@@ -19,6 +19,17 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, LocalMessageDirection};
 
+/// #182: a sibling's copy keeps the friend-copy mark its own record carried.
+fn message_origin(
+    message: &hub_core::dm_history::DmHistoryMessage,
+) -> super::model::ArchivedMessageOrigin {
+    if message.is_friend_copy() {
+        super::model::ArchivedMessageOrigin::FriendCopy
+    } else {
+        super::model::ArchivedMessageOrigin::Delivered
+    }
+}
+
 /// Already-authenticated source scope, never a new signed or wire format.
 pub(crate) struct CopiedHistorySource {
     pub(crate) account: AccountId,
@@ -119,6 +130,7 @@ fn prepare_copied_history_with(
                     source.account,
                     copied,
                     source.admitted_at_ms,
+                    message_origin(message),
                     entropy,
                 )?,
                 None => admission::prepare_copied_message(
@@ -127,6 +139,7 @@ fn prepare_copied_history_with(
                     source.account,
                     copied,
                     source.admitted_at_ms,
+                    message_origin(message),
                     entropy,
                 )?,
             };

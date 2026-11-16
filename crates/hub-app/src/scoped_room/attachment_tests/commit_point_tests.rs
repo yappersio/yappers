@@ -99,6 +99,7 @@ async fn an_oversized_caption_commits_nothing_and_bounded_or_empty_captions_stil
                     channel,
                     attachments.clone(),
                     now,
+                    None,
                 )
                 .await
                 .unwrap();

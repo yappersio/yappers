@@ -12,6 +12,7 @@ import { useRef } from "react";
 import { Link, useLocation } from "react-router";
 
 import { useI18n } from "../../i18n/I18nProvider";
+import { SyncStatusLogo } from "../../features/sync/SyncStatusLogo";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { useUtilityStore } from "../../state/utility/utilityStore";
@@ -24,13 +25,34 @@ import { useShellDrawer, useShellMetrics } from "./RegionSlots";
  * The brand node. With `homeFor` (the account), the Wordmark is the Home
  * link; the drawer toggle stays a sibling button, never inside the link.
  */
-export function Brand({ homeFor = null }: { homeFor?: string | null }) {
+export function Brand({ homeFor = null, accountId = null }: {
+  homeFor?: string | null;
+  accountId?: string | null;
+}) {
   const { messages } = useI18n();
   const { pathname } = useLocation();
   const Wordmark = useDecor("Wordmark");
   const drawer = useShellDrawer();
   const { drawer: drawerMode } = useShellMetrics();
   const home = productRoutePaths.home;
+  const wordmark = homeFor === null ? (
+    <span data-scope="shell" data-part="wordmark" className="hub-has-scope hub-scope-shell hub-has-part hub-part-wordmark">
+      <Wordmark size="md" />
+    </span>
+  ) : (
+    <Link
+      to={home}
+      state={productLocationState(homeFor)}
+      aria-label={messages.shell.routes.home}
+      aria-current={pathname === home ? "page" : undefined}
+      data-scope="shell"
+      data-part="wordmark"
+      data-link=""
+      data-route-focus-fallback="" className="hub-has-scope hub-scope-shell hub-has-part hub-part-wordmark"
+    >
+      <Wordmark size="md" />
+    </Link>
+  );
   return (
     <div data-header-cluster="left" data-scope="shell" data-part="brand"
       className="hub-has-scope hub-scope-shell hub-has-part hub-part-brand">
@@ -45,24 +67,7 @@ export function Brand({ homeFor = null }: { homeFor?: string | null }) {
           onClick={() => drawer.setOpen(!drawer.open)}
         />
       )}
-      {homeFor === null ? (
-        <span data-scope="shell" data-part="wordmark" className="hub-has-scope hub-scope-shell hub-has-part hub-part-wordmark">
-          <Wordmark size="md" />
-        </span>
-      ) : (
-        <Link
-          to={home}
-          state={productLocationState(homeFor)}
-          aria-label={messages.shell.routes.home}
-          aria-current={pathname === home ? "page" : undefined}
-          data-scope="shell"
-          data-part="wordmark"
-          data-link=""
-          data-route-focus-fallback="" className="hub-has-scope hub-scope-shell hub-has-part hub-part-wordmark"
-        >
-          <Wordmark size="md" />
-        </Link>
-      )}
+      {accountId === null ? wordmark : <SyncStatusLogo accountId={accountId}>{wordmark}</SyncStatusLogo>}
     </div>
   );
 }

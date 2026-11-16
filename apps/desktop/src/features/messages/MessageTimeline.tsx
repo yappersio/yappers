@@ -1288,6 +1288,8 @@ const DirectMessageRow = memo(function DirectMessageRow({
           onClose={() => setInfoOpen(false)}
           sentAtMs={message.createdAtMs}
           receivedAtMs={own ? null : message.admittedAtMs}
+          friendName={peerName}
+          friendCopy={message.friendCopy === true}
         />
       )}
       {phonePicker !== null && reactable && (

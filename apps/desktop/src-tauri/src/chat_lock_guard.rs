@@ -956,6 +956,7 @@ pub(crate) const FREE: &[&str] = &[
     "start_device_pairing_from_code",
     "storage_compaction_status",
     "summon_main_window",
+    "sync_status",
     "test_mailbox",
     "test_relay",
     "unblock_contact",

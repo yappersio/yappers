@@ -9,6 +9,7 @@ import { type InboxEvent, type InboxItem } from "../app/notifications/inboxModel
 import { openBackupBuddy, refreshBackupBuddies } from "../features/backup/backupBuddyStore";
 import { openPersonProfile } from "../features/profile/PersonProfileModal";
 import { canonicalStore } from "../state/canonical/canonicalStore";
+import { callMessages } from "../i18n/callMessages";
 import { scopedChannelMessages } from "../bridge/scopedMessagesBridge";
 import { downloadKey, settleDownload, startDownload } from "../features/downloads/downloadsStore";
 
@@ -57,6 +58,42 @@ export async function seedInboxPreview(variant: string): Promise<void> {
     count: 1, receipts: [`buddy:${peer.accountId}:1`], acknowledgedAt: null, outcome: null,
   });
   const make = (event: InboxEvent, read = false): InboxItem => ({ ...event, count: 1, receipts: [event.id], acknowledgedAt: read ? now : null, outcome: null });
+  if (variant === "history-share") {
+    // #182: the friend's ask and the security row another device of ours would see. Both are
+    // real catalogue kinds; this fixture only puts them in the bell without a live transfer.
+    const range = callMessages().messages.historyShare.range30;
+    inboxStore.setState({
+      document: {
+        ...inboxStore.getState().document,
+        items: [
+          make({
+            id: "fixture:history-request",
+            kind: "historyRequest",
+            at: now - 60_000,
+            actor: name,
+            context: range,
+            source: {
+              type: "status",
+              key: "fixture:history-request",
+              route: `/messages/classic/${peer?.accountId ?? previewIds.account("aiko")}`,
+            },
+            ext: {},
+          }),
+          make({
+            id: "fixture:history-elsewhere",
+            kind: "historyRequestedElsewhere",
+            at: now - 120_000,
+            actor: name,
+            context: "MacBook Air",
+            source: { type: "status", key: "fixture:history-elsewhere", route: "/devices" },
+            ext: {},
+          }),
+        ],
+      },
+    });
+    persistInbox();
+    return;
+  }
   if (variant === "download") {
     const spaceId = previewIds.space("tokyo");
     const channelId = previewIds.channel("tokyo", "general");

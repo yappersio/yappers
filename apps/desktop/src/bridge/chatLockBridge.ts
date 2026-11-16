@@ -53,14 +53,6 @@ export interface ChatLockGateCopy {
   usePassword: boolean;
 }
 
-export type ChatLockErrorCode =
-  | "chat_locked"
-  | "chat_lock_unavailable"
-  | "chat_lock_cancelled"
-  | "chat_lock_no_match"
-  | "chat_lock_code_invalid"
-  | "chat_lock_failed";
-
 function parseStatus(value: unknown, context = "Chat lock status"): ChatLockStatus {
   const status = record(value, context);
   exactKeys(

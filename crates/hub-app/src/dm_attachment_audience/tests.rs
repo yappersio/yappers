@@ -781,6 +781,7 @@ async fn current_dm_audio_export_authenticates_all_bytes_keeps_manual_access_and
             media_type: ContentType::new("audio/ogg; codecs=opus".to_owned()).unwrap(),
         }],
         now_ms().unwrap(),
+        None,
     )
     .await
     .unwrap();
@@ -885,6 +886,7 @@ async fn dm_attachment_round_trips_through_the_streaming_import() {
             media_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
         }],
         now_ms().unwrap(),
+        None,
     )
     .await
     .unwrap();
@@ -1420,6 +1422,7 @@ async fn dm_attachment_upload_bench() {
             media_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
         }],
         now_ms().unwrap(),
+        None,
     )
     .await
     .unwrap();

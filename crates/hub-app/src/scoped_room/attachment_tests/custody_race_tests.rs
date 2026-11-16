@@ -86,6 +86,7 @@ async fn a_commit_clocked_before_its_stage_owns_the_upload() {
             channel_id,
             vec![file],
             1_100,
+            None,
         )
         .await
         .unwrap();

@@ -440,13 +440,19 @@ fn membership(holder: &TestAccount, room_id: RoomId, account_id: AccountId) -> R
 /// queued and equals a rebuild of it from what `holder` stores alone
 /// (design section 8.1, I7).
 fn assert_index_rebuilds(holder: &TestAccount, room_id: RoomId, context: &str) {
-    let store = holder.app.store();
+    assert_app_index_rebuilds(&holder.app, room_id, context);
+}
+
+/// [`assert_index_rebuilds`] for a store opened without a [`TestAccount`],
+/// such as a copied store.
+fn assert_app_index_rebuilds(app: &Arc<HubApp>, room_id: RoomId, context: &str) {
+    let store = app.store();
     assert!(
         index::fallout_empty(store, room_id).expect("read the fallout queue"),
         "{context}: fallout still queued"
     );
     let rows = index::index_rows(store).expect("read the index");
-    let rebuilt = index::rebuild(&holder.app, room_id).expect("rebuild the index");
+    let rebuilt = index::rebuild(app, room_id).expect("rebuild the index");
     assert!(!rows.is_empty(), "{context}: the index holds rows");
     assert_eq!(rows, rebuilt, "{context}: index differs from its rebuild");
 }
@@ -3537,6 +3543,7 @@ fn a_leave_sets_no_space_wide_permission_marker() {
         .scoped_rooms()
         .send_text(first.device(), room, channels[0], "after the leave", 5_000)
         .expect("a remaining member's message is admitted, not Pending");
+    assert_index_rebuilds(&first, room, "a leave reconciled on the subject path");
 }
 
 /// SC-06/SP-07: an unassignment is a statement-free loss of the assignment's
@@ -3622,6 +3629,11 @@ fn a_role_unassignment_reconciles_one_account() {
             6_000,
         )
         .expect("a remaining member's message is admitted, not Pending");
+    assert_index_rebuilds(
+        &first,
+        room,
+        "an unassignment reconciled on the subject path",
+    );
 }
 
 /// SC-06/SP-07 oracle: the rows the one-account path leaves equal the rows
@@ -3673,6 +3685,7 @@ fn the_subject_path_leaves_the_rows_of_the_space_wide_walk() {
     import_lanes_of(&leaver, &receiver, room, channels[1], leaver.account_id());
     settle_permissions(&receiver, room);
     let new_path = permission_rows(receiver.app.store());
+    assert_index_rebuilds(&receiver, room, "the subject path");
 
     let (directory, old_path_app) = copied_store(receiver);
     index::force_space_wide_permission_walk(&old_path_app, room)
@@ -3680,6 +3693,7 @@ fn the_subject_path_leaves_the_rows_of_the_space_wide_walk() {
     settle_app(&old_path_app, room);
     let old_path = permission_rows(old_path_app.store());
     assert_eq!(new_path, old_path, "the subject path missed no row");
+    assert_app_index_rebuilds(&old_path_app, room, "the Space-wide walk");
     drop(directory);
 }
 
@@ -4125,7 +4139,8 @@ async fn attachment_permission_preflight_precedes_epoch_signing_and_actual_encry
                 room,
                 channel,
                 vec![outgoing()],
-                1_210
+                1_210,
+                None,
             )
             .await,
         Err(super::ScopedRoomError::Rejected(
@@ -4192,7 +4207,8 @@ async fn attachment_permission_preflight_precedes_epoch_signing_and_actual_encry
                 room,
                 channel,
                 vec![outgoing()],
-                1_230
+                1_230,
+                None,
             )
             .await
             .is_ok()

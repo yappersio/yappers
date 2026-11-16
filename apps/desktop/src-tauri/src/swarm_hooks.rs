@@ -212,6 +212,15 @@ pub async fn show_pairing_code(
     Ok(snapshot)
 }
 
+/// #79: `commands::cancel_pairing_code`, ending a shown `hubjoin:` code.
+pub fn cancel_pairing_code(
+    state: &DesktopState,
+    session_id: &str,
+) -> Result<AppSnapshot, DesktopStateError> {
+    let session_id = crate::state::parse_pairing_session_id(session_id)?;
+    state.cancel_pairing_invitation(session_id)
+}
+
 /// #79: starts the join from another device's `hubjoin:` code.
 pub async fn start_device_pairing_from_code(
     state: &Arc<DesktopState>,

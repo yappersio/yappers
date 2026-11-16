@@ -42,6 +42,113 @@ impl CopySource<'_> {
     }
 }
 
+/// #182: admits one entry of a friend's shared page. Unlike a sibling's copy, the server's view
+/// is inverted, only messages inside the grant's range are taken, and a friend's edit applies
+/// only to a message this device holds as the friend's own or as a friend copy.
+pub(crate) async fn apply_friend_entry(
+    app: &HubApp,
+    identity: LocalIdentity,
+    device: &std::sync::Arc<DeviceKeyBundle>,
+    grant: &hub_core::dm_history_share::SignedDmHistoryShareGrant,
+    entry: &DmHistoryEntry,
+) -> Result<bool, DmHistoryError> {
+    let decoded = match entry.decode() {
+        Ok(decoded) => decoded,
+        Err(CanonicalWireError::Unknown(_)) => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    if entry.peer != identity.account_id() {
+        // A page is about this account's conversation; another account's entry is skipped.
+        return Ok(false);
+    }
+    let unsigned = &grant.unsigned;
+    let archive = app.store().message_archive();
+    let now = hub_core::time::unix_now_ms().map_err(|_| DmHistoryError::Identity)?;
+    let mut entropy = OsEntropy;
+    match decoded {
+        DecodedDmHistoryEntry::Message(message) => {
+            if message.created_at_ms < unsigned.since_ms
+                || message.created_at_ms > unsigned.until_ms
+            {
+                // Outside the approved range is a bad entry, not a bad page: skip and go on.
+                return Ok(false);
+            }
+            let direction = match message.direction {
+                ActivityDirection::SENT => LocalMessageDirection::Incoming,
+                ActivityDirection::RECEIVED => LocalMessageDirection::Outgoing,
+                _ => return Ok(false),
+            };
+            let outcome = archive.admit_friend_copy(
+                device,
+                identity.account_id(),
+                CopiedArchiveMessage {
+                    sibling_device_id: device.device_id(),
+                    sibling_device_generation: device.generation(),
+                    peer_account_id: unsigned.owner_account_id,
+                    direction,
+                    delivery_id: message.delivery_id,
+                    packet_id: message.packet_id,
+                    created_at_ms: message.created_at_ms,
+                    content_type: message.content_type.as_str(),
+                    body: message.body.as_slice(),
+                },
+                now,
+                &mut entropy,
+            )?;
+            Ok(matches!(
+                outcome,
+                hub_store::MessageArchiveInsertOutcome::Inserted { .. }
+            ))
+        }
+        DecodedDmHistoryEntry::Edit(edit) => {
+            // Only the friend's own message, or a friend copy already here, may be edited.
+            let target = archive.message(identity.account_id(), edit.target)?;
+            let applies = target.is_some_and(|target| {
+                target.is_friend_copy() || target.direction() == LocalMessageDirection::Incoming
+            });
+            if !applies {
+                return Ok(false);
+            }
+            archive
+                .admit_copied_edit(
+                    device,
+                    identity.account_id(),
+                    unsigned.owner_account_id,
+                    &edit,
+                    now,
+                    &mut entropy,
+                )
+                .map_err(Into::into)
+        }
+        DecodedDmHistoryEntry::Reaction(reaction) => {
+            if reaction.reactor != identity.account_id()
+                && reaction.reactor != unsigned.owner_account_id
+            {
+                return Ok(false);
+            }
+            if !reaction.present
+                || archive
+                    .message(identity.account_id(), reaction.target)?
+                    .is_none()
+            {
+                return Ok(false);
+            }
+            archive
+                .admit_copied_reaction(
+                    device,
+                    identity.account_id(),
+                    unsigned.owner_account_id,
+                    &reaction,
+                    now,
+                    &mut entropy,
+                )
+                .map_err(Into::into)
+        }
+        // A share page never carries deletes, reads, pins or share decisions.
+        _ => Ok(false),
+    }
+}
+
 pub(super) async fn apply_entry(
     app: &HubApp,
     identity: LocalIdentity,
@@ -78,23 +185,30 @@ pub(super) async fn apply_entry(
                 ActivityDirection::RECEIVED => LocalMessageDirection::Incoming,
                 _ => return Err(DmHistoryError::InvalidPage("message of no direction")),
             };
-            let outcome = archive.admit_copied(
-                device,
-                identity.account_id(),
-                CopiedArchiveMessage {
-                    sibling_device_id: source.sibling().0,
-                    sibling_device_generation: source.sibling().1,
-                    peer_account_id: entry.peer,
-                    direction,
-                    delivery_id: message.delivery_id,
-                    packet_id: message.packet_id,
-                    created_at_ms: message.created_at_ms,
-                    content_type: message.content_type.as_str(),
-                    body: message.body.as_slice(),
-                },
-                now,
-                &mut entropy,
-            )?;
+            let copied = CopiedArchiveMessage {
+                sibling_device_id: source.sibling().0,
+                sibling_device_generation: source.sibling().1,
+                peer_account_id: entry.peer,
+                direction,
+                delivery_id: message.delivery_id,
+                packet_id: message.packet_id,
+                created_at_ms: message.created_at_ms,
+                content_type: message.content_type.as_str(),
+                body: message.body.as_slice(),
+            };
+            // #182: any origin mark is a copy, including a value this build does not know;
+            // only an absent origin is a delivered message.
+            let outcome = if message.ext.origin.is_some() {
+                archive.admit_friend_copy(
+                    device,
+                    identity.account_id(),
+                    copied,
+                    now,
+                    &mut entropy,
+                )?
+            } else {
+                archive.admit_copied(device, identity.account_id(), copied, now, &mut entropy)?
+            };
             matches!(
                 outcome,
                 hub_store::MessageArchiveInsertOutcome::Inserted { .. }

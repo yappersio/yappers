@@ -114,6 +114,22 @@ impl<'store> RelationshipRepository<'store> {
             .transpose()
     }
 
+    /// Test seam: forgets one stored event while its account-view evidence stays, to exercise
+    /// a standing acceptance whose event is missing here.
+    #[cfg(feature = "test-support")]
+    pub fn remove_event_for_test(
+        &self,
+        local_account: AccountId,
+        event_id: RelationshipEventId,
+    ) -> Result<(), RelationshipStoreError> {
+        let write = crate::durable_write(&self.store.database())?;
+        write
+            .open_table(schema::RELATIONSHIP_EVENTS)?
+            .remove(keys::event_key(local_account, event_id).as_slice())?;
+        write.commit()?;
+        Ok(())
+    }
+
     pub fn usage(
         &self,
         local_account: AccountId,

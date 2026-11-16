@@ -825,8 +825,8 @@ export const ShellFrame = memo(function ShellFrame({
   const worldPlace = currentSpaceId === null ? homePlace : spacePlace;
   const worldNode = useMemo(() => <World place={worldPlace} route={route} handleRef={handleWorld} />,
     [World, handleWorld, route, worldPlace]);
-  const brandNode = useMemo(() => <Brand />, []);
-  const homeNode = useMemo(() => <Brand homeFor={accountId} />, [accountId]);
+  const brandNode = useMemo(() => <Brand accountId={accountId} />, [accountId]);
+  const homeNode = useMemo(() => <Brand homeFor={accountId} accountId={accountId} />, [accountId]);
   const sysnavNode = useMemo(() => <SystemNav accountId={accountId} />, [accountId]);
   const switcherNode = useMemo(() => <SwitcherHost accountId={accountId} data={switcher} />,
     [accountId, switcher]);

@@ -1,0 +1,158 @@
+/* #182: the requester's dialog, the friend's approval card, the restore hint and the drawer
+   row. Every colour, radius and spacing comes from the applied look's tokens, so the seven
+   experiences draw these parts the same way they draw the rest of the conversation. */
+
+.hub-scope-history-share.hub-part-drawer-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hub-space-1);
+  padding: var(--hub-space-2) 0;
+  border-block-end: 1px solid var(--hub-border-subtle);
+}
+
+.hub-scope-history-share.hub-part-drawer-row > .hub-button {
+  flex: 1 1 auto;
+  justify-content: flex-start;
+}
+
+.hub-scope-history-share.hub-part-drawer-state {
+  margin-inline-start: auto;
+  color: var(--hub-text-secondary);
+  white-space: nowrap;
+}
+
+.hub-scope-history-share.hub-part-chooser {
+  display: grid;
+  gap: var(--hub-space-3);
+}
+
+/* Four short ranges read better as two rows of two, so the fixed stage fits at 320 px. */
+.hub-scope-history-share.hub-part-chooser .hub-scope-choice-cards.hub-part-items {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.hub-scope-history-share.hub-part-choose-line {
+  margin: 0;
+  color: var(--hub-text-secondary);
+  text-align: center;
+  text-wrap: balance;
+}
+
+.hub-scope-history-share.hub-part-result {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  color: var(--hub-text-primary);
+}
+
+.hub-scope-history-share.hub-part-result[data-tone="success"] > svg {
+  color: var(--hub-state-success);
+}
+
+.hub-scope-history-share.hub-part-result[data-tone="quiet"] > svg {
+  color: var(--hub-text-secondary);
+}
+
+.hub-scope-history-share.hub-part-card {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-3);
+  margin: 0 var(--hub-space-3) var(--hub-space-2);
+  padding: var(--hub-space-2) var(--hub-space-3);
+  border: 1px solid var(--hub-border-subtle);
+  border-radius: var(--hub-radius-panel);
+  background: var(--hub-surface-raised);
+}
+
+.hub-scope-history-share.hub-part-card-icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--hub-accent-ink);
+}
+
+.hub-scope-history-share.hub-part-card-icon > svg {
+  inline-size: var(--hub-icon-sm);
+  block-size: var(--hub-icon-sm);
+}
+
+.hub-scope-history-share.hub-part-card-copy {
+  display: grid;
+  flex: 1;
+  gap: var(--hub-space-0-5);
+  min-inline-size: 0;
+}
+
+.hub-scope-history-share.hub-part-card-title,
+.hub-scope-history-share.hub-part-device-line {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.hub-scope-history-share.hub-part-device-line {
+  color: var(--hub-text-secondary);
+}
+
+.hub-scope-history-share.hub-part-card-actions {
+  display: flex;
+  flex: none;
+  gap: var(--hub-space-1);
+}
+
+.hub-scope-history-share.hub-part-restore-hint {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  margin: 0 var(--hub-space-3) var(--hub-space-1);
+  padding: var(--hub-space-1) var(--hub-space-2);
+  border-block-end: 1px solid var(--hub-border-subtle);
+}
+
+.hub-scope-history-share.hub-part-restore-icon {
+  flex: none;
+  inline-size: var(--hub-icon-sm);
+  block-size: var(--hub-icon-sm);
+  color: var(--hub-text-secondary);
+}
+
+.hub-scope-history-share.hub-part-restore-line {
+  flex: 1;
+  min-inline-size: 0;
+  margin: 0;
+  color: var(--hub-text-secondary);
+}
+
+@media (max-width: 30rem) {
+  .hub-scope-history-share.hub-part-card {
+    flex-wrap: wrap;
+  }
+
+  .hub-scope-history-share.hub-part-card-actions {
+    inline-size: 100%;
+    justify-content: flex-end;
+  }
+
+  .hub-scope-history-share.hub-part-restore-hint {
+    flex-wrap: wrap;
+  }
+
+  .hub-scope-history-share.hub-part-restore-line {
+    flex-basis: calc(100% - var(--hub-icon-sm) - var(--hub-space-2));
+  }
+}
+
+.hub-scope-history-share .hub-spin {
+  animation: hub-history-share-spin 1s linear infinite;
+}
+
+@keyframes hub-history-share-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hub-scope-history-share .hub-spin {
+    animation: none;
+  }
+}

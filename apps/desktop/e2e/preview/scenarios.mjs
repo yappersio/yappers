@@ -43,6 +43,7 @@ import { DEVICES_ACTIVITY_SCENARIOS } from "./scenarios/devices-activity.mjs";
 import { DM_CALLS_SCENARIOS } from "./scenarios/dm-calls.mjs";
 import { SCREEN_SHARE_SCENARIOS } from "./scenarios/screen-share.mjs";
 import { SETTINGS_SCENARIOS } from "./scenarios/settings.mjs";
+import { SYNC_STATUS_SCENARIOS } from "./scenarios/sync-status.mjs";
 import { ONBOARDING_SCENARIOS } from "./scenarios/onboarding.mjs";
 import { RECOVERY_SCENARIOS } from "./scenarios/recovery.mjs";
 import { buildSpaceState, participantRecord } from "./scoped-state.mjs";
@@ -120,6 +121,13 @@ export const PREVIEW_SCENARIOS = {
     "Like ownership-offer-heir after Deniz accepts: Tokyo Crew belongs to Deniz and the offer is gone",
   "ownership-declined":
     "Like ownership-offer-heir after Deniz declines: the offer is gone and Aiko stays owner",
+  "sync-status-idle": "The logo's sync status while everything is up to date",
+  "sync-status-syncing": "The logo's sync status while this account and two Spaces catch up",
+  "sync-status-offline": "The logo's sync status while offline and retrying",
+  "sync-status-uploading": "The logo's sync status through Yappers servers with files moving",
+  "sync-status-call": "The logo's sync status during a call with three people",
+  "sync-status-hover": "A hover preview of the logo's sync status, without pinning it",
+  "sync-status-open-downloads": "The sync status's Files row opening the existing Downloads view",
 };
 
 export const PREVIEW_SCENARIO_NAMES = Object.keys(PREVIEW_SCENARIOS);
@@ -619,6 +627,7 @@ export const SCENARIO_MODULE_OWNERS = {
   "people-home": "P7",
   "devices-activity": "P8",
   settings: "P9",
+  "sync-status": "P2A",
   onboarding: "P10",
   recovery: "P10",
   reporting: "P4",
@@ -639,6 +648,7 @@ const SCENARIO_MODULES = {
   "people-home": PEOPLE_HOME_SCENARIOS,
   "devices-activity": DEVICES_ACTIVITY_SCENARIOS,
   settings: SETTINGS_SCENARIOS,
+  "sync-status": SYNC_STATUS_SCENARIOS,
   onboarding: ONBOARDING_SCENARIOS,
   recovery: RECOVERY_SCENARIOS,
 };
