@@ -555,6 +555,11 @@ pub(crate) const ROOM_SCOPED_OUTGOING_JOINS: TableDefinition<&[u8], &[u8]> =
 pub(crate) const ROOM_SCOPED_OWED_JOIN_SEALS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_owed_join_seals");
 
+// SEC-1: the channel-key rotations this device still owes, room || line -> due at (Unix ms)
+// and a write generation (`room_scoped_owed_rotation`). Device-local and never synced.
+pub(crate) const ROOM_SCOPED_OWED_ROTATIONS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_owed_rotation");
+
 // #185: the Spaces this device waits to leave until it holds enough of them
 // to sign the leave, by room (`room_scoped_pending_leave`).
 pub(crate) const ROOM_SCOPED_PENDING_LEAVES: TableDefinition<&[u8], &[u8]> =

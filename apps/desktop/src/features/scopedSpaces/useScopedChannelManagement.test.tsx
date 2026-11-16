@@ -29,6 +29,7 @@ function channel(channelId: string, name: string, channelType: "text" | "voice" 
     topic: null,
     icon: null,
     pinnedCount: 0,
+    removedMemberMayRead: false,
   };
 }
 

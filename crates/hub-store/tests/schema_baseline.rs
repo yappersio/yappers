@@ -296,6 +296,7 @@ const EXPECTED_TABLES: [&str; 245] = [
     "account_view_touched_pairs",
     "room_scoped_outgoing_joins",
     "room_scoped_owed_join_seals",
+    "room_scoped_owed_rotation",
     "room_scoped_pending_leaves",
     "room_scoped_seal_holders",
     "room_scoped_reaction_states",
@@ -313,7 +314,7 @@ const EXPECTED_TABLES: [&str; 245] = [
 
 #[test]
 fn fresh_store_has_exactly_the_expected_tables_and_reopens() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 138);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 139);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);

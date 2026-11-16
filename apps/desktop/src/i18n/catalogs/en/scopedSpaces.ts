@@ -738,6 +738,7 @@ export const scopedSpacesMessages = {
   privateLabel: "Private",
   readOnlyLabel: "Read only",
   timelineDegradedTitle: "Couldn't refresh channel",
+  removedMemberMayRead: "A removed member may still read new messages here until an admin is online.",
   channelStartLine: "This is the start of the channel.",
   groupStartWelcome: (groupName: string) => `Welcome to ${groupName}`,
   groupStartLine: "This is the start of the group.",

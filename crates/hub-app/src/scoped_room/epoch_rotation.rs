@@ -138,7 +138,7 @@ use hub_crypto::{
 use hub_room::{
     AcceptedRoomAccountAuthority, GovernanceState, ScopedChannelHistory, ScopedChannelKeyEpoch,
 };
-use hub_store::Store;
+use hub_store::{Store, room_scoped_owed_rotation::OwedRotationRow};
 
 use super::{
     ScopedRoomError, ScopedRoomUseCases,
@@ -146,6 +146,107 @@ use super::{
     governance, index,
     key_bundle::EpochSealing,
 };
+
+/// SEC-1: how long a channel must stay exposed before a non-manager's channel
+/// read says a removed member may still read it.
+pub(super) const REMOVED_MEMBER_NOTICE_AFTER_MS: u64 = 10 * 60 * 1_000;
+
+/// SEC-1: how long after `now_ms` a notice first seen at `first_seen_ms` falls
+/// due, for the watcher's timer.
+pub(super) fn notice_wait_ms(first_seen_ms: u64, now_ms: u64) -> u64 {
+    first_seen_ms
+        .saturating_add(REMOVED_MEMBER_NOTICE_AFTER_MS)
+        .saturating_sub(now_ms)
+}
+
+/// SEC-1: whether a non-manager's channel read should say that a removed
+/// member may still read new messages in `channel_id`: the local account
+/// lacks `manage_channels`, and this device first saw the channel's current
+/// epoch exposed more than ten minutes ago. Reads one map entry, never the
+/// store: the exposure scan that fills it runs in the room's watcher
+/// ([`note_exposures`]). The age is this device's own memory, not a stored
+/// admission time.
+pub(super) fn removed_member_may_read(
+    app: &Arc<crate::HubApp>,
+    state: &GovernanceState,
+    channel_id: RoomChannelId,
+) -> bool {
+    let Some(now_ms) = super::session_runtime::current_time_ms() else {
+        return false;
+    };
+    removed_member_may_read_at(app, state, channel_id, now_ms)
+}
+
+/// [`removed_member_may_read`] at `now_ms`, for a caller that already read the
+/// local clock and for tests.
+pub(super) fn removed_member_may_read_at(
+    app: &Arc<crate::HubApp>,
+    state: &GovernanceState,
+    channel_id: RoomChannelId,
+    now_ms: u64,
+) -> bool {
+    let Ok(local_account_id) = app.scoped_rooms().local_account_id() else {
+        return false;
+    };
+    if state
+        .permission_of(local_account_id)
+        .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
+    {
+        return false;
+    }
+    let Some(current) = state.channel_key_epoch(channel_id) else {
+        return false;
+    };
+    app.scoped_room_runtime
+        .exposure_first_seen(state.room_id(), channel_id, current.epoch_id)
+        .is_some_and(|first_seen_ms| {
+            now_ms.saturating_sub(first_seen_ms) > REMOVED_MEMBER_NOTICE_AFTER_MS
+        })
+}
+
+/// SEC-1: records, in this device's runtime, the first sight of every exposed
+/// channel among `channels` and forgets every one no longer exposed. The
+/// room's watcher runs this off the UI path on a device without
+/// `manage_channels`, in its first pass and in every loss sweep, and returns
+/// the earliest first-seen time a notice falls due from.
+pub(super) fn note_exposures(
+    app: &Arc<crate::HubApp>,
+    state: &GovernanceState,
+    channels: impl IntoIterator<Item = RoomChannelId>,
+    now_ms: u64,
+) -> Option<u64> {
+    let mut earliest = None;
+    for channel_id in channels {
+        match epoch_refresh_with_bundles(app, state, channel_id) {
+            Ok(EpochRefresh::Rotate) => {
+                let Some(current) = state.channel_key_epoch(channel_id) else {
+                    continue;
+                };
+                let first_seen_ms = app.scoped_room_runtime.note_exposure(
+                    state.room_id(),
+                    channel_id,
+                    current.epoch_id,
+                    now_ms,
+                );
+                earliest =
+                    Some(earliest.map_or(first_seen_ms, |earlier: u64| earlier.min(first_seen_ms)));
+            }
+            Ok(_) => {
+                app.scoped_room_runtime
+                    .forget_exposure(state.room_id(), channel_id);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    room = ?state.room_id(),
+                    channel = ?channel_id,
+                    ?error,
+                    "scoped notice: an exposure could not be read; it waits for the next scan"
+                );
+            }
+        }
+    }
+    earliest
+}
 
 /// What a channel's current epoch needs before this device encrypts
 /// anything new under it (ADR 0055 plan slice S32; see the module doc).
@@ -873,6 +974,213 @@ impl ScopedRoomUseCases {
         Ok(())
     }
 
+    /// SEC-1: pays `room_id`'s owed channel rotations that are due at
+    /// `due_by_ms`, as the room's sweep watcher runs them (see `super::sweep`):
+    /// a line still exposed gets the same lazy rotation the send path uses,
+    /// signed with the local clock at this pass, and the row is cleared in a
+    /// small write once nothing it covers is left exposed. A line no longer
+    /// exposed is only cleared. A device whose account no longer holds
+    /// `manage_channels` clears every row of the room and authors nothing. The
+    /// first exposure pass runs without the room lock; the lock is taken only
+    /// when a channel is exposed, and the state is read again under it. Every
+    /// clear compares the row with the value read before the pass decided to
+    /// clear it, so a loss this device authors on another task while the
+    /// unlocked pass runs keeps its row for the next pass. A rotation that
+    /// fails leaves its row for the watcher's next pass, and never stops the
+    /// other channels from rotating.
+    pub(super) fn pay_owed_rotations(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        due_by_ms: u64,
+    ) -> Result<(), ScopedRoomError> {
+        // A room that owes nothing costs one read, never a write or a lock.
+        let owed = self.app.store().room_scoped_owed_rotations(room_id)?;
+        if owed.is_empty() {
+            return Ok(());
+        }
+        let local_account_id = self.local_account_id()?;
+        let state = governance::state(&self.app, room_id)?;
+        if !state
+            .permission_of(local_account_id)
+            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
+        {
+            self.app
+                .store()
+                .clear_room_scoped_owed_rotations_if_unchanged(room_id, &owed)?;
+            return Ok(());
+        }
+        let due = self
+            .app
+            .store()
+            .room_scoped_owed_rotations_due(room_id, due_by_ms)?;
+        let now_ms = super::session_runtime::current_time_ms().unwrap_or(due_by_ms);
+        for (line, read) in due {
+            // The Space's line carries every public channel's audience root;
+            // one rotation of it is every exposed public channel's, as a loss
+            // batch does. A private channel's line is the channel itself.
+            let state = governance::state(&self.app, room_id)?;
+            if state.is_archived() {
+                self.clear_owed_rotation(room_id, line, read)?;
+                continue;
+            }
+            // A channel this account does not read can hold no key and no
+            // record: rotating it would fail for ever, so it is not visited.
+            let reads = |channel_id: RoomChannelId| {
+                state
+                    .channel_lane_basis(channel_id, local_account_id)
+                    .is_some()
+            };
+            let channels: Vec<RoomChannelId> = if line == state.space_line() {
+                state
+                    .channels()
+                    .filter(|(channel_id, _)| {
+                        !state.is_channel_archived(*channel_id) && reads(*channel_id)
+                    })
+                    .map(|(channel_id, _)| channel_id)
+                    .collect()
+            } else if state.channel_line(line) == Some(line)
+                && !state.is_channel_archived(line)
+                && reads(line)
+            {
+                vec![line]
+            } else {
+                Vec::new()
+            };
+            // The first exposure pass runs unlocked: in the ordinary case a
+            // ranked sweep already rotated, and this pass only clears the row.
+            let mut exposed = Vec::new();
+            let mut failed = false;
+            for channel_id in channels {
+                let state = governance::state(&self.app, room_id)?;
+                match epoch_refresh_with_bundles(&self.app, &state, channel_id) {
+                    Ok(EpochRefresh::Rotate) => exposed.push(channel_id),
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::warn!(
+                            room = ?room_id,
+                            channel = ?channel_id,
+                            ?error,
+                            "scoped sweep: an owed rotation's exposure could not be read; it waits"
+                        );
+                        failed = true;
+                    }
+                }
+            }
+            if failed {
+                continue;
+            }
+            if exposed.is_empty() {
+                #[cfg(test)]
+                run_before_owed_rotation_clear_for_test();
+                self.clear_owed_rotation(room_id, line, read)?;
+                continue;
+            }
+            // Something is exposed: take the room lock and re-read the state
+            // under it before authoring anything.
+            let owner = self.room_owner(room_id)?;
+            let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+            let state = governance::state(&self.app, room_id)?;
+            if !state
+                .permission_of(local_account_id)
+                .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
+            {
+                self.app
+                    .store()
+                    .clear_room_scoped_owed_rotations_if_unchanged(room_id, &owed)?;
+                return Ok(());
+            }
+            if state.is_archived() {
+                self.clear_owed_rotation(room_id, line, read)?;
+                continue;
+            }
+            let exposed: Vec<RoomChannelId> = exposed
+                .into_iter()
+                .filter(|channel_id| {
+                    !state.is_channel_archived(*channel_id)
+                        && state
+                            .channel_lane_basis(*channel_id, local_account_id)
+                            .is_some()
+                })
+                .collect();
+            if exposed.is_empty() {
+                self.clear_owed_rotation(room_id, line, read)?;
+                continue;
+            }
+            for channel_id in &exposed {
+                let state = governance::state(&self.app, room_id)?;
+                // A sibling's rotation already covered this channel: read it
+                // again right before rotating, as a loss batch does.
+                match epoch_refresh_with_bundles(&self.app, &state, *channel_id) {
+                    Ok(EpochRefresh::Rotate) => {}
+                    Ok(_) => continue,
+                    Err(error) => {
+                        tracing::warn!(
+                            room = ?room_id,
+                            channel = ?channel_id,
+                            ?error,
+                            "scoped sweep: an owed rotation's exposure could not be read; it waits"
+                        );
+                        failed = true;
+                        continue;
+                    }
+                }
+                if let Err(error) = self.rotate_channel_epoch(device, &state, *channel_id, now_ms) {
+                    tracing::warn!(
+                        room = ?room_id,
+                        channel = ?channel_id,
+                        ?error,
+                        "scoped sweep: paying an owed rotation failed; it waits"
+                    );
+                    failed = true;
+                }
+            }
+            if failed {
+                continue;
+            }
+            let mut still_exposed = false;
+            for channel_id in &exposed {
+                let state = governance::state(&self.app, room_id)?;
+                match epoch_refresh_with_bundles(&self.app, &state, *channel_id) {
+                    Ok(EpochRefresh::Rotate) => {
+                        still_exposed = true;
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::warn!(
+                            room = ?room_id,
+                            channel = ?channel_id,
+                            ?error,
+                            "scoped sweep: an owed rotation's exposure could not be read; it waits"
+                        );
+                        still_exposed = true;
+                        break;
+                    }
+                }
+            }
+            if !still_exposed {
+                self.clear_owed_rotation(room_id, line, read)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// SEC-1: drops `line`'s owed rotation of `room_id`, after finding it no
+    /// longer exposed, only when the row still holds `read`: a loss that
+    /// refreshed it since the pass read it keeps it for the next pass.
+    fn clear_owed_rotation(
+        &self,
+        room_id: RoomId,
+        line: RoomChannelId,
+        read: OwedRotationRow,
+    ) -> Result<(), ScopedRoomError> {
+        self.app
+            .store()
+            .clear_room_scoped_owed_rotation_if_unchanged(room_id, line, read)?;
+        Ok(())
+    }
+
     /// [`Self::refresh_channel_epoch`]'s reseal: seals `channel_id`'s
     /// current epoch to `recipients` -- members with effective access holding
     /// no key for it ([`Self::seal_current_epoch`]) -- and commits the seals
@@ -1386,6 +1694,27 @@ pub(super) fn history_lacking_with_bundles(
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: runs after a pay's unlocked exposure pass found nothing and
+    /// before it clears the row, so a test can author a loss in between.
+    static BEFORE_OWED_ROTATION_CLEAR: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(None);
+}
+
+#[cfg(test)]
+pub(super) fn set_before_owed_rotation_clear_for_test(hook: Option<Box<dyn FnOnce()>>) {
+    BEFORE_OWED_ROTATION_CLEAR.with(|slot| *slot.borrow_mut() = hook);
+}
+
+#[cfg(test)]
+fn run_before_owed_rotation_clear_for_test() {
+    let hook = BEFORE_OWED_ROTATION_CLEAR.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
 }
 
 #[cfg(test)]

@@ -77,6 +77,12 @@ export const SPACES_SCENARIOS = [
     world: "default",
     route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
   },
+  // SEC-1: a non-manager's channel read carries the removed-member notice.
+  {
+    id: "spaces-removed-member",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "trip-planning")}`,
+  },
   // SPC-02: a restarted device reads the channel before its first exchange in the Space, so the
   // backend refuses with the catching-up code for 15 s and then answers the messages.
   {

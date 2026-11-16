@@ -614,6 +614,93 @@ async fn kick_keeps_messages_at_the_cutoff_and_drops_a_concurrent_one_above_it()
 /// the unban names it, a second unban finds nothing to lift, and a fresh
 /// invite then founds a new membership whose new lane the old cutoff does
 /// not touch -- while the old lane stays cut.
+/// SEC-1: the first loss after the window rotates in its batch; the next one,
+/// inside the window, leaves an owed rotation due 60 s after it, and a later
+/// loss of the same raid does not move that due time.
+#[tokio::test]
+async fn a_loss_inside_the_window_owes_one_rotation_and_keeps_its_first_due_time() {
+    let owner = TestAccount::create("sec1-owed-owner").await;
+    let bob = TestAccount::create("sec1-owed-bob").await;
+    let carol = TestAccount::create("sec1-owed-carol").await;
+    let dave = TestAccount::create("sec1-owed-dave").await;
+    let room_id = room_with_members(&owner, &[&bob, &carol, &dave], 1_000).0;
+    let line = space_state(&owner, room_id).space_line();
+    let epoch_before = owner
+        .app
+        .scoped_rooms()
+        .channel_current_epoch_id(room_id, line)
+        .expect("read the line's current epoch");
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(&owner.device, room_id, bob.account_id(), 700_000)
+        .expect("the first kick rotates in its batch");
+    let epoch_after_first = owner
+        .app
+        .scoped_rooms()
+        .channel_current_epoch_id(room_id, line)
+        .expect("read the line's current epoch");
+    assert_ne!(epoch_after_first, epoch_before);
+    assert!(
+        owner
+            .app
+            .store()
+            .room_scoped_owed_rotations_due(room_id, u64::MAX)
+            .expect("read the owed rotations")
+            .is_empty(),
+        "a batch that rotated owes nothing"
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(&owner.device, room_id, carol.account_id(), 760_000)
+        .expect("the second kick waits");
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id)
+            .expect("read the owed rotation"),
+        Some(820_000)
+    );
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_owed_rotations_due(room_id, 819_999)
+            .expect("read the owed rotations"),
+        Vec::new()
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(&owner.device, room_id, dave.account_id(), 770_000)
+        .expect("the third kick joins the first debt");
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id)
+            .expect("read the owed rotation"),
+        Some(820_000),
+        "a later loss keeps the earlier due time"
+    );
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_owed_rotations_due(room_id, 820_000)
+            .expect("read the owed rotations")
+            .into_iter()
+            .map(|(line, _)| line)
+            .collect::<Vec<_>>(),
+        vec![line]
+    );
+}
+
 #[tokio::test]
 async fn unban_and_a_fresh_invite_found_a_new_membership_the_old_cutoffs_leave_alone() {
     let owner = TestAccount::create("s31b-ban-owner").await;
