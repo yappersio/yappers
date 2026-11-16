@@ -704,7 +704,7 @@ async fn fourteen_participants_switch_to_forwarders_and_everyone_hears_a_speaker
     let forwarders = call.forwarders_seen_by(&call.accounts[0]);
     // The need: the fewest forwarders whose slots, less the largest one's
     // (the headroom), hold every listener, each reporting what this device's
-    // upload estimate gives it (at the advisory estimate twelve each, so two).
+    // unmeasured voice upload gives it (ten each, so three).
     // A claim that crossed another's keeps one surplus forwarder: only a
     // surplus of more than one retires (`election`'s module doc).
     let need = (2..joined.len())

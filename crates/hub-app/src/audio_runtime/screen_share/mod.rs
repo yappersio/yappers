@@ -955,6 +955,12 @@ impl ScreenShareUseCases {
         lock(&self.runtime().relay).settings
     }
 
+    /// The upload the hub last measured on this device, `None` until it has.
+    #[must_use]
+    pub(crate) fn measured_upload_bps(&self) -> Option<u64> {
+        lock(&self.runtime().relay).last_admission_bps
+    }
+
     /// Plays the sound of every stream this device watches at `volume`,
     /// apart from every person's voice, from the next 20 ms on.
     pub fn set_stream_volume(&self, volume: PeerVolume) {

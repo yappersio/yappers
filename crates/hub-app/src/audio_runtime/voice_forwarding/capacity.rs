@@ -17,6 +17,20 @@
 
 use super::{FORWARD_MAX_LISTENERS, FORWARD_MIN_LISTENERS};
 
+/// The upload a device's voice forwarding counts on until the media hub has
+/// measured it (`UploadEstimate::admission_bps`). Lower than the screen-share
+/// advisory estimate on purpose: a share starts every encoding at half its
+/// target and climbs on measured delivery, but a forwarder takes on its
+/// listeners at once, with no ramp, so an unmeasured device stays
+/// conservative.
+pub(crate) const VOICE_UNMEASURED_UPLOAD_BPS: u64 = 4_000_000;
+
+/// The upload voice forwarding counts on: the hub's `measured` upload once it
+/// has one, else [`VOICE_UNMEASURED_UPLOAD_BPS`].
+pub(crate) fn voice_upload_bps(measured: Option<u64>) -> u64 {
+    measured.unwrap_or(VOICE_UNMEASURED_UPLOAD_BPS)
+}
+
 /// What one listener slot costs a forwarder: three speakers' signed frames
 /// bundled into one datagram 50 times a second.
 pub(crate) const LISTENER_SLOT_BPS: u64 = 251_000;
@@ -141,6 +155,17 @@ mod tests {
         assert_eq!(reported_capacity(DESKTOP, 1_000_000, 2), 0);
         assert_eq!(reported_capacity(DESKTOP, 4_000_000, 2), 10);
         assert!(CAPACITY_STEPS.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    #[test]
+    fn an_unmeasured_device_counts_on_the_voice_upload_and_a_measured_one_on_its_measure() {
+        assert_eq!(voice_upload_bps(None), VOICE_UNMEASURED_UPLOAD_BPS);
+        assert_eq!(reported_capacity(DESKTOP, voice_upload_bps(None), 2), 10);
+        assert_eq!(voice_upload_bps(Some(100_000_000)), 100_000_000);
+        assert_eq!(
+            reported_capacity(DESKTOP, voice_upload_bps(Some(100_000_000)), 2),
+            12
+        );
     }
 
     #[test]
