@@ -141,6 +141,8 @@ export type AccountSnapshot =
       mailboxRecovery?: MailboxRecovery | null;
       /** T49: the words this approving device is comparing, or null. */
       pairingApproval?: PairingApprovalSnapshot | null;
+      /** #182: when this device was restored from the words, for the history hint. */
+      restoredAtMs?: number | null;
       /** #79: the `hubjoin:` code this device shows, or null. */
       pairingInvitation?: PairingInvitationSnapshot | null;
     }
@@ -525,6 +527,8 @@ export interface ConversationMessageSnapshot {
   pinnedAtMs?: number;
   /** #142: on a pinned-list row, whether this account made that action. */
   pinnedByMe?: boolean;
+  /** #182: a friend's shared copy, shown in the message info. */
+  friendCopy?: boolean;
   /** #220: stable references, spans in UTF-16 units of the shown text. */
   references?: readonly import("./scopedMessageDto").ScopedMessageReference[];
 }

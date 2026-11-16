@@ -247,6 +247,13 @@ impl crate::HubApp {
     }
 
     /// Whether the person chose "Start empty" for the current restore.
+    /// #182: when this device was restored from the words, while its search file says so; the
+    /// one-line history hint reads it and nothing else does.
+    #[must_use]
+    pub fn account_restored_at_ms(&self) -> Option<u64> {
+        backup_search::restored_at_ms(self)
+    }
+
     pub fn account_restore_start_empty_requested(&self) -> bool {
         self.account_restore.start_empty.requested()
     }

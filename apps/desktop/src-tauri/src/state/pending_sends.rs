@@ -67,7 +67,7 @@ const fn seal_selector(request_id: SendRequestId) -> DeliveryId {
 impl DesktopState {
     /// The owner of this device's unsent messages: the ready account on this
     /// device generation.
-    fn pending_send_owner(&self) -> Result<PendingSendOwner, DesktopStateError> {
+    pub(super) fn pending_send_owner(&self) -> Result<PendingSendOwner, DesktopStateError> {
         let StartupAccount::Ready(identity) = self.ready_account()? else {
             unreachable!("ready_account returned a non-ready account")
         };

@@ -13,7 +13,7 @@ use hub_crypto::{
 use hub_net::{
     EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder, IrohEndpoint, IrohSecretKey,
 };
-use hub_store::{CopiedArchiveMessage, InitialIdentity, LocalIdentity};
+use hub_store::{ArchivedMessageOrigin, CopiedArchiveMessage, InitialIdentity, LocalIdentity};
 use hub_viewbase::validate_complete_governance;
 
 use super::*;
@@ -204,6 +204,124 @@ impl Fixture {
             app.dm_history_sessions.wait_idle().await;
         }
     }
+}
+
+/// Spec test 16: a friend copy on the requester's first device reaches its sibling over
+/// `/hub/dm-history/1` with its origin and is stored as a friend copy there too.
+#[tokio::test]
+async fn a_friend_copy_reaches_the_sibling_with_its_origin() {
+    let fixture = Fixture::new().await;
+    let delivery = DeliveryId::from_bytes([0x93; 16]);
+    let body =
+        hub_core::direct_message::DirectMessage::encode_text("shared from a friend", None).unwrap();
+    fixture.apps[0]
+        .store()
+        .message_archive()
+        .admit_friend_copy(
+            &fixture.devices[0],
+            fixture.account,
+            CopiedArchiveMessage {
+                sibling_device_id: fixture.devices[0].device_id(),
+                sibling_device_generation: 1,
+                peer_account_id: fixture.peer,
+                direction: LocalMessageDirection::Incoming,
+                delivery_id: delivery,
+                packet_id: PacketId::from_bytes([0x93; 32]),
+                created_at_ms: 2_500,
+                content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                body: &body,
+            },
+            3_000,
+            &mut Entropy(0x93),
+        )
+        .unwrap();
+    assert_eq!(
+        fixture.apps[0]
+            .store()
+            .message_archive()
+            .message(fixture.account, delivery)
+            .unwrap()
+            .unwrap()
+            .origin(),
+        ArchivedMessageOrigin::FriendCopy
+    );
+
+    let report = fixture.sync().await;
+    assert!(report.converged);
+    let sibling = fixture.apps[1]
+        .store()
+        .message_archive()
+        .message(fixture.account, delivery)
+        .unwrap()
+        .expect("the sibling received the friend copy");
+    assert_eq!(sibling.origin(), ArchivedMessageOrigin::FriendCopy);
+    fixture.router.shutdown().await.unwrap();
+}
+
+/// An origin value this build does not know is still a copy, never a delivered message.
+#[tokio::test]
+async fn an_unknown_friend_origin_is_stored_as_a_copy() {
+    let fixture = Fixture::new().await;
+    let context = fixture.apps[0]
+        .authorize_sync_peer(
+            fixture.account,
+            fixture.devices[1].device_id(),
+            1,
+            IrohEndpointId::from_bytes(*fixture.endpoints[1].id().as_bytes()),
+        )
+        .unwrap();
+    let delivery = DeliveryId::from_bytes([0x94; 16]);
+    let entry = hub_core::dm_history::DmHistoryEntry::encode(
+        1,
+        fixture.peer,
+        &hub_core::dm_history::DecodedDmHistoryEntry::Message(
+            hub_core::dm_history::DmHistoryMessage {
+                direction: hub_core::wire::ActivityDirection::SENT,
+                delivery_id: delivery,
+                packet_id: PacketId::from_bytes([0x94; 32]),
+                created_at_ms: 2_500,
+                content_type: hub_core::wire::ContentType::new(
+                    hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned(),
+                )
+                .unwrap(),
+                body: hub_core::bounded::BoundedBytes::new(
+                    hub_core::direct_message::DirectMessage::encode_text(
+                        "an origin this build does not know",
+                        None,
+                    )
+                    .unwrap(),
+                )
+                .unwrap(),
+                ext: hub_core::dm_history_share::DmHistoryMessageExt {
+                    origin: Some(999),
+                    ..Default::default()
+                },
+            },
+        ),
+    )
+    .unwrap();
+    assert!(
+        admission::apply_entry(
+            &fixture.apps[0],
+            fixture.identities[0],
+            &fixture.devices[0],
+            admission::CopySource::Session(&context),
+            &entry,
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(
+        fixture.apps[0]
+            .store()
+            .message_archive()
+            .message(fixture.account, delivery)
+            .unwrap()
+            .unwrap()
+            .origin(),
+        ArchivedMessageOrigin::FriendCopy
+    );
+    fixture.router.shutdown().await.unwrap();
 }
 
 #[tokio::test]

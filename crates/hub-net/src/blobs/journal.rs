@@ -40,6 +40,11 @@ pub(super) struct PinJournal {
     /// so a shortened lease never reads fresh.
     lease_epoch: std::sync::atomic::AtomicU64,
 }
+/// How long a close waits for the journal work still running before it closes without the
+/// clean mark; the same budget as the other per-service shutdown waits.
+const JOURNAL_CLOSE_DEADLINE: Duration = Duration::from_secs(3);
+/// The longest pause between two checks of that wait.
+const JOURNAL_CLOSE_MAX_PAUSE: Duration = Duration::from_millis(50);
 /// The pin journal's redb page cache (B14).
 const PIN_JOURNAL_CACHE_BYTES: usize = 4 * 1024 * 1024;
 
@@ -438,6 +443,14 @@ impl PinJournal {
         .await
     }
     pub(super) async fn close_clean(&self) -> std::result::Result<(), BlobStoreError> {
+        self.close_clean_within(JOURNAL_CLOSE_DEADLINE).await
+    }
+    /// [`Self::close_clean`] with its wait bounded by `deadline`. Past it the journal is
+    /// closed without the clean mark, so the next open runs the unclean-start check.
+    async fn close_clean_within(
+        &self,
+        deadline: Duration,
+    ) -> std::result::Result<(), BlobStoreError> {
         let database = self
             .database
             .lock()
@@ -447,9 +460,23 @@ impl PinJournal {
             return Ok(());
         };
         // Cancellation cannot stop spawn_blocking DB work. Close admission first, then wait
-        // for its bounded outstanding operations before releasing the file lock.
+        // for its outstanding operations before marking the session clean. A job stuck on
+        // the disk keeps its own clone; the file lock goes when it ends.
+        let give_up = tokio::time::Instant::now() + deadline;
+        let mut pause = Duration::from_millis(1);
         while Arc::strong_count(&database) > 1 {
-            tokio::time::sleep(Duration::from_millis(1)).await;
+            if tokio::time::Instant::now() >= give_up {
+                tracing::warn!(
+                    holders = Arc::strong_count(&database) - 1,
+                    "pin journal: closed without the clean mark; work on it did not end in time"
+                );
+                return Ok(());
+            }
+            tokio::time::sleep(
+                pause.min(give_up.saturating_duration_since(tokio::time::Instant::now())),
+            )
+            .await;
+            pause = (pause * 2).min(JOURNAL_CLOSE_MAX_PAUSE);
         }
         tokio::task::spawn_blocking(move || -> Result<()> {
             let write = database.begin_write()?;
@@ -1074,6 +1101,56 @@ impl FilesystemBlobStore {
             .await
             .map_err(|e| BlobStoreError::upstream("import partial test blob", e))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod close_tests {
+    use crate::blobs::FilesystemBlobStore;
+    use std::time::{Duration, Instant};
+
+    /// F4: journal work that never ends cannot hold a close: it returns by its deadline
+    /// without the clean mark, the next open takes the unclean-start path and recovers, and
+    /// a close with nothing running marks the journal clean again.
+    #[tokio::test]
+    async fn a_held_journal_closes_by_its_deadline_and_reopens_unclean() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = FilesystemBlobStore::load(directory.path()).await.unwrap();
+        let stuck = store
+            .pin_journal
+            .database
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("the journal is open");
+        store.inner.shutdown().await.unwrap();
+        let started = Instant::now();
+        store
+            .pin_journal
+            .close_clean_within(Duration::from_millis(200))
+            .await
+            .unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the close waited past its deadline"
+        );
+        drop(stuck);
+        drop(store);
+
+        let reopened = FilesystemBlobStore::load(directory.path()).await.unwrap();
+        assert!(
+            !reopened.pin_journal.was_clean,
+            "a close that gave up must not read clean"
+        );
+        reopened.shutdown().await.unwrap();
+        drop(reopened);
+
+        let again = FilesystemBlobStore::load(directory.path()).await.unwrap();
+        assert!(
+            again.pin_journal.was_clean,
+            "the recovered session closed clean"
+        );
+        again.shutdown().await.unwrap();
     }
 }
 

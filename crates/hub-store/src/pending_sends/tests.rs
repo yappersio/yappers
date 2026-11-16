@@ -51,6 +51,28 @@ fn requests(rows: &[PendingSendRow]) -> Vec<SendRequestId> {
     rows.iter().map(|row| row.request_id).collect()
 }
 
+/// The count names only the owner's own rows, and never opens an intent.
+#[test]
+fn pending_send_count_reads_only_this_owners_row_count() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let mine = owner(1, 2, 1);
+    let other = owner(1, 3, 1);
+    assert_eq!(store.pending_send_count(mine).unwrap(), 0);
+    for byte in [10, 11, 12] {
+        store
+            .put_pending_send(mine, request(byte), 1_000, &[byte; 40])
+            .unwrap();
+    }
+    store
+        .put_pending_send(other, request(20), 1_000, &[20; 40])
+        .unwrap();
+    assert_eq!(store.pending_send_count(mine).unwrap(), 3);
+    assert_eq!(store.pending_send_count(other).unwrap(), 1);
+    store.discard_pending_send(mine, request(11)).unwrap();
+    assert_eq!(store.pending_send_count(mine).unwrap(), 2);
+}
+
 /// FE-02: the messages a user sent that did not commit -- the first failed,
 /// two more waiting behind it -- come back after the store reopens with their
 /// sealed intents, in the order they were written, the first still failed with

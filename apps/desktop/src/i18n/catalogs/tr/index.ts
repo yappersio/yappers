@@ -46,6 +46,7 @@ import { screenShareMessages } from "./screenShare";
 import { settingsMessages } from "./settings";
 import { sharedContentMessages } from "./sharedContent";
 import { shellMessages } from "./shell";
+import { syncStatusMessages } from "./syncStatus";
 import { shortCodesMessages } from "./shortCodes";
 import { spaceAdminMessages } from "./spaceAdmin";
 import { spaceManageMessages } from "./spaceManage";
@@ -102,6 +103,7 @@ export const trCatalog: MessageCatalog = {
   inviteFlow: inviteFlowMessages,
   viewer: viewerMessages,
   shell: shellMessages,
+  syncStatus: syncStatusMessages,
   spaceAdmin: spaceAdminMessages,
   spaceManage: spaceManageMessages,
   wordFilter: wordFilterMessages,

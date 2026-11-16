@@ -66,6 +66,9 @@ pub struct DmHistoryShareHandler {
     app: Arc<HubApp>,
     identity: LocalIdentity,
     device: Arc<DeviceKeyBundle>,
+    /// Test-only: close the connection after this many pages, to exercise a dropped link.
+    #[cfg(test)]
+    max_pages: Option<usize>,
 }
 
 impl DmHistoryShareHandler {
@@ -74,7 +77,15 @@ impl DmHistoryShareHandler {
             app,
             identity,
             device,
+            #[cfg(test)]
+            max_pages: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_max_pages(mut self, max_pages: usize) -> Self {
+        self.max_pages = Some(max_pages);
+        self
     }
 }
 
@@ -88,9 +99,16 @@ impl std::fmt::Debug for DmHistoryShareHandler {
 
 impl HubProtocolHandler for DmHistoryShareHandler {
     async fn accept(&self, connection: HubConnection) -> Result<(), ProtocolAcceptError> {
-        serve(&self.app, self.identity, &self.device, connection)
-            .await
-            .map_err(ProtocolAcceptError::from_err)
+        serve(
+            &self.app,
+            self.identity,
+            &self.device,
+            connection,
+            #[cfg(test)]
+            self.max_pages,
+        )
+        .await
+        .map_err(ProtocolAcceptError::from_err)
     }
 }
 
@@ -121,6 +139,7 @@ async fn serve(
     identity: LocalIdentity,
     device: &Arc<DeviceKeyBundle>,
     connection: HubConnection,
+    #[cfg(test)] max_pages: Option<usize>,
 ) -> Result<(), DmHistoryShareServeError> {
     let peer = hub_net::AuthenticatedTransportPeer::from_connection(&connection);
     let stream = connection.accept_bi().await?;
@@ -180,7 +199,17 @@ async fn serve(
         .await;
     };
     let now = hub_core::time::unix_now_ms().map_err(|_| DmHistoryShareServeError::Gone)?;
-    if authorize(app, identity, device, peer.endpoint_id(), &hello.grant, now).is_err() {
+    if authorize(
+        app,
+        identity,
+        device,
+        peer.endpoint_id(),
+        &hello.grant,
+        now,
+        Gate::Session,
+    )
+    .is_err()
+    {
         return close(
             &mut send,
             hello_frame.grant_id,
@@ -206,6 +235,8 @@ async fn serve(
         now,
         &mut send,
         &mut recv,
+        #[cfg(test)]
+        max_pages,
     )
     .await;
     match result {
@@ -240,10 +271,13 @@ async fn run(
     now: u64,
     send: &mut hub_net::HubSendStream,
     recv: &mut hub_net::HubRecvStream,
+    #[cfg(test)] max_pages: Option<usize>,
 ) -> Result<(), DmHistoryShareServeError> {
     let grant = &hello.grant;
     begin_serving(app, identity.account_id(), grant, now)?;
     let mut sent_done = false;
+    #[cfg(test)]
+    let mut pages_sent = 0_usize;
     // Every exit the loop takes is decided here; the caller performs it after the one place
     // below that marks a finished grant served, so no exit after a done page stays `Serving`.
     enum Exit {
@@ -307,10 +341,10 @@ async fn run(
                 code: DmHistoryShareCloseCode::RETRY_LATER,
             };
         };
-        // Re-run the friend gate before every page: unfriending, blocking, a device removal or
-        // the grant's expiry mid-transfer ends it.
+        // The cheap page gate: the friend gate, the grant's binding and this grant's own
+        // `Serving` row. Unfriending, blocking and Stop remove or change that row.
         let now = hub_core::time::unix_now_ms().map_err(|_| DmHistoryShareServeError::Gone)?;
-        authorize(app, identity, device, peer_endpoint, grant, now)?;
+        authorize(app, identity, device, peer_endpoint, grant, now, Gate::Page)?;
         let page = page(app, identity.account_id(), device, grant, &want)?;
         let done = page.done;
         drop(work);
@@ -322,6 +356,17 @@ async fn run(
         .await?;
         if done {
             sent_done = true;
+        }
+        #[cfg(test)]
+        {
+            pages_sent = pages_sent.saturating_add(1);
+            if !done && max_pages.is_some_and(|max| pages_sent >= max) {
+                // Test-only: drop the link mid-transfer, as a lost connection does, after the
+                // page just written reached the requester.
+                let _ = send.send_mut().finish();
+                let _ = timeout(FRAME_TIMEOUT, send.send_mut().stopped()).await;
+                break Exit::Finished;
+            }
         }
     };
     if sent_done {
@@ -374,6 +419,14 @@ fn frame_grant_id(body: &[u8]) -> Option<[u8; 16]> {
     Some(grant_id)
 }
 
+/// Which gate a share connection is passing: the session's HELLO, which reads the friendship
+/// history once, or one page, which keeps the cheap structural gate and this grant's row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gate {
+    Session,
+    Page,
+}
+
 fn authorize(
     app: &HubApp,
     identity: LocalIdentity,
@@ -381,6 +434,7 @@ fn authorize(
     peer_endpoint: hub_core::ids::IrohEndpointId,
     grant: &SignedDmHistoryShareGrant,
     now_ms: u64,
+    gate: Gate,
 ) -> Result<(), DmHistoryShareServeError> {
     let unsigned = &grant.unsigned;
     if unsigned.owner_account_id != identity.account_id()
@@ -443,19 +497,42 @@ fn authorize(
         .store()
         .dm_history_share_incoming(identity.account_id(), unsigned.requester_account_id)
         .map_err(|_| DmHistoryShareServeError::Gone)?;
-    if let Some(row) = row {
-        if row.request_id != unsigned.grant_id && row.received_at_ms > unsigned.issued_at_ms {
-            return Err(DmHistoryShareServeError::Gone);
-        }
-        if row.request_id == unsigned.grant_id
-            && matches!(
-                row.state,
-                IncomingShareState::Declined
-                    | IncomingShareState::Stopped
-                    | IncomingShareState::Served
+    match gate {
+        Gate::Session => {
+            if !super::grant_after_friendship(
+                app,
+                identity.account_id(),
+                unsigned.requester_account_id,
+                unsigned.issued_at_ms,
             )
-        {
-            return Err(DmHistoryShareServeError::Gone);
+            .unwrap_or(false)
+            {
+                return Err(DmHistoryShareServeError::Gone);
+            }
+            if let Some(row) = row {
+                if row.request_id != unsigned.grant_id && row.received_at_ms > unsigned.issued_at_ms
+                {
+                    return Err(DmHistoryShareServeError::Gone);
+                }
+                if row.request_id == unsigned.grant_id
+                    && matches!(
+                        row.state,
+                        IncomingShareState::Declined
+                            | IncomingShareState::Stopped
+                            | IncomingShareState::Served
+                    )
+                {
+                    return Err(DmHistoryShareServeError::Gone);
+                }
+            }
+        }
+        Gate::Page => {
+            let Some(row) = row else {
+                return Err(DmHistoryShareServeError::Gone);
+            };
+            if row.request_id != unsigned.grant_id || row.state != IncomingShareState::Serving {
+                return Err(DmHistoryShareServeError::Gone);
+            }
         }
     }
     Ok(())

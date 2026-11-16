@@ -63,6 +63,8 @@ mod attachment_fetch_intent;
 mod attachment_safety;
 mod attachment_swarm;
 mod attachment_thumbnail;
+mod attachment_upload_progress;
+pub use attachment_upload_progress::AttachmentUploadProgress;
 mod audio_control_authoring;
 mod audio_runtime;
 mod background_transfer;
@@ -2015,12 +2017,6 @@ impl HubApp {
         self.scoped_room_runtime
             .attachment_retries()
             .wake_where(tokio::time::Instant::now(), |_| true);
-    }
-
-    /// Whether a system expiry paused running transfers.
-    #[must_use]
-    pub fn attachment_transfers_paused(&self) -> bool {
-        self.background_transfers.is_paused()
     }
 
     pub(crate) fn background_transfers(&self) -> &Arc<background_transfer::BackgroundTransfers> {

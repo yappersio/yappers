@@ -356,9 +356,12 @@ function parseScopedCreateSpaceResponse(value: unknown): ScopedCreateSpaceRespon
 
 function parseScopedChannelSummary(value: unknown): ScopedChannelSummary {
   const channel = record(value, "Scoped channel summary");
+  // #214: the host names a voice channel's chat only when it has one.
+  const hasChat = Object.hasOwn(channel, "chatChannelId");
   exactKeys(
     channel,
     [
+      ...(hasChat ? ["chatChannelId"] : []),
       "channelId",
       "name",
       "mode",
@@ -389,6 +392,7 @@ function parseScopedChannelSummary(value: unknown): ScopedChannelSummary {
   }
   assertOptionalScopedIconId(channel.icon, "Scoped channel summary icon");
   assertSafeCount(channel.pinnedCount, "Scoped channel summary pinnedCount", U32_MAX);
+  if (hasChat) assertScopedId(channel.chatChannelId, "chatChannelId");
   return {
     channelId: channel.channelId,
     name: channel.name,
@@ -400,6 +404,7 @@ function parseScopedChannelSummary(value: unknown): ScopedChannelSummary {
     topic: channel.topic as string | null,
     icon: channel.icon,
     pinnedCount: channel.pinnedCount,
+    ...(hasChat ? { chatChannelId: channel.chatChannelId as string } : {}),
   };
 }
 

@@ -56,7 +56,7 @@
 
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
     time::Duration,
 };
 
@@ -302,7 +302,7 @@ pub(crate) async fn admit_queued(
     };
     queue.arrived.notify_one();
     if start {
-        tokio::spawn(drain(Arc::clone(app), room_id, queue));
+        tokio::spawn(drain(Arc::downgrade(app), room_id, queue));
     }
     match outcome.await {
         Ok(Ok(group)) => Ok(group),
@@ -312,22 +312,41 @@ pub(crate) async fn admit_queued(
 }
 
 /// `room_id`'s drainer, an async task (see the module doc): admits `queue`'s
-/// groups, each on the blocking pool, until nothing waits.
-async fn drain(app: Arc<HubApp>, room_id: RoomId, queue: Arc<RoomQueue>) {
-    let queues = app.scoped_room_runtime.admission_queues();
+/// groups, each on the blocking pool, until nothing waits. It holds the app
+/// only while it reads the queues or admits one group, so it never keeps a
+/// closed app alive: once the app is gone it stops before the next group,
+/// failing what still waits (its [`DrainGuard`]).
+async fn drain(app: Weak<HubApp>, room_id: RoomId, queue: Arc<RoomQueue>) {
     let mut guard = DrainGuard {
-        queues,
+        app: app.clone(),
         room_id,
         queue: &queue,
         finished: false,
     };
     loop {
         #[cfg(test)]
-        queues.knobs.pass_hold().await;
+        {
+            let Some(held) = app
+                .upgrade()
+                .map(|app| app.scoped_room_runtime.admission_queues().knobs.held())
+            else {
+                return;
+            };
+            QueueTestKnobs::pass_hold(held).await;
+        }
         // A group of live pushes waits out its window, unless it fills first.
         loop {
-            let recent = queues.recent_pushes(room_id);
-            let Some(end) = window_end(&queue.state().waiting, &recent) else {
+            let end = {
+                let Some(app) = app.upgrade() else {
+                    return;
+                };
+                let recent = app
+                    .scoped_room_runtime
+                    .admission_queues()
+                    .recent_pushes(room_id);
+                window_end(&queue.state().waiting, &recent)
+            };
+            let Some(end) = end else {
                 break;
             };
             tokio::select! {
@@ -335,6 +354,9 @@ async fn drain(app: Arc<HubApp>, room_id: RoomId, queue: Arc<RoomQueue>) {
                 () = queue.arrived.notified() => {}
             }
         }
+        let Some(app) = app.upgrade() else {
+            return;
+        };
         let group = {
             let mut state = queue.state();
             let group = take_group(&mut state.waiting);
@@ -343,7 +365,8 @@ async fn drain(app: Arc<HubApp>, room_id: RoomId, queue: Arc<RoomQueue>) {
                 break;
             }
             #[cfg(test)]
-            queues
+            app.scoped_room_runtime
+                .admission_queues()
                 .knobs
                 .queued
                 .send_modify(|queued| *queued = queued.saturating_sub(group.len()));
@@ -644,9 +667,10 @@ async fn sweep_unclaimed(app: &Arc<HubApp>, room_id: RoomId) {
 /// Ends a drainer's run: should the drainer end before its queue emptied --
 /// it panicked, or its runtime is shutting down -- fails what waits in its
 /// queue, each submitter learning it at once, and lets the next submission
-/// start another; either way, forgets the room's queue once idle.
+/// start another; either way, forgets the room's queue once idle, while the
+/// app still lives.
 struct DrainGuard<'a> {
-    queues: &'a AdmissionQueues,
+    app: Weak<HubApp>,
     room_id: RoomId,
     queue: &'a Arc<RoomQueue>,
     /// The drainer found its queue empty and stopped draining.
@@ -662,13 +686,20 @@ impl Drop for DrainGuard<'_> {
                 std::mem::take(&mut state.waiting)
             };
             #[cfg(test)]
-            self.queues
-                .knobs
-                .queued
-                .send_modify(|queued| *queued = queued.saturating_sub(failed.len()));
+            if let Some(app) = self.app.upgrade() {
+                app.scoped_room_runtime
+                    .admission_queues()
+                    .knobs
+                    .queued
+                    .send_modify(|queued| *queued = queued.saturating_sub(failed.len()));
+            }
             drop(failed);
         }
-        self.queues.forget_idle(self.room_id, self.queue);
+        if let Some(app) = self.app.upgrade() {
+            app.scoped_room_runtime
+                .admission_queues()
+                .forget_idle(self.room_id, self.queue);
+        }
     }
 }
 
@@ -691,9 +722,13 @@ struct QueueTestKnobs {
 
 #[cfg(test)]
 impl QueueTestKnobs {
+    /// The hold, for [`Self::pass_hold`], which awaits it without the app.
+    fn held(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.hold.subscribe()
+    }
+
     /// Waits, never blocking the runtime, while the drainers are held.
-    async fn pass_hold(&self) {
-        let mut held = self.hold.subscribe();
+    async fn pass_hold(mut held: tokio::sync::watch::Receiver<bool>) {
         let _released = held.wait_for(|held| !*held).await.is_ok();
     }
 

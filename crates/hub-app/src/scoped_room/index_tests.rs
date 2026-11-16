@@ -4139,7 +4139,8 @@ async fn attachment_permission_preflight_precedes_epoch_signing_and_actual_encry
                 room,
                 channel,
                 vec![outgoing()],
-                1_210
+                1_210,
+                None,
             )
             .await,
         Err(super::ScopedRoomError::Rejected(
@@ -4206,7 +4207,8 @@ async fn attachment_permission_preflight_precedes_epoch_signing_and_actual_encry
                 room,
                 channel,
                 vec![outgoing()],
-                1_230
+                1_230,
+                None,
             )
             .await
             .is_ok()

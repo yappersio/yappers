@@ -22,7 +22,12 @@ import type { PortalKind } from "../shared/theme/themePack";
 import { textures } from "../shared/ui/portal/textureCache";
 import { switchPreviewLook } from "./previewLook";
 import { previewIds } from "../../e2e/preview/index.mjs";
-import type { PairingBackend, PreviewScenarioName, ScopedPreviewBackend } from "../../e2e/preview/index.mjs";
+import type {
+  PairingBackend,
+  PreviewScenarioName,
+  ScopedPreviewBackend,
+  SyncStatusPreviewBackend,
+} from "../../e2e/preview/index.mjs";
 import type { AppLockBackend } from "../../e2e/preview/app-lock-backend.mjs";
 import type { DeadhandBackend } from "../../e2e/preview/deadhand-backend.mjs";
 
@@ -55,7 +60,7 @@ export type PreviewStep =
       readonly meta?: boolean;
     }
   | { readonly kind: "wait"; readonly ms: number }
-  | { readonly kind: "wait-for" | "click-target" | "scroll-target"; readonly selector: string }
+  | { readonly kind: "wait-for" | "click-target" | "scroll-target" | "hover-target"; readonly selector: string }
   | { readonly kind: "fill"; readonly selector: string; readonly value: string }
   | { readonly kind: "context-menu"; readonly selector: string; readonly keyboard?: boolean }
   | { readonly kind: "assert-inbox"; readonly names: Readonly<Record<string, string>>;
@@ -85,6 +90,8 @@ export interface PreviewControls {
   readonly deadhand?: DeadhandBackend;
   /** The restore step's and clock notice's fakes (`e2e/preview/restore-backend.mjs`, #32/#34/#37). */
   readonly restore?: { set(kind: string): void };
+  /** The sync status states (`e2e/preview/sync-status-backend.mjs`): idle, syncing, offline, uploading or in a call. */
+  readonly syncStatus: SyncStatusPreviewBackend;
   /** Resolves once fonts are loaded, every present image has decoded, and a couple of frames have settled. */
   readonly ready: Promise<void>;
   /** The requested scenario has reached its final visible state. */
@@ -404,7 +411,8 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
       }
       case "wait-for":
       case "click-target":
-      case "scroll-target": {
+      case "scroll-target":
+      case "hover-target": {
         const deadline = performance.now() + 15_000;
         while (!document.querySelector(step.selector)) {
           if (performance.now() >= deadline) throw new Error(`Preview state missing: ${step.selector}`);
@@ -571,7 +579,8 @@ export function installPreviewControls(base: {
   scenario: PreviewScenarioName;
   backend: ScopedPreviewBackend;
 }): void {
-  const { pairing, appLock, deadhand, restore } = window.__HUB_PREVIEW__ ?? {};
+  const { pairing, appLock, deadhand, restore, syncStatus } = window.__HUB_PREVIEW__ ?? {};
+  if (syncStatus === undefined) throw new Error("previewControls: the sync status mock is missing");
   window.__HUB_PREVIEW__ = {
     scenario: base.scenario,
     backend: base.backend,
@@ -579,6 +588,7 @@ export function installPreviewControls(base: {
     appLock,
     deadhand,
     restore,
+    syncStatus,
     ready: createReadySignal(),
     currentRoute: () => productRouter.state.location.pathname,
     t,

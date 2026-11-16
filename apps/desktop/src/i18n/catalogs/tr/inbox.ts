@@ -97,6 +97,8 @@ export const inboxTitles = {
   missedVideoCall: (a: string) => `${a}: cevapsız görüntülü arama`,
   voiceActivity: (a: string) => `${a} sesli sohbette`,
   screenShare: (a: string) => `${a} ekranını paylaşıyor`,
+  historyRequest: (a: string) => `${a} sohbet geçmişini istiyor`,
+  historyRequestedElsewhere: (a: string) => `${a} ile sohbet geçmişi başka bir cihazdan istendi`,
   deviceAdded: "Hesabına yeni cihaz eklendi",
   deviceRemoved: "Hesabından cihaz kaldırıldı",
   accountRestored: "Hesabın yeni cihazda geri yüklendi",
