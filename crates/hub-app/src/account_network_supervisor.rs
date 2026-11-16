@@ -336,6 +336,13 @@ impl AccountNetworkSupervisor {
     }
 
     #[must_use]
+    pub fn mailbox_poll_snapshot(&self) -> Option<crate::MailboxPollRuntimeSnapshot> {
+        self.active_runtime()
+            .ok()
+            .and_then(AccountNetworkRuntime::mailbox_poll_snapshot)
+    }
+
+    #[must_use]
     pub fn dm_typing_sender(&self) -> Option<crate::DmTypingSender> {
         self.active_runtime()
             .ok()

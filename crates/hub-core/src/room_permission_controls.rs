@@ -16,9 +16,6 @@ pub const CHANNEL_PERMISSION_OVERRIDE_SET_KIND_CODE: u16 = 43;
 /// ADR 0061: a category's override of one target, in the Space scope. Odd:
 /// it changes what members may do in every channel that inherits it.
 pub const CATEGORY_PERMISSION_OVERRIDE_SET_KIND_CODE: u16 = 53;
-/// ADR 0061: whether a channel inherits its category's overrides, in the
-/// channel's own scope. Odd for the same reason.
-pub const CHANNEL_PERMISSION_SYNC_SET_KIND_CODE: u16 = 55;
 pub const ATTACH_FILES_BIT: u8 = 14;
 pub const PIN_MESSAGES_BIT: u8 = 15;
 pub const STREAM_BIT: u8 = 16;

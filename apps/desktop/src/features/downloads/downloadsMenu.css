@@ -13,6 +13,14 @@
     overflow: hidden;
   }
   .downloads-toolbar { justify-content: flex-end; }
+  [data-downloads-centre] .inbox-empty {
+    margin: 0;
+    padding: var(--hub-space-4);
+    color: var(--hub-text-secondary);
+    font: var(--hub-type-body);
+    font-stretch: var(--hub-type-body-stretch);
+    letter-spacing: var(--hub-type-body-tracking);
+  }
   .downloads-row:not([data-download-state="done"]) { cursor: default; }
   .downloads-name {
     display: block;

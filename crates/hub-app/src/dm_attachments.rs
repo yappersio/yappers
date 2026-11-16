@@ -59,9 +59,10 @@ use zeroize::Zeroizing;
 
 use crate::{
     AttachmentFetchIntent, AttachmentFetchIntentError, AttachmentFetchMetadata,
-    AttachmentFetchPhase, ContentContactError, ConversationAttachment, HubApp, MessageHistoryError,
-    StateInvalidationScope,
+    AttachmentFetchPhase, AttachmentUploadProgress, ContentContactError, ConversationAttachment,
+    HubApp, MessageHistoryError, StateInvalidationScope,
     attachment_fetch_deadline::{PERSIST_DEADLINE, PLAN_DEADLINE, transfer_deadline, within},
+    attachment_upload_progress::UploadProgressReader,
     content_blocking::BlockingContentTask,
     content_contact::require_accepted_contact,
     message_history::{conversation_attachment, open_archived},
@@ -265,9 +266,10 @@ pub enum DirectMessageAttachmentFetchError {
 /// reference, key included, for
 /// `crate::MessageHistoryUseCases::direct_message_with_attachments` to frame.
 /// Refused before any work when the selection is empty or too large, or the
-/// peer is no accepted contact. A failure part way releases what was already
-/// staged; a DM that is then never sent should be released the same way
-/// ([`release_direct_message_attachments`]).
+/// peer is no accepted contact. `progress` receives the plaintext bytes read
+/// as deltas; `None` reports no progress. A failure part way releases what was
+/// already staged; a DM that is then never sent should be released the same
+/// way ([`release_direct_message_attachments`]).
 #[allow(clippy::too_many_arguments)]
 pub async fn stage_direct_message_attachments(
     app: &HubApp,
@@ -277,6 +279,7 @@ pub async fn stage_direct_message_attachments(
     peer_account_id: AccountId,
     files: Vec<DirectMessageOutgoingAttachment>,
     now_ms: u64,
+    progress: Option<AttachmentUploadProgress>,
 ) -> Result<Vec<DirectMessageAttachment>, DirectMessageAttachmentError> {
     if files.is_empty() || files.len() > DIRECT_MESSAGE_ATTACHMENTS {
         return Err(DirectMessageAttachmentError::InvalidSelection);
@@ -284,7 +287,7 @@ pub async fn stage_direct_message_attachments(
     require_contact(app, local_account, peer_account_id)?;
     let mut staged = Vec::with_capacity(files.len());
     for file in files {
-        match stage_one(app, blobs, device, file, now_ms).await {
+        match stage_one(app, blobs, device, file, now_ms, progress.clone()).await {
             Ok(attachment) => staged.push(attachment),
             Err(error) => {
                 release_direct_message_attachments(app, &staged, now_ms);
@@ -305,12 +308,13 @@ async fn stage_one(
     device: &DeviceKeyBundle,
     file: DirectMessageOutgoingAttachment,
     now_ms: u64,
+    progress: Option<AttachmentUploadProgress>,
 ) -> Result<DirectMessageAttachment, DirectMessageAttachmentError> {
     let (sink, import) = blobs.stream_ciphertext_import()?;
     let source_path = file.source_path.clone();
     let task: BlockingContentTask<StreamedDirectMessageContent, DirectMessageAttachmentError> =
         BlockingContentTask::spawn(move |_cancelled| {
-            encrypt_direct_message_attachment_to_stream(&source_path, sink)
+            encrypt_direct_message_attachment_to_stream(&source_path, sink, progress)
         });
     let StreamedDirectMessageContent {
         encrypted,
@@ -381,14 +385,16 @@ struct StreamedDirectMessageContent {
 fn encrypt_direct_message_attachment_to_stream(
     source_path: &Path,
     mut sink: CiphertextSink,
+    progress: Option<AttachmentUploadProgress>,
 ) -> Result<StreamedDirectMessageContent, DirectMessageAttachmentError> {
     let mut source = ContentSourceFile::open(source_path)?;
     let plaintext_bytes = source.byte_len();
     let plaintext_blake3 = plaintext_content_hash(source.reader(), plaintext_bytes)?;
     source.reader().seek(SeekFrom::Start(0))?;
     let mut entropy = OsEntropy;
+    let reader = source.reader();
     let encrypted = encrypt_content_container_stream(
-        source.reader(),
+        &mut UploadProgressReader::new(reader, progress.as_ref()),
         plaintext_bytes,
         &mut sink,
         plaintext_blake3,

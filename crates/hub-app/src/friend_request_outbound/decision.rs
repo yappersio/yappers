@@ -38,8 +38,10 @@ pub(crate) async fn send_friend_accept_on_endpoint(
     let direct_deadline = tokio::time::Instant::now() + FRIEND_DIRECT_WAIT;
     let account = identity.account_id();
     let peer = pending_peer_account(app, account, request_id)?;
+    // This foreground acceptance holds no friend admission lock, so it waits for a
+    // relationship publication in flight instead of refusing the read (SW-23).
     let (view, _) = app
-        .friend_view(account, crate::SettleWait::Skip)
+        .friend_view(account, crate::SettleWait::Wait)
         .map_err(AcceptFriendRequestError::from)?;
     let node = view
         .checkpoint()

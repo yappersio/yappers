@@ -47,6 +47,7 @@ import { settingsMessages } from "./settings";
 import { sharedContentMessages } from "./sharedContent";
 import { shellMessages } from "./shell";
 import { shortCodesMessages } from "./shortCodes";
+import { syncStatusMessages } from "./syncStatus";
 import { spaceAdminMessages } from "./spaceAdmin";
 import { spaceManageMessages } from "./spaceManage";
 import { uiMessages } from "./ui";
@@ -101,6 +102,7 @@ export const enCatalog = {
   inviteFlow: inviteFlowMessages,
   viewer: viewerMessages,
   shell: shellMessages,
+  syncStatus: syncStatusMessages,
   spaceAdmin: spaceAdminMessages,
   spaceManage: spaceManageMessages,
   wordFilter: wordFilterMessages,

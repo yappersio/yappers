@@ -61,10 +61,6 @@ export function subscribePhotoMark(accountId: string, listener: () => void): () 
   };
 }
 
-export function photoMarkOf(accountId: string): PhotoMark | undefined {
-  return marks.get(accountId);
-}
-
 function notifyMarks(accountIds: Iterable<string>): void {
   for (const accountId of accountIds) {
     for (const listener of markListeners.get(accountId) ?? []) listener();

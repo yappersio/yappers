@@ -140,7 +140,10 @@ async fn poll(
 ) -> Result<Value, String> {
     let deadline = tokio::time::Instant::now()
         + Duration::from_secs(
-            if matches!(exec.plan.coverage.as_slice(), [22 | 31 | 32 | 34 | 35 | 36]) {
+            if matches!(
+                exec.plan.coverage.as_slice(),
+                [22 | 31 | 32 | 34 | 35 | 36 | 37]
+            ) {
                 180
             } else {
                 60
@@ -388,6 +391,7 @@ coverage_ranks! {
     34 => ownership::offline_member_sees_handover(exec).await,
     35 => recover::recover_under_traffic(exec).await,
     36 => pairing::comparison_words(exec).await,
+    37 => pairing::reverse_pairing(exec).await,
 }
 
 #[cfg(test)]

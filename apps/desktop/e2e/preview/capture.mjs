@@ -828,6 +828,17 @@ async function capture(browser, group, options, defects, notes) {
       } else if (step.kind === "click-named") {
         const scope = step.scope ? page.locator(`[data-scope="${step.scope}"]`) : page;
         await scope.getByRole(step.role, { name: step.name, exact: true }).first().click();
+      } else if (step.kind === "dispatch-context-menu") {
+        // Touch long-press fires `contextmenu` in a real browser; this dispatches that same
+        // event directly, for a phone capture where synthetic pointer events do not.
+        const target = page.locator(step.selector).first();
+        await target.dispatchEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          button: 2,
+          clientX: 12,
+          clientY: 12,
+        });
       } else if (step.kind === "context-menu") {
         const target = page.locator(step.selector).first();
         await target.scrollIntoViewIfNeeded();

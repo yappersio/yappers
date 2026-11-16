@@ -35,9 +35,11 @@ pub(super) async fn run<W: ReceiveWork>(
     let mut continuation = None;
     let mut local_due: Option<Instant> = None;
     let mut rechecks = START_RECHECKS.iter();
+    let mut last_checked_at_ms = 0_u64;
     snapshots.send_replace(Some(MailboxPollRuntimeSnapshot {
         trigger,
         outcome: MailboxPollRuntimeOutcome::Running,
+        last_checked_at_ms,
     }));
     loop {
         tokio::select! {
@@ -73,7 +75,7 @@ pub(super) async fn run<W: ReceiveWork>(
                         }
                         waiters.append(&mut next_waiters);
                         active = Some(start(Arc::clone(&work), trigger));
-                        snapshots.send_replace(Some(MailboxPollRuntimeSnapshot { trigger, outcome: MailboxPollRuntimeOutcome::Running }));
+                        snapshots.send_replace(Some(MailboxPollRuntimeSnapshot { trigger, outcome: MailboxPollRuntimeOutcome::Running, last_checked_at_ms }));
                     } else { rerun = Some(requested); }
                 }
                 None => { drop(active.take()); break; }
@@ -130,11 +132,12 @@ pub(super) async fn run<W: ReceiveWork>(
                     let due = Instant::now() + *delay;
                     local_due = Some(local_due.map_or(due, |old| old.min(due)));
                 }
+                last_checked_at_ms = hub_core::time::unix_now_ms_saturating();
                 let snapshot = MailboxPollRuntimeSnapshot { trigger, outcome: match &outcome {
                     Ok(report) if report.stores_connected > 0 => MailboxPollRuntimeOutcome::Completed(*report),
                     Ok(report) => MailboxPollRuntimeOutcome::Failed(*report),
                     Err(_) => MailboxPollRuntimeOutcome::Failed(MailboxPollReport::default()),
-                }};
+                }, last_checked_at_ms };
                 tracing::debug!(?snapshot, "mailbox receive opportunity finished");
                 snapshots.send_replace(Some(snapshot));
                 let _ = completions.send(snapshot);
@@ -159,14 +162,14 @@ pub(super) async fn run<W: ReceiveWork>(
                 else { turns += 1; }
                 waiters.append(&mut next_waiters);
                 active = Some(start(Arc::clone(&work), trigger));
-                snapshots.send_replace(Some(MailboxPollRuntimeSnapshot { trigger, outcome: MailboxPollRuntimeOutcome::Running }));
+                snapshots.send_replace(Some(MailboxPollRuntimeSnapshot { trigger, outcome: MailboxPollRuntimeOutcome::Running, last_checked_at_ms }));
             },
             _ = deadline(local_due), if active.is_none() && local_due.is_some() => {
                 local_due = None;
                 turns = 1;
                 trigger = MailboxPollTrigger::Due;
                 active = Some(start(Arc::clone(&work), trigger));
-                snapshots.send_replace(Some(MailboxPollRuntimeSnapshot { trigger, outcome: MailboxPollRuntimeOutcome::Running }));
+                snapshots.send_replace(Some(MailboxPollRuntimeSnapshot { trigger, outcome: MailboxPollRuntimeOutcome::Running, last_checked_at_ms }));
             },
             _ = backstop(&mut timer) => if active.is_none() {
                 turns = 1;
@@ -174,7 +177,7 @@ pub(super) async fn run<W: ReceiveWork>(
                 local_due = None;
                 trigger = MailboxPollTrigger::Interval;
                 active = Some(start(Arc::clone(&work), trigger));
-                snapshots.send_replace(Some(MailboxPollRuntimeSnapshot { trigger, outcome: MailboxPollRuntimeOutcome::Running }));
+                snapshots.send_replace(Some(MailboxPollRuntimeSnapshot { trigger, outcome: MailboxPollRuntimeOutcome::Running, last_checked_at_ms }));
             },
         }
     }

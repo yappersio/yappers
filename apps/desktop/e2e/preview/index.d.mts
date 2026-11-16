@@ -171,6 +171,22 @@ export function createScopedBackend(world: PreviewWorld, host: PreviewHost): Sco
 /** The recovery job over one mutable journal (`salvage-backend.mjs`). */
 export function createSalvageBackend(world: PreviewWorld): PreviewCommandBackend;
 
+/** The five sync status preview states. */
+export const SYNC_PREVIEW_STATES: readonly SyncPreviewState[];
+export type SyncPreviewState = "idle" | "syncing" | "offline" | "uploading" | "call";
+
+/** The sync status mock (`sync-status-backend.mjs`): one DTO per state. */
+export interface SyncStatusPreviewBackend {
+  status(): unknown;
+  set(state: SyncPreviewState): void;
+  current(): SyncPreviewState;
+}
+
+export function createSyncStatusBackend(options: {
+  emit(event: string, payload: unknown): void;
+  state?: string;
+}): SyncStatusPreviewBackend;
+
 /**
  * The direct-message backend's own delivery-tick control surface --
  * `window.__HUB_TEST__`'s two activity-stepping methods (the same object
@@ -196,6 +212,8 @@ export function createDirectMessageBackend(
 
 export interface PreviewInstallOptions {
   scenario: PreviewScenarioName;
+  /** The catalogue id the URL named, for fixtures that answer one scenario's own commands. */
+  previewId?: string | null;
   /** Overrides the scenario's read delay; `null` keeps it. */
   delayMs: number | null;
   /** Keeps the real clock instead of anchoring it at `BASE_TIME_MS`. */

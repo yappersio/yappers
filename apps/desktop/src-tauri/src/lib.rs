@@ -104,6 +104,7 @@ mod storage_compaction_commands;
 #[cfg(feature = "swarm-hooks")]
 #[doc(hidden)]
 pub mod swarm_hooks;
+mod sync_status_commands;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod system_notification;
 mod typing_events;
@@ -499,6 +500,7 @@ pub fn run() {
             state::mirror_spaces::scoped_mirror_spaces,
             state::mirror_spaces::scoped_set_mirror_space,
             state::mirror_spaces::scoped_set_mirror_limit,
+            sync_status_commands::sync_status,
             commands::get_account_sync_diagnostic,
             commands::get_dm_history_sync_status,
             commands::get_network_diagnostic,
