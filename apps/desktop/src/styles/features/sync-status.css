@@ -8,14 +8,16 @@
   align-items: center;
 }
 
-/* Sits over the mark alone: the wordmark's own name stays the Home link. */
+/* Sits over the mark alone: the wordmark's own name stays the Home link. Centred on
+   the measured bird (SyncStatusLogo), so each look's own bird size and offset hold;
+   out of flow, so the header layout never moves. */
 .hub-sync-logo-trigger {
   position: absolute;
-  inset-block-start: 50%;
-  inset-inline-start: 0;
-  translate: 0 -50%;
-  inline-size: 34px;
-  block-size: 34px;
+  left: var(--hub-sync-mark-x, 15px);
+  top: var(--hub-sync-mark-y, 50%);
+  translate: -50% -50%;
+  inline-size: var(--hub-sync-mark-size, 34px);
+  block-size: var(--hub-sync-mark-size, 34px);
   padding: 0;
   border: 0;
   border-radius: 50%;
@@ -51,7 +53,7 @@
 }
 
 .hub-sync-logo-mark::after {
-  inset: 0;
+  inset: -3px;
   border-radius: 50%;
 }
 
@@ -66,8 +68,9 @@
 
 .hub-sync-logo[data-sync-state="attention"] .hub-sync-logo-trigger::after,
 .hub-sync-logo-mark[data-sync-state="attention"]::after {
-  inset-block-start: -1px;
-  inset-inline-start: 24px;
+  inset: auto;
+  inset-block-start: 0;
+  inset-inline-end: 0;
   inline-size: 7px;
   block-size: 7px;
   border-radius: 50%;
