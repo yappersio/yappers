@@ -35,6 +35,7 @@ import { seedMockupLocalState } from "./previewMockupSeed";
 import { seedWorkspacePreview } from "./previewWorkspaceSeed";
 import { parsePreviewUrl } from "./previewUrl";
 import { installReactTimingRetention } from "./reactTimingRetention";
+import { useHistoryRequestUi } from "../features/messages/historyRequest/ui";
 
 /**
  * The account activation navigates the product router to `/home` with the
@@ -51,6 +52,13 @@ function openRouteOnActivation(route: string): void {
         replace: true,
         state: productLocationState(accountId),
       });
+      // #182 preview fixtures: the share dialog opens itself so a screenshot at 320/375 px
+      // reaches it without the drawer, which the phone layout hides.
+      const share = /^\/messages\/classic\/([0-9a-f]{64})/.exec(route);
+      const params = new URLSearchParams(window.location.search);
+      if (share !== null && params.get("scenario")?.startsWith("history-share-dialog-")) {
+        useHistoryRequestUi.getState().show(accountId, share[1], "Aiko Tanaka");
+      }
     });
   });
 }
@@ -150,6 +158,7 @@ export function installPreview(root: HTMLElement): boolean {
   seedWorkspacePreview(params.scenario, params.locale ?? "en");
   const { defaultRoute } = installPreviewBackend({
     scenario,
+    previewId: params.scenario,
     delayMs: params.delayMs,
     liveClock: params.liveClock,
     crowd: entry.crowd,

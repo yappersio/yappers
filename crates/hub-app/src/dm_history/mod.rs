@@ -7,7 +7,7 @@ use tokio::time::timeout;
 
 use crate::HubApp;
 
-mod admission;
+pub(crate) mod admission;
 mod carrier;
 mod gate;
 mod parked;
@@ -243,6 +243,8 @@ pub enum DmHistoryError {
     Shape(#[from] hub_core::dm_history::DmHistoryShapeError),
     #[error(transparent)]
     Store(#[from] hub_store::MessageArchiveStoreError),
+    #[error(transparent)]
+    LocalStore(#[from] hub_store::StoreError),
     #[error(transparent)]
     Outbox(#[from] hub_store::OutboxStoreError),
     #[error(transparent)]

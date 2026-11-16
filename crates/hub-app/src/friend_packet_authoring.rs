@@ -91,8 +91,8 @@ impl<'app> FriendPacketAuthoring<'app> {
         )
     }
 
-    /// #182: an inline friend packet that expires at `expires_at_ms` (a DM-history request or
-    /// grant).
+    /// #182: an inline friend packet that expires at `expires_at_ms`, for a test fixture.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn enqueue_expiring<E: EntropySource>(
         &self,
@@ -146,7 +146,37 @@ impl<'app> FriendPacketAuthoring<'app> {
             created_at_ms,
             None,
             Some(expires_at_ms),
-            Some(approval),
+            Some(hub_store::DmHistoryShareCommit::Approval(approval)),
+            entropy,
+            true,
+        )
+    }
+
+    /// #182: an expiring request packet that commits with the ask's outgoing row in one write.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn enqueue_expiring_with_request<E: EntropySource>(
+        &self,
+        device: &DeviceKeyBundle,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
+        peer_account: AccountId,
+        content_type: ContentType,
+        payload: &[u8],
+        created_at_ms: u64,
+        expires_at_ms: u64,
+        request: &hub_store::OutgoingShare,
+        entropy: &mut E,
+    ) -> Result<OutboxDelivery, FriendPacketAuthoringError> {
+        self.enqueue_completing_send_attempt(
+            device,
+            local_manifest_authority,
+            peer_account,
+            content_type,
+            PayloadClass::INLINE,
+            payload,
+            created_at_ms,
+            None,
+            Some(expires_at_ms),
+            Some(hub_store::DmHistoryShareCommit::Request(request)),
             entropy,
             true,
         )
@@ -197,7 +227,7 @@ impl<'app> FriendPacketAuthoring<'app> {
         created_at_ms: u64,
         completes: Option<hub_store::PendingSendRequest>,
         expires_at_ms: Option<u64>,
-        approval: Option<hub_store::DmHistoryShareApproval<'_>>,
+        share: Option<hub_store::DmHistoryShareCommit<'_>>,
         entropy: &mut E,
         retry_view_invalidation: bool,
     ) -> Result<OutboxDelivery, FriendPacketAuthoringError> {
@@ -393,20 +423,37 @@ impl<'app> FriendPacketAuthoring<'app> {
                     build,
                 )
                 .map_err(mailbox_authoring_error)
-        } else if let Some(approval) = approval {
-            self.app
-                .store()
-                .mailbox()
-                .author_and_enqueue_dm_history_share_grant(
-                    sender,
-                    peer_account,
-                    local.manifest.id_body.governance_heads.as_slice(),
-                    mailbox,
-                    approval,
-                    entropy,
-                    build,
-                )
-                .map_err(mailbox_authoring_error)
+        } else if let Some(share) = share {
+            match share {
+                hub_store::DmHistoryShareCommit::Approval(approval) => self
+                    .app
+                    .store()
+                    .mailbox()
+                    .author_and_enqueue_dm_history_share_grant(
+                        sender,
+                        peer_account,
+                        local.manifest.id_body.governance_heads.as_slice(),
+                        mailbox,
+                        approval,
+                        entropy,
+                        build,
+                    )
+                    .map_err(mailbox_authoring_error),
+                hub_store::DmHistoryShareCommit::Request(request) => self
+                    .app
+                    .store()
+                    .mailbox()
+                    .author_and_enqueue_dm_history_share_request(
+                        sender,
+                        peer_account,
+                        local.manifest.id_body.governance_heads.as_slice(),
+                        mailbox,
+                        request,
+                        entropy,
+                        build,
+                    )
+                    .map_err(mailbox_authoring_error),
+            }
         } else {
             self.app
                 .store()
@@ -446,7 +493,7 @@ impl<'app> FriendPacketAuthoring<'app> {
                     created_at_ms,
                     completes,
                     expires_at_ms,
-                    approval,
+                    share,
                     entropy,
                     false,
                 );

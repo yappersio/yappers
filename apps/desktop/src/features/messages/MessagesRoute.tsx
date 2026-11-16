@@ -32,6 +32,7 @@ import { DmCallStageSlot } from "./calls/DmCallStage";
 import { ConversationHeader } from "./ConversationHeader";
 import { ConversationPanel } from "./ConversationPanel";
 import { ConversationProfileDrawer } from "./ConversationProfileDrawer";
+import { HistoryRequestDialogHost } from "./historyRequest/HistoryRequestDialogHost";
 import { MessagesNav } from "./MessagesNav";
 import { LockedChatGate } from "../chatLock/LockedChatGate";
 import { useChatLockHides } from "../chatLock/chatLockStore";
@@ -304,6 +305,7 @@ export function MessagesRoute({
       ) : (
         <ProfileContext accountId={accountId} contact={contact} onSnapshot={onSnapshot} />
       )}
+      <HistoryRequestDialogHost />
     </>
   );
 }

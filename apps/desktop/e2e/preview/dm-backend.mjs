@@ -57,6 +57,9 @@ export function createDirectMessageBackend(world, host, mock) {
           reactions: structuredClone(world.dmReactions?.[peerAccountId]?.[index] ?? []),
           // The files the DM carries (test round 1, T29h): records `dm-files-backend.mjs` reads and changes.
           files: files ?? [],
+          // #182 preview: the first message of a conversation is a friend's shared copy, so
+          // the message info line has a state to show. It adds no timeline marker.
+          friendCopy: index === 0,
           // The DM this one answers (test round 1, T20): the index of an earlier one, or "missing".
           replyTo: replyTo ?? null,
         })),
@@ -152,6 +155,8 @@ export function createDirectMessageBackend(world, host, mock) {
       text: message.text,
       editedAtMs: message.editedAtMs ?? null,
       unreadable: false,
+      // #182: only true is sent, as the host does.
+      ...(message.friendCopy === true ? { friendCopy: true } : {}),
       replyTo: replyView(peerAccountId, message),
       attachments: (message.files ?? []).map((file, index) => dmFileView(peerAccountId, message.seq, index, file)),
       reactions: structuredClone(message.reactions ?? []),

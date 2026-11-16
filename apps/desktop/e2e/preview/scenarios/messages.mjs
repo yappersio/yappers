@@ -73,6 +73,11 @@ export const MESSAGES_SCENARIOS = [
   { id: "backup-buddy-off", world: "default", route: "/people", steps: [{ kind: "seed-inbox", variant: "buddy-off" }] },
   { id: "backup-buddy-verified", world: "default", route: "/people", steps: [{ kind: "seed-inbox", variant: "buddy-verified" }] },
   { id: "backup-profile-note", world: "default", route: "/people", steps: [{ kind: "seed-inbox", variant: "profile-note" }, { kind: "scroll-target", selector: ".backup-buddy-link" }] },
+  { id: "notifications-history-share", world: "default", route: "/spaces", steps: [
+    { kind: "seed-inbox", variant: "history-share" },
+    { kind: "click-target", selector: "[data-inbox-bell]" },
+    { kind: "wait", ms: 300 },
+  ] },
   { id: "notifications-settings", world: "default", route: "/settings/notifications" },
   { id: "notifications-diagnostics", world: "default", route: "/settings/diagnostics" },
   {
@@ -151,6 +156,29 @@ export const MESSAGES_SCENARIOS = [
   { id: "messages-classic-loading", world: "loading", route: aiko },
   { id: "messages-classic-offline", world: "offline", route: aiko },
   { id: "messages-classic-update-required", world: "dm-update-required", route: aiko },
+  // #182: the requester dialog's six steps, the friend's card, the drawer row and the info line.
+  ...["choose", "waiting", "getting", "done", "ended", "no-answer"].map((state) => ({
+    id: `history-share-dialog-${state}`,
+    world: "default",
+    route: aiko,
+  })),
+  { id: "history-share-approval", world: "default", route: aiko },
+  { id: "history-share-approval-sending", world: "default", route: aiko },
+  { id: "history-share-approval-sent", world: "default", route: aiko },
+  { id: "history-share-drawer", world: "default", route: aiko },
+  {
+    id: "history-share-message-info",
+    world: "default",
+    route: aiko,
+    steps: [
+      { kind: "wait-for", selector: '[data-archive-seq="1"]' },
+      { kind: "dispatch-context-menu", selector: '[data-archive-seq="1"]' },
+      { kind: "wait-for", selector: '[role="menu"]' },
+      { kind: "click-target", selector: '[data-menu-row][id$="-row-info"]' },
+      { kind: "wait", ms: 400 },
+    ],
+  },
+
   // P-MULTI-DEVICE-DM, D4: the (edited) marker, an own DM edited in place, and the delete question.
   { id: "messages-classic-edited", world: "dm-edited", route: aiko },
   {

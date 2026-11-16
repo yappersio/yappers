@@ -97,6 +97,8 @@ export const inboxTitles = {
   missedVideoCall: (a: string) => `${a}: missed video call`,
   voiceActivity: (a: string) => `${a} is in voice`,
   screenShare: (a: string) => `${a} is sharing their screen`,
+  historyRequest: (a: string) => `${a} asks for your chat history`,
+  historyRequestedElsewhere: (a: string) => `Chat history with ${a} was requested elsewhere`,
   deviceAdded: "A new device was added to your account",
   deviceRemoved: "A device was removed from your account",
   accountRestored: "Your account was restored on a new device",

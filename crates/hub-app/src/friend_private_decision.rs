@@ -752,11 +752,10 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             .collect();
         // A block learned from a sibling ends the pair's share handshake here too; the local
         // block path clears it directly and a retired pair does so in the retirement write.
-        for peer in &owing {
-            self.app
-                .store()
-                .remove_dm_history_share_contact(account_id, *peer)?;
-        }
+        // One write for the pass, not one per blocked peer that holds no share row.
+        self.app
+            .store()
+            .remove_dm_history_share_contacts(account_id, &owing)?;
         let standing = standing_friendships_for_peers(
             self.app,
             checkpoint,

@@ -110,6 +110,29 @@ pub struct DmHistoryShareApproval<'a> {
     pub decision: &'a DmHistoryShareDecision,
 }
 
+/// #182: a share row that commits with its friend packet in one outbox write.
+#[derive(Clone, Copy, Debug)]
+pub enum DmHistoryShareCommit<'a> {
+    /// An approval's row and decision join its grant packet.
+    Approval(DmHistoryShareApproval<'a>),
+    /// An ask's outgoing row joins its request packet.
+    Request(&'a OutgoingShare),
+}
+
+/// How long an unanswered ask blocks another one to the same contact.
+pub const SHARE_ASK_LIFETIME_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
+
+/// Whether an outgoing `row` still blocks a new ask at `at_ms`: `asked` until its seven days
+/// pass, `getting` for as long as the pull stands, and never once the request finished.
+#[must_use]
+pub fn outgoing_share_blocks(row: &OutgoingShare, at_ms: u64) -> bool {
+    match row.state {
+        OutgoingShareState::Asked => at_ms < row.asked_at_ms.saturating_add(SHARE_ASK_LIFETIME_MS),
+        OutgoingShareState::Getting => true,
+        OutgoingShareState::Done | OutgoingShareState::Ended | OutgoingShareState::Expired => false,
+    }
+}
+
 /// Writes the approved row and its decision in `write`. Refuses when the stored row is no
 /// longer the pending request this approval was built from, so a concurrent decline or a newer
 /// request is never overwritten by a late approval.
@@ -164,6 +187,27 @@ pub(crate) fn apply_share_request_in_write(
         return Ok(());
     }
     table.insert(key.as_slice(), encode_incoming(row)?.as_slice())?;
+    Ok(())
+}
+
+/// #182: writes an ask's outgoing row in the outbox write that sends its request. A row that
+/// still blocks refuses the whole write, so two racing asks never send two requests.
+pub(crate) fn put_request_in_write(
+    write: &redb::WriteTransaction,
+    row: &OutgoingShare,
+) -> Result<(), crate::MessageArchiveStoreError> {
+    let key = share_key(row.account_id, row.peer_account_id);
+    let mut table = write.open_table(schema::DM_HISTORY_SHARE_OUTGOING)?;
+    let existing = table
+        .get(key.as_slice())?
+        .map(|value| decode_outgoing(row.account_id, row.peer_account_id, value.value()))
+        .transpose()?;
+    if let Some(existing) = existing
+        && outgoing_share_blocks(&existing, row.asked_at_ms)
+    {
+        return Err(crate::MessageArchiveStoreError::ChangeRefused);
+    }
+    table.insert(key.as_slice(), encode_outgoing(row)?.as_slice())?;
     Ok(())
 }
 
@@ -454,6 +498,29 @@ impl Store {
             .transpose()
     }
 
+    /// Every request of `account_id` whose pull is still running, in peer order.
+    pub fn dm_history_share_getting(
+        &self,
+        account_id: AccountId,
+    ) -> Result<Vec<OutgoingShare>, StoreError> {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::DM_HISTORY_SHARE_OUTGOING)?;
+        let prefix = account_id.as_bytes();
+        let mut rows = Vec::new();
+        for row in table.range(prefix.as_slice()..)? {
+            let (key, value) = row?;
+            if !key.value().starts_with(prefix) {
+                break;
+            }
+            let peer = peer_from_key(key.value())?;
+            let row = decode_outgoing(account_id, peer, value.value())?;
+            if row.state == OutgoingShareState::Getting {
+                rows.push(row);
+            }
+        }
+        Ok(rows)
+    }
+
     /// Stores `row` as this device's current request to its contact.
     pub fn put_dm_history_share_outgoing(&self, row: &OutgoingShare) -> Result<(), StoreError> {
         let write = crate::durable_write(&self.database())?;
@@ -465,6 +532,29 @@ impl Store {
             )?;
         write.commit()?;
         Ok(())
+    }
+
+    /// #182: commits one page's cursor, imported count and state only while the stored row is
+    /// still this request and `Getting`. A Cancel or a newer request refuses the write, so a
+    /// pull never brings a row back.
+    pub fn commit_dm_history_share_pull(&self, row: &OutgoingShare) -> Result<bool, StoreError> {
+        let write = crate::durable_write(&self.database())?;
+        let key = share_key(row.account_id, row.peer_account_id);
+        let mut table = write.open_table(schema::DM_HISTORY_SHARE_OUTGOING)?;
+        let stored = table
+            .get(key.as_slice())?
+            .map(|value| decode_outgoing(row.account_id, row.peer_account_id, value.value()))
+            .transpose()?;
+        let Some(stored) = stored else {
+            return Ok(false);
+        };
+        if stored.request_id != row.request_id || stored.state != OutgoingShareState::Getting {
+            return Ok(false);
+        }
+        table.insert(key.as_slice(), encode_outgoing(row)?.as_slice())?;
+        drop(table);
+        write.commit()?;
+        Ok(true)
     }
 
     /// Forgets the request to `peer_account` (Cancel).
@@ -488,8 +578,22 @@ impl Store {
         account_id: AccountId,
         peer_account_id: AccountId,
     ) -> Result<(), StoreError> {
+        self.remove_dm_history_share_contacts(account_id, &[peer_account_id])
+    }
+
+    /// [`Self::remove_dm_history_share_contact`] for a whole pass, in one write.
+    pub fn remove_dm_history_share_contacts(
+        &self,
+        account_id: AccountId,
+        peer_account_ids: &[AccountId],
+    ) -> Result<(), StoreError> {
+        if peer_account_ids.is_empty() {
+            return Ok(());
+        }
         let write = crate::durable_write(&self.database())?;
-        remove_dm_history_share_contact_in_write(&write, account_id, peer_account_id)?;
+        for peer_account_id in peer_account_ids {
+            remove_dm_history_share_contact_in_write(&write, account_id, *peer_account_id)?;
+        }
         write.commit()?;
         Ok(())
     }
@@ -1147,6 +1251,53 @@ mod tests {
                 .dm_history_share_outgoing(account(1), account(2))
                 .unwrap(),
             None
+        );
+    }
+
+    #[test]
+    fn a_pull_write_refuses_a_cancelled_or_changed_row() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        store.put_dm_history_share_outgoing(&outgoing()).unwrap();
+
+        let mut page = outgoing();
+        page.cursor = Some(DmHistoryShareCursor {
+            created_at_ms: 1_699_999_998_000,
+            seq: 9,
+        });
+        page.imported = 24;
+        assert!(store.commit_dm_history_share_pull(&page).unwrap());
+        assert_eq!(
+            store
+                .dm_history_share_outgoing(account(1), account(2))
+                .unwrap()
+                .unwrap(),
+            page
+        );
+
+        // Cancel removes the row; the late page write does not bring it back.
+        store
+            .delete_dm_history_share_outgoing(account(1), account(2))
+            .unwrap();
+        assert!(!store.commit_dm_history_share_pull(&page).unwrap());
+        assert_eq!(
+            store
+                .dm_history_share_outgoing(account(1), account(2))
+                .unwrap(),
+            None
+        );
+
+        // A newer request owns the row; the old pull writes nothing over it.
+        let mut newer = outgoing();
+        newer.request_id = [8; 16];
+        store.put_dm_history_share_outgoing(&newer).unwrap();
+        assert!(!store.commit_dm_history_share_pull(&page).unwrap());
+        assert_eq!(
+            store
+                .dm_history_share_outgoing(account(1), account(2))
+                .unwrap()
+                .unwrap(),
+            newer
         );
     }
 
