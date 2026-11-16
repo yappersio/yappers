@@ -462,11 +462,6 @@ export function screenShareBackend(context, options = {}) {
       context.emit("scoped-voice-changed", { kind: "state" }); changed();
       return { route: args.groupId ? `/messages/groups/${id}` : `/spaces/${id}/channels/${channel.channelId}` };
     },
-    screen_share_prepare_cameras(args) {
-      if (context.state.voice.channel?.joinId !== args.joinId) refuse("screen_share_not_in_call");
-      if (args.peers.length > 4) refuse("screen_share_already_watching");
-      return null;
-    },
     screen_share_settings() {
       return settingsView();
     },

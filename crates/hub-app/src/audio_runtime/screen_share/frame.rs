@@ -4,7 +4,8 @@
 use hub_core::{
     ids::{RoomChannelId, RoomId},
     video_media::{
-        SignedVideoFrame, VideoFrameError, VideoFrameFlags, VideoFrameOrigin, video_payload_digest,
+        SignedVideoFrame, TrackKind, VideoFrameError, VideoFrameFlags, VideoFrameOrigin,
+        video_payload_digest,
     },
     wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
 };
@@ -23,13 +24,18 @@ pub(super) struct ShareFrame {
 }
 
 impl ShareFrame {
-    /// The sharer's frame `sequence` of share `generation` in the scope
-    /// `room_id` and `channel_id` names, signed by `device`.
+    /// The publisher's frame `sequence` of publication `generation` in the
+    /// scope `room_id` and `channel_id` names, signed by `device`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn sign(
         device: &DeviceKeyBundle,
         (room_id, channel_id): (RoomId, RoomChannelId),
+        track: TrackKind,
         generation: u64,
+        encoding: u8,
+        temporal: u8,
         sequence: u64,
+        depends_on: u64,
         frame: EncodedVideoFrame,
     ) -> Result<Self, ShareFrameError> {
         let origin = VideoFrameOrigin {
@@ -39,8 +45,15 @@ impl ShareFrame {
             channel_id,
             sharer_device_id: device.device_id(),
             generation,
+            track,
+            encoding,
+            temporal,
             sequence,
+            depends_on,
             capture_timestamp_us: frame.capture_timestamp_us,
+            capture_unix_us: crate::audio_runtime::runtime_time_ms()
+                .unwrap_or(0)
+                .saturating_mul(1_000),
             flags: if frame.keyframe {
                 VideoFrameFlags::KEYFRAME
             } else {

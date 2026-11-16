@@ -88,7 +88,7 @@ mod sound;
 pub(crate) use capture::CaptureGate;
 use dto::{CaptureDto, ViewerEventDto};
 pub use dto::{
-    CodecDto, EncoderReportInput, PushOutcomeDto, ScreenShareSettingsResponse,
+    CodecDto, EncoderReportInput, MediaErrorInput, PushOutcomeDto, ScreenShareSettingsResponse,
     ScreenShareStartedResponse, ScreenShareStateResponse, ScreenShareStreamersResponse,
     ShareSettingsInput, SharerEventDto, StreamPeerDto,
 };
@@ -129,6 +129,8 @@ pub(crate) enum ScreenShareErrorKind {
     SoundUnavailable,
     /// A frame that is empty, too large, of another codec, or no frame message.
     InvalidFrame,
+    /// A page media error whose source, name or code is outside its bounds.
+    InvalidMediaReport,
     /// The settings could not be saved.
     SettingsUnavailable,
     /// This system has no native capture (macOS before 14).
@@ -160,6 +162,7 @@ impl ScreenShareErrorKind {
             Self::InvalidSettings => "screen_share_invalid_settings",
             Self::SoundUnavailable => "screen_share_sound_unavailable",
             Self::InvalidFrame => "screen_share_invalid_frame",
+            Self::InvalidMediaReport => "screen_share_invalid_media_report",
             Self::SettingsUnavailable => "screen_share_settings_unavailable",
             #[cfg(target_os = "macos")]
             Self::CaptureUnavailable => "screen_share_capture_unavailable",
@@ -212,6 +215,9 @@ fn push_into(
         Admission::Skip => Ok(PushOutcomeDto::Dropped),
         Admission::Take => {
             let frame = EncodedVideoFrame {
+                track: slot.track,
+                encoding: 0,
+                temporal: 0,
                 keyframe: header.keyframe,
                 capture_timestamp_us: header.timestamp_us,
                 codec: header.codec,
@@ -306,6 +312,7 @@ impl StreamVolumeFile {
 /// the slot is emptied.
 struct ShareSlot {
     gate: PushGate,
+    track: hub_app::TrackKind,
     sound: Option<SoundCapture>,
     #[cfg(target_os = "macos")]
     native: Option<native::NativeSlot>,
@@ -584,6 +591,7 @@ impl DesktopState {
         } else {
             None
         };
+        let track = settings.stream.source;
         let share = self.app.screen_share();
         let session = share
             .start(settings)
@@ -592,6 +600,7 @@ impl DesktopState {
         let generation = session.generation;
         *lock(&self.screen_share.share) = Some(ShareSlot {
             gate: PushGate::new(generation),
+            track,
             sound,
             #[cfg(target_os = "macos")]
             native: None,
@@ -602,7 +611,7 @@ impl DesktopState {
             let end = forward_sharer_events(session.events, &sink).await;
             // Nothing feeds a share whose webview is gone.
             if screen.finish_share(generation) && end == ForwardEnd::SinkClosed {
-                let _ = app.screen_share().stop().await;
+                let _ = app.screen_share().stop(track).await;
             }
         });
         // The app locked between the check and the start: the share ends,
@@ -639,14 +648,17 @@ impl DesktopState {
         let settings = settings.into_hub()?;
         let held = lock(&self.screen_share.share)
             .as_ref()
-            .map(|slot| (slot.gate.generation(), slot.sound.is_some()));
-        let generation = held.map(|(generation, _)| generation).unwrap_or(0);
+            .map(|slot| (slot.gate.generation(), slot.track, slot.sound.is_some()));
+        let generation = held.map(|(generation, _, _)| generation).unwrap_or(0);
+        let track = held
+            .map(|(_, track, _)| track)
+            .unwrap_or(settings.stream.source);
         let started = match held {
-            Some((generation, false)) if settings.stream.audio => Some((
+            Some((generation, _, false)) if settings.stream.audio => Some((
                 generation,
                 SoundCapture::start(&self.screen_share.sound, &self.app).await?,
             )),
-            Some((_, true)) if !settings.stream.audio => {
+            Some((_, _, true)) if !settings.stream.audio => {
                 if let Some(slot) = lock(&self.screen_share.share)
                     .as_mut()
                     .filter(|slot| slot.gate.generation() == generation)
@@ -659,7 +671,7 @@ impl DesktopState {
         };
         self.app
             .screen_share()
-            .update_share(generation, settings)
+            .update_share(track, generation, settings)
             .await
             .map_err(map_screen_share_error)?;
         // The capture joins its share only while that share is still held.
@@ -675,38 +687,21 @@ impl DesktopState {
 
     /// Stops the share. Frames pushed after it are turned back as stale.
     pub async fn screen_share_stop(&self) -> Result<(), DesktopStateError> {
-        let generation = lock(&self.screen_share.share)
+        let held = lock(&self.screen_share.share)
             .as_ref()
-            .map(|slot| slot.gate.generation());
+            .map(|slot| (slot.gate.generation(), slot.track));
+        let track = held
+            .map(|(_, track)| track)
+            .unwrap_or(hub_app::TrackKind::SCREEN);
         self.app
             .screen_share()
-            .stop()
+            .stop(track)
             .await
             .map_err(map_screen_share_error)?;
-        if let Some(generation) = generation {
+        if let Some((generation, _)) = held {
             self.screen_share.finish_share(generation);
         }
         Ok(())
-    }
-
-    pub async fn screen_share_prepare_cameras(
-        &self,
-        join_id: String,
-        peers: Vec<StreamPeerDto>,
-    ) -> Result<(), DesktopStateError> {
-        if !peers.is_empty() {
-            self.require_app_unlocked()?;
-        }
-        let join_id = super::scoped_voice::parse_voice_join_id(&join_id)?;
-        let peers = peers
-            .into_iter()
-            .map(StreamPeerDto::into_hub)
-            .collect::<Result<Vec<_>, _>>()?;
-        self.app
-            .screen_share()
-            .prepare_cameras(join_id, peers)
-            .await
-            .map_err(map_screen_share_error)
     }
 
     pub(crate) async fn screen_share_watch(
@@ -719,15 +714,18 @@ impl DesktopState {
     ) -> Result<(), DesktopStateError> {
         self.require_app_unlocked()?;
         let sharer = sharer.into_hub()?;
-        let share = self.app.screen_share();
-        let session = if camera {
-            share.watch_camera(sharer, dto::decoders_of(decoders)).await
+        let track = if camera {
+            hub_app::TrackKind::CAMERA
         } else {
-            share.watch(sharer, dto::decoders_of(decoders)).await
-        }
-        .map_err(map_screen_share_error)?;
+            hub_app::TrackKind::SCREEN
+        };
+        let share = self.app.screen_share();
+        let session = share
+            .watch(sharer, track, dto::decoders_of(decoders))
+            .await
+            .map_err(map_screen_share_error)?;
         let id = session.id;
-        if let Err(error) = self.attach_watch(session, channel, sink) {
+        if let Err(error) = self.attach_watch(session, channel, sink, camera) {
             let _ = share.unwatch(id).await;
             return Err(error);
         }
@@ -743,6 +741,7 @@ impl DesktopState {
         session: WatchSession,
         channel: u32,
         sink: ViewerSink,
+        camera: bool,
     ) -> Result<(), DesktopStateError> {
         let id = session.id;
         let (acks, acked) = FrameAcks::new();
@@ -765,7 +764,7 @@ impl DesktopState {
         let screen = Arc::clone(&self.screen_share);
         let app = Arc::clone(&self.app);
         tokio::spawn(async move {
-            let end = forward_viewer_events(session.events, &sink, acked, &cancel).await;
+            let end = forward_viewer_events(session.events, &sink, acked, &cancel, camera).await;
             screen.finish_watch(channel, id);
             // Cancellation belongs to this accepted ID, even if its slot was retired already.
             if end != ForwardEnd::Ended {

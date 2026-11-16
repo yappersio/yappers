@@ -27,6 +27,7 @@ use hub_core::{
     ids::{AccountId, DeviceId, IrohEndpointId as CoreEndpointId, RoomChannelId, RoomId},
     room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
     room_scoped_session::ROOM_SCOPED_SESSION_ALPN,
+    video_media::TrackKind,
     wire::AudioCodecProfile,
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
@@ -413,7 +414,8 @@ fn share_settings() -> ShareSettings {
             height: 720,
             fps: 30,
             audio: false,
-            source: hub_core::video_media::StreamSource::SCREEN,
+            source: hub_core::video_media::TrackKind::SCREEN,
+            low: false,
         },
     }
 }
@@ -442,6 +444,9 @@ fn encode(
                 _ = ticks.tick() => {
                     captured += 1;
                     let frame = EncodedVideoFrame {
+                        track: TrackKind::SCREEN,
+                        encoding: 0,
+                        temporal: 0,
                         keyframe,
                         capture_timestamp_us: captured,
                         codec: AudioCodecProfile::H264_ANNEXB,
@@ -870,7 +875,11 @@ async fn a_listener_watches_another_listeners_share_over_a_share_only_link() {
     let mut watch = viewer
         .app
         .screen_share()
-        .watch(sharer.stream_peer(), VideoDecoders::H264_ANNEXB)
+        .watch(
+            sharer.stream_peer(),
+            TrackKind::SCREEN,
+            VideoDecoders::H264_ANNEXB,
+        )
         .await
         .expect("the viewer watches");
     let first = next_video_frame(&mut watch).await;
@@ -889,7 +898,7 @@ async fn a_listener_watches_another_listeners_share_over_a_share_only_link() {
     sharer
         .app
         .screen_share()
-        .stop()
+        .stop(TrackKind::SCREEN)
         .await
         .expect("the sharer stops");
     assert_eq!(watch_end(&mut watch).await, WatchEnd::StreamEnded);

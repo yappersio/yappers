@@ -301,7 +301,7 @@ impl CaptureSink for SerialSink {
 }
 
 /// The stream settings a capture at `config` produces, at `quality`, with
-/// or without the sound.
+/// or without the sound. M4: the native command names its track.
 fn settings_of(quality: ShareQuality, config: &CaptureConfig, sound: bool) -> ShareSettings {
     ShareSettings {
         quality,
@@ -311,7 +311,8 @@ fn settings_of(quality: ShareQuality, config: &CaptureConfig, sound: bool) -> Sh
             height: config.height,
             fps: config.capture_fps,
             audio: sound,
-            source: hub_app::StreamSource::SCREEN,
+            source: hub_app::TrackKind::SCREEN,
+            low: false,
         },
     }
 }

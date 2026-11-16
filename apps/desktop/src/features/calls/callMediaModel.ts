@@ -75,7 +75,6 @@ export interface CallMediaSession {
   autoWatchScreen?: boolean;
   /** This device, where the call knows it: its camera pages start after it. */
   self?: StreamPeer;
-  prepareReception?(peers: readonly StreamPeer[]): Promise<void>;
   participants: readonly StreamPeer[];
   cap: 1 | 2 | 4;
   synchronizeCamera?(on: boolean): Promise<void>;

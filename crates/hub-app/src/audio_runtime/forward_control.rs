@@ -19,8 +19,13 @@ const MAX_PENDING_FORWARD: usize = CONTROL_KINDS
 const FORWARD_BURST: u32 = 8;
 const FORWARD_WINDOW: Duration = Duration::from_secs(1);
 
-/// Stream controls (watch, stop, capacity, placement, keys) one link may send per window.
-pub(crate) const STREAM_CONTROL_BURST: u32 = 16;
+/// Controls (watch, stop, capacity, placement, keys, reports) one link may
+/// send per window. A 1:1 call where both sides publish and watch camera and
+/// screen sends in its first second Info x2 (link up) + Subscribe x2 +
+/// (Info + Serving + Parent) x2 + VideoKey + Report x2 + Capacity x2 +
+/// Progress x2 = 17, so a burst of 16 would end the link; 64 leaves room for
+/// retries and adaptation.
+pub(crate) const STREAM_CONTROL_BURST: u32 = 64;
 /// Receiver reports one link may send per window; a peer sends one every 500 ms.
 pub(crate) const RECEIVER_REPORT_BURST: u32 = 8;
 

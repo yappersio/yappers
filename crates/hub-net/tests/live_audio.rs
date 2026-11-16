@@ -417,6 +417,8 @@ async fn authenticated_live_audio_admits_datagram_after_ready() {
     let header = VideoFrameHeader {
         codec: AudioCodecProfile::VP8,
         flags: VideoFrameFlags::KEYFRAME,
+        track: 1,
+        encoding: 0,
         generation: 3,
         key_epoch: 1,
         sequence: 0,

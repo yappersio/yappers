@@ -40,10 +40,10 @@ pub(crate) use ring_admission::{
     RingTargetsError, dm_call_current_authority, dm_call_ring_targets, prepare_ring,
 };
 pub use screen_share::{
-    AnnouncedStream, EncodedVideoFrame, EncoderTargets, LiveShare, LiveViewer, LockStopped,
-    PushOutcome, RelaySettings, ScreenShareError, ScreenShareState, ScreenShareUseCases, ShareEnd,
+    EncodedVideoFrame, EncoderTargets, LiveShare, LiveViewer, LockStopped, PushOutcome,
+    RelaySettings, ScreenShareError, ScreenShareState, ScreenShareUseCases, ShareEnd,
     ShareFrameRate, ShareQuality, ShareResolution, ShareSession, ShareSettings, SharerEvent,
-    SharerNotice, StreamAudioFrame, StreamInfo, StreamPeer, StreamSettings, StreamSource,
+    SharerNotice, StreamAudioFrame, StreamInfo, StreamPeer, StreamSettings, TrackKind,
     VideoDecoders, ViewerEvent, ViewerFrame, ViewerNotice, WatchEnd, WatchParent, WatchSession,
     WatchStatus, WatchTotals,
 };

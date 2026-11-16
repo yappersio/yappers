@@ -42,7 +42,7 @@
 //! [`VOICE_LINK_HEARTBEAT_INTERVAL_MS`]: crate::limits::VOICE_LINK_HEARTBEAT_INTERVAL_MS
 
 use crate::codec::canonical_body;
-use crate::wire::closed_u16_registry;
+use crate::wire::{closed_u16_registry, open_u16_registry};
 use std::fmt;
 
 use serde::{
@@ -107,29 +107,35 @@ impl VoiceLinkRole {
     }
 }
 
-closed_u16_registry!(
-    /// Closed voice link close registry. Codes 3, 6 and 8 are reserved and
-    /// unassigned, so the codes both registries share keep the values of
-    /// `RoomScopedCloseCode`.
+open_u16_registry!(
+    /// Voice link close registry. Codes 3, 6 and 8 are unassigned, so the
+    /// codes both registries share keep the values of `RoomScopedCloseCode`.
+    /// `DONE` ends the link; `UNAUTHORIZED` refuses a peer outside the voice
+    /// channel or behind a block; `PROTOCOL` and `VERSION` refuse it;
+    /// `BUSY` carries `retry_after_ms`; `TIMEOUT` is three missed
+    /// heartbeats. Open: a code this build does not know is read as
+    /// `PROTOCOL`.
     VoiceLinkCloseReason {
-        /// The sender ends the link: it left the channel, or the link is no
-        /// longer wanted.
         DONE = 1,
-        /// The peer is not, or no longer, a participant of the sender's voice
-        /// channel with voice standing, or a block stands between them.
         UNAUTHORIZED = 2,
-        /// The peer broke the link protocol.
         PROTOCOL = 4,
-        /// The peer spoke another wire version.
         VERSION = 5,
-        /// The sender holds as many links as it may; `retry_after_ms` says when
-        /// to try again.
         BUSY = 7,
-        /// The peer sent nothing for three heartbeat intervals.
         TIMEOUT = 9,
     }
-    error: VoiceLinkShapeError = |_| VoiceLinkShapeError::UnknownCloseReason
 );
+
+impl VoiceLinkCloseReason {
+    /// This reason, or `PROTOCOL` for a code a later build named.
+    #[must_use]
+    pub const fn effective(self) -> Self {
+        if self.is_known() {
+            self
+        } else {
+            Self::PROTOCOL
+        }
+    }
+}
 
 /// Lower and upper bound of a `BUSY` close's `retry_after_ms`, the same range
 /// the scoped room session's `BUSY` close uses.
@@ -563,6 +569,9 @@ pub enum VoiceLinkFrameKind {
     /// Tag 10 (P-FORWARD-COMPAT D6): the answer to a frame whose tag `tag`
     /// the sender does not know, as HTTP answers 501. The link goes on.
     Unsupported { tag: u16 },
+    /// Tag 11: the sender's link-level video key for its direction of the
+    /// link, used by every video lane this device sends on it.
+    VideoKey(SignedMediaKeyGrant),
     /// A tag this build does not know. Only decoding produces it, and the
     /// codec reports such a frame as `CanonicalWireError::Unknown` without
     /// reading past the tag, so no decoded frame carries it and no build
@@ -572,6 +581,8 @@ pub enum VoiceLinkFrameKind {
 
 /// The tag of [`VoiceLinkFrameKind::Unsupported`].
 const UNSUPPORTED_TAG: u16 = 10;
+/// The tag of [`VoiceLinkFrameKind::VideoKey`].
+const VIDEO_KEY_TAG: u16 = 11;
 
 impl VoiceLinkFrameKind {
     pub fn validate_shape(&self) -> Result<(), VoiceLinkShapeError> {
@@ -589,14 +600,26 @@ impl VoiceLinkFrameKind {
             Self::Close {
                 reason,
                 retry_after_ms,
-            } => match (*reason == VoiceLinkCloseReason::BUSY, retry_after_ms) {
-                (true, Some(value)) if VOICE_LINK_CLOSE_RETRY_AFTER_MS.contains(value) => Ok(()),
-                (false, None) => Ok(()),
-                _ => Err(VoiceLinkShapeError::InvalidCloseRetryAfter),
-            },
+            } => {
+                // A code this build does not know says nothing about the
+                // retry hint, so it is accepted either way.
+                if !reason.is_known() {
+                    return Ok(());
+                }
+                match (*reason == VoiceLinkCloseReason::BUSY, retry_after_ms) {
+                    (true, Some(value)) if VOICE_LINK_CLOSE_RETRY_AFTER_MS.contains(value) => {
+                        Ok(())
+                    }
+                    (false, None) => Ok(()),
+                    _ => Err(VoiceLinkShapeError::InvalidCloseRetryAfter),
+                }
+            }
             Self::Stream(control) => control
                 .validate_shape()
                 .map_err(|_| VoiceLinkShapeError::InvalidStreamControl),
+            Self::VideoKey(grant) => grant
+                .validate_shape()
+                .map_err(|_| VoiceLinkShapeError::InvalidMediaKeyGrant),
             Self::Forward(control) => {
                 if control.generation() == 0 {
                     return Err(VoiceLinkShapeError::ZeroForwardGeneration);
@@ -605,7 +628,7 @@ impl VoiceLinkFrameKind {
             }
             // Only a tag this build does not know gets the answer.
             Self::Unsupported { tag } => {
-                if (1..=UNSUPPORTED_TAG).contains(tag) {
+                if (1..=VIDEO_KEY_TAG).contains(tag) {
                     return Err(VoiceLinkShapeError::InvalidUnsupportedTag);
                 }
                 Ok(())
@@ -672,6 +695,11 @@ impl Serialize for VoiceLinkFrameKind {
             Self::Unsupported { tag } => {
                 tuple.serialize_element(&UNSUPPORTED_TAG)?;
                 tuple.serialize_element(tag)?;
+                tuple.serialize_element(&())?;
+            }
+            Self::VideoKey(grant) => {
+                tuple.serialize_element(&VIDEO_KEY_TAG)?;
+                tuple.serialize_element(grant)?;
                 tuple.serialize_element(&())?;
             }
             Self::Unknown { tag } => {
@@ -784,6 +812,15 @@ impl<'de> Deserialize<'de> for VoiceLinkFrameKind {
                             .next_element::<()>()?
                             .ok_or_else(|| de::Error::invalid_length(2, &self))?;
                         VoiceLinkFrameKind::Unsupported { tag }
+                    }
+                    VIDEO_KEY_TAG => {
+                        let grant = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        VoiceLinkFrameKind::VideoKey(grant)
                     }
                     // Not this build's to read past: the frame stops here,
                     // and the codec reports it unknown.
@@ -908,8 +945,6 @@ pub enum VoiceLinkShapeError {
     VersionMismatch,
     #[error("voice link role code is unknown")]
     UnknownRole,
-    #[error("voice link close reason is unknown")]
-    UnknownCloseReason,
     #[error("voice link hello room id must not be zero")]
     ZeroRoomId,
     #[error("voice link hello channel id must not be zero")]
@@ -971,6 +1006,9 @@ impl VoiceLinkFrameKind {
         let value = self;
         match value {
             Self::MediaKeyGrant(nested_field_0) => {
+                crate::codec::validate_nested_body(nested_field_0)?;
+            }
+            Self::VideoKey(nested_field_0) => {
                 crate::codec::validate_nested_body(nested_field_0)?;
             }
             Self::Stream(nested_field_0) => {

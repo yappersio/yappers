@@ -9,9 +9,9 @@
 //! time it joins a voice channel and numbers the states of that participation
 //! from 1, strictly increasing; it repeats its current state as a heartbeat,
 //! and a state with [`VoiceStateFlags::LEAVING`] ends the participation. A
-//! state with [`VoiceStateFlags::STREAMING`] shows every reader of the
-//! channel that the participant shares its screen (T13); a state without it,
-//! or a leaving one, ends that badge. Nothing about a stream is stored.
+//! state's [`VoiceStateExt::tracks`] shows every reader of the channel which
+//! media tracks the participant publishes (T13); a state without it, or a
+//! leaving one, ends the badges. Nothing about a stream is stored.
 //!
 //! A receiver keeps or forwards a state only after checking its device
 //! signature (`hub_crypto::verify_voice_state_signature`) against the
@@ -78,10 +78,10 @@ impl VoiceStateFlags {
     pub const SELF_DEAFENED: Self = Self(1 << 1);
     /// The participant leaves the channel; this state ends its join.
     pub const LEAVING: Self = Self(1 << 2);
-    /// The participant shares its screen (T13): it is live.
-    pub const STREAMING: Self = Self(1 << 3);
-    const KNOWN_BITS: u8 =
-        Self::SELF_MUTED.0 | Self::SELF_DEAFENED.0 | Self::LEAVING.0 | Self::STREAMING.0;
+    /// Retired: bit 3 was the live-streaming flag, now carried by
+    /// [`VoiceStateExt::tracks`]. It is never assigned again.
+    pub const RESERVED_BITS: u8 = 1 << 3;
+    const KNOWN_BITS: u8 = Self::SELF_MUTED.0 | Self::SELF_DEAFENED.0 | Self::LEAVING.0;
 
     #[must_use]
     pub const fn bits(self) -> u8 {
@@ -162,9 +162,59 @@ impl VoiceFeatures {
     }
 }
 
+/// The media tracks one participant publishes, a bit set: bit 0 the camera,
+/// bit 1 the screen, bit 2 the screen's sound. A bit this build does not know
+/// is kept and means nothing here. A `u32`, so later tracks need no wire
+/// change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PublishedTracks(u32);
+
+impl PublishedTracks {
+    pub const NONE: Self = Self(0);
+    pub const CAMERA: Self = Self(1);
+    pub const SCREEN: Self = Self(1 << 1);
+    pub const SCREEN_SOUND: Self = Self(1 << 2);
+
+    #[must_use]
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    #[must_use]
+    pub const fn from_bits(bits: u32) -> Self {
+        Self(bits)
+    }
+
+    #[must_use]
+    pub const fn contains(self, tracks: Self) -> bool {
+        self.0 & tracks.0 == tracks.0
+    }
+
+    /// `self` without `tracks`' bits.
+    #[must_use]
+    pub const fn without(self, tracks: Self) -> Self {
+        Self(self.0 & !tracks.0)
+    }
+
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
+
+impl BitOr for PublishedTracks {
+    type Output = Self;
+
+    fn bitor(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
 extensions! {
     /// A voice state's extension region (P-VOICE-FORWARDERS, section 5.1). Every field is
     /// ignorable; a state without one is a build that takes part only in a mesh.
+    /// Field 10, the retired video flag, is never reused.
     pub struct VoiceStateExt {
         /// What the participant's build supports in a voice call.
         2 => voice_features: VoiceFeatures,
@@ -175,12 +225,16 @@ extensions! {
         6 => forwarding: (),
         /// The signing device's clock when this join began, the same in every state of the join.
         8 => joined_at_ms: u64,
-        /// Camera requested, starting or live in this participation.
-        10 => video: (),
+        /// The media tracks this participation publishes. Even, so an older
+        /// build ignores the set and keeps showing the participant as online.
+        12 => tracks: PublishedTracks,
     }
 }
 
 impl VoiceStateExt {
+    /// Retired extension fields; they are never assigned again.
+    pub const RESERVED_FIELDS: &'static [u16] = &[10];
+
     /// The participant's features, none when the field is absent.
     #[must_use]
     pub fn features(&self) -> VoiceFeatures {
@@ -197,6 +251,12 @@ impl VoiceStateExt {
     #[must_use]
     pub const fn is_forwarding(&self) -> bool {
         self.forwarding.is_some()
+    }
+
+    /// The tracks the participant publishes, none when the field is absent.
+    #[must_use]
+    pub fn tracks(&self) -> PublishedTracks {
+        self.tracks.unwrap_or_default()
     }
 }
 
@@ -380,7 +440,7 @@ pub enum VoiceStateShapeError {
     ZeroJoinId,
     #[error("voice state sequence must start at 1")]
     ZeroSequence,
-    #[error("a leaving voice state carries no mute, deafen or streaming flag")]
+    #[error("a leaving voice state carries no mute or deafen flag")]
     LeavingWithMediaFlags,
     #[error("voice state creation time must be nonzero")]
     ZeroCreatedAt,

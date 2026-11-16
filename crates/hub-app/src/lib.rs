@@ -303,14 +303,6 @@ pub use activity::{
 pub use app_password::{AppPasswordEntry, AppPasswordError, AppPasswordStatus};
 pub use audio_control_authoring::{AudioControlAuthoring, AudioControlAuthoringError};
 pub use audio_runtime::{
-    AnnouncedStream, EncodedVideoFrame, EncoderTargets, LiveShare, LiveViewer, LockStopped,
-    PushOutcome, RelaySettings, ScreenShareError, ScreenShareState, ScreenShareUseCases, ShareEnd,
-    ShareFrameRate, ShareQuality, ShareResolution, ShareSession, ShareSettings, SharerEvent,
-    SharerNotice, StreamAudioFrame, StreamInfo, StreamPeer, StreamSettings, StreamSource,
-    VideoDecoders, ViewerEvent, ViewerFrame, ViewerNotice, WatchEnd, WatchParent, WatchSession,
-    WatchStatus, WatchTotals,
-};
-pub use audio_runtime::{
     AudioAuthorityError, AudioCaptureFrame, AudioCaptureFrameError, AudioMediaCipherError,
     AudioPlayoutFrame, AudioRuntimeError, AudioSessionInitiatorAuthService,
     AudioSessionResponderAuthService, HubAudioAuthority, HubAudioHandshakeAttempt,
@@ -321,6 +313,14 @@ pub use audio_runtime::{
     VoiceLinkKind, VoiceMediaSettings, VoiceReceiveTotals, VoiceSession, VoiceSessionLinks,
     VoiceSessionReport, VoiceTuning, incoming_audio_responder, live_audio_media_channel,
     prepare_audio_session, run_live_audio_session, start_voice_session,
+};
+pub use audio_runtime::{
+    EncodedVideoFrame, EncoderTargets, LiveShare, LiveViewer, LockStopped, PushOutcome,
+    RelaySettings, ScreenShareError, ScreenShareState, ScreenShareUseCases, ShareEnd,
+    ShareFrameRate, ShareQuality, ShareResolution, ShareSession, ShareSettings, SharerEvent,
+    SharerNotice, StreamAudioFrame, StreamInfo, StreamPeer, StreamSettings, TrackKind,
+    VideoDecoders, ViewerEvent, ViewerFrame, ViewerNotice, WatchEnd, WatchParent, WatchSession,
+    WatchStatus, WatchTotals,
 };
 pub use biometric_unlock::{
     BiometricMaterial, BiometricOffer, BiometricWrap, MAX_BIOMETRIC_FAILURES,

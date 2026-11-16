@@ -594,6 +594,10 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
         "word-filter settings and the caller's own draft only; no stored message.",
     ),
     (
+        "screen_share_report_media_error",
+        "media error metadata only; no message content.",
+    ),
+    (
         "screen_share_streamers",
         "presence, typing or voice metadata only; no message content.",
     ),
@@ -916,9 +920,9 @@ pub(crate) const FREE: &[&str] = &[
     "screen_share_change_source_native",
     "screen_share_disarm_capture",
     "screen_share_open_capture_settings",
-    "screen_share_prepare_cameras",
     "screen_share_push_frame",
     "screen_share_report_decoder",
+    "screen_share_report_media_error",
     "screen_share_request_keyframe",
     "screen_share_set_help_relay",
     "screen_share_set_stream_volume",

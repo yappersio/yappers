@@ -26,24 +26,43 @@ use tokio::time::Instant;
 
 use super::EncoderTargets;
 
-/// Conservative advisory startup budget, enough for one 1080p30 child with
-/// video's 80% reserve. This is not a measured upload or physical ceiling.
-pub(crate) const DEFAULT_UPLOAD_ESTIMATE_BPS: u64 = 4_000_000;
+/// Conservative advisory upload budget for a device that has not measured
+/// its link yet. It seeds admission only; no encoding starts at it: every
+/// encoding starts at half its target and climbs on measured delivery
+/// (G-11, MD-01).
+pub(crate) const ADVISORY_UPLOAD_ESTIMATE_BPS: u64 = 6_000_000;
+/// The camera's low encoding target: 320x180 at 15 fps, for small tiles and
+/// relayed viewers.
+pub(crate) const CAMERA_LOW_BITRATE_BPS: u32 = 150_000;
+/// The camera's low encoding size and frame rate.
+pub(crate) const CAMERA_LOW_WIDTH: u16 = 320;
+pub(crate) const CAMERA_LOW_HEIGHT: u16 = 180;
+pub(crate) const CAMERA_LOW_FPS: u8 = 15;
+
+/// The camera's low encoding: 320x180 at 15 fps.
+pub(super) const fn camera_low_encoding(_width: u16, _height: u16) -> CameraSize {
+    CameraSize {
+        width: CAMERA_LOW_WIDTH,
+        height: CAMERA_LOW_HEIGHT,
+        fps: CAMERA_LOW_FPS,
+    }
+}
+
+/// One camera size: its pixels and frame rate.
+pub(super) struct CameraSize {
+    pub(super) width: u16,
+    pub(super) height: u16,
+    pub(super) fps: u8,
+}
 /// The share of a node's upload its video children may take; the rest stays
 /// for voice, control and the node's own streams.
 const UPLOAD_SHARE_PERCENT: u64 = 80;
-/// What one node's video to children behind one relay server may take of
-/// the relay's 2 MiB/s per client (`docs/operations/relay-deployment.md`),
-/// sized when the limit was 1 MiB/s; not raised since.
-pub(crate) const RELAY_VIDEO_BUDGET_BPS: u64 = 6_000_000;
-/// The bitrate steps, in percent of the preset's target.
-const BITRATE_STEPS_PERCENT: [u32; 5] = [100, 85, 70, 55, 40];
-/// The least time between two bitrate changes.
-const BITRATE_CHANGE_INTERVAL: Duration = Duration::from_secs(5);
+/// The least time between two measured bitrate changes.
+const BITRATE_CHANGE_INTERVAL: Duration = Duration::from_secs(2);
 /// The least time between two size changes.
 const SIZE_CHANGE_INTERVAL: Duration = Duration::from_secs(10);
-/// How long the share stays healthy before it climbs back one step.
-const HEALTHY_CLIMB: Duration = Duration::from_secs(10);
+/// How long the share stays healthy before it climbs one step.
+const HEALTHY_CLIMB: Duration = Duration::from_secs(2);
 /// The least time between two keyframes the share asks for.
 pub(crate) const KEYFRAME_INTERVAL: Duration = Duration::from_secs(1);
 /// The least frame rate adaptation leaves a share at.
@@ -78,9 +97,9 @@ impl ShareResolution {
     #[must_use]
     pub const fn target_bps_at_30_fps(self) -> u32 {
         match self {
-            Self::P720 => 1_500_000,
-            Self::P1080 => 2_500_000,
-            Self::P1440 | Self::Source => 4_000_000,
+            Self::P720 => 2_500_000,
+            Self::P1080 => 4_500_000,
+            Self::P1440 | Self::Source => 7_000_000,
         }
     }
 
@@ -122,15 +141,6 @@ impl ShareFrameRate {
             Self::Fps60 => 60,
         }
     }
-
-    /// The factor on the resolution's 30 fps target, in percent.
-    const fn factor_percent(self) -> u32 {
-        match self {
-            Self::Fps15 => 60,
-            Self::Fps30 => 100,
-            Self::Fps60 => 170,
-        }
-    }
 }
 
 /// The Go Live modal's quality: a resolution and a frame rate, chosen apart.
@@ -148,10 +158,10 @@ impl ShareQuality {
         target_bps(self.resolution, self.frame_rate)
     }
 
-    /// The ceiling: 1.6 times the target.
+    /// The ceiling: 1.5 times the target.
     #[must_use]
     pub const fn ceiling_bps(self) -> u32 {
-        self.target_bps() / 10 * 16
+        self.target_bps() / 10 * 15
     }
 
     /// How many viewers an upload of `upload_bps` feeds directly at this
@@ -163,7 +173,17 @@ impl ShareQuality {
 }
 
 const fn target_bps(resolution: ShareResolution, frame_rate: ShareFrameRate) -> u32 {
-    resolution.target_bps_at_30_fps() / 100 * frame_rate.factor_percent()
+    match (resolution, frame_rate) {
+        (ShareResolution::P720, ShareFrameRate::Fps15) => 1_500_000,
+        (ShareResolution::P720, ShareFrameRate::Fps30) => 2_500_000,
+        (ShareResolution::P720, ShareFrameRate::Fps60) => 4_000_000,
+        (ShareResolution::P1080, ShareFrameRate::Fps15) => 2_700_000,
+        (ShareResolution::P1080, ShareFrameRate::Fps30) => 4_500_000,
+        (ShareResolution::P1080, ShareFrameRate::Fps60) => 7_000_000,
+        (_, ShareFrameRate::Fps15) => 4_200_000,
+        (_, ShareFrameRate::Fps30) => 7_000_000,
+        (_, ShareFrameRate::Fps60) => 10_000_000,
+    }
 }
 
 /// How many children an upload of `upload_bps` feeds at `bitrate_bps`: its
@@ -173,22 +193,13 @@ pub(crate) fn children_for(upload_bps: u64, bitrate_bps: u64) -> u8 {
     u8::try_from(feeds.min(u64::from(STREAM_MAX_CHILDREN))).unwrap_or(STREAM_MAX_CHILDREN)
 }
 
-/// How many children behind a relay one node feeds at `bitrate_bps`: the
-/// relay budget less what its voice forwarding sends over relays,
-/// `voice_relay_bps`, over the bitrate, at most [`STREAM_MAX_CHILDREN`]. 2
-/// at 1080p30, 4 at 720p30, with no voice relayed.
-pub(crate) fn relayed_children_for(bitrate_bps: u64, voice_relay_bps: u64) -> u8 {
-    children_for(
-        RELAY_VIDEO_BUDGET_BPS.saturating_sub(voice_relay_bps) * 100 / UPLOAD_SHARE_PERCENT,
-        bitrate_bps,
-    )
-}
-
-/// The sharer's adaptation (see the module doc).
+/// The sharer's adaptation (see the module doc): G-11, from measured
+/// delivery. Every encoding starts at half its target; congestion sets the
+/// bitrate to 85% of what the link completed in the last second, and a clean
+/// share climbs 8% of its target every two seconds.
 pub(super) struct RateControl {
     quality: ShareQuality,
-    /// Index into [`BITRATE_STEPS_PERCENT`].
-    bitrate_step: usize,
+    bitrate_bps: u32,
     fps_halved: bool,
     /// How many size presets below the quality's.
     size_drops: u8,
@@ -205,10 +216,10 @@ pub(super) enum RateChange {
 }
 
 impl RateControl {
-    pub(super) const fn new(quality: ShareQuality) -> Self {
+    pub(super) fn new(quality: ShareQuality) -> Self {
         Self {
             quality,
-            bitrate_step: 0,
+            bitrate_bps: quality.target_bps() / 2,
             fps_halved: false,
             size_drops: 0,
             last_bitrate_change: None,
@@ -217,18 +228,26 @@ impl RateControl {
         }
     }
 
-    /// A new quality from the sharer: every step is taken back.
+    /// A new quality from the sharer: every step is taken back, and the
+    /// encoding starts again at half its target.
     pub(super) fn set_quality(&mut self, quality: ShareQuality) {
         *self = Self::new(quality);
     }
 
-    /// The bitrate at this step. Half the frame rate keeps it: the floor stands, and each frame
-    /// gets more of it.
     pub(super) fn bitrate_bps(&self) -> u32 {
-        let target = self.quality.target_bps();
-        let percent = BITRATE_STEPS_PERCENT[self.bitrate_step];
-        let bitrate = u64::from(target) * u64::from(percent) / 100;
-        u32::try_from(bitrate).unwrap_or(u32::MAX)
+        self.bitrate_bps
+    }
+
+    fn floor_bps(&self) -> u32 {
+        self.quality.target_bps() / 2
+    }
+
+    fn ceiling_bps(&self) -> u32 {
+        self.quality.target_bps() / 10 * 15
+    }
+
+    fn climb_step_bps(&self) -> u32 {
+        (self.quality.target_bps() / 100 * 8).max(1)
     }
 
     pub(super) fn targets(&self) -> EncoderTargets {
@@ -238,7 +257,7 @@ impl RateControl {
             resolution = resolution.smaller().unwrap_or(resolution);
         }
         EncoderTargets {
-            bitrate_bps: self.bitrate_bps(),
+            bitrate_bps: self.bitrate_bps,
             fps: if self.fps_halved {
                 (full_fps / 2).max(1)
             } else {
@@ -248,90 +267,90 @@ impl RateControl {
         }
     }
 
-    /// The bitrate one step up would bring, `None` at the top.
+    /// The bitrate one climb would bring, `None` at the ceiling.
     pub(super) fn bitrate_after_climb(&self) -> Option<u32> {
-        if self.fps_halved || self.size_drops > 0 {
-            return Some(self.bitrate_bps());
-        }
-        let mut climbed = Self::new(self.quality);
-        climbed.bitrate_step = self.bitrate_step.checked_sub(1)?;
-        Some(climbed.bitrate_bps())
+        let next = self
+            .bitrate_bps
+            .saturating_add(self.climb_step_bps())
+            .min(self.ceiling_bps());
+        (next > self.bitrate_bps).then_some(next)
     }
 
     /// One second's check: `congested` when the majority of the sharer's
-    /// children could not keep up; `may_climb` when the tree still fits at
+    /// children could not keep up, `delivered_bps` what the busiest child
+    /// completed in the last second; `may_climb` when the tree still fits at
     /// [`Self::bitrate_after_climb`].
     pub(super) fn tick(
         &mut self,
         congested: bool,
         may_climb: bool,
         now: Instant,
+        delivered_bps: Option<u32>,
     ) -> Option<RateChange> {
         if congested {
             self.healthy_since = None;
-            return self.step_down(now).then_some(RateChange::Down);
+            return self
+                .step_down(now, delivered_bps)
+                .then_some(RateChange::Down);
         }
         let since = *self.healthy_since.get_or_insert(now);
         if now.duration_since(since) < HEALTHY_CLIMB || !may_climb {
             return None;
         }
+        let next = self.bitrate_after_climb()?;
+        self.bitrate_bps = next;
+        self.last_bitrate_change = Some(now);
         self.healthy_since = Some(now);
-        self.step_up(now).then_some(RateChange::Up)
+        Some(RateChange::Up)
     }
 
-    fn step_down(&mut self, now: Instant) -> bool {
-        if self.bitrate_step + 1 < BITRATE_STEPS_PERCENT.len() {
-            if elapsed(self.last_bitrate_change, now, BITRATE_CHANGE_INTERVAL) {
-                self.bitrate_step += 1;
+    /// On congestion, one step to 85% of what the link completed (or of the
+    /// current bitrate when no delivery was measured), never below the floor
+    /// or above the ceiling. At the floor, one size down every ten seconds,
+    /// then half the frame rate.
+    fn step_down(&mut self, now: Instant, delivered_bps: Option<u32>) -> bool {
+        if elapsed(self.last_bitrate_change, now, BITRATE_CHANGE_INTERVAL) {
+            let measured = delivered_bps
+                .map(|bps| bps.saturating_mul(85) / 100)
+                .unwrap_or_else(|| self.bitrate_bps.saturating_mul(85) / 100);
+            let next = measured.clamp(self.floor_bps(), self.ceiling_bps());
+            if next < self.bitrate_bps {
+                self.bitrate_bps = next;
                 self.last_bitrate_change = Some(now);
                 return true;
             }
-            return false;
         }
-        if self.targets().resolution.smaller().is_some() {
-            if elapsed(self.last_size_change, now, SIZE_CHANGE_INTERVAL) {
-                self.size_drops += 1;
-                self.last_size_change = Some(now);
+        if self.bitrate_bps <= self.floor_bps() {
+            if self.targets().resolution.smaller().is_some() {
+                if elapsed(self.last_size_change, now, SIZE_CHANGE_INTERVAL) {
+                    self.size_drops += 1;
+                    self.last_size_change = Some(now);
+                    return true;
+                }
+                return false;
+            }
+            if !self.fps_halved && self.quality.frame_rate.fps() / 2 >= MIN_FPS {
+                self.fps_halved = true;
                 return true;
             }
-            return false;
-        }
-        if !self.fps_halved && self.quality.frame_rate.fps() / 2 >= MIN_FPS {
-            self.fps_halved = true;
-            return true;
-        }
-        false
-    }
-
-    fn step_up(&mut self, now: Instant) -> bool {
-        if self.fps_halved {
-            self.fps_halved = false;
-            return true;
-        }
-        if self.size_drops > 0 {
-            if elapsed(self.last_size_change, now, SIZE_CHANGE_INTERVAL) {
-                self.size_drops -= 1;
-                self.last_size_change = Some(now);
-                return true;
-            }
-            return false;
-        }
-        if self.bitrate_step > 0 && elapsed(self.last_bitrate_change, now, BITRATE_CHANGE_INTERVAL)
-        {
-            self.bitrate_step -= 1;
-            self.last_bitrate_change = Some(now);
-            return true;
         }
         false
     }
 
     /// Lowers the bitrate a step at once so the tree gains places; `false`
-    /// at 40% of the target already.
+    /// at the floor.
     pub(super) fn step_down_for_room(&mut self, now: Instant) -> bool {
-        if self.bitrate_step + 1 >= BITRATE_STEPS_PERCENT.len() {
+        // Admission may take the bitrate below the encoder's comfort floor
+        // to make room, but never below 40% of the target.
+        let admission_floor = self.quality.target_bps() / 10 * 4;
+        let next = self
+            .bitrate_bps
+            .saturating_sub(self.quality.target_bps() / 100 * 15)
+            .max(admission_floor);
+        if next >= self.bitrate_bps {
             return false;
         }
-        self.bitrate_step += 1;
+        self.bitrate_bps = next;
         self.last_bitrate_change = Some(now);
         self.healthy_since = None;
         true
@@ -413,20 +432,32 @@ impl LinkSample {
     }
 }
 
-/// At most one forced keyframe a second across every viewer, and that one
-/// serves everyone waiting (see the module doc).
+/// At most one forced keyframe per encoding interval across every viewer of
+/// it, and that one serves everyone waiting (see the module doc).
 #[derive(Default)]
 pub(super) struct KeyframeLimiter {
     last_asked: Option<Instant>,
     /// A keyframe is wanted as soon as the limit allows.
     pending: bool,
+    /// The least time between two forced keyframes of this encoding. It
+    /// grows with the audience (MD-11).
+    interval: Option<Duration>,
 }
 
 impl KeyframeLimiter {
+    fn interval(&self) -> Duration {
+        self.interval.unwrap_or(KEYFRAME_INTERVAL)
+    }
+
+    /// Grows the forced-keyframe interval with the audience (MD-11).
+    pub(super) fn set_interval(&mut self, interval: Duration) {
+        self.interval = Some(interval);
+    }
+
     /// A viewer needs a keyframe: `true` when the encoder is to be asked
     /// now; otherwise it is asked at [`Self::due`].
     pub(super) fn request(&mut self, now: Instant) -> bool {
-        if elapsed(self.last_asked, now, KEYFRAME_INTERVAL) {
+        if elapsed(self.last_asked, now, self.interval()) {
             self.last_asked = Some(now);
             self.pending = false;
             return true;
@@ -438,7 +469,7 @@ impl KeyframeLimiter {
     /// When a waiting request is to be asked, if one waits.
     pub(super) fn due(&self) -> Option<Instant> {
         self.pending
-            .then(|| self.last_asked.map(|last| last + KEYFRAME_INTERVAL))
+            .then(|| self.last_asked.map(|last| last + self.interval()))
             .flatten()
     }
 
@@ -461,7 +492,7 @@ mod tests {
 
     use super::{
         KeyframeLimiter, LinkReading, LinkSample, RateChange, RateControl, ShareFrameRate,
-        ShareQuality, ShareResolution, children_for, relayed_children_for,
+        ShareQuality, ShareResolution, children_for,
     };
 
     const P1080_30: ShareQuality = ShareQuality {
@@ -477,39 +508,31 @@ mod tests {
         };
         assert_eq!(
             quality(ShareResolution::P720, ShareFrameRate::Fps30).target_bps(),
-            1_500_000
+            2_500_000
         );
-        assert_eq!(P1080_30.target_bps(), 2_500_000);
-        assert_eq!(P1080_30.ceiling_bps(), 4_000_000);
+        assert_eq!(P1080_30.target_bps(), 4_500_000);
+        assert_eq!(P1080_30.ceiling_bps(), 6_750_000);
         assert_eq!(
             quality(ShareResolution::P1440, ShareFrameRate::Fps30).target_bps(),
-            4_000_000
+            7_000_000
         );
         assert_eq!(
             quality(ShareResolution::Source, ShareFrameRate::Fps30).target_bps(),
-            4_000_000
+            7_000_000
         );
         assert_eq!(
             quality(ShareResolution::P1080, ShareFrameRate::Fps60).target_bps(),
-            4_250_000
+            7_000_000
         );
         assert_eq!(
             quality(ShareResolution::P1080, ShareFrameRate::Fps15).target_bps(),
-            1_500_000
+            2_700_000
         );
         assert_eq!(ShareResolution::P720.size_cap(), (1_280, 720));
         assert_eq!(ShareResolution::Source.size_cap(), (2_560, 1_440));
 
-        // The relay budget: 2 relayed children at 1080p30, 4 at 720p30.
-        assert_eq!(relayed_children_for(2_500_000, 0), 2);
-        assert_eq!(relayed_children_for(1_500_000, 0), 4);
-        // Voice forwarded over relays goes first: a full voice relay budget
-        // leaves half of it.
-        assert_eq!(relayed_children_for(2_500_000, 3_000_000), 1);
-        assert_eq!(relayed_children_for(1_500_000, 3_000_000), 2);
-        assert_eq!(relayed_children_for(1_500_000, u64::MAX), 0);
-        // A 10 Mbit/s upload feeds three 1080p30 viewers directly.
-        assert_eq!(P1080_30.direct_viewers(10_000_000), 3);
+        // A 10 Mbit/s upload feeds one 1080p30 viewer directly at the new target.
+        assert_eq!(P1080_30.direct_viewers(10_000_000), 1);
         assert_eq!(
             children_for(1_000_000_000, 2_500_000),
             8,
@@ -519,51 +542,41 @@ mod tests {
     }
 
     #[test]
-    fn the_rate_steps_down_in_order_and_climbs_back_after_healthy_seconds() {
+    fn the_rate_starts_at_half_its_target_and_climbs_on_clean_seconds() {
         let start = Instant::now();
         let at = |seconds: u64| start + Duration::from_secs(seconds);
         let mut rate = RateControl::new(P1080_30);
-        assert_eq!(rate.bitrate_bps(), 2_500_000);
+        assert_eq!(rate.bitrate_bps(), 2_250_000, "half the 4.5 Mbit/s target");
 
-        // The bitrate first, one step each five seconds at most.
-        assert_eq!(rate.tick(true, true, at(0)), Some(RateChange::Down));
-        assert_eq!(rate.bitrate_bps(), 2_125_000);
-        assert_eq!(rate.tick(true, true, at(1)), None);
-        for (second, bitrate) in [(5, 1_750_000), (10, 1_375_000), (15, 1_000_000)] {
-            assert_eq!(rate.tick(true, true, at(second)), Some(RateChange::Down));
-            assert_eq!(rate.bitrate_bps(), bitrate);
-        }
-        // Then one size down, then half the frame rate (the bitrate stays at its floor), and no
-        // further.
-        assert_eq!(rate.tick(true, true, at(16)), Some(RateChange::Down));
+        // Two clean seconds climb 8% of the target; a tree that would not
+        // fit holds the bitrate.
+        assert_eq!(rate.tick(false, true, at(0), None), None);
+        assert_eq!(rate.tick(false, false, at(1), None), None);
+        assert_eq!(rate.tick(false, true, at(2), None), Some(RateChange::Up));
+        assert_eq!(rate.bitrate_bps(), 2_610_000);
+        assert_eq!(rate.bitrate_after_climb(), Some(2_970_000));
+
+        // Congestion sets the bitrate from what the link completed: 85% of
+        // 3 Mbit/s is above the current one, so it is no lowering.
+        assert_eq!(rate.tick(true, true, at(3), Some(3_000_000)), None);
+        // 85% of 2 Mbit/s = 1.7 Mbit/s, below the 2.25 Mbit/s floor.
+        assert_eq!(
+            rate.tick(true, true, at(5), Some(2_000_000)),
+            Some(RateChange::Down)
+        );
+        assert_eq!(rate.bitrate_bps(), 2_250_000);
+        // At the floor, one size down every ten seconds, then half the rate.
+        assert_eq!(
+            rate.tick(true, true, at(15), Some(1_000_000)),
+            Some(RateChange::Down)
+        );
         assert_eq!(rate.targets().resolution, ShareResolution::P720);
-        assert_eq!(rate.targets().fps, 30);
-        assert_eq!(rate.tick(true, true, at(17)), Some(RateChange::Down));
+        assert_eq!(
+            rate.tick(true, true, at(25), Some(1_000_000)),
+            Some(RateChange::Down)
+        );
         assert_eq!(rate.targets().fps, 15);
-        assert_eq!(rate.bitrate_bps(), 1_000_000);
-        assert_eq!(rate.tick(true, true, at(18)), None);
-
-        // Ten healthy seconds climb back one step, the last one down first.
-        assert_eq!(rate.tick(false, true, at(19)), None);
-        assert_eq!(rate.tick(false, true, at(28)), None);
-        assert_eq!(rate.tick(false, true, at(29)), Some(RateChange::Up));
-        assert_eq!(rate.targets().fps, 30);
-        assert_eq!(rate.tick(false, true, at(39)), Some(RateChange::Up));
-        assert_eq!(rate.targets().resolution, ShareResolution::P1080);
-        assert_eq!(rate.tick(false, true, at(49)), Some(RateChange::Up));
-        assert_eq!(rate.bitrate_bps(), 1_375_000);
-        // A congested second starts the healthy count again.
-        assert_eq!(rate.tick(true, true, at(55)), Some(RateChange::Down));
-        assert_eq!(rate.tick(false, true, at(56)), None);
-        assert_eq!(rate.tick(false, true, at(65)), None);
-        // A tree that would not fit a step up holds the bitrate.
-        assert_eq!(rate.bitrate_after_climb(), Some(1_375_000));
-        assert_eq!(rate.tick(false, false, at(66)), None);
-        assert_eq!(rate.tick(false, false, at(80)), None);
-        assert_eq!(rate.bitrate_bps(), 1_000_000);
-        assert_eq!(rate.tick(false, true, at(81)), Some(RateChange::Up));
-        assert_eq!(rate.bitrate_bps(), 1_375_000);
-        assert_eq!(RateControl::new(P1080_30).bitrate_after_climb(), None);
+        assert_eq!(rate.bitrate_bps(), 2_250_000);
     }
 
     const P720_30: ShareQuality = ShareQuality {
@@ -576,18 +589,18 @@ mod tests {
         let start = Instant::now();
         let at = |seconds: u64| start + Duration::from_secs(seconds);
         let mut rate = RateControl::new(P720_30);
-        assert_eq!(rate.bitrate_bps(), 1_500_000);
-        assert_eq!(P720_30.ceiling_bps(), 2_400_000);
-        for second in [0, 5, 10, 15] {
-            assert_eq!(rate.tick(true, true, at(second)), Some(RateChange::Down));
-        }
-        assert_eq!(rate.bitrate_bps(), 600_000);
-        // No size below 720p: the frame rate halves to 15 fps, the bitrate stays at its floor.
-        assert_eq!(rate.tick(true, true, at(16)), Some(RateChange::Down));
+        assert_eq!(rate.bitrate_bps(), 1_250_000);
+        assert_eq!(P720_30.ceiling_bps(), 3_750_000);
+        // A 720p camera has no smaller preset: at its floor it halves the
+        // frame rate, and never more.
+        assert_eq!(
+            rate.tick(true, true, at(0), Some(1_000_000)),
+            Some(RateChange::Down)
+        );
         assert_eq!(rate.targets().fps, 15);
         assert_eq!(rate.targets().resolution, ShareResolution::P720);
-        assert_eq!(rate.bitrate_bps(), 600_000);
-        assert_eq!(rate.tick(true, true, at(30)), None);
+        assert_eq!(rate.bitrate_bps(), 1_250_000);
+        assert_eq!(rate.tick(true, true, at(5), Some(1_000_000)), None);
         assert_eq!(rate.targets().fps, 15);
 
         // A 15 fps share never halves its frame rate.
@@ -595,10 +608,11 @@ mod tests {
             resolution: ShareResolution::P720,
             frame_rate: ShareFrameRate::Fps15,
         });
-        for second in [0, 5, 10, 15] {
-            assert_eq!(slow.tick(true, true, at(second)), Some(RateChange::Down));
-        }
-        assert_eq!(slow.tick(true, true, at(20)), None);
+        assert_eq!(
+            slow.tick(true, true, at(0), Some(1_000_000)),
+            None,
+            "at the floor with no size and no half frame rate left"
+        );
         assert_eq!(slow.targets().fps, 15);
     }
 
@@ -655,17 +669,16 @@ mod tests {
     }
 
     #[test]
-    fn a_full_tree_lowers_the_bitrate_to_forty_percent_at_most() {
+    fn a_full_tree_lowers_the_bitrate_to_its_admission_floor() {
         let mut rate = RateControl::new(P1080_30);
         let now = Instant::now();
-        for _ in 0..4 {
-            assert!(rate.step_down_for_room(now));
-        }
-        assert_eq!(rate.bitrate_bps(), 1_000_000);
+        assert_eq!(rate.bitrate_bps(), 2_250_000);
+        assert!(rate.step_down_for_room(now));
+        assert_eq!(rate.bitrate_bps(), 1_800_000, "40% of the target");
         assert!(!rate.step_down_for_room(now));
-        // A new quality takes every step back.
+        // A new quality starts again at half its target.
         rate.set_quality(P1080_30);
-        assert_eq!(rate.bitrate_bps(), 2_500_000);
+        assert_eq!(rate.bitrate_bps(), 2_250_000);
     }
 
     #[test]
