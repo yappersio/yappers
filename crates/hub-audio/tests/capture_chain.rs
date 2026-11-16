@@ -1,6 +1,6 @@
 use hub_audio::{
-    CaptureChain, FRAME_SAMPLES_PER_CHANNEL, GATE_HOLD_FRAMES, MAX_GATE_SENSITIVITY,
-    VoiceProcessingConfig, VoiceProcessingError, VoiceTuning,
+    CaptureChain, FRAME_SAMPLES_PER_CHANNEL, GATE_HOLD_FRAMES, GATE_RELEASE_SAMPLES,
+    MAX_GATE_SENSITIVITY, VoiceProcessingConfig, VoiceProcessingError, VoiceTuning,
 };
 
 /// No stage of the pipeline, so a frame comes out as it went in.
@@ -31,18 +31,35 @@ fn tone(amplitude: f32) -> Vec<i16> {
         .collect()
 }
 
+/// A 100 Hz tone starting at full amplitude, as a word may resume mid-cycle. Its own step
+/// between samples (about 105 PCM16 counts at 8000) is small next to a gate's.
+fn tone_at_once(amplitude: f32) -> Vec<i16> {
+    (0..FRAME_SAMPLES_PER_CHANNEL)
+        .map(|sample| {
+            let phase = std::f32::consts::TAU * 100.0 * sample as f32 / 48_000.0;
+            (phase.cos() * amplitude) as i16
+        })
+        .collect()
+}
+
 /// About -15 dB below full scale: level 0.75 on the meter.
 const LOUD: f32 = 8_000.0;
 /// About -44 dB below full scale: level 0.27 on the meter.
 const QUIET: f32 = 300.0;
 
 #[test]
-fn a_frame_passes_a_plain_chain_untouched_and_its_level_is_reported() {
+fn a_frame_passes_a_plain_chain_untouched_once_the_gate_has_ramped_in() {
     let mut chain = CaptureChain::new(plain()).unwrap();
     let frame = tone(LOUD);
+    let opening = chain.process(&frame, false).unwrap();
+    assert!(opening.open, "the gate starts wide open");
+    assert_ne!(
+        opening.pcm.as_slice(),
+        frame.as_slice(),
+        "the gate fades its opening frame in over 5 ms"
+    );
     let processed = chain.process(&frame, false).unwrap();
     assert_eq!(processed.pcm.as_slice(), frame.as_slice());
-    assert!(processed.open, "the gate starts wide open");
     assert!(
         (0.7..0.8).contains(&processed.level),
         "a tone of 8000 reads about -15 dB: {}",
@@ -65,8 +82,10 @@ fn a_frame_quieter_than_the_sensitivity_is_replaced_by_silence() {
     );
 
     let loud = tone(LOUD);
+    let opening = chain.process(&loud, false).unwrap();
+    assert!(opening.open);
+    assert_ne!(opening.pcm.as_slice(), loud.as_slice(), "the gate ramps in");
     let processed = chain.process(&loud, false).unwrap();
-    assert!(processed.open);
     assert_eq!(processed.pcm.as_slice(), loud.as_slice());
 }
 
@@ -86,9 +105,53 @@ fn the_gate_stays_open_through_a_gap_in_the_voice_and_then_closes() {
             "the tail of a word is not cut"
         );
     }
+    let closing = chain.process(&quiet, false).unwrap();
+    assert!(!closing.open, "the hold is over");
+    assert!(
+        closing.pcm.iter().any(|sample| *sample != 0),
+        "the release still carries the fading tail, instead of stepping to silence"
+    );
+    for _ in 0..GATE_RELEASE_SAMPLES.div_ceil(FRAME_SAMPLES_PER_CHANNEL) {
+        chain.process(&quiet, false).unwrap();
+    }
     let closed = chain.process(&quiet, false).unwrap();
-    assert!(!closed.open, "the hold is over");
     assert!(closed.pcm.iter().all(|sample| *sample == 0));
+}
+
+#[test]
+fn the_gate_ramps_both_edges_so_no_transition_steps_the_waveform() {
+    let mut chain = CaptureChain::new(plain()).unwrap();
+    chain.set_tuning(tuning(false, 50)).unwrap();
+    // A hand-off mid-cycle: without an attack the first carried sample would step from zero to
+    // the tone's full amplitude.
+    let opening = chain.process(&tone_at_once(LOUD), false).unwrap();
+    assert!(opening.open);
+    assert!(
+        i32::from(opening.pcm[0]).abs() < 200,
+        "the first sample rises from silence, not to {LOUD}"
+    );
+    assert!(
+        i32::from(opening.pcm[FRAME_SAMPLES_PER_CHANNEL - 1]).abs() > 4_000,
+        "5 ms later the tone is at full gain"
+    );
+    // The close after the hold: 300 counts would step to zero in one sample if it snapped.
+    let quiet = tone_at_once(QUIET);
+    for _ in 0..GATE_HOLD_FRAMES {
+        chain.process(&quiet, false).unwrap();
+    }
+    let mut played = Vec::new();
+    for _ in 0..=GATE_RELEASE_SAMPLES.div_ceil(FRAME_SAMPLES_PER_CHANNEL) {
+        played.extend(chain.process(&quiet, false).unwrap().pcm);
+    }
+    let largest_step = played
+        .windows(2)
+        .map(|pair| (i32::from(pair[1]) - i32::from(pair[0])).abs())
+        .max()
+        .unwrap_or(0);
+    assert!(
+        largest_step < 200,
+        "the gate stepped the waveform by {largest_step} PCM16 counts"
+    );
 }
 
 #[test]
