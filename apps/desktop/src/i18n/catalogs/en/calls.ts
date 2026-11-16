@@ -31,6 +31,11 @@ export const callsMessages = {
   // The incoming call card.
   incomingLabel: "Incoming call",
   incomingCaption: "Incoming voice call",
+  allowMicrophone: "Allow microphone",
+  allowCamera: "Allow camera",
+  microphoneDenied: "Microphone access is needed for calls",
+  microphoneDeniedInCall: "Microphone access is off",
+  cameraDeniedVoiceOnly: "Camera access is off. This call uses voice only.",
   accept: "Accept",
   decline: "Decline",
   acceptCall: (name: string) => `Accept the call from ${name}`,

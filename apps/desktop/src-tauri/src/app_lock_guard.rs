@@ -219,6 +219,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "discard_dm_attachment_selection",
     "discard_space_attachment_selection",
     "dm_call_accept",
+    "dm_call_accept_permission",
     "dm_call_start",
     "dm_history_share_ask",
     "dm_history_share_approve",

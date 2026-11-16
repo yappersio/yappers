@@ -63,6 +63,22 @@ pub async fn dm_call_accept(
         .map_err(Into::into)
 }
 
+/// The webview's OS permission step after a lock-screen or CallKit answer (#187): the granted
+/// devices open on the call's media; a refusal keeps the connected call muted.
+#[tauri::command]
+pub async fn dm_call_accept_permission(
+    call_id: String,
+    owner: DmCallOwnerDto,
+    granted: bool,
+    camera: bool,
+    state: State<'_, DesktopState>,
+) -> Result<DmCallStateResponse, CommandError> {
+    state
+        .dm_call_accept_permission(call_id, owner, granted, camera)
+        .await
+        .map_err(Into::into)
+}
+
 #[tauri::command]
 pub async fn dm_call_decline(
     call_id: String,

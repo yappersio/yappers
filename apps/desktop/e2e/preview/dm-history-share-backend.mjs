@@ -34,7 +34,6 @@ function incoming(state, now) {
 }
 
 export function createDmHistoryShareBackend(scenario) {
-  const share = typeof scenario === "string" && scenario.startsWith("history-share");
   const state = () => {
     const now = Date.now();
     switch (scenario) {
@@ -76,7 +75,9 @@ export function createDmHistoryShareBackend(scenario) {
 
   return {
     handles(command) {
-      return share && command.startsWith("dm_history_share_");
+      // Every scenario answers these reads (the empty state outside `history-share-*`); the
+      // ordinary chats ask for the share row as they mount.
+      return command.startsWith("dm_history_share_");
     },
     invoke(command, args) {
       switch (command) {

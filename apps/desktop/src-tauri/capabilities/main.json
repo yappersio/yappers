@@ -27,7 +27,14 @@
     "notification:default",
     {
       "identifier": "opener:allow-open-url",
-      "allow": [{ "url": "http://*" }, { "url": "https://*" }]
+      "allow": [
+        { "url": "http://*" },
+        { "url": "https://*" },
+        { "url": "ms-settings:privacy-microphone" },
+        { "url": "ms-settings:privacy-webcam" },
+        { "url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone" },
+        { "url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera" }
+      ]
     }
   ]
 }

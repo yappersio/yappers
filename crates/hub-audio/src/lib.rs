@@ -20,7 +20,9 @@ pub use adaptation::{
     RECEIVER_REPORT_MAX_JITTER_MS, RECEIVER_REPORT_MAX_RTT_MS, ReceiverReport,
 };
 pub use chain::{CaptureChain, ProcessedCapture};
-pub use gate::{GATE_HOLD_FRAMES, VoiceGate, frame_level};
+pub use gate::{
+    GATE_ATTACK_SAMPLES, GATE_HOLD_FRAMES, GATE_RELEASE_SAMPLES, VoiceGate, frame_level,
+};
 pub use jitter::{
     INITIAL_PLAYOUT_TARGET_MS, JitterBuffer, JitterError, JitterProfile, JitterPush,
     MAX_JITTER_BUFFER_FRAMES, MAX_PLAYOUT_TARGET_MS, MIN_PLAYOUT_TARGET_MS, Playout,

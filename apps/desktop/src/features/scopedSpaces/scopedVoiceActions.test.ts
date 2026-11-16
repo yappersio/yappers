@@ -199,7 +199,8 @@ describe("joinScopedVoiceChannel", () => {
     );
     const first = joinScopedVoiceChannel(store, queryStore, SPACE_ID, LOUNGE_ID);
     await joinScopedVoiceChannel(store, queryStore, SPACE_ID, STAGE_ID);
-    expect(scopedVoiceJoin).toHaveBeenCalledTimes(1);
+    // The first command asks for the microphone first (#187), so its join lands a turn later.
+    await vi.waitFor(() => expect(scopedVoiceJoin).toHaveBeenCalledTimes(1));
     finish(inChannel(LOUNGE_ID));
     await first;
   });

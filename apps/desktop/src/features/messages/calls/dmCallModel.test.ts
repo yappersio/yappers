@@ -21,6 +21,7 @@ import {
   dmCallHoldsSlot,
   dmCallLengthSeconds,
   dmCallLineModel,
+  dmCallNeedsPermission,
   dmCallRing,
   dmCallSpeakingKey,
   dmCallStage,
@@ -122,6 +123,21 @@ describe("the stage of a call (every phase of the state machine)", () => {
     expect(dmCallHasControls(state())).toBe(true);
     expect(dmCallHasControls(ringing)).toBe(false);
     expect(dmCallHasControls(IDLE_DM_CALL_STATE)).toBe(false);
+  });
+
+  it("asks the permission step only for a native answer that is still waiting", () => {
+    const waiting = state({
+      call: call({ direction: "incoming", phase: "connecting" }),
+      permissionPending: true,
+    });
+    expect(dmCallNeedsPermission(waiting)).toBe(true);
+    expect(dmCallNeedsPermission({ ...waiting, permissionPending: false })).toBe(false);
+    expect(dmCallNeedsPermission({ ...waiting, call: null })).toBe(false);
+    expect(dmCallNeedsPermission({
+      ...waiting,
+      call: call({ direction: "incoming", phase: "ringing" }),
+    })).toBe(false);
+    expect(dmCallNeedsPermission(IDLE_DM_CALL_STATE)).toBe(false);
   });
 });
 
