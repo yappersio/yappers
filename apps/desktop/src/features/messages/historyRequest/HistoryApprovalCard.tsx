@@ -8,6 +8,7 @@ import type { DmHistoryShareIncoming } from "../../../bridge/dmHistoryShareBridg
 import { useI18n } from "../../../i18n/I18nProvider";
 import { HubButton } from "../../../shared/ui/primitive/HubButton";
 import { useConfirm } from "../../../shared/ui/overlay/useConfirm";
+import { useChatLockHides } from "../../chatLock/chatLockStore";
 import { approvalState, rangeText } from "./model";
 import { useHistoryShare, useHistoryShareStore, quietly } from "./store";
 
@@ -22,12 +23,14 @@ export function HistoryApprovalCard({
 }) {
   const { messages, localeTag } = useI18n();
   const text = messages.messages.historyShare;
+  // #173: a locked chat's approval waits for its open Locked chats session.
+  const locked = useChatLockHides(`dm:${peerAccountId}`);
   const state = useHistoryShare(accountId, peerAccountId);
   const store = useHistoryShareStore();
   const confirm = useConfirm();
   const [busy, setBusy] = useState(false);
   const incoming = state?.incoming ?? null;
-  if (incoming === null) return null;
+  if (locked || incoming === null) return null;
   const step = approvalState(incoming);
   if (step === "stopped") return null;
 

@@ -6,6 +6,7 @@ import { useState } from "react";
 
 import { useI18n } from "../../../i18n/I18nProvider";
 import { HubButton } from "../../../shared/ui/primitive/HubButton";
+import { useChatLockHides } from "../../chatLock/chatLockStore";
 import { useHistoryShare } from "./store";
 import { useHistoryRequestUi } from "./ui";
 
@@ -43,9 +44,11 @@ export function HistoryRestoreHint({
   // A later restore has a new mark and offers the hint again.
   const key = `${DISMISSED_PREFIX}${accountId}:${peerAccountId}:${restoredAtMs ?? 0}`;
   const [dismissed, setDismissed] = useState(() => readDismissed(key));
+  // #173: a locked chat's hint waits for its open Locked chats session.
+  const locked = useChatLockHides(`dm:${peerAccountId}`);
   const state = useHistoryShare(accountId, peerAccountId);
   const show = useHistoryRequestUi((store) => store.show);
-  if (restoredAtMs === null || dismissed) return null;
+  if (locked || restoredAtMs === null || dismissed) return null;
   if (state?.outgoing !== null && state?.outgoing !== undefined) return null;
   // A friend's own pending ask already has the card's full attention.
   if (

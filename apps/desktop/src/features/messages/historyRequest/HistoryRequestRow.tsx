@@ -4,6 +4,7 @@
 import { useI18n } from "../../../i18n/I18nProvider";
 import { HubButton } from "../../../shared/ui/primitive/HubButton";
 import { HubInfoTip } from "../../../shared/ui/primitive/HubInfoTip";
+import { useChatLockHides } from "../../chatLock/chatLockStore";
 import { useHistoryShare } from "./store";
 import { useHistoryRequestUi } from "./ui";
 
@@ -18,8 +19,11 @@ export function HistoryRequestRow({
 }) {
   const { messages } = useI18n();
   const text = messages.messages.historyShare;
+  // #173: a locked chat shows nothing of its own while the Locked chats session is closed.
+  const locked = useChatLockHides(`dm:${peerAccountId}`);
   const state = useHistoryShare(accountId, peerAccountId);
   const show = useHistoryRequestUi((store) => store.show);
+  if (locked) return null;
   const outgoing = state?.outgoing ?? null;
   const stateText =
     outgoing?.state === "asked"

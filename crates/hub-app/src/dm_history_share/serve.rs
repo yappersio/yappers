@@ -67,6 +67,7 @@ pub struct DmHistoryShareHandler {
     identity: LocalIdentity,
     device: Arc<DeviceKeyBundle>,
     /// Test-only: close the connection after this many pages, to exercise a dropped link.
+    #[cfg(test)]
     max_pages: Option<usize>,
 }
 
@@ -76,6 +77,7 @@ impl DmHistoryShareHandler {
             app,
             identity,
             device,
+            #[cfg(test)]
             max_pages: None,
         }
     }
@@ -102,6 +104,7 @@ impl HubProtocolHandler for DmHistoryShareHandler {
             self.identity,
             &self.device,
             connection,
+            #[cfg(test)]
             self.max_pages,
         )
         .await
@@ -136,7 +139,7 @@ async fn serve(
     identity: LocalIdentity,
     device: &Arc<DeviceKeyBundle>,
     connection: HubConnection,
-    max_pages: Option<usize>,
+    #[cfg(test)] max_pages: Option<usize>,
 ) -> Result<(), DmHistoryShareServeError> {
     let peer = hub_net::AuthenticatedTransportPeer::from_connection(&connection);
     let stream = connection.accept_bi().await?;
@@ -232,6 +235,7 @@ async fn serve(
         now,
         &mut send,
         &mut recv,
+        #[cfg(test)]
         max_pages,
     )
     .await;
@@ -267,11 +271,12 @@ async fn run(
     now: u64,
     send: &mut hub_net::HubSendStream,
     recv: &mut hub_net::HubRecvStream,
-    max_pages: Option<usize>,
+    #[cfg(test)] max_pages: Option<usize>,
 ) -> Result<(), DmHistoryShareServeError> {
     let grant = &hello.grant;
     begin_serving(app, identity.account_id(), grant, now)?;
     let mut sent_done = false;
+    #[cfg(test)]
     let mut pages_sent = 0_usize;
     // Every exit the loop takes is decided here; the caller performs it after the one place
     // below that marks a finished grant served, so no exit after a done page stays `Serving`.
@@ -352,13 +357,16 @@ async fn run(
         if done {
             sent_done = true;
         }
-        pages_sent = pages_sent.saturating_add(1);
-        if !done && max_pages.is_some_and(|max| pages_sent >= max) {
-            // Test-only: drop the link mid-transfer, as a lost connection does, after the
-            // page just written reached the requester.
-            let _ = send.send_mut().finish();
-            let _ = timeout(FRAME_TIMEOUT, send.send_mut().stopped()).await;
-            break Exit::Finished;
+        #[cfg(test)]
+        {
+            pages_sent = pages_sent.saturating_add(1);
+            if !done && max_pages.is_some_and(|max| pages_sent >= max) {
+                // Test-only: drop the link mid-transfer, as a lost connection does, after the
+                // page just written reached the requester.
+                let _ = send.send_mut().finish();
+                let _ = timeout(FRAME_TIMEOUT, send.send_mut().stopped()).await;
+                break Exit::Finished;
+            }
         }
     };
     if sent_done {
