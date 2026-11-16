@@ -13,7 +13,7 @@
 import type { MessageCatalog } from "../../i18n/types";
 import { callMessages } from "../../i18n/callMessages";
 import { toast } from "../../shared/ui/overlay/toast";
-import { openAppSettings } from "../../shared/platform/appSettings";
+import { canOpenAppSettings, openAppSettings } from "../../shared/platform/appSettings";
 
 /** The permission being asked, in the order a video call asks them. */
 export type CallPermissionStep = "microphone" | "camera";
@@ -41,7 +41,10 @@ export interface CallPermissionDeps {
     title: string;
     action?: { label: string; onAction(): void };
   }): void;
-  openSettings(): void;
+  /** Opens the system page for `step`; hidden where `canOpenSettings` is false. */
+  openSettings(step: CallPermissionStep): void;
+  /** Whether this platform has a settings page for the permission; Linux has none. */
+  canOpenSettings(): boolean;
   text(): MessageCatalog;
 }
 
@@ -58,7 +61,8 @@ const productionDeps: CallPermissionDeps = {
       : media.getUserMedia(constraints);
   },
   notify: (notice) => void toast.show(notice),
-  openSettings: openAppSettings,
+  openSettings: (step) => openAppSettings(step),
+  canOpenSettings: canOpenAppSettings,
   text: callMessages,
 };
 
@@ -104,7 +108,9 @@ export async function requestCallPermissions(
     deps.notify({
       tone: "warning",
       title: text.calls.microphoneDenied,
-      action: { label: text.voice.openSettings, onAction: deps.openSettings },
+      action: deps.canOpenSettings()
+        ? { label: text.voice.openSettings, onAction: () => deps.openSettings("microphone") }
+        : undefined,
     });
     return { microphone: false, camera: false };
   }
@@ -120,7 +126,9 @@ export async function requestCallPermissions(
     deps.notify({
       tone: "warning",
       title: text.calls.cameraDeniedVoiceOnly,
-      action: { label: text.voice.openSettings, onAction: deps.openSettings },
+      action: deps.canOpenSettings()
+        ? { label: text.voice.openSettings, onAction: () => deps.openSettings("camera") }
+        : undefined,
     });
   }
   return { microphone: true, camera: camera === "granted" };

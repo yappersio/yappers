@@ -38,7 +38,7 @@ export function MobileVoiceBar() {
       action: notice === "idle" ? undefined : {
         label: settings ? messages.voice.openSettings : copy.retry, onAction: () => {
           if (current.current !== key) return;
-          if (settings) openAppSettings();
+          if (settings) openAppSettings("microphone");
           else if (notice === "route") void audio.toggle();
           else void audio.recover(() => retryScopedVoiceMedia(scopedVoiceStore));
         } } });

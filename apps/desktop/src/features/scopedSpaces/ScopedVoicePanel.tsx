@@ -514,7 +514,7 @@ export function ScopedVoicePanel({
                 data-voice-part="media-retry"
                 busy={pending === "devices"}
                 disabled={isMobileRuntime() && voice.mediaError === "unsupported"}
-                onClick={refusalNeedsSettings(voice.mediaError) ? openAppSettings : onRetryMedia}
+                onClick={refusalNeedsSettings(voice.mediaError) ? () => openAppSettings("microphone") : onRetryMedia}
               >
                 {refusalNeedsSettings(voice.mediaError) ? text.openSettings : text.retryMedia}
               </HubButton>

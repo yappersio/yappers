@@ -213,7 +213,7 @@ describe("DmCallPanel", () => {
   });
 
   it("keeps a refused native answer connected muted with the short notice and Open settings", () => {
-    const html = panel("in_call", { permissionDenied: true, muted: true });
+    const html = panel("in_call", { permissionDenied: true, muted: true, settingsAvailable: true });
     expect(textContent(byRole(html, "status") ?? parseMarkup(""))).toContain(
       "In call with Aiko Tanaka",
     );
@@ -222,6 +222,8 @@ describe("DmCallPanel", () => {
       "Microphone access is needed for calls",
     );
     expect(byRole(html, "button", "Open Settings")).not.toBeNull();
+    const noPage = panel("in_call", { permissionDenied: true, settingsAvailable: false });
+    expect(byRole(noPage, "button", "Open Settings")).toBeNull();
   });
 
   it("shows push-to-talk's key and whether it transmits", () => {

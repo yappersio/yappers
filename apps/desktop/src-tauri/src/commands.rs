@@ -2314,8 +2314,43 @@ mod tests {
                 "notification:default",
                 {
                     "identifier": "opener:allow-open-url",
-                    "allow": [{ "url": "http://*" }, { "url": "https://*" }]
+                    "allow": [
+                        { "url": "http://*" },
+                        { "url": "https://*" },
+                        // The desktop "Open settings" pages for a refused microphone and camera.
+                        { "url": "ms-settings:privacy-microphone" },
+                        { "url": "ms-settings:privacy-webcam" },
+                        {
+                            "url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+                        },
+                        {
+                            "url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"
+                        }
+                    ]
                 }
+            ])
+        );
+    }
+
+    #[test]
+    fn the_opener_allow_list_holds_only_web_links_and_the_fixed_privacy_pages() {
+        let capability: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/main.json")).unwrap();
+        let opener = capability["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["identifier"] == "opener:allow-open-url")
+            .expect("the opener permission is listed");
+        assert_eq!(
+            opener["allow"],
+            serde_json::json!([
+                { "url": "http://*" },
+                { "url": "https://*" },
+                { "url": "ms-settings:privacy-microphone" },
+                { "url": "ms-settings:privacy-webcam" },
+                { "url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone" },
+                { "url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera" }
             ])
         );
     }

@@ -33,7 +33,7 @@ import {
 } from "./dmCallModel";
 import { usePeerName } from "./dmCallPeer";
 import { dmCallStore, useDmCallStore, type DmCallCommand } from "./dmCallStore";
-import { openAppSettings, refusalNeedsSettings } from "../../../shared/platform/appSettings";
+import { canOpenAppSettings, openAppSettings, refusalNeedsSettings } from "../../../shared/platform/appSettings";
 import type { CallPermissionStep } from "../../calls/callPermissions";
 
 /**
@@ -88,6 +88,7 @@ function ConnectedDmCallPanel({
       mediaError={mediaError}
       permissionDenied={permissionDenied}
       allow={allow}
+      settingsAvailable={canOpenAppSettings()}
       pending={pending}
       pushToTalk={pushToTalk}
       transmitHeld={transmitHeld}
@@ -132,6 +133,7 @@ export function DmCallPanel({
   mediaError,
   permissionDenied = false,
   allow = null,
+  settingsAvailable = true,
   pending,
   pushToTalk,
   transmitHeld,
@@ -157,6 +159,8 @@ export function DmCallPanel({
   permissionDenied?: boolean;
   /** The OS permission the native answer is asking for now, if any (#187). */
   allow?: CallPermissionStep | null;
+  /** Whether the platform has a Settings page for the refused permission (false on Linux). */
+  settingsAvailable?: boolean;
   pending: DmCallCommand | null;
   pushToTalk: boolean;
   transmitHeld: boolean;
@@ -267,17 +271,17 @@ export function DmCallPanel({
                 variant="link"
                 size="xs"
                 data-voice-part="media-retry"
-                onClick={refusalNeedsSettings(mediaError) ? openAppSettings : onRetryMedia}
+                onClick={refusalNeedsSettings(mediaError) ? () => openAppSettings("microphone") : onRetryMedia}
               >
                 {refusalNeedsSettings(mediaError) ? voice.openSettings : voice.retryMedia}
               </HubButton>
             )}
-            {permissionDenied && (
+            {permissionDenied && settingsAvailable && (
               <HubButton
                 variant="link"
                 size="xs"
                 data-voice-part="permission-settings"
-                onClick={openAppSettings}
+                onClick={() => openAppSettings("microphone")}
               >
                 {voice.openSettings}
               </HubButton>

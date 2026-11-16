@@ -20,14 +20,18 @@ function denied(name: string): Error {
   return Object.assign(new Error("Permission denied"), { name });
 }
 
-function fixture(answer: (constraints: MediaStreamConstraints) => Promise<MediaStream>) {
+function fixture(
+  answer: (constraints: MediaStreamConstraints) => Promise<MediaStream>,
+  settingsAvailable = true,
+) {
   const stopped: string[] = [];
   const notices: { title: string; action?: { label: string; onAction(): void } }[] = [];
-  let settingsOpened = 0;
+  const settingsOpened: string[] = [];
   const deps: CallPermissionDeps = {
     getUserMedia: answer,
     notify: (notice) => notices.push(notice),
-    openSettings: () => { settingsOpened += 1; },
+    openSettings: (step) => { settingsOpened.push(step); },
+    canOpenSettings: () => settingsAvailable,
     text: () => enCatalog as MessageCatalog,
   };
   const steps: (CallPermissionStep | null)[] = [];
@@ -74,7 +78,16 @@ describe("requestCallPermissions", () => {
     expect(f.notices[0]!.title).toBe(enCatalog.calls.microphoneDenied);
     expect(f.notices[0]!.action?.label).toBe(enCatalog.voice.openSettings);
     f.notices[0]!.action?.onAction();
-    expect(f.settingsOpened()).toBe(1);
+    expect(f.settingsOpened()).toEqual(["microphone"]);
+  });
+
+  it("hides Open settings where the platform has no page", async () => {
+    const f = fixture(async () => { throw denied("NotAllowedError"); }, false);
+
+    await f.run(false);
+
+    expect(f.notices[0]!.title).toBe(enCatalog.calls.microphoneDenied);
+    expect(f.notices[0]!.action).toBeUndefined();
   });
 
   it("keeps the microphone and says the call is voice only when the camera is refused", async () => {
@@ -90,6 +103,8 @@ describe("requestCallPermissions", () => {
     expect(outcome).toEqual({ microphone: true, camera: false });
     expect(f.steps).toEqual(["microphone", "camera", null]);
     expect(f.notices[0]!.title).toBe(enCatalog.calls.cameraDeniedVoiceOnly);
+    f.notices[0]!.action?.onAction();
+    expect(f.settingsOpened()).toEqual(["camera"]);
   });
 
   it("does not call a missing media API a refusal", async () => {
