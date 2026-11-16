@@ -2,6 +2,7 @@
 // methods name crate-private types; only the harness sees them, through `Serialize`.
 #![cfg_attr(feature = "swarm-hooks", allow(private_interfaces))]
 mod account_backup_commands;
+mod account_host;
 pub mod account_slots;
 #[cfg(target_os = "android")]
 mod android_audio;
@@ -437,6 +438,7 @@ pub fn run() {
             let _ = startup_recovery::PHASE_APP.set(app.handle().clone());
             let startup = startup_recovery::DesktopStartup::new(startup_data_dir, resource_dir);
             app.manage(startup);
+            app.manage(account_host::AccountHost::new());
             #[cfg(target_os = "ios")]
             {
                 install_ios_native_bridge(app);
@@ -962,17 +964,17 @@ fn spawn_startup_open(app: tauri::AppHandle) {
                 .then(startup_notice_commands::StartupStoreNotice::ios_backup_exclusion_failed),
         ));
         if let Ok(state) = opened {
+            let state = app.state::<account_host::AccountHost>().install(state);
             #[cfg(all(feature = "runtime-e2e", feature = "swarm-hooks"))]
             runtime_e2e::install_synthetic_voice(&state);
-            app.manage(state);
             // T2: the OS keystore check runs after the state is managed, with its own deadline;
             // only a start whose vault is known good runs the services (Retry starts them later).
-            let checked = startup
-                .check_device_vault(&app.state::<state::DesktopState>())
-                .await;
+            let checked = startup.check_device_vault(&state).await;
             if checked.is_none() {
                 startup.start_services_once(&app);
             }
+        } else {
+            app.state::<account_host::AccountHost>().fail();
         }
         // Failure is retained too: the same Retry/Start-fresh screen handles it.
         startup.initial_open_done.send_replace(true);
@@ -1067,8 +1069,7 @@ fn start_services(app: &AppHandle) {
     ios_push::ready();
     #[cfg(target_os = "ios")]
     ios_callkit::start(app);
-    app.state::<state::DesktopState>()
-        .start_push_registration(app.clone());
+    account_host::required(app).start_push_registration(app.clone());
     invalidation::spawn(app.clone());
     scoped_voice_commands::spawn_events(app.clone());
     dm_call_commands::spawn_events(app.clone());

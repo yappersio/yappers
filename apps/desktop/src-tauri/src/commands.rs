@@ -1,3 +1,4 @@
+use crate::account_host::Active;
 use crate::invalidation::InvalidationScope;
 use serde::{Deserialize, Serialize};
 use std::{future::Future, pin::Pin};
@@ -390,20 +391,17 @@ pub async fn get_app_snapshot(app: AppHandle) -> Result<AppSnapshot, CommandErro
 }
 
 /// The two initial reads (snapshot and lock status) must not race the background open.
-pub(crate) async fn opened_state(app: &AppHandle) -> Result<State<'_, DesktopState>, CommandError> {
+pub(crate) async fn opened_state(app: &AppHandle) -> Result<Active, CommandError> {
     if let Some(startup) = app.try_state::<crate::startup_recovery::DesktopStartup>() {
         startup.wait_for_open().await;
     }
-    app.try_state::<DesktopState>().ok_or_else(|| {
-        CommandError::from_code(
-            app.try_state::<crate::startup_recovery::DesktopStartup>()
-                .and_then(|startup| startup.failure())
-                .map_or(
-                    "store_unavailable",
-                    crate::state::DesktopStartupFailure::code,
-                ),
-        )
-    })
+    app.state::<crate::account_host::AccountHost>()
+        .active()
+        .ok_or_else(|| {
+            CommandError::from_code(crate::account_host::failure_code(
+                app.try_state::<crate::startup_recovery::DesktopStartup>(),
+            ))
+        })
 }
 
 #[derive(Debug, serde::Serialize, PartialEq, Eq)]

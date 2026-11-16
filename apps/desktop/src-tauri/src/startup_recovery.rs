@@ -222,7 +222,7 @@ pub async fn retry_startup_open(app: AppHandle) -> Result<(), StartupCommandErro
     let startup = managed_startup(&app)?;
     startup.wait_for_open().await;
     let _busy = startup.busy.lock().await;
-    if let Some(state) = app.try_state::<DesktopState>() {
+    if let Some(state) = crate::account_host::current(&app) {
         // T2: the vault check ran after the state was managed; Retry runs it again.
         if let Some(failure) = startup.check_device_vault(&state).await {
             return Err(StartupCommandError::new(failure.code()));
@@ -230,11 +230,15 @@ pub async fn retry_startup_open(app: AppHandle) -> Result<(), StartupCommandErro
         startup.start_services_once(&app);
         return Ok(());
     }
-    let state = startup
-        .open()
-        .await
-        .map_err(|failure| StartupCommandError::new(failure.code()))?;
-    app.manage(state);
+    let state = match startup.open().await {
+        Ok(state) => state,
+        Err(failure) => {
+            app.state::<crate::account_host::AccountHost>().fail();
+            return Err(StartupCommandError::new(failure.code()));
+        }
+    };
+    app.state::<crate::account_host::AccountHost>()
+        .install(state);
     startup.start_services_once(&app);
     tracing::info!("desktop state opened on retry");
     Ok(())
@@ -257,7 +261,7 @@ pub async fn recover_data_and_restart(app: AppHandle) -> Result<(), StartupComma
 async fn move_and_restart(app: AppHandle, recover: bool) -> Result<(), StartupCommandError> {
     let startup = managed_startup(&app)?;
     let _busy = startup.busy.lock().await;
-    let managed = app.try_state::<DesktopState>().is_some();
+    let managed = crate::account_host::current(&app).is_some();
     let allowed = if recover {
         recover_data_allowed(managed, startup.failure())
     } else {
@@ -289,8 +293,7 @@ async fn move_and_restart(app: AppHandle, recover: bool) -> Result<(), StartupCo
 #[tauri::command]
 pub async fn reset_revoked_device(app: AppHandle) -> Result<(), StartupCommandError> {
     let startup = managed_startup(&app)?;
-    let state = app
-        .try_state::<DesktopState>()
+    let state = crate::account_host::current(&app)
         .ok_or(StartupCommandError::new("device_reset_unavailable"))?;
     let _busy = startup.busy.lock().await;
     state
