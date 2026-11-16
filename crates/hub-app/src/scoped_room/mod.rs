@@ -238,6 +238,7 @@ mod member_profiles_tests;
 // of a message naming them, and the fetch they start.
 mod mention_notice;
 mod sibling_wake;
+mod space_wake;
 // ADR 0055 plan slice B1a: phase timers the measurement reads, and the bot
 // swarm's CPU by path (`crate::swarm_hooks::cpu_paths`); its session event
 // counters serve the scale lab too.

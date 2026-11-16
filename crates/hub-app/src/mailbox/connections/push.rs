@@ -6,8 +6,8 @@ use hub_core::{
     mailbox::{
         copy::Wake,
         ids::SlotId,
-        replies::PushWakeReply,
-        requests::{PushSet, SiblingWake},
+        replies::{GrantBatchReply, PushWakeReply},
+        requests::{GrantBatch, PushSet, SiblingWake},
     },
 };
 
@@ -37,6 +37,17 @@ impl SlotConnection {
             )
             .await
     }
+    /// Publishes exact grant decisions under this authenticated slot's own budget.
+    pub(crate) async fn set_grants(
+        &self,
+        opportunity: &mut FetchOpportunity,
+        id: [u8; 16],
+        grants: GrantBatch,
+    ) -> Result<GrantBatchReply, FetchError> {
+        self.recheck(opportunity).await?;
+        opportunity.publish_grants(&self.reader, id, &grants).await
+    }
+
     /// Requests a content-free hint for exact root-approved sibling slots only.
     pub(crate) async fn wake_siblings(
         &self,

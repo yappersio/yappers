@@ -1115,6 +1115,11 @@ enum SessionRequestCommand {
     },
     /// The caller waiting on the member invite of `nonce` gave up.
     CancelMemberInvite { nonce: [u8; 16] },
+    /// #170: send one sealed Space wake registration to this session's peer.
+    SpaceWake {
+        registration: hub_core::space_wake::SealedSpaceWakeRegistration,
+        reply: oneshot::Sender<bool>,
+    },
 }
 
 /// A cheap, cloneable capability to send an attachment-permit request into
@@ -1553,6 +1558,41 @@ impl ScopedSyncHandle {
         MemberInviteRequester {
             commands: self.permit_requests.clone(),
         }
+    }
+
+    /// #170: a cheap, cloneable [`SpaceWakeSender`] onto this exact session.
+    pub(super) fn space_wake_sender(&self) -> SpaceWakeSender {
+        SpaceWakeSender {
+            commands: self.permit_requests.clone(),
+        }
+    }
+}
+
+/// #170: sends one sealed Space wake registration into this exact session's
+/// writer queue; the answer reports whether the writer took it.
+#[derive(Clone)]
+pub(super) struct SpaceWakeSender {
+    commands: mpsc::Sender<SessionRequestCommand>,
+}
+
+impl SpaceWakeSender {
+    pub(super) async fn send(
+        &self,
+        registration: hub_core::space_wake::SealedSpaceWakeRegistration,
+    ) -> bool {
+        let (reply, reply_rx) = oneshot::channel();
+        if self
+            .commands
+            .send(SessionRequestCommand::SpaceWake {
+                registration,
+                reply,
+            })
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        reply_rx.await.unwrap_or(false)
     }
 }
 
@@ -2595,6 +2635,19 @@ async fn run_scoped_sync_loop_body(
                         pending_member_invite = None;
                     }
                 }
+                Some(SessionRequestCommand::SpaceWake {
+                    registration,
+                    reply,
+                }) => {
+                    if reply.is_closed() {
+                        continue;
+                    }
+                    let frame = RoomScopedFrame {
+                        version: WireVersion::new(),
+                        kind: RoomScopedFrameKind::WakeRegister { registration },
+                    };
+                    let _ = reply.send(queue.enqueue_required(frame).unwrap_or(false));
+                }
                 // Every sender this session's handle was ever cloned into
                 // (`ScopedSyncHandle`/`AttachmentPermitRequester`) has been
                 // dropped: nothing will ever ask this session for a permit
@@ -3284,6 +3337,20 @@ async fn handle_inbound_frame(
         | RoomScopedFrameKind::JoinAlreadyMember => Err(ScopedSyncError::Protocol(
             "frame kind is not served by the S11b1 sync loop",
         )),
+        // #170: the waker-side storage lands in round 2. Until then this
+        // build answers a Space wake registration exactly as a build that
+        // does not know the kind, so the member keeps no false success.
+        RoomScopedFrameKind::WakeRegister { .. } => {
+            let answer = RoomScopedFrame {
+                version: WireVersion::new(),
+                kind: RoomScopedFrameKind::Unsupported { kind: 67 },
+            };
+            let _queued = queue.enqueue_required(answer)?;
+            Ok(LoopControl::Continue)
+        }
+        // The answer to a registration this build sent; the member side
+        // records what it needs before sending, so an unread answer is harmless.
+        RoomScopedFrameKind::WakeRegistered { .. } => Ok(LoopControl::Continue),
         // P-FORWARD-COMPAT D6: a frame this build does not know is answered
         // `Unsupported`, as HTTP answers 501, and the session goes on. The
         // reader cannot tell a request from a notice it does not know, so a

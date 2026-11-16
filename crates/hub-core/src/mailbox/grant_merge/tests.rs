@@ -211,7 +211,7 @@ fn duplicate_input_and_unknown_critical_container_never_choose_a_permission() {
 #[test]
 fn unknown_update_is_retained_without_reinterpreting_a_known_grant() {
     let mut unknown = update(1, 1, 0, false).as_bytes().to_vec();
-    unknown[0] = 2;
+    unknown[0] = 3;
     let unknown = CanonicalBytes::from_bytes_preserving_unknown(unknown).unwrap();
     let current = state(vec![]);
     let merged =

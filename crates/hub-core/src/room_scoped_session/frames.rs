@@ -480,6 +480,20 @@ pub enum RoomScopedFrameKind {
         cursor: Option<RoomScopedReactionCursor>,
         ext: OpaqueExtensions,
     },
+    /// #170: one member device's sealed Space push registration, addressed to
+    /// this session's waker device. The waker opens it with its device key,
+    /// verifies the member device's signature, and stores one row; nothing in
+    /// the frame proves either until it does.
+    WakeRegister {
+        registration: crate::space_wake::SealedSpaceWakeRegistration,
+    },
+    /// The waker's answer to one `WakeRegister`: the member revision the waker
+    /// compared and whether it stored, found its row newer or refused it.
+    WakeRegistered {
+        room: RoomId,
+        revision: u32,
+        state: crate::space_wake::SpaceWakeRegisteredState,
+    },
     /// A tag this build does not know. Only decoding produces it, and the
     /// codec reports such a frame as `CanonicalWireError::Unknown` without
     /// reading past the tag, so no decoded frame carries it and no build
@@ -1160,6 +1174,19 @@ impl RoomScopedFrameKind {
             } => {
                 validate_gossip_topic(topic)?;
                 validate_reaction_targets(targets.as_slice(), cursor.as_ref())
+            }
+            Self::WakeRegister { registration } => registration
+                .validate_shape()
+                .map_err(|_| RoomScopedSessionShapeError::InvalidSelector),
+            Self::WakeRegistered {
+                room,
+                revision,
+                state,
+            } => {
+                if all_zero(room.as_bytes()) || *revision == 0 || !state.is_known() {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
+                }
+                Ok(())
             }
             Self::Unknown { tag } => Err(RoomScopedSessionShapeError::UnknownFrameKind(*tag)),
         }

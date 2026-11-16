@@ -1752,6 +1752,23 @@ impl ScopedSpacePresence {
         result
     }
 
+    /// The online devices that announced the mirror hint in `room_id`.
+    pub(super) fn mirrored_devices(
+        &self,
+        room_id: RoomId,
+        now_ms: u64,
+    ) -> BTreeSet<(AccountId, DeviceId)> {
+        let book = self.state();
+        let Some(room) = book.rooms.get(&room_id) else {
+            return BTreeSet::new();
+        };
+        room.held
+            .iter()
+            .filter(|(_, held)| held.mirror(now_ms))
+            .map(|((account, device), _)| (*account, *device))
+            .collect()
+    }
+
     /// [`Self::mirrored_accounts`] among `accounts` alone: one bounded range of
     /// each account's devices, never a walk of every held presence.
     pub(super) fn mirrored_among(

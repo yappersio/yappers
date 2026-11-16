@@ -198,6 +198,11 @@ pub use room_scoped_room_origin::{
     MAX_ROOM_SCOPED_ROOM_ORIGINS, RoomScopedRoomOrigin, RoomScopedRoomOriginError,
     RoomScopedRoomOriginRecord,
 };
+mod space_wake;
+pub use space_wake::{
+    MAX_SPACE_WAKE_MEMBERS, SpaceWakeChannelChoice, SpaceWakeMemberRecord,
+    SpaceWakeRegistrationRecord, SpaceWakeStoreError, SpaceWakeWakerRecord,
+};
 mod physical_blobs;
 mod pins;
 mod profile_cache;

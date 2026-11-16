@@ -172,6 +172,9 @@ frame_kinds! {
     64 => ReportReceipt { topic, reports, ext },
     65 => ReportExchange { topic, offers, want, ext },
     66 => AuthorityHeads { heads, ext },
+    // #170: the member's sealed Space push registration and the waker's answer.
+    67 => WakeRegister { registration },
+    68 => WakeRegistered { room, revision, state },
 }
 
 #[cfg(test)]
@@ -186,6 +189,31 @@ mod tests {
                 postcard::from_bytes::<RoomScopedFrameKind>(&bytes).unwrap(),
                 RoomScopedFrameKind::Unknown { tag },
                 "tag {tag} must stay retired"
+            );
+        }
+    }
+
+    #[test]
+    fn wake_registration_tags_round_trip() {
+        let register = RoomScopedFrameKind::WakeRegister {
+            registration: crate::space_wake::SealedSpaceWakeRegistration {
+                version: crate::wire::WireVersion::new(),
+                hpke_enc: [1; 32],
+                ciphertext: crate::bounded::BoundedBytes::new(vec![2; 96]).unwrap(),
+                signature: crate::wire::Ed25519Signature::from_bytes([3; 64]),
+                ext: Default::default(),
+            },
+        };
+        let registered = RoomScopedFrameKind::WakeRegistered {
+            room: crate::ids::RoomId::from_bytes([4; 32]),
+            revision: 5,
+            state: crate::space_wake::SpaceWakeRegisteredState::STORED,
+        };
+        for kind in [register, registered] {
+            let bytes = postcard::to_allocvec(&kind).unwrap();
+            assert_eq!(
+                postcard::from_bytes::<RoomScopedFrameKind>(&bytes).unwrap(),
+                kind
             );
         }
     }

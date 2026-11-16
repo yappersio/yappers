@@ -268,6 +268,8 @@ pub struct AccountNetworkRuntime {
     /// #37: keeps the message clock's server offset; stops with the network.
     _message_clock: crate::message_clock::MessageClockTask,
     sibling_wake: crate::sibling_wake::SiblingWakeRuntime,
+    /// #170: the member side keeps its WAKE grants and Space registrations current.
+    space_wake: crate::push_registration::SpaceWakeMemberRuntime,
     relay_status: Option<RelayStatusPublisher>,
     /// The relay choice every status of this runtime is published with.
     relays: RelayChoice,
@@ -576,8 +578,22 @@ impl AccountNetworkRuntime {
             },
             ScopedRoomSessionClient::clone(&backgrounds.scoped_room_sessions),
         );
+        let space_wake = crate::push_registration::SpaceWakeMemberRuntime::spawn(
+            crate::push_registration::PushNetwork {
+                app: Arc::clone(&app),
+                endpoint: server.endpoint().clone(),
+                device: server.signing_device(),
+                account_id: server.identity().account_id(),
+                poll: backgrounds
+                    .mailbox_poll
+                    .as_ref()
+                    .map(MailboxPollRuntime::push_handle),
+            },
+            ScopedRoomSessionClient::clone(&backgrounds.scoped_room_sessions),
+        );
         Ok(Self {
             sibling_wake,
+            space_wake,
             app,
             mode,
             authority_manifest_id: backgrounds.authority_manifest_id,
@@ -1500,6 +1516,7 @@ impl AccountNetworkRuntime {
         let Self {
             app,
             sibling_wake,
+            space_wake,
             _message_clock: message_clock,
             route_reconcile,
             delivery_retry,
@@ -1528,6 +1545,7 @@ impl AccountNetworkRuntime {
         // Aborting on Drop only schedules cancellation. Join endpoint-owning tasks before
         // closing the router so a restart cannot race their retained UDP sockets.
         sibling_wake.shutdown().await;
+        space_wake.shutdown().await;
         message_clock.shutdown().await;
         drop(route_reconcile);
         let mut first_failed = ChildShutdowns::default();

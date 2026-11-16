@@ -129,7 +129,7 @@ mod tests {
     #[test]
     fn unsupported_names_the_outer_kind_and_session_can_continue() {
         for input in [
-            frame(FrameKind::from_code(0x13).unwrap(), vec![]),
+            frame(FrameKind::from_code(0x14).unwrap(), vec![]),
             frame(FrameKind::PENDING, vec![0, 1, 3, 3, 1, 9]),
         ] {
             let encoded = encode_wire_frame(&input).unwrap();

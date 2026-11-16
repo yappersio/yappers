@@ -54,6 +54,7 @@ pub mod seed;
 pub mod short_code;
 pub mod signing;
 pub mod space_avatar;
+pub mod space_wake;
 pub mod vault;
 pub mod voice_link;
 pub mod work;
