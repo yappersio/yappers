@@ -898,6 +898,7 @@ impl Book {
                     max_ops: selected.max_ops,
                     ext: RoomScopedHistoryExt {
                         request_nonce: Some(selected.nonce),
+                        order: Some(2),
                         ..Default::default()
                     },
                 }),
@@ -987,6 +988,7 @@ impl Book {
                 max_ops: selected.max_ops,
                 ext: RoomScopedHistoryExt {
                     request_nonce: Some(nonce),
+                    order: Some(2),
                     ..Default::default()
                 },
             }),

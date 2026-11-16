@@ -62,8 +62,8 @@ impl Store {
     ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
         if context.room != batch.room_id
             || context.required_operations.len() > 64
-            || context.seeds.len() > 8
-            || seed_tokens.len() > 8
+            || context.seeds.len() > hub_core::limits::ROOM_SCOPED_SESSION_HISTORY_PAGE_FLOORS
+            || seed_tokens.len() > hub_core::limits::ROOM_SCOPED_SESSION_HISTORY_PAGE_FLOORS
         {
             return Err(RoomScopedAdmissionError::InvalidHistoryContext);
         }
@@ -128,8 +128,9 @@ impl Store {
                 *entry = token;
             }
         }
-        // A page continues at most one chain and seeds at most eight more.
-        if minimum.len() > 9 {
+        // A page continues at most one chain and seeds at most
+        // `ROOM_SCOPED_SESSION_HISTORY_PAGE_FLOORS` more (W5).
+        if minimum.len() > hub_core::limits::ROOM_SCOPED_SESSION_HISTORY_PAGE_FLOORS + 1 {
             return Err(RoomScopedAdmissionError::InvalidHistoryContext);
         }
         // Each seed's signed operation, matched to its claim.

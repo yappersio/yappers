@@ -3404,6 +3404,7 @@ async fn history_pulls_are_served_within_a_per_session_budget() {
         max_ops: 32,
         ext: hub_core::room_scoped_session::RoomScopedHistoryExt {
             request_nonce: Some([0x75; 16]),
+            order: Some(2),
             ..Default::default()
         },
     };
@@ -3520,6 +3521,7 @@ async fn history_pull_serves_seeded_runs_replays_exactly_and_preserves_read_gate
         max_ops: 2,
         ext: hub_core::room_scoped_session::RoomScopedHistoryExt {
             request_nonce: Some([0x71; 16]),
+            order: Some(2),
             ..Default::default()
         },
     };
@@ -4436,6 +4438,7 @@ async fn history_pages_go_on_past_eight_chains_and_seed_each_chain_once() {
         max_ops: 32,
         ext: hub_core::room_scoped_session::RoomScopedHistoryExt {
             request_nonce: Some([0x74; 16]),
+            order: Some(2),
             ..Default::default()
         },
     };
