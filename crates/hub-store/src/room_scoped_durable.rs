@@ -206,6 +206,13 @@ impl Store {
     /// operation absent by design ([`crate::room_scoped_held_from`]), which
     /// is a leaf missing from the result: a disk-backed, cycle-detecting
     /// traversal ([`scratch::traverse`]) with point lookups against this table.
+    ///
+    /// `work_limit` is the most operations the closure may hold, refused past
+    /// it with [`RoomScopedDurableStoreError::WorkLimit`]. The walk's own steps
+    /// -- an enter per edge, a revisit included, and an exit per node -- are
+    /// bounded in proportion ([`CLOSURE_STEPS_PER_OPERATION`] per operation,
+    /// two per head), so a closure of `work_limit` operations is never refused
+    /// for its edges.
     pub fn room_scoped_durable_closure(
         &self,
         scope_id: RoomScopeId,
@@ -228,13 +235,23 @@ impl Store {
 
         let mut results: BTreeMap<RoomOperationId, SignedRoomScopedOperation> = BTreeMap::new();
         let mut optional: BTreeSet<RoomOperationId> = BTreeSet::new();
+        let step_limit = work_limit
+            .saturating_mul(CLOSURE_STEPS_PER_OPERATION)
+            .saturating_add(
+                u64::try_from(roots.len())
+                    .unwrap_or(u64::MAX)
+                    .saturating_mul(2),
+            );
         scratch::traverse(
             &scratch_database,
             &roots,
-            work_limit,
+            step_limit,
             |operation_id| -> Result<Vec<RoomOperationId>, RoomScopedDurableStoreError> {
                 if stop.contains(&operation_id) {
                     return Ok(Vec::new());
+                }
+                if u64::try_from(results.len()).unwrap_or(u64::MAX) >= work_limit {
+                    return Err(RoomScopedDurableStoreError::WorkLimit);
                 }
                 let table = read.open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)?;
                 let key = operation_key(scope_id, operation_id);
@@ -266,6 +283,13 @@ impl Store {
         Ok(results)
     }
 }
+
+/// The most walk steps one closure operation can cost: each edge it can have
+/// (its causal parents and its previous operation) is entered once, and what
+/// it reaches -- the next operation, or a leaf outside the closure -- is
+/// exited once.
+const CLOSURE_STEPS_PER_OPERATION: u64 =
+    2 * (hub_core::limits::ROOM_OPERATION_CAUSAL_PARENTS as u64 + 1);
 
 /// One scope's durable operations as of one read transaction
 /// ([`Store::room_scoped_durable_scope_reader`]).
