@@ -56,6 +56,8 @@ pub enum SeedDecoder {
     BlockInterval,
     /// A friend's last known display name.
     ContactName,
+    /// An ignore a restored backup carried (BKP-03).
+    RestoredIgnore,
     /// A mailbox reply ticket.
     MailboxTicket,
     /// A Space's origin hint.
@@ -234,6 +236,14 @@ pub const SEED_TABLES: &[SeedTable] = &[
         crate::schema::CONTACT_LAST_KNOWN_NAMES,
         FRIENDS,
         SeedDecoder::ContactName,
+        SMALL_ROWS,
+        SMALL_BYTES
+    ),
+    bytes_seed!(
+        "restored_ignores",
+        crate::schema::RESTORED_IGNORES,
+        FRIENDS,
+        SeedDecoder::RestoredIgnore,
         SMALL_ROWS,
         SMALL_BYTES
     ),

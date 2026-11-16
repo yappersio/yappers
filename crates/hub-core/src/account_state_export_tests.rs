@@ -137,6 +137,68 @@ fn friends_last_known_names_round_trip_and_are_bounded() {
     }
 }
 
+/// BKP-03: ignores and the owner's own buddy statements round-trip in the extension region;
+/// an ignore without its IGNORED contact, an unsorted list, or a statement another account
+/// made is refused.
+#[test]
+fn ignores_and_own_buddy_statements_round_trip_and_are_checked() {
+    use crate::account_backup_buddy::{BackupTrustUnsigned, SignedBackupTrust};
+    let peer = |byte: u8| AccountId::from_bytes([byte; 32]);
+    let ignored = |byte: u8| ExportContact {
+        peer_account: peer(byte),
+        state: crate::wire::ContactState::IGNORED,
+        request_id: None,
+    };
+    let ignore = |byte: u8| ExportIgnore {
+        account_id: peer(byte),
+        ignored_at_ms: 1_700_000_000_000,
+    };
+    let trust = |grantor: AccountId, grantee: u8| SignedBackupTrust {
+        version: WireVersion::new(),
+        unsigned: BackupTrustUnsigned {
+            version: WireVersion::new(),
+            grantor,
+            grantee: peer(grantee),
+            sequence: 7,
+            granted: true,
+            ext: OpaqueExtensions::default(),
+        },
+        root_signature: crate::wire::Ed25519Signature::from_bytes([9; 64]),
+    };
+    let mut snapshot = empty();
+    let owner = snapshot.owner;
+    snapshot.contacts = BoundedVec::new(vec![ignored(2), ignored(3)]).unwrap();
+    snapshot.ext.ignores = Some(BoundedVec::new(vec![ignore(2), ignore(3)]).unwrap());
+    snapshot.ext.buddy_trust =
+        Some(BoundedVec::new(vec![trust(owner, 4), trust(owner, 5)]).unwrap());
+    let bytes = encode_canonical_body(&snapshot).unwrap();
+    assert_eq!(
+        decode_canonical_body::<AccountStateExport>(&bytes).unwrap(),
+        snapshot
+    );
+
+    let refused = |edit: &dyn Fn(&mut AccountStateExport)| {
+        let mut snapshot = snapshot.clone();
+        edit(&mut snapshot);
+        assert!(encode_canonical_body(&snapshot).is_err());
+    };
+    refused(&|s| s.ext.ignores = Some(BoundedVec::new(vec![ignore(3), ignore(2)]).unwrap()));
+    refused(&|s| s.ext.ignores = Some(BoundedVec::new(vec![ignore(6)]).unwrap()));
+    refused(&|s| {
+        s.contacts = BoundedVec::new(vec![ExportContact {
+            state: crate::wire::ContactState::ACCEPTED,
+            ..ignored(2)
+        }])
+        .unwrap();
+        s.ext.ignores = Some(BoundedVec::new(vec![ignore(2)]).unwrap());
+    });
+    refused(&|s| {
+        s.ext.buddy_trust = Some(BoundedVec::new(vec![trust(owner, 5), trust(owner, 4)]).unwrap());
+    });
+    refused(&|s| s.ext.buddy_trust = Some(BoundedVec::new(vec![trust(peer(4), 5)]).unwrap()));
+    refused(&|s| s.ext.buddy_trust = Some(BoundedVec::new(vec![trust(owner, 1)]).unwrap()));
+}
+
 #[test]
 fn bare_checkpoint_id_is_not_signed_carry() {
     let mut snapshot = empty();

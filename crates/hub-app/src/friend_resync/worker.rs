@@ -62,6 +62,9 @@ pub(super) fn run_check(
         }
     };
     let checkpoint = view.checkpoint();
+    if after.is_none() {
+        super::backup::settle_restored_ignores(app, device, checkpoint, local, only);
+    }
     let revisions = checkpoint
         .frontier
         .documents
