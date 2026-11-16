@@ -42,6 +42,11 @@ impl HubApp {
             if only.is_some_and(|only| !only.contains(&contact.peer_account)) {
                 continue;
             }
+            // BKP-03: an ignored request or a block is not a friendship to win back; its own
+            // records restore it, and a recovery intent would list it as restoring.
+            if matches!(contact.state, ContactState::IGNORED | ContactState::BLOCKED) {
+                continue;
+            }
             let actual = restored
                 .snapshot
                 .id_body
