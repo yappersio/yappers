@@ -419,6 +419,11 @@ pub(super) struct Graph {
     /// The stubs standing in for records pruned below a final checkpoint
     /// (P-SPACE-CHECKPOINTS SC4b), by the pruned record's id.
     pub(super) stubs: BTreeMap<RoomOperationId, Stub>,
+    /// Each present record that reaches a stub to the lowest stub id its
+    /// parents and named records reach (see [`Graph::derive_stub_reach`]):
+    /// what [`super::checkpoint::unresolved_stub`] reads instead of walking.
+    /// Empty while no stub is stored, and never built by a nested evaluator.
+    pub(super) stub_reach: BTreeMap<RoomOperationId, RoomOperationId>,
     /// Each governance scope -- the Space's (`None`) or a channel's -- to how
     /// many present records it holds and how many bytes of bodies: what says
     /// whether a checkpoint is due, kept as records come and go.
@@ -836,6 +841,7 @@ impl Graph {
             }
         }
         self.by_id.remove(&operation_id);
+        self.stub_reach.remove(&operation_id);
         if self.nodes[node].is_present() {
             self.count(node, false);
             let chain = self.nodes[node].chain;
@@ -1158,10 +1164,15 @@ impl Graph {
             .map(|depth| depth + 1)
             .max()
             .unwrap_or(0);
+        let stub_reach = self.derive_stub_reach(&depends);
         let chain = self.nodes[node].chain;
+        let operation_id = self.nodes[node].id();
         self.nodes[node].up = up;
         self.nodes[node].held_from = held_from;
         self.nodes[node].depth = depth;
+        if let Some(stub) = stub_reach {
+            self.stub_reach.insert(operation_id, stub);
+        }
         self.nodes[node].presence = Presence::Present;
         self.chains[chain].nodes.push(node);
         self.index_member(node);
@@ -1287,6 +1298,41 @@ impl Graph {
             .collect();
         ids.sort_unstable();
         ids
+    }
+
+    /// The lowest-id stub `depends` (a record's parents and named records)
+    /// reaches: itself when it is a stub, else the fixed answer of the stored
+    /// record, and a stub's newest losses as the walk continues through them.
+    /// Exactly what a `judged_from` walk meets, computed once per present
+    /// record. A nested evaluator never answers `unresolved_stub`, so it
+    /// keeps no index.
+    fn derive_stub_reach(&self, depends: &[RoomOperationId]) -> Option<RoomOperationId> {
+        if self.stubs.is_empty() || self.nested {
+            return None;
+        }
+        let mut least: Option<RoomOperationId> = None;
+        let mut take = |id: RoomOperationId| {
+            if least.is_none_or(|current| id < current) {
+                least = Some(id);
+            }
+        };
+        for id in depends {
+            if let Some(stored) = self.get(*id) {
+                if let Some(stub) = self.stub_reach.get(&self.nodes[stored].id()) {
+                    take(*stub);
+                }
+            } else if let Some(stub) = self.stubs.get(id) {
+                take(*id);
+                for loss in &stub.newest_losses {
+                    if let Some(stored) = self.get(*loss)
+                        && let Some(stub) = self.stub_reach.get(&self.nodes[stored].id())
+                    {
+                        take(*stub);
+                    }
+                }
+            }
+        }
+        least
     }
 
     /// A present record's newest losses seen, from those of the records its
@@ -1842,6 +1888,7 @@ impl Graph {
         for stub in self.stubs.values() {
             bytes += size_of::<Stub>() + stub.newest_losses.capacity() * size_of::<NodeId>();
         }
+        bytes += self.stub_reach.len() * (size_of::<(RoomOperationId, RoomOperationId)>() + 24);
         for frontier in self.seeded_frontiers.values() {
             bytes += size_of::<Frontier>()
                 + frontier
