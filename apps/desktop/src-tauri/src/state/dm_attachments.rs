@@ -327,10 +327,10 @@ pub struct DmFetchAttachmentResponse {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AttachmentDownloadProgress {
-    kind: &'static str,
-    id: String,
-    received_bytes: u64,
-    total_bytes: u64,
+    pub(super) kind: &'static str,
+    pub(super) id: String,
+    pub(super) received_bytes: u64,
+    pub(super) total_bytes: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -709,6 +709,8 @@ impl DesktopState {
                 media_type: scoped_attachment_media_type(file.file_name.as_str()),
             })
             .collect();
+        let upload_bytes: u64 = lease.files.iter().map(|file| file.size_bytes).sum();
+        let upload = (!lease.files.is_empty()).then(|| self.sync_uploads.begin(upload_bytes));
         let (device, _binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
@@ -721,6 +723,9 @@ impl DesktopState {
             peer_account,
             outgoing,
             now,
+            upload
+                .as_ref()
+                .map(super::sync_uploads::SyncUploadGuard::reporter),
         )
         .await;
         device.lock();

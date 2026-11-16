@@ -157,6 +157,7 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "set_tray_locale",
     "show_system_notification",
     "summon_main_window",
+    "sync_status",
     "update_configuration",
     "voice_devices_changed",
 ];

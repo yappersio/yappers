@@ -291,13 +291,18 @@ pub use mailbox_settings::{MailboxSetting, MailboxSettingsResponse, MailboxTestR
 pub(crate) mod mirror_spaces;
 mod presence_settings;
 mod space_relay_trust;
+mod sync_status;
 mod syncing_spaces;
+pub use sync_status::SyncStatusResponse;
+pub(crate) use sync_status::spawn_sync_status_forwarder;
+mod sync_uploads;
 use mirror_spaces::DesktopMirrorSpaces;
 use presence_settings::DesktopPresenceSettings;
 pub use presence_settings::{
     ContactPresenceResponse, PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse,
 };
 use space_relay_trust::DesktopSpaceRelayTrust;
+use sync_uploads::SyncUploads;
 use syncing_spaces::DesktopSyncingSpaces;
 mod profile;
 pub use profile::{ProfileAvatarInput, ProfileBannerInput};
@@ -613,6 +618,9 @@ pub struct DesktopState {
     /// 0.0.1 test #75: the Spaces this device is still fetching (see
     /// `state/syncing_spaces.rs`).
     syncing_spaces: DesktopSyncingSpaces,
+    /// The file uploads running now, for the sync status (see
+    /// `state/sync_uploads.rs`).
+    sync_uploads: Arc<SyncUploads>,
     /// R7-4: the Spaces whose relays this device trusts in privacy mode (see
     /// `state/space_relay_trust.rs`).
     space_relay_trust: DesktopSpaceRelayTrust,
@@ -2110,6 +2118,7 @@ impl DesktopState {
             backup_production: backup_production::BackupProduction::default(),
             mirror_spaces,
             syncing_spaces,
+            sync_uploads: Arc::new(SyncUploads::default()),
             space_relay_trust,
             device_book,
             app_lock,

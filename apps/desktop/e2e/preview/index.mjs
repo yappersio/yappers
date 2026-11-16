@@ -22,6 +22,7 @@ export {
 } from "./scenarios.mjs";
 export { createScopedBackend } from "./scoped-backend.mjs";
 export { createSalvageBackend } from "./salvage-backend.mjs";
+export { createSyncStatusBackend, SYNC_PREVIEW_STATES } from "./sync-status-backend.mjs";
 
 /** The fixtures' ids by readable key, e.g. `previewIds.channel("tokyo", "general")`. */
 export const previewIds = {

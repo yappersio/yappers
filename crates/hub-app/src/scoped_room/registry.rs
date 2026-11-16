@@ -93,7 +93,7 @@ const MAX_STALE_EXPIRED_PER_ROOM: usize = 1_024;
 /// whole entry (operation plus its own objects) rather than erroring: a
 /// room that is simply behind on causal history should keep making room for
 /// its newest pending work, not refuse it outright.
-const MAX_PENDING_IMPORT_OBJECT_BYTES: usize =
+pub(super) const MAX_PENDING_IMPORT_OBJECT_BYTES: usize =
     hub_core::limits::ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES * MAX_PENDING_IMPORT_OPERATIONS;
 
 /// One still-pending operation, together with the exact companion channel

@@ -35,6 +35,7 @@ async fn attachments_dm_reads_its_files_and_lists_shared_content() {
             peer,
             Vec::new(),
             2_700,
+            None,
         )
         .await,
         Err(DirectMessageAttachmentError::InvalidSelection)
@@ -48,6 +49,7 @@ async fn attachments_dm_reads_its_files_and_lists_shared_content() {
             AccountId::from_bytes([0x55; 32]),
             outgoing(),
             2_700,
+            None,
         )
         .await,
         Err(DirectMessageAttachmentError::ContactUnavailable)
@@ -60,6 +62,7 @@ async fn attachments_dm_reads_its_files_and_lists_shared_content() {
         peer,
         outgoing(),
         2_700,
+        None,
     )
     .await
     .unwrap();
