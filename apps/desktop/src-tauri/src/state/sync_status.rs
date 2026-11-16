@@ -7,14 +7,20 @@
 //! it changed, at most once a second. The whole read is O(1) or O(rooms): no
 //! member or message is ever walked.
 use super::{DesktopState, DesktopStateError, NetworkStatus, encode_id};
-use hub_app::{DeviceAuthorityStatus, DmCallPhase};
+use hub_app::{DeviceAuthorityStatus, DmCallPhase, StateInvalidation};
 use serde::Serialize;
-use std::time::Duration;
+use std::{future::Future, time::Duration};
 use tauri::{AppHandle, Emitter, Manager};
 
 pub(crate) const SYNC_STATUS_CHANGED_EVENT: &str = "sync-status-changed";
 /// How fresh a completed account sync must be to read as "syncing with".
 const ACCOUNT_SYNC_FRESH_MS: u64 = 10_000;
+/// The shortest gap between two `sync_status` reads, whatever the trigger rate.
+const SYNC_STATUS_READ_INTERVAL: Duration = Duration::from_secs(1);
+/// While work runs, a sample for byte progress.
+const SYNC_STATUS_ACTIVE_SAMPLE: Duration = Duration::from_secs(1);
+/// While nothing runs, a safety read for a change no invalidation announced.
+const SYNC_STATUS_IDLE_READ: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -301,61 +307,128 @@ impl DesktopState {
 /// while work runs it also samples once a second for byte progress.
 pub(crate) fn spawn_sync_status_forwarder(app: AppHandle) {
     crate::crash_capture::spawn_logged(async move {
-        let state = app.state::<DesktopState>();
-        let mut invalidations = state.subscribe_state_invalidations();
-        let mut generations = state.network_generation.subscribe();
-        let mut tick = tokio::time::interval(Duration::from_secs(1));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        // An idle safety read catches a change no invalidation announced (a
-        // transfer starting, a backup finishing); it costs one summary read.
-        let mut idle_tick = tokio::time::interval(Duration::from_secs(10));
-        idle_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut last: Option<SyncStatusResponse> = None;
-        let mut last_emit = tokio::time::Instant::now() - Duration::from_secs(1);
-        loop {
-            let active = last.as_ref().is_some_and(SyncStatusResponse::is_active);
-            tokio::select! {
-                received = invalidations.recv() => match received {
-                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-                },
-                received = generations.recv() => match received {
-                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-                },
-                _ = tick.tick(), if active => {}
-                _ = idle_tick.tick(), if !active => {}
-            }
-            let Ok(current) = app.state::<DesktopState>().sync_status().await else {
-                continue;
-            };
-            if last.as_ref() == Some(&current) {
-                continue;
-            }
-            let elapsed = last_emit.elapsed();
-            if elapsed < Duration::from_secs(1) {
-                tokio::time::sleep(Duration::from_secs(1) - elapsed).await;
-                let Ok(after_wait) = app.state::<DesktopState>().sync_status().await else {
-                    continue;
-                };
-                if last.as_ref() == Some(&after_wait) {
-                    continue;
-                }
-                if app.emit(SYNC_STATUS_CHANGED_EVENT, &after_wait).is_ok() {
-                    last = Some(after_wait);
-                    last_emit = tokio::time::Instant::now();
-                }
-            } else if app.emit(SYNC_STATUS_CHANGED_EVENT, &current).is_ok() {
-                last = Some(current);
-                last_emit = tokio::time::Instant::now();
-            }
-        }
+        let (invalidations, generations) = {
+            let state = app.state::<DesktopState>();
+            (
+                state.subscribe_state_invalidations(),
+                state.network_generation.subscribe(),
+            )
+        };
+        let read_app = app.clone();
+        run_sync_status_forwarder(
+            invalidations,
+            generations,
+            move || {
+                let app = read_app.clone();
+                async move { app.state::<DesktopState>().sync_status().await }
+            },
+            move |status| app.emit(SYNC_STATUS_CHANGED_EVENT, status).is_ok(),
+        )
+        .await;
     });
+}
+
+/// The forwarder's loop: waits for a read slot, reads once, and emits when the
+/// status changed. A trigger that arrives inside the second after a read is
+/// drained, so a burst costs one read rather than one read per trigger.
+async fn run_sync_status_forwarder<Read, ReadFuture, Emit>(
+    mut invalidations: tokio::sync::broadcast::Receiver<StateInvalidation>,
+    mut generations: tokio::sync::broadcast::Receiver<u64>,
+    mut read: Read,
+    mut emit: Emit,
+) where
+    Read: FnMut() -> ReadFuture,
+    ReadFuture: Future<Output = Result<SyncStatusResponse, DesktopStateError>>,
+    Emit: FnMut(&SyncStatusResponse) -> bool,
+{
+    let mut tick = tokio::time::interval(SYNC_STATUS_ACTIVE_SAMPLE);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut idle_tick = tokio::time::interval(SYNC_STATUS_IDLE_READ);
+    idle_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut last: Option<SyncStatusResponse> = None;
+    let mut next_read_at = tokio::time::Instant::now();
+    loop {
+        let active = last.as_ref().is_some_and(SyncStatusResponse::is_active);
+        if wait_for_read_slot(
+            &mut invalidations,
+            &mut generations,
+            &mut tick,
+            &mut idle_tick,
+            active,
+            next_read_at,
+        )
+        .await
+        .is_err()
+        {
+            return;
+        }
+        next_read_at = tokio::time::Instant::now() + SYNC_STATUS_READ_INTERVAL;
+        let Ok(current) = read().await else {
+            continue;
+        };
+        if last.as_ref() == Some(&current) {
+            continue;
+        }
+        if emit(&current) {
+            last = Some(current);
+        }
+    }
+}
+
+/// Waits for any trigger: an invalidation, a network change, the active
+/// sample or the idle read. `Err(())` means every trigger source closed.
+async fn wait_for_trigger(
+    invalidations: &mut tokio::sync::broadcast::Receiver<StateInvalidation>,
+    generations: &mut tokio::sync::broadcast::Receiver<u64>,
+    tick: &mut tokio::time::Interval,
+    idle_tick: &mut tokio::time::Interval,
+    active: bool,
+) -> Result<(), ()> {
+    tokio::select! {
+        received = invalidations.recv() => match received {
+            Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Ok(()),
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => Err(()),
+        },
+        received = generations.recv() => match received {
+            Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Ok(()),
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => Err(()),
+        },
+        _ = tick.tick(), if active => Ok(()),
+        _ = idle_tick.tick(), if !active => Ok(()),
+    }
+}
+
+/// Waits until the next read may start: first for a trigger, then out the
+/// rest of the read interval, draining every trigger that arrives meanwhile
+/// so a burst of invalidations is answered by one read.
+async fn wait_for_read_slot(
+    invalidations: &mut tokio::sync::broadcast::Receiver<StateInvalidation>,
+    generations: &mut tokio::sync::broadcast::Receiver<u64>,
+    tick: &mut tokio::time::Interval,
+    idle_tick: &mut tokio::time::Interval,
+    active: bool,
+    next_read_at: tokio::time::Instant,
+) -> Result<(), ()> {
+    wait_for_trigger(invalidations, generations, tick, idle_tick, active).await?;
+    loop {
+        if tokio::time::Instant::now() >= next_read_at {
+            return Ok(());
+        }
+        tokio::select! {
+            trigger = wait_for_trigger(invalidations, generations, tick, idle_tick, active) => trigger?,
+            _ = tokio::time::sleep_until(next_read_at) => return Ok(()),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hub_app::{BoundedInvalidationScopes, StateInvalidationScope};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
 
     /// A large Space directory: many rooms, no per-member or per-message read.
     fn large_space_directory(directory: &std::path::Path) {
@@ -365,6 +438,42 @@ mod tests {
             format!(r#"{{"{room}":{{"name":null}}}}"#),
         )
         .unwrap();
+    }
+
+    /// An online, up-to-date status: nothing keeps the forwarder sampling.
+    fn idle_status() -> SyncStatusResponse {
+        SyncStatusResponse {
+            account_id: "account".to_owned(),
+            session_id: 1,
+            connection: SyncConnectionMode::OnlineDirect,
+            devices: SyncDevices {
+                total: 1,
+                syncing_with: None,
+            },
+            spaces: SyncSpaces {
+                total: 0,
+                catching_up: 0,
+                records_to_fetch: None,
+            },
+            messages: SyncMessages {
+                waiting: 0,
+                checked_at_ms: Some(1),
+            },
+            files: None,
+            backup: None,
+            call: None,
+        }
+    }
+
+    fn invalidation(sequence: u64) -> StateInvalidation {
+        StateInvalidation {
+            sequence,
+            account_id: hub_core::ids::AccountId::from_bytes([1; 32]),
+            scopes: BoundedInvalidationScopes::try_from_scopes([
+                StateInvalidationScope::AccountProjection,
+            ])
+            .unwrap(),
+        }
     }
 
     #[tokio::test]
@@ -412,27 +521,7 @@ mod tests {
 
     #[test]
     fn only_active_work_keeps_the_forwarder_sampling() {
-        let idle = SyncStatusResponse {
-            account_id: "account".to_owned(),
-            session_id: 1,
-            connection: SyncConnectionMode::OnlineDirect,
-            devices: SyncDevices {
-                total: 1,
-                syncing_with: None,
-            },
-            spaces: SyncSpaces {
-                total: 0,
-                catching_up: 0,
-                records_to_fetch: None,
-            },
-            messages: SyncMessages {
-                waiting: 0,
-                checked_at_ms: Some(1),
-            },
-            files: None,
-            backup: None,
-            call: None,
-        };
+        let idle = idle_status();
         assert!(!idle.is_active());
         let mut files = idle.clone();
         files.files = Some(SyncFiles {
@@ -442,5 +531,81 @@ mod tests {
             total_bytes: 2,
         });
         assert!(files.is_active());
+    }
+
+    /// A busy Space invalidates many times a second; the forwarder must answer
+    /// with one summary read, not one per invalidation.
+    #[tokio::test(start_paused = true)]
+    async fn a_burst_of_invalidations_reads_the_status_at_most_twice_a_second() {
+        let (sender, invalidations) = tokio::sync::broadcast::channel(256);
+        let (_generation_sender, generations) = tokio::sync::broadcast::channel(1);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&reads);
+        let task = tokio::spawn(run_sync_status_forwarder(
+            invalidations,
+            generations,
+            move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                async { Ok(idle_status()) }
+            },
+            |_| true,
+        ));
+        for sequence in 0..200 {
+            sender.send(invalidation(sequence)).unwrap();
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let reads = reads.load(Ordering::SeqCst);
+        assert!(reads >= 1, "the burst was never read");
+        assert!(
+            reads <= 2,
+            "200 invalidations in one second caused {reads} reads"
+        );
+        drop(sender);
+        task.await.unwrap();
+    }
+
+    /// One change still reaches the UI inside the second after it happened.
+    #[tokio::test(start_paused = true)]
+    async fn a_single_change_emits_within_a_second() {
+        let (sender, invalidations) = tokio::sync::broadcast::channel(8);
+        let (_generation_sender, generations) = tokio::sync::broadcast::channel(1);
+        let changed = Arc::new(AtomicBool::new(false));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let emits = Arc::new(AtomicUsize::new(0));
+        let reading = Arc::clone(&changed);
+        let counted_reads = Arc::clone(&reads);
+        let counted_emits = Arc::clone(&emits);
+        let task = tokio::spawn(run_sync_status_forwarder(
+            invalidations,
+            generations,
+            move || {
+                counted_reads.fetch_add(1, Ordering::SeqCst);
+                let mut status = idle_status();
+                if reading.load(Ordering::SeqCst) {
+                    status.messages.waiting = 1;
+                }
+                async move { Ok(status) }
+            },
+            move |_| {
+                counted_emits.fetch_add(1, Ordering::SeqCst);
+                true
+            },
+        ));
+        // The first read and event happen at once; the next read is due a second later.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        assert_eq!(emits.load(Ordering::SeqCst), 1);
+        tokio::time::advance(Duration::from_millis(400)).await;
+        changed.store(true, Ordering::SeqCst);
+        sender.send(invalidation(1)).unwrap();
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            emits.load(Ordering::SeqCst),
+            2,
+            "the change did not reach the UI within a second"
+        );
+        drop(sender);
+        task.await.unwrap();
     }
 }
