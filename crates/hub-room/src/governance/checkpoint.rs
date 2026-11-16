@@ -38,7 +38,7 @@ use hub_core::{
 };
 
 use super::{
-    GovernanceEvaluator, GovernanceInput,
+    GovernanceEvaluator, GovernanceInput, InsertReport,
     graph::{Frontier, Graph, NodeId, Watch},
     rules::Ctx,
     stub::GovernanceStub,
@@ -214,8 +214,26 @@ pub(super) fn restored_boundary_matches(
 }
 
 pub(super) fn unresolved_stub(graph: &Graph, node: NodeId) -> Option<RoomOperationId> {
+    #[cfg(test)]
+    let started = std::time::Instant::now();
     let (nodes, ids) = covered_with_stubs(graph, &[node], false);
+    #[cfg(test)]
+    let covered = started.elapsed();
     let (_, judged_ids) = judged_from(graph, &nodes, &ids);
+    #[cfg(test)]
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        graph
+            .stub_covered_nanos
+            .fetch_add(covered.as_nanos() as u64, Relaxed);
+        graph.stub_judged_nanos.fetch_add(
+            started.elapsed().saturating_sub(covered).as_nanos() as u64,
+            Relaxed,
+        );
+        graph
+            .stub_check_nanos
+            .fetch_add(started.elapsed().as_nanos() as u64, Relaxed);
+    }
     judged_ids.into_iter().next()
 }
 
@@ -359,6 +377,8 @@ pub(super) struct Coverage {
 /// Measures `node`'s own causal past and the checkpoints in it.
 fn measure_coverage(graph: &Graph, node: NodeId) -> Coverage {
     #[cfg(test)]
+    let started = std::time::Instant::now();
+    #[cfg(test)]
     graph
         .coverage_walks
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -383,6 +403,11 @@ fn measure_coverage(graph: &Graph, node: NodeId) -> Coverage {
         seen.sort_unstable();
         seen
     });
+    #[cfg(test)]
+    graph.coverage_nanos.fetch_add(
+        started.elapsed().as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     Coverage {
         records,
         bytes,
@@ -542,8 +567,12 @@ fn digest_of_checkpoint(
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let scope = graph.nodes[node].body().scope;
     let (covered, covered_stubs) = covered_with_stubs(graph, &[node], false);
-    let (evaluator, digest) = replay(graph, scope, &covered, &covered_stubs, coverage);
-    keep_digest(graph, node, now_ms, evaluator);
+    let (evaluator, digest, report) = replay(graph, scope, &covered, &covered_stubs, coverage);
+    // A capped replay left records deferred: its state is not the checkpoint's
+    // past, so do not keep it for a later extension.
+    if report.capped == 0 {
+        keep_digest(graph, node, now_ms, evaluator);
+    }
     cache_digest(graph, coverage.root, &digest);
     digest
 }
@@ -574,12 +603,19 @@ fn extend_digest(
     let added = extension_records(graph, kept, node)?;
     kept.evaluator
         .seed(frontier_seeds(graph, added.iter()), BTreeMap::new());
-    kept.evaluator.insert(
+    let report = kept.evaluator.insert(
         added
             .iter()
             .map(|node| governance_input(graph, *node))
             .collect(),
     );
+    // A fresh replay defers nothing here; keep both paths capped or neither.
+    // An extension that capped is not the new checkpoint's past, so drop it
+    // and let the caller replay fresh.
+    if report.capped != 0 {
+        *guard = None;
+        return None;
+    }
     kept.checkpoint = graph.nodes[node].id();
     kept.last_used_ms = now_ms;
     let digest = digest_of_evaluator(&mut kept.evaluator, scope, coverage);
@@ -644,10 +680,10 @@ fn replay(
     covered: &BTreeSet<NodeId>,
     covered_stubs: &BTreeSet<RoomOperationId>,
     coverage: &Coverage,
-) -> (GovernanceEvaluator, CheckpointDigest) {
-    let mut evaluator = replay_evaluator(graph, scope, covered, covered_stubs);
+) -> (GovernanceEvaluator, CheckpointDigest, InsertReport) {
+    let (mut evaluator, report) = replay_evaluator(graph, scope, covered, covered_stubs);
     let digest = digest_of_evaluator(&mut evaluator, scope, coverage);
-    (evaluator, digest)
+    (evaluator, digest, report)
 }
 
 /// The nested evaluator of `covered` and everything it rests on in any
@@ -657,7 +693,7 @@ fn replay_evaluator(
     scope: RoomScopeIdBody,
     covered: &BTreeSet<NodeId>,
     covered_stubs: &BTreeSet<RoomOperationId>,
-) -> GovernanceEvaluator {
+) -> (GovernanceEvaluator, InsertReport) {
     let mut evaluator = GovernanceEvaluator::new(scope.room_id, u64::MAX);
     evaluator.graph.nested = true;
     let (judged, judged_stubs) = judged_from(graph, covered, covered_stubs);
@@ -670,13 +706,13 @@ fn replay_evaluator(
     // Transfer the original evidence's matching loss/checkpoint frontiers,
     // never a cached state row or an unrelated checkpoint's authority.
     evaluator.seed(frontier_seeds(graph, judged.iter()), BTreeMap::new());
-    evaluator.insert(
+    let report = evaluator.insert(
         judged
             .iter()
             .map(|node| governance_input(graph, *node))
             .collect(),
     );
-    evaluator
+    (evaluator, report)
 }
 
 /// The frontiers `nodes` already hold, by id, to seed a nested evaluator.
@@ -1103,7 +1139,7 @@ impl GovernanceEvaluator {
             .cloned()
             .unwrap_or_else(|| measure_coverage(&self.graph, node));
         let (covered, stubs) = covered_with_stubs(&self.graph, &[node], false);
-        let evaluator = replay_evaluator(&self.graph, scope, &covered, &stubs);
+        let (evaluator, _) = replay_evaluator(&self.graph, scope, &covered, &stubs);
         let state = evaluator.state();
         Some(digest_from_state(&evaluator, scope, &coverage, &state))
     }

@@ -335,6 +335,36 @@ pub(super) struct Graph {
     /// Every record and stub those walks visited, for the scale measurements.
     #[cfg(test)]
     pub(super) coverage_walk_visits: std::sync::atomic::AtomicU64,
+    /// The nanoseconds those walks took, for the scale measurements.
+    #[cfg(test)]
+    pub(super) coverage_nanos: std::sync::atomic::AtomicU64,
+    /// The nanoseconds `checkpoints_seen` took, for the scale measurements.
+    #[cfg(test)]
+    pub(super) checkpoints_seen_nanos: std::sync::atomic::AtomicU64,
+    /// The nanoseconds `unresolved_stub` took, and its covered walk and
+    /// judged-from walk parts, for the scale measurements.
+    #[cfg(test)]
+    pub(super) stub_check_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) stub_covered_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) stub_judged_nanos: std::sync::atomic::AtomicU64,
+    /// The nanoseconds every `Ctx::judge` took, all records and every
+    /// re-judgment, for the scale measurements.
+    #[cfg(test)]
+    pub(super) judgment_nanos: std::sync::atomic::AtomicU64,
+    /// The checkpoint, invite and cut-refresh parts of those judgments.
+    #[cfg(test)]
+    pub(super) checkpoint_judgment_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) invite_judgment_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) cut_refresh_nanos: std::sync::atomic::AtomicU64,
+    /// The nanoseconds `Graph::settle` and the checkpoint-frontier trim took.
+    #[cfg(test)]
+    pub(super) settle_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) trim_nanos: std::sync::atomic::AtomicU64,
     /// Every causal-past visit `reaches` made from `checkpoints_seen`, for
     /// the scale measurements.
     #[cfg(test)]
@@ -737,10 +767,7 @@ impl Graph {
         }
         // A kept digest evaluator holds the records as they were before the
         // removal; only a fresh replay may answer for them again.
-        *self
-            .last_digest
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = None;
+        self.release_digest_scratch();
     }
 
     /// One node's part of [`Graph::remove`], returning its operation id.
@@ -856,7 +883,8 @@ impl Graph {
     }
 
     /// Drops the nested evaluator the last digest kept for the next
-    /// checkpoint of its scope, if any.
+    /// checkpoint of its scope, if any. Only [`Graph::remove`] uses this
+    /// unconditional drop; a timed sweep releases only a stale one.
     pub(super) fn release_digest_scratch(&self) {
         *self
             .last_digest

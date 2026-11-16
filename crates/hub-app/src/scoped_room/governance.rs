@@ -316,8 +316,9 @@ impl RoomGovernances {
     }
 
     /// Drops the nested evaluator a room's last checkpoint digest kept for
-    /// its successor: never loads a room and never waits on a busy one.
-    pub(super) fn release_digest_scratch(&self, room: RoomId) {
+    /// its successor once it has been idle a minute: never loads a room and
+    /// never waits on a busy one.
+    pub(super) fn release_digest_scratch(&self, room: RoomId, now_ms: u64) {
         let Some(slot) = self.existing_slot(room) else {
             return;
         };
@@ -327,7 +328,7 @@ impl RoomGovernances {
             Err(TryLockError::WouldBlock) => return,
         };
         if let Some(governance) = guard.as_mut() {
-            governance.evaluator.release_digest_scratch();
+            governance.evaluator.release_digest_scratch(now_ms);
         }
     }
 

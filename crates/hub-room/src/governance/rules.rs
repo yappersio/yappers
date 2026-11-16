@@ -4552,6 +4552,8 @@ impl<'a> Ctx<'a> {
         previous_id: Option<RoomOperationId>,
         previous: Option<NodeId>,
     ) -> SeenCheckpoints {
+        #[cfg(test)]
+        let started = std::time::Instant::now();
         let subject = SubjectId::of(&subject::checkpoint_subject(self.record(node).channel()));
         let author = self.record(node).author();
         let mut seen = SeenCheckpoints {
@@ -4587,6 +4589,11 @@ impl<'a> Ctx<'a> {
             seen.not_latest |= repeated || newer;
         }
         (seen.own_base, seen.effective_base) = checkpoint::due_bases(self.graph, past, author);
+        #[cfg(test)]
+        self.graph.checkpoints_seen_nanos.fetch_add(
+            started.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         seen
     }
 

@@ -7477,9 +7477,10 @@ fn measure_five_thousand_member_fallbacks_and_frontier_memory() {
 /// latest-checkpoint rule, which scans every earlier checkpoint of its subject.
 /// The fixture is built through one incremental evaluator, so its construction
 /// costs one judgment per record rather than a fresh history replay per
-/// checkpoint; the timed evaluation below is still a cold one. Ignored by
-/// default; prints the scan, walk and replay counts at three checkpoint counts
-/// and the frontier bytes the checkpoints keep.
+/// checkpoint; the timed evaluation below is still a cold one, once as one
+/// batch and once in 32-record batches with a 100 ms presence tick between
+/// them. Ignored by default; prints the scan, walk, judgment and replay times
+/// at three checkpoint counts and the bytes the kept digest keeps.
 #[test]
 #[ignore = "opt-in measurement: signs up to 40 checkpoints and 10,240 invites"]
 fn measure_checkpoint_scan_cost_over_a_space_life() {
@@ -7535,65 +7536,141 @@ fn measure_checkpoint_scan_cost_over_a_space_life() {
         for id in &ids {
             let _ = verdict(&evaluator, *id);
         }
-        let elapsed = started.elapsed();
-        let measured = evaluator.measurements();
-        let frontier = evaluator.frontier_measurement();
-        let checkpoint_frontier = frontier
-            .by_kind
-            .get("GovernanceCheckpoint")
-            .copied()
-            .unwrap_or_default();
-        let kept = evaluator.kept_digest_measurement();
-        let pairs = (checkpoints * (checkpoints - 1) / 2) as u64;
-        let digest_millis = if measured.digest_replays == 0 {
+        report_checkpoint_scan_measurement(
+            "one batch",
+            checkpoints,
+            &evaluator,
+            started.elapsed(),
+            fixture_started.elapsed(),
+        );
+
+        let started = std::time::Instant::now();
+        let evaluator = evaluate_in_presence_batches(&inputs);
+        for id in &ids {
+            let _ = verdict(&evaluator, *id);
+        }
+        report_checkpoint_scan_measurement(
+            "32-record batches, 100 ms presence ticks",
+            checkpoints,
+            &evaluator,
+            started.elapsed(),
+            fixture_started.elapsed(),
+        );
+    }
+}
+
+/// An evaluator of `inputs`, inserted in 32-record batches with a 100 ms
+/// clock tick and a presence release after each, as a live sync feeds them.
+fn evaluate_in_presence_batches(inputs: &[GovernanceInput]) -> GovernanceEvaluator {
+    let room = inputs[0].operation.unsigned.id_body.scope.room_id;
+    let mut evaluator = GovernanceEvaluator::new(room, NOW_MS);
+    let mut now = NOW_MS;
+    for batch in inputs.chunks(32) {
+        let report = evaluator.insert(batch.to_vec());
+        assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+        now += 100;
+        evaluator.set_now(now);
+        evaluator.release_digest_scratch(now);
+    }
+    evaluator
+}
+
+/// Prints one N6 run's scan, walk, digest and memory numbers, splitting the
+/// judging time the digest does not spend between its two suspects.
+fn report_checkpoint_scan_measurement(
+    mode: &str,
+    checkpoints: usize,
+    evaluator: &GovernanceEvaluator,
+    elapsed: std::time::Duration,
+    fixture_elapsed: std::time::Duration,
+) {
+    let measured = evaluator.measurements();
+    let frontier = evaluator.frontier_measurement();
+    let checkpoint_frontier = frontier
+        .by_kind
+        .get("GovernanceCheckpoint")
+        .copied()
+        .unwrap_or_default();
+    let kept = evaluator.kept_digest_measurement();
+    let pairs = (checkpoints * (checkpoints - 1) / 2) as u64;
+    let digest_millis = if measured.digest_replays == 0 {
+        0.0
+    } else {
+        measured.digest_replay_nanos as f64 / measured.digest_replays as f64 / 1_000_000.0
+    };
+    let millis = |nanos: u64| nanos as f64 / 1_000_000.0;
+    let digest_total_millis = millis(measured.digest_replay_nanos);
+    let coverage_millis = millis(measured.coverage_nanos);
+    let seen_millis = millis(measured.checkpoints_seen_nanos);
+    let stub_check_millis = millis(measured.stub_check_nanos);
+    let stub_covered_millis = millis(measured.stub_covered_nanos);
+    let stub_judged_millis = millis(measured.stub_judged_nanos);
+    let judgment_millis = millis(measured.judgment_nanos);
+    let checkpoint_judgment_millis = millis(measured.checkpoint_judgment_nanos);
+    let invite_judgment_millis = millis(measured.invite_judgment_nanos);
+    let cut_millis = millis(measured.cut_refresh_nanos);
+    let settle_millis = millis(measured.settle_nanos);
+    let trim_millis = millis(measured.trim_nanos);
+    let total_millis = elapsed.as_secs_f64() * 1_000.0;
+    let unaccounted_millis =
+        total_millis - judgment_millis - cut_millis - settle_millis - trim_millis;
+    let checkpoint_other_millis = checkpoint_judgment_millis
+        - digest_total_millis
+        - coverage_millis
+        - seen_millis
+        - stub_check_millis;
+    eprintln!(
+        "N6 [{mode}]: {checkpoints} checkpoints judged in {elapsed:?} ({total_millis:.1} ms); {} \
+         judgments; {} checkpoint records scanned ({} per checkpoint, {:.2}x the {pairs} pairs); \
+         coverage: {} full-past walks, {} visits in {coverage_millis:.1} ms; checkpoints_seen \
+         {seen_millis:.1} \
+         ms ({} scans, {} reaches visits); stub check {stub_check_millis:.1} ms (covered \
+         {stub_covered_millis:.1}, judged {stub_judged_millis:.1}); digests: {} ({digest_millis:.1} \
+         ms each, {digest_total_millis:.1} ms in all; {} fresh builds, {} extensions adding {} \
+         records); judge: {judgment_millis:.1} ms (checkpoint {checkpoint_judgment_millis:.1}, \
+         invite {invite_judgment_millis:.1}, checkpoint other {checkpoint_other_millis:.1}); cuts \
+         refresh {cut_millis:.1} ms; settle {settle_millis:.1} ms; trim {trim_millis:.1} ms; \
+         propagation overhead {unaccounted_millis:.1} ms; checkpoint frontier: {} records, {} \
+         entries, ~{} bytes; the fixture took {:?} in all",
+        evaluator.judgments(),
+        measured.checkpoint_subject_scans,
+        measured.checkpoint_subject_scans / checkpoints as u64,
+        if pairs == 0 {
             0.0
         } else {
-            measured.digest_replay_nanos as f64 / measured.digest_replays as f64 / 1_000_000.0
-        };
-        eprintln!(
-            "N6: {checkpoints} checkpoints judged in {elapsed:?}; {} checkpoint records scanned \
-             ({} per checkpoint, {:.2}x the {pairs} pairs); coverage: {} full-past walks, {} \
-             visits; reaches from checkpoints_seen: {} visits; digests: {} ({digest_millis:.1} ms \
-             each; {} fresh builds, {} extensions adding {} records); checkpoint frontier: {} \
-             records, {} entries, ~{} bytes; the fixture took {:?} in all",
-            measured.checkpoint_subject_scans,
-            measured.checkpoint_subject_scans / checkpoints as u64,
-            if pairs == 0 {
+            measured.checkpoint_subject_scans as f64 / pairs as f64
+        },
+        measured.coverage_walks,
+        measured.coverage_walk_visits,
+        measured.checkpoint_subject_scans,
+        measured.checkpoint_reaches_visits,
+        measured.digest_replays,
+        measured.digest_fresh_builds,
+        measured.digest_extensions,
+        measured.digest_extended_records,
+        checkpoint_frontier.0,
+        checkpoint_frontier.1,
+        checkpoint_frontier.2,
+        fixture_elapsed
+    );
+    match kept {
+        Some(kept) => eprintln!(
+            "N6 memory [{mode}]: live {} records, {} frontier bytes; kept digest {} records, {} \
+             bytes (graph {}, frontier {}, state {}), {:.1}% of the live frontier bytes",
+            evaluator.len(),
+            frontier.bytes,
+            kept.records,
+            kept.total_bytes(),
+            kept.graph_bytes,
+            kept.frontier_bytes,
+            kept.state_bytes,
+            if frontier.bytes == 0 {
                 0.0
             } else {
-                measured.checkpoint_subject_scans as f64 / pairs as f64
-            },
-            measured.coverage_walks,
-            measured.coverage_walk_visits,
-            measured.checkpoint_reaches_visits,
-            measured.digest_replays,
-            measured.digest_fresh_builds,
-            measured.digest_extensions,
-            measured.digest_extended_records,
-            checkpoint_frontier.0,
-            checkpoint_frontier.1,
-            checkpoint_frontier.2,
-            fixture_started.elapsed()
-        );
-        match kept {
-            Some(kept) => eprintln!(
-                "N6 memory: live {} records, {} frontier bytes; kept digest {} records, {} bytes \
-                 (graph {}, frontier {}, state {}), {:.1}% of the live frontier bytes",
-                evaluator.len(),
-                frontier.bytes,
-                kept.records,
-                kept.total_bytes(),
-                kept.graph_bytes,
-                kept.frontier_bytes,
-                kept.state_bytes,
-                if frontier.bytes == 0 {
-                    0.0
-                } else {
-                    100.0 * kept.frontier_bytes as f64 / frontier.bytes as f64
-                }
-            ),
-            None => eprintln!("N6 memory: no kept digest evaluator"),
-        }
+                100.0 * kept.frontier_bytes as f64 / frontier.bytes as f64
+            }
+        ),
+        None => eprintln!("N6 memory [{mode}]: no kept digest evaluator"),
     }
 }
 
@@ -8033,8 +8110,8 @@ fn rename_space(
 }
 
 /// Two checkpoints 256 invites apart where records the first covers change
-/// verdict before the second: a kick whose cut suffix reaches a held invite,
-/// and a late write to the Space's name.
+/// verdict before the second: a kick that cuts a held invite lying outside
+/// its frontier, and a late write to the Space's name.
 struct VerdictFlipExtension {
     before: Vec<GovernanceInput>,
     inputs: Vec<GovernanceInput>,
@@ -8068,12 +8145,16 @@ fn verdict_flipping_extension_fixture() -> VerdictFlipExtension {
         last = story.invite(0, AccountId::from_bytes(target), vec![last]);
     }
     let before = story.inputs();
+    // `held_invite` is authored by the kicked member above `member`, so it
+    // lies outside this kick's frontier and the denial cuts it. The kick is
+    // on the owner's idle second device: device 0's own chain predecessor is
+    // above `held_invite` and would put it back inside the frontier.
     let kick = story.deny(
-        0,
+        1,
         RoomScopedDenialKind::GRANT_REVOKED,
         MEMBER,
         Some(member),
-        vec![member, last],
+        vec![member],
     );
     let late = rename_space(&mut story, 0, "Late name", vec![last]);
     let cut_suffix = story.invite(
@@ -8101,9 +8182,9 @@ fn verdict_flipping_extension_fixture() -> VerdictFlipExtension {
 }
 
 /// Extending the kept evaluator re-judges the records it already holds when
-/// new records flip them: a kick reaching below the kept checkpoint and a
-/// late concurrent write to one subject. The extended digest equals a fresh
-/// replay of the whole covered set.
+/// new records flip them: a kick cutting a held invite that lies outside its
+/// frontier, and a late concurrent write to one subject. The extended digest
+/// equals a fresh replay of the whole covered set and a full-`state()` build.
 #[test]
 fn an_extension_that_flips_held_verdicts_equals_a_fresh_replay() {
     let fixture = verdict_flipping_extension_fixture();
@@ -8116,7 +8197,7 @@ fn an_extension_that_flips_held_verdicts_equals_a_fresh_replay() {
     let evaluator = evaluate(&fixture.inputs);
     assert_eq!(
         verdict(&evaluator, fixture.held_invite),
-        GovernanceVerdict::Effective
+        GovernanceVerdict::NoEffect(ScopedRejectReason::AfterDenialCutoff)
     );
     assert_eq!(
         verdict(&evaluator, fixture.kick),
@@ -8246,43 +8327,49 @@ fn with_three_checkpoint_story(
     run(&mut story, &inputs, checkpoints);
 }
 
-/// Releasing the kept digest evaluator makes the next checkpoint replay
-/// fresh, and its digest equals the extended one.
+/// A presence tick 100 ms after the last digest keeps the kept evaluator
+/// across the 32-record batches of the next checkpoint, which extends it.
 #[test]
-fn releasing_the_digest_scratch_replays_the_next_checkpoint_fresh() {
+fn a_presence_tick_between_batches_keeps_the_kept_digest() {
     with_three_checkpoint_story(|story, inputs, checkpoints| {
         let mut evaluator = evaluate(inputs);
-        assert!(evaluator.measurements().digest_extensions > 0);
-        evaluator.release_digest_scratch();
-        assert!(!evaluator.has_kept_digest());
+        assert!(evaluator.has_kept_digest());
         let start = story.history().len();
         let (next, _) =
             add_checkpoint_round(story, 0, Some(checkpoints[2]), checkpoints[2], 0x51, 3);
         let added: Vec<GovernanceInput> = story.inputs()[start..].to_vec();
-        let fresh_before = evaluator.measurements().digest_fresh_builds;
         let extensions_before = evaluator.measurements().digest_extensions;
-        evaluator.insert(added);
+        let mut now = NOW_MS;
+        for batch in added.chunks(32) {
+            evaluator.insert(batch.to_vec());
+            now += 100;
+            evaluator.set_now(now);
+            evaluator.release_digest_scratch(now);
+            assert!(
+                evaluator.has_kept_digest(),
+                "a presence tick at {now} ms dropped a hot kept digest"
+            );
+        }
         assert_eq!(verdict(&evaluator, next), GovernanceVerdict::Effective);
-        assert_eq!(
-            evaluator.measurements().digest_fresh_builds,
-            fresh_before + 1
-        );
-        assert_eq!(
-            evaluator.measurements().digest_extensions,
-            extensions_before
+        assert!(
+            evaluator.measurements().digest_extensions > extensions_before,
+            "the next checkpoint did not extend the kept evaluator"
         );
         assert_eq!(assert_checkpoint_digests_agree(&evaluator, &[next]), 1);
     });
 }
 
-/// Advancing the clock a minute past the last digest drops the kept
-/// evaluator where the frontier trim runs; the next checkpoint replays fresh.
+/// Releasing the kept evaluator a minute after its last digest drops it; the
+/// next checkpoint replays fresh.
 #[test]
 fn an_idle_kept_digest_is_released_after_a_minute() {
     with_three_checkpoint_story(|story, inputs, checkpoints| {
         let mut evaluator = evaluate(inputs);
         assert!(evaluator.has_kept_digest());
-        evaluator.set_now(NOW_MS + 60_000);
+        evaluator.release_digest_scratch(NOW_MS + 59_999);
+        assert!(evaluator.has_kept_digest());
+        evaluator.release_digest_scratch(NOW_MS + 60_000);
+        assert!(!evaluator.has_kept_digest());
         let start = story.history().len();
         let (next, _) =
             add_checkpoint_round(story, 0, Some(checkpoints[2]), checkpoints[2], 0x52, 3);
@@ -8301,6 +8388,39 @@ fn an_idle_kept_digest_is_released_after_a_minute() {
             evaluator.measurements().digest_extensions,
             extensions_before
         );
+        assert_eq!(assert_checkpoint_digests_agree(&evaluator, &[next]), 1);
+    });
+}
+
+/// A capped insert is neither extended nor kept: the extension drops the kept
+/// evaluator, the checkpoint replays fresh, and that replay is not kept for
+/// the next checkpoint.
+#[test]
+fn a_capped_insert_is_neither_extended_nor_kept() {
+    with_three_checkpoint_story(|story, inputs, checkpoints| {
+        let mut evaluator = evaluate(inputs);
+        assert!(evaluator.has_kept_digest());
+        let start = story.history().len();
+        let (next, _) =
+            add_checkpoint_round(story, 0, Some(checkpoints[2]), checkpoints[2], 0x53, 3);
+        let added: Vec<GovernanceInput> = story.inputs()[start..].to_vec();
+        let fresh_before = evaluator.measurements().digest_fresh_builds;
+        let extensions_before = evaluator.measurements().digest_extensions;
+        let report = {
+            let _capped = crate::governance::force_capped_inserts();
+            evaluator.insert(added)
+        };
+        assert!(report.capped > 0);
+        assert_eq!(verdict(&evaluator, next), GovernanceVerdict::Effective);
+        assert_eq!(
+            evaluator.measurements().digest_extensions,
+            extensions_before
+        );
+        assert_eq!(
+            evaluator.measurements().digest_fresh_builds,
+            fresh_before + 1
+        );
+        assert!(!evaluator.has_kept_digest());
         assert_eq!(assert_checkpoint_digests_agree(&evaluator, &[next]), 1);
     });
 }
