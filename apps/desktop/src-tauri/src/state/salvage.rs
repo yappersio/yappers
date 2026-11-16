@@ -513,6 +513,42 @@ fn adoption_restores(journal: &SalvageJournal) -> bool {
     journal.created_account
 }
 
+/// The scan's repaired database copy is the import's source; a resume also reads the copies its
+/// earlier attempt made. Any finished or failed job's copies go before a fresh import.
+const fn keeps_work_copies(state: SalvageState) -> bool {
+    matches!(state, SalvageState::Importing | SalvageState::Scanned)
+}
+
+/// Whether importing this category recovers the account itself, which reissues the mailbox
+/// tickets; the mailbox category then ends with its note even though the screen hides it.
+const fn recovers_account(category: SalvageCategory) -> bool {
+    matches!(
+        category,
+        SalvageCategory::Keys
+            | SalvageCategory::Profile
+            | SalvageCategory::Friends
+            | SalvageCategory::Blocks
+            | SalvageCategory::Spaces
+            | SalvageCategory::BackupBuddies
+            | SalvageCategory::HeldCopies
+    )
+}
+
+/// Adds the mailbox note to a selection that recovers the account: the note is not a choice the
+/// screen offers, and a completed recovery always reissues the old tickets for the new device.
+fn with_mailbox_note(mut selected: Vec<String>, created_account: bool) -> Vec<String> {
+    let mailbox = SalvageCategory::Mailbox.as_str();
+    let recovers = created_account
+        || selected
+            .iter()
+            .filter_map(|name| SalvageCategory::parse(name))
+            .any(recovers_account);
+    if recovers && !selected.iter().any(|name| name == mailbox) {
+        selected.push(mailbox.to_owned());
+    }
+    selected
+}
+
 /// Claims the one job and writes the importing journal. The returned guard releases the slot when
 /// the task that owns it ends, however it ends.
 fn prepare_salvage_import(
@@ -536,9 +572,10 @@ fn prepare_salvage_import(
     if selected.is_empty() {
         return Err(SalvageCommandError::new("salvage_category_invalid"));
     }
-    // A fresh start after a finished or failed job never reuses its copies; a resume keeps
-    // them for the database category.
-    if journal.state != SalvageState::Importing {
+    let selected = with_mailbox_note(selected, journal.created_account);
+    // A fresh start after a finished or failed job never reuses its copies; a scan's repaired
+    // database copy and a resume's copies are the import's source and stay.
+    if !keeps_work_copies(journal.state) {
         cleanup_work(&directory.join(WORK_DIR));
     }
     for name in &selected {
@@ -998,22 +1035,19 @@ async fn import_keys(
     // nothing ever drives the restore driver and the account stays pending. Spawned, not
     // awaited: the driver may wait for a source indefinitely, and the job's own wait is bounded.
     start_network();
-    wait_for_identity(state).await?;
+    wait_for_ready_account(state).await?;
     Ok((SalvageCategoryDone::imported(), true))
 }
 
-async fn wait_for_identity(state: &DesktopState) -> Result<(), &'static str> {
+/// A restored identity exists before the desktop hands the account off as Ready, while the restore
+/// service still owns the store. The account body is imported only after that handoff: a view
+/// rebuild during the restore loses to the restore's own writes.
+async fn wait_for_ready_account(state: &DesktopState) -> Result<(), &'static str> {
     for _ in 0..1_200 {
         if SALVAGE_CANCEL.load(Ordering::Acquire) {
             return Err("salvage_cancelled");
         }
-        if state
-            .app
-            .store()
-            .local_identity()
-            .map_err(|_| "salvage_store_unreadable")?
-            .is_some()
-        {
+        if matches!(*state.account.lock_unpoisoned(), StartupAccount::Ready(_)) {
             return Ok(());
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -1055,12 +1089,19 @@ async fn import_account(
     let adoption = state
         .app
         .salvage_adopt_account_body(&root, &body.bytes, adoption_restores(journal))
-        .or_else(|_| {
+        .or_else(|first| {
+            tracing::warn!(
+                ?first,
+                "salvage: the restored account body was refused; merging it instead"
+            );
             state
                 .app
                 .salvage_adopt_account_body(&root, &body.bytes, false)
         })
-        .map_err(|_| "salvage_account_import_failed")?;
+        .map_err(|error| {
+            tracing::warn!(?error, "salvage: the old account body could not be adopted");
+            "salvage_account_import_failed"
+        })?;
     Ok(SalvageCategoryDone {
         read: (adoption.contacts
             + adoption.account_records_merged
@@ -1135,10 +1176,16 @@ async fn import_dm(
         )
     })
     .await
-    .map_err(|_| "salvage_dm_import_failed")?
-    .map_err(|error| match error {
-        hub_store::salvage::dm::SalvageDmError::WrongAccount => "salvage_wrong_account",
-        _ => "salvage_dm_import_failed",
+    .map_err(|_| {
+        tracing::warn!("salvage: the old DM archive import task failed");
+        "salvage_dm_import_failed"
+    })?
+    .map_err(|error| {
+        tracing::warn!(?error, "salvage: the old DM archive could not be imported");
+        match error {
+            hub_store::salvage::dm::SalvageDmError::WrongAccount => "salvage_wrong_account",
+            _ => "salvage_dm_import_failed",
+        }
     })?;
     Ok(SalvageCategoryDone {
         read: report.messages
@@ -1941,6 +1988,48 @@ mod tests {
         ] {
             assert!(category_needs_account(category), "{category:?}");
         }
+    }
+
+    #[test]
+    fn only_an_unfinished_job_keeps_its_work_copies() {
+        assert!(keeps_work_copies(SalvageState::Scanned));
+        assert!(keeps_work_copies(SalvageState::Importing));
+        for finished in [
+            SalvageState::Available,
+            SalvageState::Completed,
+            SalvageState::Skipped,
+            SalvageState::Cancelled,
+            SalvageState::Failed,
+        ] {
+            assert!(!keeps_work_copies(finished), "{finished:?}");
+        }
+    }
+
+    #[test]
+    fn an_account_recovery_selection_ends_with_the_mailbox_note() {
+        assert_eq!(
+            with_mailbox_note(vec!["keys".to_owned(), "friends".to_owned()], false),
+            vec![
+                "keys".to_owned(),
+                "friends".to_owned(),
+                "mailbox".to_owned()
+            ]
+        );
+        // A resume after the keys already created the account still notes it.
+        assert_eq!(
+            with_mailbox_note(vec!["friends".to_owned()], true),
+            vec!["friends".to_owned(), "mailbox".to_owned()]
+        );
+        // A local-only import changes no device, so the mailbox is not reissued.
+        assert_eq!(
+            with_mailbox_note(vec!["settings".to_owned()], false),
+            vec!["settings".to_owned()]
+        );
+        // A selection that already names it never adds it twice.
+        assert_eq!(
+            with_mailbox_note(vec!["keys".to_owned(), "mailbox".to_owned()], false),
+            vec!["keys".to_owned(), "mailbox".to_owned()]
+        );
     }
 
     #[test]

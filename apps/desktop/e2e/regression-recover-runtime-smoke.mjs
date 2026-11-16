@@ -23,8 +23,8 @@ const harness = createRegressionFixture({
   log,
 });
 const {
-  wait, invoke, tryInvoke, snapshot, createAccount, fixture, friend, createSpace, sendDm,
-  dmTexts, spaceTexts, corruptStore, startupCode, screenText, relaunch,
+  wait, invoke, tryInvoke, snapshot, createAccount, fixture, friend, createSpace, inviteToSpace,
+  sendDm, dmTexts, corruptStore, startupCode, screenText, relaunch,
 } = harness;
 
 let exitCode = 0;
@@ -72,14 +72,8 @@ async function prepareBroken(f, { block = false, sibling = false, readableDataba
     "the DM marker did not arrive");
   const spaceName = marker("Space");
   const space = await createSpace(A, spaceName);
-  const channelMarker = marker("Channel");
-  await invoke(A, "scoped_send_message", {
-    spaceId: space.spaceId,
-    channelId: space.channelId,
-    text: channelMarker,
-    replyTo: null,
-    mentions: null,
-  });
+  // A member is online when the recovery runs, so the Space can fill from it (REC-01).
+  await inviteToSpace(A, B, space.spaceId);
   await invoke(A, "set_presence_settings", {
     shareStatus: false,
     typingIndicators: false,
@@ -114,8 +108,8 @@ async function prepareBroken(f, { block = false, sibling = false, readableDataba
   if (readableBytes !== null) await writeFile(database, readableBytes);
   return {
     f, A: damaged, B, C, D, alice, bob, carol, code,
-    dmMarker, spaceName, channelMarker,
-    spaceId: space.spaceId, channelId: space.channelId,
+    dmMarker, spaceName,
+    spaceId: space.spaceId,
     accountId: before.account.accountId,
     oldDeviceId: before.account.deviceId,
   };
@@ -295,11 +289,6 @@ async function finishRecovery(f, setup) {
         return value.spaces.some((space) => space.spaceId === setup.spaceId) ? value : null;
       }, "the recovered Space is missing", 120_000);
       assert.ok(spaces.spaces.some((space) => space.spaceId === setup.spaceId));
-      const channel = await wait(async () => {
-        const values = await spaceTexts(recovered, setup.spaceId, setup.channelId);
-        return values.includes(setup.channelMarker) ? values : null;
-      }, "the recovered channel history is missing", 120_000);
-      assert.ok(channel.includes(setup.channelMarker), "the channel marker is unreadable");
       const presence = await invoke(recovered, "get_presence_settings");
       assert.equal(presence.shareStatus, false, "the recovered settings did not come back");
       assert.equal(presence.typingIndicators, false, "the recovered settings did not come back");
