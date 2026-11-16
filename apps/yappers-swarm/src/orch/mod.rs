@@ -765,7 +765,11 @@ async fn run(args: SwarmArgs) -> ExitCode {
             .expect("serializable push capability");
         env.push(("HUB_SWARM_PUSH_LOCAL".into(), cap));
     }
-    if config.coverage.iter().any(|rank| matches!(rank, 9 | 20)) {
+    if config
+        .coverage
+        .iter()
+        .any(|rank| matches!(rank, 9 | 20 | 38))
+    {
         env.push(("HUB_SWARM_RESTORE_FIXTURE".into(), "1".into()));
     }
     env.extend(profiled_bot_env());
