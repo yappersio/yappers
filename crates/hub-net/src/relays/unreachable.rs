@@ -82,15 +82,21 @@ pub(crate) fn forget_endpoint(local: EndpointId) {
     with_table(|table| table.remove(&local));
 }
 
-/// Whether `local` must not send through `relay`: a monitor found it dead, or its relay
-/// policy does not trust it (`super::trusted`), in privacy mode or without a running bind.
+/// Whether a monitor found `relay` dead for `local`; no network I/O.
 #[must_use]
-pub(crate) fn is_unreachable(local: EndpointId, relay: &RelayUrl) -> bool {
+pub(crate) fn is_dead(local: EndpointId, relay: &RelayUrl) -> bool {
     with_table(|table| {
         table
             .get(&local)
             .is_some_and(|sets| sets.values().any(|relays| relays.contains(relay)))
-    }) || !super::trusted::is_trusted(local, relay)
+    })
+}
+
+/// Whether `local` must not send through `relay`: a monitor found it dead, or its relay
+/// policy does not trust it (`super::trusted`), in privacy mode or without a running bind.
+#[must_use]
+pub(crate) fn is_unreachable(local: EndpointId, relay: &RelayUrl) -> bool {
+    is_dead(local, relay) || !super::trusted::is_trusted(local, relay)
 }
 
 /// `addr` without the relays `local` must not send through: the dead ones, and those its
