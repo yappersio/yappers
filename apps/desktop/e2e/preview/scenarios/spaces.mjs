@@ -52,6 +52,15 @@ export const SPACES_SCENARIOS = [
     world: "default",
     route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
   },
+  // SPC-02: a restarted device reads the channel before its first exchange in the Space, so the
+  // backend refuses with the catching-up code for 15 s and then answers the messages.
+  {
+    id: "spc02-catching-up",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+    params: { catchingUp: "15000" },
+    steps: [{ kind: "wait-for", selector: '[data-part="catching-up"]' }],
+  },
   // The channel header's side panels, opened as a reader would. At docked widths Members is the
   // default panel, so `spaces-text` shows it; `spaces-text-members` opens it where it starts
   // closed (the drawer and the phone).

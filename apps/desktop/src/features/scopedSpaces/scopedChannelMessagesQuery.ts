@@ -60,6 +60,10 @@ import {
 } from "./scopedSpaceQueryRuntime";
 
 const DEFAULT_SCOPED_MESSAGE_PAGE_LIMIT = SCOPED_MESSAGE_PAGE_LIMIT;
+/** SPC-02: the refusal a member's device gets while it has not exchanged in the Space yet. */
+const SCOPED_CHANNEL_CATCHING_UP = "scoped_channel_catching_up";
+/** How often a catching-up channel reads again while the first exchange is still on its way. */
+export const SCOPED_CATCHING_UP_RETRY_MS = 5_000;
 /** Newer rows are read around the window's top row: up to half of this many are newer. */
 export const SCOPED_NEWER_READ_LIMIT = 100;
 /** The rows read again around the reader's top row: half newer (the screen below it), half older. */
@@ -295,6 +299,27 @@ async function loadNewestOnce(
     if (!sameAccount()) return;
     const latest = messagesEntry(store, key);
     const errorCode = commandErrorCode(error);
+    // SPC-02: the member's device has not finished its first exchange in the Space, so this
+    // channel's scope and grant may still arrive. That is not an error: the view shows the
+    // shared catching-up status and reads again.
+    if (errorCode === SCOPED_CHANNEL_CATCHING_UP) {
+      store.getState().replace(
+        key,
+        latest === null
+          ? {
+              kind: "messages",
+              spaceId,
+              channelId,
+              status: "catchingUp",
+              messages: [],
+              nextCursor: null,
+              requestGeneration: nextRequestGeneration(),
+              errorCode: null,
+            }
+          : { ...latest, status: "catchingUp", errorCode: null },
+      );
+      return;
+    }
     store.getState().replace(
       key,
       latest === null
@@ -313,6 +338,26 @@ async function loadNewestOnce(
     return;
   }
   void revalidateScopedReaderRows(store, spaceId, channelId);
+}
+
+/**
+ * SPC-02: re-reads a catching-up channel's newest page every
+ * [`SCOPED_CATCHING_UP_RETRY_MS`] while its entry still says `catchingUp`, in case the Space's
+ * first-exchange invalidation was missed. The view starts it only while that phase holds and
+ * runs the returned stop on unmount; the query's own coalescing keeps a read already in flight
+ * from piling up.
+ */
+export function retryScopedChannelCatchingUp(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  channelId: string,
+): () => void {
+  const key = scopedChannelMessagesKey(spaceId, channelId);
+  const timer = setInterval(() => {
+    if (messagesEntry(store, key)?.status !== "catchingUp") return;
+    void loadScopedChannelMessages(store, spaceId, channelId);
+  }, SCOPED_CATCHING_UP_RETRY_MS);
+  return () => clearInterval(timer);
 }
 
 /**
@@ -337,7 +382,7 @@ export async function readNewestScopedMessages(
     await flight;
     const latest = messagesEntry(store, key);
     if (latest !== null && latest.status !== "error" && latest.status !== "loading" &&
-      !scopedWindowOf(latest).hasNewer) {
+      latest.status !== "catchingUp" && !scopedWindowOf(latest).hasNewer) {
       return latest.messages.slice(0, limit);
     }
   }

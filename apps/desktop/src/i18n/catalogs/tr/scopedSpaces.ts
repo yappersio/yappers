@@ -98,6 +98,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
 
   timelineLoading: "Mesajlar yükleniyor…",
   timelineErrorTitle: "Mesajlar kullanılamıyor",
+  catchingUpLine: "Bu kanal Space üyelerinden alınıyor.",
   timelineLabel: (channelName: string) => `${channelName} kanalındaki mesajlar`,
   loadOlder: "Eskileri yükle",
   loadingOlder: "Daha eski mesajlar yükleniyor…",

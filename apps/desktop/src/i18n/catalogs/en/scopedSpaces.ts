@@ -121,6 +121,7 @@ export const scopedSpacesMessages = {
 
   timelineLoading: "Loading messages…",
   timelineErrorTitle: "Messages unavailable",
+  catchingUpLine: "Getting this channel from the Space's members.",
   timelineLabel: (channelName: string) => `Messages in ${channelName}`,
   loadOlder: "Load older messages",
   loadingOlder: "Loading older messages…",
