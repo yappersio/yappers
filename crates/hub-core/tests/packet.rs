@@ -4,7 +4,10 @@ use region_growth::encode_canonical_body;
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec, LimitError},
-    codec::{CanonicalWireError, decode_canonical_body, decode_wire_frame, encode_wire_frame},
+    codec::{
+        CanonicalWireError, UnknownPart, decode_canonical_body, decode_wire_frame,
+        encode_wire_frame,
+    },
     ids::{AccountId, DeliveryId, DeviceId, EncryptionKeyId, ManifestId, PacketId},
     limits::RECIPIENT_SLOTS,
     packet::{
@@ -228,9 +231,10 @@ fn slot_limit_and_unknown_descriptor_kind_fail_closed() {
         }) if actual == RECIPIENT_SLOTS + 1
     ));
 
+    // The descriptor kind registry is open: a later kind reads as unknown, never malformed.
     let unknown_descriptor_kind = [1_u8, 99, 1, 0];
     assert!(matches!(
         decode_canonical_body::<PayloadDescriptor>(&unknown_descriptor_kind),
-        Err(CanonicalWireError::Decode(_))
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(99)))
     ));
 }
