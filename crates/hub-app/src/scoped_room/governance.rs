@@ -315,6 +315,22 @@ impl RoomGovernances {
         guard.as_mut().map(RoomGovernance::read)
     }
 
+    /// Drops the nested evaluator a room's last checkpoint digest kept for
+    /// its successor: never loads a room and never waits on a busy one.
+    pub(super) fn release_digest_scratch(&self, room: RoomId) {
+        let Some(slot) = self.existing_slot(room) else {
+            return;
+        };
+        let mut guard = match slot.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        if let Some(governance) = guard.as_mut() {
+            governance.evaluator.release_digest_scratch();
+        }
+    }
+
     /// How many more of `origin`'s governance records `room_id`'s evaluator
     /// may reject in the window running at `now`.
     fn remaining(&self, room_id: RoomId, origin: AccountId, now: Instant) -> u32 {

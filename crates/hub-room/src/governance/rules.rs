@@ -4524,7 +4524,7 @@ impl<'a> Ctx<'a> {
         if let Some(reason) = checkpoint::precheck(&covered, checkpoint) {
             return Ok(reject(reason));
         }
-        let digest = checkpoint::of_record(self.graph, node);
+        let digest = checkpoint::of_record(self.graph, node, self.now_ms);
         Ok(if digest.matches(checkpoint) {
             GovernanceVerdict::Effective
         } else {

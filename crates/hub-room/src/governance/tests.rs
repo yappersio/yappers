@@ -7483,6 +7483,7 @@ fn measure_five_thousand_member_fallbacks_and_frontier_memory() {
 #[test]
 #[ignore = "opt-in measurement: signs up to 40 checkpoints and 10,240 invites"]
 fn measure_checkpoint_scan_cost_over_a_space_life() {
+    let _no_cross_check = crate::governance::without_digest_cross_check();
     for checkpoints in [10_usize, 20, 40] {
         let fixture_started = std::time::Instant::now();
         let cast = cast();
@@ -7506,11 +7507,13 @@ fn measure_checkpoint_scan_cost_over_a_space_life() {
                 story.parents = Some(vec![last]);
                 last = story.control(0, None, control);
             }
+            let mut heads = vec![last];
+            heads.extend(previous);
             let digest = story
                 .evaluator
-                .checkpoint_digest_at(story.story.space(), &[last])
+                .checkpoint_digest_at(story.story.space(), &heads)
                 .unwrap();
-            story.parents = Some(vec![last]);
+            story.parents = Some(heads);
             let checkpoint = story.control(0, None, checkpoint_control(&digest, previous));
             previous = Some(checkpoint);
             ids.push(checkpoint);
@@ -7540,21 +7543,19 @@ fn measure_checkpoint_scan_cost_over_a_space_life() {
             .get("GovernanceCheckpoint")
             .copied()
             .unwrap_or_default();
-        let kept = ids
-            .last()
-            .and_then(|checkpoint| evaluator.digest_kept_measurement(*checkpoint));
+        let kept = evaluator.kept_digest_measurement();
         let pairs = (checkpoints * (checkpoints - 1) / 2) as u64;
-        let replay_micros = if measured.digest_replays == 0 {
+        let digest_millis = if measured.digest_replays == 0 {
             0.0
         } else {
-            measured.digest_replay_nanos as f64 / measured.digest_replays as f64 / 1_000.0
+            measured.digest_replay_nanos as f64 / measured.digest_replays as f64 / 1_000_000.0
         };
         eprintln!(
             "N6: {checkpoints} checkpoints judged in {elapsed:?}; {} checkpoint records scanned \
              ({} per checkpoint, {:.2}x the {pairs} pairs); coverage: {} full-past walks, {} \
-             visits; reaches from checkpoints_seen: {} visits; digest replays: {} ({replay_micros:.1} \
-             us each); checkpoint frontier: {} records, {} entries, ~{} bytes; the fixture took {:?} \
-             in all",
+             visits; reaches from checkpoints_seen: {} visits; digests: {} ({digest_millis:.1} ms \
+             each; {} fresh builds, {} extensions adding {} records); checkpoint frontier: {} \
+             records, {} entries, ~{} bytes; the fixture took {:?} in all",
             measured.checkpoint_subject_scans,
             measured.checkpoint_subject_scans / checkpoints as u64,
             if pairs == 0 {
@@ -7566,28 +7567,32 @@ fn measure_checkpoint_scan_cost_over_a_space_life() {
             measured.coverage_walk_visits,
             measured.checkpoint_reaches_visits,
             measured.digest_replays,
+            measured.digest_fresh_builds,
+            measured.digest_extensions,
+            measured.digest_extended_records,
             checkpoint_frontier.0,
             checkpoint_frontier.1,
             checkpoint_frontier.2,
             fixture_started.elapsed()
         );
         match kept {
-            Some((kept_nodes, kept_frontier)) => eprintln!(
-                "N6 memory: live {} records and {} frontier bytes; a kept digest evaluator would \
-                 hold {} records and {} frontier bytes ({:.1}% of the live records, {:.1}% of its \
-                 frontier bytes)",
+            Some(kept) => eprintln!(
+                "N6 memory: live {} records, {} frontier bytes; kept digest {} records, {} bytes \
+                 (graph {}, frontier {}, state {}), {:.1}% of the live frontier bytes",
                 evaluator.len(),
                 frontier.bytes,
-                kept_nodes,
-                kept_frontier.bytes,
-                100.0 * kept_nodes as f64 / evaluator.len() as f64,
+                kept.records,
+                kept.total_bytes(),
+                kept.graph_bytes,
+                kept.frontier_bytes,
+                kept.state_bytes,
                 if frontier.bytes == 0 {
                     0.0
                 } else {
-                    100.0 * kept_frontier.bytes as f64 / frontier.bytes as f64
+                    100.0 * kept.frontier_bytes as f64 / frontier.bytes as f64
                 }
             ),
-            None => eprintln!("N6 memory: no checkpoint for the kept digest measurement"),
+            None => eprintln!("N6 memory: no kept digest evaluator"),
         }
     }
 }
@@ -7858,6 +7863,493 @@ fn every_digested_checkpoint_writes_its_frontier_rows_after_the_trim() {
             .collect();
         assert_eq!(rows, expected, "checkpoint {checkpoint:?}");
     }
+}
+
+/// Asserts the digest kept path, a fresh replay and a full-state build agree
+/// for `checkpoints`; the last one also proves `current_state` equals `state`.
+fn assert_checkpoint_digests_agree(
+    evaluator: &GovernanceEvaluator,
+    checkpoints: &[RoomOperationId],
+) -> usize {
+    let mut compared = 0;
+    for (index, checkpoint) in checkpoints.iter().enumerate() {
+        let kept = evaluator
+            .checkpoint_digest_kept(*checkpoint)
+            .expect("a checkpoint");
+        let fresh = evaluator
+            .checkpoint_digest_fresh(*checkpoint)
+            .expect("a checkpoint");
+        assert_eq!(kept, fresh, "kept versus fresh: {checkpoint:?}");
+        if index + 1 == checkpoints.len() {
+            let full = evaluator
+                .checkpoint_digest_from_full_state(*checkpoint)
+                .expect("a checkpoint");
+            assert_eq!(fresh, full, "current_state versus state: {checkpoint:?}");
+        }
+        compared += 1;
+    }
+    compared
+}
+
+/// Asserts every checkpoint digest agrees through all three paths, in
+/// forward and reversed arrival order, and that at least one digest extended
+/// the kept evaluator.
+fn assert_extended_digests_agree(inputs: &[GovernanceInput], checkpoints: &[RoomOperationId]) {
+    for reverse in [false, true] {
+        let mut arrival = inputs.to_vec();
+        if reverse {
+            arrival.reverse();
+        }
+        let evaluator = evaluate(&arrival);
+        assert!(
+            assert_checkpoint_digests_agree(&evaluator, checkpoints) > 0,
+            "reverse={reverse}: no checkpoint digest was compared"
+        );
+        assert!(
+            evaluator.measurements().digest_extensions > 0,
+            "reverse={reverse}: no digest extended the kept evaluator"
+        );
+    }
+}
+
+/// The extended digest equals a fresh replay on the 12-checkpoint chain and
+/// the 200 concurrent checkpoints.
+#[test]
+fn an_extended_digest_equals_a_fresh_one() {
+    let (chain, chain_checkpoints) = checkpoint_chain_fixture();
+    assert_extended_digests_agree(&chain, &chain_checkpoints);
+    let public = 200;
+    let concurrent = concurrent_checkpoints_fixture(public);
+    let mut inputs = concurrent.before;
+    inputs.push(GovernanceInput::from_operation(Arc::new(concurrent.above)).unwrap());
+    let mut checkpoints = concurrent.checkpoints;
+    checkpoints.push(concurrent.above_id);
+    assert_extended_digests_agree(&inputs, &checkpoints);
+}
+
+/// Adds `count` invites signed by `author` on one causal chain from `from`.
+fn add_invite_chain(
+    story: &mut SignedPermissionStory<'_>,
+    author: usize,
+    from: &mut RoomOperationId,
+    count: u32,
+    seed: u8,
+) {
+    for index in 0..count {
+        let mut target = [seed; 32];
+        target[..4].copy_from_slice(&index.to_be_bytes());
+        let action = RoomTargetInviteAction {
+            version: WireVersion::new(),
+            target_account_id: AccountId::from_bytes(target),
+            invite_nonce: story.story.builder.nonce(),
+            expires_at_ms: default_room_target_invite_expiry(story.story.builder.clock()).unwrap(),
+            ext: Default::default(),
+        };
+        let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
+        story.parents = Some(vec![*from]);
+        *from = story.control(author, None, control);
+    }
+}
+
+/// Two checkpoints on branches that do not contain each other: the later one
+/// covers 256 more records, so it is due above the first, but it does not
+/// cover its records.
+fn non_covering_checkpoints_fixture() -> (Vec<GovernanceInput>, Vec<RoomOperationId>) {
+    let cast = cast();
+    let mut story = SignedPermissionStory::new(&cast, 91, member_bits());
+    let base = story.join(2);
+    story.join(4);
+    let mut branch_a = base;
+    add_invite_chain(&mut story, 0, &mut branch_a, 256, 0xb1);
+    let mut branch_b = base;
+    add_invite_chain(&mut story, 2, &mut branch_b, 512, 0xb2);
+    // Both headers are drafted at the state before either checkpoint, so
+    // neither names the other and their covered sets stay non-covering.
+    let drafting = &story.evaluator;
+    let digest_a = drafting
+        .checkpoint_digest_at(story.story.space(), &[branch_a])
+        .unwrap();
+    let digest_b = drafting
+        .checkpoint_digest_at(story.story.space(), &[branch_b])
+        .unwrap();
+    let (_, a) = sign_drafted_checkpoint(
+        &mut story.story,
+        drafting,
+        0,
+        &checkpoint_control(&digest_a, None),
+        vec![branch_a],
+    );
+    let (_, b) = sign_drafted_checkpoint(
+        &mut story.story,
+        drafting,
+        2,
+        &checkpoint_control(&digest_b, None),
+        vec![branch_b],
+    );
+    let inputs = story
+        .story
+        .history()
+        .iter()
+        .cloned()
+        .map(|operation| GovernanceInput::from_operation(Arc::new(operation)).unwrap())
+        .collect();
+    (inputs, vec![a, b])
+}
+
+/// A new checkpoint that does not cover the kept one replays from scratch:
+/// both digests are right and both checkpoints take effect.
+#[test]
+fn a_non_covering_checkpoint_digest_is_replayed_fresh() {
+    let (inputs, checkpoints) = non_covering_checkpoints_fixture();
+    let evaluator = evaluate(&inputs);
+    for checkpoint in &checkpoints {
+        assert_eq!(
+            verdict(&evaluator, *checkpoint),
+            GovernanceVerdict::Effective
+        );
+    }
+    assert_eq!(assert_checkpoint_digests_agree(&evaluator, &checkpoints), 2);
+    let measured = evaluator.measurements();
+    assert_eq!(measured.digest_fresh_builds, 2);
+    assert_eq!(measured.digest_extensions, 0);
+}
+
+/// A Space rename setting the name, as a late concurrent write to the
+/// Space's name subject writes it.
+fn rename_space(
+    story: &mut Story<'_>,
+    author: usize,
+    name: &str,
+    parents: Vec<RoomOperationId>,
+) -> RoomOperationId {
+    let action = hub_core::room_scoped_control::RoomSpaceUpdatedAction {
+        version: WireVersion::new(),
+        name: Some(RoomName::new(name.to_string()).unwrap()),
+        description: None,
+        ext: Default::default(),
+    };
+    let control = RoomScopedControlAction::space_updated(&action).unwrap();
+    story.space_record(author, &control, parents)
+}
+
+/// Two checkpoints 256 invites apart where records the first covers change
+/// verdict before the second: a kick whose cut suffix reaches a held invite,
+/// and a late write to the Space's name.
+struct VerdictFlipExtension {
+    before: Vec<GovernanceInput>,
+    inputs: Vec<GovernanceInput>,
+    held_invite: RoomOperationId,
+    kick: RoomOperationId,
+    cut_suffix: RoomOperationId,
+    checkpoints: Vec<RoomOperationId>,
+}
+
+fn verdict_flipping_extension_fixture() -> VerdictFlipExtension {
+    let cast = cast();
+    let mut story = Story::new(&cast, 95, member_bits());
+    let (member, _third) = join_both(&mut story);
+    let held_invite = story.invite(2, AccountId::from_bytes([0x31; 32]), vec![member]);
+    let first_rename = rename_space(&mut story, 0, "First name", vec![member]);
+    let mut head = first_rename;
+    for index in 0..256_u32 {
+        let mut target = [0x32; 32];
+        target[..4].copy_from_slice(&index.to_be_bytes());
+        head = story.invite(0, AccountId::from_bytes(target), vec![head]);
+    }
+    let heads = vec![head, held_invite];
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &heads)
+        .unwrap();
+    let first_checkpoint = story.space_record(0, &checkpoint_control(&digest, None), heads);
+    let mut last = first_checkpoint;
+    for index in 0..256_u32 {
+        let mut target = [0x33; 32];
+        target[..4].copy_from_slice(&index.to_be_bytes());
+        last = story.invite(0, AccountId::from_bytes(target), vec![last]);
+    }
+    let before = story.inputs();
+    let kick = story.deny(
+        0,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![member, last],
+    );
+    let late = rename_space(&mut story, 0, "Late name", vec![last]);
+    let cut_suffix = story.invite(
+        2,
+        AccountId::from_bytes([0x34; 32]),
+        vec![held_invite, kick],
+    );
+    let heads = vec![kick, late, cut_suffix, last, first_checkpoint];
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &heads)
+        .unwrap();
+    let second_checkpoint = story.space_record(
+        0,
+        &checkpoint_control(&digest, Some(first_checkpoint)),
+        heads,
+    );
+    VerdictFlipExtension {
+        before,
+        inputs: story.inputs(),
+        held_invite,
+        kick,
+        cut_suffix,
+        checkpoints: vec![first_checkpoint, second_checkpoint],
+    }
+}
+
+/// Extending the kept evaluator re-judges the records it already holds when
+/// new records flip them: a kick reaching below the kept checkpoint and a
+/// late concurrent write to one subject. The extended digest equals a fresh
+/// replay of the whole covered set.
+#[test]
+fn an_extension_that_flips_held_verdicts_equals_a_fresh_replay() {
+    let fixture = verdict_flipping_extension_fixture();
+    let before = evaluate(&fixture.before);
+    assert_eq!(
+        verdict(&before, fixture.held_invite),
+        GovernanceVerdict::Effective
+    );
+    assert_eq!(before.state().name().unwrap().as_str(), "First name");
+    let evaluator = evaluate(&fixture.inputs);
+    assert_eq!(
+        verdict(&evaluator, fixture.held_invite),
+        GovernanceVerdict::Effective
+    );
+    assert_eq!(
+        verdict(&evaluator, fixture.kick),
+        GovernanceVerdict::Effective
+    );
+    assert_eq!(
+        verdict(&evaluator, fixture.cut_suffix),
+        GovernanceVerdict::NoEffect(ScopedRejectReason::AfterDenialCutoff)
+    );
+    assert_eq!(evaluator.state().name().unwrap().as_str(), "Late name");
+    assert_eq!(
+        verdict(&evaluator, fixture.checkpoints[1]),
+        GovernanceVerdict::Effective
+    );
+    assert_eq!(
+        assert_checkpoint_digests_agree(&evaluator, &fixture.checkpoints),
+        2
+    );
+    let measured = evaluator.measurements();
+    assert_eq!(measured.digest_fresh_builds, 1);
+    assert_eq!(measured.digest_extensions, 1);
+}
+
+/// A channel-scope checkpoint whose judged set spans the Space scope, and a
+/// second channel checkpoint 256 channel records above it.
+fn channel_checkpoint_fixture() -> (Vec<GovernanceInput>, Vec<RoomOperationId>) {
+    let cast = cast();
+    let mut story = Story::new(&cast, 96, member_bits());
+    join_both(&mut story);
+    let (channel, creation) = story.create_channel(0);
+    let scope = super::channel_scope(story.room(), channel);
+    let grant = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Everyone,
+        vec![creation],
+    );
+    let mut last = grant;
+    for _ in 0..256 {
+        last = story.rename_channel(0, channel, vec![last]);
+    }
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(scope, &[last])
+        .unwrap();
+    let first = story.channel_record(0, channel, &checkpoint_control(&digest, None), vec![last]);
+    last = first;
+    for _ in 0..256 {
+        last = story.rename_channel(0, channel, vec![last]);
+    }
+    let heads = vec![last, first];
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(scope, &heads)
+        .unwrap();
+    let second = story.channel_record(0, channel, &checkpoint_control(&digest, Some(first)), heads);
+    (story.inputs(), vec![first, second])
+}
+
+/// A channel checkpoint extends from the previous one in the channel scope
+/// while its judged set spans the Space scope.
+#[test]
+fn a_channel_checkpoint_extends_from_the_previous_one() {
+    let (inputs, checkpoints) = channel_checkpoint_fixture();
+    let evaluator = evaluate(&inputs);
+    for checkpoint in &checkpoints {
+        assert_eq!(
+            verdict(&evaluator, *checkpoint),
+            GovernanceVerdict::Effective
+        );
+    }
+    assert_eq!(assert_checkpoint_digests_agree(&evaluator, &checkpoints), 2);
+    let measured = evaluator.measurements();
+    assert_eq!(measured.digest_fresh_builds, 1);
+    assert_eq!(measured.digest_extensions, 1);
+}
+
+/// Adds 256 invites by `author` from `from` and a checkpoint naming
+/// `previous`, returning the checkpoint and the last invite. Built through
+/// `Story`, so the headers are the fold's derived ones.
+fn add_checkpoint_round(
+    story: &mut Story<'_>,
+    author: usize,
+    previous: Option<RoomOperationId>,
+    from: RoomOperationId,
+    seed: u8,
+    round: u32,
+) -> (RoomOperationId, RoomOperationId) {
+    let mut last = from;
+    for index in 0..256_u32 {
+        let mut target = [seed; 32];
+        target[4..8].copy_from_slice(&(round * 256 + index).to_be_bytes());
+        last = story.invite(author, AccountId::from_bytes(target), vec![last]);
+    }
+    let mut heads = vec![last];
+    heads.extend(previous);
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &heads)
+        .unwrap();
+    let checkpoint = story.space_record(author, &checkpoint_control(&digest, previous), heads);
+    (checkpoint, last)
+}
+
+/// Three Space checkpoints 256 invites apart, extending one another, and the
+/// story's inputs. The story is returned through a closure so its borrowed
+/// cast stays on the test's stack.
+fn with_three_checkpoint_story(
+    run: impl FnOnce(&mut Story<'_>, &[GovernanceInput], [RoomOperationId; 3]),
+) {
+    let cast = cast();
+    let mut story = Story::new(&cast, 97, member_bits());
+    let mut last = story.genesis;
+    let mut previous = None;
+    let mut checkpoints = [story.genesis; 3];
+    for (round, checkpoint) in checkpoints.iter_mut().enumerate() {
+        let (written, head) = add_checkpoint_round(
+            &mut story,
+            0,
+            previous,
+            last,
+            0x41 + round as u8,
+            round as u32,
+        );
+        *checkpoint = written;
+        previous = Some(written);
+        last = head;
+    }
+    let inputs = story.inputs();
+    run(&mut story, &inputs, checkpoints);
+}
+
+/// Releasing the kept digest evaluator makes the next checkpoint replay
+/// fresh, and its digest equals the extended one.
+#[test]
+fn releasing_the_digest_scratch_replays_the_next_checkpoint_fresh() {
+    with_three_checkpoint_story(|story, inputs, checkpoints| {
+        let mut evaluator = evaluate(inputs);
+        assert!(evaluator.measurements().digest_extensions > 0);
+        evaluator.release_digest_scratch();
+        assert!(!evaluator.has_kept_digest());
+        let start = story.history().len();
+        let (next, _) =
+            add_checkpoint_round(story, 0, Some(checkpoints[2]), checkpoints[2], 0x51, 3);
+        let added: Vec<GovernanceInput> = story.inputs()[start..].to_vec();
+        let fresh_before = evaluator.measurements().digest_fresh_builds;
+        let extensions_before = evaluator.measurements().digest_extensions;
+        evaluator.insert(added);
+        assert_eq!(verdict(&evaluator, next), GovernanceVerdict::Effective);
+        assert_eq!(
+            evaluator.measurements().digest_fresh_builds,
+            fresh_before + 1
+        );
+        assert_eq!(
+            evaluator.measurements().digest_extensions,
+            extensions_before
+        );
+        assert_eq!(assert_checkpoint_digests_agree(&evaluator, &[next]), 1);
+    });
+}
+
+/// Advancing the clock a minute past the last digest drops the kept
+/// evaluator where the frontier trim runs; the next checkpoint replays fresh.
+#[test]
+fn an_idle_kept_digest_is_released_after_a_minute() {
+    with_three_checkpoint_story(|story, inputs, checkpoints| {
+        let mut evaluator = evaluate(inputs);
+        assert!(evaluator.has_kept_digest());
+        evaluator.set_now(NOW_MS + 60_000);
+        let start = story.history().len();
+        let (next, _) =
+            add_checkpoint_round(story, 0, Some(checkpoints[2]), checkpoints[2], 0x52, 3);
+        let added: Vec<GovernanceInput> = story.inputs()[start..].to_vec();
+        evaluator.insert(vec![added[0].clone()]);
+        assert!(!evaluator.has_kept_digest());
+        let fresh_before = evaluator.measurements().digest_fresh_builds;
+        let extensions_before = evaluator.measurements().digest_extensions;
+        evaluator.insert(added[1..].to_vec());
+        assert_eq!(verdict(&evaluator, next), GovernanceVerdict::Effective);
+        assert_eq!(
+            evaluator.measurements().digest_fresh_builds,
+            fresh_before + 1
+        );
+        assert_eq!(
+            evaluator.measurements().digest_extensions,
+            extensions_before
+        );
+        assert_eq!(assert_checkpoint_digests_agree(&evaluator, &[next]), 1);
+    });
+}
+
+/// Removing a record the kept checkpoint covers drops the kept evaluator; the
+/// next checkpoint replays fresh and still equals the full-state digest.
+#[test]
+fn removing_a_covered_record_drops_the_kept_digest() {
+    with_three_checkpoint_story(|story, inputs, checkpoints| {
+        let mut evaluator = evaluate(inputs);
+        assert!(evaluator.has_kept_digest());
+        evaluator.remove(&[checkpoints[0]]);
+        assert!(!evaluator.has_kept_digest());
+        let start = story.history().len();
+        let mut last = story.genesis;
+        for index in 0..256_u32 {
+            let mut target = [0x42; 32];
+            target[4..8].copy_from_slice(&index.to_be_bytes());
+            last = story.invite(1, AccountId::from_bytes(target), vec![last]);
+        }
+        let added: Vec<GovernanceInput> = story.inputs()[start..].to_vec();
+        evaluator.insert(added);
+        let heads = vec![last];
+        let digest = evaluator
+            .checkpoint_digest_at(story.space(), &heads)
+            .unwrap();
+        let (operation, next) = sign_drafted_checkpoint(
+            story,
+            &evaluator,
+            1,
+            &checkpoint_control(&digest, None),
+            heads,
+        );
+        let fresh_before = evaluator.measurements().digest_fresh_builds;
+        let extensions_before = evaluator.measurements().digest_extensions;
+        evaluator.insert(vec![
+            GovernanceInput::from_operation(Arc::new(operation)).unwrap(),
+        ]);
+        assert_eq!(verdict(&evaluator, next), GovernanceVerdict::Effective);
+        // Drafting the digest above cached it by covered root, so the
+        // checkpoint may reuse that digest; what must not happen is an
+        // extension of the evaluator the removal dropped.
+        assert!(evaluator.measurements().digest_fresh_builds <= fresh_before + 1);
+        assert_eq!(
+            evaluator.measurements().digest_extensions,
+            extensions_before
+        );
+        assert_eq!(assert_checkpoint_digests_agree(&evaluator, &[next]), 1);
+    });
 }
 
 /// A blake3 over every stored record's operation id and verdict, in verdict

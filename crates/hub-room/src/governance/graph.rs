@@ -27,7 +27,7 @@ use hub_core::{
 
 use super::{
     GovernanceRejectReason, GovernanceVerdict, GovernanceWait,
-    checkpoint::CheckpointDigest,
+    checkpoint::{CheckpointDigest, KEPT_DIGEST_IDLE_MS},
     member_chains::MemberChains,
     stub::Stub,
     subject::{self, SubjectId},
@@ -294,6 +294,12 @@ pub(super) struct Graph {
     /// replays nothing again.
     pub(super) checkpoint_digests:
         Mutex<std::collections::VecDeque<([u8; 32], super::checkpoint::CheckpointDigest)>>,
+    /// The one nested evaluator the last digest left for the next checkpoint
+    /// of its scope to extend (P-SPACE-CHECKPOINTS N6): one copy of the
+    /// covered governance, extended in place instead of replayed. Dropped by
+    /// [`Graph::remove`] and when it goes 60 s without a digest. Keyed by
+    /// operation id, so a compaction does not matter.
+    pub(super) last_digest: Mutex<Option<Box<super::checkpoint::KeptDigest>>>,
     /// Every non-restored checkpoint frontier derived lazily, so a trim skips
     /// its scan while no more than [`KEPT_CHECKPOINT_FRONTIERS`] exist.
     checkpoint_frontiers_derived: std::sync::atomic::AtomicUsize,
@@ -340,6 +346,16 @@ pub(super) struct Graph {
     /// The nanoseconds those replays took, for the scale measurements.
     #[cfg(test)]
     pub(super) digest_replay_nanos: std::sync::atomic::AtomicU64,
+    /// Every nested evaluator a digest built from scratch, for the scale
+    /// measurements.
+    #[cfg(test)]
+    pub(super) digest_fresh_builds: std::sync::atomic::AtomicU64,
+    /// Every digest that extended the kept evaluator instead of replaying,
+    /// and the records those extensions inserted, for the scale measurements.
+    #[cfg(test)]
+    pub(super) digest_extensions: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) digest_extended_records: std::sync::atomic::AtomicU64,
     pub(super) nodes: Vec<Node>,
     pub(super) by_id: BTreeMap<RoomOperationId, NodeId>,
     pub(super) chains: Vec<Chain>,
@@ -719,6 +735,12 @@ impl Graph {
         for operation_id in operation_ids {
             self.waiting.remove(&operation_id);
         }
+        // A kept digest evaluator holds the records as they were before the
+        // removal; only a fresh replay may answer for them again.
+        *self
+            .last_digest
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = None;
     }
 
     /// One node's part of [`Graph::remove`], returning its operation id.
@@ -831,6 +853,31 @@ impl Graph {
     /// How many slots removed records hold ([`Graph::remove`]).
     pub(super) fn removed_slots(&self) -> usize {
         self.nodes.len() - self.by_id.len()
+    }
+
+    /// Drops the nested evaluator the last digest kept for the next
+    /// checkpoint of its scope, if any.
+    pub(super) fn release_digest_scratch(&self) {
+        *self
+            .last_digest
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = None;
+    }
+
+    /// Drops the kept digest evaluator once `now_ms` is
+    /// [`KEPT_DIGEST_IDLE_MS`] past its last use: while checkpoints keep
+    /// arriving it stays, so a cold sync keeps extending it.
+    pub(super) fn release_stale_digest_scratch(&self, now_ms: u64) {
+        let mut kept = self
+            .last_digest
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if kept
+            .as_ref()
+            .is_some_and(|kept| now_ms.saturating_sub(kept.last_used_ms) >= KEPT_DIGEST_IDLE_MS)
+        {
+            *kept = None;
+        }
     }
 
     /// Drops every removed record's slot, with its operation, header and
@@ -1708,4 +1755,73 @@ fn chain_ref(body: &RoomScopedOperationIdBody) -> Option<ChainRef> {
         device_generation: body.author_device_generation,
     })
     .ok()
+}
+
+#[cfg(test)]
+impl Graph {
+    /// Estimated bytes of this graph's own structures, excluding the signed
+    /// operation bodies every record shares by `Arc`: what a kept digest
+    /// evaluator costs on top of the live graph.
+    pub(super) fn estimated_bytes(&self) -> usize {
+        use std::mem::size_of;
+        fn index_bytes<K>(map: &BTreeMap<K, Vec<NodeId>>) -> usize {
+            map.len() * 48
+                + map
+                    .values()
+                    .map(|nodes| nodes.capacity() * size_of::<NodeId>())
+                    .sum::<usize>()
+        }
+        let mut bytes = size_of::<Self>();
+        for record in &self.nodes {
+            bytes += size_of::<Node>();
+            bytes += record.up.capacity() * size_of::<NodeId>();
+            bytes += record.newest_losses.capacity() * size_of::<NodeId>();
+            bytes += record.self_leaves_seen.capacity() * size_of::<NodeId>();
+            bytes += record.self_denials_seen.capacity() * size_of::<NodeId>();
+            bytes += size_of_val(record.header.writes.as_slice());
+            bytes += size_of_val(record.header.reads.as_slice());
+            bytes += size_of_val(record.header.authority.as_slice());
+            bytes += size_of_val(&record.action);
+            for frontier in [record.frontier.as_ref(), record.checkpoint_frontier.get()]
+                .into_iter()
+                .flatten()
+            {
+                bytes += super::derived_frontier_size(frontier).1;
+            }
+            if let Some(coverage) = record.coverage.get() {
+                bytes += size_of::<super::checkpoint::Coverage>();
+                bytes += coverage
+                    .seen
+                    .as_ref()
+                    .map_or(0, |seen| seen.capacity() * size_of::<RoomOperationId>());
+            }
+        }
+        bytes += self.by_id.len() * (size_of::<(RoomOperationId, NodeId)>() + 24);
+        for chain in &self.chains {
+            bytes += size_of::<Chain>() + chain.nodes.capacity() * size_of::<NodeId>();
+        }
+        bytes += self.chain_by_ref.len() * (size_of::<(ChainRef, usize)>() + 24);
+        bytes += index_bytes(&self.waiting)
+            + index_bytes(&self.namers)
+            + index_bytes(&self.offers_by_link)
+            + index_bytes(&self.acceptances_by_offer)
+            + index_bytes(&self.closes_by_offer)
+            + index_bytes(&self.self_losses_by_key)
+            + index_bytes(&self.foreign_denials)
+            + index_bytes(&self.buckets);
+        for stub in self.stubs.values() {
+            bytes += size_of::<Stub>() + stub.newest_losses.capacity() * size_of::<NodeId>();
+        }
+        for frontier in self.seeded_frontiers.values() {
+            bytes += size_of::<Frontier>()
+                + frontier
+                    .maxima
+                    .values()
+                    .map(|maxima| maxima.capacity() * size_of::<RoomOperationId>() + 24)
+                    .sum::<usize>();
+        }
+        bytes += self.seeded_digests.len() * size_of::<CheckpointDigest>();
+        bytes += size_of::<MemberChains>();
+        bytes
+    }
 }

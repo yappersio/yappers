@@ -272,6 +272,9 @@ mod checkpoint;
 mod cuts;
 mod graph;
 
+#[cfg(test)]
+pub(crate) use checkpoint::without_digest_cross_check;
+
 /// Test-only: runs `run` with every loss keeping its whole frontier (see
 /// `graph::Graph::derive_reduced_frontier`).
 #[cfg(test)]
@@ -468,6 +471,9 @@ pub(crate) struct GovernanceMeasurement {
     pub(crate) checkpoint_reaches_visits: u64,
     pub(crate) digest_replays: u64,
     pub(crate) digest_replay_nanos: u64,
+    pub(crate) digest_fresh_builds: u64,
+    pub(crate) digest_extensions: u64,
+    pub(crate) digest_extended_records: u64,
 }
 
 /// Test-only frontier memory a finished evaluation keeps (N5).
@@ -608,6 +614,9 @@ impl GovernanceEvaluator {
             checkpoint_reaches_visits: self.graph.checkpoint_reaches_visits.load(Relaxed),
             digest_replays: self.graph.digest_replays.load(Relaxed),
             digest_replay_nanos: self.graph.digest_replay_nanos.load(Relaxed),
+            digest_fresh_builds: self.graph.digest_fresh_builds.load(Relaxed),
+            digest_extensions: self.graph.digest_extensions.load(Relaxed),
+            digest_extended_records: self.graph.digest_extended_records.load(Relaxed),
         }
     }
 
@@ -774,6 +783,7 @@ impl GovernanceEvaluator {
         }
         report.capped = self.propagate(dirty, &mut report.changed);
         self.graph.trim_checkpoint_frontiers();
+        self.graph.release_stale_digest_scratch(self.now_ms);
         report
     }
 
@@ -871,8 +881,16 @@ impl GovernanceEvaluator {
         self.propagate(dirty, &mut changed);
         if judged {
             self.graph.trim_checkpoint_frontiers();
+            self.graph.release_stale_digest_scratch(self.now_ms);
         }
         changed
+    }
+
+    /// Drops the nested evaluator the last checkpoint digest kept for the
+    /// next checkpoint of its scope (N6), so a room that goes quiet right
+    /// after one holds no copy until another checkpoint needs it.
+    pub fn release_digest_scratch(&self) {
+        self.graph.release_digest_scratch();
     }
 
     /// The number of record slots held: every stored record, and every
