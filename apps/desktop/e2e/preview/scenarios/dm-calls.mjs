@@ -64,10 +64,7 @@ export const DM_CALLS_SCENARIOS = [
     ] },
   { id: "dm-call-native-permission", world: "dm-call-native-permission",
     route: AIKO_ROUTE, steps: [
-      // Aiko's chat starts locked; open the call's own place behind it.
-      { kind: "wait-for", selector: "[data-locked-chat-gate] button" },
-      { kind: "click-target", selector: "[data-locked-chat-gate] button" },
-      { kind: "wait", ms: 2_500 },
+      // The shell's call card follows every route; wait for the permission state to settle.
       { kind: "wait-for", selector: "[data-allow=microphone]" },
     ] },
   { id: "dm-call-in-call", world: "dm-call-in-call", route: AIKO_ROUTE },
