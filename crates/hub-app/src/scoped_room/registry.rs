@@ -1953,7 +1953,6 @@ impl ScopedRoomRuntime {
 
     /// Whether a session of this process completed its opening exchange in `room_id`
     /// ([`Self::note_room_exchanged`]).
-    #[cfg(test)]
     pub(super) fn room_exchanged(&self, room_id: RoomId) -> bool {
         self.exchanged_rooms
             .lock()
