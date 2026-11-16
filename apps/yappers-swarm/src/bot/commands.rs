@@ -169,6 +169,36 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             &bot.state.conversation_page(a.str("peer")?, None).await?,
         )?),
         "dm_count" => view::count_dm(bot, &a.str("peer")?, &a.str("nonce")?).await,
+        "dm_history_share_state" => Ok(to_json(
+            &bot.state.dm_history_share_state(a.str("peer")?).await?,
+        )?),
+        "dm_history_share_ask" => Ok(to_json(
+            &bot.state
+                .dm_history_share_ask(
+                    a.str("peer")?,
+                    u32::try_from(a.u64_or("days", 0)).map_err(|_| CmdError::bad_args("days"))?,
+                )
+                .await?,
+        )?),
+        "dm_history_share_pending" => Ok(to_json(&bot.state.dm_history_share_pending().await?)?),
+        "dm_history_share_approve" => Ok(to_json(
+            &bot.state
+                .dm_history_share_approve(a.str("peer")?, a.str("requestId")?)
+                .await?,
+        )?),
+        "dm_history_share_decline" => {
+            bot.state
+                .dm_history_share_decline(a.str("peer")?, a.str("requestId")?)
+                .await?;
+            Ok(json!({}))
+        }
+        "dm_history_share_stop" => Ok(to_json(
+            &bot.state.dm_history_share_stop(a.str("peer")?).await?,
+        )?),
+        "dm_history_share_cancel" => {
+            bot.state.dm_history_share_cancel(a.str("peer")?).await?;
+            Ok(json!({}))
+        }
         "snapshot" => Ok(to_json(&bot.state.snapshot()?)?),
         "create_account" => create_account(bot, &a).await,
         "start_pairing" => start_pairing(bot).await,
@@ -267,6 +297,8 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "spaces" => Ok(to_json(&bot.state.scoped_list_spaces().await?)?),
         "space_history" => swarm_hooks::history_evidence(&bot.state, a.str("spaceId")?)
             .map_err(|e| CmdError::new("history_evidence", e)),
+        "peer_devices" => swarm_hooks::peer_devices(&bot.state, a.str("peer")?)
+            .map_err(|e| CmdError::new("peer_devices", e)),
         "relationship_lane_evidence" => {
             swarm_hooks::relationship_lane_evidence(&bot.state, a.str("peer")?)
                 .map_err(|e| CmdError::new("relationship_lane_evidence", e))

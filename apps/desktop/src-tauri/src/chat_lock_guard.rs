@@ -554,6 +554,10 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
         "presence, typing or voice metadata only; no message content.",
     ),
     (
+        "scoped_space_relay_status",
+        "relay connection state only; no message content.",
+    ),
+    (
         "scoped_space_relays",
         "relay settings only; no message content.",
     ),

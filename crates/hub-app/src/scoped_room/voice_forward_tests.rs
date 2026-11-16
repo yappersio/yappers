@@ -702,9 +702,21 @@ async fn fourteen_participants_switch_to_forwarders_and_everyone_hears_a_speaker
         "the call never settled on forwarders"
     );
     let forwarders = call.forwarders_seen_by(&call.accounts[0]);
-    // At the default upload each forwarder feeds ten or twelve: two carry
-    // the twelve others, and one more is headroom.
-    assert_eq!(forwarders.len(), 3, "{forwarders:?}");
+    // The need: the fewest forwarders whose slots, less the largest one's
+    // (the headroom), hold every listener, each reporting what this device's
+    // unmeasured voice upload gives it (ten each, so three).
+    // A claim that crossed another's keeps one surplus forwarder: only a
+    // surplus of more than one retires (`election`'s module doc).
+    let need = (2..joined.len())
+        .find(|count| {
+            let slots = usize::from(voice_links::local_capacity(&call.accounts[0].app, *count));
+            (count - 1) * slots >= joined.len() - count
+        })
+        .expect("some forwarders carry the call");
+    assert!(
+        (need..=need + 1).contains(&forwarders.len()),
+        "need {need}: {forwarders:?}"
+    );
     let listener = joined
         .iter()
         .copied()

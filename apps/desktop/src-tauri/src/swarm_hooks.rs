@@ -611,8 +611,8 @@ pub use crate::state::swarm_coverage::{
     backdated_record, directory_left_fixture, relay_operations,
 };
 pub use crate::state::swarm_coverage::{
-    effective_space_relays, ensure_space_session, history_evidence, relationship_lane_evidence,
-    space_message_time, word_filter_position,
+    effective_space_relays, ensure_space_session, history_evidence, peer_devices,
+    relationship_lane_evidence, space_message_time, word_filter_position,
 };
 
 pub use crate::state::swarm_coverage::{push_test_register, push_test_wake};

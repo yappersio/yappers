@@ -2192,3 +2192,20 @@ async fn a_solo_call_never_ends() {
         let _ = session.stop().await;
     }
 }
+
+/// Voice forwarding never counts on the screen-share upload estimate: until
+/// the hub has measured the upload, a device reports the voice estimate's
+/// capacity whatever that estimate says.
+#[tokio::test]
+async fn an_unmeasured_device_reports_the_voice_estimate_capacity() {
+    let dir = tempfile::tempdir().expect("create test data directory");
+    let app = Arc::new(HubApp::open(Some(dir.path())).expect("open app"));
+    assert_eq!(app.screen_share().measured_upload_bps(), None);
+    for estimate in [1_000_000, 100_000_000] {
+        app.screen_share().set_relay_settings(crate::RelaySettings {
+            upload_estimate_bps: estimate,
+            ..app.screen_share().relay_settings()
+        });
+        assert_eq!(voice_links::local_capacity(&app, 2), 10, "{estimate}");
+    }
+}

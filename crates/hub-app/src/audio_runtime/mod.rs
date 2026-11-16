@@ -61,7 +61,9 @@ pub(crate) use voice_engine::VoiceSpeaker;
 pub use voice_engine::{MAX_VOICE_GATEWAY_LINKS, MAX_VOICE_PEER_LINKS, VoiceLinkKind};
 pub(crate) use voice_forwarding::{
     CallMember,
-    capacity::{ForwardingSettings, relayed_slots, reported_capacity, voice_reserve},
+    capacity::{
+        ForwardingSettings, relayed_slots, reported_capacity, voice_reserve, voice_upload_bps,
+    },
     election::{
         CallMode, ClaimStep, ForwarderElection, HomeCandidate, JoinVerdict, ModeTracker,
         home_order, join_verdict, over_the_cap,
