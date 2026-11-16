@@ -7485,6 +7485,7 @@ fn measure_five_thousand_member_fallbacks_and_frontier_memory() {
 #[ignore = "opt-in measurement: signs up to 40 checkpoints and 10,240 invites"]
 fn measure_checkpoint_scan_cost_over_a_space_life() {
     let _no_cross_check = crate::governance::without_digest_cross_check();
+    let _no_stub_cross_check = crate::governance::without_stub_cross_check();
     for checkpoints in [10_usize, 20, 40] {
         let fixture_started = std::time::Instant::now();
         let cast = cast();
@@ -8672,6 +8673,55 @@ fn a_fork_below_a_stub_is_in_the_past() {
     assert_eq!(answer, oracle);
 }
 
+/// A checkpoint 256 invites above a Space name that a second name supersedes,
+/// with that first name pruned to a stub: the checkpoint's covered past meets
+/// the stub, so its judgment waits for the original.
+fn checkpoint_above_stub_fixture() -> (
+    Vec<GovernanceInput>,
+    Vec<GovernanceInput>,
+    BTreeMap<RoomOperationId, crate::GovernanceStub>,
+    RoomOperationId,
+) {
+    let name = |text: &str| {
+        RoomScopedControlAction::space_updated(
+            &hub_core::room_scoped_control::RoomSpaceUpdatedAction {
+                version: WireVersion::new(),
+                name: Some(RoomName::new(text.to_string()).unwrap()),
+                description: None,
+                ext: Default::default(),
+            },
+        )
+        .unwrap()
+    };
+    let cast = cast();
+    let mut story = Story::new(&cast, 94, member_bits());
+    story.tick();
+    let first = story.space_record(0, &name("First Space name"), vec![story.genesis]);
+    story.tick();
+    let second = story.space_record(0, &name("Second Space name"), vec![first]);
+    let mut head = second;
+    for index in 1..=u8::MAX {
+        let mut target = [index; 32];
+        target[0] = 0xa3;
+        head = story.invite(0, AccountId::from_bytes(target), vec![]);
+    }
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[head])
+        .unwrap();
+    story.tick();
+    let checkpoint = story.space_record(0, &checkpoint_control(&digest, None), vec![head]);
+    let inputs = story.inputs();
+    let stub = evaluate(&inputs)
+        .stub(first)
+        .expect("a superseded replaceable record");
+    let kept = inputs
+        .iter()
+        .filter(|input| input.operation.unsigned.operation_id != first)
+        .cloned()
+        .collect();
+    (inputs, kept, BTreeMap::from([(first, stub)]), checkpoint)
+}
+
 /// The story of [`a_checkpoint_flood_without_new_records_is_not_due`]: one
 /// due checkpoint, then a flood naming no new records.
 fn checkpoint_flood_fixture() -> (Vec<GovernanceInput>, Vec<RoomOperationId>) {
@@ -8939,6 +8989,92 @@ fn the_kept_checkpoint_past_answers_as_the_pairwise_walk() {
     });
 }
 
+/// Asserts the kept unresolved-stub answer equals the full walk for every
+/// checkpoint, in forward and reversed arrival order.
+fn assert_unresolved_stub_agrees(
+    inputs: &[GovernanceInput],
+    checkpoints: &[RoomOperationId],
+    seed: impl Fn(&mut GovernanceEvaluator),
+) {
+    let room = inputs[0].operation.unsigned.id_body.scope.room_id;
+    for reverse in [false, true] {
+        let mut evaluator = GovernanceEvaluator::new(room, NOW_MS);
+        seed(&mut evaluator);
+        let mut arrival = inputs.to_vec();
+        if reverse {
+            arrival.reverse();
+        }
+        evaluator.insert(arrival);
+        for &checkpoint in checkpoints {
+            assert_eq!(
+                evaluator.unresolved_stub_kept(checkpoint),
+                evaluator.unresolved_stub_oracle(checkpoint),
+                "reverse={reverse}: checkpoint {checkpoint:?}"
+            );
+        }
+    }
+}
+
+/// The kept unresolved-stub answer equals the full walk on every fixture,
+/// including a checkpoint above a stub and every present record of the
+/// fork-below-stub and seeded-stub stories.
+#[test]
+fn the_kept_unresolved_stub_answer_agrees_with_the_full_walk() {
+    let (chain, chain_checkpoints) = checkpoint_chain_fixture();
+    assert_unresolved_stub_agrees(&chain, &chain_checkpoints, |_| {});
+    let concurrent = concurrent_checkpoints_fixture(80);
+    assert_unresolved_stub_agrees(&concurrent.before, &concurrent.checkpoints, |_| {});
+    let (flood, flood_checkpoints) = checkpoint_flood_fixture();
+    assert_unresolved_stub_agrees(&flood, &flood_checkpoints, |_| {});
+    let (mismatching, mismatching_checkpoints) = another_members_mismatching_fixture();
+    assert_unresolved_stub_agrees(&mismatching, &mismatching_checkpoints, |_| {});
+    let (other_rules, other_rules_checkpoints) = another_members_other_rules_fixture();
+    assert_unresolved_stub_agrees(&other_rules, &other_rules_checkpoints, |_| {});
+    let (restored, restored_checkpoints, seeds) = restored_boundary_fixture();
+    assert_unresolved_stub_agrees(&restored, &restored_checkpoints, |evaluator| {
+        evaluator.seed(
+            seeds
+                .iter()
+                .map(|(checkpoint, (frontier, _))| (*checkpoint, frontier.clone()))
+                .collect(),
+            seeds
+                .iter()
+                .map(|(checkpoint, (_, digest))| (*checkpoint, digest.clone()))
+                .collect(),
+        );
+    });
+    let (_, above_stub, stubs, checkpoint) = checkpoint_above_stub_fixture();
+    let pruned = *stubs.keys().next().expect("the stub's id");
+    assert_unresolved_stub_agrees(&above_stub, &[checkpoint], |evaluator| {
+        evaluator.seed_stubs(stubs.clone());
+    });
+    let room = above_stub[0].operation.unsigned.id_body.scope.room_id;
+    let mut fast = GovernanceEvaluator::new(room, NOW_MS);
+    fast.seed_stubs(stubs.clone());
+    fast.insert(above_stub);
+    assert!(
+        matches!(
+            fast.checkpoint_coverage_stub(checkpoint),
+            Some((true, Some(stub))) if stub == pruned
+        ),
+        "the checkpoint must answer from its kept coverage"
+    );
+    let (fork, fork_stubs, _, _) = fork_below_stub_fixture();
+    let fork_checkpoints: Vec<RoomOperationId> = evaluate(&fork)
+        .verdicts()
+        .map(|(operation_id, _)| operation_id)
+        .collect();
+    assert_unresolved_stub_agrees(&fork, &fork_checkpoints, |evaluator| {
+        evaluator.seed_stubs(fork_stubs.clone());
+    });
+    let (seeded, seed_stubs) = seeded_stub_fixture();
+    let seeded_checkpoints: Vec<RoomOperationId> = evaluate(&seeded)
+        .verdicts()
+        .map(|(operation_id, _)| operation_id)
+        .collect();
+    assert_unresolved_stub_agrees(&seeded, &seeded_checkpoints, seed_stubs);
+}
+
 /// A restored boundary among several checkpoints really takes the pairwise
 /// path: its kept coverage has no checkpoint list, and every answer still
 /// equals the pairwise oracle.
@@ -8974,6 +9110,65 @@ fn a_restored_boundary_with_several_checkpoints_uses_the_pairwise_past() {
             evaluator.checkpoint_seen_kept(*checkpoint),
             evaluator.checkpoint_seen_pairwise(*checkpoint),
             "{checkpoint:?}"
+        );
+    }
+}
+
+/// A restored boundary above a stub: its coverage comes from the stored
+/// digest without a walk, the unresolved-stub answer falls back to the full
+/// walk, and the verified boundary still takes effect.
+#[test]
+fn a_restored_boundary_above_a_stub_keeps_its_verdict() {
+    let (full_inputs, kept, stubs, checkpoint) = checkpoint_above_stub_fixture();
+    let full = evaluate(&full_inputs);
+    let frontier = full
+        .frontier(checkpoint)
+        .expect("the checkpoint keeps a frontier")
+        .clone();
+    let digest = (*full
+        .checkpoint_digest(checkpoint)
+        .expect("the checkpoint's digest"))
+    .clone();
+    let pruned = *stubs.keys().next().expect("the stub's id");
+    let room = kept[0].operation.unsigned.id_body.scope.room_id;
+    for reverse in [false, true] {
+        let mut evaluator = GovernanceEvaluator::new(room, NOW_MS);
+        evaluator.seed_stubs(stubs.clone());
+        evaluator.seed(
+            BTreeMap::from([(checkpoint, frontier.clone())]),
+            BTreeMap::from([(checkpoint, digest.clone())]),
+        );
+        let mut arrival = kept.clone();
+        if reverse {
+            arrival.reverse();
+        }
+        evaluator.insert(arrival);
+        assert_eq!(
+            evaluator.checkpoint_coverage_has_checkpoint_list(checkpoint),
+            Some(false),
+            "reverse={reverse}: a restored boundary keeps no checkpoint list"
+        );
+        assert!(
+            matches!(
+                evaluator.checkpoint_coverage_stub(checkpoint),
+                Some((false, None))
+            ),
+            "reverse={reverse}: a restored boundary carries no stub walk"
+        );
+        assert_eq!(
+            evaluator.unresolved_stub_kept(checkpoint),
+            Some(Some(pruned)),
+            "reverse={reverse}: the restored past still meets the stub"
+        );
+        assert_eq!(
+            evaluator.unresolved_stub_kept(checkpoint),
+            evaluator.unresolved_stub_oracle(checkpoint),
+            "reverse={reverse}"
+        );
+        assert_eq!(
+            verdict(&evaluator, checkpoint),
+            GovernanceVerdict::Effective,
+            "reverse={reverse}"
         );
     }
 }
