@@ -574,6 +574,11 @@ impl NodeBits {
         }
         bits
     }
+
+    #[cfg(test)]
+    pub(super) fn bytes(&self) -> usize {
+        self.words.capacity() * std::mem::size_of::<u64>()
+    }
 }
 
 /// The last checkpoint coverage measured in one scope: the covered set and
@@ -1779,5 +1784,40 @@ impl GovernanceEvaluator {
             frontier_bytes: kept.evaluator.frontier_measurement().bytes,
             state_bytes,
         })
+    }
+
+    /// Estimated bytes of the live graph's own structures, excluding the
+    /// `Arc`-shared signed bodies: what the kept digest's graph is a copy of.
+    pub(crate) fn live_graph_bytes(&self) -> usize {
+        self.graph.estimated_bytes()
+    }
+
+    /// The present records' operation-body bytes: the live history's signed
+    /// payload, shared by `Arc` with every nested evaluator.
+    pub(crate) fn live_body_bytes(&self) -> usize {
+        self.graph
+            .nodes
+            .iter()
+            .filter(|record| record.is_present())
+            .map(|record| record.body().operation_body.as_slice().len())
+            .sum()
+    }
+
+    /// Estimated bytes of every scope's kept checkpoint coverage: the one-bit
+    /// covered set, its chain tops and its checkpoint list.
+    pub(crate) fn kept_coverage_bytes(&self) -> usize {
+        let used = |coverage: &KeptCoverage| {
+            coverage.covered.bytes()
+                + coverage.tops.len() * std::mem::size_of::<(usize, u64)>()
+                + coverage.seen.capacity() * std::mem::size_of::<RoomOperationId>()
+                + std::mem::size_of::<KeptCoverage>()
+        };
+        self.graph
+            .kept_coverage
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .values()
+            .map(used)
+            .sum()
     }
 }

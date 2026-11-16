@@ -7488,52 +7488,10 @@ fn measure_checkpoint_scan_cost_over_a_space_life() {
     let _no_stub_cross_check = crate::governance::without_stub_cross_check();
     let _no_coverage_cross_check = crate::governance::without_coverage_cross_check();
     let _no_frontier_cross_check = crate::governance::without_frontier_cross_check();
-    for checkpoints in [10_usize, 20, 40] {
+    for checkpoints in [10_usize, 20, 40, 80] {
         let fixture_started = std::time::Instant::now();
-        let cast = cast();
-        let mut story = SignedPermissionStory::new(&cast, 86, member_bits());
-        let mut last = story.story.genesis;
-        let mut previous = None;
-        let mut ids = Vec::with_capacity(checkpoints);
-        for round in 0..checkpoints {
-            for index in 0..256_u32 {
-                let mut target = [0xf1; 32];
-                target[..4].copy_from_slice(&(round as u32 * 256 + index).to_be_bytes());
-                let action = RoomTargetInviteAction {
-                    version: WireVersion::new(),
-                    target_account_id: AccountId::from_bytes(target),
-                    invite_nonce: story.story.builder.nonce(),
-                    expires_at_ms: default_room_target_invite_expiry(story.story.builder.clock())
-                        .unwrap(),
-                    ext: Default::default(),
-                };
-                let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
-                story.parents = Some(vec![last]);
-                last = story.control(0, None, control);
-            }
-            let mut heads = vec![last];
-            heads.extend(previous);
-            let digest = story
-                .evaluator
-                .checkpoint_digest_at(story.story.space(), &heads)
-                .unwrap();
-            story.parents = Some(heads);
-            let checkpoint = story.control(0, None, checkpoint_control(&digest, previous));
-            previous = Some(checkpoint);
-            ids.push(checkpoint);
-            eprintln!(
-                "N6: built {}/{checkpoints} checkpoints in {:?}",
-                round + 1,
-                fixture_started.elapsed()
-            );
-        }
-        let inputs: Vec<GovernanceInput> = story
-            .story
-            .history()
-            .iter()
-            .cloned()
-            .map(|operation| GovernanceInput::from_operation(Arc::new(operation)).unwrap())
-            .collect();
+        let (inputs, ids) = checkpoint_life_fixture(checkpoints);
+        let fixture_elapsed = fixture_started.elapsed();
         let started = std::time::Instant::now();
         let evaluator = evaluate(&inputs);
         for id in &ids {
@@ -7544,7 +7502,7 @@ fn measure_checkpoint_scan_cost_over_a_space_life() {
             checkpoints,
             &evaluator,
             started.elapsed(),
-            fixture_started.elapsed(),
+            fixture_elapsed,
         );
 
         let started = std::time::Instant::now();
@@ -7557,9 +7515,243 @@ fn measure_checkpoint_scan_cost_over_a_space_life() {
             checkpoints,
             &evaluator,
             started.elapsed(),
-            fixture_started.elapsed(),
+            fixture_elapsed,
         );
     }
+}
+
+/// One Space's life: `checkpoints` rounds of 256 invites and a checkpoint,
+/// built through one incremental evaluator, and the checkpoint ids.
+fn checkpoint_life_fixture(checkpoints: usize) -> (Vec<GovernanceInput>, Vec<RoomOperationId>) {
+    let fixture_started = std::time::Instant::now();
+    let cast = cast();
+    let mut story = SignedPermissionStory::new(&cast, 86, member_bits());
+    let mut last = story.story.genesis;
+    let mut previous = None;
+    let mut ids = Vec::with_capacity(checkpoints);
+    for round in 0..checkpoints {
+        for index in 0..256_u32 {
+            let mut target = [0xf1; 32];
+            target[..4].copy_from_slice(&(round as u32 * 256 + index).to_be_bytes());
+            let action = RoomTargetInviteAction {
+                version: WireVersion::new(),
+                target_account_id: AccountId::from_bytes(target),
+                invite_nonce: story.story.builder.nonce(),
+                expires_at_ms: default_room_target_invite_expiry(story.story.builder.clock())
+                    .unwrap(),
+                ext: Default::default(),
+            };
+            let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
+            story.parents = Some(vec![last]);
+            last = story.control(0, None, control);
+        }
+        let mut heads = vec![last];
+        heads.extend(previous);
+        let digest = story
+            .evaluator
+            .checkpoint_digest_at(story.story.space(), &heads)
+            .unwrap();
+        story.parents = Some(heads);
+        let checkpoint = story.control(0, None, checkpoint_control(&digest, previous));
+        previous = Some(checkpoint);
+        ids.push(checkpoint);
+        eprintln!(
+            "N6: built {}/{checkpoints} checkpoints in {:?}",
+            round + 1,
+            fixture_started.elapsed()
+        );
+    }
+    let inputs: Vec<GovernanceInput> = story
+        .story
+        .history()
+        .iter()
+        .cloned()
+        .map(|operation| GovernanceInput::from_operation(Arc::new(operation)).unwrap())
+        .collect();
+    (inputs, ids)
+}
+
+/// One Space's life with 50 role subjects: `checkpoints` rounds of 50 role
+/// updates, 256 invites and a checkpoint, and the checkpoint ids.
+fn checkpoint_life_with_role_updates(
+    checkpoints: usize,
+) -> (Vec<GovernanceInput>, Vec<RoomOperationId>) {
+    let fixture_started = std::time::Instant::now();
+    let cast = cast();
+    let mut story = SignedPermissionStory::new(&cast, 97, member_bits());
+    let roles: Vec<RoomOperationId> = (0..50_usize)
+        .map(|index| {
+            story.control(
+                0,
+                None,
+                RoomScopedControlAction::role_defined(&RoomRoleDefinedAction {
+                    version: WireVersion::new(),
+                    name: RoomChannelName::new(format!("role {index}")).unwrap(),
+                    permissions: RoomPermissions::NONE,
+                    color: None,
+                    badge: None,
+                    hoist: false,
+                    ext: Default::default(),
+                })
+                .unwrap(),
+            )
+        })
+        .collect();
+    let mut last = *roles.last().expect("50 roles");
+    let mut previous = None;
+    let mut ids = Vec::with_capacity(checkpoints);
+    for round in 0..checkpoints {
+        for (index, role) in roles.iter().enumerate() {
+            story.parents = None;
+            last = story.control(
+                0,
+                None,
+                RoomScopedControlAction::role_updated(&RoomRoleUpdatedAction {
+                    version: WireVersion::new(),
+                    role_id: *role,
+                    name: RoomChannelName::new(format!("role {index} round {round}")).unwrap(),
+                    permissions: RoomPermissions::NONE,
+                    color: None,
+                    badge: None,
+                    hoist: false,
+                    ext: Default::default(),
+                })
+                .unwrap(),
+            );
+        }
+        for index in 0..256_u32 {
+            let mut target = [0xf2; 32];
+            target[..4].copy_from_slice(&(round as u32 * 256 + index).to_be_bytes());
+            let action = RoomTargetInviteAction {
+                version: WireVersion::new(),
+                target_account_id: AccountId::from_bytes(target),
+                invite_nonce: story.story.builder.nonce(),
+                expires_at_ms: default_room_target_invite_expiry(story.story.builder.clock())
+                    .unwrap(),
+                ext: Default::default(),
+            };
+            let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
+            story.parents = Some(vec![last]);
+            last = story.control(0, None, control);
+        }
+        let mut heads = vec![last];
+        heads.extend(previous);
+        let digest = story
+            .evaluator
+            .checkpoint_digest_at(story.story.space(), &heads)
+            .unwrap();
+        story.parents = Some(heads);
+        let checkpoint = story.control(0, None, checkpoint_control(&digest, previous));
+        previous = Some(checkpoint);
+        ids.push(checkpoint);
+        eprintln!(
+            "N6 replaceable: built {}/{checkpoints} checkpoints in {:?}",
+            round + 1,
+            fixture_started.elapsed()
+        );
+    }
+    let inputs: Vec<GovernanceInput> = story
+        .story
+        .history()
+        .iter()
+        .cloned()
+        .map(|operation| GovernanceInput::from_operation(Arc::new(operation)).unwrap())
+        .collect();
+    (inputs, ids)
+}
+
+/// N6 item 4: `stubs()` cost with 2,000 replaceable records over 50 role
+/// subjects, 50 per checkpoint. Ignored by default; prints the stub scan's
+/// share of each digest at 10/20/40 checkpoints.
+#[test]
+#[ignore = "opt-in measurement: signs up to 40 checkpoints, 2,000 role updates and 10,240 invites"]
+fn measure_checkpoint_stub_scan_cost_over_replaceable_history() {
+    let _no_cross_check = crate::governance::without_digest_cross_check();
+    let _no_stub_cross_check = crate::governance::without_stub_cross_check();
+    let _no_coverage_cross_check = crate::governance::without_coverage_cross_check();
+    let _no_frontier_cross_check = crate::governance::without_frontier_cross_check();
+    for checkpoints in [10_usize, 20, 40] {
+        let fixture_started = std::time::Instant::now();
+        let (inputs, ids) = checkpoint_life_with_role_updates(checkpoints);
+        let fixture_elapsed = fixture_started.elapsed();
+        let started = std::time::Instant::now();
+        let evaluator = evaluate(&inputs);
+        for id in &ids {
+            let _ = verdict(&evaluator, *id);
+        }
+        report_checkpoint_scan_measurement(
+            "role updates, one batch",
+            checkpoints,
+            &evaluator,
+            started.elapsed(),
+            fixture_elapsed,
+        );
+    }
+}
+
+/// N6 item 5: a restart with every checkpoint's digest and frontier stored.
+/// Ignored by default; prints the judging time and the coverage walks (which
+/// must be zero).
+#[test]
+#[ignore = "opt-in measurement: loads a 40-checkpoint history with stored digests"]
+fn measure_checkpoint_restart_with_stored_digests() {
+    let _no_cross_check = crate::governance::without_digest_cross_check();
+    let _no_stub_cross_check = crate::governance::without_stub_cross_check();
+    let _no_coverage_cross_check = crate::governance::without_coverage_cross_check();
+    let _no_frontier_cross_check = crate::governance::without_frontier_cross_check();
+    let fixture_started = std::time::Instant::now();
+    let (inputs, ids) = checkpoint_life_fixture(40);
+    let full = evaluate(&inputs);
+    let mut frontiers = BTreeMap::new();
+    let mut digests = BTreeMap::new();
+    for id in &ids {
+        frontiers.insert(
+            *id,
+            full.derive_checkpoint_frontier(*id)
+                .expect("a checkpoint frontier"),
+        );
+        digests.insert(
+            *id,
+            (*full.checkpoint_digest(*id).expect("a checkpoint digest")).clone(),
+        );
+    }
+    let room = inputs[0].operation.unsigned.id_body.scope.room_id;
+    let mut evaluator = GovernanceEvaluator::new(room, NOW_MS);
+    evaluator.seed(frontiers, digests);
+    let started = std::time::Instant::now();
+    evaluator.insert(inputs);
+    for id in &ids {
+        let _ = verdict(&evaluator, *id);
+    }
+    let elapsed = started.elapsed();
+    let measured = evaluator.measurements();
+    assert_eq!(
+        measured.coverage_walks, 0,
+        "a stored digest needs no full coverage walk"
+    );
+    assert_eq!(
+        measured.incremental_coverage_walks, 0,
+        "a stored digest needs no incremental walk"
+    );
+    assert_eq!(
+        measured.digest_replays, 0,
+        "a stored digest is not recomputed"
+    );
+    for id in &ids {
+        assert_eq!(verdict(&evaluator, *id), GovernanceVerdict::Effective);
+    }
+    eprintln!(
+        "N6 restart: 40 checkpoints with stored digests judged in {elapsed:?}; {} full-past \
+         coverage walks and {} incremental walks ({} visits); {} digests built ({} fresh, {} \
+         extended); the fixture took {:?}",
+        measured.coverage_walks,
+        measured.incremental_coverage_walks,
+        measured.incremental_coverage_visits,
+        measured.digest_replays,
+        measured.digest_fresh_builds,
+        measured.digest_extensions,
+        fixture_started.elapsed()
+    );
 }
 
 /// An evaluator of `inputs`, inserted in 32-record batches with a 100 ms
@@ -7691,19 +7883,35 @@ fn report_checkpoint_scan_measurement(
     );
     match kept {
         Some(kept) => eprintln!(
-            "N6 memory [{mode}]: live {} records, {} frontier bytes; kept digest {} records, {} \
-             bytes (graph {}, frontier {}, state {}), {:.1}% of the live frontier bytes",
+            "N6 memory [{mode}]: live {} records, {} graph bytes + {} body bytes, {} frontier \
+             bytes; kept digest {} records, {} bytes (graph {}, frontier {}, state {}), {:.1}% of \
+             the live graph; kept coverage {} bytes ({:.3}% of the live graph, {:.3}% of graph + \
+             bodies)",
             evaluator.len(),
+            evaluator.live_graph_bytes(),
+            evaluator.live_body_bytes(),
             frontier.bytes,
             kept.records,
             kept.total_bytes(),
             kept.graph_bytes,
             kept.frontier_bytes,
             kept.state_bytes,
-            if frontier.bytes == 0 {
+            if evaluator.live_graph_bytes() == 0 {
                 0.0
             } else {
-                100.0 * kept.frontier_bytes as f64 / frontier.bytes as f64
+                100.0 * kept.graph_bytes as f64 / evaluator.live_graph_bytes() as f64
+            },
+            evaluator.kept_coverage_bytes(),
+            if evaluator.live_graph_bytes() == 0 {
+                0.0
+            } else {
+                100.0 * evaluator.kept_coverage_bytes() as f64 / evaluator.live_graph_bytes() as f64
+            },
+            if evaluator.live_graph_bytes() + evaluator.live_body_bytes() == 0 {
+                0.0
+            } else {
+                100.0 * evaluator.kept_coverage_bytes() as f64
+                    / (evaluator.live_graph_bytes() + evaluator.live_body_bytes()) as f64
             }
         ),
         None => eprintln!("N6 memory [{mode}]: no kept digest evaluator"),
@@ -9443,7 +9651,19 @@ fn removing_and_reinserting_below_a_checkpoint_above_a_stub_keeps_the_answer() {
         "the checkpoint names the removed record"
     );
     assert!(evaluator.verdict(checkpoint).is_none());
+    let walks_before = evaluator.measurements().coverage_walks;
+    let incremental_before = evaluator.measurements().incremental_coverage_walks;
     evaluator.insert(report.removed);
+    let measured = evaluator.measurements();
+    assert_eq!(
+        measured.coverage_walks,
+        walks_before + 1,
+        "the removal dropped the kept coverage; the re-inserted checkpoint walked its full past"
+    );
+    assert_eq!(
+        measured.incremental_coverage_walks, incremental_before,
+        "a removed record cannot leave a kept delta behind"
+    );
     assert_eq!(
         evaluator.checkpoint_coverage_stub(checkpoint),
         Some((true, Some(pruned))),
