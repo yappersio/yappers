@@ -8,7 +8,7 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { AttachmentThumbnail } from "../../shared/ui/viewer/AttachmentThumbnail";
 import { FileTypeIcon } from "../../shared/ui/viewer/FileTypeIcon";
 import { loadStoredAttachmentImage } from "../../shared/ui/viewer/attachmentImageLoader";
-import { DownloadViewer } from "../downloads/DownloadsMenu";
+import { DownloadViewer } from "../downloads/DownloadsWindow";
 import { downloadSourceLine, downloadStatusLine } from "../downloads/downloadText";
 import type { DownloadEntry } from "../downloads/downloadsStore";
 import { visibleAttachmentName } from "../../shared/files/attachmentSafety";
