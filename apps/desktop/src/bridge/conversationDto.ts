@@ -11,8 +11,8 @@ const PAGE_KEYS = ["revision", "locked", "messages", "nextBeforeSeq", "readThrou
 const MESSAGE_KEYS = ["direction", "peerAccountId", "deliveryId", "packetId", "createdAtMs",
   "admittedAtMs", "archiveSeq", "pageCursor", "text", "editedAtMs", "unreadable", "replyTo",
   "attachments", "reactions"];
-/** Keys the host sends only when they apply (#142 pins, mention marker). */
-const OPTIONAL_MESSAGE_KEYS = ["mentionsMe", "pinned", "pinnedAtMs", "pinnedByMe"];
+/** Keys the host sends only when they apply (#142 pins, mention marker, #182 friend copy). */
+const OPTIONAL_MESSAGE_KEYS = ["mentionsMe", "pinned", "pinnedAtMs", "pinnedByMe", "friendCopy"];
 
 export function parseConversationPage(value: unknown): ConversationPageResponse {
   const page = record(value, "Conversation page");
@@ -83,11 +83,13 @@ function parseMessage(value: unknown): ConversationMessageSnapshot {
   if (message.pinned !== undefined) assertBoolean(message.pinned, "Message pinned marker");
   if (message.pinnedAtMs !== undefined) assertSafeCount(message.pinnedAtMs, "Pin time");
   if (message.pinnedByMe !== undefined) assertBoolean(message.pinnedByMe, "Pin author");
+  if (message.friendCopy !== undefined) assertBoolean(message.friendCopy, "Friend copy mark");
   return {
     ...message,
     replyTo,
     attachments,
     pinned: message.pinned === true,
+    friendCopy: message.friendCopy === true,
   } as unknown as ConversationMessageSnapshot;
 }
 

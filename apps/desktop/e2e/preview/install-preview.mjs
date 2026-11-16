@@ -13,6 +13,7 @@ import { stagePastedPiece } from "./composer-attachments.mjs";
 import { createDeadhandBackend, readDeadhandParams } from "./deadhand-backend.mjs";
 import { applyRestoreParams, createRestoreBackend, readRestoreParams } from "./restore-backend.mjs";
 import { createDirectMessageBackend } from "./dm-backend.mjs";
+import { createDmHistoryShareBackend } from "./dm-history-share-backend.mjs";
 import { BASE_TIME_MS } from "./ids.mjs";
 import { createPairingBackend } from "./pairing-backend.mjs";
 import { createPendingSendsBackend } from "./pending-sends-backend.mjs";
@@ -59,7 +60,7 @@ function isInstant(command) {
  * joined voice yet" moment (`ScenarioCatalogueEntry`'s own field). Answers
  * the route the scenario opens when the URL names none.
  */
-export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voiceIdle, salvage: salvageWorld, pairingApproval, pairingInvitation }) {
+export function installPreviewBackend({ scenario, previewId, delayMs, liveClock, crowd, voiceIdle, salvage: salvageWorld, pairingApproval, pairingInvitation }) {
   if (!liveClock) anchorClock(BASE_TIME_MS);
   const world = buildPreviewWorld(scenario, {
     ...(delayMs === null ? {} : { delayMs }),
@@ -67,6 +68,10 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
     voiceIdle,
     salvage: salvageWorld,
   });
+  if (typeof previewId === "string" && previewId.startsWith("history-share")) {
+    // The restore hint is a restored device's one-line offer; every share scenario is one.
+    world.snapshot.account.restoredAtMs = BASE_TIME_MS - 2 * 3_600_000;
+  }
   // The restore step and the clock notice (#32/#34/#37): `?restore=`, `?unusedDevices=1`, `?clockOffset=`.
   const restoreParams = readRestoreParams(window.location.search);
   applyRestoreParams(world, restoreParams);
@@ -104,6 +109,7 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
   // it from here instead, the same way it reads a scoped message's delivery
   // from the scoped backend's events).
   const directMessages = createDirectMessageBackend(world, host, window.__HUB_TEST__);
+  const historyShare = createDmHistoryShareBackend(previewId);
   const pairing = createPairingBackend();
   const pendingSends = createPendingSendsBackend();
   const salvage = createSalvageBackend(world);
@@ -164,6 +170,7 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
       throw { code: startupError };
     }
     if (command === "sync_status") return syncStatus.status();
+    if (historyShare.handles(command)) return historyShare.invoke(command, args);
     if (pendingSends.handles(command)) return pendingSends.invoke(command,args);
     if (salvage.handles(command)) return salvage.invoke(command, args);
     if (world.delayMs > 0 && !isInstant(command)) {

@@ -49,6 +49,8 @@ import {
 import { useDmHistorySync } from "./dmHistorySyncStore";
 import { endDmHighlight, useDmHighlight } from "./dmJump";
 import { MessageComposer } from "./MessageComposer";
+import { HistoryApprovalCard } from "./historyRequest/HistoryApprovalCard";
+import { HistoryRestoreHint } from "./historyRequest/HistoryRestoreHint";
 import { compareDecimalStrings } from "./messagesModel";
 import { MessageTimeline } from "./MessageTimeline";
 import { LockedChatGate } from "../chatLock/LockedChatGate";
@@ -132,6 +134,12 @@ export const ConversationPanel = memo(function ConversationPanel({
   const selfName =
     profileName !== null && profileName.trim().length > 0 ? profileName : text.authorYou;
   const peerName = friendName(contact, messages);
+  const restoredAtMs = useCanonicalStore((state) =>
+    state.loadState.kind === "ready" &&
+    state.loadState.snapshot.account.state === "ready"
+      ? (state.loadState.snapshot.account.restoredAtMs ?? null)
+      : null,
+  );
   const [projectionGeneration, setProjectionGeneration] = useState(0);
   const [sendSession, setSendSession] = useState<{
     peerAccountId: string;
@@ -403,6 +411,12 @@ export const ConversationPanel = memo(function ConversationPanel({
             )}
           </p>
         )}
+        <HistoryRestoreHint
+          accountId={accountId}
+          peerAccountId={contact.accountId}
+          name={peerName}
+          restoredAtMs={restoredAtMs}
+        />
         <MessageTimeline
           scopeKey={key}
           accountId={accountId}
@@ -431,6 +445,11 @@ export const ConversationPanel = memo(function ConversationPanel({
           onHighlightEnd={endHighlight}
         />
       </div>
+      <HistoryApprovalCard
+        accountId={accountId}
+        peerAccountId={contact.accountId}
+        name={peerName}
+      />
       <MessageComposer
         accountId={accountId}
         peerAccountId={contact.accountId}

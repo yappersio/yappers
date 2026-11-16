@@ -156,6 +156,7 @@ pub enum AccountNetworkChildRuntime {
     ProfilePhotos,
     BackupBuddies,
     DmHistory,
+    DmHistoryShare,
     CachedMirrors,
     AttachmentRetries,
     AccountSync,
@@ -181,6 +182,7 @@ impl AccountNetworkChildRuntime {
             Self::ProfilePhotos => "profile_photos",
             Self::BackupBuddies => "backup_buddies",
             Self::DmHistory => "dm_history",
+            Self::DmHistoryShare => "dm_history_share",
             Self::CachedMirrors => "cached_mirrors",
             Self::AttachmentRetries => "attachment_retries",
             Self::AccountSync => "account_sync",
@@ -252,6 +254,7 @@ pub struct AccountNetworkRuntime {
     /// P-ACCOUNT-BACKUP: meets the account's backup buddies.
     backup_buddies: crate::account_backup_buddies::BackupBuddyRuntime,
     dm_history: crate::dm_history::DmHistoryRuntime,
+    dm_history_share: crate::dm_history_share::DmHistoryShareRuntime,
     cached_mirrors: Option<crate::scoped_room::CachedMirrorRuntime>,
     /// Retries the Space files that wait for a holder, while content runs.
     attachment_retries: Option<crate::scoped_room::AttachmentRetryRuntime>,
@@ -511,6 +514,12 @@ impl AccountNetworkRuntime {
             server.signing_device(),
             crate::dm_history::DmHistorySessionConfig::production(),
         );
+        let dm_history_share = crate::dm_history_share::DmHistoryShareRuntime::spawn(
+            Arc::clone(&app),
+            server.endpoint().clone(),
+            server.identity(),
+            server.signing_device(),
+        );
         let scoped_attachment_fetch_guards = Arc::<ScopedAttachmentFetchGuards>::default();
         let cached_mirrors = content.as_ref().and_then(|content| {
             // The mirror fetches through this runtime's own fetcher, so its fetches share the
@@ -590,6 +599,7 @@ impl AccountNetworkRuntime {
             profile_photos,
             backup_buddies,
             dm_history,
+            dm_history_share,
             cached_mirrors,
             attachment_retries,
             recovery_discovery: backgrounds.recovery_discovery,
@@ -1503,6 +1513,7 @@ impl AccountNetworkRuntime {
             profile_photos,
             backup_buddies,
             dm_history,
+            dm_history_share,
             cached_mirrors,
             attachment_retries,
             relationship_publication,
@@ -1542,6 +1553,12 @@ impl AccountNetworkRuntime {
             .stop(
                 AccountNetworkChildRuntime::AccountRestoreService,
                 restore_service.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::DmHistoryShare,
+                Some(dm_history_share.shutdown()),
             )
             .await;
         first_failed

@@ -107,6 +107,39 @@ impl MailboxRepository<'_> {
             )
             .map_err(|error| MailboxError::Outbox(Box::new(error)))
     }
+    /// #182: commits an ask's outgoing row and its request packet in one write.
+    #[allow(clippy::too_many_arguments)]
+    pub fn author_and_enqueue_dm_history_share_request<E, F>(
+        &self,
+        sender: crate::SenderSelector,
+        peer: AccountId,
+        expected_frontier: &[GovernanceOpId],
+        mailbox: PacketSendOptions,
+        request: &crate::OutgoingShare,
+        entropy: &mut E,
+        build: F,
+    ) -> MailboxResult<crate::OutboxDelivery>
+    where
+        E: EntropySource,
+        F: FnMut(
+            crate::OutboxAllocation,
+            &mut E,
+        ) -> Result<(PacketEnvelope, Vec<u8>), crate::OutboxStoreError>,
+    {
+        self.store
+            .outbox()
+            .enqueue_mailbox_packet(
+                sender,
+                peer,
+                expected_frontier,
+                mailbox,
+                None,
+                Some(crate::DmHistoryShareCommit::Request(request)),
+                entropy,
+                build,
+            )
+            .map_err(|error| MailboxError::Outbox(Box::new(error)))
+    }
     /// #182: commits an approved share's row, decision log entry and grant packet in one write.
     #[allow(clippy::too_many_arguments)]
     pub fn author_and_enqueue_dm_history_share_grant<E, F>(
@@ -134,7 +167,7 @@ impl MailboxRepository<'_> {
                 expected_frontier,
                 mailbox,
                 None,
-                Some(approval),
+                Some(crate::DmHistoryShareCommit::Approval(approval)),
                 entropy,
                 build,
             )
