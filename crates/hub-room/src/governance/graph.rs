@@ -1781,15 +1781,17 @@ impl Graph {
             bytes += size_of_val(record.header.writes.as_slice());
             bytes += size_of_val(record.header.reads.as_slice());
             bytes += size_of_val(record.header.authority.as_slice());
-            bytes += size_of_val(&record.action);
             for frontier in [record.frontier.as_ref(), record.checkpoint_frontier.get()]
                 .into_iter()
                 .flatten()
             {
-                bytes += super::derived_frontier_size(frontier).1;
+                // The frontier's own struct sits inline in the node; only its
+                // maps are heap.
+                bytes += super::derived_frontier_size(frontier)
+                    .1
+                    .saturating_sub(size_of::<Derived>());
             }
             if let Some(coverage) = record.coverage.get() {
-                bytes += size_of::<super::checkpoint::Coverage>();
                 bytes += coverage
                     .seen
                     .as_ref()
@@ -1821,7 +1823,6 @@ impl Graph {
                     .sum::<usize>();
         }
         bytes += self.seeded_digests.len() * size_of::<CheckpointDigest>();
-        bytes += size_of::<MemberChains>();
         bytes
     }
 }
