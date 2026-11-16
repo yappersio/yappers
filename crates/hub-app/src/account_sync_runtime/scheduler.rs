@@ -615,6 +615,14 @@ async fn run_runtime(
                                 );
                             }
                             if completion.report.failed != 0 {
+                                // A failed sibling pass may mean the account authority record
+                                // names a device this runtime cannot route yet. Re-read it before
+                                // the retry instead of waiting out the publication horizon.
+                                if let Some(app) = app.upgrade() {
+                                    app.wake_authority_refresh_from_sibling(
+                                        identity.account_id(),
+                                    );
+                                }
                                 if sibling_inactive(&app, completion.key) {
                                     tracing::info!(
                                         peer = %short_device(completion.key.1),

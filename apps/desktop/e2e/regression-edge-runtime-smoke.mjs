@@ -560,7 +560,10 @@ await check("SPC-03", "words restore brings back a Space with its member online"
   const listed = await wait(async () => {
     const values = await invoke(restored, "scoped_list_spaces");
     return values.spaces.some((item) => item.spaceId === space.spaceId) ? values : null;
-  }, "the restored device did not list the Space", 180_000);
+  }, "the restored device did not list the Space", 180_000).catch(async (error) => {
+    const values = await invoke(restored, "scoped_list_spaces").catch(() => null);
+    throw new Error(`${error.message}; spaces=${JSON.stringify(values)}`);
+  });
   const channels = await wait(async () => {
     const values = await invoke(restored, "scoped_space_channels", { spaceId: space.spaceId });
     return values.channels.length > 0 ? values : null;

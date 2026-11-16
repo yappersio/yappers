@@ -222,6 +222,7 @@ pub(crate) async fn publish(
     // pass may already have run before this route existed, so wake it now.
     if adopt_sibling_routes(app, account, &device, &routes, now_ms) {
         app.wake_account_sync_from_sibling(account);
+        app.request_full_route_reconcile(account);
     }
     report.stopped = resources
         .publication_stops

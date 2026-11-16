@@ -319,6 +319,11 @@ async fn reconcile_inner(
 ) -> Result<AccountNetworkReconcileReport, AccountNetworkRuntimeError> {
     let identity = runtime.identity();
     let local = identity.account_id();
+    // A route admitted from the account authority record after the plan was built is absent
+    // from the incremental book; only a full plan adds its account sync route.
+    if runtime.app.take_full_route_reconcile(local) {
+        return runtime.reconcile_routes_full().await;
+    }
     #[cfg(test)]
     if route_rebuild_race_is_forced(local) {
         return runtime.reconcile_routes_full().await;

@@ -75,6 +75,8 @@ async fn run(
         }
     };
     let mut startup_reply = StartupReplyGate::new(startup_reply);
+    let mut authority_wakes = inputs.app.subscribe_authority_refresh_wakes();
+    let mut authority_wakes_open = true;
 
     // At most one publication is in flight: the latest route's.
     let mut jobs = JoinSet::<PublishCompletion>::new();
@@ -165,6 +167,15 @@ async fn run(
         }
 
         tokio::select! {
+            changed = authority_wakes.changed(), if authority_wakes_open => match changed {
+                Ok(()) => {
+                    // A sibling put newer authority in the account record: read it even when this
+                    // device's own route, control and evidence are unchanged.
+                    published = None;
+                    pending_trigger = Some(RoutePublicationTrigger::AuthorityWake);
+                }
+                Err(_) => authority_wakes_open = false,
+            },
             command = commands.recv() => match command {
                 Some(RuntimeCommand::Wake) => {
                     pending_trigger = Some(RoutePublicationTrigger::AuthorityWake);

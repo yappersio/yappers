@@ -289,8 +289,8 @@ fn catalog_authority_subject_and_signer_fail_closed_before_proof_use() {
 }
 
 /// App-content #1/#2: a request is checked before any page work, and only a request naming
-/// an unknown manifest wakes account sync: at once when a current device signed it, else
-/// at most once a minute.
+/// an unknown manifest wakes account sync and the account authority refresh: at once when a
+/// current device signed it, else at most once a minute.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn catalog_requests_are_authorized_first_and_only_a_signed_ahead_sibling_wakes_at_once() {
     let directory = tempfile::tempdir().unwrap();
@@ -369,6 +369,7 @@ async fn catalog_requests_are_authorized_first_and_only_a_signed_ahead_sibling_w
         inline_manifest_proof: None,
     };
     let wakes = app.subscribe_account_sync_wakes();
+    let authority_wakes = app.subscribe_authority_refresh_wakes();
     let send = |peer: IrohEndpointId, request: CatalogRequest| {
         let carrier = carrier(&request);
         let ingress = &ingress;
@@ -393,6 +394,7 @@ async fn catalog_requests_are_authorized_first_and_only_a_signed_ahead_sibling_w
     .await;
     assert!(matches!(refused, Err(DeviceCatalogServiceError::Rejected)));
     assert_eq!(*wakes.borrow(), 0);
+    assert_eq!(*authority_wakes.borrow(), 0);
     assert_eq!(app.summary_targets.builds(), 0);
 
     // Unknown manifest, signed by a device this manifest does not hold, or not signed by
@@ -406,6 +408,11 @@ async fn catalog_requests_are_authorized_first_and_only_a_signed_ahead_sibling_w
         ));
     }
     assert_eq!(*wakes.borrow(), 1);
+    assert_eq!(
+        *authority_wakes.borrow(),
+        1,
+        "an unverified sibling ahead re-reads the account authority once a minute"
+    );
 
     // Unknown manifest signed by a current device: a sibling ahead, woken for every request.
     for nonce in [4, 5] {
@@ -415,6 +422,11 @@ async fn catalog_requests_are_authorized_first_and_only_a_signed_ahead_sibling_w
         ));
     }
     assert_eq!(*wakes.borrow(), 3);
+    assert_eq!(
+        *authority_wakes.borrow(),
+        3,
+        "a verified sibling ahead re-reads the account authority every time"
+    );
 }
 
 #[test]

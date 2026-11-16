@@ -820,6 +820,13 @@ pub struct HubApp {
     /// runtime pulls from every sibling at once. A counter on a watch channel, so a burst
     /// coalesces.
     account_sync_wakes: tokio::sync::watch::Sender<u64>,
+    /// Bumped when a sibling named account authority this device does not hold
+    /// (`HubApp::wake_authority_refresh_from_sibling`); route publication re-reads the account
+    /// authority record at once instead of waiting for its refresh horizon.
+    authority_refresh_wakes: tokio::sync::watch::Sender<u64>,
+    /// Accounts whose account sync needs a fresh route plan: a sibling route was just admitted
+    /// from the account authority record, which the running plan does not hold yet.
+    full_route_reconcile: Mutex<std::collections::BTreeSet<hub_core::ids::AccountId>>,
     /// T13: screen sharing in the call this device is in
     /// (`docs/design/screen-share.md`).
     screen_share_runtime: audio_runtime::ScreenShareRuntime,
@@ -1033,6 +1040,8 @@ impl HubApp {
             dm_history_sessions: dm_history::SessionAdmission::default(),
             dm_sibling_confirmations: dm_history::SiblingConfirmations::default(),
             account_sync_wakes: tokio::sync::watch::Sender::new(0),
+            authority_refresh_wakes: tokio::sync::watch::Sender::new(0),
+            full_route_reconcile: Mutex::new(std::collections::BTreeSet::new()),
             screen_share_runtime: audio_runtime::ScreenShareRuntime::default(),
             account_view_refreshes: Mutex::new(BTreeMap::new()),
             account_maintenance_idle: Mutex::new(BTreeMap::new()),
@@ -1296,10 +1305,51 @@ impl HubApp {
             *last = Some(now);
         }
         self.wake_account_sync_from_sibling(claimed_account);
+        self.wake_authority_refresh_from_sibling(claimed_account);
+    }
+
+    /// A sibling named account authority this device does not hold. Its account authority record
+    /// in the mailbox carries the device that published it, so route publication reads that
+    /// record now instead of waiting for its refresh horizon. A claim for another account wakes
+    /// nothing.
+    pub(crate) fn wake_authority_refresh_from_sibling(
+        &self,
+        claimed_account: hub_core::ids::AccountId,
+    ) {
+        if matches!(
+            self.store.local_identity(),
+            Ok(Some(identity)) if identity.account_id() == claimed_account
+        ) {
+            self.authority_refresh_wakes
+                .send_modify(|generation| *generation = generation.wrapping_add(1));
+        }
     }
 
     pub(crate) fn subscribe_account_sync_wakes(&self) -> tokio::sync::watch::Receiver<u64> {
         self.account_sync_wakes.subscribe()
+    }
+
+    pub(crate) fn subscribe_authority_refresh_wakes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.authority_refresh_wakes.subscribe()
+    }
+
+    /// A sibling route was just admitted from the account authority record. The running route
+    /// plan predates it, so the host's next refresh rebuilds the whole plan instead of running
+    /// the incremental pass that never learns a new sibling route.
+    pub(crate) fn request_full_route_reconcile(&self, account: hub_core::ids::AccountId) {
+        self.full_route_reconcile
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(account);
+        let _ = self.publish_state_invalidation(account, [StateInvalidationScope::NetworkRoutes]);
+    }
+
+    /// Takes the rebuild request for `account`, if one is pending.
+    pub(crate) fn take_full_route_reconcile(&self, account: hub_core::ids::AccountId) -> bool {
+        self.full_route_reconcile
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&account)
     }
 
     pub(crate) fn notify_dm_history_peer_ready(
