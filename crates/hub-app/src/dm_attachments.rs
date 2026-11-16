@@ -62,6 +62,7 @@ use crate::{
     AttachmentFetchPhase, AttachmentUploadProgress, ContentContactError, ConversationAttachment,
     HubApp, MessageHistoryError, StateInvalidationScope,
     attachment_fetch_deadline::{PERSIST_DEADLINE, PLAN_DEADLINE, transfer_deadline, within},
+    attachment_upload_progress::UploadProgressReader,
     content_blocking::BlockingContentTask,
     content_contact::require_accepted_contact,
     message_history::{conversation_attachment, open_archived},
@@ -265,36 +266,12 @@ pub enum DirectMessageAttachmentFetchError {
 /// reference, key included, for
 /// `crate::MessageHistoryUseCases::direct_message_with_attachments` to frame.
 /// Refused before any work when the selection is empty or too large, or the
-/// peer is no accepted contact. A failure part way releases what was already
-/// staged; a DM that is then never sent should be released the same way
-/// ([`release_direct_message_attachments`]).
+/// peer is no accepted contact. `progress` receives the plaintext bytes read
+/// as deltas; `None` reports no progress. A failure part way releases what was
+/// already staged; a DM that is then never sent should be released the same
+/// way ([`release_direct_message_attachments`]).
 #[allow(clippy::too_many_arguments)]
 pub async fn stage_direct_message_attachments(
-    app: &HubApp,
-    blobs: &FilesystemBlobStore,
-    device: &DeviceKeyBundle,
-    local_account: AccountId,
-    peer_account_id: AccountId,
-    files: Vec<DirectMessageOutgoingAttachment>,
-    now_ms: u64,
-) -> Result<Vec<DirectMessageAttachment>, DirectMessageAttachmentError> {
-    stage_direct_message_attachments_with_progress(
-        app,
-        blobs,
-        device,
-        local_account,
-        peer_account_id,
-        files,
-        now_ms,
-        None,
-    )
-    .await
-}
-
-/// [`stage_direct_message_attachments`], reporting the plaintext bytes read
-/// for the files as deltas.
-#[allow(clippy::too_many_arguments)]
-pub async fn stage_direct_message_attachments_with_progress(
     app: &HubApp,
     blobs: &FilesystemBlobStore,
     device: &DeviceKeyBundle,
@@ -319,20 +296,6 @@ pub async fn stage_direct_message_attachments_with_progress(
         }
     }
     Ok(staged)
-}
-
-/// Counts the plaintext bytes read from one outgoing file into `progress`.
-struct DmUploadProgressReader<'a> {
-    inner: std::fs::File,
-    progress: &'a AttachmentUploadProgress,
-}
-
-impl std::io::Read for DmUploadProgressReader<'_> {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let read = std::io::Read::read(&mut self.inner, buffer)?;
-        (self.progress)(read as u64);
-        Ok(read)
-    }
 }
 
 /// Encrypts one file straight into the blob store's import stream (P7 5.6):
@@ -429,26 +392,14 @@ fn encrypt_direct_message_attachment_to_stream(
     let plaintext_blake3 = plaintext_content_hash(source.reader(), plaintext_bytes)?;
     source.reader().seek(SeekFrom::Start(0))?;
     let mut entropy = OsEntropy;
-    let mut reader = source.reader();
-    let encrypted = match progress.as_ref() {
-        Some(progress) => encrypt_content_container_stream(
-            &mut DmUploadProgressReader {
-                inner: reader.try_clone()?,
-                progress,
-            },
-            plaintext_bytes,
-            &mut sink,
-            plaintext_blake3,
-            &mut entropy,
-        ),
-        None => encrypt_content_container_stream(
-            &mut reader,
-            plaintext_bytes,
-            &mut sink,
-            plaintext_blake3,
-            &mut entropy,
-        ),
-    }
+    let reader = source.reader();
+    let encrypted = encrypt_content_container_stream(
+        &mut UploadProgressReader::new(reader, progress.as_ref()),
+        plaintext_bytes,
+        &mut sink,
+        plaintext_blake3,
+        &mut entropy,
+    )
     .map_err(streamed_content_error)?;
     Ok(StreamedDirectMessageContent {
         encrypted,

@@ -182,7 +182,7 @@ async fn staging_reports_the_file_bytes_it_reads() {
     let staged = owner
         .app
         .scoped_rooms()
-        .stage_attachments_with_progress(
+        .stage_attachments(
             owner.device(),
             &owner.blobs,
             room_id,
@@ -1364,6 +1364,7 @@ async fn zero_and_over_maximum_files_are_refused_before_staging() {
                     media_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
                 }],
                 1_100,
+                None,
             )
             .await;
         assert!(
@@ -1687,6 +1688,7 @@ async fn staged_attachments_commit_into_a_message_that_opens() {
             channel_id,
             vec![first, second],
             1_100,
+            None,
         )
         .await
         .unwrap();
@@ -1772,6 +1774,7 @@ async fn commit_after_another_message_in_the_same_lane_chains_after_it() {
             channel_id,
             vec![attachment],
             1_100,
+            None,
         )
         .await
         .unwrap();
@@ -1854,6 +1857,7 @@ async fn commit_after_the_channel_epoch_rotated_is_refused() {
             channel_id,
             vec![attachment],
             1_100,
+            None,
         )
         .await
         .unwrap();
@@ -4130,6 +4134,7 @@ async fn unsigned_stage_failure_and_abandonment_release_full_size_holds_before_r
             channel,
             vec![first.clone(), second.clone()],
             1100,
+            None,
         )
         .await;
     assert!(
@@ -4186,6 +4191,7 @@ async fn unsigned_stage_failure_and_abandonment_release_full_size_holds_before_r
             channel,
             vec![first.clone()],
             1200,
+            None,
         )
         .await
         .unwrap();
@@ -4319,6 +4325,7 @@ async fn later_origin_failure_preserves_first_committed_origin_only_and_retry_cu
             channel,
             vec![first.clone(), second.clone()],
             1100,
+            None,
         )
         .await
         .unwrap();

@@ -1474,6 +1474,7 @@ async fn p8_probation_attachments_and_rejoins_use_the_signed_incarnation() {
             channel,
             vec![outgoing.clone()],
             70_000,
+            None,
         )
         .await;
     assert!(matches!(
@@ -1584,6 +1585,7 @@ async fn p8_probation_attachments_and_rejoins_use_the_signed_incarnation() {
             channel,
             vec![outgoing],
             70_030,
+            None,
         )
         .await
         .unwrap();

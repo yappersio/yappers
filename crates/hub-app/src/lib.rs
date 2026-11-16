@@ -63,6 +63,8 @@ mod attachment_fetch_intent;
 mod attachment_safety;
 mod attachment_swarm;
 mod attachment_thumbnail;
+mod attachment_upload_progress;
+pub use attachment_upload_progress::AttachmentUploadProgress;
 mod audio_control_authoring;
 mod audio_runtime;
 mod background_transfer;
@@ -373,7 +375,7 @@ pub use dm_attachments::{
     export_direct_message_attachment, export_direct_message_attachment_with_protection,
     inspect_direct_message_attachment_prefix, preflight_direct_message_attachment_fetch,
     preview_direct_message_attachment, release_direct_message_attachments,
-    stage_direct_message_attachments, stage_direct_message_attachments_with_progress,
+    stage_direct_message_attachments,
 };
 pub use dm_call::{
     DM_CALL_RING_TIMEOUT, DmCallAddresses, DmCallDirection, DmCallEndReason, DmCallError, DmCallId,
@@ -546,8 +548,8 @@ pub use scoped_join_link::{SCOPED_JOIN_LINK_PREFIX, ScopedJoinLink, ScopedJoinLi
 pub use scoped_link_display_hint::ScopedLinkDisplayHint;
 pub use scoped_room::ScopedMirrorStatus;
 pub use scoped_room::{
-    AttachmentUploadProgress, EstablishedScopedSession, JoinWorkError,
-    MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES, MAX_SCOPED_MESSAGE_REACTORS,
+    EstablishedScopedSession, JoinWorkError, MAX_SCOPED_CHANNEL_UNREAD_COUNT,
+    MAX_SCOPED_MESSAGE_PAGE_MESSAGES, MAX_SCOPED_MESSAGE_REACTORS,
     MAX_SCOPED_MESSAGE_SEARCH_PAGE_RESULTS, MAX_SCOPED_PINNED_PAGE_MESSAGES,
     MAX_SCOPED_REACTION_CHIPS, SCOPED_ATTACHMENT_MAX_FILE_BYTES, SCOPED_JOIN_FRAME_READ_TIMEOUT,
     SCOPED_JOIN_FRAME_WRITE_TIMEOUT, SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT,

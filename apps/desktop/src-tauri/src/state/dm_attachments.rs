@@ -37,7 +37,7 @@ use hub_app::{
     SharedContentError, SharedContentKind, direct_message_attachment,
     export_direct_message_attachment_with_protection, preview_direct_message_attachment,
     release_direct_message_attachments, scoped_channel_shared_content,
-    stage_direct_message_attachments_with_progress,
+    stage_direct_message_attachments,
 };
 use hub_core::{
     direct_message::DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES,
@@ -715,7 +715,7 @@ impl DesktopState {
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
         let local_account = device.identity().account_id();
-        let staged = stage_direct_message_attachments_with_progress(
+        let staged = stage_direct_message_attachments(
             &self.app,
             &blobs,
             device.signing_device(),

@@ -790,7 +790,7 @@ impl DesktopState {
             gate.enter().await;
         }
         let mut staged = match scoped
-            .stage_attachments_with_progress(
+            .stage_attachments(
                 device.signing_device(),
                 &blobs,
                 room_id,

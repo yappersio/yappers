@@ -114,7 +114,11 @@ use super::{
     ScopedMessageSent, ScopedRoomError, ScopedRoomUseCases, authoring, governance, index,
     require_text_channel,
 };
-use crate::{StateInvalidationScope, content_blocking::BlockingContentTask};
+use crate::{
+    StateInvalidationScope,
+    attachment_upload_progress::{AttachmentUploadProgress, UploadProgressReader},
+    content_blocking::BlockingContentTask,
+};
 
 /// The most file bytes one attachment may hold (ADR 0055 plan slice S23b2):
 /// the content container's own plaintext ceiling
@@ -136,24 +140,6 @@ pub const SCOPED_ATTACHMENT_MAX_FILE_BYTES: u64 =
 /// enough to overlap disk and encryption without holding several large
 /// ciphertexts at once.
 const STAGING_CONCURRENCY: usize = 3;
-
-/// Reports the plaintext bytes an outgoing attachment send has read so far,
-/// as deltas: the content-free progress a status surface may show.
-pub type AttachmentUploadProgress = Arc<dyn Fn(u64) + Send + Sync>;
-
-/// Counts the plaintext bytes read from one outgoing file into `progress`.
-struct UploadProgressReader<'a> {
-    inner: std::fs::File,
-    progress: &'a AttachmentUploadProgress,
-}
-
-impl std::io::Read for UploadProgressReader<'_> {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let read = std::io::Read::read(&mut self.inner, buffer)?;
-        (self.progress)(read as u64);
-        Ok(read)
-    }
-}
 
 /// How many attachments may encrypt at once. A stage fixture hook sees one
 /// stage boundary at a time, so its injected failure is deterministic.
@@ -296,7 +282,15 @@ impl ScopedRoomUseCases {
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
         scoped_attachment_caption(text)?;
         let mut staged = self
-            .stage_attachments(device, blobs, room_id, channel_id, attachments, now_ms)
+            .stage_attachments(
+                device,
+                blobs,
+                room_id,
+                channel_id,
+                attachments,
+                now_ms,
+                None,
+            )
             .await?;
         let result = self.commit_staged_attachments(device, &mut staged, text, &[], None, now_ms);
         let completed = self.finish_staged_attachments(blobs, staged).await;
@@ -306,29 +300,6 @@ impl ScopedRoomUseCases {
             tracing::warn!(?error, "attachment message sent; a pin waits for repair");
         }
         Ok(sent)
-    }
-
-    /// Stages `attachments` for [`Self::commit_staged_attachments`], without
-    /// reporting byte progress.
-    pub async fn stage_attachments(
-        &self,
-        device: &DeviceKeyBundle,
-        blobs: &FilesystemBlobStore,
-        room_id: RoomId,
-        channel_id: RoomChannelId,
-        attachments: Vec<ScopedOutgoingAttachment>,
-        now_ms: u64,
-    ) -> Result<ScopedStagedAttachments, ScopedRoomError> {
-        self.stage_attachments_with_progress(
-            device,
-            blobs,
-            room_id,
-            channel_id,
-            attachments,
-            now_ms,
-            None,
-        )
-        .await
     }
 
     /// Stages `attachments` for [`Self::commit_staged_attachments`] (ADR
@@ -349,7 +320,8 @@ impl ScopedRoomUseCases {
     /// same device, since admission refuses an origin whose identity names
     /// another.
     ///
-    /// `now_ms` stamps each custody row.
+    /// `now_ms` stamps each custody row. `progress` receives the plaintext
+    /// bytes read as deltas; `None` reports no progress.
     ///
     /// Refuses more than [`CHANNEL_MESSAGE_ATTACHMENT_REFS`] attachments, or
     /// any single attachment over [`SCOPED_ATTACHMENT_MAX_FILE_BYTES`], with
@@ -361,7 +333,7 @@ impl ScopedRoomUseCases {
     /// reads it only (`authoring::writing_membership`, the same check
     /// [`Self::send_text`] makes).
     #[allow(clippy::too_many_arguments)]
-    pub async fn stage_attachments_with_progress(
+    pub async fn stage_attachments(
         &self,
         device: &DeviceKeyBundle,
         blobs: &FilesystemBlobStore,
@@ -1102,30 +1074,16 @@ fn encrypt_attachment_to_stream(
         hub_crypto::channel_attachment_plaintext_hash(identity, source.reader(), file_bytes)?;
     source.reader().seek(SeekFrom::Start(0))?;
     let mut entropy = OsEntropy;
-    let mut reader = source.reader();
-    let object = match progress.as_ref() {
-        Some(progress) => hub_crypto::encrypt_channel_attachment_stream_with_epoch(
-            epoch_key,
-            identity,
-            file_bytes,
-            plaintext_blake3,
-            &mut UploadProgressReader {
-                inner: reader.try_clone()?,
-                progress,
-            },
-            &mut sink,
-            &mut entropy,
-        ),
-        None => hub_crypto::encrypt_channel_attachment_stream_with_epoch(
-            epoch_key,
-            identity,
-            file_bytes,
-            plaintext_blake3,
-            &mut reader,
-            &mut sink,
-            &mut entropy,
-        ),
-    }
+    let reader = source.reader();
+    let object = hub_crypto::encrypt_channel_attachment_stream_with_epoch(
+        epoch_key,
+        identity,
+        file_bytes,
+        plaintext_blake3,
+        &mut UploadProgressReader::new(reader, progress.as_ref()),
+        &mut sink,
+        &mut entropy,
+    )
     .map_err(streamed_attachment_error)?;
     Ok(StreamedAttachment { object, file_bytes })
 }
