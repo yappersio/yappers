@@ -190,7 +190,7 @@ const IN_BATCH_ROTATION_WINDOW_MS: u64 = 10 * 60 * 1_000;
 /// SEC-1: how long after a loss its skipped in-batch rotation stays owed. It
 /// keeps a raid clean-up's coalescing and is longer than the sweep's own wait,
 /// so the author's watcher still wins while that process lives.
-const OWED_ROTATION_DELAY_MS: u64 = 60_000;
+pub(super) const OWED_ROTATION_DELAY_MS: u64 = 60_000;
 
 #[cfg(test)]
 thread_local! {
@@ -664,10 +664,9 @@ impl ScopedRoomUseCases {
         let line = loss_line(&before, &revocations);
         let rotate_requested = rotate;
         let rotate = rotate_requested && line_rotation_due(&before, &revocations, now_ms);
-        // SEC-1: a loss that asked to rotate but could not in its batch leaves
-        // the row that makes the rotation owed, beside the loss in this write.
-        let owed_rotation = (rotate_requested && !rotate)
-            .then(|| (line, now_ms.saturating_add(OWED_ROTATION_DELAY_MS)));
+        let manages_channels = before
+            .permission_of(account_id)
+            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
         let channel_ids = match revocations
             .last()
             .and_then(|r| r.unsigned.id_body.scope.channel_id)
@@ -762,6 +761,12 @@ impl ScopedRoomUseCases {
         if context.len() > loss_batch_limit() {
             return Err(loss_batch_too_large(room_id));
         }
+        // SEC-1: a loss leaves the row that makes its rotation owed when this
+        // manager asked to rotate but the window held it back, when the batch
+        // bound left any channel exposed, or when it did not ask to rotate at
+        // all (a leave, a role or override loss, an ownership acceptance).
+        let owed_rotation = (manages_channels && (!rotate || left_exposed))
+            .then(|| (line, now_ms.saturating_add(OWED_ROTATION_DELAY_MS)));
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), author);
