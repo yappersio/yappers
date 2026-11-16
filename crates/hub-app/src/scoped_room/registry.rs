@@ -1936,19 +1936,27 @@ impl ScopedRoomRuntime {
     }
 
     /// SEC-1: when this device first saw `channel_id` of `room_id` exposed on
-    /// `epoch_id`; an entry from an earlier epoch is no longer current.
+    /// `epoch_id`; an entry from an earlier epoch is no longer current and is
+    /// dropped here.
     pub(super) fn exposure_first_seen(
         &self,
         room_id: RoomId,
         channel_id: RoomChannelId,
         epoch_id: ChannelKeyEpochId,
     ) -> Option<u64> {
-        self.exposure_first_seen
+        let mut seen = self
+            .exposure_first_seen
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&(room_id, channel_id))
-            .filter(|(stored, _)| *stored == epoch_id)
-            .map(|(_, first_seen_ms)| *first_seen_ms)
+            .unwrap_or_else(PoisonError::into_inner);
+        let key = (room_id, channel_id);
+        match seen.get(&key) {
+            Some((stored, first_seen_ms)) if *stored == epoch_id => Some(*first_seen_ms),
+            Some(_) => {
+                seen.remove(&key);
+                None
+            }
+            None => None,
+        }
     }
 
     /// SEC-1: forgets `channel_id` of `room_id`'s exposure, since it is no
