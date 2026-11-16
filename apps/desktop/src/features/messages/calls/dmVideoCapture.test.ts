@@ -189,6 +189,19 @@ it.each(["incoming", "outgoing"] as const)("keeps a connected %s camera off", as
   f.dispose();
 });
 
+it("waits for the native answer's permission before the camera starts", async () => {
+  const f = fixture();
+  f.store.setState({ state: { ...f.state, cameraOnAccept: true, permissionPending: true,
+    call: { ...f.state.call, direction: "incoming", phase: "connecting" } } });
+  f.refresh(); await settle();
+  f.connect(); await settle();
+  expect(f.start).not.toHaveBeenCalled();
+  f.store.setState({ state: { ...f.store.getState().state, permissionPending: false } });
+  await settle();
+  expect(f.start).toHaveBeenCalledTimes(1);
+  f.dispose();
+});
+
 it("clears consumed consent on call end and grants only the next explicit video call", async () => {
   const f = fixture();
   f.connect(); await settle();

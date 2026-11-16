@@ -225,7 +225,7 @@ export async function resolveNativeCallPermission(
       video && permission.camera);
   });
   const state = store.getState().state;
-  if (state.call?.callId === callId && state.cameraOnAccept) {
+  if (!state.permissionPending && state.call?.callId === callId && state.cameraOnAccept) {
     callMediaRuntime.requestCamera(callRequestKey(store.getState().accountId, { callId }));
   }
 }
