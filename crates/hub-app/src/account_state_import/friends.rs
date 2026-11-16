@@ -131,21 +131,24 @@ impl HubApp {
         Ok(counts)
     }
 
-    /// BKP-03: the ignores and the owner's own buddy statements the backup carried. An ignore
-    /// keeps in force for an account this device holds no row of (its old request did not come
-    /// back); a statement counts only once its root signature verifies, and only above the one
-    /// this device holds.
+    /// BKP-03: the ignores and the owner's own buddy statements the backup carried. On a full
+    /// restore an ignore keeps in force for an account this device holds no row of (its old
+    /// request did not come back); a merge into a working device brings back none, so an
+    /// ignore removed here stays removed. A statement counts only once its root signature
+    /// verifies, and only above the one this device holds.
     pub(super) fn restore_backup_policies(
         &self,
         owner: AccountId,
         snapshot: &AccountStateExport,
         restored: &hub_core::account_view::AccountViewCheckpoint,
+        merge: bool,
     ) -> Result<(), AccountBackupImportError> {
         let held = &restored.snapshot.id_body.contacts;
         let ignores: BTreeMap<_, _> = snapshot
             .ext
             .ignores
             .as_ref()
+            .filter(|_| !merge)
             .map_or(&[][..], |ignores| ignores.as_slice())
             .iter()
             .filter(|ignore| {

@@ -3251,14 +3251,15 @@ impl DesktopState {
             .await
     }
 
-    /// Takes an ignored request off the Ignored list (test 0.0.1 #62).
+    /// Takes an ignored request off the Ignored list (test 0.0.1 #62). Without a request id it
+    /// lifts an ignore a restored backup carried without its request (BKP-03).
     pub async fn remove_ignored_request(
         &self,
         peer_account_id: String,
-        request_id: String,
+        request_id: Option<String>,
     ) -> Result<AppSnapshot, DesktopStateError> {
         let peer_account = parse_account_id(&peer_account_id)?;
-        let request_id = parse_request_id(&request_id)?;
+        let request_id = request_id.as_deref().map(parse_request_id).transpose()?;
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::FriendNetworkUnavailable);
         }
@@ -3276,11 +3277,13 @@ impl DesktopState {
                 device.lock();
                 return Err(DesktopStateError::FriendNetworkUnavailable);
             }
-            let result = self
-                .app
-                .friend_private_decisions()
-                .remove_ignored(device.signing_device(), peer_account, request_id, now_ms()?)
-                .map(|_| ());
+            let decisions = self.app.friend_private_decisions();
+            let result = match request_id {
+                Some(request_id) => decisions
+                    .remove_ignored(device.signing_device(), peer_account, request_id, now_ms()?)
+                    .map(|_| ()),
+                None => decisions.remove_restored_ignore(peer_account),
+            };
             device.lock();
             let mutation_revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
             (result, mutation_revision)

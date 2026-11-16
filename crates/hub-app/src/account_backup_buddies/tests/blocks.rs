@@ -5,6 +5,7 @@
 use super::*;
 use crate::AccountContactState;
 use hub_core::codec::decode_canonical_body;
+use std::collections::BTreeMap;
 
 /// What the friend list shows for `peer` (the projection the app's snapshot carries), and the
 /// name it shows.
@@ -99,13 +100,14 @@ async fn blocks_an_ignore_and_two_buddies_survive_a_buddy_restore() {
     )
     .unwrap();
     owner.rebuild_account_view(local).unwrap();
+    let ignored_at = now_ms();
     owner
         .friend_private_decisions()
         .ignore(
             owner_server.node.signing_device(),
             asker_server.account(),
             asked.request_id,
-            now_ms(),
+            ignored_at,
         )
         .unwrap();
     owner.rebuild_account_view(local).unwrap();
@@ -141,8 +143,16 @@ async fn blocks_an_ignore_and_two_buddies_survive_a_buddy_restore() {
         decode_canonical_body(&owner_root.open_account_backup(backup.bytes()).unwrap()).unwrap();
     assert_eq!(snapshot.blocks.len(), 2);
     assert_eq!(
-        snapshot.ext.ignores.as_ref().map(|ignores| ignores.len()),
-        Some(1)
+        snapshot
+            .ext
+            .ignores
+            .as_ref()
+            .map(|ignores| ignores.as_slice().to_vec()),
+        Some(vec![hub_core::account_state_export::ExportIgnore {
+            account_id: asker_server.account(),
+            ignored_at_ms: ignored_at,
+        }]),
+        "the ignore travels with its signed time"
     );
     assert_eq!(
         snapshot.ext.buddy_trust.as_ref().map(|trust| trust.len()),
@@ -226,6 +236,31 @@ async fn blocks_an_ignore_and_two_buddies_survive_a_buddy_restore() {
             "a buddy of the lost device is a buddy at once"
         );
     }
+    // Remove lifts a restored ignore, which has no request of its own here, and a merge of the
+    // older copy does not bring it back.
+    target
+        .friend_private_decisions()
+        .remove_restored_ignore(asker_server.account())
+        .unwrap();
+    assert_eq!(
+        state(&target, local, asker_server.account()),
+        None,
+        "Remove lifts it"
+    );
+    target.merge_account_backup(&target_root, &copy).unwrap();
+    assert_eq!(
+        state(&target, local, asker_server.account()),
+        None,
+        "a merge does not bring a removed ignore back"
+    );
+    // The ignore stands again for the rest of the run.
+    target
+        .store()
+        .keep_restored_ignores(
+            local,
+            &BTreeMap::from([(asker_server.account(), ignored_at)]),
+        )
+        .unwrap();
     // A new request from the ignored account inside the cooldown is filed with the ignore:
     // listed ignored at once, then ignored for real by the friend re-sync.
     crate::friend_test_support::know_peer(&target, &asker);
@@ -269,6 +304,17 @@ async fn blocks_an_ignore_and_two_buddies_survive_a_buddy_restore() {
         state(&target, local, asker_server.account()),
         Some(AccountContactState::Ignored),
         "a new request inside the cooldown lists ignored"
+    );
+    // No request notice in the window before the re-sync ignores it: the snapshot holds no
+    // pending row the user can accept, which is what the friend watcher tells.
+    assert!(
+        !target
+            .project_account(local, now_ms())
+            .unwrap()
+            .contacts
+            .iter()
+            .any(|contact| contact.state == AccountContactState::Pending && contact.can_accept),
+        "no friend request notice before the settle"
     );
     let view = target.current_account_view(local).unwrap();
     crate::friend_resync::settle_restored_ignores(

@@ -100,6 +100,7 @@ pub fn verify(decoder: SeedDecoder, context: &SeedContext, key: &[u8], value: &[
         SeedDecoder::Block => crate::account_blocks::decode_value(value).is_ok(),
         SeedDecoder::BlockInterval => crate::account_blocks::decode_interval(key, value).is_ok(),
         SeedDecoder::ContactName => contact_name(value),
+        SeedDecoder::RestoredIgnore => crate::restored_ignores::decode(key, value).is_some(),
         SeedDecoder::MailboxTicket => mailbox_ticket(value),
         SeedDecoder::RoomOrigin => crate::room_scoped_room_origin::decode_value(value).is_ok(),
         SeedDecoder::RoomLinkKey => crate::own_room_link_keys::decode_value(value).is_ok(),
