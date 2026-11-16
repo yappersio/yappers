@@ -39,7 +39,7 @@ use hub_core::{
 
 use super::{
     GovernanceEvaluator, GovernanceInput, InsertReport,
-    graph::{Frontier, Graph, NodeId, Watch},
+    graph::{Derived, Frontier, Graph, NodeId, Watch},
     rules::Ctx,
     stub::GovernanceStub,
     subject::{SubjectId, checkpoint_subject},
@@ -660,6 +660,14 @@ fn incremental_coverage(graph: &Graph, node: NodeId) -> Option<(Coverage, BTreeS
         stub: CoverageStub::Known(None),
     };
     #[cfg(test)]
+    let frontier_started = std::time::Instant::now();
+    extend_checkpoint_frontier(graph, node, checkpoint, &delta);
+    #[cfg(test)]
+    graph.incremental_frontier_nanos.fetch_add(
+        frontier_started.elapsed().as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    #[cfg(test)]
     {
         use std::sync::atomic::Ordering::Relaxed;
         graph.incremental_coverage_walks.fetch_add(1, Relaxed);
@@ -679,6 +687,92 @@ fn incremental_coverage(graph: &Graph, node: NodeId) -> Option<(Coverage, BTreeS
     kept.seen = seen;
     kept.checkpoint = record.id();
     Some((coverage, delta))
+}
+
+/// Builds `node`'s checkpoint frontier from the kept checkpoint's derived
+/// frontier and the delta: a maximum stays unless a delta record (or the
+/// kept checkpoint) names it as its previous operation, and every delta
+/// record is a maximum unless another delta names it so. Falls back to
+/// deriving the whole past when the kept frontier is trimmed or was restored,
+/// or the graph holds a stub.
+fn extend_checkpoint_frontier(
+    graph: &Graph,
+    node: NodeId,
+    checkpoint: NodeId,
+    delta: &BTreeSet<NodeId>,
+) {
+    if graph.nodes[node].checkpoint_frontier.get().is_some() {
+        return;
+    }
+    let kept = graph.nodes[checkpoint]
+        .checkpoint_frontier
+        .get()
+        .filter(|_| !graph.nodes[checkpoint].restored_checkpoint_frontier)
+        .filter(|kept| kept.stubbed.is_empty() && kept.partial_of.is_none());
+    let Some(kept) = kept else {
+        let _ = graph.checkpoint_frontier(node);
+        return;
+    };
+    let shadowed: BTreeSet<RoomOperationId> = delta
+        .iter()
+        .filter_map(|member| graph.nodes[*member].body().previous_operation_id)
+        .collect();
+    let mut maxima: BTreeMap<usize, Vec<NodeId>> = BTreeMap::new();
+    for (chain, nodes) in &kept.maxima {
+        let kept: Vec<NodeId> = nodes
+            .iter()
+            .copied()
+            .filter(|member| !shadowed.contains(&graph.nodes[*member].id()))
+            .collect();
+        if !kept.is_empty() {
+            maxima.insert(*chain, kept);
+        }
+    }
+    for member in delta {
+        let record = &graph.nodes[*member];
+        if !shadowed.contains(&record.id()) {
+            maxima.entry(record.chain).or_default().push(*member);
+        }
+    }
+    let mut public: BTreeMap<hub_core::ids::ChainRef, Vec<RoomOperationId>> = BTreeMap::new();
+    for (chain, nodes) in &mut maxima {
+        nodes.sort_unstable_by_key(|member| graph.nodes[*member].id());
+        public.insert(
+            graph.chains[*chain].chain_ref,
+            nodes
+                .iter()
+                .map(|member| graph.nodes[*member].id())
+                .collect(),
+        );
+    }
+    let derived = Derived {
+        public: Frontier::from_chains(public),
+        maxima,
+        stubbed: BTreeMap::new(),
+        partial_of: None,
+    };
+    #[cfg(test)]
+    if cross_check_incremental_frontiers() {
+        let fresh = graph.derive_frontier(node);
+        assert_eq!(
+            derived.public, fresh.public,
+            "an extended checkpoint frontier differs for {node}"
+        );
+        assert_eq!(
+            graph.frontier_tops(&derived),
+            graph.frontier_tops(&fresh),
+            "an extended checkpoint frontier's tops differ for {node}"
+        );
+    }
+    if graph.nodes[node].checkpoint_frontier.set(derived).is_ok() {
+        graph
+            .checkpoint_frontiers_derived
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(test)]
+        graph
+            .incremental_frontier_extensions
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 /// Keeps a full walk's covered set as its scope's last coverage.
@@ -1205,6 +1299,11 @@ thread_local! {
     /// measurement turns it off.
     static CROSS_CHECK_INCREMENTAL_COVERAGE: std::cell::Cell<bool> =
         const { std::cell::Cell::new(true) };
+    /// Test-only: every checkpoint frontier extended from a kept one is also
+    /// derived from scratch and compared. On by default; the scale
+    /// measurement turns it off.
+    static CROSS_CHECK_INCREMENTAL_FRONTIERS: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(true) };
 }
 
 #[cfg(test)]
@@ -1220,6 +1319,11 @@ fn cross_check_unresolved_stubs() -> bool {
 #[cfg(test)]
 fn cross_check_incremental_coverage() -> bool {
     CROSS_CHECK_INCREMENTAL_COVERAGE.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn cross_check_incremental_frontiers() -> bool {
+    CROSS_CHECK_INCREMENTAL_FRONTIERS.with(std::cell::Cell::get)
 }
 
 /// Test-only guard that restores the extended-digest cross-check on drop.
@@ -1274,6 +1378,25 @@ impl Drop for CoverageCrossCheckGuard {
 #[cfg(test)]
 pub(crate) fn without_coverage_cross_check() -> CoverageCrossCheckGuard {
     CROSS_CHECK_INCREMENTAL_COVERAGE.with(|flag| CoverageCrossCheckGuard(flag.replace(false)))
+}
+
+/// Test-only guard that restores the incremental-frontier cross-check on
+/// drop.
+#[cfg(test)]
+pub(crate) struct FrontierCrossCheckGuard(bool);
+
+#[cfg(test)]
+impl Drop for FrontierCrossCheckGuard {
+    fn drop(&mut self) {
+        CROSS_CHECK_INCREMENTAL_FRONTIERS.with(|flag| flag.set(self.0));
+    }
+}
+
+/// Test-only: turns the incremental-frontier cross-check off while the guard
+/// lives.
+#[cfg(test)]
+pub(crate) fn without_frontier_cross_check() -> FrontierCrossCheckGuard {
+    CROSS_CHECK_INCREMENTAL_FRONTIERS.with(|flag| FrontierCrossCheckGuard(flag.replace(false)))
 }
 
 /// Test-only: the full-walk oracle for [`unresolved_stub`].

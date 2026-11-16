@@ -307,7 +307,7 @@ pub(super) struct Graph {
     pub(super) kept_coverage: Mutex<BTreeMap<Option<RoomChannelId>, KeptCoverage>>,
     /// Every non-restored checkpoint frontier derived lazily, so a trim skips
     /// its scan while no more than [`KEPT_CHECKPOINT_FRONTIERS`] exist.
-    checkpoint_frontiers_derived: std::sync::atomic::AtomicUsize,
+    pub(super) checkpoint_frontiers_derived: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     pub(super) ancestry_walk_visits: std::sync::atomic::AtomicU64,
     /// Every judgment of a record, for tests that bound the work a batch
@@ -352,6 +352,12 @@ pub(super) struct Graph {
     pub(super) incremental_coverage_visits: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     pub(super) incremental_coverage_nanos: std::sync::atomic::AtomicU64,
+    /// Every checkpoint frontier built from a kept one, and the nanoseconds
+    /// all frontier builds on the incremental coverage path took.
+    #[cfg(test)]
+    pub(super) incremental_frontier_extensions: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) incremental_frontier_nanos: std::sync::atomic::AtomicU64,
     /// The nanoseconds `checkpoints_seen` took, for the scale measurements.
     #[cfg(test)]
     pub(super) checkpoints_seen_nanos: std::sync::atomic::AtomicU64,
@@ -1614,7 +1620,7 @@ impl Graph {
 
     /// Walks a present record's causal past in its own scope once and keeps
     /// every chain's maximal operations there.
-    fn derive_frontier(&self, node: NodeId) -> Derived {
+    pub(super) fn derive_frontier(&self, node: NodeId) -> Derived {
         let mut visited = BTreeSet::new();
         let mut stack: Vec<NodeId> = self.walk_edges(node).collect();
         let mut past = Vec::new();

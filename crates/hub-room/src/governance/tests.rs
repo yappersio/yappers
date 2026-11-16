@@ -7487,6 +7487,7 @@ fn measure_checkpoint_scan_cost_over_a_space_life() {
     let _no_cross_check = crate::governance::without_digest_cross_check();
     let _no_stub_cross_check = crate::governance::without_stub_cross_check();
     let _no_coverage_cross_check = crate::governance::without_coverage_cross_check();
+    let _no_frontier_cross_check = crate::governance::without_frontier_cross_check();
     for checkpoints in [10_usize, 20, 40] {
         let fixture_started = std::time::Instant::now();
         let cast = cast();
@@ -7622,6 +7623,7 @@ fn report_checkpoint_scan_measurement(
         - stub_commit_millis;
     let coverage_millis = millis(measured.coverage_nanos);
     let incremental_coverage_millis = millis(measured.incremental_coverage_nanos);
+    let incremental_frontier_millis = millis(measured.incremental_frontier_nanos);
     let seen_millis = millis(measured.checkpoints_seen_nanos);
     let stub_check_millis = millis(measured.stub_check_nanos);
     let stub_covered_millis = millis(measured.stub_covered_nanos);
@@ -7644,7 +7646,8 @@ fn report_checkpoint_scan_measurement(
         "N6 [{mode}]: {checkpoints} checkpoints judged in {elapsed:?} ({total_millis:.1} ms); {} \
          judgments; {} checkpoint records scanned ({} per checkpoint, {:.2}x the {pairs} pairs); \
          coverage: {} full-past walks, {} visits in {coverage_millis:.1} ms; {} incremental walks, \
-         {} visits in {incremental_coverage_millis:.1} ms; checkpoints_seen \
+         {} visits in {incremental_coverage_millis:.1} ms; {} frontier extensions in \
+         {incremental_frontier_millis:.1} ms; checkpoints_seen \
          {seen_millis:.1} \
          ms ({} scans, {} reaches visits); stub check {stub_check_millis:.1} ms (covered \
          {stub_covered_millis:.1}, judged {stub_judged_millis:.1}); digests: {} ({digest_millis:.1} \
@@ -7666,6 +7669,7 @@ fn report_checkpoint_scan_measurement(
         measured.coverage_walk_visits,
         measured.incremental_coverage_walks,
         measured.incremental_coverage_visits,
+        measured.incremental_frontier_extensions,
         measured.checkpoint_subject_scans,
         measured.checkpoint_reaches_visits,
         measured.digest_replays,
@@ -8304,6 +8308,11 @@ fn checkpoint_coverage_is_measured_from_the_previous_checkpoint() {
         measured.incremental_coverage_walks,
         checkpoints.len() as u64 - 1,
         "every later checkpoint walks only its delta"
+    );
+    assert_eq!(
+        measured.incremental_frontier_extensions,
+        checkpoints.len() as u64 - 1,
+        "every later checkpoint frontier extends the previous one"
     );
     for (checkpoint, _) in &checkpoints {
         assert_eq!(
