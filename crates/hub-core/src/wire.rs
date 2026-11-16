@@ -912,9 +912,9 @@ open_u16_registry!(
     reserved [3]
 );
 open_u16_registry!(
-    /// account and relationship document descriptor registry. Open: a sibling
-    /// that opens a later document kind is answered `SESSION_ERROR`, not a
-    /// malformed open.
+    /// Account and relationship document descriptor registry. Open: a kind this
+    /// build does not know reads as unknown and is refused, never dispatched as
+    /// one of the known document bodies.
     SyncDocumentDescriptorKind {
         ACCOUNT = 1,
         RELATIONSHIP = 2,
@@ -1119,10 +1119,6 @@ closed_u16_registry!(
         REQUESTER = 1,
         SOURCE = 2,
     }
-);
-open_u16_registry!(
-    /// Versioned opaque payload-descriptor registry.
-    DescriptorCarrierKind { OPAQUE_DESCRIPTOR = 1 }
 );
 
 /// HPKE KEM/KDF/AEAD identifiers of a recipient key slot. V1 knows one suite; a newer sender's

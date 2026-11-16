@@ -9,19 +9,17 @@ use crate::{
     domains::IdentifierDomain,
     ids::{AccountId, DeliveryId, DeviceId, EncryptionKeyId, ManifestId, PacketId},
     limits::{
-        INLINE_PLAINTEXT_PAYLOAD_BYTES, PACKET_BODY_BYTES, PAYLOAD_AEAD_TAG_BYTES,
-        PAYLOAD_CIPHERTEXT_BYTES, RECIPIENT_SLOTS,
+        PACKET_BODY_BYTES, PAYLOAD_AEAD_TAG_BYTES, PAYLOAD_CIPHERTEXT_BYTES, RECIPIENT_SLOTS,
     },
     message::MessageType,
     wire::{
-        ContentType, DescriptorCarrierKind, Ed25519Signature, HpkeEncapsulation, KeyWrapSuite,
-        PacketKind, PacketNonce, PayloadClass, WireVersion, WrappedKeyCiphertext,
+        ContentType, Ed25519Signature, HpkeEncapsulation, KeyWrapSuite, PacketKind, PacketNonce,
+        PayloadClass, WireVersion, WrappedKeyCiphertext,
     },
 };
 
 pub type RecipientKeySlots = BoundedVec<RecipientKeySlot, RECIPIENT_SLOTS>;
 pub type PacketCiphertext = BoundedBytes<PAYLOAD_CIPHERTEXT_BYTES>;
-pub type DescriptorBytes = BoundedBytes<INLINE_PLAINTEXT_PAYLOAD_BYTES>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PacketAad {
@@ -104,15 +102,6 @@ pub struct PacketEnvelope {
     pub ciphertext: PacketCiphertext,
     pub packet_id: PacketId,
     pub device_signature: Ed25519Signature,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PayloadDescriptor {
-    pub version: WireVersion,
-    pub descriptor_kind: DescriptorCarrierKind,
-    pub schema_version: u16,
-    pub descriptor_bytes: DescriptorBytes,
-    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl PacketAad {
@@ -251,18 +240,6 @@ impl PacketEnvelope {
     }
 }
 
-impl PayloadDescriptor {
-    pub fn validate_shape(&self) -> Result<(), PacketShapeError> {
-        if !self.descriptor_kind.is_known() {
-            return Err(PacketShapeError::Unknown(self.descriptor_kind.code()));
-        }
-        if self.schema_version == 0 {
-            return Err(PacketShapeError::InvalidSchemaVersion);
-        }
-        Ok(())
-    }
-}
-
 pub fn derive_packet_id(body: &PacketIdBody) -> Result<PacketId, CanonicalWireError> {
     let canonical = encode_canonical_body(body)?;
     Ok(PacketId::from_bytes(blake3::derive_key(
@@ -368,14 +345,6 @@ canonical_body!(
         "invalid packet-envelope-v1"
     );
     nested = |value: &PacketEnvelope| crate::codec::validate_nested_region(&value.aad_ext, crate::limits::SMALL_EXTENSION_BYTES, "packet-aad-v1")
-);
-canonical_body!(
-    PayloadDescriptor,
-    "payload-descriptor-v1",
-    PACKET_BODY_BYTES,
-    PayloadDescriptor::validate_shape
-    => |error| packet_shape_error(error, "invalid payload-descriptor-v1");
-    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 
 impl WireBody for PacketEnvelope {

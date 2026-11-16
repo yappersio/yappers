@@ -3,16 +3,43 @@ mod region_growth;
 use region_growth::encode_canonical_body;
 
 use hub_core::{
-    codec::decode_canonical_body,
+    codec::{CanonicalWireError, UnknownPart, decode_canonical_body},
     device_sync::{AutomergeMessageBytes, SyncBudget, SyncErrorDetail, SyncHeads},
     device_sync::{
         AutomergeSyncMessage, DeviceSyncBody, DeviceSyncRecord, SyncOpen, SyncSessionClose,
         SyncSessionError,
     },
     document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
+    governance::{DocumentIdBody, ScopeIdBody, derive_scope_id},
     ids::{AccountId, DeviceId, ManifestId},
-    wire::{DeviceSyncErrorCode, DeviceSyncRecordKind, WireVersion},
+    wire::{
+        DeviceSyncErrorCode, DeviceSyncRecordKind, DocumentKind, SyncDocumentDescriptorKind,
+        WireVersion,
+    },
 };
+
+fn account_open() -> SyncOpen {
+    let account = AccountId::from_bytes([1; 32]);
+    let descriptor = SyncDocumentDescriptor::account(DocumentIdBody {
+        version: WireVersion::new(),
+        scope_id: derive_scope_id(&ScopeIdBody::account(account)).unwrap(),
+        document_kind: DocumentKind::ACCOUNT_CORE,
+        partition: 0,
+        generation: 1,
+    });
+    SyncOpen {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        document_id: descriptor.derive_document_id().unwrap(),
+        document: descriptor,
+        account_id: account,
+        manifest_id: ManifestId::from_bytes([3; 32]),
+        device_id: DeviceId::from_bytes([4; 32]),
+        device_generation: 1,
+        advertised_heads: SyncHeads::new(vec![[5; 32], [6; 32]]).unwrap(),
+        budget: SyncBudget::profile_maximum(),
+    }
+}
 
 fn relationship_open() -> SyncOpen {
     let account = AccountId::from_bytes([1; 32]);
@@ -128,6 +155,28 @@ fn open_rejects_wrong_owner_and_unsorted_heads() {
     let mut open = relationship_open();
     open.advertised_heads = SyncHeads::new(vec![[6; 32], [5; 32]]).unwrap();
     assert!(encode_canonical_body(&open).is_err());
+}
+
+#[test]
+fn an_unknown_document_kind_with_an_account_body_is_unknown_not_an_account_open() {
+    let open = account_open();
+    assert_eq!(
+        decode_canonical_body::<SyncOpen>(&encode_canonical_body(&open).unwrap()).unwrap(),
+        open
+    );
+
+    let mut unknown = open;
+    unknown.document.descriptor_kind = SyncDocumentDescriptorKind::from_code(3).unwrap();
+    let mut bytes = postcard::to_allocvec(&unknown).unwrap();
+    assert_eq!(
+        bytes.pop(),
+        Some(0),
+        "the empty sync-open extension is absent from the canonical encoding"
+    );
+    assert!(matches!(
+        decode_canonical_body::<SyncOpen>(&bytes),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(3)))
+    ));
 }
 
 #[test]

@@ -223,7 +223,7 @@ canonical_body!(
     "audience-root-context-v1",
     4096,
     Self::validate_shape;
-    ext = crate::limits::SMALL_EXTENSION_BYTES
+    ext = crate::limits::FRAME_EXTENSION_BYTES
 );
 
 #[cfg(test)]
@@ -303,6 +303,43 @@ mod tests {
             Err(CanonicalWireError::Unknown(
                 crate::codec::UnknownPart::CriticalField(7)
             ))
+        ));
+    }
+
+    #[test]
+    fn a_root_context_region_is_bounded_at_one_frame_extension() {
+        fn varint(mut value: usize, bytes: &mut Vec<u8>) {
+            while value >= 128 {
+                bytes.push((value as u8 & 127) | 128);
+                value >>= 7;
+            }
+            bytes.push(value as u8);
+        }
+        fn region(field: u8, value_bytes: usize) -> Vec<u8> {
+            let mut entries = vec![field];
+            varint(value_bytes, &mut entries);
+            entries.resize(entries.len() + value_bytes, 0xa5);
+            let mut bytes = Vec::new();
+            varint(entries.len(), &mut bytes);
+            bytes.extend(entries);
+            bytes
+        }
+
+        assert_eq!(
+            <AudienceRootContext as crate::codec::CanonicalBody>::MAX_EXTENSION_BYTES,
+            crate::limits::FRAME_EXTENSION_BYTES
+        );
+        let plain = encode_canonical_body(&root_context()).unwrap();
+        let at_cap = [plain.as_slice(), &region(6, 1_019)].concat();
+        assert_eq!(at_cap.len(), plain.len() + 1_024);
+        let read = decode_canonical_body::<AudienceRootContext>(&at_cap).unwrap();
+        assert_eq!(encode_canonical_body(&read).unwrap(), at_cap);
+
+        let over = [plain.as_slice(), &region(6, 1_020)].concat();
+        assert_eq!(over.len(), plain.len() + 1_025);
+        assert!(matches!(
+            decode_canonical_body::<AudienceRootContext>(&over),
+            Err(CanonicalWireError::ExtensionTooLarge { bytes: 1_025, .. })
         ));
     }
 

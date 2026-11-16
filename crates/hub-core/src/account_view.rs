@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::BoundedVec,
-    codec::{CanonicalWireError, encode_canonical_body},
+    codec::{CanonicalShapeError, CanonicalWireError, encode_canonical_body},
     device_sync::SyncHeads,
     document::SyncDocumentDescriptor,
     domains::IdentifierDomain,
@@ -185,10 +185,17 @@ impl AccountViewSnapshot {
 
 impl AccountDocumentFrontier {
     pub fn validate_shape(&self, account_id: AccountId) -> Result<(), AccountViewError> {
-        if self.revision == 0
-            || self.descriptor.derive_document_id().ok() != Some(self.document_id)
-            || !strictly_sorted(self.heads.as_slice())
-        {
+        if self.revision == 0 || !strictly_sorted(self.heads.as_slice()) {
+            return Err(AccountViewError::InvalidDocumentFrontier);
+        }
+        let document_id =
+            self.descriptor
+                .derive_document_id()
+                .map_err(|error| match error.unknown_kind() {
+                    Some(kind) => AccountViewError::UnknownDescriptorKind(kind),
+                    None => AccountViewError::InvalidDocumentFrontier,
+                })?;
+        if document_id != self.document_id {
             return Err(AccountViewError::InvalidDocumentFrontier);
         }
         if let Some(account) = self.descriptor.account.as_ref() {
@@ -400,6 +407,8 @@ pub enum AccountViewError {
     ViewIdMismatch,
     #[error("document frontier is invalid")]
     InvalidDocumentFrontier,
+    #[error("document descriptor kind {0} is unknown to this build")]
+    UnknownDescriptorKind(u16),
     #[error("document frontiers are not sorted and unique")]
     DocumentsNotSortedUnique,
     #[error("governance heads are not sorted and unique")]
@@ -422,6 +431,15 @@ impl From<CanonicalWireError> for AccountViewError {
     }
 }
 
+/// Maps a view shape error to the codec's: an unknown descriptor kind makes the body unknown,
+/// anything else malformed.
+fn account_view_shape_error(reason: &'static str, error: AccountViewError) -> CanonicalShapeError {
+    match error {
+        AccountViewError::UnknownDescriptorKind(kind) => CanonicalShapeError::unknown(kind),
+        _ => CanonicalShapeError::new(reason),
+    }
+}
+
 canonical_body!(
     AccountViewIdBody,
     "account-view-id-body-v1",
@@ -441,11 +459,13 @@ canonical_body!(
     "account-evidence-frontier-v1",
     ACCOUNT_EVIDENCE_FRONTIER_BYTES,
     AccountEvidenceFrontier::validate_shape
+    => |error| account_view_shape_error("invalid account-evidence-frontier-v1", error)
 );
 canonical_body!(
     AccountViewCheckpoint,
     "account-view-checkpoint-v1",
     ACCOUNT_VIEW_CHECKPOINT_BYTES,
-    AccountViewCheckpoint::validate_integrity;
+    AccountViewCheckpoint::validate_integrity
+    => |error| account_view_shape_error("invalid account-view-checkpoint-v1", error);
     nested = |value: &AccountViewCheckpoint| crate::codec::validate_nested_body(&value.snapshot)
 );
