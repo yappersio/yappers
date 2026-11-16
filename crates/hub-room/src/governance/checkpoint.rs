@@ -38,7 +38,7 @@ use hub_core::{
 };
 
 use super::{
-    GovernanceEvaluator, GovernanceInput,
+    GovernanceEvaluator, GovernanceInput, InsertReport,
     graph::{Frontier, Graph, NodeId, Watch},
     rules::Ctx,
     stub::GovernanceStub,
@@ -214,13 +214,33 @@ pub(super) fn restored_boundary_matches(
 }
 
 pub(super) fn unresolved_stub(graph: &Graph, node: NodeId) -> Option<RoomOperationId> {
+    #[cfg(test)]
+    let started = std::time::Instant::now();
     let (nodes, ids) = covered_with_stubs(graph, &[node], false);
+    #[cfg(test)]
+    let covered = started.elapsed();
     let (_, judged_ids) = judged_from(graph, &nodes, &ids);
+    #[cfg(test)]
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        graph
+            .stub_covered_nanos
+            .fetch_add(covered.as_nanos() as u64, Relaxed);
+        graph.stub_judged_nanos.fetch_add(
+            started.elapsed().saturating_sub(covered).as_nanos() as u64,
+            Relaxed,
+        );
+        graph
+            .stub_check_nanos
+            .fetch_add(started.elapsed().as_nanos() as u64, Relaxed);
+    }
     judged_ids.into_iter().next()
 }
 
-/// The checkpoint record `node`'s digest: its causal past in its scope.
-pub(super) fn of_record(graph: &Graph, node: NodeId) -> &CheckpointDigest {
+/// The checkpoint record `node`'s digest: its causal past in its scope. The
+/// `now_ms` is the evaluator's clock, which only decides how long a digest
+/// evaluator kept for the next checkpoint may live.
+pub(super) fn of_record(graph: &Graph, node: NodeId, now_ms: u64) -> &CheckpointDigest {
     graph.nodes[node].digest.get_or_init(|| {
         #[cfg(test)]
         graph
@@ -230,8 +250,12 @@ pub(super) fn of_record(graph: &Graph, node: NodeId) -> &CheckpointDigest {
         let started = std::time::Instant::now();
         graph.checkpoint_frontier(node);
         let record = &graph.nodes[node];
-        let (covered, stub_ids) = covered_with_stubs(graph, &[node], false);
-        let digest = digest(graph, record.body().scope, &covered, &stub_ids);
+        let coverage = record
+            .coverage
+            .get()
+            .cloned()
+            .unwrap_or_else(|| measure_coverage(graph, node));
+        let digest = digest_of_checkpoint(graph, node, &coverage, now_ms);
         #[cfg(test)]
         graph.digest_replay_nanos.fetch_add(
             started.elapsed().as_nanos() as u64,
@@ -242,7 +266,9 @@ pub(super) fn of_record(graph: &Graph, node: NodeId) -> &CheckpointDigest {
 }
 
 /// The digest of a checkpoint written in `scope` with `heads`, the stored
-/// records it would name as parents: what an author commits to.
+/// records it would name as parents: what an author commits to. Authoring
+/// reuses one already made for the same covered root but never keeps a
+/// nested evaluator, since no checkpoint record exists to key it by.
 fn at_heads(graph: &Graph, scope: RoomScopeIdBody, heads: &[NodeId]) -> CheckpointDigest {
     let roots: Vec<NodeId> = heads
         .iter()
@@ -250,7 +276,20 @@ fn at_heads(graph: &Graph, scope: RoomScopeIdBody, heads: &[NodeId]) -> Checkpoi
         .filter(|head| graph.nodes[*head].body().scope == scope)
         .collect();
     let (covered, stub_ids) = covered_with_stubs(graph, &roots, true);
-    digest(graph, scope, &covered, &stub_ids)
+    let (records, bytes, chains, root) = coverage(graph, &covered, &stub_ids);
+    let coverage = Coverage {
+        records,
+        bytes,
+        chains,
+        root,
+        seen: None,
+    };
+    if let Some(digest) = cached_digest(graph, coverage.root) {
+        return digest;
+    }
+    let digest = digest_fresh(graph, scope, &covered, &stub_ids);
+    cache_digest(graph, coverage.root, &digest);
+    digest
 }
 
 /// `covered` and every record they rest on in any scope, however
@@ -338,6 +377,8 @@ pub(super) struct Coverage {
 /// Measures `node`'s own causal past and the checkpoints in it.
 fn measure_coverage(graph: &Graph, node: NodeId) -> Coverage {
     #[cfg(test)]
+    let started = std::time::Instant::now();
+    #[cfg(test)]
     graph
         .coverage_walks
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -362,6 +403,11 @@ fn measure_coverage(graph: &Graph, node: NodeId) -> Coverage {
         seen.sort_unstable();
         seen
     });
+    #[cfg(test)]
+    graph.coverage_nanos.fetch_add(
+        started.elapsed().as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     Coverage {
         records,
         bytes,
@@ -458,27 +504,196 @@ pub(super) fn covered_counts(graph: &Graph, node: NodeId) -> (u64, u64) {
     counts
 }
 
+/// How long a digest evaluator kept for the next checkpoint of its scope may
+/// go unused before it is dropped.
+pub(super) const KEPT_DIGEST_IDLE_MS: u64 = 60_000;
+
 /// How many checkpoint digests a graph keeps by covered root.
 const CHECKPOINT_DIGEST_CACHE: usize = 16;
 
-fn digest(
+/// The one nested evaluator the last digest left for the next checkpoint of
+/// its scope to extend (P-SPACE-CHECKPOINTS N6): one copy of the covered
+/// governance, extended in place instead of replayed. Keyed by the checkpoint
+/// it was built for, so a later checkpoint that had seen it covers all of it.
+pub(super) struct KeptDigest {
+    pub(super) checkpoint: RoomOperationId,
+    pub(super) scope: RoomScopeIdBody,
+    pub(super) evaluator: GovernanceEvaluator,
+    /// The evaluator clock at its last digest; only decides when it is freed.
+    pub(super) last_used_ms: u64,
+}
+
+/// One already-made digest for `root`, if the graph holds one.
+fn cached_digest(graph: &Graph, root: [u8; 32]) -> Option<CheckpointDigest> {
+    let cache = graph
+        .checkpoint_digests
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    cache
+        .iter()
+        .find(|(covered_root, _)| *covered_root == root)
+        .map(|(_, digest)| digest.clone())
+}
+
+/// Keeps `digest` by its covered root, the most recent first.
+fn cache_digest(graph: &Graph, root: [u8; 32], digest: &CheckpointDigest) {
+    let mut cache = graph
+        .checkpoint_digests
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    cache.push_front((root, digest.clone()));
+    cache.truncate(CHECKPOINT_DIGEST_CACHE);
+}
+
+/// A judged checkpoint's digest, extended from the evaluator its kept
+/// predecessor left when this checkpoint had seen it, else replayed from
+/// scratch and kept for its own successors.
+fn digest_of_checkpoint(
+    graph: &Graph,
+    node: NodeId,
+    coverage: &Coverage,
+    now_ms: u64,
+) -> CheckpointDigest {
+    if let Some(digest) = cached_digest(graph, coverage.root) {
+        return digest;
+    }
+    if let Some(digest) = extend_digest(graph, node, coverage, now_ms) {
+        cache_digest(graph, coverage.root, &digest);
+        return digest;
+    }
+    #[cfg(test)]
+    graph
+        .digest_fresh_builds
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let scope = graph.nodes[node].body().scope;
+    let (covered, covered_stubs) = covered_with_stubs(graph, &[node], false);
+    let (evaluator, digest, report) = replay(graph, scope, &covered, &covered_stubs, coverage);
+    // A capped replay left records deferred: its state is not the checkpoint's
+    // past, so do not keep it for a later extension.
+    if report.capped == 0 {
+        keep_digest(graph, node, now_ms, evaluator);
+    }
+    cache_digest(graph, coverage.root, &digest);
+    digest
+}
+
+/// Extends the kept evaluator when the new checkpoint had seen the one it
+/// was built for and the scopes agree, inserting only the records it lacks;
+/// `None` when it must be replayed instead.
+fn extend_digest(
+    graph: &Graph,
+    node: NodeId,
+    coverage: &Coverage,
+    now_ms: u64,
+) -> Option<CheckpointDigest> {
+    // A nested replay has no future checkpoints and judges no stored digest.
+    if graph.nested {
+        return None;
+    }
+    let seen = coverage.seen.as_ref()?;
+    let scope = graph.nodes[node].body().scope;
+    let mut guard = graph
+        .last_digest
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let kept = guard.as_deref_mut()?;
+    if kept.scope != scope || seen.binary_search(&kept.checkpoint).is_err() {
+        return None;
+    }
+    let added = extension_records(graph, kept, node)?;
+    kept.evaluator
+        .seed(frontier_seeds(graph, added.iter()), BTreeMap::new());
+    let report = kept.evaluator.insert(
+        added
+            .iter()
+            .map(|node| governance_input(graph, *node))
+            .collect(),
+    );
+    // A fresh replay defers nothing here; keep both paths capped or neither.
+    // An extension that capped is not the new checkpoint's past, so drop it
+    // and let the caller replay fresh.
+    if report.capped != 0 {
+        *guard = None;
+        return None;
+    }
+    kept.checkpoint = graph.nodes[node].id();
+    kept.last_used_ms = now_ms;
+    let digest = digest_of_evaluator(&mut kept.evaluator, scope, coverage);
+    #[cfg(test)]
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        graph.digest_extensions.fetch_add(1, Relaxed);
+        graph
+            .digest_extended_records
+            .fetch_add(added.len() as u64, Relaxed);
+        if cross_check_extended_digests() {
+            let (covered, covered_stubs) = covered_with_stubs(graph, &[node], false);
+            let fresh = digest_fresh(graph, scope, &covered, &covered_stubs);
+            assert_eq!(
+                digest, fresh,
+                "an extended digest differs from a fresh replay for {node}"
+            );
+        }
+    }
+    Some(digest)
+}
+
+/// The records to insert into the kept evaluator for `node`'s digest: the
+/// walk from its same-scope edges through parents and named records of any
+/// scope, stopping at every record the kept evaluator already holds. The kept
+/// set is closed under those edges, so only new records are visited. `None`
+/// when the walk meets a stub, which only a fresh replay resolves.
+fn extension_records(graph: &Graph, kept: &KeptDigest, node: NodeId) -> Option<BTreeSet<NodeId>> {
+    let mut added = BTreeSet::new();
+    let mut stack: Vec<NodeId> = graph.walk_edges(node).collect();
+    while let Some(current) = stack.pop() {
+        if kept
+            .evaluator
+            .graph
+            .get(graph.nodes[current].id())
+            .is_some()
+        {
+            continue;
+        }
+        if !added.insert(current) {
+            continue;
+        }
+        let record = &graph.nodes[current];
+        let mut named = record.parents();
+        named.extend(record.named());
+        for id in named {
+            if let Some(next) = graph.get(id) {
+                stack.push(next);
+            } else if graph.stubs.contains_key(&id) {
+                return None;
+            }
+        }
+    }
+    Some(added)
+}
+
+/// Replays a digest from scratch, the fallback and the oracle, with the
+/// evaluator it built.
+fn replay(
     graph: &Graph,
     scope: RoomScopeIdBody,
     covered: &BTreeSet<NodeId>,
     covered_stubs: &BTreeSet<RoomOperationId>,
-) -> CheckpointDigest {
-    let (covered_records, covered_bytes, covered_chains, covered_root) =
-        coverage(graph, covered, covered_stubs);
-    // The same covered records give the same digest: reuse one already made.
-    let mut cache = graph
-        .checkpoint_digests
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    if let Some((_, digest)) = cache.iter().find(|(root, _)| *root == covered_root) {
-        return digest.clone();
-    }
-    drop(cache);
+    coverage: &Coverage,
+) -> (GovernanceEvaluator, CheckpointDigest, InsertReport) {
+    let (mut evaluator, report) = replay_evaluator(graph, scope, covered, covered_stubs);
+    let digest = digest_of_evaluator(&mut evaluator, scope, coverage);
+    (evaluator, digest, report)
+}
 
+/// The nested evaluator of `covered` and everything it rests on in any
+/// scope, with the original evidence the digest transfers.
+fn replay_evaluator(
+    graph: &Graph,
+    scope: RoomScopeIdBody,
+    covered: &BTreeSet<NodeId>,
+    covered_stubs: &BTreeSet<RoomOperationId>,
+) -> (GovernanceEvaluator, InsertReport) {
     let mut evaluator = GovernanceEvaluator::new(scope.room_id, u64::MAX);
     evaluator.graph.nested = true;
     let (judged, judged_stubs) = judged_from(graph, covered, covered_stubs);
@@ -490,55 +705,144 @@ fn digest(
     );
     // Transfer the original evidence's matching loss/checkpoint frontiers,
     // never a cached state row or an unrelated checkpoint's authority.
-    evaluator.seed(
+    evaluator.seed(frontier_seeds(graph, judged.iter()), BTreeMap::new());
+    let report = evaluator.insert(
         judged
             .iter()
-            .filter_map(|node| {
-                let record = &graph.nodes[*node];
-                let frontier = record
-                    .frontier
-                    .as_ref()
-                    .or_else(|| record.checkpoint_frontier.get())?;
-                Some((record.id(), frontier.public.clone()))
-            })
-            .collect(),
-        BTreeMap::new(),
-    );
-    evaluator.insert(
-        judged
-            .iter()
-            .map(|node| GovernanceInput {
-                operation: Arc::clone(&graph.nodes[*node].operation),
-                header: graph.nodes[*node].header.clone(),
-            })
+            .map(|node| governance_input(graph, *node))
             .collect(),
     );
-    let state = evaluator.state();
+    (evaluator, report)
+}
+
+/// The frontiers `nodes` already hold, by id, to seed a nested evaluator.
+fn frontier_seeds<'a>(
+    graph: &'a Graph,
+    nodes: impl IntoIterator<Item = &'a NodeId>,
+) -> BTreeMap<RoomOperationId, Frontier> {
+    nodes
+        .into_iter()
+        .filter_map(|node| {
+            let record = &graph.nodes[*node];
+            let frontier = record
+                .frontier
+                .as_ref()
+                .or_else(|| record.checkpoint_frontier.get())?;
+            Some((record.id(), frontier.public.clone()))
+        })
+        .collect()
+}
+
+/// One record of the outer graph as a nested evaluator takes it.
+fn governance_input(graph: &Graph, node: NodeId) -> GovernanceInput {
+    let record = &graph.nodes[node];
+    GovernanceInput {
+        operation: Arc::clone(&record.operation),
+        header: record.header.clone(),
+    }
+}
+
+/// Keeps `evaluator` for the next checkpoint of `scope` to extend,
+/// remembering when this digest last used it.
+fn keep_digest(graph: &Graph, node: NodeId, now_ms: u64, evaluator: GovernanceEvaluator) {
+    let record = &graph.nodes[node];
+    *graph
+        .last_digest
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner()) = Some(Box::new(KeptDigest {
+        checkpoint: record.id(),
+        scope: record.body().scope,
+        evaluator,
+        last_used_ms: now_ms,
+    }));
+}
+
+/// A digest replayed from scratch, without keeping its evaluator: the
+/// fallback and the test oracle.
+fn digest_fresh(
+    graph: &Graph,
+    scope: RoomScopeIdBody,
+    covered: &BTreeSet<NodeId>,
+    covered_stubs: &BTreeSet<RoomOperationId>,
+) -> CheckpointDigest {
+    let (records, bytes, chains, root) = coverage(graph, covered, covered_stubs);
+    let coverage = Coverage {
+        records,
+        bytes,
+        chains,
+        root,
+        seen: None,
+    };
+    replay(graph, scope, covered, covered_stubs, &coverage).1
+}
+
+/// The digest of a nested evaluator's state, through `current_state`.
+fn digest_of_evaluator(
+    evaluator: &mut GovernanceEvaluator,
+    scope: RoomScopeIdBody,
+    coverage: &Coverage,
+) -> CheckpointDigest {
+    let state = evaluator.current_state();
+    digest_from_state(evaluator, scope, coverage, &state)
+}
+
+/// The digest of a nested evaluator's `state`.
+fn digest_from_state(
+    evaluator: &GovernanceEvaluator,
+    scope: RoomScopeIdBody,
+    coverage: &Coverage,
+    state: &super::GovernanceState,
+) -> CheckpointDigest {
     let state_entries = match scope.channel_id {
         Some(channel_id) => state.channel_checkpoint_entries(channel_id),
         None => state.space_checkpoint_entries(),
     };
-    let stub_entries = stubs(&evaluator.graph, &evaluator, scope);
+    let stub_entries = stubs(&evaluator.graph, evaluator, scope, state);
 
     let (state_rows, state_root) = commit(CheckpointList::State, state_entries);
     let (stub_count, stub_root) = commit(CheckpointList::Stubs, stub_entries);
-    let digest = CheckpointDigest {
-        covered_records,
-        covered_bytes,
-        covered_chains,
-        covered_root,
+    CheckpointDigest {
+        covered_records: coverage.records,
+        covered_bytes: coverage.bytes,
+        covered_chains: coverage.chains,
+        covered_root: coverage.root,
         state_rows,
         state_root,
         stub_count,
         stub_root,
-    };
-    cache = graph
-        .checkpoint_digests
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    cache.push_front((covered_root, digest.clone()));
-    cache.truncate(CHECKPOINT_DIGEST_CACHE);
-    digest
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: every extended digest is also replayed from scratch and
+    /// compared, so every checkpoint test is an oracle. On by default; the
+    /// scale measurement turns it off.
+    static CROSS_CHECK_EXTENDED_DIGESTS: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(true) };
+}
+
+#[cfg(test)]
+fn cross_check_extended_digests() -> bool {
+    CROSS_CHECK_EXTENDED_DIGESTS.with(std::cell::Cell::get)
+}
+
+/// Test-only guard that restores the extended-digest cross-check on drop.
+#[cfg(test)]
+pub(crate) struct DigestCrossCheckGuard(bool);
+
+#[cfg(test)]
+impl Drop for DigestCrossCheckGuard {
+    fn drop(&mut self) {
+        CROSS_CHECK_EXTENDED_DIGESTS.with(|flag| flag.set(self.0));
+    }
+}
+
+/// Test-only: turns the extended-digest cross-check off while the guard
+/// lives.
+#[cfg(test)]
+pub(crate) fn without_digest_cross_check() -> DigestCrossCheckGuard {
+    CROSS_CHECK_EXTENDED_DIGESTS.with(|flag| DigestCrossCheckGuard(flag.replace(false)))
 }
 
 /// A list's entry count and root.
@@ -591,11 +895,16 @@ fn replaceable(action: &Action) -> bool {
 /// The stubs of the records of `scope` in `graph`, the covered set and what
 /// it rests on, that a device may prune: replaceable and, in every subject
 /// it writes, seen by another record of that subject. Each keeps its id,
-/// chain, sequence and the newest losses in its causal past.
-fn stubs(graph: &Graph, evaluator: &GovernanceEvaluator, scope: RoomScopeIdBody) -> Vec<Vec<u8>> {
+/// chain, sequence and the newest losses in its causal past. `state` is the
+/// evaluator's state, already built for the digest.
+fn stubs(
+    graph: &Graph,
+    evaluator: &GovernanceEvaluator,
+    scope: RoomScopeIdBody,
+    state: &super::GovernanceState,
+) -> Vec<Vec<u8>> {
     let ctx = Ctx::new(graph, &evaluator.cuts, u64::MAX);
-    let group =
-        evaluator.state().space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP);
+    let group = state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP);
     let mut entries = Vec::new();
     // A subsequent checkpoint commits the same eligible stub entries whether
     // their ORIGINAL signed bodies are still held or already absent.
@@ -761,5 +1070,112 @@ impl GovernanceEvaluator {
     ) {
         self.graph.seeded_frontiers.extend(frontiers);
         self.graph.seeded_digests.extend(digests);
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct KeptDigestMeasurement {
+    /// How many records the kept evaluator holds, for context only.
+    pub(crate) records: usize,
+    /// Estimated bytes of its graph structures, excluding the signed
+    /// operation bodies every nested record shares with the live graph.
+    pub(crate) graph_bytes: usize,
+    /// Estimated bytes of its loss and checkpoint frontiers.
+    pub(crate) frontier_bytes: usize,
+    /// Bytes of its checkpoint state rows.
+    pub(crate) state_bytes: usize,
+}
+
+#[cfg(test)]
+impl KeptDigestMeasurement {
+    pub(crate) fn total_bytes(&self) -> usize {
+        self.graph_bytes + self.frontier_bytes + self.state_bytes
+    }
+}
+
+#[cfg(test)]
+impl GovernanceEvaluator {
+    /// The digest the checking path computed for `operation_id`: the kept
+    /// path when it could extend, else a replay.
+    pub(crate) fn checkpoint_digest_kept(
+        &self,
+        operation_id: RoomOperationId,
+    ) -> Option<CheckpointDigest> {
+        let node = self.graph.get(operation_id)?;
+        Some(of_record(&self.graph, node, self.now_ms).clone())
+    }
+
+    /// The same digest replayed from scratch, the oracle.
+    pub(crate) fn checkpoint_digest_fresh(
+        &self,
+        operation_id: RoomOperationId,
+    ) -> Option<CheckpointDigest> {
+        let node = self.graph.get(operation_id)?;
+        match &self.graph.nodes[node].action {
+            Action::GovernanceCheckpoint(_) => {}
+            _ => return None,
+        }
+        let scope = self.graph.nodes[node].body().scope;
+        let (covered, stubs) = covered_with_stubs(&self.graph, &[node], false);
+        Some(digest_fresh(&self.graph, scope, &covered, &stubs))
+    }
+
+    /// The same digest built through `state()` instead of `current_state()`,
+    /// the oracle for the incremental state read.
+    pub(crate) fn checkpoint_digest_from_full_state(
+        &self,
+        operation_id: RoomOperationId,
+    ) -> Option<CheckpointDigest> {
+        let node = self.graph.get(operation_id)?;
+        match &self.graph.nodes[node].action {
+            Action::GovernanceCheckpoint(_) => {}
+            _ => return None,
+        }
+        let scope = self.graph.nodes[node].body().scope;
+        let coverage = self.graph.nodes[node]
+            .coverage
+            .get()
+            .cloned()
+            .unwrap_or_else(|| measure_coverage(&self.graph, node));
+        let (covered, stubs) = covered_with_stubs(&self.graph, &[node], false);
+        let (evaluator, _) = replay_evaluator(&self.graph, scope, &covered, &stubs);
+        let state = evaluator.state();
+        Some(digest_from_state(&evaluator, scope, &coverage, &state))
+    }
+
+    /// Whether a digest evaluator is being kept for the next checkpoint.
+    pub(crate) fn has_kept_digest(&self) -> bool {
+        self.graph
+            .last_digest
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_some()
+    }
+
+    /// The records and bytes of the nested evaluator the last digest kept:
+    /// the N6 memory check. Bytes exclude the `Arc`-shared signed bodies.
+    pub(crate) fn kept_digest_measurement(&self) -> Option<KeptDigestMeasurement> {
+        let mut guard = self
+            .graph
+            .last_digest
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let kept = guard.as_deref_mut()?;
+        let scope = kept.scope;
+        let state = kept.evaluator.current_state();
+        let state_bytes = match scope.channel_id {
+            Some(channel_id) => state.channel_checkpoint_entries(channel_id),
+            None => state.space_checkpoint_entries(),
+        }
+        .iter()
+        .map(Vec::len)
+        .sum();
+        Some(KeptDigestMeasurement {
+            records: kept.evaluator.len(),
+            graph_bytes: kept.evaluator.graph.estimated_bytes(),
+            frontier_bytes: kept.evaluator.frontier_measurement().bytes,
+            state_bytes,
+        })
     }
 }
