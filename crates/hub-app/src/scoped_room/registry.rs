@@ -769,6 +769,9 @@ pub(crate) struct ScopedRoomRuntime {
     /// every scope that peer shows this device matched or pulled -- since the store was last
     /// lost; see [`Self::note_room_opened`].
     opened_rooms: Mutex<BTreeSet<RoomId>>,
+    /// SPC-02: the rooms whose session opening exchange with any peer completed since this
+    /// process started; see [`Self::note_room_exchanged`].
+    exchanged_rooms: Mutex<BTreeSet<RoomId>>,
     /// Bounded source receipts for deferred shared permission losses.
     #[expect(
         clippy::type_complexity,
@@ -941,6 +944,10 @@ impl ScopedRoomRuntime {
                 len(&self.complete_channels, |map| map.len()),
             ),
             ("bootstraps", len(&self.bootstraps, |map| map.len())),
+            (
+                "exchanged_rooms",
+                len(&self.exchanged_rooms, |rooms| rooms.len()),
+            ),
             ("gossip_rooms", gossip_rooms),
             ("gossip_seen_operations", seen),
             ("gossip_cached_digests", digests),
@@ -1928,6 +1935,27 @@ impl ScopedRoomRuntime {
     /// ([`Self::note_room_opened`]).
     pub(super) fn room_opened(&self, room_id: RoomId) -> bool {
         self.opened_rooms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&room_id)
+    }
+
+    /// SPC-02: a session of this process completed its opening exchange in `room_id` -- both
+    /// sides acknowledged a whole catalog, so this device holds what the peer showed it and the
+    /// peer holds what this device showed. Returns whether it is the room's first since this
+    /// process started.
+    pub(super) fn note_room_exchanged(&self, room_id: RoomId) -> bool {
+        self.exchanged_rooms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(room_id)
+    }
+
+    /// Whether a session of this process completed its opening exchange in `room_id`
+    /// ([`Self::note_room_exchanged`]).
+    #[cfg(test)]
+    pub(super) fn room_exchanged(&self, room_id: RoomId) -> bool {
+        self.exchanged_rooms
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .contains(&room_id)
