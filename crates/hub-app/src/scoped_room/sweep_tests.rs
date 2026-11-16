@@ -1722,6 +1722,72 @@ fn two_manager_devices_owe_the_room_at_different_instants() {
     assert_eq!(due(later), None, "the later manager clears its row");
 }
 
+/// SEC-1: the first inbound loss writes the room's row; the next 299 only
+/// read it. A raid of 300 loss batches costs one durable write, not 300.
+#[test]
+fn three_hundred_inbound_losses_write_the_row_once() {
+    let owner = TestAccount::create("sec1-one-write-owner");
+    let manager = TestAccount::create("sec1-one-write-manager");
+    let carol = TestAccount::create("sec1-one-write-carol");
+    let dave = TestAccount::create("sec1-one-write-dave");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let room_id = space_with_members(&owner, &[&manager, &carol, &dave], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .appoint_admin(owner.device(), room_id, manager.account_id(), 1_100)
+        .expect("appoint the manager");
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_200)
+        .expect("create a public channel");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), now_ms - 1_000)
+        .expect("the first kick rotates in its batch");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, dave.account_id(), now_ms)
+        .expect("the second kick leaves an owed rotation");
+    import_space(&owner, &manager, room_id);
+    import_channel(&owner, &manager, room_id, channel);
+    import_lane(&owner, &manager, room_id, channel);
+    let line = space_state(&manager, room_id).space_line();
+
+    assert!(super::sweep::owe_room_rotation(
+        &manager.app,
+        manager.device(),
+        room_id
+    ));
+    let due = manager
+        .app
+        .store()
+        .room_scoped_owed_rotation(room_id, line)
+        .expect("read the owed rotation")
+        .expect("the first inbound loss writes the row");
+
+    manager.app.store().set_disk_full_for_test(true);
+    for _ in 0..299 {
+        assert!(
+            super::sweep::owe_room_rotation(&manager.app, manager.device(), room_id),
+            "a present row is only read"
+        );
+    }
+    manager.app.store().set_disk_full_for_test(false);
+    assert_eq!(
+        manager
+            .app
+            .store()
+            .room_scoped_owed_rotation(room_id, line)
+            .expect("read the owed rotation"),
+        Some(due),
+        "nothing changed the row"
+    );
+}
+
 /// SEC-1 (coordinator decision): a manager's own leave asks for no in-batch
 /// rotation, but it still carries the room's owed rotation.
 #[test]

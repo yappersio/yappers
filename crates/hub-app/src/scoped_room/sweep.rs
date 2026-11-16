@@ -1419,11 +1419,22 @@ pub(super) fn owe_room_rotation(
     let due_at_ms = now_ms
         .saturating_add(super::denial::OWED_ROTATION_DELAY_MS)
         .saturating_add(owed_rotation_spread_ms(device.device_id(), room_id));
-    match app
-        .store()
-        .record_room_scoped_owed_rotation(room_id, line, due_at_ms)
-    {
-        Ok(()) => true,
+    // Read first: with the stable spread a present row is never later than
+    // the one this batch would write, so only an absent row needs a write.
+    let recorded: Result<bool, hub_store::StoreError> = crate::run_store_work(|| {
+        if app
+            .store()
+            .room_scoped_owed_rotation(room_id, line)?
+            .is_some()
+        {
+            return Ok(true);
+        }
+        app.store()
+            .record_room_scoped_owed_rotation(room_id, line, due_at_ms)?;
+        Ok(true)
+    });
+    match recorded {
+        Ok(has_row) => has_row,
         Err(error) => {
             tracing::warn!(room = ?room_id, ?error, "scoped sweep: recording an owed rotation failed");
             false

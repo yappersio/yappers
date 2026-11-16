@@ -129,6 +129,21 @@ impl Store {
         Ok(())
     }
 
+    /// When `line`'s owed rotation in `room_id` falls due, if the room has
+    /// that row.
+    pub fn room_scoped_owed_rotation(
+        &self,
+        room_id: RoomId,
+        line: RoomChannelId,
+    ) -> Result<Option<u64>, StoreError> {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_OWED_ROTATIONS)?;
+        Ok(table
+            .get(key(room_id, line).as_slice())?
+            .as_ref()
+            .and_then(|stored| due_at(stored.value())))
+    }
+
     /// Clears `line`'s owed rotation in one write: the watcher uses it when
     /// the line is no longer exposed.
     pub fn clear_room_scoped_owed_rotation(
@@ -205,6 +220,24 @@ mod tests {
         assert_eq!(
             store.room_scoped_owed_rotation_earliest(ROOM).unwrap(),
             Some(1_000)
+        );
+    }
+
+    #[test]
+    fn a_line_read_returns_only_its_own_due_time() {
+        let (_dir, store) = store();
+        let write = store.database().begin_write().unwrap();
+        owe(&write, ROOM, LINE, 100).unwrap();
+        owe(&write, ROOM, OTHER_LINE, 200).unwrap();
+        write.commit().unwrap();
+
+        assert_eq!(
+            store.room_scoped_owed_rotation(ROOM, LINE).unwrap(),
+            Some(100)
+        );
+        assert_eq!(
+            store.room_scoped_owed_rotation(OTHER_ROOM, LINE).unwrap(),
+            None
         );
     }
 
