@@ -97,6 +97,7 @@ export const PREVIEW_SCENARIOS = {
   "dm-call-ringing-out": "Like default, with this device calling Aiko (calling, then ringing)",
   "dm-call-permission-caller": "Like default, with the call asking for the microphone before it rings",
   "dm-call-permission-callee": "Like dm-call-incoming, with accepting asking for the microphone first",
+  "dm-call-native-permission": "Like dm-call-in-call, with the lock-screen answer asking for the microphone",
   "dm-call-in-call": "Like default, with this device four minutes into a call with Aiko",
   "dm-call-log": "Like default, with the calls this device kept with Aiko in her conversation",
   "screen-share-away": "Like default, with Aiko sharing her screen in Tokyo Crew's Lounge (the LIVE badge in the channel list)",

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { uiSound } from "../../../app/sounds/uiSounds";
 import {
   dmCallAccept,
+  dmCallAcceptPermission,
   dmCallDecline,
   dmCallHangUp,
   dmCallSetFlags,
@@ -29,6 +30,7 @@ import {
   declineDmCall,
   hangUpDmCall,
   refreshDmCallState,
+  resolveNativeCallPermission,
   startDmCall,
   toggleDmCallFlag,
   type DmCallActionDeps,
@@ -41,6 +43,7 @@ vi.mock("../../../app/sounds/uiSounds", () => ({ uiSound: vi.fn() }));
 vi.mock("../../../bridge/dmCallsBridge", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../bridge/dmCallsBridge")>()),
   dmCallAccept: vi.fn(),
+  dmCallAcceptPermission: vi.fn(),
   dmCallDecline: vi.fn(),
   dmCallHangUp: vi.fn(),
   dmCallSetFlags: vi.fn(),
@@ -124,6 +127,7 @@ function deps(
 beforeEach(() => {
   for (const command of [
     dmCallAccept,
+    dmCallAcceptPermission,
     dmCallDecline,
     dmCallHangUp,
     dmCallSetFlags,
@@ -515,6 +519,95 @@ describe("acceptDmCall", () => {
     expect(notices).toEqual([
       { tone: "warning", title: enCatalog.calls.errorMessage("dm_call_unknown") },
     ]);
+    expect(store.getState().pending).toBeNull();
+  });
+});
+
+describe("resolveNativeCallPermission", () => {
+  const WAITING = state({
+    call: call({ direction: "incoming", phase: "connecting" }),
+    permissionPending: true,
+    mediaActive: false,
+  });
+
+  it("asks for the microphone before it opens a native answer's media", async () => {
+    const store = activeStore(WAITING);
+    const order: string[] = [];
+    const permissions: CallPermissionProbe = async ({ onStep }) => {
+      order.push("permission");
+      onStep("microphone");
+      return { microphone: true, camera: false };
+    };
+    vi.mocked(dmCallAcceptPermission).mockImplementation(async () => {
+      order.push("open");
+      return state({ call: call({ direction: "incoming", phase: "connecting" }), mediaActive: true });
+    });
+
+    await resolveNativeCallPermission(store, deps(undefined, permissions).deps);
+
+    expect(order).toEqual(["permission", "open"]);
+    expect(dmCallAcceptPermission).toHaveBeenCalledWith(CALL_ID, OWNER, true, false);
+    expect(store.getState().state.mediaActive).toBe(true);
+  });
+
+  it("keeps a video answer's camera only when it was granted", async () => {
+    const video = { ...WAITING, cameraOnAccept: true,
+      call: call({ direction: "incoming", phase: "connecting", video: true }) };
+    const store = activeStore(video);
+    const noCamera: CallPermissionProbe = async ({ video: asks }) => {
+      expect(asks).toBe(true);
+      return { microphone: true, camera: false };
+    };
+    vi.mocked(dmCallAcceptPermission).mockResolvedValue(state({
+      call: call({ direction: "incoming", phase: "connecting", video: true }),
+      mediaActive: true,
+    }));
+
+    await resolveNativeCallPermission(store, deps(undefined, noCamera).deps);
+
+    expect(dmCallAcceptPermission).toHaveBeenCalledWith(CALL_ID, OWNER, true, false);
+  });
+
+  it("leaves the call connected muted when the microphone is refused", async () => {
+    const store = activeStore(WAITING);
+    const refused: CallPermissionProbe = async () => ({ microphone: false, camera: false });
+    vi.mocked(dmCallAcceptPermission).mockResolvedValue(state({
+      call: call({ direction: "incoming", phase: "connecting" }),
+      permissionDenied: true,
+      muted: true,
+    }));
+
+    await resolveNativeCallPermission(store, deps(undefined, refused).deps);
+
+    expect(dmCallAcceptPermission).toHaveBeenCalledWith(CALL_ID, OWNER, false, false);
+    expect(store.getState().state.muted).toBe(true);
+    expect(store.getState().state.permissionDenied).toBe(true);
+  });
+
+  it("leaves a call whose own Answer already asked alone, and one with a command in flight", async () => {
+    const answered = activeStore(state({
+      call: call({ direction: "incoming", phase: "in_call", connectedAtMs: 2_000 }),
+      mediaActive: true,
+    }));
+    await resolveNativeCallPermission(answered, deps().deps);
+
+    const busy = activeStore(WAITING);
+    busy.getState().begin("hangUp");
+    await resolveNativeCallPermission(busy, deps().deps);
+
+    expect(dmCallAcceptPermission).not.toHaveBeenCalled();
+  });
+
+  it("drops the step when the call is no longer the one that waited", async () => {
+    const store = activeStore(WAITING);
+    const permissions: CallPermissionProbe = async () => {
+      store.getState().applyState(nextDmCallGeneration(), IDLE_DM_CALL_STATE);
+      return { microphone: true, camera: false };
+    };
+
+    await resolveNativeCallPermission(store, deps(undefined, permissions).deps);
+
+    expect(dmCallAcceptPermission).not.toHaveBeenCalled();
     expect(store.getState().pending).toBeNull();
   });
 });

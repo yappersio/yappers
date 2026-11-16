@@ -10,6 +10,7 @@
 
 import {
   dmCallAccept,
+  dmCallAcceptPermission,
   dmCallDecline,
   dmCallHangUp,
   dmCallSetFlags,
@@ -37,7 +38,7 @@ import { voiceSideOf } from "../../scopedSpaces/scopedVoiceActions";
 import { scopedVoiceToggledFlags } from "../../scopedSpaces/scopedVoiceModel";
 import { scopedVoiceStore } from "../../scopedSpaces/scopedVoiceStore";
 
-import { dmCallHasControls } from "./dmCallModel";
+import { dmCallHasControls, dmCallNeedsPermission } from "./dmCallModel";
 import { nextDmCallGeneration, type DmCallCommand, type DmCallStore } from "./dmCallStore";
 import { resolveDmCallOwner } from "./dmCallBinding";
 
@@ -186,6 +187,46 @@ export async function acceptDmCall(
     if (video && store.getState().state.cameraOnAccept) {
       callMediaRuntime.requestCamera(callRequestKey(store.getState().accountId, { callId }));
     }
+  }
+}
+
+/**
+ * Asks for the OS permission a call answered on a native surface (the lock screen, CallKit)
+ * still needs (#187), then opens its devices on a grant or leaves it connected and muted on a
+ * refusal, where the card says why with Open settings. Does nothing for another call or a step
+ * already answered.
+ */
+export async function resolveNativeCallPermission(
+  store: DmCallStore,
+  deps: DmCallActionDeps = productionDeps,
+): Promise<void> {
+  const due = store.getState();
+  const call = due.state.call;
+  if (call === null || !dmCallNeedsPermission(due.state) || due.pending !== null ||
+    !due.current() || due.accountId === null || due.state.owner === null) return;
+  const accountId = due.accountId;
+  const activation = due.activation;
+  const callId = call.callId;
+  const video = call.video && due.state.cameraOnAccept;
+  const live = () => store.getState().accountId === accountId &&
+    store.getState().activation === activation &&
+    store.getState().state.call?.callId === callId;
+  await runDmCallCommand(store, deps, "permission", async (current, owner) => {
+    // The system grant comes before this device opens the call's devices (#187); the card says
+    // "Allow microphone" or "Allow camera" while it waits.
+    const permission = await deps.permissions({
+      video,
+      onStep: (step) => { if (current()) store.getState().setAllow(step); },
+      current: () => current() && live(),
+    });
+    if (!current() || !live()) return null;
+    store.getState().setAllow(null);
+    return dmCallAcceptPermission(callId, owner, permission.microphone,
+      video && permission.camera);
+  });
+  const state = store.getState().state;
+  if (state.call?.callId === callId && state.cameraOnAccept) {
+    callMediaRuntime.requestCamera(callRequestKey(store.getState().accountId, { callId }));
   }
 }
 

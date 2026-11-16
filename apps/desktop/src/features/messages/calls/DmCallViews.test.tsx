@@ -199,6 +199,31 @@ describe("DmCallPanel", () => {
     expect(textContent(byRole(panel("in_call"), "alert") ?? parseMarkup("x"))).toBe("");
   });
 
+  it("says which permission a call answered on the lock screen is asking for", () => {
+    const microphone = panel("connecting", { allow: "microphone" });
+    expect(textContent(byRole(microphone, "status") ?? parseMarkup(""))).toContain(
+      "Allow microphone",
+    );
+    expect(byRole(microphone, "region", "Voice call")?.attrs["data-allow"]).toBe("microphone");
+    const camera = panel("connecting", { allow: "camera" }, "tr");
+    expect(textContent(byRole(camera, "status") ?? parseMarkup(""))).toContain(
+      "Kameraya izin ver",
+    );
+    expect(byRole(camera, "region")?.attrs["data-allow"]).toBe("camera");
+  });
+
+  it("keeps a refused native answer connected muted with the short notice and Open settings", () => {
+    const html = panel("in_call", { permissionDenied: true, muted: true });
+    expect(textContent(byRole(html, "status") ?? parseMarkup(""))).toContain(
+      "In call with Aiko Tanaka",
+    );
+    expect(isPressed(html, "Mute")).toBe(true);
+    expect(textContent(byRole(html, "alert") ?? parseMarkup(""))).toContain(
+      "Microphone access is needed for calls",
+    );
+    expect(byRole(html, "button", "Open Settings")).not.toBeNull();
+  });
+
   it("shows push-to-talk's key and whether it transmits", () => {
     expect(panel("in_call", { pushToTalk: true })).toContain("Push to talk: hold `");
     expect(panel("in_call", { pushToTalk: true, transmitHeld: true })).toContain("Transmitting");

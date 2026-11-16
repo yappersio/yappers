@@ -13,7 +13,7 @@ import type { CallPermissionStep } from "../../calls/callPermissions";
 
 import { IDLE_DM_CALL_STATE } from "./dmCallModel";
 
-export type DmCallCommand = "start" | "accept" | "decline" | "hangUp" | "flags";
+export type DmCallCommand = "start" | "accept" | "permission" | "decline" | "hangUp" | "flags";
 
 export interface DmCallSessionState {
   accountId: string | null;

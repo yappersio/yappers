@@ -2293,11 +2293,12 @@ mod tests {
 
     /// Security review G4-01: a native Answer (the Android lock-screen call screen, CallKit) does
     /// what the app's own Answer does. With the device in a voice channel and sharing its screen,
-    /// a friend's ring is accepted after the share stops and the channel is left. A video answer
-    /// arms the camera only for a ring that was itself a video call.
+    /// a friend's ring is accepted after the share stops and the channel is left. The devices wait
+    /// for the webview's permission step (#187); a granted video answer arms the camera only for a
+    /// ring that was itself a video call, and a refused one leaves the call muted.
     #[cfg(windows)]
     #[tokio::test]
-    async fn native_answer_arms_the_camera_only_for_a_video_ring() {
+    async fn native_answer_waits_for_permission_and_arms_the_camera_only_for_a_video_ring() {
         let mailbox = crate::state::mailbox_test_support::Mailbox::new().await;
         use crate::state::AccountSnapshot;
         use hub_net::EndpointMode;
@@ -2391,10 +2392,22 @@ mod tests {
                     "the voice channel was left"
                 );
                 let state = json(callee.dm_call_state().await.unwrap());
-                assert_eq!(state["cameraOnAccept"], video, "only a video ring arms the camera");
+                assert_eq!(state["cameraOnAccept"], video, "only a video ring asks for the camera");
+                assert_eq!(state["permissionPending"], true, "the lock-screen answer waits for the app");
+                assert_eq!(state["mediaActive"], false, "no device opens before the grant");
                 assert_eq!(state["call"]["video"], video);
                 assert_ne!(state["call"]["phase"], "ringing", "the call was accepted");
-                let owner = serde_json::from_value(state["owner"].clone()).unwrap();
+                let owner: crate::state::DmCallOwnerDto =
+                    serde_json::from_value(state["owner"].clone()).unwrap();
+                let state = json(
+                    callee
+                        .dm_call_accept_permission(call_id.clone(), owner.clone(), true, video)
+                        .await
+                        .unwrap(),
+                );
+                assert_eq!(state["permissionPending"], false);
+                assert_eq!(state["cameraOnAccept"], video);
+                assert_eq!(state["mediaActive"], true, "the granted devices opened");
                 callee.dm_call_hang_up(call_id, owner).await.unwrap();
             }
         })

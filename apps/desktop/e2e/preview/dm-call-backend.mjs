@@ -43,7 +43,8 @@ function friendKeyOf(peerAccountId) {
 export function dmCallBackend(context) {
   const script = context.world.dmCall ?? null;
   const log = script === null ? [] : structuredClone(script.log);
-  const state = { call: null, mediaActive: false, mediaError: null, muted: false, deafened: false };
+  const state = { call: null, mediaActive: false, mediaError: null, muted: false, deafened: false,
+    permissionPending: false, permissionDenied: false };
   let started = 0;
   const owner = () => ({ accountId: context.localAccountId(), localDeviceId: context.localDeviceId(),
     localDeviceGeneration: context.world.snapshot.account.deviceGeneration, callSession: "1" });
@@ -58,6 +59,8 @@ export function dmCallBackend(context) {
       owner: owner(),
       call: state.call === null ? null : { ...state.call },
       cameraOnAccept: state.call?.direction === "incoming" && state.cameraOnAccept === true,
+      permissionPending: state.permissionPending,
+      permissionDenied: state.permissionDenied,
       mediaActive: state.mediaActive,
       mediaError: state.mediaError,
       deviceState: state.mediaActive ? "ready" : null,
@@ -209,6 +212,10 @@ export function dmCallBackend(context) {
     call.startedAtMs = Date.now() - 4 * 60_000 - 5_000;
     call.connectedAtMs = Date.now() - 4 * 60_000;
     state.mediaActive = true;
+  } else if (script?.script === "native-permission") {
+    // The lock screen answered; the devices wait for the webview's permission step (#187).
+    startCall("incoming", accountId(script.peerKey), "connecting");
+    state.permissionPending = true;
   }
 
   const commands = {
@@ -241,6 +248,20 @@ export function dmCallBackend(context) {
       call.phase = "connecting";
       state.mediaActive = true;
       during(call.callId, CONNECT_AFTER_MS, () => connect(call));
+      changed();
+      return view();
+    },
+    dm_call_accept_permission(args) {
+      checkOwner(args, true);
+      if (!state.permissionPending) refuse("dm_call_state_changed");
+      state.permissionPending = false;
+      state.permissionDenied = args.granted !== true;
+      if (args.granted === true) {
+        state.mediaActive = true;
+        state.cameraOnAccept = args.camera === true;
+      } else {
+        state.muted = true;
+      }
       changed();
       return view();
     },

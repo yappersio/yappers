@@ -62,6 +62,14 @@ export const DM_CALLS_SCENARIOS = [
       { kind: "wait", ms: 2_500 },
       { kind: "wait-for", selector: "[data-scope=dm-call-card][data-allow=microphone]" },
     ] },
+  { id: "dm-call-native-permission", world: "dm-call-native-permission",
+    route: AIKO_ROUTE, steps: [
+      // Aiko's chat starts locked; open the call's own place behind it.
+      { kind: "wait-for", selector: "[data-locked-chat-gate] button" },
+      { kind: "click-target", selector: "[data-locked-chat-gate] button" },
+      { kind: "wait", ms: 2_500 },
+      { kind: "wait-for", selector: "[data-allow=microphone]" },
+    ] },
   { id: "dm-call-in-call", world: "dm-call-in-call", route: AIKO_ROUTE },
   { id: "dm-call-log", world: "dm-call-log", route: AIKO_ROUTE },
 ];

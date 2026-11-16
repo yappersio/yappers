@@ -644,6 +644,7 @@ pub(crate) const PASSIVE: &[&str] = &[
     "cancel_delivery",
     "cancel_link_image",
     "dm_call_accept",
+    "dm_call_accept_permission",
     "dm_call_decline",
     "dm_call_hang_up",
     "dm_call_set_flags",

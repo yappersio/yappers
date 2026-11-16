@@ -9,6 +9,7 @@ import {
   DM_CALL_INCOMING_EVENT,
   DM_CALL_SPEAKING_EVENT,
   dmCallAccept,
+  dmCallAcceptPermission,
   dmCallDecline,
   dmCallHangUp,
   dmCallLog,
@@ -38,6 +39,8 @@ const idleState = {
   owner: null,
   call: null,
   cameraOnAccept: false,
+  permissionPending: false,
+  permissionDenied: false,
   mediaActive: false,
   mediaError: null,
   deviceState: null,
@@ -58,6 +61,8 @@ const ringingState = {
     peerRinging: true,
   },
   cameraOnAccept: false,
+  permissionPending: false,
+  permissionDenied: false,
   mediaActive: true,
   mediaError: null,
   deviceState: "ready",
@@ -156,6 +161,15 @@ describe("answering a ring", () => {
     await expect(dmCallAccept("A".repeat(32), owner, false)).rejects.toThrow("callId is invalid");
     await expect(dmCallDecline("a".repeat(33), owner)).rejects.toThrow("callId is invalid");
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("answers the permission step of a native answer", async () => {
+    const waiting = { ...inCallState, permissionPending: true, mediaActive: false };
+    vi.mocked(invoke).mockResolvedValue(waiting);
+    await expect(dmCallAcceptPermission(CALL_ID, owner, true, false)).resolves.toEqual(waiting);
+    expect(invoke).toHaveBeenLastCalledWith("dm_call_accept_permission", {
+      callId: CALL_ID, owner, granted: true, camera: false,
+    });
   });
 });
 

@@ -824,6 +824,7 @@ pub fn run() {
             dm_history_share_commands::dm_history_share_decline,
             dm_history_share_commands::dm_history_share_stop,
             dm_call_commands::dm_call_accept,
+            dm_call_commands::dm_call_accept_permission,
             dm_call_commands::dm_call_decline,
             dm_call_commands::dm_call_hang_up,
             dm_call_commands::dm_call_set_flags,

@@ -34,6 +34,7 @@ import {
 import { usePeerName } from "./dmCallPeer";
 import { dmCallStore, useDmCallStore, type DmCallCommand } from "./dmCallStore";
 import { openAppSettings, refusalNeedsSettings } from "../../../shared/platform/appSettings";
+import type { CallPermissionStep } from "../../calls/callPermissions";
 
 /**
  * The call panel in the nav footer (the nav drawer on phones) while a DM call rings out,
@@ -62,7 +63,8 @@ function ConnectedDmCallPanel({
   const { messages } = useI18n();
   const navigate = useNavigate();
   const peerName = usePeerName(call.peerAccountId);
-  const { muted, deafened, mediaError, deviceState } = useDmCallStore((state) => state.state);
+  const { muted, deafened, mediaError, deviceState, permissionDenied } = useDmCallStore((state) => state.state);
+  const allow = useDmCallStore((state) => state.allow);
   const pending = useDmCallStore((state) => state.pending);
   const pushToTalk = useScopedVoiceStore((state) => state.voice?.pushToTalk ?? false);
   const transmitHeld = useScopedVoiceStore((state) => state.voice?.transmitHeld ?? false);
@@ -84,6 +86,8 @@ function ConnectedDmCallPanel({
       noMicrophone={deviceState === "no_microphone"}
       deafened={deafened}
       mediaError={mediaError}
+      permissionDenied={permissionDenied}
+      allow={allow}
       pending={pending}
       pushToTalk={pushToTalk}
       transmitHeld={transmitHeld}
@@ -126,6 +130,8 @@ export function DmCallPanel({
   noMicrophone = false,
   deafened,
   mediaError,
+  permissionDenied = false,
+  allow = null,
   pending,
   pushToTalk,
   transmitHeld,
@@ -147,6 +153,10 @@ export function DmCallPanel({
   noMicrophone?: boolean;
   deafened: boolean;
   mediaError: DmCallMediaError | null;
+  /** The webview refused the microphone after a native answer: the call stays muted. */
+  permissionDenied?: boolean;
+  /** The OS permission the native answer is asking for now, if any (#187). */
+  allow?: CallPermissionStep | null;
   pending: DmCallCommand | null;
   pushToTalk: boolean;
   transmitHeld: boolean;
@@ -166,14 +176,19 @@ export function DmCallPanel({
   const busy = pending !== null;
   const ringingOut = stage === "calling" || stage === "ringing";
   const state = display === "connected" || display === "no_audio" ? display : "joining";
-  const stateText = dmCallStateText(text, display, peerName);
-  const notice = mediaError !== null ? voice.mediaError(mediaError) : null;
+  const stateText = allow === "microphone" ? text.allowMicrophone
+    : allow === "camera" ? text.allowCamera
+      : dmCallStateText(text, display, peerName);
+  const notice = permissionDenied ? text.microphoneDenied
+    : mediaError !== null ? voice.mediaError(mediaError) : null;
 
   return (
     <section
       data-scope="voice-panel"
       data-part="root"
       data-state={state}
+      data-allow={allow ?? undefined}
+      data-permission={permissionDenied ? "denied" : undefined}
       aria-label={text.panelLabel}
       className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-root"
     >
@@ -255,6 +270,16 @@ export function DmCallPanel({
                 onClick={refusalNeedsSettings(mediaError) ? openAppSettings : onRetryMedia}
               >
                 {refusalNeedsSettings(mediaError) ? voice.openSettings : voice.retryMedia}
+              </HubButton>
+            )}
+            {permissionDenied && (
+              <HubButton
+                variant="link"
+                size="xs"
+                data-voice-part="permission-settings"
+                onClick={openAppSettings}
+              >
+                {voice.openSettings}
               </HubButton>
             )}
           </div>
