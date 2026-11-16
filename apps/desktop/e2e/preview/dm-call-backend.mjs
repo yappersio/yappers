@@ -217,6 +217,13 @@ export function dmCallBackend(context) {
     // The lock screen answered; the devices wait for the webview's permission step (#187).
     startCall("incoming", accountId(script.peerKey), "connecting");
     state.permissionPending = true;
+  } else if (script?.script === "native-permission-denied") {
+    // The step was refused: the call runs, muted, and its card says why.
+    const call = startCall("incoming", accountId(script.peerKey), "in_call");
+    call.startedAtMs = Date.now() - 4 * 60_000 - 5_000;
+    call.connectedAtMs = Date.now() - 4 * 60_000;
+    state.muted = true;
+    state.permissionDenied = true;
   }
 
   const commands = {

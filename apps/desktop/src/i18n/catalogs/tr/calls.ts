@@ -24,6 +24,7 @@ export const callsMessages: MessageCatalog["calls"] = {
   allowMicrophone: "Mikrofona izin ver",
   allowCamera: "Kameraya izin ver",
   microphoneDenied: "Arama için mikrofon izni gerekir",
+  microphoneDeniedInCall: "Mikrofon izni kapalı",
   cameraDeniedVoiceOnly: "Kamera izni yok. Arama sesli devam eder.",
   accept: "Kabul et",
   decline: "Reddet",

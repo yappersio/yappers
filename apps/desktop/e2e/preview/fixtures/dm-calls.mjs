@@ -67,6 +67,7 @@ export function dmCallWorldFor(scenario) {
     "dm-call-permission-caller": null,
     "dm-call-permission-callee": "incoming",
     "dm-call-native-permission": "native-permission",
+    "dm-call-native-denied": "native-permission-denied",
     "screen-share-dm": "in-call",
     "dm-call-log": null,
   };

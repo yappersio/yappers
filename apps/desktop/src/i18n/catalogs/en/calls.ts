@@ -34,6 +34,7 @@ export const callsMessages = {
   allowMicrophone: "Allow microphone",
   allowCamera: "Allow camera",
   microphoneDenied: "Microphone access is needed for calls",
+  microphoneDeniedInCall: "Microphone access is off",
   cameraDeniedVoiceOnly: "Camera access is off. This call uses voice only.",
   accept: "Accept",
   decline: "Decline",

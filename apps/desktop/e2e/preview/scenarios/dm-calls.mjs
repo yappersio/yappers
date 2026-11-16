@@ -67,6 +67,10 @@ export const DM_CALLS_SCENARIOS = [
       // The shell's call card follows every route; wait for the permission state to settle.
       { kind: "wait-for", selector: "[data-allow=microphone]" },
     ] },
+  { id: "dm-call-native-denied", world: "dm-call-native-denied",
+    route: AIKO_ROUTE, steps: [
+      { kind: "wait-for", selector: "[data-permission=denied]" },
+    ] },
   { id: "dm-call-in-call", world: "dm-call-in-call", route: AIKO_ROUTE },
   { id: "dm-call-log", world: "dm-call-log", route: AIKO_ROUTE },
 ];

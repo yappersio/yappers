@@ -183,7 +183,7 @@ export function DmCallPanel({
   const stateText = allow === "microphone" ? text.allowMicrophone
     : allow === "camera" ? text.allowCamera
       : dmCallStateText(text, display, peerName);
-  const notice = permissionDenied ? text.microphoneDenied
+  const notice = permissionDenied ? text.microphoneDeniedInCall
     : mediaError !== null ? voice.mediaError(mediaError) : null;
 
   return (

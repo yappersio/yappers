@@ -219,7 +219,7 @@ describe("DmCallPanel", () => {
     );
     expect(isPressed(html, "Mute")).toBe(true);
     expect(textContent(byRole(html, "alert") ?? parseMarkup(""))).toContain(
-      "Microphone access is needed for calls",
+      "Microphone access is off",
     );
     expect(byRole(html, "button", "Open Settings")).not.toBeNull();
     const noPage = panel("in_call", { permissionDenied: true, settingsAvailable: false });
