@@ -303,6 +303,11 @@ pub(crate) fn decision(
             let grant: AuthorityReadGrant = decode_canonical_body(update.payload.as_slice())?;
             Some((grant.revision, grant.state == GrantState::ACTIVE))
         }
+        GrantKind::WAKE => {
+            let grant: hub_core::mailbox::grants::WakeGrant =
+                decode_canonical_body(update.payload.as_slice())?;
+            Some((grant.revision, grant.state == GrantState::ACTIVE))
+        }
         _ => None,
     };
     Ok((update, policy))

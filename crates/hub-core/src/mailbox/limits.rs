@@ -33,6 +33,9 @@ impl<T: WireMaximum, const N: usize> WireMaximum for BoundedVec<T, N> {
 impl<T: WireMaximum> WireMaximum for Option<T> {
     const MAX: usize = 1 + T::MAX;
 }
+impl<A: WireMaximum, B: WireMaximum> WireMaximum for (A, B) {
+    const MAX: usize = A::MAX + B::MAX;
+}
 impl<const N: usize> WireMaximum for [u8; N] {
     const MAX: usize = N;
 }

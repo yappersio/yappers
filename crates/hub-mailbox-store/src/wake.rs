@@ -6,15 +6,25 @@ use crate::{
 };
 use hub_core::mailbox::{
     copy::Wake,
-    grants::Grant,
+    grants::{Grant, GrantKind, GrantState, WakeGrant},
     ids::{AllocationId, SlotId},
     replies::{PushState, PushWakeReply},
-    requests::{PushSet, SiblingWake},
+    requests::{PushSet, SiblingWake, SpaceWake},
     storage_types::{
+        control_rows::StoredGrant,
         data_rows::{CopyMetaRow, PoolKind, WakeRow},
         slots::{SlotRecord, SlotState},
     },
 };
+use std::collections::BTreeMap;
+
+/// SPACE_WAKE per-grant hourly counter category.
+const SPACE_WAKE_GRANT_RATE: u8 = 5;
+/// SPACE_WAKE per-allocation hourly counter category.
+const SPACE_WAKE_ALLOCATION_RATE: u8 = 6;
+/// Wakes one allocation may request per hour: twelve all-member bursts of the
+/// design's 20 worst-case frames, with room for a second waker's duplicates.
+const SPACE_WAKE_ALLOCATION_PER_HOUR: u32 = 240;
 #[cfg(test)]
 mod batch_tests;
 mod dispatch;
@@ -251,6 +261,149 @@ impl Store {
         }
         Ok(result(PushState::ACCEPTED))
     }
+    /// Wakes only slots named by a current WAKE grant bound to this connection's endpoint.
+    pub fn space_wake(
+        &self,
+        sample: ClockSample,
+        context: &RequestContext,
+        request: &SpaceWake,
+    ) -> Result<StoreCommit<PushWakeReply>> {
+        self.write(sample, false, |tx, now| {
+            self.space_wake_tx(tx, context, request, now)
+        })
+    }
+    pub(crate) fn space_wake_tx(
+        &self,
+        tx: &WriteTransaction,
+        context: &RequestContext,
+        request: &SpaceWake,
+        now: u64,
+    ) -> Result<PushWakeReply> {
+        understood(request)?;
+        let mut targets = Vec::with_capacity(request.entries.len());
+        for (grant_id, slot) in request.entries.as_slice() {
+            let Some((grant, allocation)) =
+                self.authorized_space_wake(tx, *grant_id, context, now)?
+            else {
+                continue;
+            };
+            targets.push((grant, allocation, *slot));
+        }
+        if targets.is_empty() {
+            // Nothing proves this endpoint may wake anyone.
+            return Err(StoreError::Denied);
+        }
+        let mut slots: BTreeMap<AllocationId, Vec<(SlotId, SlotRecord)>> = BTreeMap::new();
+        let mut allocation_rate: BTreeMap<AllocationId, bool> = BTreeMap::new();
+        let mut woken = 0_usize;
+        let mut limited = false;
+        for (grant, allocation, slot) in targets {
+            let allowed = match allocation_rate.get(&allocation) {
+                Some(allowed) => *allowed,
+                None => {
+                    let allowed = rate::take(
+                        tx,
+                        Scope::Allocation(allocation),
+                        rate::Limit {
+                            category: SPACE_WAKE_ALLOCATION_RATE,
+                            window_ms: 3_600_000,
+                            items: SPACE_WAKE_ALLOCATION_PER_HOUR,
+                            bytes: u64::MAX,
+                        },
+                        now,
+                        0,
+                    )?;
+                    allocation_rate.insert(allocation, allowed);
+                    allowed
+                }
+            };
+            if !allowed {
+                limited = true;
+                continue;
+            }
+            if !rate::take(
+                tx,
+                Scope::Grant(grant.id),
+                rate::Limit {
+                    category: SPACE_WAKE_GRANT_RATE,
+                    window_ms: 3_600_000,
+                    items: u32::from(grant.wakes_per_hour),
+                    bytes: u64::MAX,
+                },
+                now,
+                0,
+            )? {
+                limited = true;
+                continue;
+            }
+            let active = match slots.get(&allocation) {
+                Some(active) => active,
+                None => {
+                    let active = self.active_slots(tx, allocation)?;
+                    slots.insert(allocation, active);
+                    slots.get(&allocation).ok_or(StoreError::Integrity)?
+                }
+            };
+            let Some((_, row)) = active.iter().find(|(id, _)| *id == slot) else {
+                continue;
+            };
+            if row.state == SlotState::DORMANT || !registration_known(row)? {
+                continue;
+            }
+            dirty(tx, allocation, slot, Wake::MESSAGE, now)?;
+            woken = woken.saturating_add(1);
+        }
+        Ok(result(if woken > 0 {
+            PushState::ACCEPTED
+        } else if limited {
+            PushState::RATE_LIMITED
+        } else {
+            PushState::ACCEPTED
+        }))
+    }
+
+    /// The active WAKE grant of `grant_id`, only when this connection's endpoint is its waker.
+    fn authorized_space_wake(
+        &self,
+        tx: &WriteTransaction,
+        grant_id: hub_core::mailbox::ids::GrantId,
+        context: &RequestContext,
+        now: u64,
+    ) -> Result<Option<(WakeGrant, AllocationId)>> {
+        let Some(row): Option<StoredGrant> = tables::get(
+            tx,
+            schema::GRANTS,
+            &schema::grant_key(GrantKind::WAKE, grant_id),
+        )?
+        else {
+            return Ok(None);
+        };
+        let (update, unknown) = row.update.decode_preserving_unknown()?;
+        if unknown.is_some() || update.kind != GrantKind::WAKE || update.id != grant_id {
+            return Ok(None);
+        }
+        let grant: WakeGrant =
+            match hub_core::codec::decode_canonical_body(update.payload.as_slice()) {
+                Ok(grant) => grant,
+                Err(hub_core::codec::CanonicalWireError::Unknown(_)) => return Ok(None),
+                Err(error) => return Err(error.into()),
+            };
+        if grant.id != grant_id
+            || grant.state != GrantState::ACTIVE
+            || grant.waker_endpoint != context.remote_endpoint
+            || now >= grant.not_after_ms
+        {
+            return Ok(None);
+        }
+        let roster = self
+            .current_allocation(tx, row.allocation)?
+            .roster
+            .decode()?;
+        if row.epoch != roster.epoch {
+            return Ok(None);
+        }
+        Ok(Some((grant, row.allocation)))
+    }
 }
 fn registration_known(row: &SlotRecord) -> Result<bool> {
     let Some(bytes) = &row.push_registration else {
@@ -272,5 +425,7 @@ fn result(state: PushState) -> PushWakeReply {
     }
 }
 
+#[cfg(test)]
+mod space_wake_tests;
 #[cfg(test)]
 mod tests;

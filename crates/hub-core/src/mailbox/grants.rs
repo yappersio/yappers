@@ -22,7 +22,7 @@ pub const MAX_GRANT_DECISIONS: usize = MAX_ACTIVE_GRANTS + MAX_RETIRED_GRANTS;
 
 crate::wire::open_u16_registry!(
     /// Store grant families; future kinds grant no rights in this build.
-    GrantKind { WRITE = 0, AUTHORITY_READ = 1 }
+    GrantKind { WRITE = 0, AUTHORITY_READ = 1, WAKE = 2 }
 );
 crate::wire::open_u16_registry!(
     /// Permission decision state; future states grant no rights in this build.
@@ -73,6 +73,24 @@ mailbox_body! {
         /// Open state code: 0 active, 1 revoked.
         state: GrantState,
     }; validate = validate_read_grant
+}
+
+mailbox_body! {
+    /// Content-free Space wake permission held by one waker endpoint.
+    WakeGrant, max = 134, ext = 64, {
+        /// Stable nonzero grant identity reused across re-registration.
+        id: GrantId,
+        /// The only iroh endpoint allowed to present this grant.
+        waker_endpoint: [u8; 32],
+        /// Monotonic revision used for exact-byte convergence.
+        revision: u32,
+        /// Maximum wakes this grant allows in one rolling hour.
+        wakes_per_hour: u16,
+        /// Absolute expiry in Unix milliseconds.
+        not_after_ms: u64,
+        /// Open state code: 0 active, 1 revoked.
+        state: GrantState,
+    }; validate = validate_wake_grant
 }
 
 mailbox_body! {
@@ -162,6 +180,20 @@ fn validate_read_grant(grant: &AuthorityReadGrant) -> Result<(), CanonicalShapeE
     validate_state(grant.state)
 }
 
+fn validate_wake_grant(grant: &WakeGrant) -> Result<(), CanonicalShapeError> {
+    if grant.id.is_zero() {
+        return Err(CanonicalShapeError::new(
+            "grant zero is reserved for authenticated own-history",
+        ));
+    }
+    if grant.waker_endpoint == [0; 32] || grant.not_after_ms == 0 {
+        return Err(CanonicalShapeError::new(
+            "wake grant needs an endpoint and an expiry",
+        ));
+    }
+    validate_state(grant.state)
+}
+
 fn validate_update(update: &GrantUpdate) -> Result<(), CanonicalShapeError> {
     if update.id.is_zero() {
         return Err(CanonicalShapeError::new(
@@ -182,6 +214,12 @@ fn validate_update(update: &GrantUpdate) -> Result<(), CanonicalShapeError> {
             .map_err(super::validation::child_error)?;
             (grant.id, unknown)
         }
+        GrantKind::WAKE => {
+            let (grant, unknown) =
+                decode_canonical_body_preserving_unknown::<WakeGrant>(update.payload.as_slice())
+                    .map_err(super::validation::child_error)?;
+            (grant.id, unknown)
+        }
         unknown => return Err(CanonicalShapeError::unknown(unknown.code())),
     };
     if update.id != inner_id {
@@ -200,7 +238,8 @@ fn validate_update(update: &GrantUpdate) -> Result<(), CanonicalShapeError> {
 ///
 /// A revoked provider-check grant (one carrying `probe_slot`) leaves it, and with it the
 /// ledger's digest: its id comes from a fresh random tag of one check, it is never activated
-/// again, and with no row the store refuses every write under it. Every other decision stays.
+/// again, and with no row the store refuses every write under it. Every other decision stays,
+/// including a revoked WAKE grant: its stable id may be activated again at a higher revision.
 /// A revoked contact grant is its own revision floor: its id is the peer's, so a later
 /// activation continues above every revision it ever had, and a ticket of an older revision
 /// never verifies again. Those rows are bounded by the peers ever revoked, not by checks.
@@ -233,6 +272,10 @@ pub fn inspect_decision(
         }
         GrantKind::AUTHORITY_READ => {
             let grant = decode_canonical_body::<AuthorityReadGrant>(update.payload.as_slice())?;
+            Some((grant.revision, grant.state))
+        }
+        GrantKind::WAKE => {
+            let grant = decode_canonical_body::<WakeGrant>(update.payload.as_slice())?;
             Some((grant.revision, grant.state))
         }
         _ => None,

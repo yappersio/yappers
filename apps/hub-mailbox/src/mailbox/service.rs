@@ -190,7 +190,10 @@ impl MailboxService for Service {
             Err(error) => return fail(error.code()),
         };
         if !self.shared.config.push_enabled
-            && matches!(operation, Operation::Push(_) | Operation::Wake(_))
+            && matches!(
+                operation,
+                Operation::Push(_) | Operation::Wake(_) | Operation::SpaceWake(_)
+            )
         {
             drop(operation);
             drop(receive);

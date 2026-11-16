@@ -6,7 +6,7 @@ use super::*;
 use crate::{
     bounded::BoundedBytes,
     codec::{OpaqueExtensions, UnknownPart, decode_canonical_body, encode_canonical_body},
-    mailbox::grants::{AuthorityReadGrant, Grant},
+    mailbox::grants::{AuthorityReadGrant, Grant, WakeGrant},
 };
 
 pub(super) fn extension(full: bool) -> OpaqueExtensions {
@@ -47,6 +47,27 @@ pub(super) fn update(
             allocation_tag: None,
             unknown: extension(full).unknown,
         },
+    })
+    .unwrap()
+}
+
+fn wake_update(id: u32, revision: u32, state: GrantState) -> CanonicalBytes<GrantUpdate, 219> {
+    let mut bytes = [0; 16];
+    bytes[..4].copy_from_slice(&id.to_be_bytes());
+    let grant = WakeGrant {
+        id: GrantId::from_bytes(bytes),
+        waker_endpoint: [4; 32],
+        revision,
+        wakes_per_hour: 30,
+        not_after_ms: 1_900_000_000_000,
+        state,
+        ext: Default::default(),
+    };
+    CanonicalBytes::from_value(&GrantUpdate {
+        kind: GrantKind::WAKE,
+        id: grant.id,
+        payload: BoundedBytes::new(encode_canonical_body(&grant).unwrap()).unwrap(),
+        ext: Default::default(),
     })
     .unwrap()
 }
@@ -151,6 +172,22 @@ fn grant_families_are_separate_and_output_has_canonical_identity_order() {
         first.updates.as_slice()[1].decode().unwrap().kind,
         GrantKind::AUTHORITY_READ
     );
+}
+
+#[test]
+fn revoked_wake_grant_returns_to_active_at_a_higher_revision() {
+    let active = wake_update(7, 1, GrantState::ACTIVE);
+    let revoked = wake_update(7, 2, GrantState::REVOKED);
+    let renewed = wake_update(7, 3, GrantState::ACTIVE);
+    let current = state(vec![active]);
+    let retired =
+        merge_grant_updates(&current, current.store_id, std::slice::from_ref(&revoked)).unwrap();
+    assert_eq!(retired.updates.as_slice()[0].as_bytes(), revoked.as_bytes());
+    assert!(super::super::grants::retained_in_ledger(&revoked).unwrap());
+    let resumed =
+        merge_grant_updates(&retired, current.store_id, std::slice::from_ref(&renewed)).unwrap();
+    assert_eq!(resumed.updates.as_slice()[0].as_bytes(), renewed.as_bytes());
+    assert_eq!(resumed.updates.len(), 1);
 }
 
 #[test]

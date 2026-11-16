@@ -10,12 +10,12 @@ crate::wire::open_u16_registry!(
     /// Open operation family. NONE is only the no-related-operation error sentinel.
     /// A reply is the request code with bit 7 set, so a request code is 1..=126 (0 is
     /// `NONE`) and `ERROR = 255` is the error reply, although the registry type is `u16`.
-    FrameKind { NONE=0, DESCRIBE=1, AUTH=2, ALLOCATE=3, SLOT_SET=4, RESET=5, PLAN_SET=6, GRANT_BATCH=7, RECORD_PUT=8, RECORD_GET=9, PUT=10, STATUS=11, PENDING=12, GET=13, ACK=14, PUSH_SET=15, SIBLING_WAKE=16, WORK_CHALLENGE=17, REQUEST_PUT=18, DESCRIBE_REPLY=129, AUTH_REPLY=130, ALLOCATE_REPLY=131, SLOT_SET_REPLY=132, RESET_REPLY=133, PLAN_SET_REPLY=134, GRANT_BATCH_REPLY=135, RECORD_PUT_REPLY=136, RECORD_GET_REPLY=137, PUT_REPLY=138, STATUS_REPLY=139, PENDING_REPLY=140, GET_REPLY=141, ACK_REPLY=142, PUSH_SET_REPLY=143, SIBLING_WAKE_REPLY=144, WORK_CHALLENGE_REPLY=145, REQUEST_PUT_REPLY=146, ERROR=255 }
+    FrameKind { NONE=0, DESCRIBE=1, AUTH=2, ALLOCATE=3, SLOT_SET=4, RESET=5, PLAN_SET=6, GRANT_BATCH=7, RECORD_PUT=8, RECORD_GET=9, PUT=10, STATUS=11, PENDING=12, GET=13, ACK=14, PUSH_SET=15, SIBLING_WAKE=16, WORK_CHALLENGE=17, REQUEST_PUT=18, SPACE_WAKE=19, DESCRIBE_REPLY=129, AUTH_REPLY=130, ALLOCATE_REPLY=131, SLOT_SET_REPLY=132, RESET_REPLY=133, PLAN_SET_REPLY=134, GRANT_BATCH_REPLY=135, RECORD_PUT_REPLY=136, RECORD_GET_REPLY=137, PUT_REPLY=138, STATUS_REPLY=139, PENDING_REPLY=140, GET_REPLY=141, ACK_REPLY=142, PUSH_SET_REPLY=143, SIBLING_WAKE_REPLY=144, WORK_CHALLENGE_REPLY=145, REQUEST_PUT_REPLY=146, SPACE_WAKE_REPLY=147, ERROR=255 }
 );
 impl crate::codec::ValidateField for FrameKind {}
 
 /// Current request count; replies are request code OR 0x80, not extra operations.
-pub const OPERATION_COUNT: usize = 18;
+pub const OPERATION_COUNT: usize = 19;
 /// Shared Hub frame message code allocated to the mailbox.
 pub const MESSAGE_CODE: u16 = crate::message::MessageType::MailboxFrame.code();
 /// Mailbox protocol ALPN.
@@ -42,6 +42,7 @@ pub const REQUEST_MAXIMA: [usize; OPERATION_COUNT] = [
     requests::SiblingWake::MAX_BODY_BYTES,
     requests::WorkChallenge::MAX_BODY_BYTES,
     requests::RequestPut::MAX_BODY_BYTES,
+    requests::SpaceWake::MAX_BODY_BYTES,
 ];
 /// Maximum canonical reply body for each request, in the same order.
 pub const REPLY_MAXIMA: [usize; OPERATION_COUNT] = [
@@ -63,6 +64,7 @@ pub const REPLY_MAXIMA: [usize; OPERATION_COUNT] = [
     replies::PushWakeReply::MAX_BODY_BYTES,
     replies::WorkChallengeReply::MAX_BODY_BYTES,
     replies::PutReply::MAX_BODY_BYTES,
+    replies::PushWakeReply::MAX_BODY_BYTES,
 ];
 /// Returns a registered bound; unknown codes are preserved as Unknown.
 pub fn payload_limit(kind: FrameKind) -> Result<usize, CanonicalShapeError> {
