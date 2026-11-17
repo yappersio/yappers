@@ -5,7 +5,7 @@
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     domains::{SignatureDomain, signature_preimage},
-    ids::RoomId,
+    ids::{DeviceId, RoomId},
     space_wake::{
         SealedSpaceWakeRegistration, SealedSpaceWakeRegistrationExt, SpaceWakeEnvelopeExt,
         SpaceWakeRegistration, SpaceWakeRegistrationEnvelope,
@@ -21,14 +21,22 @@ use crate::{
 const REGISTRATION_INFO: &[u8] = b"hub.space-wake-registration.v1";
 const REGISTRATION_AAD_CONTEXT: &[u8] = b"hub.space-wake-registration-aad.v1";
 
-fn registration_aad(room: RoomId) -> Vec<u8> {
-    [REGISTRATION_AAD_CONTEXT, room.as_bytes()].concat()
+fn registration_aad(room: RoomId, member_device: DeviceId, waker_device: DeviceId) -> Vec<u8> {
+    [
+        REGISTRATION_AAD_CONTEXT,
+        room.as_bytes(),
+        member_device.as_bytes(),
+        waker_device.as_bytes(),
+    ]
+    .concat()
 }
 
 /// Seals `registration` to the waker device `recipient` and signs it with `device`.
 pub fn seal_space_wake_registration(
     recipient: X25519PublicKey,
     room: RoomId,
+    member_device: DeviceId,
+    waker_device: DeviceId,
     registration: &SpaceWakeRegistration,
     device: &DeviceKeyBundle,
     entropy: &mut impl EntropySource,
@@ -40,7 +48,7 @@ pub fn seal_space_wake_registration(
         encode_canonical_body(registration).map_err(|_| CryptoError::InvalidProtocolBody)?;
     let (hpke_enc, ciphertext) =
         seal_pairing_recovery_payload(recipient, REGISTRATION_INFO, &plaintext, entropy, |_| {
-            Ok(registration_aad(room))
+            Ok(registration_aad(room, member_device, waker_device))
         })
         .map_err(|_| CryptoError::KeyWrapFailed)?;
     let envelope = SpaceWakeRegistrationEnvelope {
@@ -64,11 +72,14 @@ pub fn seal_space_wake_registration(
     })
 }
 
-/// Opens the registration sealed to `device` for `room`; the caller must still
-/// verify the member device's signature over the same sealed bytes.
+/// Opens the registration sealed by `member_device` to `device` for `room`;
+/// the caller must still verify the member device's signature over the same
+/// sealed bytes.
 pub fn open_space_wake_registration(
     device: &DeviceKeyBundle,
     room: RoomId,
+    member_device: DeviceId,
+    waker_device: DeviceId,
     sealed: &SealedSpaceWakeRegistration,
 ) -> Result<SpaceWakeRegistration, CryptoError> {
     if sealed.ciphertext.is_empty() {
@@ -79,7 +90,7 @@ pub fn open_space_wake_registration(
         REGISTRATION_INFO,
         &sealed.hpke_enc,
         sealed.ciphertext.as_slice(),
-        &registration_aad(room),
+        &registration_aad(room, member_device, waker_device),
     )
     .map_err(|_| CryptoError::KeyUnwrapFailed)?;
     decode_canonical_body(plaintext.as_slice()).map_err(|_| CryptoError::InvalidProtocolBody)
@@ -112,8 +123,8 @@ mod tests {
         ids::RoomChannelId,
         mailbox::ids::{GrantId, SlotId},
         space_wake::{
-            SpaceWakeChannel, SpaceWakeChannelState, SpaceWakeLevel, SpaceWakeRegistrationExt,
-            SpaceWakeStore,
+            SpaceWakeChannel, SpaceWakeChannelState, SpaceWakeLevel, SpaceWakeMailboxRoute,
+            SpaceWakeRegistrationExt, SpaceWakeStore,
         },
     };
 
@@ -142,7 +153,11 @@ mod tests {
             version: WireVersion::new(),
             room: room(),
             stores: BoundedVec::new(vec![SpaceWakeStore {
-                route: [5; 8],
+                mailbox: SpaceWakeMailboxRoute {
+                    store: hub_core::mailbox::ids::StoreId::from_bytes([4; 16]),
+                    endpoint: [5; 32],
+                    relay_hint: hub_core::bounded::BoundedBytes::new(Vec::new()).unwrap(),
+                },
                 grant_id: GrantId::from_bytes([6; 16]),
                 slot: SlotId::from_bytes([7; 16]),
             }])
@@ -169,18 +184,64 @@ mod tests {
         let sealed = seal_space_wake_registration(
             waker.encryption_key().public_key(),
             room(),
+            member.device_id(),
+            waker.device_id(),
             &value,
             &member,
             &mut Counter(70),
         )
         .unwrap();
         assert_eq!(
-            open_space_wake_registration(&waker, room(), &sealed).unwrap(),
+            open_space_wake_registration(
+                &waker,
+                room(),
+                member.device_id(),
+                waker.device_id(),
+                &sealed
+            )
+            .unwrap(),
             value
         );
-        assert!(open_space_wake_registration(&other, room(), &sealed).is_err());
         assert!(
-            open_space_wake_registration(&waker, RoomId::from_bytes([9; 32]), &sealed).is_err()
+            open_space_wake_registration(
+                &other,
+                room(),
+                member.device_id(),
+                waker.device_id(),
+                &sealed
+            )
+            .is_err()
+        );
+        assert!(
+            open_space_wake_registration(
+                &waker,
+                RoomId::from_bytes([9; 32]),
+                member.device_id(),
+                waker.device_id(),
+                &sealed
+            )
+            .is_err()
+        );
+        // The AAD binds the sender and recipient devices, not just the room.
+        assert!(
+            open_space_wake_registration(
+                &waker,
+                room(),
+                DeviceId::from_bytes([99; 32]),
+                waker.device_id(),
+                &sealed
+            )
+            .is_err()
+        );
+        assert!(
+            open_space_wake_registration(
+                &waker,
+                room(),
+                member.device_id(),
+                DeviceId::from_bytes([98; 32]),
+                &sealed
+            )
+            .is_err()
         );
         verify_space_wake_registration(member.signing_key().public_key(), &sealed).unwrap();
         verify_space_wake_registration(other.signing_key().public_key(), &sealed).unwrap_err();
@@ -193,6 +254,8 @@ mod tests {
         let sealed = seal_space_wake_registration(
             waker.encryption_key().public_key(),
             room(),
+            member.device_id(),
+            waker.device_id(),
             &registration(),
             &member,
             &mut Counter(80),
@@ -219,13 +282,22 @@ mod tests {
         let sealed = seal_space_wake_registration(
             waker.encryption_key().public_key(),
             room(),
+            member.device_id(),
+            waker.device_id(),
             &value,
             &member,
             &mut Counter(90),
         )
         .unwrap();
         assert_eq!(
-            open_space_wake_registration(&waker, room(), &sealed).unwrap(),
+            open_space_wake_registration(
+                &waker,
+                room(),
+                member.device_id(),
+                waker.device_id(),
+                &sealed
+            )
+            .unwrap(),
             value
         );
     }

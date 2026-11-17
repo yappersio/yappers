@@ -105,6 +105,7 @@ mod lock_settings;
 mod own_devices;
 mod runtime_actor;
 pub mod sibling_wake;
+mod space_waker;
 pub use dm_typing::{DmTypingError, DmTypingEvent, DmTypingSendOutcome, DmTypingSender};
 mod dm_pin_reconciliation;
 mod friend_code_resolution;

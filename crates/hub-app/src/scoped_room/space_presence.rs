@@ -333,12 +333,14 @@ impl LocalPresence {
     /// `renewal_ms`, created at `created_at_ms`, after `own`, its last one
     /// there: one sequence above `own` within the current incarnation, else
     /// the incarnation's first.
+    #[allow(clippy::too_many_arguments)]
     fn sign(
         &self,
         room_id: RoomId,
         own: Option<&SignedPresenceState>,
         flags: PresenceFlags,
         mirror: bool,
+        waker: bool,
         renewal_ms: u64,
         created_at_ms: u64,
     ) -> Result<SignedPresenceState, ScopedRoomError> {
@@ -363,6 +365,7 @@ impl LocalPresence {
             created_at_ms,
             ext: PresenceStateExt {
                 mirror: mirror.then_some(()),
+                waker: waker.then_some(()),
                 renewal_ms: (renewal_ms > PRESENCE_RENEWAL_MIN_MS).then_some(renewal_ms),
                 ..PresenceStateExt::default()
             },
@@ -372,19 +375,29 @@ impl LocalPresence {
     /// This device's next state in `room_id` after `own`, its last one
     /// there, with `flags`, renewed every `renewal_ms` (see [`Self::sign`]),
     /// created at `now_ms` or just after `own`, whichever is later.
+    #[allow(clippy::too_many_arguments)]
     fn next(
         &self,
         room_id: RoomId,
         own: Option<&SignedPresenceState>,
         flags: PresenceFlags,
         mirror: bool,
+        waker: bool,
         renewal_ms: u64,
         now_ms: u64,
     ) -> Result<SignedPresenceState, ScopedRoomError> {
         let created_at_ms = own.map_or(now_ms, |own| {
             now_ms.max(own.unsigned.created_at_ms.saturating_add(1))
         });
-        self.sign(room_id, own, flags, mirror, renewal_ms, created_at_ms)
+        self.sign(
+            room_id,
+            own,
+            flags,
+            mirror,
+            waker,
+            renewal_ms,
+            created_at_ms,
+        )
     }
 
     /// This device's hidden state in `room_id` while it hides since
@@ -397,6 +410,7 @@ impl LocalPresence {
         room_id: RoomId,
         own: Option<&SignedPresenceState>,
         mirror: bool,
+        waker: bool,
         renewal_ms: u64,
         since_ms: u64,
     ) -> Result<SignedPresenceState, ScopedRoomError> {
@@ -405,6 +419,7 @@ impl LocalPresence {
             && own.unsigned.flags.contains(PresenceFlags::HIDDEN)
             && own.unsigned.created_at_ms >= since_ms
             && own.unsigned.mirror() == mirror
+            && own.unsigned.waker() == waker
         {
             return Ok(own.clone());
         }
@@ -414,7 +429,15 @@ impl LocalPresence {
                 since_ms.max(own.unsigned.created_at_ms.saturating_add(1))
             });
         let flags = PresenceFlags::OFFLINE | PresenceFlags::HIDDEN;
-        self.sign(room_id, own, flags, mirror, renewal_ms, created_at_ms)
+        self.sign(
+            room_id,
+            own,
+            flags,
+            mirror,
+            waker,
+            renewal_ms,
+            created_at_ms,
+        )
     }
 }
 
@@ -435,6 +458,11 @@ use online_count::OnlineCount;
 #[derive(Default)]
 struct RoomBook {
     mirror: bool,
+    /// Whether this device's own admin switch is on here (#170); a mirror is
+    /// a waker regardless.
+    waker_opt_in: bool,
+    /// Whether this device announced the Space-waker hint here (#170).
+    waker: bool,
     online_count: OnlineCount,
     count_state: Weak<hub_room::GovernanceState>,
     count_requested: bool,
@@ -586,6 +614,10 @@ struct HeldPresence {
 impl HeldPresence {
     fn mirror(&self, now_ms: u64) -> bool {
         self.is_online(now_ms) && self.state.unsigned.mirror()
+    }
+
+    fn waker(&self, now_ms: u64) -> bool {
+        self.is_online(now_ms) && self.state.unsigned.waker()
     }
     /// Its creation time, clamped to its receipt.
     fn clamped_ms(&self) -> u64 {
@@ -1702,6 +1734,8 @@ impl ScopedSpacePresence {
             return effects;
         }
         room.mirror = mirror;
+        let waker = mirror || room.waker_opt_in;
+        room.waker = waker;
         if can_sign
             && room.started > 0
             && let Some(local) = local.as_ref()
@@ -1712,6 +1746,7 @@ impl ScopedSpacePresence {
                     room.own.as_ref(),
                     PresenceFlags::NONE,
                     mirror,
+                    waker,
                     room.renewal_ms(),
                     now_ms,
                 ),
@@ -1719,6 +1754,7 @@ impl ScopedSpacePresence {
                     room_id,
                     room.own.as_ref(),
                     mirror,
+                    waker,
                     room.renewal_ms(),
                     since_ms,
                 ),
@@ -1729,6 +1765,61 @@ impl ScopedSpacePresence {
                     effects.announce.push((room_id, next));
                 }
                 Err(error) => tracing::debug!(?error, "mirror presence update did not sign"),
+            }
+        }
+        if room.note_change(now_ms) {
+            effects.publish.insert(room_id);
+        }
+        room.wake();
+        effects
+    }
+    /// Sets this device's Space-waker hint for `room_id` (#170): announces a
+    /// new state at once when it can sign, else the next state carries it.
+    fn set_waker(&self, room_id: RoomId, waker: bool, now_ms: u64, can_sign: bool) -> Effects {
+        let mut effects = Effects::default();
+        let mut book = self.state();
+        let PresenceBook {
+            rooms,
+            sharing,
+            local,
+            ..
+        } = &mut *book;
+        let room = rooms.entry(room_id).or_default();
+        let hint = room.mirror || waker;
+        room.waker_opt_in = waker;
+        if room.waker == hint {
+            return effects;
+        }
+        room.waker = hint;
+        if can_sign
+            && room.started > 0
+            && let Some(local) = local.as_ref()
+        {
+            let next = match *sharing {
+                Sharing::On => local.next(
+                    room_id,
+                    room.own.as_ref(),
+                    PresenceFlags::NONE,
+                    room.mirror,
+                    hint,
+                    room.renewal_ms(),
+                    now_ms,
+                ),
+                Sharing::Hidden { since_ms } => local.hidden(
+                    room_id,
+                    room.own.as_ref(),
+                    room.mirror,
+                    hint,
+                    room.renewal_ms(),
+                    since_ms,
+                ),
+            };
+            match next {
+                Ok(next) => {
+                    room.set_own(next.clone());
+                    effects.announce.push((room_id, next));
+                }
+                Err(error) => tracing::debug!(?error, "waker presence update did not sign"),
             }
         }
         if room.note_change(now_ms) {
@@ -1752,21 +1843,70 @@ impl ScopedSpacePresence {
         result
     }
 
-    /// The online devices that announced the mirror hint in `room_id`.
-    pub(super) fn mirrored_devices(
+    /// The online devices that announced the waker hint in `room_id`, with
+    /// whether each also announced the mirror hint.
+    pub(super) fn waker_devices(
         &self,
         room_id: RoomId,
         now_ms: u64,
-    ) -> BTreeSet<(AccountId, DeviceId)> {
+    ) -> BTreeSet<(AccountId, DeviceId, bool)> {
         let book = self.state();
         let Some(room) = book.rooms.get(&room_id) else {
             return BTreeSet::new();
         };
-        room.held
+        let mut result: BTreeSet<_> = room
+            .held
             .iter()
-            .filter(|(_, held)| held.mirror(now_ms))
-            .map(|((account, device), _)| (*account, *device))
-            .collect()
+            .filter(|(_, held)| held.waker(now_ms))
+            .map(|((account, device), held)| (*account, *device, held.state.unsigned.mirror()))
+            .collect();
+        if let Some((account, device, mirror)) = own_waker(&book, room, now_ms) {
+            result.insert((account, device, mirror));
+        }
+        result
+    }
+
+    /// Whether this device is the Space's active waker at `now_ms` (#170):
+    /// the first online waker in the order mirrors first, then device id.
+    /// Nothing is recorded; a split view only duplicates a wake downstream.
+    pub(super) fn active_waker(
+        &self,
+        room_id: RoomId,
+        local_device: DeviceId,
+        now_ms: u64,
+    ) -> bool {
+        first_waker_device(self.waker_devices(room_id, now_ms).into_iter()) == Some(local_device)
+    }
+
+    /// Every account the book shows online in `room_id` at `now_ms`.
+    pub(super) fn online_accounts(&self, room_id: RoomId, now_ms: u64) -> BTreeSet<AccountId> {
+        let book = self.state();
+        let Some(room) = book.rooms.get(&room_id) else {
+            return BTreeSet::new();
+        };
+        let mut result = BTreeSet::new();
+        for ((account, _), held) in &room.held {
+            if held.is_online(now_ms) {
+                result.insert(*account);
+            }
+        }
+        for account in room.sessions.keys() {
+            if room.session_online(*account, now_ms) {
+                result.insert(*account);
+            }
+        }
+        if let Some(local) = book.local.as_ref()
+            && let Some(own) = room.own.as_ref()
+            && book.sharing.is_on()
+            && !book.offline
+            && room.started > 0
+            && local.is_current(own)
+            && is_live_at(&own.unsigned, now_ms)
+            && !own.unsigned.flags.contains(PresenceFlags::OFFLINE)
+        {
+            result.insert(local.account_id);
+        }
+        result
     }
 
     /// [`Self::mirrored_accounts`] among `accounts` alone: one bounded range of
@@ -1960,6 +2100,7 @@ impl ScopedSpacePresence {
                 room.own.as_ref(),
                 PresenceFlags::NONE,
                 room.mirror,
+                room.waker,
                 renewal_ms,
                 now_ms,
             ) {
@@ -1979,6 +2120,7 @@ impl ScopedSpacePresence {
                 room_id,
                 room.own.as_ref(),
                 room.mirror,
+                room.waker,
                 room.renewal_ms(),
                 since_ms,
             ) {
@@ -2478,6 +2620,7 @@ impl ScopedSpacePresence {
                 room.own.as_ref(),
                 PresenceFlags::NONE,
                 room.mirror,
+                room.waker,
                 renewal_ms,
                 now_ms,
             )),
@@ -2557,6 +2700,7 @@ impl ScopedSpacePresence {
                     *room_id,
                     room.own.as_ref(),
                     room.mirror,
+                    room.waker,
                     room.renewal_ms(),
                     since_ms,
                 ) {
@@ -2605,6 +2749,7 @@ impl ScopedSpacePresence {
                 *room_id,
                 room.own.as_ref(),
                 PresenceFlags::OFFLINE,
+                false,
                 false,
                 renewal_ms,
                 now_ms,
@@ -3266,6 +3411,44 @@ fn own_mirror(book: &PresenceBook, room: &RoomBook, now_ms: u64) -> Option<Accou
     }
 }
 
+/// The design's first online waker (#170): mirrors before non-mirrors, then
+/// the device id. A split view only duplicates a wake downstream.
+fn first_waker_device(
+    devices: impl Iterator<Item = (AccountId, DeviceId, bool)>,
+) -> Option<DeviceId> {
+    devices
+        .min_by_key(|(_, device, mirror)| (!*mirror, *device))
+        .map(|(_, device, _)| device)
+}
+
+/// This device's own live account, device and mirror hint when it announced
+/// the waker hint here.
+fn own_waker(
+    book: &PresenceBook,
+    room: &RoomBook,
+    now_ms: u64,
+) -> Option<(AccountId, DeviceId, bool)> {
+    let local = book.local.as_ref()?;
+    let own = room.own.as_ref()?;
+    if book.sharing.is_on()
+        && !book.offline
+        && room.started > 0
+        && local.is_current(own)
+        && own.unsigned.account_id == local.account_id
+        && is_live_at(&own.unsigned, now_ms)
+        && own.unsigned.waker()
+        && !own.unsigned.flags.contains(PresenceFlags::OFFLINE)
+    {
+        Some((
+            own.unsigned.account_id,
+            local.device.device_id(),
+            own.unsigned.mirror(),
+        ))
+    } else {
+        None
+    }
+}
+
 impl ScopedRoomUseCases {
     /// [`Self::mirrored_peers`] among `accounts` alone, with the same
     /// membership, standing and block filters: what a session reconcile asks
@@ -3674,6 +3857,26 @@ pub(super) fn mirror_changed(app: &Arc<HubApp>, room_id: RoomId, mirror: bool) {
         .space_presence()
         .set_mirror(room_id, mirror, now_ms, can_sign)
         .apply(app);
+}
+
+/// `room_id`'s Space-waker hint changed (#170): mirrors are wakers
+/// automatically, so the hint is the union of the mirror and opt-in sets.
+pub(super) fn waker_changed(app: &Arc<HubApp>, room_id: RoomId, waker: bool) {
+    let Some(now_ms) = presence_now_ms() else {
+        return;
+    };
+    let can_sign = app
+        .scoped_rooms()
+        .local_account_id()
+        .ok()
+        .is_some_and(|account| {
+            governance::state(app, room_id).is_ok_and(|state| state.is_member(account))
+        });
+    app.scoped_room_runtime
+        .space_presence()
+        .set_waker(room_id, waker, now_ms, can_sign)
+        .apply(app);
+    app.sibling_wake.space_wake_changed.notify_waiters();
 }
 
 fn tick(app: &Arc<HubApp>, room_id: RoomId, now_ms: u64) {
@@ -5299,6 +5502,35 @@ mod tests {
         assert!(presence.note_local_membership(room(), true).is_none());
         assert!(presence.note_local_membership(room(), false).is_some());
         assert!(!presence.holds_state_of(room(), account(1)));
+    }
+}
+
+#[cfg(test)]
+mod waker_order_tests {
+    use super::*;
+
+    #[test]
+    fn a_mirror_is_first_and_then_the_lowest_device_id() {
+        let account = AccountId::from_bytes([1; 32]);
+        let low = DeviceId::from_bytes([1; 32]);
+        let mid = DeviceId::from_bytes([2; 32]);
+        let high = DeviceId::from_bytes([3; 32]);
+        assert_eq!(
+            first_waker_device(
+                [
+                    (account, high, false),
+                    (account, mid, true),
+                    (account, low, false),
+                ]
+                .into_iter()
+            ),
+            Some(mid)
+        );
+        assert_eq!(
+            first_waker_device([(account, high, false), (account, low, false)].into_iter()),
+            Some(low)
+        );
+        assert_eq!(first_waker_device(std::iter::empty()), None);
     }
 }
 

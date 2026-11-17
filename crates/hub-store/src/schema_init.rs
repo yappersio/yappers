@@ -205,6 +205,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_ROOM_ORIGIN)?;
     write.open_table(schema::SPACE_WAKE_MEMBERS)?;
     write.open_table(schema::SPACE_WAKE_ROUTES)?;
+    write.open_table(schema::SPACE_WAKE_REGISTRATIONS)?;
     write.open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)?;
     write.open_table(schema::ROOM_SCOPED_MEMBER_NAMES)?;
     write.open_table(schema::PROFILE_CARD_PUBLICATIONS)?;

@@ -883,6 +883,8 @@ pub(crate) const FREE: &[&str] = &[
     "scoped_set_join_policy",
     "scoped_set_mirror_limit",
     "scoped_set_mirror_space",
+    "scoped_set_space_wake_waker",
+    "scoped_space_wake_wakers",
     "scoped_set_new_member_wait",
     "scoped_set_on_screen",
     "scoped_set_slow_mode",

@@ -207,6 +207,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "space_private_report_statuses",
     "space_private_reports",
     "space_wake_members",
+    "space_wake_registrations",
     "space_wake_routes",
     "dm_history_share_incoming",
     "dm_history_share_outgoing",

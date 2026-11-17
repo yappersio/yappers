@@ -485,14 +485,19 @@ pub enum RoomScopedFrameKind {
     /// verifies the member device's signature, and stores one row; nothing in
     /// the frame proves either until it does.
     WakeRegister {
+        revision: u32,
         registration: crate::space_wake::SealedSpaceWakeRegistration,
+        ext: OpaqueExtensions,
     },
-    /// The waker's answer to one `WakeRegister`: the member revision the waker
-    /// compared and whether it stored, found its row newer or refused it.
+    /// The waker's answer to one `WakeRegister`: the revision the waker holds
+    /// for the device (zero when it has none) and whether it stored, found its
+    /// row newer or refused it. An unknown state is kept as such and treated
+    /// as a refusal; a zero revision is valid.
     WakeRegistered {
         room: RoomId,
         revision: u32,
         state: crate::space_wake::SpaceWakeRegisteredState,
+        ext: OpaqueExtensions,
     },
     /// A tag this build does not know. Only decoding produces it, and the
     /// codec reports such a frame as `CanonicalWireError::Unknown` without
@@ -1175,15 +1180,23 @@ impl RoomScopedFrameKind {
                 validate_gossip_topic(topic)?;
                 validate_reaction_targets(targets.as_slice(), cursor.as_ref())
             }
-            Self::WakeRegister { registration } => registration
-                .validate_shape()
-                .map_err(|_| RoomScopedSessionShapeError::InvalidSelector),
-            Self::WakeRegistered {
-                room,
+            Self::WakeRegister {
                 revision,
-                state,
+                registration,
+                ..
             } => {
-                if all_zero(room.as_bytes()) || *revision == 0 || !state.is_known() {
+                if *revision == 0 {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
+                }
+                registration
+                    .validate_shape()
+                    .map_err(|_| RoomScopedSessionShapeError::InvalidSelector)
+            }
+            // M6: zero revisions and unknown states are answers an older waker
+            // legitimately sends; the member treats an unknown state as one it
+            // cannot use, never as a decode failure of the whole frame.
+            Self::WakeRegistered { room, .. } => {
+                if all_zero(room.as_bytes()) {
                     return Err(RoomScopedSessionShapeError::InvalidSelector);
                 }
                 Ok(())
@@ -1204,6 +1217,7 @@ impl RoomScopedFrameKind {
             Self::ReportReceipt { ext, .. } => Some(ext),
             Self::ReportExchange { ext, .. } => Some(ext),
             Self::ReactionStatesWant { ext, .. } => Some(ext),
+            Self::WakeRegister { ext, .. } | Self::WakeRegistered { ext, .. } => Some(ext),
             _ => None,
         }
     }

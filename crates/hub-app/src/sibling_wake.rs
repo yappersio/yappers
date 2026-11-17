@@ -50,6 +50,14 @@ pub(crate) struct WakeState {
     /// invalidations went out; a woken device's catch-up progress.
     space_progress: std::sync::atomic::AtomicU64,
     progressed: Notify,
+    /// Whether this device is an active Space waker with registrations: the
+    /// cheap gate for the per-message admission hook (#170).
+    space_wake_wanted: std::sync::atomic::AtomicBool,
+    /// Per newly admitted Space message: when it arrived (monotonic and wall
+    /// clock) and when it was written, until the waker's due pass takes it.
+    space_admitted: Mutex<BTreeMap<Message, (Instant, u64, u64)>>,
+    /// Wakes the waker runtime on a registration, consent or admission change.
+    pub(crate) space_wake_changed: Notify,
 }
 impl WakeState {
     pub(crate) fn admitted(&self, account: AccountId, message: Message, created_at_ms: u64) {
@@ -71,6 +79,43 @@ impl WakeState {
         if self.sibling_interests() {
             self.changed.notify_one();
         }
+    }
+    /// Queues one newly admitted Space message for the waker's due pass.
+    pub(crate) fn space_wake_admitted(&self, message: Message, created_at_ms: u64) {
+        let mut queued = self
+            .space_admitted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if queued.len() < MAX_PENDING {
+            queued.entry(message).or_insert_with(|| {
+                (
+                    Instant::now(),
+                    crate::push_registration::transport::wall_ms(),
+                    created_at_ms,
+                )
+            });
+        }
+        drop(queued);
+        self.space_wake_changed.notify_one();
+    }
+    /// Takes every queued Space message, leaving the map empty.
+    pub(crate) fn take_space_admitted(&self) -> BTreeMap<Message, (Instant, u64, u64)> {
+        std::mem::take(
+            &mut *self
+                .space_admitted
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
+    }
+    /// Cheap gate for the per-message admission hook; the waker runtime keeps
+    /// it current.
+    pub(crate) fn space_wake_wanted(&self) -> bool {
+        self.space_wake_wanted
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+    pub(crate) fn set_space_wake_wanted(&self, wanted: bool) {
+        self.space_wake_wanted
+            .store(wanted, std::sync::atomic::Ordering::Release);
     }
     #[cfg(test)]
     pub(crate) fn queued_hints(&self) -> usize {

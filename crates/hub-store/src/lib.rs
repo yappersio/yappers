@@ -202,8 +202,10 @@ pub use room_scoped_room_origin::{
 };
 mod space_wake;
 pub use space_wake::{
-    MAX_SPACE_WAKE_MEMBERS, SpaceWakeChannelChoice, SpaceWakeMemberRecord,
+    MAX_SPACE_WAKE_MEMBERS, MAX_SPACE_WAKE_REGISTRATION_BYTES,
+    MAX_SPACE_WAKE_REGISTRATIONS_PER_ROOM, SpaceWakeChannelChoice, SpaceWakeMemberRecord,
     SpaceWakeRegistrationRecord, SpaceWakeStoreError, SpaceWakeWakerRecord,
+    SpaceWakeWakerRegistration,
 };
 mod physical_blobs;
 mod pins;

@@ -282,9 +282,15 @@ impl Store {
         understood(request)?;
         let mut targets = Vec::with_capacity(request.entries.len());
         for (grant_id, slot) in request.entries.as_slice() {
-            let Some((grant, allocation)) =
-                self.authorized_space_wake(tx, *grant_id, context, now)?
-            else {
+            let authorized = match self.authorized_space_wake(tx, *grant_id, context, now) {
+                Ok(found) => found,
+                // M8: allocation-local trouble (rebuild, missing ledger,
+                // closed roster) skips this entry; only storage failures end
+                // the whole frame other members still depend on.
+                Err(error) if !error.is_storage_failure() => continue,
+                Err(error) => return Err(error),
+            };
+            let Some((grant, allocation)) = authorized else {
                 continue;
             };
             targets.push((grant, allocation, *slot));
@@ -293,34 +299,13 @@ impl Store {
             // Nothing proves this endpoint may wake anyone.
             return Err(StoreError::Denied);
         }
-        let mut slots: BTreeMap<AllocationId, Vec<(SlotId, SlotRecord)>> = BTreeMap::new();
-        let mut allocation_rate: BTreeMap<AllocationId, bool> = BTreeMap::new();
+        let mut slots: BTreeMap<AllocationId, Option<Vec<(SlotId, SlotRecord)>>> = BTreeMap::new();
         let mut woken = 0_usize;
         let mut limited = false;
         for (grant, allocation, slot) in targets {
-            let allowed = match allocation_rate.get(&allocation) {
-                Some(allowed) => *allowed,
-                None => {
-                    let allowed = rate::take(
-                        tx,
-                        Scope::Allocation(allocation),
-                        rate::Limit {
-                            category: SPACE_WAKE_ALLOCATION_RATE,
-                            window_ms: 3_600_000,
-                            items: SPACE_WAKE_ALLOCATION_PER_HOUR,
-                            bytes: u64::MAX,
-                        },
-                        now,
-                        0,
-                    )?;
-                    allocation_rate.insert(allocation, allowed);
-                    allowed
-                }
-            };
-            if !allowed {
-                limited = true;
-                continue;
-            }
+            // M7: this grant's own hourly budget goes first, so one waker at
+            // its limit cannot spend the allocation budget of every other
+            // waker. Both counters are taken per entry.
             if !rate::take(
                 tx,
                 Scope::Grant(grant.id),
@@ -336,12 +321,35 @@ impl Store {
                 limited = true;
                 continue;
             }
+            if !rate::take(
+                tx,
+                Scope::Allocation(allocation),
+                rate::Limit {
+                    category: SPACE_WAKE_ALLOCATION_RATE,
+                    window_ms: 3_600_000,
+                    items: SPACE_WAKE_ALLOCATION_PER_HOUR,
+                    bytes: u64::MAX,
+                },
+                now,
+                0,
+            )? {
+                limited = true;
+                continue;
+            }
             let active = match slots.get(&allocation) {
-                Some(active) => active,
+                Some(Some(active)) => active,
+                Some(None) => continue,
                 None => {
-                    let active = self.active_slots(tx, allocation)?;
-                    slots.insert(allocation, active);
-                    slots.get(&allocation).ok_or(StoreError::Integrity)?
+                    let active = match self.active_slots(tx, allocation) {
+                        Ok(active) => Some(active),
+                        Err(error) if !error.is_storage_failure() => None,
+                        Err(error) => return Err(error),
+                    };
+                    let cached = slots.entry(allocation).or_insert(active);
+                    let Some(active) = cached.as_ref() else {
+                        continue;
+                    };
+                    active
                 }
             };
             let Some((_, row)) = active.iter().find(|(id, _)| *id == slot) else {

@@ -1,28 +1,23 @@
-//! Executes one Space wake plan from a running push network: publish the WAKE
-//! grants at each mailbox, seal and send each registration over the Space
-//! session, then store the next state. Only successful registrations advance
-//! their record; a failed one is retried by the next pass.
+//! Executes one Space wake plan from a running push network: write the WAKE
+//! decisions into the account grant ledger so the existing Auth replay
+//! publishes them, seal and send each registration over the Space session,
+//! then store the next state. Only acknowledged registrations advance their
+//! record; a failed one is retried by the next pass.
 
 use super::*;
-use crate::mailbox::{connections::AccountMailboxConnections, resources::store_turn_deadline};
 use crate::push_registration::PushNetwork;
 use crate::scoped_room::ScopedRoomSessionClient;
-use hub_core::{
-    bounded::BoundedVec,
-    codec::CanonicalBytes,
-    mailbox::{grants::GrantUpdate, inbox::GrantResultState, requests::GrantBatch},
-};
-use hub_crypto::{EntropySource, OsEntropy};
+use hub_crypto::OsEntropy;
+use hub_store::mailbox::MailboxError;
+use hub_store::mailbox::control::SpaceWakeGrantRequest;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
-use tokio::time::{Instant, timeout_at};
 
 /// Every way one member-side Space wake pass can end without storing its plan.
 #[derive(Debug, thiserror::Error)]
 pub enum SpaceWakeRunError {
     #[error("space wake needs the running Space presence and a stored push route")]
     NotReady,
-    #[error("space wake could not publish its grants")]
+    #[error("space wake could not record its grants in the account ledger")]
     Grants,
     #[error(transparent)]
     Store(#[from] hub_store::SpaceWakeStoreError),
@@ -78,6 +73,24 @@ impl PushNetwork {
         if state.route == [0; 8] {
             state.route = route;
         }
+        // The permanent grant id is keyed by the account's mailbox secret. The
+        // planner only names wakers and mailboxes; this closure derives the id
+        // the ledger will actually hold.
+        let Some(image) = self
+            .app
+            .store()
+            .mailbox()
+            .current_control_image(account)
+            .map_err(|_| SpaceWakeRunError::NotReady)?
+        else {
+            return Err(SpaceWakeRunError::NotReady);
+        };
+        let secret = hub_crypto::mailbox::MailboxSecret::from_bytes(image.row().mrs.into());
+        let grant_id = |store: StoreId, allocation: AllocationId, endpoint: IrohEndpointId| {
+            secret
+                .space_wake_grant_id(store, allocation, room_id, endpoint, device.device_id())
+                .expect("a bounded wake grant id always derives")
+        };
         let plan = super::plan(
             &state,
             &SpaceWakeInput {
@@ -86,6 +99,7 @@ impl PushNetwork {
                 mailboxes: &mailboxes,
                 settings,
                 wakers: &wakers,
+                grant_id: &grant_id,
                 now_ms,
             },
         );
@@ -97,11 +111,50 @@ impl PushNetwork {
             }
             return Ok(());
         }
-        let grants = grant_targets(&plan, &mailboxes)?;
-        if !grants.is_empty() {
-            self.publish_grants(&grants).await?;
-        }
+        let requests = grant_requests(&plan, &mailboxes)?;
         let mut next = plan.state.clone();
+        let mut grants_changed = false;
+        for request in requests {
+            let prepared = self.app.store().mailbox().prepare_space_wake_grant(
+                &device,
+                account,
+                &SpaceWakeGrantRequest {
+                    store: request.store,
+                    room: room_id,
+                    waker: request.endpoint,
+                    member_device: device.device_id(),
+                    active: request.active,
+                    wakes_per_hour: SPACE_WAKE_GRANT_WAKES_PER_HOUR,
+                    not_after_ms: request.not_after_ms,
+                    renew_before_ms: now_ms
+                        .saturating_add(SPACE_WAKE_GRANT_LIFETIME_MS - SPACE_WAKE_REFRESH_MS),
+                },
+            );
+            match prepared {
+                Ok(prepared) => {
+                    grants_changed |= prepared.changed;
+                    if request.active
+                        && let Some(row) = next.wakers.iter_mut().find(|row| {
+                            row.endpoint == request.endpoint.into_bytes()
+                                && row.allocation == request.allocation
+                        })
+                    {
+                        row.not_after_ms = prepared.not_after_ms;
+                    }
+                }
+                // A revoked row whose grant was already rotated with the MRS
+                // has nothing left to revoke under the current secret.
+                Err(MailboxError::NotFound) if !request.active => {}
+                Err(_) => return Err(SpaceWakeRunError::Grants),
+            }
+        }
+        if grants_changed {
+            // The ledger is written; the existing Auth digest replay publishes
+            // the exact decisions to each store. Never send a grant directly.
+            self.app.signal_mailbox_work(account);
+            self.app
+                .wake_mailbox_receive(account, crate::MailboxPollTrigger::ConfigurationChanged);
+        }
         let mut failed = BTreeSet::new();
         for action in &plan.actions {
             let SpaceWakeAction::Register {
@@ -114,19 +167,25 @@ impl PushNetwork {
             else {
                 continue;
             };
-            let sealed = hub_crypto::space_wake::seal_space_wake_registration(
-                *encryption_key,
-                room_id,
-                registration,
-                &device,
-                &mut OsEntropy,
-            )?;
             if !registration.is_clear() {
                 let _ = sessions
                     .ensure_session_with_device(room_id, *waker_account, *waker_device)
                     .await;
             }
-            if !sessions.send_space_wake(room_id, *endpoint, sealed).await {
+            let acked = self
+                .send_registration(
+                    sessions,
+                    room_id,
+                    *endpoint,
+                    *waker_account,
+                    *waker_device,
+                    *encryption_key,
+                    registration.clone(),
+                    &device,
+                    &mut next,
+                )
+                .await?;
+            if !acked {
                 failed.insert(endpoint.into_bytes());
             }
         }
@@ -159,95 +218,64 @@ impl PushNetwork {
         Ok(())
     }
 
-    async fn publish_grants(
+    /// Sends one registration and awaits the waker's ack, retrying once
+    /// above a stale revision or after a refusal. A stored answer advances
+    /// `next`'s record to the revision the waker holds.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The registration's address, policy and the state row it advances stay explicit."
+    )]
+    async fn send_registration(
         &self,
-        grants: &[(StoreId, CanonicalBytes<GrantUpdate, 219>)],
-    ) -> Result<(), SpaceWakeRunError> {
-        let resources = self
-            .app
-            .mailbox_resources
-            .get(self.account_id)
-            .map_err(|_| SpaceWakeRunError::Grants)?;
-        let mut opportunity = resources
-            .fetch
-            .begin_wait()
-            .await
-            .map_err(|_| SpaceWakeRunError::Grants)?;
-        let catalog = self
-            .app
-            .mailbox_catalog()
-            .map_err(|_| SpaceWakeRunError::Grants)?;
-        let connections = AccountMailboxConnections::with_account_resources(
-            self.account_id,
-            self.app.shared_store(),
-            Arc::clone(&self.device),
-            catalog,
-            &resources,
-            false,
-        );
-        let began = Instant::now();
-        let mut by_store: BTreeMap<StoreId, Vec<CanonicalBytes<GrantUpdate, 219>>> =
-            BTreeMap::new();
-        for (store, update) in grants {
-            by_store.entry(*store).or_default().push(update.clone());
-        }
-        let count = by_store.len();
-        for (index, (store, updates)) in by_store.into_iter().enumerate() {
-            let until = store_turn_deadline(opportunity.deadline(), count.saturating_sub(index))
-                .map_err(|_| SpaceWakeRunError::Grants)?;
-            let result = timeout_at(until, async {
-                let now = super::super::transport::wall_ms()
-                    .saturating_add(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));
-                let connection = connections
-                    .connect_configured_slot(
-                        until,
-                        &mut opportunity,
-                        &self.endpoint,
-                        store,
-                        None,
-                        now,
-                        &mut OsEntropy,
-                    )
-                    .await
-                    .map_err(|_| SpaceWakeRunError::Grants)?;
-                let mut id = [0; 16];
-                OsEntropy
-                    .fill(&mut id)
-                    .map_err(|_| SpaceWakeRunError::Grants)?;
-                let reply = connection
-                    .set_grants(
-                        &mut opportunity,
-                        id,
-                        GrantBatch {
-                            grants: BoundedVec::new(updates)
-                                .map_err(|_| SpaceWakeRunError::Grants)?,
-                            ext: Default::default(),
-                        },
-                    )
-                    .await
-                    .map_err(|_| SpaceWakeRunError::Grants)?;
-                let accepted = !reply.results.is_empty()
-                    && reply.results.as_slice().iter().all(|result| {
-                        result.decode().is_ok_and(|result| {
-                            matches!(
-                                result.state,
-                                GrantResultState::APPLIED | GrantResultState::STALE
-                            )
-                        })
-                    });
-                if accepted {
-                    Ok(())
-                } else {
-                    Err(SpaceWakeRunError::Grants)
+        sessions: &ScopedRoomSessionClient,
+        room_id: RoomId,
+        endpoint: hub_core::ids::IrohEndpointId,
+        waker_account: AccountId,
+        waker_device: DeviceId,
+        encryption_key: hub_core::wire::X25519PublicKey,
+        mut registration: hub_core::space_wake::SpaceWakeRegistration,
+        device: &hub_crypto::DeviceKeyBundle,
+        next: &mut SpaceWakeMemberRecord,
+    ) -> Result<bool, SpaceWakeRunError> {
+        for _ in 0..2 {
+            let sealed = hub_crypto::space_wake::seal_space_wake_registration(
+                encryption_key,
+                room_id,
+                device.device_id(),
+                waker_device,
+                &registration,
+                device,
+                &mut OsEntropy,
+            )?;
+            match sessions
+                .send_space_wake(room_id, endpoint, registration.revision, sealed)
+                .await
+            {
+                Some(crate::scoped_room::SpaceWakeAck::Stored { revision }) => {
+                    registration.revision = revision;
+                    let record = SpaceWakeRegistrationRecord {
+                        endpoint: endpoint.into_bytes(),
+                        account: waker_account,
+                        device: waker_device.into_bytes(),
+                        encryption_key: encryption_key.as_bytes().to_owned(),
+                        revision,
+                        issued_at_ms: registration.issued_at_ms,
+                    };
+                    next.revision = next.revision.max(revision);
+                    upsert_registration(&mut next.registrations, record);
+                    return Ok(true);
                 }
-            })
-            .await;
-            match result {
-                Ok(Ok(())) => {}
-                _ => return Err(SpaceWakeRunError::Grants),
+                Some(crate::scoped_room::SpaceWakeAck::Stale { current }) => {
+                    let revision = next.revision.max(current).saturating_add(1);
+                    next.revision = revision;
+                    registration.revision = revision;
+                    registration.issued_at_ms = crate::push_registration::transport::wall_ms();
+                }
+                Some(crate::scoped_room::SpaceWakeAck::Refused) => {}
+                None => return Ok(false),
             }
         }
-        Ok(())
+        Ok(false)
     }
 }
 
@@ -311,10 +339,20 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
     }
 }
 
-fn grant_targets(
+/// The ledger decisions this plan asks the store to compose, grouped by the
+/// store that holds them.
+struct PlannedGrant {
+    store: StoreId,
+    allocation: AllocationId,
+    endpoint: IrohEndpointId,
+    active: bool,
+    not_after_ms: u64,
+}
+
+fn grant_requests(
     plan: &SpaceWakePlan,
     mailboxes: &[SpaceWakeMailbox],
-) -> Result<Vec<(StoreId, CanonicalBytes<GrantUpdate, 219>)>, SpaceWakeRunError> {
+) -> Result<Vec<PlannedGrant>, SpaceWakeRunError> {
     let stores: BTreeMap<AllocationId, StoreId> = mailboxes
         .iter()
         .map(|mailbox| (mailbox.allocation, mailbox.store))
@@ -322,13 +360,22 @@ fn grant_targets(
     let mut grants = Vec::new();
     for action in &plan.actions {
         if let SpaceWakeAction::Grant {
-            allocation, update, ..
+            allocation,
+            endpoint,
+            active,
+            not_after_ms,
         } = action
         {
             let Some(store) = stores.get(allocation) else {
                 return Err(SpaceWakeRunError::Grants);
             };
-            grants.push((*store, update.clone()));
+            grants.push(PlannedGrant {
+                store: *store,
+                allocation: *allocation,
+                endpoint: *endpoint,
+                active: *active,
+                not_after_ms: *not_after_ms,
+            });
         }
     }
     Ok(grants)

@@ -173,8 +173,8 @@ frame_kinds! {
     65 => ReportExchange { topic, offers, want, ext },
     66 => AuthorityHeads { heads, ext },
     // #170: the member's sealed Space push registration and the waker's answer.
-    67 => WakeRegister { registration },
-    68 => WakeRegistered { room, revision, state },
+    67 => WakeRegister { revision, registration, ext },
+    68 => WakeRegistered { room, revision, state, ext },
 }
 
 #[cfg(test)]
@@ -196,6 +196,7 @@ mod tests {
     #[test]
     fn wake_registration_tags_round_trip() {
         let register = RoomScopedFrameKind::WakeRegister {
+            revision: 5,
             registration: crate::space_wake::SealedSpaceWakeRegistration {
                 version: crate::wire::WireVersion::new(),
                 hpke_enc: [1; 32],
@@ -203,13 +204,23 @@ mod tests {
                 signature: crate::wire::Ed25519Signature::from_bytes([3; 64]),
                 ext: Default::default(),
             },
+            ext: Default::default(),
         };
         let registered = RoomScopedFrameKind::WakeRegistered {
             room: crate::ids::RoomId::from_bytes([4; 32]),
             revision: 5,
             state: crate::space_wake::SpaceWakeRegisteredState::STORED,
+            ext: Default::default(),
         };
-        for kind in [register, registered] {
+        // M6: the open state registry and a zero stored revision are answers
+        // this build must carry, not reject.
+        let unknown = RoomScopedFrameKind::WakeRegistered {
+            room: crate::ids::RoomId::from_bytes([4; 32]),
+            revision: 0,
+            state: crate::space_wake::SpaceWakeRegisteredState::from_code(9).unwrap(),
+            ext: Default::default(),
+        };
+        for kind in [register, registered, unknown] {
             let bytes = postcard::to_allocvec(&kind).unwrap();
             assert_eq!(
                 postcard::from_bytes::<RoomScopedFrameKind>(&bytes).unwrap(),

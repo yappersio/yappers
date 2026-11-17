@@ -342,3 +342,102 @@ fn a_different_local_device_cannot_mutate_grants_and_missing_revocation_is_not_s
             .is_empty()
     );
 }
+
+fn wake_request(active: bool, not_after_ms: u64, renew_before_ms: u64) -> SpaceWakeGrantRequest {
+    SpaceWakeGrantRequest {
+        store: Fixture::stores()[0],
+        room: RoomId::from_bytes([41; 32]),
+        waker: IrohEndpointId::from_bytes([42; 32]),
+        member_device: DeviceId::from_bytes([43; 32]),
+        active,
+        wakes_per_hour: 30,
+        not_after_ms,
+        renew_before_ms,
+    }
+}
+
+fn wake_grant(prepared: &PreparedSpaceWakeGrant) -> WakeGrant {
+    decode_canonical_body(prepared.update.decode().unwrap().payload.as_slice()).unwrap()
+}
+
+/// M1/M2: one exact ledger line, revision floor across a revoke and an
+/// immediate re-activation, and an identical retry after a lost reply never
+/// composes conflicting bytes.
+#[test]
+fn a_wake_grant_keeps_its_ledger_revision_across_revoke_and_a_lost_reply() {
+    let f = fixture();
+    let account = f.local.account();
+    let store = Fixture::stores()[0];
+    let now = 1_800_000_000_000;
+    let prepare = |request: SpaceWakeGrantRequest| {
+        f.store
+            .mailbox()
+            .prepare_space_wake_grant(&f.local.device, account, &request)
+            .unwrap()
+    };
+    let first = prepare(wake_request(true, now + 30 * 86_400_000, now));
+    assert!(first.changed);
+    assert_eq!(first.revision, 1);
+    assert_eq!(wake_grant(&first).state, GrantState::ACTIVE);
+    let id = wake_grant(&first).id;
+    assert_eq!(
+        f.store
+            .mailbox()
+            .own_grant_decision(account, store, GrantKind::WAKE, id)
+            .unwrap()
+            .unwrap()
+            .as_bytes(),
+        first.update.as_bytes()
+    );
+
+    // The same request, a day later: the ledger expiry still satisfies the
+    // renewal floor, so the exact bytes stand and a lost reply cannot conflict.
+    let retry = prepare(wake_request(true, now + 2 * 86_400_000, now + 86_400_000));
+    assert!(!retry.changed);
+    assert_eq!(retry.update.as_bytes(), first.update.as_bytes());
+    assert_eq!(retry.revision, 1);
+
+    let revoked = prepare(wake_request(false, now + 30 * 86_400_000, now));
+    assert!(revoked.changed);
+    assert_eq!(revoked.revision, 2);
+    assert_eq!(wake_grant(&revoked).state, GrantState::REVOKED);
+
+    // A revoked grant returns ACTIVE at a higher revision, never back at 1.
+    let again = prepare(wake_request(true, now + 31 * 86_400_000, now));
+    assert!(again.changed);
+    assert_eq!(again.revision, 3);
+    assert_eq!(wake_grant(&again).state, GrantState::ACTIVE);
+    assert_eq!(wake_grant(&again).id, id);
+
+    // A revoke is idempotent and keeps the exact bytes.
+    let revoked = prepare(wake_request(false, now + 31 * 86_400_000, now));
+    let repeated = prepare(wake_request(false, now + 31 * 86_400_000, now));
+    assert!(!repeated.changed);
+    assert_eq!(repeated.update.as_bytes(), revoked.update.as_bytes());
+}
+
+/// M3/M4: the tag is keyed by the account secret and names the member device,
+/// so two phones of one account never share a grant id.
+#[test]
+fn a_wake_grant_id_is_secret_keyed_and_bound_to_the_member_device() {
+    let f = fixture();
+    let account = f.local.account();
+    let now = 1_800_000_000_000;
+    let one = f
+        .store
+        .mailbox()
+        .prepare_space_wake_grant(
+            &f.local.device,
+            account,
+            &wake_request(true, now + 30 * 86_400_000, now),
+        )
+        .unwrap();
+    let mut other = wake_request(true, now + 30 * 86_400_000, now);
+    other.member_device = DeviceId::from_bytes([44; 32]);
+    let two = f
+        .store
+        .mailbox()
+        .prepare_space_wake_grant(&f.local.device, account, &other)
+        .unwrap();
+    assert_ne!(wake_grant(&one).id, wake_grant(&two).id);
+}

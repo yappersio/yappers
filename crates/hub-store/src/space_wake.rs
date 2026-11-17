@@ -5,8 +5,9 @@
 //! device and its own data directory hold it.
 
 use hub_core::{
-    ids::{AccountId, RoomChannelId, RoomId},
+    ids::{AccountId, DeviceId, RoomChannelId, RoomId},
     mailbox::ids::{AllocationId, GrantId},
+    space_wake::SpaceWakeRegistration,
 };
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 use serde::{Deserialize, Serialize};
@@ -20,6 +21,12 @@ pub const MAX_SPACE_WAKE_MEMBERS: usize = 4 * hub_core::limits::SPACE_DIRECTORY_
 const MAX_ROUTE_ENTRIES: usize = MAX_SPACE_WAKE_MEMBERS;
 /// The largest persistent member record one room may carry.
 pub const MAX_SPACE_WAKE_MEMBER_BYTES: usize = 8 * 1024;
+/// The largest persistent waker-side registration one member device may carry.
+pub const MAX_SPACE_WAKE_REGISTRATION_BYTES: usize =
+    hub_core::space_wake::SPACE_WAKE_REGISTRATION_BODY_BYTES + 2;
+/// A defensive per-room cap on one row per member device: sixteen times the
+/// five-thousand-member design point.
+pub const MAX_SPACE_WAKE_REGISTRATIONS_PER_ROOM: usize = 16_384;
 const MAX_WAKERS: usize = 4;
 const MAX_REGISTRATIONS: usize = 2;
 const MAX_CHANNELS: usize = hub_core::space_wake::SPACE_WAKE_CHANNELS;
@@ -37,7 +44,6 @@ pub struct SpaceWakeWakerRecord {
     pub endpoint: [u8; 32],
     pub allocation: AllocationId,
     pub grant_id: GrantId,
-    pub grant_revision: u32,
     pub not_after_ms: u64,
 }
 
@@ -51,6 +57,15 @@ pub struct SpaceWakeRegistrationRecord {
     pub encryption_key: [u8; 32],
     pub revision: u32,
     pub issued_at_ms: u64,
+}
+
+/// One member device's current registration, as a waker stores it locally.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceWakeWakerRegistration {
+    pub room: RoomId,
+    pub account: AccountId,
+    pub device: DeviceId,
+    pub registration: SpaceWakeRegistration,
 }
 
 /// Everything this device remembers about one Space's push registration.
@@ -102,10 +117,7 @@ impl SpaceWakeMemberRecord {
         wakers.dedup();
         if wakers.len() != self.wakers.len()
             || self.wakers.iter().any(|waker| {
-                waker.endpoint == [0; 32]
-                    || waker.grant_id.is_zero()
-                    || waker.grant_revision == 0
-                    || waker.not_after_ms == 0
+                waker.endpoint == [0; 32] || waker.grant_id.is_zero() || waker.not_after_ms == 0
             })
         {
             return Err(SpaceWakeStoreError::InvalidRecord);
@@ -220,6 +232,185 @@ impl Store {
         Ok(())
     }
 
+    /// Every member device registration this waker holds for `room_id`.
+    pub fn space_wake_registrations(
+        &self,
+        room_id: RoomId,
+    ) -> Result<Vec<SpaceWakeWakerRegistration>, SpaceWakeStoreError> {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::SPACE_WAKE_REGISTRATIONS)?;
+        let prefix = room_id.as_bytes().as_slice();
+        let mut rows = Vec::new();
+        for row in table.range(prefix..)? {
+            let (key, value) = row?;
+            let key = key.value();
+            if !key.starts_with(prefix) {
+                break;
+            }
+            let (account, device) = waker_key_parts(key)?;
+            let registration = decode_registration(value.value())?;
+            rows.push(SpaceWakeWakerRegistration {
+                room: room_id,
+                account,
+                device,
+                registration,
+            });
+            if rows.len() > MAX_SPACE_WAKE_REGISTRATIONS_PER_ROOM {
+                return Err(SpaceWakeStoreError::Corrupt);
+            }
+        }
+        Ok(rows)
+    }
+
+    /// One member device's registration at this waker, if any.
+    pub fn space_wake_registration(
+        &self,
+        room_id: RoomId,
+        account: AccountId,
+        device: DeviceId,
+    ) -> Result<Option<SpaceWakeRegistration>, SpaceWakeStoreError> {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::SPACE_WAKE_REGISTRATIONS)?;
+        table
+            .get(waker_key(room_id, account, device).as_slice())?
+            .map(|value| decode_registration(value.value()))
+            .transpose()
+    }
+
+    /// Stores `registration` for one member device when it is newer than the
+    /// row held, returning the revision the waker now holds. An equal revision
+    /// replaces nothing; a lower one is stale.
+    pub fn set_space_wake_registration(
+        &self,
+        room_id: RoomId,
+        account: AccountId,
+        device: DeviceId,
+        registration: &SpaceWakeRegistration,
+    ) -> Result<u32, SpaceWakeStoreError> {
+        validate_waker_registration(room_id, registration)?;
+        let body =
+            postcard::to_allocvec(registration).map_err(|_| SpaceWakeStoreError::InvalidRecord)?;
+        if body.len() > MAX_SPACE_WAKE_REGISTRATION_BYTES {
+            return Err(SpaceWakeStoreError::QuotaExceeded);
+        }
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::Immediate)?;
+        let held = {
+            let table = write.open_table(schema::SPACE_WAKE_REGISTRATIONS)?;
+            let key = waker_key(room_id, account, device);
+            let existing = table
+                .get(key.as_slice())?
+                .map(|value| decode_registration(value.value()))
+                .transpose()?;
+            existing.map_or(0, |existing| existing.revision)
+        };
+        if held >= registration.revision {
+            return Ok(held);
+        }
+        let mut table = write.open_table(schema::SPACE_WAKE_REGISTRATIONS)?;
+        let key = waker_key(room_id, account, device);
+        if table.get(key.as_slice())?.is_none() {
+            let prefix = room_id.as_bytes().as_slice();
+            let mut count = 0;
+            for row in table.range(prefix..)? {
+                let (key, _) = row?;
+                if !key.value().starts_with(prefix) {
+                    break;
+                }
+                count += 1;
+            }
+            ensure_capacity(count, MAX_SPACE_WAKE_REGISTRATIONS_PER_ROOM)?;
+        }
+        let mut value = Vec::with_capacity(2 + body.len());
+        value.extend_from_slice(&VALUE_VERSION.to_be_bytes());
+        value.extend_from_slice(&body);
+        table.insert(key.as_slice(), value.as_slice())?;
+        drop(table);
+        write.commit()?;
+        Ok(registration.revision)
+    }
+
+    /// Clears one member device's registration when `revision` is newer than
+    /// the row held, returning the revision the waker holds afterwards.
+    pub fn clear_space_wake_registration(
+        &self,
+        room_id: RoomId,
+        account: AccountId,
+        device: DeviceId,
+        revision: u32,
+    ) -> Result<u32, SpaceWakeStoreError> {
+        if revision == 0 {
+            return Err(SpaceWakeStoreError::InvalidRecord);
+        }
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::Immediate)?;
+        let mut table = write.open_table(schema::SPACE_WAKE_REGISTRATIONS)?;
+        let key = waker_key(room_id, account, device);
+        let held = table
+            .get(key.as_slice())?
+            .map(|value| decode_registration(value.value()).map(|row| row.revision))
+            .transpose()?;
+        if let Some(held) = held
+            && held >= revision
+        {
+            return Ok(held);
+        }
+        table.remove(key.as_slice())?;
+        drop(table);
+        write.commit()?;
+        Ok(revision)
+    }
+
+    /// Every room this waker holds a registration for, ascending.
+    pub fn space_wake_registration_rooms(&self) -> Result<Vec<RoomId>, SpaceWakeStoreError> {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::SPACE_WAKE_REGISTRATIONS)?;
+        let mut rooms = Vec::new();
+        let mut previous: Option<RoomId> = None;
+        for row in table.iter()? {
+            let (key, _) = row?;
+            let key = key.value();
+            let Some((room, _)) = key.split_first_chunk::<32>() else {
+                return Err(SpaceWakeStoreError::Corrupt);
+            };
+            let room = RoomId::from_bytes(*room);
+            if previous != Some(room) {
+                previous = Some(room);
+                rooms.push(room);
+            }
+            if rooms.len() > MAX_ROUTE_ENTRIES {
+                return Err(SpaceWakeStoreError::Corrupt);
+            }
+        }
+        Ok(rooms)
+    }
+
+    /// Drops every registration this waker holds for `room_id`.
+    pub fn clear_space_wake_registrations(
+        &self,
+        room_id: RoomId,
+    ) -> Result<(), SpaceWakeStoreError> {
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::Immediate)?;
+        {
+            let mut table = write.open_table(schema::SPACE_WAKE_REGISTRATIONS)?;
+            let prefix = room_id.as_bytes().to_vec();
+            let keys: Vec<Vec<u8>> = table
+                .range(prefix.as_slice()..)?
+                .take_while(|row| {
+                    row.as_ref()
+                        .is_ok_and(|(key, _)| key.value().starts_with(prefix.as_slice()))
+                })
+                .filter_map(|row| row.ok().map(|(key, _)| key.value().to_vec()))
+                .collect();
+            for key in keys {
+                table.remove(key.as_slice())?;
+            }
+        }
+        write.commit()?;
+        Ok(())
+    }
+
     /// This account's stable push route tag, once one is chosen.
     pub fn space_wake_route(
         &self,
@@ -269,6 +460,64 @@ impl Store {
 
 fn member_key(account: AccountId, room_id: RoomId) -> Vec<u8> {
     [account.as_bytes().as_slice(), room_id.as_bytes().as_slice()].concat()
+}
+
+fn waker_key(room_id: RoomId, account: AccountId, device: DeviceId) -> Vec<u8> {
+    [
+        room_id.as_bytes().as_slice(),
+        account.as_bytes().as_slice(),
+        device.as_bytes().as_slice(),
+    ]
+    .concat()
+}
+
+fn waker_key_parts(key: &[u8]) -> Result<(AccountId, DeviceId), SpaceWakeStoreError> {
+    let rest = key.get(32..).ok_or(SpaceWakeStoreError::Corrupt)?;
+    let (account, device) = rest
+        .split_first_chunk::<32>()
+        .ok_or(SpaceWakeStoreError::Corrupt)?;
+    let device: &[u8; 32] = device
+        .try_into()
+        .map_err(|_| SpaceWakeStoreError::Corrupt)?;
+    Ok((
+        AccountId::from_bytes(*account),
+        DeviceId::from_bytes(*device),
+    ))
+}
+
+fn validate_waker_registration(
+    room_id: RoomId,
+    registration: &SpaceWakeRegistration,
+) -> Result<(), SpaceWakeStoreError> {
+    let encoded = hub_core::codec::encode_canonical_body(registration)
+        .map_err(|_| SpaceWakeStoreError::InvalidRecord)?;
+    if encoded.len() > MAX_SPACE_WAKE_REGISTRATION_BYTES
+        || registration.room != room_id
+        || registration.revision == 0
+        || !registration
+            .channels
+            .as_slice()
+            .windows(2)
+            .all(|pair| pair[0].channel < pair[1].channel)
+    {
+        return Err(SpaceWakeStoreError::InvalidRecord);
+    }
+    Ok(())
+}
+
+fn decode_registration(encoded: &[u8]) -> Result<SpaceWakeRegistration, SpaceWakeStoreError> {
+    let (version, body) = encoded
+        .split_first_chunk::<2>()
+        .ok_or(SpaceWakeStoreError::Corrupt)?;
+    if u16::from_be_bytes(*version) != VALUE_VERSION {
+        return Err(SpaceWakeStoreError::Corrupt);
+    }
+    let registration: SpaceWakeRegistration =
+        postcard::from_bytes(body).map_err(|_| SpaceWakeStoreError::Corrupt)?;
+    if registration.revision == 0 {
+        return Err(SpaceWakeStoreError::Corrupt);
+    }
+    Ok(registration)
 }
 
 fn decode_value(encoded: &[u8]) -> Result<SpaceWakeMemberRecord, SpaceWakeStoreError> {
@@ -341,7 +590,6 @@ mod tests {
                 endpoint: [3; 32],
                 allocation: AllocationId::from_bytes([4; 32]),
                 grant_id: GrantId::from_bytes([5; 16]),
-                grant_revision: 1,
                 not_after_ms: 1_900_000_000_000,
             }],
             registrations: vec![SpaceWakeRegistrationRecord {
@@ -390,6 +638,98 @@ mod tests {
         assert_eq!(reopened.space_wake_route(account()).unwrap(), Some([7; 8]));
         reopened.delete_space_wake_member(account(), room).unwrap();
         assert_eq!(reopened.space_wake_member(account(), room).unwrap(), None);
+    }
+
+    fn waker_registration(revision: u32) -> SpaceWakeRegistration {
+        use hub_core::{bounded::BoundedBytes, bounded::BoundedVec, wire::WireVersion};
+        SpaceWakeRegistration {
+            version: WireVersion::new(),
+            room: RoomId::from_bytes([6; 32]),
+            stores: BoundedVec::new(vec![hub_core::space_wake::SpaceWakeStore {
+                mailbox: hub_core::space_wake::SpaceWakeMailboxRoute {
+                    store: hub_core::mailbox::ids::StoreId::from_bytes([10; 16]),
+                    endpoint: [11; 32],
+                    relay_hint: BoundedBytes::new(Vec::new()).unwrap(),
+                },
+                grant_id: GrantId::from_bytes([12; 16]),
+                slot: hub_core::mailbox::ids::SlotId::from_bytes([13; 16]),
+            }])
+            .unwrap(),
+            level: hub_core::space_wake::SpaceWakeLevel::MENTIONS,
+            channels: BoundedVec::new(Vec::new()).unwrap(),
+            revision,
+            issued_at_ms: 1_800_000_000_000,
+            not_after_ms: 1_802_592_000_000,
+            ext: Default::default(),
+        }
+    }
+
+    #[test]
+    fn waker_registrations_follow_the_newest_revision_and_clear() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let room = RoomId::from_bytes([6; 32]);
+        let account = AccountId::from_bytes([7; 32]);
+        let device = DeviceId::from_bytes([8; 32]);
+        assert_eq!(
+            store
+                .space_wake_registration(room, account, device)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .set_space_wake_registration(room, account, device, &waker_registration(2))
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            store
+                .space_wake_registration(room, account, device)
+                .unwrap(),
+            Some(waker_registration(2))
+        );
+        assert_eq!(store.space_wake_registration_rooms().unwrap(), vec![room]);
+        assert_eq!(store.space_wake_registrations(room).unwrap().len(), 1);
+        // A lower revision replaces nothing; an equal one is idempotent.
+        assert_eq!(
+            store
+                .set_space_wake_registration(room, account, device, &waker_registration(1))
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            store
+                .set_space_wake_registration(room, account, device, &waker_registration(2))
+                .unwrap(),
+            2
+        );
+        // A clear at the held revision changes nothing; a newer one removes.
+        assert_eq!(
+            store
+                .clear_space_wake_registration(room, account, device, 2)
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            store
+                .space_wake_registration(room, account, device)
+                .unwrap(),
+            Some(waker_registration(2))
+        );
+        assert_eq!(
+            store
+                .clear_space_wake_registration(room, account, device, 3)
+                .unwrap(),
+            3
+        );
+        assert_eq!(
+            store
+                .space_wake_registration(room, account, device)
+                .unwrap(),
+            None
+        );
+        assert!(store.space_wake_registration_rooms().unwrap().is_empty());
     }
 
     #[test]

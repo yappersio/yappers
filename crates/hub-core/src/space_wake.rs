@@ -18,7 +18,7 @@ use crate::{
     },
     ids::{RoomChannelId, RoomId},
     limits::SMALL_EXTENSION_BYTES,
-    mailbox::ids::{GrantId, SlotId},
+    mailbox::ids::{GrantId, SlotId, StoreId},
     wire::{Ed25519Signature, WireVersion},
 };
 
@@ -26,10 +26,12 @@ use crate::{
 pub const SPACE_WAKE_STORES: usize = 2;
 /// How many channel overrides one member registration carries.
 pub const SPACE_WAKE_CHANNELS: usize = 64;
+/// The largest canonical mailbox route: store, endpoint and relay hint.
+pub const SPACE_WAKE_MAILBOX_ROUTE_BYTES: usize = 16 + 32 + 2 + 256;
 /// The largest canonical registration plaintext.
-pub const SPACE_WAKE_REGISTRATION_BODY_BYTES: usize = 2_319;
+pub const SPACE_WAKE_REGISTRATION_BODY_BYTES: usize = 2_880;
 /// The largest canonical sealed registration envelope, without its signature.
-pub const SPACE_WAKE_ENVELOPE_BODY_BYTES: usize = 2_436;
+pub const SPACE_WAKE_ENVELOPE_BODY_BYTES: usize = 2_997;
 /// The largest complete sealed registration the session frame carries.
 pub const SPACE_WAKE_SEALED_BODY_BYTES: usize = SPACE_WAKE_ENVELOPE_BODY_BYTES + 64;
 
@@ -99,11 +101,33 @@ crate::wire::open_u16_registry!(
 );
 impl crate::codec::ValidateField for SpaceWakeRegisteredState {}
 
-/// One mailbox store the member's wake can be sent to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// How one waker reaches the member's mailbox: its stable service identity,
+/// its current signed transport endpoint, and the relay it published.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceWakeMailboxRoute {
+    pub store: StoreId,
+    pub endpoint: [u8; 32],
+    /// The service's relay hint, kept as its signed bytes.
+    pub relay_hint: BoundedBytes<256>,
+}
+
+impl ValidateField for SpaceWakeMailboxRoute {
+    fn validate_field(&self) -> Result<(), CanonicalWireError> {
+        if self.store.is_zero() || self.endpoint == [0; 32] {
+            return Err(CanonicalWireError::InvalidShape {
+                body_name: "space-wake-mailbox-route-v1",
+                error: CanonicalShapeError::new("zero mailbox route"),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// One mailbox the member's wake can be sent to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpaceWakeStore {
-    /// The opaque registration tag the push echoes back.
-    pub route: [u8; 8],
+    /// How the waker dials that mailbox.
+    pub mailbox: SpaceWakeMailboxRoute,
     /// The WAKE grant installed at that mailbox.
     pub grant_id: GrantId,
     /// The member device's slot at that mailbox.
@@ -112,6 +136,7 @@ pub struct SpaceWakeStore {
 
 impl ValidateField for SpaceWakeStore {
     fn validate_field(&self) -> Result<(), CanonicalWireError> {
+        self.mailbox.validate_field()?;
         if self.grant_id.is_zero() || self.slot.is_zero() {
             return Err(CanonicalWireError::InvalidShape {
                 body_name: "space-wake-store-v1",
@@ -336,12 +361,21 @@ impl CanonicalBody for SealedSpaceWakeRegistration {
 mod tests {
     use super::*;
 
+    fn mailbox_route(seed: u8) -> SpaceWakeMailboxRoute {
+        SpaceWakeMailboxRoute {
+            store: StoreId::from_bytes([seed; 16]),
+            endpoint: [seed.wrapping_add(1); 32],
+            relay_hint: BoundedBytes::new(format!("https://relay{seed}.example.org").into_bytes())
+                .unwrap(),
+        }
+    }
+
     fn registration() -> SpaceWakeRegistration {
         SpaceWakeRegistration {
             version: WireVersion::new(),
             room: RoomId::from_bytes([1; 32]),
             stores: BoundedVec::new(vec![SpaceWakeStore {
-                route: [2; 8],
+                mailbox: mailbox_route(2),
                 grant_id: GrantId::from_bytes([3; 16]),
                 slot: SlotId::from_bytes([4; 16]),
             }])
@@ -395,9 +429,13 @@ mod tests {
         value.stores = BoundedVec::new(
             (0..SPACE_WAKE_STORES)
                 .map(|index| SpaceWakeStore {
-                    route: [index as u8; 8],
-                    grant_id: GrantId::from_bytes([index as u8 + 1; 16]),
-                    slot: SlotId::from_bytes([index as u8 + 2; 16]),
+                    mailbox: SpaceWakeMailboxRoute {
+                        store: StoreId::from_bytes([index as u8 + 1; 16]),
+                        endpoint: [index as u8 + 2; 32],
+                        relay_hint: BoundedBytes::new(vec![b'r'; 256]).unwrap(),
+                    },
+                    grant_id: GrantId::from_bytes([index as u8 + 3; 16]),
+                    slot: SlotId::from_bytes([index as u8 + 4; 16]),
                 })
                 .collect(),
         )
@@ -425,6 +463,22 @@ mod tests {
         assert_eq!(
             crate::codec::decode_canonical_body::<SpaceWakeRegistration>(&bytes).unwrap(),
             value
+        );
+    }
+
+    #[test]
+    fn the_largest_mailbox_route_fits_its_bound() {
+        let route = SpaceWakeMailboxRoute {
+            store: StoreId::from_bytes([1; 16]),
+            endpoint: [2; 32],
+            relay_hint: BoundedBytes::new(vec![b'r'; 256]).unwrap(),
+        };
+        route.validate_field().unwrap();
+        let bytes = postcard::to_allocvec(&route).unwrap();
+        assert!(bytes.len() <= SPACE_WAKE_MAILBOX_ROUTE_BYTES);
+        assert_eq!(
+            postcard::from_bytes::<SpaceWakeMailboxRoute>(&bytes).unwrap(),
+            route
         );
     }
 

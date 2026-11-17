@@ -26,6 +26,18 @@ fn install(
     wakes_per_hour: u16,
     not_after_ms: u64,
 ) {
+    install_with_tag(f, id, revision, state, wakes_per_hour, not_after_ms, TAG);
+}
+
+fn install_with_tag(
+    f: &Fixture,
+    id: GrantId,
+    revision: u32,
+    state: GrantState,
+    wakes_per_hour: u16,
+    not_after_ms: u64,
+    tag: [u8; 32],
+) {
     let grant = WakeGrant {
         id,
         waker_endpoint: WAKER,
@@ -39,7 +51,7 @@ fn install(
         kind: GrantKind::WAKE,
         id,
         payload: BoundedBytes::new(encode_canonical_body(&grant).unwrap()).unwrap(),
-        ext: AllocationBindingExtensions::new(TAG),
+        ext: AllocationBindingExtensions::new(tag),
     };
     let reply = f
         .store
@@ -213,6 +225,126 @@ fn a_revoked_wake_grant_stays_and_returns_active_at_a_higher_revision() {
     let reply = f
         .store
         .space_wake(f.clock, &context(WAKER, 79), &request(&f, &[f.slots[0]]))
+        .unwrap()
+        .into_outcome();
+    assert_eq!(reply.state, PushState::ACCEPTED);
+    f.clock.wall_ms += 3_000;
+    f.clock.monotonic_ms += 3_000;
+    assert_eq!(take(&f).len(), 1);
+}
+
+/// M7: a grant at its own limit spends no allocation token, so another waker
+/// of the same member still wakes within the hour.
+#[test]
+fn a_grant_at_its_own_limit_never_spends_the_allocation_budget() {
+    let mut f = Fixture::new(1);
+    register(&f);
+    let spent = wake_id(&f);
+    install(
+        &f,
+        spent,
+        1,
+        GrantState::ACTIVE,
+        0,
+        f.clock.wall_ms + 60_000,
+    );
+    for index in 0..=SPACE_WAKE_ALLOCATION_PER_HOUR {
+        let reply = f
+            .store
+            .space_wake(f.clock, &context(WAKER, 90), &request(&f, &[f.slots[0]]))
+            .unwrap()
+            .into_outcome();
+        assert_eq!(reply.state, PushState::RATE_LIMITED, "frame {index}");
+    }
+    let other_tag = [89; 32];
+    let other = grant_id(f.allocation, &other_tag).unwrap();
+    install_with_tag(
+        &f,
+        other,
+        1,
+        GrantState::ACTIVE,
+        30,
+        f.clock.wall_ms + 60_000,
+        other_tag,
+    );
+    let reply = f
+        .store
+        .space_wake(
+            f.clock,
+            &context(WAKER, 91),
+            &SpaceWake {
+                entries: BoundedVec::new(vec![(other, f.slots[0])]).unwrap(),
+                ext: Default::default(),
+            },
+        )
+        .unwrap()
+        .into_outcome();
+    assert_eq!(reply.state, PushState::ACCEPTED);
+    f.clock.wall_ms += 3_000;
+    f.clock.monotonic_ms += 3_000;
+    assert_eq!(take(&f).len(), 1);
+}
+
+/// M8: one grant whose allocation is missing skips its entry and leaves the
+/// rest of the frame working.
+#[test]
+fn an_allocation_that_is_not_ready_skips_only_its_entry() {
+    let mut f = Fixture::new(1);
+    register(&f);
+    let good = wake_id(&f);
+    install(
+        &f,
+        good,
+        1,
+        GrantState::ACTIVE,
+        30,
+        f.clock.wall_ms + 60_000,
+    );
+    let missing = GrantId::from_bytes([10; 16]);
+    let grant = WakeGrant {
+        id: missing,
+        waker_endpoint: WAKER,
+        revision: 1,
+        wakes_per_hour: 30,
+        not_after_ms: f.clock.wall_ms + 60_000,
+        state: GrantState::ACTIVE,
+        ext: Default::default(),
+    };
+    let update = GrantUpdate {
+        kind: GrantKind::WAKE,
+        id: missing,
+        payload: BoundedBytes::new(encode_canonical_body(&grant).unwrap()).unwrap(),
+        ext: AllocationBindingExtensions::new([89; 32]),
+    };
+    let stored = StoredGrant {
+        allocation: AllocationId::from_bytes([99; 32]),
+        update: CanonicalBytes::from_value(&update).unwrap(),
+        epoch: 1,
+        ext: Default::default(),
+    };
+    let _ = f
+        .store
+        .write(f.clock, false, |tx, _now| {
+            tables::put(
+                tx,
+                schema::GRANTS,
+                &schema::grant_key(GrantKind::WAKE, missing),
+                &stored,
+            )
+        })
+        .unwrap();
+    let mut entries = vec![(good, f.slots[0]), (missing, f.slots[0])];
+    entries.sort_unstable();
+    let reply = f
+        .store
+        .space_wake(
+            f.clock,
+            &context(WAKER, 92),
+            &SpaceWake {
+                entries: BoundedVec::new(entries).unwrap(),
+                ext: Default::default(),
+            },
+        )
         .unwrap()
         .into_outcome();
     assert_eq!(reply.state, PushState::ACCEPTED);

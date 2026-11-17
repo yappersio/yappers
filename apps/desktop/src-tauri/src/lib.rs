@@ -495,6 +495,8 @@ pub fn run() {
             state::mirror_spaces::scoped_mirror_spaces,
             state::mirror_spaces::scoped_set_mirror_space,
             state::mirror_spaces::scoped_set_mirror_limit,
+            state::space_wake::scoped_set_space_wake_waker,
+            state::space_wake::scoped_space_wake_wakers,
             sync_status_commands::sync_status,
             commands::get_account_sync_diagnostic,
             commands::get_dm_history_sync_status,

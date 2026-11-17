@@ -1,0 +1,332 @@
+//! #170: the waker side against a real two-member Space. A typed mention to
+//! an asleep member reaches that member's mailbox exactly once inside the
+//! coalescing window; an ordinary message in a mentions-only Space reaches
+//! nobody. The fixtures are trimmed copies of `roles_tests.rs`' own, per the
+//! sibling test modules' habit of copying rather than sharing helpers.
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use std::{collections::BTreeSet, sync::Arc};
+
+use hub_core::{
+    bounded::{BoundedBytes, BoundedVec},
+    channel_message_payload::TextRef,
+    channel_object::derive_channel_object_commitment_digest,
+    channel_publication::decode_scoped_channel_publication,
+    ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
+    mailbox::ids::{GrantId, SlotId},
+    room_operation::RoomOperationKind,
+    room_scope::RoomScopeIdBody,
+    room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
+    space_wake::{
+        SpaceWakeLevel, SpaceWakeMailboxRoute, SpaceWakeRegistration, SpaceWakeRegistrationExt,
+        SpaceWakeStore,
+    },
+    wire::WireVersion,
+};
+use hub_crypto::{DeviceKeyBundle, VaultPassword};
+use hub_store::LocalIdentity;
+
+use crate::{
+    HubApp, InitialVaultProtector, UnlockedLocalDevice,
+    scoped_room::{authoring, governance},
+    space_waker::{SpaceWakeDelivery, SpaceWaker},
+};
+
+struct TestAccount {
+    _dir: tempfile::TempDir,
+    app: Arc<HubApp>,
+    identity: LocalIdentity,
+    unlocked: UnlockedLocalDevice,
+}
+
+impl TestAccount {
+    fn create(password: &str) -> Self {
+        let dir = tempfile::tempdir().expect("create test data directory");
+        let app = Arc::new(HubApp::open(Some(dir.path())).expect("open app"));
+        let vault_password = VaultPassword::new(password);
+        let outcome = app
+            .create_account(InitialVaultProtector::Password(&vault_password))
+            .expect("create account");
+        let identity = outcome.account().identity();
+        let unlocked = app
+            .unlock_local_device_password(&vault_password, 1)
+            .expect("unlock device");
+        Self {
+            _dir: dir,
+            app,
+            identity,
+            unlocked,
+        }
+    }
+
+    fn device(&self) -> &DeviceKeyBundle {
+        self.unlocked.signing_device()
+    }
+
+    fn device_id(&self) -> DeviceId {
+        self.device().device_id()
+    }
+
+    fn account_id(&self) -> AccountId {
+        self.identity.account_id()
+    }
+}
+
+fn import_scope(from: &TestAccount, to: &TestAccount, room_id: RoomId, scope: RoomScopeIdBody) {
+    let operations = authoring::fetch_scope_operations(from.app.store(), scope)
+        .expect("read the source scope's operations");
+    let mut objects = Vec::new();
+    for operation in &operations {
+        if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
+            continue;
+        }
+        let publication = decode_scoped_channel_publication(operation).expect("decode publication");
+        let object_id = derive_channel_object_commitment_digest(&publication.commitment)
+            .expect("derive channel object id");
+        if let Some(object) = from
+            .app
+            .store()
+            .room_scoped_object(object_id)
+            .expect("read channel object")
+        {
+            objects.push(object);
+        }
+    }
+    let report = to
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, operations, objects)
+        .expect("import the scope");
+    assert!(report.rejected.is_empty(), "import rejected: {report:?}");
+}
+
+fn import_space(from: &TestAccount, to: &TestAccount, room_id: RoomId) {
+    import_scope(from, to, room_id, authoring::space_scope(room_id));
+}
+
+/// A Space and its `general` channel, owned by `owner`, with `members`
+/// admitted and every scope imported both ways. `roles_tests.rs`' fixture,
+/// trimmed to one channel.
+fn room_with_members(
+    owner: &TestAccount,
+    members: &[&TestAccount],
+    base_ms: u64,
+) -> (RoomId, RoomChannelId) {
+    let owner_rooms = owner.app.scoped_rooms();
+    let room_id = owner_rooms
+        .create_space(owner.device(), "Space", base_ms)
+        .expect("create space")
+        .room_id;
+    let mut everyone: Vec<&TestAccount> = vec![owner];
+    everyone.extend(members.iter().copied());
+    for a in &everyone {
+        for b in &everyone {
+            if a.account_id() != b.account_id() {
+                a.app.scoped_rooms().register_account_authority(
+                    b.app
+                        .scoped_rooms()
+                        .local_account_authority(room_id)
+                        .expect("peer local authority"),
+                );
+            }
+        }
+    }
+    let channel_id = owner_rooms
+        .create_channel(owner.device(), room_id, "general", base_ms + 10)
+        .expect("create channel");
+    let mut step_ms = base_ms + 20;
+    for member in members {
+        let member_rooms = member.app.scoped_rooms();
+        let ticket = owner_rooms
+            .invite(owner.device(), room_id, member.account_id(), step_ms)
+            .expect("invite member");
+        import_space(owner, member, room_id);
+        let request = member_rooms
+            .request_join(member.device(), &ticket, step_ms + 10)
+            .expect("build join request");
+        let acceptance = member_rooms
+            .accept_join(member.device(), &ticket, request, step_ms + 20)
+            .expect("member accepts the invite");
+        let report = owner_rooms
+            .import_operations(room_id, vec![acceptance.clone()], Vec::new())
+            .expect("owner imports the acceptance");
+        assert!(
+            report.admitted.contains(&acceptance.unsigned.operation_id),
+            "{report:?}"
+        );
+        owner_rooms
+            .grant_channel_access(
+                owner.device(),
+                room_id,
+                channel_id,
+                RoomChannelAccessGrantee::Member {
+                    account_id: member.account_id(),
+                    membership_operation_id: acceptance.unsigned.operation_id,
+                },
+                RoomChannelAccessMode::READ_WRITE,
+                step_ms + 30,
+            )
+            .expect("grant channel access");
+        step_ms += 40;
+    }
+    // The channel's keys ride the owner's lane (ADR 0055 plan slice S46a).
+    let owner_lane = {
+        let membership = governance::state(&owner.app, room_id)
+            .expect("read the Space")
+            .channel_lane_basis(channel_id, owner.account_id())
+            .expect("the owner holds channel access");
+        authoring::writer_scope(room_id, channel_id, owner.account_id(), membership)
+    };
+    for member in members {
+        import_space(owner, member, room_id);
+        import_scope(
+            owner,
+            member,
+            room_id,
+            authoring::channel_scope(room_id, channel_id),
+        );
+        import_scope(owner, member, room_id, owner_lane);
+    }
+    (room_id, channel_id)
+}
+
+fn registration(room_id: RoomId) -> SpaceWakeRegistration {
+    SpaceWakeRegistration {
+        version: WireVersion::new(),
+        room: room_id,
+        stores: BoundedVec::new(vec![SpaceWakeStore {
+            mailbox: SpaceWakeMailboxRoute {
+                store: hub_core::mailbox::ids::StoreId::from_bytes([9; 16]),
+                endpoint: [9; 32],
+                relay_hint: BoundedBytes::new(Vec::new()).unwrap(),
+            },
+            grant_id: GrantId::from_bytes([8; 16]),
+            slot: SlotId::from_bytes([7; 16]),
+        }])
+        .unwrap(),
+        level: SpaceWakeLevel::MENTIONS,
+        channels: BoundedVec::new(Vec::new()).unwrap(),
+        revision: 1,
+        issued_at_ms: 1_000,
+        not_after_ms: 1_000_000,
+        ext: SpaceWakeRegistrationExt::default(),
+    }
+}
+
+/// Authors one message, optionally naming `mention`.
+fn send(
+    author: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    text: &str,
+    mention: Option<AccountId>,
+    at_ms: u64,
+) -> RoomOperationId {
+    let scoped = author.app.scoped_rooms();
+    scoped
+        .ensure_writer_lane(author.device(), room_id, channel_id, at_ms)
+        .expect("open the author's writer lane");
+    let refs = mention.map_or_else(Vec::new, |account| {
+        vec![TextRef {
+            start: 0,
+            end: 7,
+            target: hub_core::channel_message_payload::TextRefTarget::Member(account),
+        }]
+    });
+    scoped
+        .author_text(
+            author.device(),
+            room_id,
+            channel_id,
+            text,
+            &refs,
+            None,
+            None,
+            at_ms + 1,
+        )
+        .expect("send a message")
+        .operation_id
+}
+
+#[tokio::test]
+async fn a_mention_wakes_an_asleep_member_once_and_ordinary_messages_do_not() {
+    let owner = TestAccount::create("space-waker-owner");
+    let member = TestAccount::create("space-waker-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_waker_spaces(BTreeSet::from([room_id]));
+    let registration = registration(room_id);
+    owner
+        .app
+        .store()
+        .set_space_wake_registration(
+            room_id,
+            member.account_id(),
+            member.device_id(),
+            &registration,
+        )
+        .unwrap();
+
+    let (delivery, records) = SpaceWakeDelivery::recording();
+    let session = owner.unlocked.duplicate_vault_session().unwrap();
+    let (device, _endpoint) = session.into_parts();
+    let mut waker = SpaceWaker::new(Arc::clone(&owner.app), Arc::new(device), delivery);
+
+    // An ordinary message in a mentions-only Space wakes nobody.
+    let ordinary = send(&owner, room_id, channel_id, "just talking", None, 1_100);
+    waker
+        .wake_message(
+            (room_id, channel_id, ordinary),
+            1_101,
+            11_101,
+            tokio::time::Instant::now(),
+        )
+        .await;
+    assert!(records.lock().unwrap().is_empty());
+
+    // A typed mention wakes the member's own mailbox once.
+    let mention = send(
+        &owner,
+        room_id,
+        channel_id,
+        "@asleep hi",
+        Some(member.account_id()),
+        1_200,
+    );
+    waker
+        .wake_message(
+            (room_id, channel_id, mention),
+            1_201,
+            11_201,
+            tokio::time::Instant::now(),
+        )
+        .await;
+    let delivered = records.lock().unwrap().clone();
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(
+        delivered[0].entries,
+        vec![(GrantId::from_bytes([8; 16]), SlotId::from_bytes([7; 16]))]
+    );
+
+    // A second mention inside the thirty-second window adds no wake.
+    let again = send(
+        &owner,
+        room_id,
+        channel_id,
+        "@asleep again",
+        Some(member.account_id()),
+        1_300,
+    );
+    waker
+        .wake_message(
+            (room_id, channel_id, again),
+            1_301,
+            11_301,
+            tokio::time::Instant::now(),
+        )
+        .await;
+    assert_eq!(records.lock().unwrap().len(), 1);
+}

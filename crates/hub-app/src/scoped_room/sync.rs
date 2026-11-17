@@ -1115,10 +1115,12 @@ enum SessionRequestCommand {
     },
     /// The caller waiting on the member invite of `nonce` gave up.
     CancelMemberInvite { nonce: [u8; 16] },
-    /// #170: send one sealed Space wake registration to this session's peer.
+    /// #170: send one sealed Space wake registration to this session's peer,
+    /// correlated by the member's revision, and await its `WakeRegistered`.
     SpaceWake {
+        revision: u32,
         registration: hub_core::space_wake::SealedSpaceWakeRegistration,
-        reply: oneshot::Sender<bool>,
+        reply: oneshot::Sender<Option<super::space_wake::SpaceWakeAck>>,
     },
 }
 
@@ -1578,21 +1580,23 @@ pub(super) struct SpaceWakeSender {
 impl SpaceWakeSender {
     pub(super) async fn send(
         &self,
+        revision: u32,
         registration: hub_core::space_wake::SealedSpaceWakeRegistration,
-    ) -> bool {
+    ) -> Option<super::space_wake::SpaceWakeAck> {
         let (reply, reply_rx) = oneshot::channel();
         if self
             .commands
             .send(SessionRequestCommand::SpaceWake {
+                revision,
                 registration,
                 reply,
             })
             .await
             .is_err()
         {
-            return false;
+            return None;
         }
-        reply_rx.await.unwrap_or(false)
+        reply_rx.await.ok().flatten()
     }
 }
 
@@ -1675,6 +1679,7 @@ async fn establish_and_drive(
         &app,
         session.room_id,
         session.peer_account_id,
+        (session.peer_device_id, session.peer_device_generation),
         queue,
         send,
         recv,
@@ -1746,6 +1751,7 @@ pub(super) fn spawn_from_established_stream(
             &app,
             room_id,
             peer_account_id,
+            peer_device,
             queue,
             send,
             recv,
@@ -1983,6 +1989,7 @@ async fn run_scoped_sync_loop(
     app: &Arc<HubApp>,
     room_id: RoomId,
     peer_account_id: AccountId,
+    peer_device: (DeviceId, u32),
     queue: WriterQueue,
     send: ScopedSendStream,
     recv: ScopedRecvStream,
@@ -2073,6 +2080,7 @@ async fn run_scoped_sync_loop(
                 app,
                 room_id,
                 peer_account_id,
+                peer_device,
                 &queue,
                 recv,
                 link,
@@ -2126,6 +2134,7 @@ async fn run_scoped_sync_loop_body(
     app: &Arc<HubApp>,
     room_id: RoomId,
     peer_account_id: AccountId,
+    peer_device: (DeviceId, u32),
     queue: &WriterQueue,
     recv: ScopedRecvStream,
     link: &Arc<dyn ScopedLink>,
@@ -2257,6 +2266,12 @@ async fn run_scoped_sync_loop_body(
     // R-FRIEND-1: the one member invite request this session awaits an
     // answer for, if any, dropped with it the same way.
     let mut pending_member_invite: Option<([u8; 16], MemberInviteReply)> = None;
+    // #170: the sealed registration this session awaits `WakeRegistered`
+    // for, by the Space (one session serves one Space).
+    let mut pending_space_wake: BTreeMap<
+        RoomId,
+        oneshot::Sender<Option<super::space_wake::SpaceWakeAck>>,
+    > = BTreeMap::new();
     // ADR 0055 plan slice S27a: this session's own account-authority relay
     // state -- see the module doc's "Account authority relay". A local
     // variable for the same reason `chase_budget`/`pending_permit_requests`
@@ -2299,6 +2314,7 @@ async fn run_scoped_sync_loop_body(
             opening_settled(app, device, room_id, peer_account_id);
         }
         pending_permit_requests.retain(|_, reply| !reply.is_closed());
+        pending_space_wake.retain(|_, reply| !reply.is_closed());
         if pending_member_invite
             .as_ref()
             .is_some_and(|(_, reply)| reply.is_closed())
@@ -2530,6 +2546,7 @@ async fn run_scoped_sync_loop_body(
                     app,
                     room_id,
                     peer_account_id,
+                    peer_device,
                     peer_endpoint_id,
                     queue,
                     frame,
@@ -2538,6 +2555,7 @@ async fn run_scoped_sync_loop_body(
                     device,
                     &mut pending_permit_requests,
                     &mut pending_member_invite,
+                    &mut pending_space_wake,
                     &mut authority_relay,
                     &mut answered_digests,
                     &mut peer,
@@ -2636,6 +2654,7 @@ async fn run_scoped_sync_loop_body(
                     }
                 }
                 Some(SessionRequestCommand::SpaceWake {
+                    revision,
                     registration,
                     reply,
                 }) => {
@@ -2644,9 +2663,17 @@ async fn run_scoped_sync_loop_body(
                     }
                     let frame = RoomScopedFrame {
                         version: WireVersion::new(),
-                        kind: RoomScopedFrameKind::WakeRegister { registration },
+                        kind: RoomScopedFrameKind::WakeRegister {
+                            revision,
+                            registration,
+                            ext: Default::default(),
+                        },
                     };
-                    let _ = reply.send(queue.enqueue_required(frame).unwrap_or(false));
+                    if queue.enqueue_required(frame)? {
+                        pending_space_wake.insert(room_id, reply);
+                    } else {
+                        let _ = reply.send(None);
+                    }
                 }
                 // Every sender this session's handle was ever cloned into
                 // (`ScopedSyncHandle`/`AttachmentPermitRequester`) has been
@@ -2703,6 +2730,7 @@ async fn handle_inbound_frame(
     app: &Arc<HubApp>,
     room_id: RoomId,
     peer_account_id: AccountId,
+    peer_device: (DeviceId, u32),
     peer_endpoint_id: IrohEndpointId,
     queue: &WriterQueue,
     frame: RoomScopedFrame,
@@ -2711,6 +2739,10 @@ async fn handle_inbound_frame(
     device: &Arc<DeviceKeyBundle>,
     pending_permit_requests: &mut HashMap<RoomScopedAttachmentPermitNonce, AttachmentPermitReply>,
     pending_member_invite: &mut Option<([u8; 16], MemberInviteReply)>,
+    pending_space_wake: &mut BTreeMap<
+        RoomId,
+        oneshot::Sender<Option<super::space_wake::SpaceWakeAck>>,
+    >,
     authority_relay: &mut AuthorityRelayState,
     answered_digests: &mut BTreeSet<RoomScopeId>,
     peer: &mut PeerKnowledge,
@@ -3337,20 +3369,57 @@ async fn handle_inbound_frame(
         | RoomScopedFrameKind::JoinAlreadyMember => Err(ScopedSyncError::Protocol(
             "frame kind is not served by the S11b1 sync loop",
         )),
-        // #170: the waker-side storage lands in round 2. Until then this
-        // build answers a Space wake registration exactly as a build that
-        // does not know the kind, so the member keeps no false success.
-        RoomScopedFrameKind::WakeRegister { .. } => {
-            let answer = RoomScopedFrame {
+        // #170: one member device's sealed registration. The waker answers
+        // only after it verified and stored (or refused) it.
+        RoomScopedFrameKind::WakeRegister {
+            revision,
+            registration,
+            ..
+        } => {
+            let answer = app.scoped_rooms().answer_space_wake_register(
+                device,
+                room_id,
+                peer_account_id,
+                peer_device,
+                revision,
+                &registration,
+                crate::push_registration::transport::wall_ms(),
+            );
+            let frame = RoomScopedFrame {
                 version: WireVersion::new(),
-                kind: RoomScopedFrameKind::Unsupported { kind: 67 },
+                kind: RoomScopedFrameKind::WakeRegistered {
+                    room: room_id,
+                    revision: answer.current,
+                    state: answer.state,
+                    ext: Default::default(),
+                },
             };
-            let _queued = queue.enqueue_required(answer)?;
+            let _queued = queue.enqueue_required(frame)?;
             Ok(LoopControl::Continue)
         }
-        // The answer to a registration this build sent; the member side
-        // records what it needs before sending, so an unread answer is harmless.
-        RoomScopedFrameKind::WakeRegistered { .. } => Ok(LoopControl::Continue),
+        // #170: the waker's answer to a registration this session sent.
+        RoomScopedFrameKind::WakeRegistered {
+            room,
+            revision,
+            state,
+            ..
+        } => {
+            if room == room_id
+                && let Some(reply) = pending_space_wake.remove(&room)
+            {
+                let ack = if state == hub_core::space_wake::SpaceWakeRegisteredState::STORED {
+                    Some(super::space_wake::SpaceWakeAck::Stored { revision })
+                } else if state == hub_core::space_wake::SpaceWakeRegisteredState::STALE {
+                    Some(super::space_wake::SpaceWakeAck::Stale { current: revision })
+                } else if state == hub_core::space_wake::SpaceWakeRegisteredState::REFUSED {
+                    Some(super::space_wake::SpaceWakeAck::Refused)
+                } else {
+                    None
+                };
+                let _ = reply.send(ack);
+            }
+            Ok(LoopControl::Continue)
+        }
         // P-FORWARD-COMPAT D6: a frame this build does not know is answered
         // `Unsupported`, as HTTP answers 501, and the session goes on. The
         // reader cannot tell a request from a notice it does not know, so a
@@ -3369,6 +3438,12 @@ async fn handle_inbound_frame(
         RoomScopedFrameKind::Unsupported { kind } => {
             if hub_core::reporting::REPORT_FRAME_TAGS.contains(&kind) {
                 queue.mark_report_unsupported();
+            }
+            if kind == 67 {
+                // M9: the answer is a refusal to store, not a success.
+                for (_, reply) in std::mem::take(pending_space_wake) {
+                    let _ = reply.send(None);
+                }
             }
             if kind == 54
                 && let Some(session) = &peer.history_session

@@ -270,6 +270,8 @@ pub struct AccountNetworkRuntime {
     sibling_wake: crate::sibling_wake::SiblingWakeRuntime,
     /// #170: the member side keeps its WAKE grants and Space registrations current.
     space_wake: crate::push_registration::SpaceWakeMemberRuntime,
+    /// #170: the waker side sends the Space's member wakes from this device.
+    space_waker: crate::space_waker::SpaceWakerRuntime,
     relay_status: Option<RelayStatusPublisher>,
     /// The relay choice every status of this runtime is published with.
     relays: RelayChoice,
@@ -591,9 +593,21 @@ impl AccountNetworkRuntime {
             },
             ScopedRoomSessionClient::clone(&backgrounds.scoped_room_sessions),
         );
+        let space_waker =
+            crate::space_waker::SpaceWakerRuntime::spawn(crate::push_registration::PushNetwork {
+                app: Arc::clone(&app),
+                endpoint: server.endpoint().clone(),
+                device: server.signing_device(),
+                account_id: server.identity().account_id(),
+                poll: backgrounds
+                    .mailbox_poll
+                    .as_ref()
+                    .map(MailboxPollRuntime::push_handle),
+            });
         Ok(Self {
             sibling_wake,
             space_wake,
+            space_waker,
             app,
             mode,
             authority_manifest_id: backgrounds.authority_manifest_id,
@@ -1528,6 +1542,7 @@ impl AccountNetworkRuntime {
             app,
             sibling_wake,
             space_wake,
+            space_waker,
             _message_clock: message_clock,
             route_reconcile,
             delivery_retry,
@@ -1557,6 +1572,7 @@ impl AccountNetworkRuntime {
         // closing the router so a restart cannot race their retained UDP sockets.
         sibling_wake.shutdown().await;
         space_wake.shutdown().await;
+        space_waker.shutdown().await;
         message_clock.shutdown().await;
         drop(route_reconcile);
         let mut first_failed = ChildShutdowns::default();

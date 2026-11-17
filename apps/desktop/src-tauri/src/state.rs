@@ -292,6 +292,7 @@ pub(crate) mod mirror_spaces;
 mod presence_settings;
 mod space_relay_status;
 mod space_relay_trust;
+pub(crate) mod space_wake;
 pub use space_relay_status::ScopedSpaceRelayStatusResponse;
 mod sync_status;
 mod syncing_spaces;
@@ -304,6 +305,7 @@ pub use presence_settings::{
     ContactPresenceResponse, PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse,
 };
 use space_relay_trust::DesktopSpaceRelayTrust;
+use space_wake::DesktopSpaceWakers;
 use sync_uploads::SyncUploads;
 use syncing_spaces::DesktopSyncingSpaces;
 mod profile;
@@ -617,6 +619,8 @@ pub struct DesktopState {
     /// Backups to trusted friends (P-ACCOUNT-BACKUP; see `state/backup_production.rs`).
     backup_production: backup_production::BackupProduction,
     mirror_spaces: DesktopMirrorSpaces,
+    /// #170: the Spaces this device chose to wake, beside the mirrors.
+    space_wake_wakers: DesktopSpaceWakers,
     /// 0.0.1 test #75: the Spaces this device is still fetching (see
     /// `state/syncing_spaces.rs`).
     syncing_spaces: DesktopSyncingSpaces,
@@ -2007,6 +2011,7 @@ impl DesktopState {
         let push_settings =
             DesktopPushSettings::open(app.store().data_dir(), connection_privacy.is_private());
         let mirror_spaces = DesktopMirrorSpaces::open(app.store().data_dir());
+        let space_wake_wakers = DesktopSpaceWakers::open(app.store().data_dir());
         let syncing_spaces = DesktopSyncingSpaces::open(app.store().data_dir());
         let space_relay_trust = DesktopSpaceRelayTrust::open(app.store().data_dir());
         let device_book = DeviceBook::open(
@@ -2121,6 +2126,7 @@ impl DesktopState {
             push_settings,
             backup_production: backup_production::BackupProduction::default(),
             mirror_spaces,
+            space_wake_wakers,
             syncing_spaces,
             sync_uploads: Arc::new(SyncUploads::default()),
             space_relay_trust,
@@ -2132,6 +2138,7 @@ impl DesktopState {
         };
         state.apply_presence_settings();
         state.apply_mirror_spaces();
+        state.apply_space_wake_wakers();
         state.apply_space_relay_trust();
         Ok(state)
     }

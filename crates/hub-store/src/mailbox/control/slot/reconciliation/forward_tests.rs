@@ -82,6 +82,48 @@ fn opaque_decisions_participate_in_the_exact_digest_without_granting_rights() {
 }
 
 #[test]
+fn a_wake_decision_joins_the_exact_digest_like_a_friend_grant() {
+    let f = Fixture::new();
+    install(&f, true, 1);
+    let prepared = prepare(&f).unwrap();
+    let now = 1_800_000_000_000;
+    f.store
+        .mailbox()
+        .prepare_space_wake_grant(
+            &f.local.device,
+            f.local.account(),
+            &crate::mailbox::control::SpaceWakeGrantRequest {
+                store: prepared.store_id(),
+                room: hub_core::ids::RoomId::from_bytes([31; 32]),
+                waker: hub_core::ids::IrohEndpointId::from_bytes([32; 32]),
+                member_device: f.local.device.device_id(),
+                active: true,
+                wakes_per_hour: 30,
+                not_after_ms: now + 30 * 86_400_000,
+                renew_before_ms: now,
+            },
+        )
+        .unwrap();
+    let snapshot = prepared
+        .own_grant_snapshot(&f.store, &f.local.device)
+        .unwrap();
+    let page = f
+        .store
+        .mailbox()
+        .own_grant_page(f.local.account(), prepared.store_id(), None, 64)
+        .unwrap();
+    let complete = StoreGrantState {
+        store_id: prepared.store_id(),
+        updates: BoundedVec::new(page.updates).unwrap(),
+        ext: Default::default(),
+    };
+    assert_eq!(
+        snapshot.digest(),
+        grant_digest(&complete, prepared.allocation()).unwrap()
+    );
+}
+
+#[test]
 fn critical_ledger_metadata_pauses_only_its_store_and_preserves_bytes() {
     let f = Fixture::new();
     install(&f, true, 1);

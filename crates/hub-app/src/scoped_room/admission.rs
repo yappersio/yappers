@@ -3299,6 +3299,19 @@ impl ScopedRoomUseCases {
                     operation.unsigned.id_body.created_at_ms,
                 );
             }
+            // #170: a waker sees every newly admitted live Space message,
+            // whoever wrote it; its due pass decides the typed targets.
+            if let Some(channel) = scope.channel_id
+                && self.app.sibling_wake.space_wake_wanted()
+                && operation.unsigned.id_body.operation_kind == RoomOperationKind::MESSAGE
+                && decode_scoped_channel_publication(operation)
+                    .is_ok_and(|p| p.kind == ChannelPublicationKind::MESSAGE_CREATED)
+            {
+                self.app.sibling_wake.space_wake_admitted(
+                    (room_id, channel, operation.unsigned.operation_id),
+                    operation.unsigned.id_body.created_at_ms,
+                );
+            }
             if let Some(channel_id) = scope.channel_id {
                 channel_ids.insert(channel_id);
                 // B4: a channel's governance changes the Space's channels.

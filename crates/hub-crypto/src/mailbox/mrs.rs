@@ -4,7 +4,7 @@
 use std::fmt;
 
 use hub_core::{
-    ids::AccountId,
+    ids::{AccountId, DeviceId, IrohEndpointId, RoomId},
     mailbox::ids::{AllocationId, GrantId, StoreId},
 };
 use zeroize::Zeroizing;
@@ -78,6 +78,42 @@ impl MailboxSecret {
             &[store.as_bytes(), contact.as_bytes(), &scalar(revision)?],
         )
         .map(MailboxSigningKey::from_seed)
+    }
+
+    /// Stable private tag for one member device's Space wake grant at one store
+    /// and waker. It names no Space publicly and never changes for the device.
+    pub fn space_wake_grant_tag(
+        &self,
+        store: StoreId,
+        room: RoomId,
+        waker: IrohEndpointId,
+        member_device: DeviceId,
+    ) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+        self.expand(
+            "space-wake-grant-id",
+            &[
+                store.as_bytes(),
+                room.as_bytes(),
+                waker.as_bytes(),
+                member_device.as_bytes(),
+            ],
+        )
+    }
+
+    /// Allocation-bound WAKE grant identifier for one member device.
+    pub fn space_wake_grant_id(
+        &self,
+        store: StoreId,
+        allocation: AllocationId,
+        room: RoomId,
+        waker: IrohEndpointId,
+        member_device: DeviceId,
+    ) -> Result<GrantId, CryptoError> {
+        hub_core::mailbox::allocation_binding::grant_id(
+            allocation,
+            &*self.space_wake_grant_tag(store, room, waker, member_device)?,
+        )
+        .map_err(|_| CryptoError::CanonicalTranscriptFailed)
     }
 
     /// Copy identity PRF key for this store and contact.
@@ -173,4 +209,55 @@ pub(super) fn first16(bytes: &[u8]) -> Result<[u8; 16], CryptoError> {
         .get(..16)
         .and_then(|prefix| prefix.try_into().ok())
         .ok_or(CryptoError::InvalidProtocolBody)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn tag(secret: &MailboxSecret, device: DeviceId) -> [u8; 32] {
+        *secret
+            .space_wake_grant_tag(
+                StoreId::from_bytes([1; 16]),
+                RoomId::from_bytes([2; 32]),
+                IrohEndpointId::from_bytes([3; 32]),
+                device,
+            )
+            .unwrap()
+    }
+
+    /// M4: the tag is keyed by the account secret and names the member
+    /// device, so no mailbox operator can test a known Space against it.
+    #[test]
+    fn a_space_wake_tag_is_secret_keyed_and_device_bound() {
+        let first = MailboxSecret::from_bytes(zeroize::Zeroizing::new([7; 32]));
+        let second = MailboxSecret::from_bytes(zeroize::Zeroizing::new([8; 32]));
+        let phone = DeviceId::from_bytes([9; 32]);
+        let other = DeviceId::from_bytes([10; 32]);
+        assert_ne!(tag(&first, phone), tag(&second, phone));
+        assert_ne!(tag(&first, phone), tag(&first, other));
+        assert_eq!(tag(&first, phone), tag(&first, phone));
+        assert_ne!(
+            first
+                .space_wake_grant_id(
+                    StoreId::from_bytes([1; 16]),
+                    AllocationId::from_bytes([4; 32]),
+                    RoomId::from_bytes([2; 32]),
+                    IrohEndpointId::from_bytes([3; 32]),
+                    phone,
+                )
+                .unwrap(),
+            first
+                .space_wake_grant_id(
+                    StoreId::from_bytes([1; 16]),
+                    AllocationId::from_bytes([4; 32]),
+                    RoomId::from_bytes([2; 32]),
+                    IrohEndpointId::from_bytes([3; 32]),
+                    other,
+                )
+                .unwrap()
+        );
+    }
 }

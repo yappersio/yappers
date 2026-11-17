@@ -118,6 +118,16 @@ impl MailboxSession {
         result
     }
 
+    /// #170: one endpoint-authorized Space wake over this connection. Unlike
+    /// the slot operations, it needs no AUTH: the grant names the endpoint.
+    pub async fn space_wake(
+        &self,
+        id: [u8; 16],
+        request: &hub_core::mailbox::requests::SpaceWake,
+    ) -> Result<hub_core::mailbox::replies::PushWakeReply, ClientError> {
+        self.request(id, FrameKind::SPACE_WAKE, request).await
+    }
+
     pub(super) fn frame<Q: CanonicalBody>(
         &self,
         id: [u8; 16],

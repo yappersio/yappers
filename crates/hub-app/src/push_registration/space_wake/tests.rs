@@ -1,10 +1,11 @@
-//! The member planner keeps two wakers, stable grant ids, seven-day renewal
-//! and a revocation for every waker or Space it stops using.
+//! The member planner keeps two wakers, a stable grant per member device and
+//! a revocation for every waker or Space it stops using. The account ledger
+//! owns the revisions; the planner only names the decision.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use super::*;
-use hub_core::{codec::decode_canonical_body, ids::RoomChannelId};
+use hub_core::ids::RoomChannelId;
 
 const NOW: u64 = 1_800_000_000_000;
 
@@ -18,9 +19,13 @@ fn room() -> RoomId {
 
 fn mailbox(allocation: u8, route: u8) -> SpaceWakeMailbox {
     SpaceWakeMailbox {
-        store: hub_core::mailbox::ids::StoreId::from_bytes([allocation; 16]),
+        store: StoreId::from_bytes([allocation; 16]),
         allocation: AllocationId::from_bytes([allocation; 32]),
-        route: [route; 8],
+        mailbox: SpaceWakeMailboxRoute {
+            store: StoreId::from_bytes([allocation; 16]),
+            endpoint: [allocation; 32],
+            relay_hint: hub_core::bounded::BoundedBytes::new(vec![route; 8]).unwrap(),
+        },
         slot: SlotId::from_bytes([route; 16]),
     }
 }
@@ -63,6 +68,20 @@ fn state() -> SpaceWakeMemberRecord {
     }
 }
 
+/// The test's stand-in for the secret-keyed id: deterministic and device-blind.
+fn grant_id_for(store: StoreId, allocation: AllocationId, endpoint: IrohEndpointId) -> GrantId {
+    let tag = blake3::derive_key(
+        "hub.test-space-wake-grant-id.v1",
+        &[
+            store.as_bytes().as_slice(),
+            allocation.as_bytes().as_slice(),
+            endpoint.as_bytes().as_slice(),
+        ]
+        .concat(),
+    );
+    hub_core::mailbox::allocation_binding::grant_id(allocation, &tag).unwrap()
+}
+
 fn input<'a>(
     mailboxes: &'a [SpaceWakeMailbox],
     wakers: &'a [SpaceWakeWaker],
@@ -75,27 +94,21 @@ fn input<'a>(
         mailboxes,
         settings: settings.clone(),
         wakers,
+        grant_id: &grant_id_for,
         now_ms,
     }
 }
 
-fn grants(plan: &SpaceWakePlan) -> Vec<(AllocationId, IrohEndpointId, WakeGrant)> {
+fn grants(plan: &SpaceWakePlan) -> Vec<(AllocationId, IrohEndpointId, bool, u64)> {
     plan.actions
         .iter()
         .filter_map(|action| match action {
             SpaceWakeAction::Grant {
                 allocation,
                 endpoint,
-                update,
-            } => {
-                let (update, unknown) = update.decode_preserving_unknown().unwrap();
-                assert!(unknown.is_none());
-                Some((
-                    *allocation,
-                    *endpoint,
-                    decode_canonical_body(update.payload.as_slice()).unwrap(),
-                ))
-            }
+                active,
+                not_after_ms,
+            } => Some((*allocation, *endpoint, *active, *not_after_ms)),
             _ => None,
         })
         .collect()
@@ -131,13 +144,15 @@ fn the_first_plan_uses_two_mirrors_first_and_names_both_mailboxes() {
     assert_eq!(plan.state.registrations.len(), 2);
     let grants = grants(&plan);
     assert_eq!(grants.len(), 4);
-    for (allocation, endpoint, grant) in grants {
-        assert_eq!(grant.state, GrantState::ACTIVE);
-        assert_eq!(grant.revision, 1);
-        assert_eq!(grant.wakes_per_hour, 30);
-        assert_eq!(grant.not_after_ms, NOW + SPACE_WAKE_GRANT_LIFETIME_MS);
-        assert_eq!(grant.waker_endpoint, endpoint.into_bytes());
-        assert_eq!(grant.id, space_wake_grant_id(allocation, room(), endpoint));
+    for (_, endpoint, active, not_after) in &grants {
+        assert!(*active);
+        assert_eq!(*not_after, NOW + SPACE_WAKE_GRANT_LIFETIME_MS);
+        assert!(
+            plan.state
+                .wakers
+                .iter()
+                .any(|row| row.endpoint == endpoint.into_bytes())
+        );
     }
     for (endpoint, registration) in registrations(&plan) {
         assert_eq!(registration.room, room());
@@ -165,31 +180,27 @@ fn the_first_plan_uses_two_mirrors_first_and_names_both_mailboxes() {
             registration.not_after_ms,
             NOW + SPACE_WAKE_GRANT_LIFETIME_MS
         );
-        assert!(
-            registration
-                .stores
-                .as_slice()
+        for store in registration.stores.as_slice() {
+            let mailbox = mailboxes
                 .iter()
-                .all(|store| store.grant_id
-                    == space_wake_grant_id(
-                        if store.route == [21; 8] {
-                            mailboxes[0].allocation
-                        } else {
-                            mailboxes[1].allocation
-                        },
-                        room(),
-                        endpoint
-                    ))
-        );
+                .find(|mailbox| mailbox.mailbox.store == store.mailbox.store)
+                .unwrap();
+            assert_eq!(
+                store.grant_id,
+                grant_id_for(mailbox.store, mailbox.allocation, endpoint)
+            );
+            assert_eq!(store.slot, mailbox.slot);
+        }
     }
 }
 
 #[test]
-fn seven_days_renews_the_same_grant_ids_at_higher_revisions() {
+fn seven_days_renews_the_same_grant_at_the_same_id() {
     let mailboxes = [mailbox(1, 21), mailbox(2, 22)];
     let wakers = [waker(2, true), waker(3, true)];
     let settings = settings(false);
     let first = plan(&state(), &input(&mailboxes, &wakers, &settings, NOW));
+    let first_ids: Vec<_> = first.state.wakers.iter().map(|row| row.grant_id).collect();
     let later = plan(
         &first.state,
         &input(
@@ -201,10 +212,11 @@ fn seven_days_renews_the_same_grant_ids_at_higher_revisions() {
     );
     let grants = grants(&later);
     assert_eq!(grants.len(), 4);
-    assert!(grants.iter().all(|(_, _, grant)| grant.revision == 2));
-    assert!(grants.iter().all(|(allocation, endpoint, grant)| {
-        grant.id == space_wake_grant_id(*allocation, room(), *endpoint)
+    assert!(grants.iter().all(|(_, _, active, not_after)| {
+        *active && *not_after == NOW + SPACE_WAKE_REFRESH_MS + 1 + SPACE_WAKE_GRANT_LIFETIME_MS
     }));
+    let later_ids: Vec<_> = later.state.wakers.iter().map(|row| row.grant_id).collect();
+    assert_eq!(first_ids, later_ids);
     let mut revisions: Vec<u32> = registrations(&later)
         .iter()
         .map(|(_, registration)| registration.revision)
@@ -234,10 +246,9 @@ fn a_waker_that_leaves_is_revoked_and_cleared() {
     let later = plan(&first.state, &input(&mailboxes, &still, &settings, NOW + 1));
     let revoked: Vec<_> = grants(&later)
         .into_iter()
-        .filter(|(_, _, grant)| grant.state == GrantState::REVOKED)
+        .filter(|(_, _, active, _)| !*active)
         .collect();
     assert_eq!(revoked.len(), 2);
-    assert!(revoked.iter().all(|(_, _, grant)| grant.revision == 2));
     let cleared = registrations(&later);
     assert_eq!(cleared.len(), 1);
     assert_eq!(cleared[0].0.into_bytes()[0], 3);
@@ -259,8 +270,9 @@ fn disabled_or_removed_membership_revokes_and_clears_everything() {
             input.settings.enabled = false;
         }
         let later = plan(&first.state, &input);
-        assert_eq!(grants(&later).len(), 1);
-        assert_eq!(grants(&later)[0].2.state, GrantState::REVOKED);
+        let grants = grants(&later);
+        assert_eq!(grants.len(), 1);
+        assert!(!grants[0].2);
         assert!(registrations(&later)[0].1.is_clear());
         assert!(later.state.wakers.is_empty());
         assert!(later.state.registrations.is_empty());

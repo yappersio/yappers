@@ -8,17 +8,13 @@
 //! wakers are used, mirrors first, exactly as the design says.
 
 use hub_core::{
-    bounded::{BoundedBytes, BoundedVec},
-    codec::{CanonicalBytes, encode_canonical_body},
+    bounded::BoundedVec,
     ids::{AccountId, DeviceId, IrohEndpointId, RoomId},
-    mailbox::{
-        allocation_binding::{AllocationBindingExtensions, grant_id},
-        grants::{GrantKind, GrantState, GrantUpdate, WakeGrant},
-        ids::{AllocationId, GrantId, SlotId, StoreId},
-    },
+    mailbox::ids::{AllocationId, GrantId, SlotId, StoreId},
     space_wake::{
         SPACE_WAKE_CHANNELS, SPACE_WAKE_STORES, SpaceWakeChannel, SpaceWakeChannelState,
-        SpaceWakeLevel, SpaceWakeRegistration, SpaceWakeRegistrationExt, SpaceWakeStore,
+        SpaceWakeLevel, SpaceWakeMailboxRoute, SpaceWakeRegistration, SpaceWakeRegistrationExt,
+        SpaceWakeStore,
     },
     wire::X25519PublicKey,
 };
@@ -36,15 +32,13 @@ pub const SPACE_WAKE_GRANT_WAKES_PER_HOUR: u16 = 30;
 /// How many wakers one member registration names at most.
 pub const SPACE_WAKE_MAX_WAKERS: usize = 2;
 
-/// The grant-tag domain: one stable tag per room and waker endpoint.
-const GRANT_TAG_CONTEXT: &str = "hub.space-wake-grant-tag.v1";
-
 /// One mailbox store this phone can be woken at.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpaceWakeMailbox {
     pub store: StoreId,
     pub allocation: AllocationId,
-    pub route: [u8; 8],
+    /// How a waker dials this mailbox and which push route names it.
+    pub mailbox: SpaceWakeMailboxRoute,
     pub slot: SlotId,
 }
 
@@ -67,24 +61,30 @@ pub struct SpaceWakeSettings {
 }
 
 /// Everything one plan needs; membership and waker permission are already decided.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct SpaceWakeInput<'a> {
     pub room: RoomId,
     pub membership: bool,
     pub mailboxes: &'a [SpaceWakeMailbox],
     pub settings: SpaceWakeSettings,
     pub wakers: &'a [SpaceWakeWaker],
+    /// The account's secret-keyed grant id for (store, allocation, waker). The
+    /// planner never sees the mailbox secret; the caller derives the id.
+    pub grant_id: &'a dyn Fn(StoreId, AllocationId, IrohEndpointId) -> GrantId,
     pub now_ms: u64,
 }
 
 /// One side effect the caller must carry out before storing the next state.
 #[derive(Clone, PartialEq, Eq)]
 pub enum SpaceWakeAction {
-    /// Publish one exact grant decision at its own mailbox.
+    /// Publish one exact grant decision through the account grant ledger.
     Grant {
         allocation: AllocationId,
         endpoint: IrohEndpointId,
-        update: CanonicalBytes<GrantUpdate, 219>,
+        /// Active, or revoked.
+        active: bool,
+        /// The absolute expiry to ask for; ignored on a revoke.
+        not_after_ms: u64,
     },
     /// Seal and send one registration to its waker.
     Register {
@@ -101,28 +101,6 @@ pub enum SpaceWakeAction {
 pub struct SpaceWakePlan {
     pub state: SpaceWakeMemberRecord,
     pub actions: Vec<SpaceWakeAction>,
-}
-
-/// The stable grant tag for `room_id` and one waker endpoint.
-#[must_use]
-pub fn space_wake_grant_tag(room_id: RoomId, endpoint: IrohEndpointId) -> [u8; 32] {
-    let fields = [
-        room_id.as_bytes().as_slice(),
-        endpoint.as_bytes().as_slice(),
-    ]
-    .concat();
-    blake3::derive_key(GRANT_TAG_CONTEXT, &fields)
-}
-
-/// The stable grant id at `allocation` for `room_id` and one waker endpoint.
-#[must_use]
-pub fn space_wake_grant_id(
-    allocation: AllocationId,
-    room_id: RoomId,
-    endpoint: IrohEndpointId,
-) -> GrantId {
-    grant_id(allocation, &space_wake_grant_tag(room_id, endpoint))
-        .expect("a bounded grant tag always derives")
 }
 
 /// Plans the next grants and registrations for one Space.
@@ -166,18 +144,11 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
                 .iter()
                 .any(|mailbox| mailbox.allocation == waker.allocation)
             {
-                let revision = waker.grant_revision.saturating_add(1);
                 actions.push(SpaceWakeAction::Grant {
                     allocation: waker.allocation,
                     endpoint,
-                    update: grant_update(
-                        input.room,
-                        endpoint,
-                        waker.grant_id,
-                        revision,
-                        GrantState::REVOKED,
-                        input.now_ms,
-                    ),
+                    active: false,
+                    not_after_ms: waker.not_after_ms,
                 });
             }
             next.wakers.retain(|row| {
@@ -218,7 +189,7 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
         let mut refreshed = false;
         let mut earliest_expiry = u64::MAX;
         for mailbox in input.mailboxes {
-            let id = space_wake_grant_id(mailbox.allocation, input.room, waker.endpoint);
+            let id = (input.grant_id)(mailbox.store, mailbox.allocation, waker.endpoint);
             let existing = state.wakers.iter().find(|row| {
                 row.endpoint == waker.endpoint.into_bytes() && row.allocation == mailbox.allocation
             });
@@ -230,19 +201,12 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
                         >= row.not_after_ms
             });
             if due {
-                let revision = existing.map_or(1, |row| row.grant_revision.saturating_add(1));
                 let not_after = input.now_ms.saturating_add(SPACE_WAKE_GRANT_LIFETIME_MS);
                 actions.push(SpaceWakeAction::Grant {
                     allocation: mailbox.allocation,
                     endpoint: waker.endpoint,
-                    update: grant_update(
-                        input.room,
-                        waker.endpoint,
-                        id,
-                        revision,
-                        GrantState::ACTIVE,
-                        not_after,
-                    ),
+                    active: true,
+                    not_after_ms: not_after,
                 });
                 upsert_waker(
                     &mut next.wakers,
@@ -250,7 +214,6 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
                         endpoint: waker.endpoint.into_bytes(),
                         allocation: mailbox.allocation,
                         grant_id: id,
-                        grant_revision: revision,
                         not_after_ms: not_after,
                     },
                 );
@@ -292,7 +255,7 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
             let registration = SpaceWakeRegistration {
                 version: hub_core::wire::WireVersion::new(),
                 room: input.room,
-                stores: registration_stores(input.mailboxes, input.room, waker.endpoint),
+                stores: registration_stores(input, waker.endpoint),
                 level: settings.level,
                 channels: registration_channels(&settings.channels),
                 revision,
@@ -355,45 +318,18 @@ fn normalized_settings(settings: &SpaceWakeSettings) -> SpaceWakeSettings {
     }
 }
 
-fn grant_update(
-    room_id: RoomId,
-    endpoint: IrohEndpointId,
-    id: GrantId,
-    revision: u32,
-    state: GrantState,
-    not_after_ms: u64,
-) -> CanonicalBytes<GrantUpdate, 219> {
-    let grant = WakeGrant {
-        id,
-        waker_endpoint: endpoint.into_bytes(),
-        revision,
-        wakes_per_hour: SPACE_WAKE_GRANT_WAKES_PER_HOUR,
-        not_after_ms,
-        state,
-        ext: Default::default(),
-    };
-    CanonicalBytes::from_value(&GrantUpdate {
-        kind: GrantKind::WAKE,
-        id,
-        payload: BoundedBytes::new(encode_canonical_body(&grant).expect("a WAKE grant fits"))
-            .expect("a WAKE grant fits"),
-        ext: AllocationBindingExtensions::new(space_wake_grant_tag(room_id, endpoint)),
-    })
-    .expect("a WAKE grant update fits")
-}
-
 fn registration_stores(
-    mailboxes: &[SpaceWakeMailbox],
-    room_id: RoomId,
+    input: &SpaceWakeInput<'_>,
     endpoint: IrohEndpointId,
 ) -> BoundedVec<SpaceWakeStore, SPACE_WAKE_STORES> {
     BoundedVec::new(
-        mailboxes
+        input
+            .mailboxes
             .iter()
             .take(SPACE_WAKE_STORES)
             .map(|mailbox| SpaceWakeStore {
-                route: mailbox.route,
-                grant_id: space_wake_grant_id(mailbox.allocation, room_id, endpoint),
+                mailbox: mailbox.mailbox.clone(),
+                grant_id: (input.grant_id)(mailbox.store, mailbox.allocation, endpoint),
                 slot: mailbox.slot,
             })
             .collect(),
