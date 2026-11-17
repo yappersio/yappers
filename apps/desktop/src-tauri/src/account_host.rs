@@ -1609,6 +1609,7 @@ impl AccountHost {
         let state = match self.open_slot(target, resource_dir).await {
             Ok(state) => state,
             Err(failure) => {
+                platform.record_open_failure(failure);
                 self.fail(Some(target.clone()), failure);
                 self.record_failure(target, failure);
                 return;
@@ -1621,6 +1622,7 @@ impl AccountHost {
             && self.duplicate_account(target, account_id)
         {
             let failure = DesktopStartupFailure::AccountDuplicateOnDevice;
+            platform.record_open_failure(failure);
             self.fail(Some(target.clone()), failure);
             self.record_failure(target, failure);
             return;
@@ -1628,6 +1630,7 @@ impl AccountHost {
         let runtime = self.install(target.clone(), state);
         let vault_failure = runtime.state().device_vault_check().await;
         if let Some(failure) = vault_failure {
+            platform.record_open_failure(failure);
             self.fail(Some(target.clone()), failure);
             self.record_failure(target, failure);
             return;
@@ -1648,7 +1651,10 @@ impl AccountHost {
                 platform.privacy_cover(runtime.state());
                 platform.apply_foreground(runtime.state(), self.foreground());
             }
-            Err(failure) => self.fail(Some(old_slot.clone()), failure),
+            Err(failure) => {
+                platform.record_open_failure(failure);
+                self.fail(Some(old_slot.clone()), failure);
+            }
         }
     }
 
@@ -1863,6 +1869,8 @@ pub(crate) struct SwapReport {
 pub(crate) trait SwapPlatform: Send + Sync {
     /// Points the startup record at the directory about to open and clears its old failure.
     fn begin_open(&self, directory: Option<PathBuf>);
+    /// Records the failure of that open for the startup screen's Retry and Start fresh.
+    fn record_open_failure(&self, failure: DesktopStartupFailure);
     fn emit_switching(&self);
     fn reload_page(&self, slot: &SlotId);
     fn start_services(&self, runtime: &Arc<AccountRuntime>);
@@ -1883,6 +1891,12 @@ impl SwapPlatform for AppPlatform<'_> {
     fn begin_open(&self, directory: Option<PathBuf>) {
         if let Some(startup) = self.0.try_state::<DesktopStartup>() {
             startup.begin_open(directory);
+        }
+    }
+
+    fn record_open_failure(&self, failure: DesktopStartupFailure) {
+        if let Some(startup) = self.0.try_state::<DesktopStartup>() {
+            startup.set_failure(Some(failure));
         }
     }
 
@@ -2006,6 +2020,12 @@ mod tests {
         fn begin_open(&self, directory: Option<PathBuf>) {
             if let Some(startup) = &self.startup {
                 startup.begin_open(directory);
+            }
+        }
+
+        fn record_open_failure(&self, failure: DesktopStartupFailure) {
+            if let Some(startup) = &self.startup {
+                startup.set_failure(Some(failure));
             }
         }
 
