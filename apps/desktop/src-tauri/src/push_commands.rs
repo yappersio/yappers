@@ -260,7 +260,6 @@ pub(crate) async fn push_wake(
     app: AppHandle,
     state: Active,
 ) -> Result<PushWakeResponse, CommandError> {
-    let class_code = class;
     let class = match class {
         1 => PushWakeClass::MESSAGE,
         2 => PushWakeClass::CALL,
@@ -268,7 +267,7 @@ pub(crate) async fn push_wake(
     };
     match app
         .state::<crate::account_host::AccountHost>()
-        .route_wake(tag.as_deref(), class_code)
+        .route_wake(tag.as_deref())
     {
         crate::account_host::WakeRoute::Handled => {}
         crate::account_host::WakeRoute::Dropped => {

@@ -172,7 +172,7 @@ pub unsafe extern "C" fn hub_ios_push_event(payload: *const c_char, id: u64) {
                     let route = app
                         .try_state::<crate::account_host::AccountHost>()
                         .map_or(crate::account_host::WakeRoute::ColdNotice, |host| {
-                            host.route_wake(tag.as_deref(), class)
+                            host.route_wake(tag.as_deref())
                         });
                     match route {
                         crate::account_host::WakeRoute::Handled => {

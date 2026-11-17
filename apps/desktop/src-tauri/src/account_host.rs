@@ -1090,7 +1090,7 @@ impl AccountHost {
     /// Sends a wake to the account its tag names. The native bridge decides
     /// what to show: handled, the ordinary cold notice, or the label of an
     /// inactive account.
-    pub(crate) fn route_wake(&self, tag: Option<&str>, _class: u8) -> WakeRoute {
+    pub(crate) fn route_wake(&self, tag: Option<&str>) -> WakeRoute {
         let Some(runtime) = self.current_runtime() else {
             return WakeRoute::ColdNotice;
         };
@@ -1134,7 +1134,7 @@ impl AccountHost {
     /// Records a routed wake's label for the native notice without opening the slot.
     #[cfg(test)]
     pub(crate) fn route_wake_for_test(&self, tag: Option<&str>) -> WakeRoute {
-        self.route_wake(tag, 1)
+        self.route_wake(tag)
     }
 
     /// Whether any other slot still has push on.
