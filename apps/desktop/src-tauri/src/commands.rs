@@ -1121,20 +1121,29 @@ fn spawn_joiner_pairing(
     });
     let task_state = std::sync::Arc::clone(runtime.state());
     let follow_up = std::sync::Arc::clone(runtime);
-    let task = tokio::spawn(async move {
-        let result = match pairing_task.await {
-            Ok(result) => result,
-            Err(_) => Err(JoinerPairingAttemptError::TaskFailed),
-        };
-        if let Some(completion) = task_state.finish_joiner_pairing(attempt_id, result).await {
-            emit_revision(&task_app, completion.revision);
-            if completion.account_ready {
-                crate::spawn_network_start(task_app.clone(), &follow_up);
-            }
+    let (done, task_done) = tokio::sync::oneshot::channel();
+    let stop = std::sync::Arc::new(tokio::sync::Notify::new());
+    let stop_wait = std::sync::Arc::clone(&stop);
+    runtime.spawn("joiner-pairing", async move {
+        tokio::select! {
+            () = stop_wait.notified() => {}
+            () = async {
+                let result = match pairing_task.await {
+                    Ok(result) => result,
+                    Err(_) => Err(JoinerPairingAttemptError::TaskFailed),
+                };
+                if let Some(completion) = task_state.finish_joiner_pairing(attempt_id, result).await {
+                    emit_revision(&task_app, completion.revision);
+                    if completion.account_ready {
+                        crate::spawn_network_start(task_app.clone(), &follow_up);
+                    }
+                }
+            } => {}
         }
+        let _ = done.send(());
     });
-    if let Err(task) = task_registration.send(task) {
-        task.abort();
+    if task_registration.send(task_done).is_err() {
+        stop.notify_one();
     }
     emit_revision(&app, snapshot.revision());
     snapshot
@@ -1346,20 +1355,23 @@ pub async fn show_pairing_code(app: AppHandle, state: Active) -> Result<AppSnaps
         .map_err(CommandError::from)?;
     set_pairing_code_capture(&app, true);
     let task_app = app.clone();
-    let task = tokio::spawn(async move {
-        let state = crate::account_host::required(task_app.app_handle());
-        let result = state
-            .drive_pairing_invitation(handle, session_id, |update| {
+    let invitation_state = std::sync::Arc::clone(state.state());
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    state.runtime().spawn("pairing-invitation", async move {
+        let result = tokio::select! {
+            result = invitation_state.drive_pairing_invitation(handle, session_id, |update| {
                 emit_revision(&task_app, update.revision());
                 if matches!(update, crate::state::PairingInvitationUpdate::Claimed(_)) {
-                    restore_pairing_code_capture(&task_app, &state);
+                    restore_pairing_code_capture(&task_app, &invitation_state);
                 }
-            })
-            .await;
-        restore_pairing_code_capture(&task_app, &state);
-        let _ = result;
+            }) => Some(result),
+            _ = stopped => None,
+        };
+        if result.is_some() {
+            restore_pairing_code_capture(&task_app, &invitation_state);
+        }
     });
-    state.set_pairing_invitation_task(task);
+    state.set_pairing_invitation_task(stop);
     emit_revision(&app, snapshot.revision());
     Ok(snapshot)
 }
@@ -1982,9 +1994,9 @@ pub async fn remove_devices(
         Ok((response, follow_up)) => {
             emit_revision(&app, response.revision());
             let background = app.clone();
-            crate::crash_capture::spawn_logged(async move {
-                let state = crate::account_host::required(background.app_handle());
-                let revision = state.finish_device_removal(follow_up).await;
+            let removal_state = std::sync::Arc::clone(state.state());
+            state.runtime().spawn("device-removal", async move {
+                let revision = removal_state.finish_device_removal(follow_up).await;
                 emit_revision(&background, revision);
             });
             Ok(response)

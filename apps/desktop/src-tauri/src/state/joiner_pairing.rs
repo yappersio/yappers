@@ -13,7 +13,6 @@ use hub_net::{EndpointMode, RelayChoice};
 use hub_store::PairingBootstrapStage;
 use tokio::{
     sync::{Notify, oneshot},
-    task::JoinHandle,
 };
 use zeroize::Zeroizing;
 
@@ -55,13 +54,13 @@ pub(crate) struct StartedJoinerPairing {
     pub attempt_id: u64,
     pub attempt: JoinerPairingAttempt,
     pub cancel: oneshot::Receiver<()>,
-    pub task_registration: oneshot::Sender<JoinHandle<()>>,
+    pub task_registration: oneshot::Sender<oneshot::Receiver<()>>,
     pub snapshot: AppSnapshot,
 }
 
 pub(super) enum JoinerPairingTaskSlot {
-    Pending(oneshot::Receiver<JoinHandle<()>>),
-    Running(JoinHandle<()>),
+    Pending(oneshot::Receiver<oneshot::Receiver<()>>),
+    Running(oneshot::Receiver<()>),
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -258,7 +257,7 @@ pub(crate) struct JoinerPairingCompletion {
 
 type ActivePairingRegistration = (
     oneshot::Receiver<()>,
-    oneshot::Sender<JoinHandle<()>>,
+    oneshot::Sender<oneshot::Receiver<()>>,
     AppSnapshot,
 );
 
@@ -267,7 +266,7 @@ type ActivePairingRegistration = (
 enum PairingStartOutcome {
     Committed {
         cancel: oneshot::Receiver<()>,
-        task_registration: oneshot::Sender<JoinHandle<()>>,
+        task_registration: oneshot::Sender<oneshot::Receiver<()>>,
         snapshot: Box<AppSnapshot>,
     },
     /// The reservation was cancelled, shutdown began, the account left the
@@ -437,7 +436,7 @@ impl DesktopState {
 
     /// End an explicitly refreshed, unbound QR before reserving its replacement.
     async fn retire_waiting_pairing(&self) -> Result<bool, DesktopStateError> {
-        let (attempt_id, task) = {
+        let (attempt_id, done) = {
             let _operation = self.operations.write().await;
             if self.shutting_down.load(Ordering::Acquire) {
                 return Err(DesktopStateError::PairingStart);
@@ -458,10 +457,10 @@ impl DesktopState {
                 .lock()
                 .map_err(|_| DesktopStateError::StateUnavailable)?;
             if let Some(JoinerPairingTaskSlot::Pending(receiver)) = &mut *slot {
-                let task = receiver
+                let done = receiver
                     .try_recv()
                     .map_err(|_| DesktopStateError::PairingInProgress)?;
-                *slot = Some(JoinerPairingTaskSlot::Running(task));
+                *slot = Some(JoinerPairingTaskSlot::Running(done));
             }
             if !matches!(*slot, Some(JoinerPairingTaskSlot::Running(_))) {
                 return Err(DesktopStateError::PairingRecovery);
@@ -479,12 +478,12 @@ impl DesktopState {
             if let Some(cancel) = active.cancel.take() {
                 let _ = cancel.send(());
             }
-            let Some(JoinerPairingTaskSlot::Running(task)) = slot.take() else {
+            let Some(JoinerPairingTaskSlot::Running(done)) = slot.take() else {
                 unreachable!()
             };
-            (active.attempt_id, task)
+            (active.attempt_id, done)
         };
-        if task.await.is_err() {
+        if done.await.is_err() {
             self.finish_joiner_pairing(attempt_id, Err(JoinerPairingAttemptError::TaskFailed))
                 .await;
             return Err(DesktopStateError::PairingRecovery);
@@ -672,7 +671,7 @@ impl DesktopState {
             u64,
             JoinerPairingAttempt,
             oneshot::Receiver<()>,
-            oneshot::Sender<JoinHandle<()>>,
+            oneshot::Sender<oneshot::Receiver<()>>,
             AppSnapshot,
         ),
         DesktopStateError,
@@ -1081,13 +1080,13 @@ impl DesktopState {
             .lock()
             .ok()
             .and_then(|mut slot| slot.take());
-        let task = match slot {
+        let done = match slot {
             Some(JoinerPairingTaskSlot::Pending(receiver)) => receiver.await.ok(),
-            Some(JoinerPairingTaskSlot::Running(task)) => Some(task),
+            Some(JoinerPairingTaskSlot::Running(done)) => Some(done),
             None => None,
         };
-        if let Some(task) = task {
-            let _ = task.await;
+        if let Some(done) = done {
+            let _ = done.await;
         }
         drained_cleanly
     }
@@ -1162,10 +1161,14 @@ impl DesktopState {
             .map_err(|_| DesktopStateError::StateUnavailable)?;
         match slot.take() {
             Some(JoinerPairingTaskSlot::Pending(mut receiver)) => match receiver.try_recv() {
-                Ok(task) if task.is_finished() => Ok(()),
-                Ok(task) => {
-                    *slot = Some(JoinerPairingTaskSlot::Running(task));
-                    Err(DesktopStateError::PairingInProgress)
+                Ok(done) => {
+                    let mut done = done;
+                    if task_running(&mut done) {
+                        *slot = Some(JoinerPairingTaskSlot::Running(done));
+                        Err(DesktopStateError::PairingInProgress)
+                    } else {
+                        Ok(())
+                    }
                 }
                 Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
                     *slot = Some(JoinerPairingTaskSlot::Pending(receiver));
@@ -1173,11 +1176,16 @@ impl DesktopState {
                 }
                 Err(tokio::sync::oneshot::error::TryRecvError::Closed) => Ok(()),
             },
-            Some(JoinerPairingTaskSlot::Running(task)) if !task.is_finished() => {
-                *slot = Some(JoinerPairingTaskSlot::Running(task));
-                Err(DesktopStateError::PairingInProgress)
+            Some(JoinerPairingTaskSlot::Running(done)) => {
+                let mut done = done;
+                if task_running(&mut done) {
+                    *slot = Some(JoinerPairingTaskSlot::Running(done));
+                    Err(DesktopStateError::PairingInProgress)
+                } else {
+                    Ok(())
+                }
             }
-            Some(JoinerPairingTaskSlot::Running(_)) | None => Ok(()),
+            None => Ok(()),
         }
     }
 }
@@ -1187,6 +1195,14 @@ impl DesktopState {
 /// `PairingNetworkNotReady`, never the generic `PairingStart` (swarm chaos
 /// run 2026-10-14 reported a relay-only joiner's missing home relay as an
 /// invalid pairing code).
+/// Whether the task that owns `done` has not ended yet.
+fn task_running(done: &mut tokio::sync::oneshot::Receiver<()>) -> bool {
+    matches!(
+        done.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    )
+}
+
 fn pairing_start_error(error: &DevicePairingError) -> DesktopStateError {
     match error {
         DevicePairingError::NetworkNotReady => DesktopStateError::PairingNetworkNotReady,

@@ -502,7 +502,7 @@ pub struct DesktopState {
     approver_comparison: Arc<Mutex<Option<ApproverComparison>>>,
     /// #79: the `hubjoin:` code this device shows and the state of its X0 claim.
     pairing_invitation: Mutex<Option<pairing_invitation::ShownPairingInvitation>>,
-    pairing_invitation_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    pairing_invitation_task: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     next_pairing_attempt: AtomicU64,
     account_lifecycle: Mutex<AccountLifecycleState>,
     network: AsyncMutex<DesktopNetwork>,
