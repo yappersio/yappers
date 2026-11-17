@@ -984,7 +984,8 @@ fn spawn_startup_open(app: tauri::AppHandle) {
             // only a start whose vault is known good runs the services (Retry starts them later).
             let checked = startup.check_device_vault(&state).await;
             if checked.is_none() {
-                startup.start_services_once(&app);
+                startup.start_app_services_once(&app);
+                runtime.start_services_once(&app);
             }
         } else {
             app.state::<account_host::AccountHost>().fail();
@@ -1073,43 +1074,45 @@ fn register_appimage_deep_links(app: &tauri::App) {
     }
 }
 
-/// Everything that runs once the desktop state is managed: at setup after a good open, or when the
-/// startup error screen's Retry opened it (`startup_recovery.rs`).
-fn start_services(app: &AppHandle) {
+/// Runs once per process, whichever open turned an account ready. Its entries look up the open
+/// account at the moment they act and do nothing when there is none.
+fn start_app_services(app: &AppHandle) {
     heap_trim::start();
     window_lifecycle::spawn_dormancy_watch(app.clone());
     #[cfg(target_os = "ios")]
     ios_push::ready();
     #[cfg(target_os = "ios")]
     ios_callkit::start(app);
-    let runtime = crate::account_host::current_runtime(app)
-        .expect("services start only with an open account");
-    runtime
-        .state()
-        .start_push_registration(app.clone(), &runtime);
-    invalidation::spawn(app.clone(), &runtime);
-    scoped_voice_commands::spawn_events(app.clone(), &runtime);
-    dm_call_commands::spawn_events(app.clone(), &runtime);
-    #[cfg(target_os = "android")]
-    background_notify::spawn(app.clone(), &runtime);
-    relay_commands::spawn_events(app.clone(), &runtime);
-    relay_commands::spawn_last_resort_rebind(app.clone(), &runtime);
-    typing_events::spawn_events(app.clone(), &runtime);
-    state::mirror_spaces::spawn_revocation_events(app.clone(), &runtime);
-    screen_share_commands::spawn_events(app.clone(), &runtime);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     screen_share_commands::install_capture_guard(app);
-    deadhand_commands::install(app, &runtime);
-    spawn_restore_progress(app.clone(), &runtime);
-    spawn_network_start(app.clone(), &runtime);
-    spawn_content_storage_start(app.clone(), &runtime);
-    spawn_content_gc(app.clone(), &runtime);
-    spawn_backup_production(&runtime);
-    spawn_device_cleanup_resume(&runtime);
-    if let Ok(status) = runtime.state().app_lock_status() {
+}
+
+/// Starts every task that serves the open account; [`account_host::AccountRuntime::start_services_once`]
+/// runs it once per runtime.
+fn start_account_services(app: &AppHandle, runtime: &std::sync::Arc<account_host::AccountRuntime>) {
+    let state = runtime.state();
+    state.start_push_registration(app.clone(), runtime);
+    invalidation::spawn(app.clone(), runtime);
+    scoped_voice_commands::spawn_events(app.clone(), runtime);
+    dm_call_commands::spawn_events(app.clone(), runtime);
+    #[cfg(target_os = "android")]
+    background_notify::spawn(app.clone(), runtime);
+    relay_commands::spawn_events(app.clone(), runtime);
+    relay_commands::spawn_last_resort_rebind(app.clone(), runtime);
+    typing_events::spawn_events(app.clone(), runtime);
+    state::mirror_spaces::spawn_revocation_events(app.clone(), runtime);
+    screen_share_commands::spawn_events(app.clone(), runtime);
+    deadhand_commands::install(app, runtime);
+    spawn_restore_progress(app.clone(), runtime);
+    spawn_network_start(app.clone(), runtime);
+    spawn_content_storage_start(app.clone(), runtime);
+    spawn_content_gc(app.clone(), runtime);
+    spawn_backup_production(runtime);
+    spawn_device_cleanup_resume(runtime);
+    if let Ok(status) = state.app_lock_status() {
         mirror_privacy_cover(status.password_set());
     }
-    content_signals::spawn(&runtime);
+    content_signals::spawn(runtime);
 }
 
 /// L5: finishes a removed device's message cleanup a quit or crash left half done.

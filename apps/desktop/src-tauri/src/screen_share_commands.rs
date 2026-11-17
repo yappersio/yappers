@@ -281,7 +281,10 @@ pub(crate) fn spawn_events(
 /// doc), on the platforms whose webview captures.
 #[cfg_attr(target_os = "android", allow(dead_code))]
 pub(crate) fn install_capture_guard(app: &AppHandle) {
-    let gate = crate::account_host::required(app.app_handle()).screen_share_capture_gate();
+    let Some(state) = crate::account_host::current(app.app_handle()) else {
+        return;
+    };
+    let gate = state.screen_share_capture_gate();
     install_platform_guard(app, gate);
 }
 

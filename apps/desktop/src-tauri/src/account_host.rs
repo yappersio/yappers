@@ -5,6 +5,7 @@
 //! this holder without restarting the process.
 
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use hub_core::sync::LockExt;
@@ -31,6 +32,7 @@ enum Phase {
 pub(crate) struct AccountRuntime {
     state: Arc<DesktopState>,
     tasks: Mutex<Vec<(&'static str, tauri::async_runtime::JoinHandle<()>)>>,
+    services_started: AtomicBool,
 }
 
 impl AccountRuntime {
@@ -38,12 +40,20 @@ impl AccountRuntime {
         Self {
             state,
             tasks: Mutex::new(Vec::new()),
+            services_started: AtomicBool::new(false),
         }
     }
 
     /// The account this runtime serves.
     pub(crate) fn state(&self) -> &Arc<DesktopState> {
         &self.state
+    }
+
+    /// Starts this runtime's services once, whichever path installed the account.
+    pub(crate) fn start_services_once(self: &Arc<Self>, app: &AppHandle) {
+        if !self.services_started.swap(true, Ordering::AcqRel) {
+            crate::start_account_services(app, self);
+        }
     }
 
     /// Starts a task of this account and keeps its handle. The only way an account task starts.
