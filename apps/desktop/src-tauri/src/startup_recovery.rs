@@ -112,6 +112,14 @@ impl DesktopStartup {
         *self.data_dir.lock_unpoisoned() = data_dir;
     }
 
+    /// Starts an open of `data_dir`: the failure of the previous open no longer describes
+    /// this one, whether the open runs at startup, on Retry or after a swap.
+    pub(crate) fn begin_open(&self, data_dir: Option<PathBuf>) {
+        self.set_data_dir(data_dir);
+        self.set_failure(None);
+        *self.vault_failure.lock_unpoisoned() = None;
+    }
+
     #[must_use]
     pub(crate) fn data_dir(&self) -> Option<PathBuf> {
         self.data_dir.lock_unpoisoned().clone()
@@ -263,7 +271,7 @@ pub async fn retry_startup_open(app: AppHandle) -> Result<(), StartupCommandErro
             .await
             .map_err(|failure| StartupCommandError::new(failure.code()))?,
     };
-    startup.set_data_dir(host.slot_dir(&slot));
+    startup.begin_open(host.slot_dir(&slot));
     let state = match startup.open().await {
         Ok(state) => state,
         Err(failure) => {
@@ -316,7 +324,7 @@ async fn move_and_restart(app: AppHandle, recover: bool) -> Result<(), StartupCo
     if !allowed {
         return Err(StartupCommandError::new("startup_fresh_start_unavailable"));
     }
-    let data_dir = startup.data_dir.lock_unpoisoned().clone();
+    let data_dir = current_account_dir(&app, &startup);
     if managed {
         return confirm_managed_fresh_start(&app, data_dir).await;
     }
@@ -351,8 +359,16 @@ pub async fn reset_revoked_device(app: AppHandle) -> Result<(), StartupCommandEr
                 _ => "device_reset_unavailable",
             })
         })?;
-    let data_dir = startup.data_dir.lock_unpoisoned().clone();
+    let data_dir = current_account_dir(&app, &startup);
     confirm_managed_fresh_start(&app, data_dir).await
+}
+
+/// The directory a managed Start fresh or revoked reset moves: the slot that is open now.
+/// The startup record is only the fallback for a root-scope failure, before any slot exists.
+fn current_account_dir(app: &AppHandle, startup: &DesktopStartup) -> Option<PathBuf> {
+    app.try_state::<crate::account_host::AccountHost>()
+        .and_then(|host| host.current_slot().and_then(|slot| host.slot_dir(&slot)))
+        .or_else(|| startup.data_dir())
 }
 
 /// The managed Start fresh: the marker it leaves moves the folder at the next start, after the

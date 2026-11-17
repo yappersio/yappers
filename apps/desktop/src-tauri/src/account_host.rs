@@ -1524,6 +1524,7 @@ impl AccountHost {
         platform: &dyn SwapPlatform,
         resource_dir: Option<&Path>,
     ) {
+        platform.begin_open(self.slot_dir(target));
         let state = match self.open_slot(target, resource_dir).await {
             Ok(state) => state,
             Err(failure) => {
@@ -1558,6 +1559,7 @@ impl AccountHost {
     }
 
     async fn reopen_after_registry_failure(&self, old_slot: &SlotId, platform: &dyn SwapPlatform) {
+        platform.begin_open(self.slot_dir(old_slot));
         let resource_dir = platform.resource_dir();
         match self.open_slot(old_slot, resource_dir.as_deref()).await {
             Ok(state) => {
@@ -1776,6 +1778,8 @@ pub(crate) struct SwapReport {
 
 /// The platform edges a swap touches, apart so a host test drives the real sequence.
 pub(crate) trait SwapPlatform: Send + Sync {
+    /// Points the startup record at the directory about to open and clears its old failure.
+    fn begin_open(&self, directory: Option<PathBuf>);
     fn emit_switching(&self);
     fn reload_page(&self, slot: &SlotId);
     fn start_services(&self, runtime: &Arc<AccountRuntime>);
@@ -1793,6 +1797,12 @@ pub(crate) trait SwapPlatform: Send + Sync {
 struct AppPlatform<'a>(&'a AppHandle);
 
 impl SwapPlatform for AppPlatform<'_> {
+    fn begin_open(&self, directory: Option<PathBuf>) {
+        if let Some(startup) = self.0.try_state::<DesktopStartup>() {
+            startup.begin_open(directory);
+        }
+    }
+
     fn emit_switching(&self) {
         let _ = self.0.emit("accounts-phase", "switching");
     }
@@ -1877,6 +1887,7 @@ mod tests {
         restart: AtomicBool,
         ios: bool,
         spawn_probe: bool,
+        startup: Option<Arc<DesktopStartup>>,
     }
 
     impl TestPlatform {
@@ -1886,6 +1897,7 @@ mod tests {
                 restart: AtomicBool::new(false),
                 ios: false,
                 spawn_probe: false,
+                startup: None,
             }
         }
 
@@ -1895,6 +1907,7 @@ mod tests {
                 restart: AtomicBool::new(false),
                 ios: true,
                 spawn_probe: false,
+                startup: None,
             }
         }
 
@@ -1904,6 +1917,12 @@ mod tests {
     }
 
     impl SwapPlatform for TestPlatform {
+        fn begin_open(&self, directory: Option<PathBuf>) {
+            if let Some(startup) = &self.startup {
+                startup.begin_open(directory);
+            }
+        }
+
         fn emit_switching(&self) {
             self.record("switching");
         }
@@ -2509,6 +2528,20 @@ mod tests {
         assert_eq!(fresh.entries().unwrap().len(), 1);
         assert_eq!(fresh.entries().unwrap()[0].slot, opened.as_str());
         assert!(root.path().join("accounts.json").is_file());
+    }
+
+    /// Finding 4: the startup record follows the slot that opened and forgets the old failure,
+    /// so Start fresh and a revoked reset act on the new account, never the previous one.
+    #[test]
+    fn a_swap_points_the_startup_record_at_the_new_slot() {
+        let (_root, host, _a, b) = two_slots();
+        let startup = Arc::new(DesktopStartup::new(None, None));
+        startup.set_failure(Some(DesktopStartupFailure::StoreIo));
+        let mut platform = TestPlatform::new(Arc::new(Mutex::new(Vec::new())));
+        platform.startup = Some(Arc::clone(&startup));
+        swap(&host, &b, &platform);
+        assert_eq!(startup.data_dir(), host.slot_dir(&b));
+        assert_eq!(startup.failure(), None);
     }
 
     /// Finding 2: a slot listing that cannot be read must not abort the whole-device wipe.

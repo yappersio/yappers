@@ -1012,7 +1012,7 @@ fn spawn_startup_open(app: tauri::AppHandle) {
         let now = hub_core::time::unix_now_ms_saturating();
         match host.prepare_startup(now).await {
             Ok(slot) => {
-                startup.set_data_dir(host.slot_dir(&slot));
+                startup.begin_open(host.slot_dir(&slot));
                 match startup.open().await {
                     Ok(state) => host.finish_startup_open(&startup, &slot, state, &app).await,
                     Err(failure) => {
