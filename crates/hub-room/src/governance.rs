@@ -739,6 +739,50 @@ impl GovernanceEvaluator {
         ))
     }
 
+    /// Test-only: whether `node`'s derived clock for `subject` dominates
+    /// `other`'s dot.
+    #[cfg(test)]
+    pub(crate) fn subject_dominates(
+        &self,
+        node: RoomOperationId,
+        subject: &hub_core::room_scoped_governance::SubjectKey,
+        other: RoomOperationId,
+    ) -> Option<bool> {
+        let node = self.graph.get(node)?;
+        let other = self.graph.get(other)?;
+        Some(subject::dominates(
+            &self.graph,
+            node,
+            subject::SubjectId::of(subject),
+            other,
+        ))
+    }
+
+    /// Test-only: a record's derived clock entries for `subject`, ascending.
+    #[cfg(test)]
+    pub(crate) fn subject_clock_entries(
+        &self,
+        operation_id: RoomOperationId,
+        subject: &hub_core::room_scoped_governance::SubjectKey,
+    ) -> Option<Vec<(hub_core::ids::ChainRef, u64)>> {
+        let node = self.graph.get(operation_id)?;
+        self.graph.nodes[node]
+            .clocks
+            .get(&subject::SubjectId::of(subject))
+            .map(|clock| clock.entries().collect())
+    }
+
+    /// Test-only: a record's device chain and sequence.
+    #[cfg(test)]
+    pub(crate) fn chain_and_seq(
+        &self,
+        operation_id: RoomOperationId,
+    ) -> Option<(hub_core::ids::ChainRef, u64)> {
+        let node = self.graph.get(operation_id)?;
+        let record = &self.graph.nodes[node];
+        Some((self.graph.chains[record.chain].chain_ref, record.seq()))
+    }
+
     /// Whether a checkpoint's kept coverage holds the list of checkpoints in
     /// its past (`None` after a stub or a restored boundary).
     #[cfg(test)]

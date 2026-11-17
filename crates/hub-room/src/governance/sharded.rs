@@ -151,6 +151,21 @@ impl<K, V> Sharded<K, V> {
             .count()
     }
 
+    /// Test-only: the bytes this map's own allocations hold, counting each
+    /// shared part once however many maps share it.
+    #[cfg(test)]
+    pub(super) fn estimated_bytes(&self, seen: &mut std::collections::BTreeSet<usize>) -> usize {
+        let mut bytes = self.shards.capacity() * std::mem::size_of::<Option<Arc<BTreeMap<K, V>>>>();
+        for shard in self.shards.iter().flatten() {
+            let pointer = Arc::as_ptr(shard) as *const () as usize;
+            if seen.insert(pointer) {
+                bytes += std::mem::size_of::<BTreeMap<K, V>>()
+                    + shard.len() * (std::mem::size_of::<(K, V)>() + 24);
+            }
+        }
+        bytes
+    }
+
     pub(super) fn values(&self) -> impl Iterator<Item = &V> + '_ {
         self.iter().map(|(_, value)| value)
     }

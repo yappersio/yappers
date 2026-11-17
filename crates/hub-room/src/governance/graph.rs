@@ -1897,6 +1897,9 @@ impl Graph {
                     .sum::<usize>()
         }
         let mut bytes = size_of::<Self>();
+        // A clock's inline entries or wide parts are shared between every
+        // record holding that clock: count each allocation once.
+        let mut clock_allocations = std::collections::BTreeSet::new();
         for record in &self.nodes {
             bytes += size_of::<Node>();
             bytes += record.up.capacity() * size_of::<NodeId>();
@@ -1905,7 +1908,7 @@ impl Graph {
             bytes += record.self_denials_seen.capacity() * size_of::<NodeId>();
             bytes += record.clocks.len() * (size_of::<(SubjectId, subject::DerivedClock)>() + 24);
             for clock in record.clocks.values() {
-                bytes += clock.len() * size_of::<(ChainRef, u64)>();
+                bytes += clock.estimated_bytes(&mut clock_allocations);
             }
             bytes += size_of_val(record.header.writes.as_slice());
             bytes += size_of_val(record.header.reads.as_slice());

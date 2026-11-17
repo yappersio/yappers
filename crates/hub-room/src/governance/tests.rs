@@ -61,7 +61,7 @@ use hub_core::{
     },
     room_scoped_governance::{
         GovernanceHeader, RoomScopedChainRefIdBody, SpaceField, SubjectKey, SubjectRead,
-        SubjectWrite, derive_room_scoped_chain_ref,
+        SubjectWrite, decode_governance_record_body, derive_room_scoped_chain_ref,
     },
     room_scoped_operation::{
         RoomScopedAnchor, RoomScopedOperationIdBody, SignedRoomScopedOperation,
@@ -8426,6 +8426,88 @@ fn verdict_fingerprint(inputs: &[GovernanceInput]) -> String {
     hasher.finalize().to_hex().to_string()
 }
 
+/// A verdict's stable label: its discriminant and, where one applies, its
+/// reason. Pending waits name records, whose ids the label-keyed fingerprint
+/// must not depend on.
+fn verdict_label(verdict: &GovernanceVerdict) -> String {
+    match verdict {
+        GovernanceVerdict::Effective => "effective".to_string(),
+        GovernanceVerdict::NoEffect(reason) => format!("no-effect:{reason:?}"),
+        GovernanceVerdict::Held => "held".to_string(),
+        GovernanceVerdict::Pending(wait) => match wait {
+            GovernanceWait::Missing(ids) => format!("pending:missing:{}", ids.len()),
+            GovernanceWait::Dependency => "pending:dependency".to_string(),
+            GovernanceWait::FutureDated => "pending:future-dated".to_string(),
+            GovernanceWait::Unresolved => "pending:unresolved".to_string(),
+        },
+        GovernanceVerdict::Reject(reason) => format!("reject:{reason:?}"),
+    }
+}
+
+/// The record's stable label: the index of its author among the fixture's
+/// authors in ascending order, its author sequence, and its action kind code.
+/// Unlike an operation id it does not move when the header shape changes.
+fn record_labels(inputs: &[GovernanceInput]) -> BTreeMap<RoomOperationId, (usize, u64, u16)> {
+    let mut authors = BTreeMap::new();
+    for input in inputs {
+        let body = &input.operation.unsigned.id_body;
+        let key = (
+            body.author_account_id,
+            body.author_device_id,
+            body.author_device_generation,
+        );
+        let next = authors.len();
+        authors.entry(key).or_insert(next);
+    }
+    inputs
+        .iter()
+        .map(|input| {
+            let body = &input.operation.unsigned.id_body;
+            let author = authors[&(
+                body.author_account_id,
+                body.author_device_id,
+                body.author_device_generation,
+            )];
+            let kind = decode_governance_record_body(body.operation_body.as_slice())
+                .expect("a governance record")
+                .action
+                .kind
+                .code();
+            (
+                input.operation.unsigned.operation_id,
+                (author, body.author_seq, kind),
+            )
+        })
+        .collect()
+}
+
+/// The label-keyed twin of [`verdict_fingerprint`]: the same verdicts keyed by
+/// who wrote what, not by operation id. It stays equal across a header change
+/// that moves ids but no verdict.
+fn label_verdict_fingerprint(inputs: &[GovernanceInput]) -> String {
+    let evaluator = evaluate(inputs);
+    let labels = record_labels(inputs);
+    let mut rows: Vec<((usize, u64, u16), String)> = evaluator
+        .verdicts()
+        .map(|(id, verdict)| {
+            let label = labels
+                .get(&id)
+                .copied()
+                .unwrap_or_else(|| panic!("no label for {id:?}"));
+            (label, verdict_label(verdict))
+        })
+        .collect();
+    rows.sort();
+    let mut hasher = blake3::Hasher::new();
+    for ((author, seq, kind), verdict) in rows {
+        hasher.update(&(author as u64).to_be_bytes());
+        hasher.update(&seq.to_be_bytes());
+        hasher.update(&kind.to_be_bytes());
+        hasher.update(verdict.as_bytes());
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
 /// Pins the verdicts of the three scale fixtures, so every later commit of
 /// the lane can show it moved none of them. The 60-member and 200-checkpoint
 /// fixtures are cut to 20 members and 80 checkpoints: each still fits the
@@ -8437,25 +8519,30 @@ fn the_scale_fixtures_keep_their_verdicts() {
     let concurrent = concurrent_checkpoints_fixture(80);
     let mut concurrent_inputs = concurrent.before;
     concurrent_inputs.push(GovernanceInput::from_operation(Arc::new(concurrent.above)).unwrap());
-    for (name, inputs, expected) in [
+    for (name, inputs, expected, expected_labels) in [
         (
             "20-member many writers",
             &writers,
             "5565595aa8562c8b76297ea9cbe5611e60e7f90d290be7dec08434ce747c6385",
+            "b22d0611080edd83522b11a55d0bfe8ba0ee7ed67a85bf00453bf2819114c165",
         ),
         (
             "12 checkpoints",
             &chain,
             "4392ff7b17fd7c0bcd3ee30d84fc4eae2a8a78d1847e026b23a78d5e7abc6149",
+            "fd7ec1c1442cd4b1f5f1e4d498e615f884cf3219402b779b28d1168bd0d142e4",
         ),
         (
             "80 concurrent checkpoints",
             &concurrent_inputs,
             "2aa44ae862615a84e14c7b475a5ab172b95cd7e4477d87d6c5cd5b652be58f6e",
+            "791d7366a1a9b72c8312c9799fc3cb9005849b988fdf86d8095b4771668512ab",
         ),
     ] {
         let fingerprint = verdict_fingerprint(inputs);
         assert_eq!(fingerprint, expected, "{name}: {fingerprint}");
+        let labels = label_verdict_fingerprint(inputs);
+        assert_eq!(labels, expected_labels, "{name}: {labels}");
     }
 }
 

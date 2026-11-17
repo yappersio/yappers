@@ -138,6 +138,70 @@ fn t4_an_acceptance_that_had_seen_the_handover_is_late() {
     assert_eq!(evaluator.owner(), Some(MEMBER));
 }
 
+/// T5: the OWNER heads an offer and the acceptance that takes it name decide
+/// nothing. A non-owner's earlier offer leaves the subject's previous OWNER
+/// head without effect; the owner's offer names or omits it, and the
+/// acceptance names or omits the offer's OWNER head. Every combination hands
+/// the Space to MEMBER.
+#[test]
+fn t5_owner_heads_decide_nothing() {
+    fn name_owner_heads(
+        inputs: &mut [GovernanceInput],
+        id: RoomOperationId,
+        supersedes: Vec<RoomOperationId>,
+    ) {
+        let input = inputs
+            .iter_mut()
+            .find(|input| input.operation.unsigned.operation_id == id)
+            .expect("the record");
+        let mut writes = input.header.writes.clone().into_inner();
+        let write = writes
+            .iter_mut()
+            .find(|write| write.subject == SubjectKey::SpaceField(SpaceField::Owner))
+            .expect("an OWNER write");
+        write.supersedes = BoundedVec::new(supersedes).expect("at most eight heads");
+        input.header.writes = BoundedVec::new(writes).expect("the header's writes");
+    }
+
+    let cast = cast();
+    let mut story = Story::new(&cast, 6305, member_bits());
+    let (member, third) = join_both(&mut story);
+    let stray = story.offer(4, THIRD, third, vec![member, third]);
+    let offer = story.offer(0, MEMBER, member, vec![member, third]);
+    let accepted = story.accept_offer(2, offer, vec![offer]);
+    for offer_names_stray in [false, true] {
+        for acceptance_names_offer in [false, true] {
+            let mut inputs = story.inputs();
+            name_owner_heads(
+                &mut inputs,
+                offer,
+                if offer_names_stray {
+                    vec![stray]
+                } else {
+                    Vec::new()
+                },
+            );
+            name_owner_heads(
+                &mut inputs,
+                accepted,
+                if acceptance_names_offer {
+                    vec![offer]
+                } else {
+                    Vec::new()
+                },
+            );
+            let evaluator = evaluate(&inputs);
+            effective(&evaluator, offer);
+            effective(&evaluator, accepted);
+            assert_eq!(
+                evaluator.owner(),
+                Some(MEMBER),
+                "offer names stray={offer_names_stray}, acceptance names offer={acceptance_names_offer}"
+            );
+        }
+    }
+}
+
 /// T6: the owner's two devices offer the Space to MEMBER and THIRD at once;
 /// only MEMBER accepts. MEMBER owns the Space, the other offer has no
 /// effect, and THIRD's acceptance after it had seen MEMBER's is late.

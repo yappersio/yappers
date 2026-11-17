@@ -12,16 +12,17 @@ use hub_core::{
         GOVERNANCE_NAMED_IDS, SUBJECT_WRITE_BYTES,
     },
     room::RoomName,
+    room_join_link::{RoomJoinLinkCreatedAction, RoomJoinLinkRevokedAction},
     room_scoped_control::{
         RoomChannelAccessGrantee, RoomScopedControlAction, RoomSpaceUpdatedAction,
-        decode_room_scoped_control_action,
+        RoomTargetInviteAction, RoomTargetInviteExt, decode_room_scoped_control_action,
     },
     room_scoped_governance::{GovernanceHeader, SpaceField, SubjectKey, SubjectRead, SubjectWrite},
-    wire::WireVersion,
+    wire::{Ed25519PublicKey, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
 
-use super::{MEMBER, NOW_MS, OWNER, Story, member_bits};
+use super::{MEMBER, NOW_MS, OWNER, Story, member_bits, verdict};
 use crate::{
     GovernanceDraft, GovernanceEvaluator, GovernanceInput, GovernanceRejectReason,
     GovernanceVerdict, acceptance_header,
@@ -496,4 +497,373 @@ fn an_acceptance_built_from_the_invite_alone_is_accepted_by_a_full_history_holde
         evaluator.verdict(acceptance),
         Some(&GovernanceVerdict::Effective)
     );
+}
+
+/// W2b item 1: a head that only reads the subject cannot be superseded for
+/// it. The invite reads its unlimited join link without writing it; a
+/// revocation naming the invite as the link's head is `InvalidSupersedes`,
+/// though before this check the invite's read clock answered.
+#[test]
+fn a_head_that_only_reads_the_subject_is_invalid_supersedes() {
+    fn join_link_created(
+        story: &mut Story<'_>,
+        author: usize,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        story.tick();
+        let action = RoomJoinLinkCreatedAction {
+            version: WireVersion::new(),
+            link_key: Ed25519PublicKey::from_bytes(story.builder.nonce()),
+            expires_at_ms: None,
+            max_uses: None,
+            requires_approval: false,
+            ext: Default::default(),
+        };
+        let control = RoomScopedControlAction::join_link_created(&action).unwrap();
+        story.space_record(author, &control, parents)
+    }
+
+    fn invite_through_link(
+        story: &mut Story<'_>,
+        author: usize,
+        target: AccountId,
+        link: RoomOperationId,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        story.tick();
+        let action = RoomTargetInviteAction {
+            version: WireVersion::new(),
+            target_account_id: target,
+            invite_nonce: story.builder.nonce(),
+            expires_at_ms: hub_core::room_scoped_control::default_room_target_invite_expiry(
+                story.builder.clock(),
+            )
+            .unwrap(),
+            ext: RoomTargetInviteExt {
+                link: Some(link),
+                ..RoomTargetInviteExt::default()
+            },
+        };
+        let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
+        story.space_record(author, &control, parents)
+    }
+
+    let cast = vec![owner_device(1)];
+    let mut story = Story::new(&cast, 108, member_bits());
+    let genesis = story.genesis;
+    let link = join_link_created(&mut story, 0, vec![genesis]);
+    let invite = invite_through_link(&mut story, 0, MEMBER, link, vec![link]);
+    story.tick();
+    let revoke = {
+        let action = RoomJoinLinkRevokedAction {
+            version: WireVersion::new(),
+            link_operation_id: link,
+            ext: Default::default(),
+        };
+        let control = RoomScopedControlAction::join_link_revoked(&action).unwrap();
+        story.space_record(0, &control, vec![link, invite])
+    };
+    let mut inputs = story.inputs();
+    let revoke_input = inputs
+        .iter_mut()
+        .find(|input| input.operation.unsigned.operation_id == revoke)
+        .expect("the revocation");
+    let mut writes = revoke_input.header.writes.clone().into_inner();
+    let write = writes
+        .iter_mut()
+        .find(|write| write.subject == SubjectKey::JoinLink(link))
+        .expect("the JOIN_LINK write");
+    write.supersedes = BoundedVec::new(vec![invite]).unwrap();
+    revoke_input.header.writes = BoundedVec::new(writes).unwrap();
+
+    let evaluator = super::evaluate(&inputs);
+    assert_eq!(
+        verdict(&evaluator, revoke),
+        GovernanceVerdict::Reject(GovernanceRejectReason::InvalidSupersedes)
+    );
+}
+
+/// Sets a record's `SPACE_FIELD(NAME)` write to supersede exactly `heads`.
+fn set_name_supersedes(input: &mut GovernanceInput, heads: Vec<RoomOperationId>) {
+    let mut writes = input.header.writes.clone().into_inner();
+    let write = writes
+        .iter_mut()
+        .find(|write| write.subject == SubjectKey::SpaceField(SpaceField::Name))
+        .expect("a NAME write");
+    let mut heads = heads;
+    heads.sort_unstable();
+    write.supersedes = BoundedVec::new(heads).unwrap();
+    input.header.writes = BoundedVec::new(writes).unwrap();
+}
+
+/// W2b item 2: a stub that held `E:6` and a live head listing `E:2` answer
+/// `(E, 4)` as the unpruned peer does. A clock through a stub that lists a
+/// lower sequence falls back to the causal past instead of answering false.
+#[test]
+fn a_stub_and_a_live_head_answer_a_dot_as_the_unpruned_peer_does() {
+    use crate::governance::DerivedClock;
+
+    let cast = super::cast();
+    let mut story = Story::new(&cast, 109, member_bits());
+    let genesis = story.genesis;
+    let mut e = Vec::new();
+    let mut previous = genesis;
+    for index in 0..4 {
+        story.tick();
+        previous = story.space_record(0, &space_name(&format!("E{}", index + 1)), vec![previous]);
+        e.push(previous);
+    }
+    story.tick();
+    let f1 = story.space_record(1, &space_name("F1"), vec![genesis]);
+    story.tick();
+    let f2 = story.space_record(1, &space_name("F2"), vec![f1, e[1]]);
+    story.tick();
+    let e5 = story.space_record(0, &space_name("E5"), vec![e[3]]);
+    story.tick();
+    let e6 = story.space_record(0, &space_name("E6"), vec![e5]);
+    story.tick();
+    let y = story.space_record(0, &space_name("Y"), vec![e6, f2]);
+
+    let mut inputs = story.inputs();
+    for (id, heads) in [
+        (e[0], Vec::new()),
+        (e[1], vec![e[0]]),
+        (e[2], vec![e[1]]),
+        (e[3], vec![e[2]]),
+        (f1, Vec::new()),
+        (f2, vec![f1, e[1]]),
+        (e5, vec![e[3]]),
+        (e6, vec![e5]),
+        (y, vec![e6, f2]),
+    ] {
+        let input = inputs
+            .iter_mut()
+            .find(|input| input.operation.unsigned.operation_id == id)
+            .expect("the story record");
+        set_name_supersedes(input, heads);
+    }
+    let e_chain = super::chain_ref_of(
+        &inputs
+            .iter()
+            .find(|input| input.operation.unsigned.operation_id == e[3])
+            .expect("E4")
+            .operation,
+    );
+    let name = SubjectKey::SpaceField(SpaceField::Name);
+
+    let full = super::evaluate(&inputs);
+    assert_eq!(verdict(&full, y), GovernanceVerdict::Effective);
+    assert!(
+        full.subject_dominates(y, &name, e[3])
+            .expect("both present")
+    );
+
+    let stub = full.stub(e6).expect("E6 is present to prune");
+    let kept = inputs
+        .into_iter()
+        .filter(|input| input.operation.unsigned.operation_id != e6)
+        .collect();
+    let mut pruned = GovernanceEvaluator::new(story.room(), NOW_MS);
+    pruned.seed_stubs(std::collections::BTreeMap::from([(e6, stub)]));
+    pruned.insert(kept);
+    assert_eq!(verdict(&pruned, y), GovernanceVerdict::Effective);
+    assert!(
+        pruned
+            .subject_dominates(y, &name, e[3])
+            .expect("both present"),
+        "the pruned peer must answer the unpruned peer's true"
+    );
+
+    let through_stub =
+        DerivedClock::from_entries(std::collections::BTreeMap::from([(e_chain, 2)]), true);
+    assert_eq!(through_stub.holds(e_chain, 2), Some(true));
+    assert_eq!(
+        through_stub.holds(e_chain, 4),
+        None,
+        "a lower listed sequence must fall back through the stub, not answer false"
+    );
+}
+
+/// W2b item 3: after a prune, later writes join the stub's kept clock like a
+/// live head's, so they neither walk the causal past nor cost more causal
+/// tests than the unpruned peer.
+#[test]
+fn a_pruned_head_costs_later_writes_no_more_than_a_live_one() {
+    const WRITERS: usize = 200;
+    const LATER: usize = 40;
+
+    let mut cast = vec![owner_device(1)];
+    for index in 0..WRITERS as u64 {
+        cast.push(owner_device(1_000 + index));
+    }
+    let mut story = Story::new(&cast, 110, member_bits());
+    let genesis = story.genesis;
+    let genesis_header = {
+        let mut header = header(genesis);
+        header.writes = BoundedVec::new(vec![write(SubjectKey::Space, Vec::new())]).unwrap();
+        header
+    };
+    let mut inputs = vec![GovernanceInput {
+        operation: Arc::new(story.history().first().expect("genesis").clone()),
+        header: genesis_header,
+    }];
+    let mut previous = genesis;
+    for index in 0..WRITERS {
+        let id = story.space_record(
+            index + 1,
+            &space_name(&format!("Name {index}")),
+            vec![previous],
+        );
+        let operation = story
+            .history()
+            .iter()
+            .find(|operation| operation.unsigned.operation_id == id)
+            .expect("the writer")
+            .clone();
+        let mut record = header(genesis);
+        record.writes = BoundedVec::new(vec![write(
+            SubjectKey::SpaceField(SpaceField::Name),
+            if index == 0 {
+                Vec::new()
+            } else {
+                vec![previous]
+            },
+        )])
+        .unwrap();
+        inputs.push(GovernanceInput {
+            operation: Arc::new(operation),
+            header: record,
+        });
+        previous = id;
+    }
+    let pruned_id = previous;
+    let initial_len = inputs.len();
+    for index in 0..LATER {
+        let id = story.space_record(0, &space_name(&format!("Later {index}")), vec![previous]);
+        let operation = story
+            .history()
+            .iter()
+            .find(|operation| operation.unsigned.operation_id == id)
+            .expect("the later write")
+            .clone();
+        let mut record = header(genesis);
+        record.writes = BoundedVec::new(vec![write(
+            SubjectKey::SpaceField(SpaceField::Name),
+            vec![previous],
+        )])
+        .unwrap();
+        inputs.push(GovernanceInput {
+            operation: Arc::new(operation),
+            header: record,
+        });
+        previous = id;
+    }
+    let initial = inputs[..initial_len].to_vec();
+    let later = inputs[initial_len..].to_vec();
+    let last = previous;
+
+    let mut full = super::evaluate(&initial);
+    let stub = full.stub(pruned_id).expect("the last writer is present");
+    let mut pruned = GovernanceEvaluator::new(story.room(), NOW_MS);
+    pruned.seed_stubs(std::collections::BTreeMap::from([(pruned_id, stub)]));
+    pruned.insert(
+        initial
+            .into_iter()
+            .filter(|input| input.operation.unsigned.operation_id != pruned_id)
+            .collect(),
+    );
+
+    let full_before = (
+        full.causal_tests(),
+        full.measurements().causal_fallbacks,
+        full.ancestry_walk_visits(),
+    );
+    full.insert(later.clone());
+    let full_after = (
+        full.causal_tests(),
+        full.measurements().causal_fallbacks,
+        full.ancestry_walk_visits(),
+    );
+    let pruned_before = (
+        pruned.causal_tests(),
+        pruned.measurements().causal_fallbacks,
+        pruned.ancestry_walk_visits(),
+    );
+    pruned.insert(later);
+    let pruned_after = (
+        pruned.causal_tests(),
+        pruned.measurements().causal_fallbacks,
+        pruned.ancestry_walk_visits(),
+    );
+
+    assert_eq!(
+        full_after.0 - full_before.0,
+        pruned_after.0 - pruned_before.0
+    );
+    assert_eq!(full_after.1, full_before.1);
+    assert_eq!(pruned_after.1, pruned_before.1);
+    assert_eq!(full_after.2, full_before.2);
+    assert_eq!(
+        pruned_after.2, pruned_before.2,
+        "no later write walked the causal past through the stub"
+    );
+    assert_eq!(verdict(&full, last), verdict(&pruned, last));
+}
+
+/// W2b item 6: joining two wide heads starts from the largest and copies only
+/// the shards whose entries differ.
+#[test]
+fn joining_two_wide_heads_copies_only_the_differing_shards() {
+    use crate::governance::DerivedClock;
+
+    let chain = |first: u8, last: u8| {
+        let mut bytes = [0_u8; 32];
+        bytes[0] = first;
+        bytes[31] = last;
+        ChainRef::from_bytes(bytes)
+    };
+    let mut left_entries = std::collections::BTreeMap::new();
+    for first in 0..64_u8 {
+        left_entries.insert(chain(first, 0), u64::from(first) + 1);
+    }
+    let mut right_entries = left_entries.clone();
+    // The largest head differs in two shards: one entry of each is missing
+    // and one entry of the first is changed.
+    right_entries.remove(&chain(4, 0));
+    right_entries.remove(&chain(20, 0));
+    let changed = chain(4, 1);
+    right_entries.insert(changed, 1);
+    let extra = chain(200, 0);
+    right_entries.insert(extra, 7);
+    right_entries.insert(chain(201, 0), 8);
+    right_entries.insert(chain(202, 0), 9);
+    let left = DerivedClock::from_entries(left_entries, false);
+    let right = DerivedClock::from_entries(right_entries, false);
+
+    let joined = DerivedClock::join(&[&left, &right], None, false);
+    assert_eq!(joined.len(), 68);
+    assert_eq!(joined.get(&changed), Some(1));
+    assert_eq!(joined.get(&extra), Some(7));
+    assert!(
+        right.differing_shards(&joined) == 2,
+        "the join touched {} of the largest head's shards",
+        right.differing_shards(&joined)
+    );
+}
+
+/// W2b item 7: a checkpoint's derived clock holds its own dot and nothing
+/// else, even though it names the heads it supersedes.
+#[test]
+fn a_checkpoints_derived_clock_holds_only_its_own_dot() {
+    let (inputs, checkpoints) = super::checkpoint_chain_fixture();
+    let evaluator = super::evaluate(&inputs);
+    let subject = hub_core::room_scoped_governance::SubjectKey::SpaceField(SpaceField::Checkpoint);
+    assert!(!checkpoints.is_empty());
+    for id in checkpoints {
+        let entries = evaluator
+            .subject_clock_entries(id, &subject)
+            .expect("a checkpoint clock");
+        let (chain, seq) = evaluator.chain_and_seq(id).expect("a present checkpoint");
+        assert_eq!(entries, vec![(chain, seq)]);
+    }
 }

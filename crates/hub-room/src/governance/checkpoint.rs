@@ -191,6 +191,11 @@ fn stored_stub(graph: &Graph, id: RoomOperationId) -> Option<GovernanceStub> {
         body_bytes: stub.body_bytes,
         created_at_ms: stub.created_at_ms,
         newest_losses: stub.newest_losses.clone(),
+        writes: stub
+            .writes
+            .values()
+            .map(|(subject, clock)| (*subject, clock.clone()))
+            .collect(),
     })
 }
 
