@@ -20,8 +20,7 @@ fn settings_input() -> ShareSettingsInput {
     serde_json::from_value(json!({
         "quality": { "resolution": "p1080", "frameRate": 30 },
         "stream": {
-            "codec": "h264_annexb", "width": 1920, "height": 1080, "fps": 30, "audio": false,
-            "source": "screen"
+            "codec": "h264_annexb", "width": 1920, "height": 1080, "fps": 30, "audio": false
         }
     }))
     .unwrap()
@@ -76,21 +75,18 @@ fn push_one(state: &DesktopState, message: &[u8]) -> Result<PushOutcomeDto, Desk
 }
 
 fn hold_share(state: &DesktopState, generation: u64) {
-    *lock(&state.screen_share.share) = Some(ShareSlot {
-        gate: PushGate::new(generation),
-        track: hub_app::TrackKind::SCREEN,
-        sound: None,
-        #[cfg(target_os = "macos")]
-        native: None,
-    });
+    hold_track(state, hub_app::TrackKind::SCREEN, generation);
+}
+
+fn hold_track(state: &DesktopState, track: hub_app::TrackKind, generation: u64) {
+    lock(&state.screen_share.publish).insert(track, PublishSlot::new(generation));
 }
 
 fn settings_with_sound() -> ShareSettingsInput {
     serde_json::from_value(json!({
         "quality": { "resolution": "p1080", "frameRate": 30 },
         "stream": {
-            "codec": "h264_annexb", "width": 1920, "height": 1080, "fps": 30, "audio": true,
-            "source": "screen"
+            "codec": "h264_annexb", "width": 1920, "height": 1080, "fps": 30, "audio": true
         }
     }))
     .unwrap()
@@ -343,7 +339,11 @@ async fn sound_is_refused_until_the_platform_said_it_captures_it() {
     let sink: SharerSink = Arc::new(|_| true);
     // The first ask starts the platform's probe and answers no.
     assert_eq!(
-        kind_of(state.screen_share_start(settings_with_sound(), sink).await),
+        kind_of(
+            state
+                .screen_share_start(TrackDto::Screen, settings_with_sound(), sink)
+                .await
+        ),
         ScreenShareErrorKind::SoundUnavailable
     );
     assert!(
@@ -353,7 +353,11 @@ async fn sound_is_refused_until_the_platform_said_it_captures_it() {
     // Outside a share, turning sound on reaches hub-app, which is in no
     // call: nothing is captured for nothing.
     assert_eq!(
-        kind_of(state.screen_share_update(settings_with_sound()).await),
+        kind_of(
+            state
+                .screen_share_update(TrackDto::Screen, settings_with_sound())
+                .await
+        ),
         ScreenShareErrorKind::NotInCall
     );
 }
@@ -401,15 +405,23 @@ async fn without_a_call_commands_are_refused_as_not_in_a_call_or_not_watching() 
     let (_directory, state) = open_state();
     let sink: SharerSink = Arc::new(|_| true);
     assert_eq!(
-        kind_of(state.screen_share_start(settings_input(), sink).await),
+        kind_of(
+            state
+                .screen_share_start(TrackDto::Screen, settings_input(), sink)
+                .await
+        ),
         ScreenShareErrorKind::NotInCall
     );
     assert_eq!(
-        kind_of(state.screen_share_update(settings_input()).await),
+        kind_of(
+            state
+                .screen_share_update(TrackDto::Screen, settings_input())
+                .await
+        ),
         ScreenShareErrorKind::NotInCall
     );
     assert_eq!(
-        kind_of(state.screen_share_stop().await),
+        kind_of(state.screen_share_stop(TrackDto::Screen).await),
         ScreenShareErrorKind::NotInCall
     );
     let viewer_sink: ViewerSink = Arc::new(|_| true);
@@ -426,7 +438,7 @@ async fn without_a_call_commands_are_refused_as_not_in_a_call_or_not_watching() 
         "no watch is held"
     );
     assert!(
-        lock(&state.screen_share.share).is_none(),
+        lock(&state.screen_share.publish).is_empty(),
         "no share is held"
     );
     assert_eq!(
@@ -456,7 +468,11 @@ async fn a_locked_app_starts_neither_a_share_nor_a_watch_nor_a_capture() {
     assert_eq!(status["locked"], json!(true));
 
     let sink: SharerSink = Arc::new(|_| true);
-    assert_app_locked(state.screen_share_start(settings_input(), sink).await);
+    assert_app_locked(
+        state
+            .screen_share_start(TrackDto::Screen, settings_input(), sink)
+            .await,
+    );
     let viewer_sink: ViewerSink = Arc::new(|_| true);
     assert_app_locked(
         state
@@ -465,7 +481,7 @@ async fn a_locked_app_starts_neither_a_share_nor_a_watch_nor_a_capture() {
     );
     assert_app_locked(state.screen_share_arm_capture());
     assert!(
-        lock(&state.screen_share.share).is_none(),
+        lock(&state.screen_share.publish).is_empty(),
         "no share is held"
     );
     assert!(
@@ -482,7 +498,11 @@ async fn a_locked_app_starts_neither_a_share_nor_a_watch_nor_a_capture() {
     state.screen_share_arm_capture().unwrap();
     let sink: SharerSink = Arc::new(|_| true);
     assert_eq!(
-        kind_of(state.screen_share_start(settings_input(), sink).await),
+        kind_of(
+            state
+                .screen_share_start(TrackDto::Screen, settings_input(), sink)
+                .await
+        ),
         ScreenShareErrorKind::NotInCall
     );
 }
@@ -493,14 +513,17 @@ async fn a_start_or_watch_with_a_malformed_request_is_refused_before_hub_app_hea
     let mut input = json!({
         "quality": { "resolution": "p1080", "frameRate": 24 },
         "stream": {
-            "codec": "vp8", "width": 1280, "height": 720, "fps": 24, "audio": false,
-            "source": "screen"
+            "codec": "vp8", "width": 1280, "height": 720, "fps": 24, "audio": false
         }
     });
     let odd_rate: ShareSettingsInput = serde_json::from_value(input.clone()).unwrap();
     let sink: SharerSink = Arc::new(|_| true);
     assert_eq!(
-        kind_of(state.screen_share_start(odd_rate, sink).await),
+        kind_of(
+            state
+                .screen_share_start(TrackDto::Screen, odd_rate, sink)
+                .await
+        ),
         ScreenShareErrorKind::InvalidSettings,
         "a frame rate outside the presets is not asked of hub-app"
     );
@@ -509,7 +532,7 @@ async fn a_start_or_watch_with_a_malformed_request_is_refused_before_hub_app_hea
     input["stream"]["width"] = json!(0);
     let no_width: ShareSettingsInput = serde_json::from_value(input).unwrap();
     assert_eq!(
-        kind_of(state.screen_share_update(no_width).await),
+        kind_of(state.screen_share_update(TrackDto::Screen, no_width).await),
         ScreenShareErrorKind::InvalidSettings,
         "hub-app checks the sizes"
     );
@@ -579,6 +602,59 @@ fn a_message_that_is_no_frame_is_refused() {
 }
 
 #[test]
+fn starting_and_stopping_one_track_leaves_the_other_slot_and_gate_alone() {
+    let (_directory, state) = open_state();
+    hold_track(&state, hub_app::TrackKind::SCREEN, 5);
+    // The screen's chain is open: a keyframe went through.
+    assert_eq!(
+        kind_of(push_one(&state, &frame_message(5, 1, true, &[1]))),
+        ScreenShareErrorKind::NotInCall
+    );
+    // The camera starts beside it, and its own keyframe does not disturb the
+    // screen's gate.
+    hold_track(&state, hub_app::TrackKind::CAMERA, 6);
+    let camera = FrameHeader {
+        keyframe: true,
+        codec: AudioCodecProfile::H264_ANNEXB,
+        track: hub_app::TrackKind::CAMERA,
+        encoding: 0,
+        temporal: 0,
+        generation: 6,
+        sequence: 1,
+        timestamp_us: 0,
+        capture_unix_us: 0,
+    }
+    .message(&[2]);
+    assert_eq!(
+        kind_of(push_one(&state, &camera)),
+        ScreenShareErrorKind::NotInCall
+    );
+    // The camera stops: the screen's slot, and the place its gate holds,
+    // stay.
+    assert!(
+        state
+            .screen_share
+            .finish_publication(hub_app::TrackKind::CAMERA, 6)
+    );
+    assert!(
+        !state
+            .screen_share
+            .finish_publication(hub_app::TrackKind::CAMERA, 6)
+    );
+    assert_eq!(
+        kind_of(push_one(&state, &frame_message(5, 2, true, &[3]))),
+        ScreenShareErrorKind::NotInCall,
+        "the screen's slot and gate are still the live ones"
+    );
+    assert!(
+        state
+            .screen_share
+            .finish_publication(hub_app::TrackKind::SCREEN, 5)
+    );
+    assert!(lock(&state.screen_share.publish).is_empty());
+}
+
+#[test]
 fn frames_of_no_share_or_another_share_are_stale() {
     let (_directory, state) = open_state();
     let message = frame_message(5, 1, true, &[1, 2, 3]);
@@ -622,10 +698,22 @@ fn a_frame_the_share_cannot_take_holds_back_the_frames_up_to_a_keyframe() {
 fn a_share_and_a_watch_are_emptied_only_by_their_own_number() {
     let (_directory, state) = open_state();
     hold_share(&state, 5);
-    assert!(!state.screen_share.finish_share(6));
-    assert!(state.screen_share.finish_share(5));
-    assert!(!state.screen_share.finish_share(5));
-    assert!(lock(&state.screen_share.share).is_none());
+    assert!(
+        !state
+            .screen_share
+            .finish_publication(hub_app::TrackKind::SCREEN, 6)
+    );
+    assert!(
+        state
+            .screen_share
+            .finish_publication(hub_app::TrackKind::SCREEN, 5)
+    );
+    assert!(
+        !state
+            .screen_share
+            .finish_publication(hub_app::TrackKind::SCREEN, 5)
+    );
+    assert!(lock(&state.screen_share.publish).is_empty());
 
     let _held = hold_watch(&state, 7);
     assert!(
@@ -853,7 +941,7 @@ async fn a_lock_ends_a_webview_share_and_its_frames_go_stale() {
     let (_directory, state) = open_state();
     hold_share(&state, 5);
     state.screen_share_lock_stop().await;
-    assert!(lock(&state.screen_share.share).is_none());
+    assert!(lock(&state.screen_share.publish).is_empty());
     assert_eq!(
         push_one(&state, &frame_message(5, 1, true, b"frame")).unwrap(),
         PushOutcomeDto::Stale

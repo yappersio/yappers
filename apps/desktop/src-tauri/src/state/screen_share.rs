@@ -67,7 +67,7 @@ use std::{
 
 use hub_app::{
     EncodedVideoFrame, HubApp, LockStopped, MAX_PEER_GAIN_PERCENT, PeerVolume, PushOutcome,
-    RelaySettings, ScreenShareError, ScreenShareState, WatchEnd, WatchSession,
+    RelaySettings, ScreenShareError, ScreenShareState, TrackKind, WatchEnd, WatchSession,
 };
 use hub_net::EndpointMode;
 use serde::{Deserialize, Serialize};
@@ -90,7 +90,7 @@ use dto::{CaptureDto, ViewerEventDto};
 pub use dto::{
     CodecDto, EncoderReportInput, MediaErrorInput, PushOutcomeDto, ScreenShareSettingsResponse,
     ScreenShareStartedResponse, ScreenShareStateResponse, ScreenShareStreamersResponse,
-    ShareSettingsInput, SharerEventDto, StreamPeerDto,
+    ShareSettingsInput, SharerEventDto, StreamPeerDto, TrackDto,
 };
 use forward::{ForwardEnd, FrameAcks, forward_sharer_events, forward_viewer_events};
 pub(crate) use forward::{SharerSink, ViewerMessage, ViewerSink};
@@ -202,16 +202,23 @@ const fn settings_unavailable() -> DesktopStateError {
     DesktopStateError::ScreenShare(ScreenShareErrorKind::SettingsUnavailable)
 }
 
-/// Hands the share in `slot` one frame, through its push gate, and says what
-/// became of it: a frame the share refused holds back the frames up to the
-/// next keyframe. The webview's frames and the native capture's alike.
+/// Hands the publication in `publish` for `header.track` one frame, through
+/// that encoding's push gate, and says what became of it: a frame the share
+/// refused holds back the frames up to the next keyframe. The webview's
+/// frames and the native capture's alike.
 fn push_into(
-    slot: &mut ShareSlot,
+    publish: &mut BTreeMap<TrackKind, PublishSlot>,
     app: &Arc<HubApp>,
     header: &FrameHeader,
     payload: Vec<u8>,
 ) -> Result<PushOutcomeDto, DesktopStateError> {
-    match slot.gate.admit(header) {
+    let Some(slot) = publish.get_mut(&header.track) else {
+        return Ok(PushOutcomeDto::Stale);
+    };
+    let Some(gate) = slot.gate_mut(header.encoding) else {
+        return Ok(PushOutcomeDto::Stale);
+    };
+    match gate.admit(header) {
         Admission::Stale => Ok(PushOutcomeDto::Stale),
         Admission::Skip => Ok(PushOutcomeDto::Dropped),
         Admission::Take => {
@@ -227,11 +234,11 @@ fn push_into(
             match app.screen_share().push_frame(frame) {
                 Ok(PushOutcome::Accepted) => Ok(PushOutcomeDto::Accepted),
                 Ok(PushOutcome::Dropped) => {
-                    slot.gate.refused();
+                    gate.refused();
                     Ok(PushOutcomeDto::Dropped)
                 }
                 Err(error) => {
-                    slot.gate.refused();
+                    gate.refused();
                     Err(map_screen_share_error(error))
                 }
             }
@@ -307,16 +314,37 @@ impl StreamVolumeFile {
     }
 }
 
-/// The share this device is live with: the order and the chain of its
+/// One track's live publication: the order and the chain of each encoding's
 /// pushed frames, and the capture of its sound while it carries sound -- or,
 /// on macOS, the native capture of its pictures and sound, which stops when
-/// the slot is emptied.
-struct ShareSlot {
-    gate: PushGate,
-    track: hub_app::TrackKind,
+/// the slot is emptied. A screen has encoding 0 and may carry sound; a camera
+/// has encodings 0 and 1 and never carries sound.
+struct PublishSlot {
+    /// The gates of encoding 0 (main) and 1 (a camera's low one). The slot
+    /// has both for a camera; a screen only ever admits encoding 0.
+    gates: [PushGate; 2],
     sound: Option<SoundCapture>,
     #[cfg(target_os = "macos")]
     native: Option<native::NativeSlot>,
+}
+
+impl PublishSlot {
+    fn new(generation: u64) -> Self {
+        Self {
+            gates: [PushGate::new(generation), PushGate::new(generation)],
+            sound: None,
+            #[cfg(target_os = "macos")]
+            native: None,
+        }
+    }
+
+    const fn generation(&self) -> u64 {
+        self.gates[0].generation()
+    }
+
+    fn gate_mut(&mut self, encoding: u8) -> Option<&mut PushGate> {
+        self.gates.get_mut(usize::from(encoding))
+    }
 }
 
 /// A stream this device watches, keyed by the webview's channel: the count
@@ -335,7 +363,9 @@ pub(super) struct DesktopScreenShare {
     path: PathBuf,
     help_relay: AtomicBool,
     stream_volume: Mutex<PeerVolume>,
-    share: Mutex<Option<ShareSlot>>,
+    /// Each live publication, by track. Starting or stopping one track never
+    /// touches the other's slot.
+    publish: Mutex<BTreeMap<TrackKind, PublishSlot>>,
     watch: Mutex<BTreeMap<u32, WatchSlot>>,
     capture: Arc<CaptureGate>,
     sound: Arc<SoundSupport>,
@@ -366,7 +396,7 @@ impl DesktopScreenShare {
             path,
             help_relay: AtomicBool::new(settings.help_relay),
             stream_volume: Mutex::new(settings.stream_volume.volume()),
-            share: Mutex::new(None),
+            publish: Mutex::new(BTreeMap::new()),
             watch: Mutex::new(BTreeMap::new()),
             capture: Arc::new(CaptureGate::default()),
             sound: Arc::new(SoundSupport::system()),
@@ -425,21 +455,26 @@ impl DesktopScreenShare {
         Ok(())
     }
 
-    /// The share numbered `generation` is over: its slot is emptied, and its
-    /// sound capture -- or its native capture -- stops, once the slot's lock
-    /// is let go. Whether it was still held.
-    fn finish_share(&self, generation: u64) -> bool {
-        let mut share = lock(&self.share);
-        if share
-            .as_ref()
-            .is_some_and(|slot| slot.gate.generation() == generation)
+    /// The publication of `track` numbered `generation` is over: its slot is
+    /// emptied, and its sound capture -- or its native capture -- stops, once
+    /// the map's lock is let go. Whether it was still held.
+    fn finish_publication(&self, track: TrackKind, generation: u64) -> bool {
+        let mut publish = lock(&self.publish);
+        if publish
+            .get(&track)
+            .is_some_and(|slot| slot.generation() == generation)
         {
-            let finished = share.take();
-            drop(share);
+            let finished = publish.remove(&track);
+            drop(publish);
             drop(finished);
             return true;
         }
         false
+    }
+
+    /// The generation the live publication of `track` holds, if any.
+    fn publication(&self, track: TrackKind) -> Option<u64> {
+        lock(&self.publish).get(&track).map(PublishSlot::generation)
     }
 
     /// The watch on `channel` is over: its slot is emptied. Whether it was
@@ -575,43 +610,40 @@ impl DesktopState {
         self.screen_share.capture.disarm();
     }
 
-    /// Goes live in the call this device is in (see the module doc), telling
-    /// `sink` what the share tells its sharer. Refused while the app is
-    /// locked, and with sound where this platform cannot capture it; the
-    /// sound's capture runs before the share goes live, and stops if it does
-    /// not.
+    /// Goes live on `track` in the call this device is in (see the module
+    /// doc), telling `sink` what the share tells its sharer. Refused while the
+    /// app is locked, and with sound where this platform cannot capture it;
+    /// the sound's capture runs before the share goes live, and stops if it
+    /// does not.
     pub(crate) async fn screen_share_start(
         &self,
+        track: TrackDto,
         settings: ShareSettingsInput,
         sink: SharerSink,
     ) -> Result<ScreenShareStartedResponse, DesktopStateError> {
         self.require_app_unlocked()?;
-        let settings = settings.into_hub()?;
+        let track = track.into_hub();
+        let settings = settings.into_hub(track)?;
         let sound = if settings.stream.audio {
             Some(SoundCapture::start(&self.screen_share.sound, &self.app).await?)
         } else {
             None
         };
-        let track = settings.stream.source;
         let share = self.app.screen_share();
         let session = share
             .start(settings)
             .await
             .map_err(map_screen_share_error)?;
         let generation = session.generation;
-        *lock(&self.screen_share.share) = Some(ShareSlot {
-            gate: PushGate::new(generation),
-            track,
-            sound,
-            #[cfg(target_os = "macos")]
-            native: None,
-        });
+        let mut slot = PublishSlot::new(generation);
+        slot.sound = sound;
+        lock(&self.screen_share.publish).insert(track, slot);
         let screen = Arc::clone(&self.screen_share);
         let app = Arc::clone(&self.app);
         tokio::spawn(async move {
             let end = forward_sharer_events(session.events, &sink).await;
             // Nothing feeds a share whose webview is gone.
-            if screen.finish_share(generation) && end == ForwardEnd::SinkClosed {
+            if screen.finish_publication(track, generation) && end == ForwardEnd::SinkClosed {
                 let _ = app.screen_share().stop(track).await;
             }
         });
@@ -624,8 +656,8 @@ impl DesktopState {
         Ok(ScreenShareStartedResponse::of(generation))
     }
 
-    /// Hands the share one batch of frames the encoder made (see `frame.rs`)
-    /// and says what became of each record, in order. A malformed batch, or a
+    /// Hands one batch of frames the encoder made (see `frame.rs`) and says
+    /// what became of each record, in order. A malformed batch, or a
     /// malformed frame in it, is refused whole.
     pub fn screen_share_push_frames(
         &self,
@@ -638,43 +670,38 @@ impl DesktopState {
                 FrameHeader::parse(record.message).map_err(|_| invalid_frame())?;
             frames.push((header, payload.to_vec()));
         }
-        let mut share = lock(&self.screen_share.share);
+        let mut publish = lock(&self.screen_share.publish);
         let mut outcomes = Vec::with_capacity(frames.len());
         for (header, payload) in frames {
-            let Some(slot) = share.as_mut() else {
-                outcomes.push(PushOutcomeDto::Stale);
-                continue;
-            };
-            outcomes.push(push_into(slot, &self.app, &header, payload)?);
+            outcomes.push(push_into(&mut publish, &self.app, &header, payload)?);
         }
         Ok(outcomes)
     }
 
-    /// The sharer changed its quality, or what the encoder produces, or
-    /// turned its sound on or off: a capture of the system's sound starts
-    /// first, or the running one stops first. Refused with sound where this
-    /// platform cannot capture it.
+    /// The sharer changed the quality of `track`, or what the encoder
+    /// produces, or turned its sound on or off: a capture of the system's
+    /// sound starts first, or the running one stops first. Refused with sound
+    /// where this platform cannot capture it.
     pub async fn screen_share_update(
         &self,
+        track: TrackDto,
         settings: ShareSettingsInput,
     ) -> Result<(), DesktopStateError> {
-        let settings = settings.into_hub()?;
-        let held = lock(&self.screen_share.share)
-            .as_ref()
-            .map(|slot| (slot.gate.generation(), slot.track, slot.sound.is_some()));
-        let generation = held.map(|(generation, _, _)| generation).unwrap_or(0);
-        let track = held
-            .map(|(_, track, _)| track)
-            .unwrap_or(settings.stream.source);
+        let track = track.into_hub();
+        let settings = settings.into_hub(track)?;
+        let held = lock(&self.screen_share.publish)
+            .get(&track)
+            .map(|slot| (slot.generation(), slot.sound.is_some()));
+        let generation = held.map(|(generation, _)| generation).unwrap_or(0);
         let started = match held {
-            Some((generation, _, false)) if settings.stream.audio => Some((
+            Some((generation, false)) if settings.stream.audio => Some((
                 generation,
                 SoundCapture::start(&self.screen_share.sound, &self.app).await?,
             )),
-            Some((_, _, true)) if !settings.stream.audio => {
-                if let Some(slot) = lock(&self.screen_share.share)
-                    .as_mut()
-                    .filter(|slot| slot.gate.generation() == generation)
+            Some((_, true)) if !settings.stream.audio => {
+                if let Some(slot) = lock(&self.screen_share.publish)
+                    .get_mut(&track)
+                    .filter(|slot| slot.generation() == generation)
                 {
                     slot.sound = None;
                 }
@@ -689,30 +716,42 @@ impl DesktopState {
             .map_err(map_screen_share_error)?;
         // The capture joins its share only while that share is still held.
         if let Some((generation, capture)) = started
-            && let Some(slot) = lock(&self.screen_share.share)
-                .as_mut()
-                .filter(|slot| slot.gate.generation() == generation)
+            && let Some(slot) = lock(&self.screen_share.publish)
+                .get_mut(&track)
+                .filter(|slot| slot.generation() == generation)
         {
             slot.sound = Some(capture);
         }
         Ok(())
     }
 
-    /// Stops the share. Frames pushed after it are turned back as stale.
-    pub async fn screen_share_stop(&self) -> Result<(), DesktopStateError> {
-        let held = lock(&self.screen_share.share)
-            .as_ref()
-            .map(|slot| (slot.gate.generation(), slot.track));
-        let track = held
-            .map(|(_, track)| track)
-            .unwrap_or(hub_app::TrackKind::SCREEN);
+    /// Stops the publication of `track`. Frames pushed after it are turned
+    /// back as stale.
+    pub async fn screen_share_stop(&self, track: TrackDto) -> Result<(), DesktopStateError> {
+        let track = track.into_hub();
+        let held = self.screen_share.publication(track);
         self.app
             .screen_share()
             .stop(track)
             .await
             .map_err(map_screen_share_error)?;
-        if let Some((generation, _)) = held {
-            self.screen_share.finish_share(generation);
+        if let Some(generation) = held {
+            self.screen_share.finish_publication(track, generation);
+        }
+        Ok(())
+    }
+
+    /// Stops every live publication of this device, each by its track. Used
+    /// where one call must end this device's media as a whole.
+    #[cfg_attr(
+        not(any(target_os = "android", target_os = "ios", test)),
+        allow(dead_code)
+    )]
+    pub(crate) async fn screen_share_stop_all(&self) -> Result<(), DesktopStateError> {
+        let tracks: Vec<TrackKind> = lock(&self.screen_share.publish).keys().copied().collect();
+        for track in tracks {
+            self.screen_share_stop(TrackDto::of(track).unwrap_or(TrackDto::Screen))
+                .await?;
         }
         Ok(())
     }
@@ -867,18 +906,13 @@ impl DesktopState {
             )));
             slot.cancel.notify_one();
         }
-        let sound = lock(&self.screen_share.share)
-            .as_mut()
-            .and_then(|slot| slot.sound.take());
-        drop(sound);
+        // Every publication goes, whichever track: its sound and native
+        // capture stop with its slot, and a frame pushed after the lock is
+        // stale.
+        let publications = std::mem::take(&mut *lock(&self.screen_share.publish));
+        drop(publications);
         #[cfg(target_os = "macos")]
         self.screen_share.stop_native_capture();
-        let generation = lock(&self.screen_share.share)
-            .as_ref()
-            .map(|slot| slot.gate.generation());
-        if let Some(generation) = generation {
-            self.screen_share.finish_share(generation);
-        }
         tokio::time::timeout(LOCK_STOP_TIMEOUT, self.app.screen_share().lock_stop())
             .await
             .unwrap_or_default()

@@ -53,7 +53,7 @@ use crate::state::{
     CaptureGate, CodecDto, EncoderReportInput, MediaErrorInput, PushOutcomeDto,
     ScreenShareSettingsResponse, ScreenShareStartedResponse, ScreenShareStateResponse,
     ScreenShareStreamersResponse, ShareSettingsInput, SharerEventDto, SharerSink, StreamPeerDto,
-    ViewerMessage, ViewerSink,
+    TrackDto, ViewerMessage, ViewerSink,
 };
 
 pub(crate) const SCREEN_SHARE_CHANGED_EVENT: &str = "screen-share-changed";
@@ -123,9 +123,10 @@ pub fn screen_share_disarm_capture(state: Active) {
     state.screen_share_disarm_capture();
 }
 
-/// Goes live; `encoder` is what the page encodes on, for the log.
+/// Goes live on `track`; `encoder` is what the page encodes on, for the log.
 #[tauri::command]
 pub async fn screen_share_start(
+    track: TrackDto,
     settings: ShareSettingsInput,
     encoder: EncoderReportInput,
     events: Channel<SharerEventDto>,
@@ -134,7 +135,7 @@ pub async fn screen_share_start(
     encoder.log();
     let sink: SharerSink = Arc::new(move |event| events.send(event).is_ok());
     state
-        .screen_share_start(settings, sink)
+        .screen_share_start(track, settings, sink)
         .await
         .map_err(Into::into)
 }
@@ -164,18 +165,19 @@ pub fn screen_share_push_frames(
 
 #[tauri::command]
 pub async fn screen_share_update(
+    track: TrackDto,
     settings: ShareSettingsInput,
     state: Active,
 ) -> Result<(), CommandError> {
     state
-        .screen_share_update(settings)
+        .screen_share_update(track, settings)
         .await
         .map_err(Into::into)
 }
 
 #[tauri::command]
-pub async fn screen_share_stop(state: Active) -> Result<(), CommandError> {
-    state.screen_share_stop().await.map_err(Into::into)
+pub async fn screen_share_stop(track: TrackDto, state: Active) -> Result<(), CommandError> {
+    state.screen_share_stop(track).await.map_err(Into::into)
 }
 
 /// Watches a stream. `frames` carries the watch from here on: JSON events

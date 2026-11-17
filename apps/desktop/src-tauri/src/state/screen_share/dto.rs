@@ -129,31 +129,31 @@ impl ShareQualityInput {
     }
 }
 
-/// What a share shows: a screen or window, or a camera. M4: every command
-/// takes a `TrackKind`; this page-facing name stays until the stage is split.
+/// A publication's track, as a command names it. The hub's `TrackKind` may
+/// name a code this build does not know; that never reaches this enum.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum SourceDto {
-    Screen,
+pub enum TrackDto {
     Camera,
+    Screen,
 }
 
-impl From<SourceDto> for TrackKind {
-    fn from(source: SourceDto) -> Self {
-        match source {
-            SourceDto::Screen => Self::SCREEN,
-            SourceDto::Camera => Self::CAMERA,
+impl TrackDto {
+    /// `track`, when the page can name it.
+    pub(super) fn of(track: TrackKind) -> Option<Self> {
+        if track.is_camera() {
+            Some(Self::Camera)
+        } else if track.is_screen() {
+            Some(Self::Screen)
+        } else {
+            None
         }
     }
-}
 
-impl From<TrackKind> for SourceDto {
-    /// A track this build does not know shows as a screen.
-    fn from(source: TrackKind) -> Self {
-        if source.is_camera() {
-            Self::Camera
-        } else {
-            Self::Screen
+    pub(super) const fn into_hub(self) -> TrackKind {
+        match self {
+            Self::Camera => TrackKind::CAMERA,
+            Self::Screen => TrackKind::SCREEN,
         }
     }
 }
@@ -167,7 +167,6 @@ pub struct StreamSettingsInput {
     height: u16,
     fps: u8,
     audio: bool,
-    source: SourceDto,
 }
 
 /// The encoder a share runs on, as the page reports it for the log (test 0.0.1 #47): its codec
@@ -267,8 +266,10 @@ pub struct ShareSettingsInput {
 }
 
 impl ShareSettingsInput {
-    /// The settings as the share takes them; the share checks the sizes.
-    pub(super) fn into_hub(self) -> Result<ShareSettings, DesktopStateError> {
+    /// The settings as the share takes them for `track`; the share checks the
+    /// sizes. A camera publishes its low encoding beside its main one; a
+    /// screen has one encoding and no sound.
+    pub(super) fn into_hub(self, track: TrackKind) -> Result<ShareSettings, DesktopStateError> {
         Ok(ShareSettings {
             quality: self.quality.into_hub()?,
             stream: StreamSettings {
@@ -277,8 +278,8 @@ impl ShareSettingsInput {
                 height: self.stream.height,
                 fps: self.stream.fps,
                 audio: self.stream.audio,
-                source: self.stream.source.into(),
-                low: false,
+                source: track,
+                low: track.is_camera(),
             },
         })
     }
@@ -445,7 +446,7 @@ pub struct StreamInfoDto {
     height: u16,
     fps: u8,
     audio: bool,
-    source: SourceDto,
+    track: TrackDto,
 }
 
 impl StreamInfoDto {
@@ -462,7 +463,7 @@ impl StreamInfoDto {
             height: info.height().unwrap_or(0),
             fps: info.fps().unwrap_or(0),
             audio: info.sound,
-            source: track.into(),
+            track: TrackDto::of(track).unwrap_or(TrackDto::Screen),
         }
     }
 }
@@ -482,7 +483,7 @@ struct StreamSettingsDto {
     height: u16,
     fps: u8,
     audio: bool,
-    source: SourceDto,
+    track: TrackDto,
 }
 
 /// One viewer of this device's share, and where the relay tree placed it.
@@ -531,7 +532,7 @@ impl LiveShareDto {
                 height: stream.height,
                 fps: stream.fps,
                 audio: stream.audio,
-                source: stream.source.into(),
+                track: TrackDto::of(stream.source).unwrap_or(TrackDto::Screen),
             },
             viewers: live.viewers.iter().map(LiveViewerDto::of).collect(),
         }
@@ -852,8 +853,7 @@ mod tests {
         json!({
             "quality": { "resolution": "p1080", "frameRate": 30 },
             "stream": {
-                "codec": "h264_annexb", "width": 1920, "height": 1080, "fps": 30, "audio": false,
-                "source": "camera"
+                "codec": "h264_annexb", "width": 1920, "height": 1080, "fps": 30, "audio": false
             }
         })
     }
@@ -898,7 +898,7 @@ mod tests {
     #[test]
     fn share_settings_read_as_the_share_takes_them() {
         let input: ShareSettingsInput = serde_json::from_value(settings_input()).unwrap();
-        let settings = input.into_hub().unwrap();
+        let settings = input.into_hub(TrackKind::CAMERA).unwrap();
         assert_eq!(settings.quality.resolution, ShareResolution::P1080);
         assert_eq!(settings.quality.frame_rate, ShareFrameRate::Fps30);
         assert_eq!(settings.stream.codec, AudioCodecProfile::H264_ANNEXB);
@@ -941,7 +941,7 @@ mod tests {
             input["quality"]["frameRate"] = json!(fps);
             let input: ShareSettingsInput = serde_json::from_value(input).unwrap();
             assert!(matches!(
-                input.into_hub(),
+                input.into_hub(TrackKind::SCREEN),
                 Err(DesktopStateError::ScreenShare(
                     ScreenShareErrorKind::InvalidSettings
                 ))
@@ -951,7 +951,7 @@ mod tests {
             let mut input = settings_input();
             input["quality"]["frameRate"] = json!(fps);
             let input: ShareSettingsInput = serde_json::from_value(input).unwrap();
-            assert!(input.into_hub().is_ok());
+            assert!(input.into_hub(TrackKind::SCREEN).is_ok());
         }
     }
 
@@ -962,7 +962,6 @@ mod tests {
             ("/stream/codec", json!("av1")),
             ("/stream/width", json!(70_000)),
             ("/stream/audio", json!("yes")),
-            ("/stream/source", json!("window")),
         ] {
             let mut input = settings_input();
             *input.pointer_mut(path).unwrap() = value;
@@ -972,7 +971,7 @@ mod tests {
             );
         }
         let mut input = settings_input();
-        input["stream"]["extra"] = json!(1);
+        input["stream"]["source"] = json!("screen");
         assert!(serde_json::from_value::<ShareSettingsInput>(input).is_err());
     }
 
@@ -1103,7 +1102,7 @@ mod tests {
             value["live"]["stream"],
             json!({
                 "codec": "vp8", "width": 1280, "height": 720, "fps": 15, "audio": true,
-                "source": "screen"
+                "track": "screen"
             })
         );
         assert_eq!(value["live"]["viewers"][0]["depth"], json!(2));
@@ -1117,7 +1116,7 @@ mod tests {
             json!({
                 "generation": "18446744073709551614", "codec": "h264_annexb",
                 "width": 1920, "height": 1080, "fps": 30, "audio": false,
-                "source": "screen"
+                "track": "screen"
             })
         );
 
@@ -1218,7 +1217,7 @@ mod tests {
                 "info": {
                     "generation": "18446744073709551614", "codec": "h264_annexb",
                     "width": 1920, "height": 1080, "fps": 30, "audio": false,
-                    "source": "screen"
+                    "track": "screen"
                 }
             })
         );

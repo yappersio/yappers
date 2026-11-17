@@ -407,7 +407,7 @@ pub(crate) use screen_share::{CaptureGate, SharerSink, ViewerMessage, ViewerSink
 pub use screen_share::{
     CodecDto, EncoderReportInput, MediaErrorInput, PushOutcomeDto, ScreenShareSettingsResponse,
     ScreenShareStartedResponse, ScreenShareStateResponse, ScreenShareStreamersResponse,
-    ShareSettingsInput, SharerEventDto, StreamPeerDto,
+    ShareSettingsInput, SharerEventDto, StreamPeerDto, TrackDto,
 };
 #[cfg(target_os = "macos")]
 pub use screen_share::{NativeShareInput, NativeUpdateInput};
