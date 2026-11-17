@@ -515,12 +515,6 @@ fn root_failure(error: &AccountSlotsError) -> DesktopStartupFailure {
     }
 }
 
-impl Default for AccountHost {
-    fn default() -> Self {
-        Self::open(Path::new("."), 0)
-    }
-}
-
 /// What a command takes instead of `State<'_, DesktopState>`: the account that is open now and
 /// the runtime every task it starts belongs to.
 pub(crate) struct Active {
@@ -555,9 +549,7 @@ impl<'de, R: Runtime> tauri::ipc::CommandArg<'de, R> for Active {
     ) -> Result<Self, tauri::ipc::InvokeError> {
         let state = command.message.state_ref();
         let Some(host) = state.try_get::<AccountHost>() else {
-            return Err(
-                CommandError::from_code(failure_code(state.try_get::<DesktopStartup>())).into(),
-            );
+            return Err(CommandError::from_code("store_unavailable").into());
         };
         host.active()
             .map_err(CommandError::from_code)
@@ -575,14 +567,6 @@ pub(crate) fn current<R: Runtime>(app: &AppHandle<R>) -> Option<Arc<DesktopState
 pub(crate) fn current_runtime<R: Runtime>(app: &AppHandle<R>) -> Option<Arc<AccountRuntime>> {
     app.try_state::<AccountHost>()
         .and_then(|host| host.current_runtime())
-}
-
-/// The code a command answers while no account is open: the current phase's failure, else the
-/// startup record's, else the store's.
-pub(crate) fn failure_code(startup: Option<tauri::State<'_, DesktopStartup>>) -> &'static str {
-    startup
-        .and_then(|startup| startup.failure())
-        .map_or("store_unavailable", DesktopStartupFailure::code)
 }
 
 impl AccountHost {
@@ -1304,8 +1288,7 @@ impl AccountHost {
             };
             return match failed {
                 Some(old_slot) if old_slot != target => {
-                    self.swap_from_failed(&old_slot, target, force, platform)
-                        .await
+                    self.swap_from_failed(&old_slot, target, platform).await
                 }
                 Some(_) => Err(CommandError::from_code("account_slot_active")),
                 None => Err(CommandError::from_code("account_switching")),
@@ -1418,7 +1401,6 @@ impl AccountHost {
         &self,
         old_slot: &SlotId,
         target: SlotId,
-        _force: bool,
         platform: &dyn SwapPlatform,
     ) -> Result<SwapReport, CommandError> {
         {
@@ -1652,7 +1634,6 @@ impl AccountHost {
         }
         self.record_ready(target, runtime.state());
         platform.start_services(&runtime);
-        platform.install_panic_shortcut(&runtime);
         platform.privacy_cover(runtime.state());
         platform.apply_foreground(runtime.state(), self.foreground());
     }
@@ -1664,7 +1645,6 @@ impl AccountHost {
             Ok(state) => {
                 let runtime = self.install(old_slot.clone(), state);
                 platform.start_services(&runtime);
-                platform.install_panic_shortcut(&runtime);
                 platform.privacy_cover(runtime.state());
                 platform.apply_foreground(runtime.state(), self.foreground());
             }
@@ -1886,7 +1866,6 @@ pub(crate) trait SwapPlatform: Send + Sync {
     fn emit_switching(&self);
     fn reload_page(&self, slot: &SlotId);
     fn start_services(&self, runtime: &Arc<AccountRuntime>);
-    fn install_panic_shortcut(&self, runtime: &Arc<AccountRuntime>);
     fn uninstall_global_shortcuts(&self);
     fn clear_notifications(&self);
     fn privacy_cover_off(&self);
@@ -1926,10 +1905,6 @@ impl SwapPlatform for AppPlatform<'_> {
 
     fn start_services(&self, runtime: &Arc<AccountRuntime>) {
         crate::start_account_services(self.0, runtime);
-    }
-
-    fn install_panic_shortcut(&self, _runtime: &Arc<AccountRuntime>) {
-        // The reloaded page reads its deadhand settings and registers its own shortcut.
     }
 
     fn uninstall_global_shortcuts(&self) {
@@ -2047,8 +2022,6 @@ mod tests {
                 runtime.spawn("probe", std::future::pending());
             }
         }
-
-        fn install_panic_shortcut(&self, _runtime: &Arc<AccountRuntime>) {}
 
         fn uninstall_global_shortcuts(&self) {
             self.record("shortcuts-off");
