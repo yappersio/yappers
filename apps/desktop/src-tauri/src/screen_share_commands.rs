@@ -262,15 +262,17 @@ pub async fn screen_share_stop_watches(state: Active) -> Result<(), CommandError
 /// Starts the task that turns screen share changes into the desktop's
 /// `screen-share-changed` event (see the module doc), after handing hub-app
 /// the relay settings; it ends once the subscription closed.
-pub(crate) fn spawn_events(app: AppHandle) {
-    let mut changes = crate::account_host::required(app.app_handle()).subscribe_screen_share();
-    tauri::async_runtime::spawn(async move {
-        crate::account_host::required(app.app_handle())
-            .apply_screen_share_relay_settings()
-            .await;
+pub(crate) fn spawn_events(
+    app: AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) {
+    let state = std::sync::Arc::clone(runtime.state());
+    let mut changes = state.subscribe_screen_share();
+    runtime.spawn("screen-share-events", async move {
+        state.apply_screen_share_relay_settings().await;
         while changes.changed().await.is_ok() {
-            let state = crate::account_host::required(app.app_handle()).screen_share_state();
-            let _ = app.emit(SCREEN_SHARE_CHANGED_EVENT, state);
+            let state_now = state.screen_share_state();
+            let _ = app.emit(SCREEN_SHARE_CHANGED_EVENT, state_now);
         }
     });
 }

@@ -1088,15 +1088,15 @@ fn start_services(app: &AppHandle) {
         .state()
         .start_push_registration(app.clone());
     invalidation::spawn(app.clone(), &runtime);
-    scoped_voice_commands::spawn_events(app.clone());
-    dm_call_commands::spawn_events(app.clone());
+    scoped_voice_commands::spawn_events(app.clone(), &runtime);
+    dm_call_commands::spawn_events(app.clone(), &runtime);
     #[cfg(target_os = "android")]
     background_notify::spawn(app.clone());
     relay_commands::spawn_events(app.clone());
     relay_commands::spawn_last_resort_rebind(app.clone());
     typing_events::spawn_events(app.clone());
-    state::mirror_spaces::spawn_revocation_events(app.clone());
-    screen_share_commands::spawn_events(app.clone());
+    state::mirror_spaces::spawn_revocation_events(app.clone(), &runtime);
+    screen_share_commands::spawn_events(app.clone(), &runtime);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     screen_share_commands::install_capture_guard(app);
     deadhand_commands::install(app);
