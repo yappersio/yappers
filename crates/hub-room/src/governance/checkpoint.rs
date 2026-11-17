@@ -1678,7 +1678,10 @@ fn dominated_writes(
             maxima
                 .iter()
                 .any(|maximal| super::subject::dominates(graph, *maximal, subject, *node))
-                // TEMPORARY: pre-fix scan, restored below.
+                || graph
+                    .bucket(Watch::Subject(subject))
+                    .iter()
+                    .any(|other| super::subject::dominates(graph, *other, subject, *node))
         })
         .collect()
 }
