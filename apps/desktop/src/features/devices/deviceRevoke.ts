@@ -47,6 +47,8 @@ export interface DeviceRevokeContext {
   cleanup?: DeviceCleanupChoice;
   /** Hands a newer snapshot to the canonical store. */
   onSnapshot(snapshot: AppSnapshot): void;
+  /** The app password the person entered, when one is set. */
+  rootPassword?: string;
 }
 
 /**
@@ -87,9 +89,14 @@ export async function revokeDeviceAction({
   text,
   cleanup,
   onSnapshot,
+  rootPassword,
 }: DeviceRevokeContext): Promise<ConfirmActionResult<DeviceRevokeResponse>> {
   try {
-    const response = await revokeDevice(target.deviceId, target.deviceGeneration);
+    const response = await revokeDevice(
+      target.deviceId,
+      target.deviceGeneration,
+      rootPassword,
+    );
     if (!revokeResponseMatchesTarget(response, target)) {
       return { ok: false, message: text.error("device_response_target_mismatch") };
     }

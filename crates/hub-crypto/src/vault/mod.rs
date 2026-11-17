@@ -16,6 +16,7 @@ mod operations;
 mod password;
 mod payload;
 mod record;
+mod recovery;
 mod types;
 mod verifier;
 
@@ -52,7 +53,12 @@ pub use android_keystore::{
     AndroidDekStore, AndroidWrappedDek, android_keystore_alias, install_android_dek_store,
 };
 pub use operations::{PendingPlatformVaultRecord, PreparedPlatformVaultRecord};
+#[cfg(feature = "internal-test-hooks")]
+pub use operations::{platform_discard_calls_for_test, reset_platform_discard_calls_for_test};
+#[cfg(feature = "internal-test-hooks")]
+pub use payload::{reset_vault_open_counts_for_test, vault_open_counts_for_test};
 pub use record::{VaultProtectorKind, VaultRecord, VaultRecordKind};
+pub use recovery::DeviceRecoveryMaterial;
 pub use types::{
     DeviceVaultSession, OpenedDeviceVaultBinding, PasswordKdfParams, RootVaultSession,
     UnlockThrottle, VaultCapabilities, VaultError, VaultPassword, vault_capabilities,

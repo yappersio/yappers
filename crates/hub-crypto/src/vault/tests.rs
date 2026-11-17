@@ -46,8 +46,8 @@ fn vault_sessions_zeroize_their_secrets_on_drop() {
 fn raw_device_payload_decoding_cannot_manufacture_restore_provenance() {
     let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(44)).unwrap();
     let endpoint = crate::IrohEndpointSecret::from_bytes([45; 32]);
-    let payload = super::payload::encode_device_payload(&device, &endpoint).unwrap();
-    let session = decode_device_session(payload.as_ref()).unwrap();
+    let payload = super::payload::encode_device_payload(&device, &endpoint, None).unwrap();
+    let session = decode_device_session(AccountId::from_bytes([44; 32]), payload.as_ref()).unwrap();
     assert!(session.opened_binding().is_none());
     assert!(
         session.duplicate().unwrap().opened_binding().is_none(),
@@ -547,7 +547,7 @@ async fn linux_secret_service_records_are_bounded_and_fail_closed() {
 
     let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
     let endpoint_secret = crate::IrohEndpointSecret::from_bytes([91; 32]);
-    let plaintext = super::payload::encode_device_payload(&device, &endpoint_secret).unwrap();
+    let plaintext = super::payload::encode_device_payload(&device, &endpoint_secret, None).unwrap();
     let device_record = VaultRecord::seal_linux_raw_with(
         VaultRecordKind::Device,
         account_id,
@@ -558,7 +558,7 @@ async fn linux_secret_service_records_are_bounded_and_fail_closed() {
     .await
     .unwrap();
     let plaintext = device_record.unlock_linux_raw_with(&store).await.unwrap();
-    let unlocked = decode_device_session(&plaintext).unwrap();
+    let unlocked = decode_device_session(account_id, &plaintext).unwrap();
     assert_eq!(unlocked.device().device_id(), device.device_id());
     assert_eq!(&*unlocked.iroh_endpoint_secret().to_bytes(), &[91; 32]);
     unlocked.lock();
@@ -620,7 +620,7 @@ async fn ios_device_keychain_reuses_record_format_and_missing_cleanup_is_idempot
     let decoded = VaultRecord::decode(&encoded).unwrap();
     let plaintext = decoded.unlock_macos_raw_with(&store).await.unwrap();
     assert_eq!(
-        decode_device_session(&plaintext)
+        decode_device_session(account, &plaintext)
             .unwrap()
             .device()
             .device_id(),
@@ -709,7 +709,7 @@ async fn prepared_device_vault_journals_exact_bytes_before_credential_publicatio
     let pending = prepared.publish_macos_with(&store).await.unwrap();
     assert_eq!(pending.record().encode().unwrap(), journal);
     let legacy_store = MemoryMacOsDekStore::default();
-    let plaintext = super::payload::encode_device_payload(&device, &endpoint).unwrap();
+    let plaintext = super::payload::encode_device_payload(&device, &endpoint, None).unwrap();
     let legacy = VaultRecord::seal_macos_raw_with(
         VaultRecordKind::Device,
         account,
@@ -725,7 +725,7 @@ async fn prepared_device_vault_journals_exact_bytes_before_credential_publicatio
         "prepare preserves the existing record and AAD bytes"
     );
     let plaintext = decoded.unlock_macos_raw_with(&store).await.unwrap();
-    let session = decode_device_session(&plaintext).unwrap();
+    let session = decode_device_session(account, &plaintext).unwrap();
     assert_eq!(session.device().device_id(), device.device_id());
     assert_eq!(&*session.iroh_endpoint_secret().to_bytes(), &[73; 32]);
     session.lock();
@@ -862,7 +862,7 @@ async fn prepared_device_vault_post_write_failure_is_cleaned_from_exact_journal(
     assert_eq!(store.values.lock().unwrap().len(), 1);
     assert!(store.values.lock().unwrap().contains_key(&credential_id));
     let plaintext = record.unlock_macos_raw_with(&store).await.unwrap();
-    let session = decode_device_session(&plaintext).unwrap();
+    let session = decode_device_session(account, &plaintext).unwrap();
     assert_eq!(session.device().device_id(), device.device_id());
     session.lock();
     for _ in 0..2 {
@@ -1082,7 +1082,7 @@ async fn macos_keychain_records_are_bounded_fail_closed_and_discardable() {
 
     let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
     let endpoint_secret = crate::IrohEndpointSecret::from_bytes([111; 32]);
-    let plaintext = super::payload::encode_device_payload(&device, &endpoint_secret).unwrap();
+    let plaintext = super::payload::encode_device_payload(&device, &endpoint_secret, None).unwrap();
     let device_record = VaultRecord::seal_macos_raw_with(
         VaultRecordKind::Device,
         account_id,
@@ -1093,7 +1093,7 @@ async fn macos_keychain_records_are_bounded_fail_closed_and_discardable() {
     .await
     .unwrap();
     let plaintext = device_record.unlock_macos_raw_with(&store).await.unwrap();
-    let unlocked = decode_device_session(&plaintext).unwrap();
+    let unlocked = decode_device_session(account_id, &plaintext).unwrap();
     assert_eq!(unlocked.device().device_id(), device.device_id());
     assert_eq!(&*unlocked.iroh_endpoint_secret().to_bytes(), &[111; 32]);
     unlocked.lock();

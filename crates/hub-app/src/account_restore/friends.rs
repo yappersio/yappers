@@ -747,6 +747,44 @@ impl std::fmt::Debug for GrantIssuer {
     }
 }
 
+#[cfg(test)]
+static GRANT_ISSUES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Test hook: how many times grant issuance ran since the last reset.
+#[cfg(test)]
+pub(crate) fn grant_issue_count_for_test() -> usize {
+    GRANT_ISSUES.load(std::sync::atomic::Ordering::Acquire)
+}
+
+#[cfg(test)]
+pub(crate) fn reset_grant_issue_count_for_test() {
+    GRANT_ISSUES.store(0, std::sync::atomic::Ordering::Release);
+}
+
+impl crate::HubApp {
+    /// Signs and queues the restore rendezvous grants due under the open root
+    /// (SEC-2: grant signing is a root operation, never a start-time read).
+    pub(crate) async fn issue_restore_rendezvous_grants(
+        &self,
+        root: &hub_crypto::RootVaultSession,
+        now_ms: u64,
+    ) {
+        #[cfg(test)]
+        GRANT_ISSUES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let account = root.root().account_id();
+        let Ok(device) = self.unlock_local_device_platform_user().await else {
+            return;
+        };
+        let Some(mut issuer) = GrantIssuer::prepare(self, account, root) else {
+            return;
+        };
+        let queued = issuer.hand_out(self, device.signing_device(), account, now_ms);
+        if !queued.is_empty() {
+            tracing::debug!(count = queued.len(), "restore rendezvous grants queued");
+        }
+    }
+}
+
 impl GrantIssuer {
     /// Signs with the open `root` the grant of every accepted, unblocked contact of `local` not
     /// yet sent one under the current locator key, and forgets the sent rows of contacts no

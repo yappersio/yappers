@@ -2,6 +2,7 @@ import { Eye, EyeOff, KeyRound } from "lucide-react";
 import { useId, useRef, useState, type ClipboardEvent, type FormEvent } from "react";
 
 import { commandErrorCode, enableDeviceAdmin, type AppSnapshot } from "../../bridge/backend";
+import { useRootPassword } from "../lock/useRootPassword";
 import { useI18n } from "../../i18n/I18nProvider";
 import { beginModalAsyncOperation } from "../../shared/utility/modalAsyncOperation";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
@@ -26,6 +27,7 @@ export function AdminEnableModal({
   portal?: boolean;
 }) {
   const { messages } = useI18n();
+  const password = useRootPassword(accountId);
   const [words, setWords] = useState<string[]>(() => Array(DEFAULT_WORD_COUNT).fill(""));
   const [revealed, setRevealed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -73,7 +75,9 @@ export function AdminEnableModal({
     setBusy(true);
     setErrorCode(null);
     try {
-      const snapshot = await enableDeviceAdmin(seedWords);
+      const secret = await password.request();
+      if (secret === null) return;
+      const snapshot = await enableDeviceAdmin(seedWords, secret === "" ? undefined : secret);
       if (snapshot.account.state !== "ready" || snapshot.account.accountId !== accountId) {
         setErrorCode("device_admin_response_target_mismatch");
         operation.invalidate();
@@ -91,6 +95,7 @@ export function AdminEnableModal({
   }
 
   return (
+    <>
     <HubDialog
       open
       portal={portal}
@@ -180,5 +185,7 @@ export function AdminEnableModal({
         </fieldset>
       </form>
     </HubDialog>
+    {password.prompt}
+    </>
   );
 }
