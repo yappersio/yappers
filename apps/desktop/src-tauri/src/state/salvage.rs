@@ -17,7 +17,7 @@ use hub_app::is_moved_aside_name;
 use hub_core::{ids::AccountId, sync::LockExt};
 use hub_store::salvage::{SalvageCategory, SalvageKeys, SalvageReader, SalvageReport};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager as _};
+use tauri::AppHandle;
 use zeroize::Zeroizing;
 
 use super::{
@@ -556,14 +556,12 @@ fn prepare_salvage_import(
 /// Ends a journal left importing when the task did not finish. The job slot is released by the
 /// guard `prepare_salvage_import` returns, which the task holds from start to end.
 struct SalvageTask {
-    app: AppHandle,
+    state: std::sync::Arc<DesktopState>,
 }
 
 impl Drop for SalvageTask {
     fn drop(&mut self) {
-        if let Some(state) = crate::account_host::current(self.app.app_handle()) {
-            fail_interrupted_journal(&data_dir(&state));
-        }
+        fail_interrupted_journal(&data_dir(&self.state));
     }
 }
 
@@ -657,7 +655,9 @@ impl DesktopState {
         let task_runtime = std::sync::Arc::clone(runtime);
         runtime.spawn("salvage-import", async move {
             let _job = job;
-            let _task = SalvageTask { app: app.clone() };
+            let _task = SalvageTask {
+                state: std::sync::Arc::clone(&task_state),
+            };
             let result = run_import(app.clone(), task_state, task_runtime, password).await;
             if let Err(error) = result
                 && let Some(mut journal) = load_journal(&directory)
