@@ -24,7 +24,7 @@ const harness = createRegressionFixture({
 });
 const {
   wait, invoke, tryInvoke, snapshot, createAccount, fixture, friend, createSpace, inviteToSpace,
-  sendDm, dmTexts, corruptStore, startupCode, screenText, relaunch,
+  sendDm, dmTexts, spaceTexts, corruptStore, startupCode, screenText, relaunch,
 } = harness;
 
 let exitCode = 0;
@@ -91,6 +91,24 @@ async function prepareBroken(f, { block = false, sibling = false, readableDataba
         spaces.spaces.some((item) => item.spaceId === space.spaceId) ? value : null;
     }, "the sibling device did not receive the fixture's account state", 120_000);
   }
+  // Send the Space message now, so both the online member B and the paired sibling D hold
+  // it before the damage: whichever of them the recovered device fills from can serve the
+  // channel history (REC-01).
+  const channelMarker = marker("Channel");
+  await invoke(A, "scoped_send_message", {
+    spaceId: space.spaceId,
+    channelId: space.channelId,
+    text: channelMarker,
+    replyTo: null,
+    mentions: null,
+  });
+  const holders = D ? [B, D] : [B];
+  await wait(async () => {
+    const held = await Promise.all(
+      holders.map((app) => spaceTexts(app, space.spaceId, space.channelId)),
+    );
+    return held.every((values) => values.includes(channelMarker));
+  }, "the channel marker did not reach every holder", 120_000);
   const before = await snapshot(A);
   if (C) await f.stop("c");
   await f.stop("a");
@@ -108,8 +126,8 @@ async function prepareBroken(f, { block = false, sibling = false, readableDataba
   if (readableBytes !== null) await writeFile(database, readableBytes);
   return {
     f, A: damaged, B, C, D, alice, bob, carol, code,
-    dmMarker, spaceName,
-    spaceId: space.spaceId,
+    dmMarker, spaceName, channelMarker,
+    spaceId: space.spaceId, channelId: space.channelId,
     accountId: before.account.accountId,
     oldDeviceId: before.account.deviceId,
   };
@@ -284,11 +302,26 @@ async function finishRecovery(f, setup) {
         return values.includes(setup.dmMarker) ? values : null;
       }, "the recovered DM history is missing", 120_000);
       assert.ok(texts.includes(setup.dmMarker), "the DM marker is unreadable");
+      let lastSpaces = null;
       const spaces = await wait(async () => {
-        const value = await invoke(recovered, "scoped_list_spaces");
-        return value.spaces.some((space) => space.spaceId === setup.spaceId) ? value : null;
-      }, "the recovered Space is missing", 120_000);
+        const value = await invoke(recovered, "scoped_list_spaces")
+          .catch((error) => ({ error: String(error) }));
+        lastSpaces = value;
+        return value.spaces?.some((space) => space.spaceId === setup.spaceId) ? value : null;
+      }, "the recovered Space is missing", 120_000).catch((error) => {
+        throw new Error(
+          `${error.message}; spaces category=` +
+          `${JSON.stringify(completedByKey.get("spaces") ?? null)}; listed=${JSON.stringify(lastSpaces)}`,
+        );
+      });
       assert.ok(spaces.spaces.some((space) => space.spaceId === setup.spaceId));
+      // REC-01: Spaces fill from members. B is an online member holding the
+      // message, so the recovered device must read the channel history from it.
+      const channel = await wait(async () => {
+        const values = await spaceTexts(recovered, setup.spaceId, setup.channelId);
+        return values.includes(setup.channelMarker) ? values : null;
+      }, "the recovered channel history is missing", 120_000);
+      assert.ok(channel.includes(setup.channelMarker), "the channel marker is unreadable");
       const presence = await invoke(recovered, "get_presence_settings");
       assert.equal(presence.shareStatus, false, "the recovered settings did not come back");
       assert.equal(presence.typingIndicators, false, "the recovered settings did not come back");
