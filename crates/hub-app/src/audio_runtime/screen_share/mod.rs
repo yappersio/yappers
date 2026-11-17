@@ -101,6 +101,7 @@ pub(crate) use carrier::{
 };
 use hub::{HubCommand, HubHandle, HubInput};
 pub use rate::{CameraEncoding, ShareFrameRate, ShareQuality, ShareResolution, camera_encodings};
+#[cfg(test)]
 pub(crate) use viewer::LINK_WAIT;
 
 use crate::HubApp;

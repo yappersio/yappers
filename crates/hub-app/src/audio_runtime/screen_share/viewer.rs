@@ -283,22 +283,36 @@ impl Viewer {
     }
 }
 
+/// One watch to start: the `Watch` command's parts, apart from where its
+/// answer goes.
+pub(super) struct WatchRequest {
+    pub(super) id: u64,
+    pub(super) sharer: StreamPeer,
+    pub(super) track: TrackKind,
+    pub(super) decoders: VideoDecoders,
+    pub(super) ask: WatchAsk,
+    pub(super) events: mpsc::Sender<ViewerEvent>,
+}
+
 impl ShareHub {
-    /// Starts the watch with `id`, bounded by [`LINK_WAIT`] when this device
-    /// holds no link to `sharer` yet: the watch waits for it, sends its
-    /// control when the link stands, and answers `reply` then or with
-    /// [`ScreenShareError::SharerUnreachable`] when the wait ends. A caller
-    /// that holds the link already is answered at once.
+    /// Starts the watch `request` names, bounded by [`LINK_WAIT`] when this
+    /// device holds no link to its publisher yet: the watch waits for it,
+    /// sends its control when the link stands, and answers `reply` then or
+    /// with [`ScreenShareError::SharerUnreachable`] when the wait ends. A
+    /// caller that holds the link already is answered at once.
     pub(super) fn start_watch(
         &mut self,
-        id: u64,
-        sharer: StreamPeer,
-        track: TrackKind,
-        decoders: VideoDecoders,
-        ask: WatchAsk,
-        events: mpsc::Sender<ViewerEvent>,
+        request: WatchRequest,
         reply: &mut Option<oneshot::Sender<Result<(), ScreenShareError>>>,
     ) -> Result<(), ScreenShareError> {
+        let WatchRequest {
+            id,
+            sharer,
+            track,
+            decoders,
+            ask,
+            events,
+        } = request;
         if sharer == self.scope.local {
             return Err(ScreenShareError::OwnStream);
         }

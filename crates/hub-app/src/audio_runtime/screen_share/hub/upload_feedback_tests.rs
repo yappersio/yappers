@@ -4,6 +4,7 @@ use super::super::SharerEvent;
 use super::super::carrier::{CarrierError, CarrierFuture, FrameLane};
 use super::super::frame::ShareFrame;
 use super::super::sender::LaneKey;
+use super::super::viewer::WatchRequest;
 use super::*;
 use hub_core::{
     ids::{AudioSessionId, RoomChannelId, RoomId},
@@ -151,6 +152,29 @@ fn report(generation: u64) -> StreamReport {
     }
 }
 
+/// Starts a watch whose link already stands, as the hub's command does.
+fn start_watch(
+    hub: &mut ShareHub,
+    id: u64,
+    sharer: StreamPeer,
+    track: TrackKind,
+    decoders: VideoDecoders,
+    ask: WatchAsk,
+    events: mpsc::Sender<ViewerEvent>,
+) -> Result<(), ScreenShareError> {
+    hub.start_watch(
+        WatchRequest {
+            id,
+            sharer,
+            track,
+            decoders,
+            ask,
+            events,
+        },
+        &mut None,
+    )
+}
+
 const TRACK: hub_core::video_media::TrackKind = hub_core::video_media::TrackKind::SCREEN;
 
 fn info_control(track: TrackKind, info: StreamInfo) -> StreamControl {
@@ -200,14 +224,14 @@ fn stream_info() -> StreamInfo {
 }
 fn watch(hub: &mut ShareHub, root: &Arc<ControlsOnly>) -> mpsc::Receiver<ViewerEvent> {
     let (events, receiver) = mpsc::channel(32);
-    hub.start_watch(
+    start_watch(
+        hub,
         1,
         root.peer.peer,
         TRACK,
         VideoDecoders::H264_ANNEXB,
         WatchAsk::MAIN,
         events,
-        &mut None,
     )
     .expect("watch");
     hub.focus_on((root.peer.peer, TRACK), |hub| {
@@ -596,14 +620,14 @@ async fn stream_permission_refuses_modified_sharer_and_revocation_ends_viewer_an
     assert!(hub.announced.is_empty());
     let (events, _) = mpsc::channel(8);
     assert!(matches!(
-        hub.start_watch(
+        start_watch(
+            &mut hub,
             1,
             root.peer.peer,
             TRACK,
             VideoDecoders::H264_ANNEXB,
             WatchAsk::MAIN,
-            events,
-            &mut None,
+            events
         ),
         Err(ScreenShareError::SharerUnreachable)
     ));
@@ -668,14 +692,14 @@ async fn stream_permission_refuses_modified_sharer_and_revocation_ends_viewer_an
     };
     let (events, _) = mpsc::channel(8);
     assert!(
-        hub.start_watch(
+        start_watch(
+            &mut hub,
             1,
             root.peer.peer,
             TRACK,
             VideoDecoders::H264_ANNEXB,
             WatchAsk::MAIN,
-            events,
-            &mut None,
+            events
         )
         .is_ok()
     );
@@ -724,14 +748,14 @@ async fn steady_frames_do_not_rebuild_the_call_metadata() {
         info_control(hub_core::video_media::TrackKind::CAMERA, info.clone()),
     );
     let (sender, mut events) = mpsc::channel(32);
-    hub.start_watch(
+    start_watch(
+        &mut hub,
         0,
         root.peer.peer,
         hub_core::video_media::TrackKind::CAMERA,
         VideoDecoders::H264_ANNEXB,
         WatchAsk::MAIN,
         sender,
-        &mut None,
     )
     .unwrap();
     hub.handle_stream_control(
@@ -819,14 +843,14 @@ async fn camera_intent_ignores_a_parent_before_info_and_refuses_a_relay_parent_w
     hub.link_up(3, relay.clone(), false);
     let camera = hub_core::video_media::TrackKind::CAMERA;
     let (events, mut received) = mpsc::channel(8);
-    hub.start_watch(
+    start_watch(
+        &mut hub,
         1,
         root.peer.peer,
         camera,
         VideoDecoders::H264_ANNEXB,
         WatchAsk::MAIN,
         events,
-        &mut None,
     )
     .unwrap();
 
@@ -983,14 +1007,14 @@ async fn an_undecodable_watched_encoding_moves_the_watch_to_one_it_decodes() {
     hub.link_up(2, root.clone(), false);
     let camera = hub_core::video_media::TrackKind::CAMERA;
     let (events, mut received) = mpsc::channel(8);
-    hub.start_watch(
+    start_watch(
+        &mut hub,
         1,
         root.peer.peer,
         camera,
         VideoDecoders::H264_ANNEXB,
         WatchAsk::MAIN,
         events,
-        &mut None,
     )
     .unwrap();
     let future = hub_core::wire::AudioCodecProfile::from_code(77).unwrap();
@@ -1047,7 +1071,8 @@ async fn a_watched_encoding_the_new_info_does_not_name_moves_the_watch_to_one_it
     hub.link_up(2, root.clone(), false);
     let camera = hub_core::video_media::TrackKind::CAMERA;
     let (events, mut received) = mpsc::channel(8);
-    hub.start_watch(
+    start_watch(
+        &mut hub,
         1,
         root.peer.peer,
         camera,
@@ -1057,7 +1082,6 @@ async fn a_watched_encoding_the_new_info_does_not_name_moves_the_watch_to_one_it
             ..WatchAsk::MAIN
         },
         events,
-        &mut None,
     )
     .unwrap();
     let info = stream_info();
@@ -1098,14 +1122,14 @@ async fn refused_camera_watch_tells_the_sharer_it_stopped() {
         info_control(hub_core::video_media::TrackKind::CAMERA, info),
     );
     let (events, mut received) = mpsc::channel(8);
-    hub.start_watch(
+    start_watch(
+        &mut hub,
         1,
         root.peer.peer,
         hub_core::video_media::TrackKind::CAMERA,
         VideoDecoders::H264_ANNEXB,
         WatchAsk::MAIN,
         events,
-        &mut None,
     )
     .unwrap();
     hub.handle_stream_control(
@@ -1643,12 +1667,14 @@ async fn a_watch_without_a_link_sends_its_control_when_the_link_stands() {
     let (reply, mut answered) = oneshot::channel();
     let mut reply = Some(reply);
     hub.start_watch(
-        1,
-        root.peer.peer,
-        TRACK,
-        VideoDecoders::H264_ANNEXB,
-        WatchAsk::MAIN,
-        events,
+        WatchRequest {
+            id: 1,
+            sharer: root.peer.peer,
+            track: TRACK,
+            decoders: VideoDecoders::H264_ANNEXB,
+            ask: WatchAsk::MAIN,
+            events,
+        },
         &mut reply,
     )
     .expect("the watch waits for its link");
@@ -1680,12 +1706,14 @@ async fn a_watch_is_unreachable_only_after_the_link_wait() {
     let (reply, mut answered) = oneshot::channel();
     let mut reply = Some(reply);
     hub.start_watch(
-        1,
-        root.peer.peer,
-        TRACK,
-        VideoDecoders::H264_ANNEXB,
-        WatchAsk::MAIN,
-        events,
+        WatchRequest {
+            id: 1,
+            sharer: root.peer.peer,
+            track: TRACK,
+            decoders: VideoDecoders::H264_ANNEXB,
+            ask: WatchAsk::MAIN,
+            events,
+        },
         &mut reply,
     )
     .expect("the watch waits for its link");

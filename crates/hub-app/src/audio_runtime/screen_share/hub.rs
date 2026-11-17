@@ -37,7 +37,7 @@ use super::{
     sender::{LaneKey, LinkMux, UploadSnapshot},
     sharer::Sharer,
     upload_estimate::{RelayMemory, UploadBinding, UploadEstimate, UploadSampler, VoiceReserve},
-    viewer::Viewer,
+    viewer::{Viewer, WatchRequest},
 };
 use crate::audio_runtime::runtime_time_ms;
 
@@ -553,7 +553,17 @@ impl ShareHub {
                     return;
                 }
                 let mut reply = Some(reply);
-                let result = self.start_watch(id, sharer, track, decoders, ask, events, &mut reply);
+                let result = self.start_watch(
+                    WatchRequest {
+                        id,
+                        sharer,
+                        track,
+                        decoders,
+                        ask,
+                        events,
+                    },
+                    &mut reply,
+                );
                 if let Err(error) = result
                     && let Some(reply) = reply
                 {
