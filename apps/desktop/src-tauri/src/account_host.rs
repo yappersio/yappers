@@ -1406,6 +1406,21 @@ impl AccountHost {
             }
         }
         let now = hub_core::time::unix_now_ms_saturating();
+        // A previous timed-out swap may still hold the old runtime: finish its drain
+        // before this open, or the old store stays open beside the new one.
+        if self.retry_drain_pending() {
+            let deadline = tokio::time::Instant::now() + self.drain_timeout();
+            if !self.take_retry_drain(deadline).await {
+                return self
+                    .finish_timed_out_swap(target, now, platform, None)
+                    .await;
+            }
+            if self.forget_account_process_state().await.is_err() {
+                return self
+                    .finish_timed_out_swap(target, now, platform, None)
+                    .await;
+            }
+        }
         let background = crate::ios_background_task::begin();
         self.ui_session.store(0, Ordering::Release);
         *self.write() = Phase::Switching;
@@ -1539,15 +1554,26 @@ impl AccountHost {
         }
     }
 
+    /// Whether a timed-out swap kept a runtime or state for this retry.
+    fn retry_drain_pending(&self) -> bool {
+        self.retry_runtime.lock_unpoisoned().is_some()
+            || self.retry_state.lock_unpoisoned().is_some()
+    }
+
     async fn take_retry_drain(&self, deadline: tokio::time::Instant) -> bool {
         let runtime = self.retry_runtime.lock_unpoisoned().take();
         let state = self.retry_state.lock_unpoisoned().take();
         if let Some(runtime) = runtime {
             drop(state);
-            return self.drain_runtime(runtime, deadline).await.0;
+            let (drained, kept) = self.drain_runtime(runtime, deadline).await;
+            if let Some((runtime, state)) = kept {
+                *self.retry_runtime.lock_unpoisoned() = Some(runtime);
+                *self.retry_state.lock_unpoisoned() = state;
+            }
+            return drained;
         }
         if let Some(state) = state {
-            return match Arc::try_unwrap(state) {
+            return match unwrap_within(state, deadline).await {
                 Ok(state) => {
                     drop(state);
                     true
@@ -2539,6 +2565,35 @@ mod tests {
         tauri::async_runtime::block_on(host.retry_drain_locked(&platform)).unwrap();
         assert!(host.failure().is_none());
         assert_eq!(host.current_slot().unwrap(), b);
+    }
+
+    /// Finding 11: leaving a failed slot after a drain timeout first finishes that drain,
+    /// so the old store is closed before the new account opens.
+    #[test]
+    fn a_failed_slot_switch_drains_the_kept_runtime_first() {
+        let (_root, host, a, b) = two_slots();
+        let c = host.create_slot_for_test(0);
+        host.set_drain_timeout(Duration::from_millis(30));
+        let runtime = host.current_runtime().unwrap();
+        let (entered, is_entered) = std::sync::mpsc::channel();
+        let held = Arc::clone(runtime.state());
+        runtime.spawn("stuck", async move {
+            entered.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let _ = held.event_session_id();
+        });
+        is_entered.recv().unwrap();
+        drop(runtime);
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let report = swap(&host, &b, &TestPlatform::ios(Arc::clone(&log)));
+        assert!(report.timed_out && !report.drained);
+
+        host.set_drain_timeout(Duration::from_secs(2));
+        let report = swap(&host, &c, &TestPlatform::ios(log));
+        assert!(report.drained && !report.timed_out);
+        assert_eq!(host.current_slot().unwrap(), c);
+        let a_dir = host.slot_dir(&a).unwrap();
+        drop(DesktopState::open(Some(a_dir.as_path())).unwrap());
     }
 
     #[test]
