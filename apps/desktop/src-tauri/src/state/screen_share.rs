@@ -280,8 +280,10 @@ fn push_taken(
 
 /// Hands the publication in `publish` for `header.track` one frame, through
 /// that encoding's push gate, and says what became of it: a frame the share
-/// refused holds back the frames up to the next keyframe. The webview's
-/// frames and the native capture's alike.
+/// refused holds back the frames up to the next keyframe. The native capture
+/// calls it with a whole payload; the webview's batch plans first and copies
+/// only a frame it takes.
+#[cfg(target_os = "macos")]
 fn push_into(
     publish: &mut BTreeMap<TrackKind, PublishSlot>,
     app: &Arc<HubApp>,

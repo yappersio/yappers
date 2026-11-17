@@ -498,7 +498,7 @@ mod bound_tests {
         mux.retire(1);
         mux.ack(0);
         assert!(
-            lock(&mux.inner.state).acked.get(&1).is_none(),
+            !lock(&mux.inner.state).acked.contains_key(&1),
             "a retired subscription keeps no count"
         );
     }
