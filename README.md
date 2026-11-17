@@ -57,6 +57,22 @@ site (scripts: `self` plus the SHA-256 of the inline boot script), `nosniff`, `X
 a strict referrer policy, a locked-down Permissions-Policy, COOP/CORP and HSTS, plus cache rules
 for fonts and art. If you change `src/boot.js`, rebuild so the hash in the CSP matches.
 
+## yapp.contact link page
+
+The owner's `yapp.contact` domain serves one link card, built by the same `build.mjs` from
+`src/pages/contact.html` and the site's own worlds. The code is read from the URL fragment
+(`https://yapp.contact/#<code>`), so no server receives it. The page sends no request with it,
+stores nothing about it and uses `Referrer-Policy: no-referrer`. It is a second static-assets
+Worker with its own headers:
+
+```sh
+node build.mjs --contact
+npx wrangler deploy --config wrangler.contact.jsonc
+```
+
+`output-contact/` is generated with its own `_headers`, `robots.txt` and `404.html`. The main
+site's build is unchanged; `node build.mjs` still writes `public/` only.
+
 ## Assets
 
 The art is the owner's (reserved, see the app's ARTWORK-NOTICE.md), prepared from the app repo:
