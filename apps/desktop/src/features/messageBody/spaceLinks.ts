@@ -1,11 +1,12 @@
 // Space invitation links inside message text (test round 1, T7): where they are, so the parser
 // keeps each whole (its letters include the underscore and the hyphen, which are also markup),
-// and which of them get a card. Three forms are links: a raw invite link (`yapinvite1:...`), a
-// raw join link (`yapjoin1:...`), and the deep link that wraps one
-// (`yappers://spaces/join?link=...`); the same rule that reads a whole message
-// (`detectSpaceInviteLinkMessage`) decides each one, and this never decodes a ticket. A link is
-// base64url, so a run of underscores right after one (the closing of `__link__`) reads as part
-// of it; the marks that are not base64url (`**`, `~~`, `||`) end it.
+// and which of them get a card. Four forms are links: a raw invite link (`yapinvite1:...`), a
+// raw join link (`yapjoin1:...`), the deep link that wraps one
+// (`yappers://spaces/join?link=...`), and the shared link that wraps one
+// (`https://yapp.contact/#yapinvite1:...` or `#yapjoin1:...`); the same rule that reads a whole
+// message (`detectSpaceInviteLinkMessage`) decides each one, and this never decodes a ticket. A
+// link is base64url, so a run of underscores right after one (the closing of `__link__`) reads as
+// part of it; the marks that are not base64url (`**`, `~~`, `||`) end it.
 
 import { SPACES_JOIN_OPEN_INTENT_MAX_URL_CHARS } from "../../app/open-intents/parseOpenIntent";
 import { createMarkupParser } from "../../shared/ui/composite/messageMarkup/markupParser";
@@ -27,23 +28,28 @@ const MAX_CANDIDATES = 48;
 /** How many trailing characters of a deep link are tried off before it is given up as invalid. */
 const MAX_DEEP_LINK_TRIMS = 8;
 
-const CANDIDATE = /yapinvite1:|yapjoin1:|yappers:\/\//gu;
+const CANDIDATE = /(?:https?:\/\/)?yapp\.contact\/#|yapinvite1:|yapjoin1:|yappers:\/\//giu;
 const LINK_BODY = /[A-Za-z0-9_-]/u;
 const WORD_BEFORE = /[A-Za-z0-9]/u;
 const WHITESPACE = /\s/u;
 
+/** Whether `prefix` is a URL that may carry the link in its fragment or query. */
+function isWrappedPrefix(prefix: string): boolean {
+  return prefix.startsWith("yappers://") || prefix.toLowerCase().includes("yapp.contact/#");
+}
+
 /** Where the link that begins at `start` ends, or null when it is not one. */
 function linkEnd(text: string, start: number, prefix: string): number | null {
-  if (prefix !== "yappers://") {
+  if (!isWrappedPrefix(prefix)) {
     let end = start + prefix.length;
     while (end < text.length && LINK_BODY.test(text[end]!)) end += 1;
     return detectSpaceInviteLinkMessage(text.slice(start, end)) === null ? null : end;
   }
-  // A deep link is at most this long, so the scan never runs past it.
+  // A wrapped link is at most this long, so the scan never runs past it.
   const limit = Math.min(text.length, start + SPACES_JOIN_OPEN_INTENT_MAX_URL_CHARS);
-  let end = start;
+  let end = start + prefix.length;
   while (end < limit && !WHITESPACE.test(text[end]!)) end += 1;
-  // The words around a deep link ("...&link=yapinvite1:AAA.") end in punctuation, never a letter.
+  // The words around a link ("...&link=yapinvite1:AAA.") end in punctuation, never a letter.
   for (let trims = 0; trims <= MAX_DEEP_LINK_TRIMS && end > start; trims += 1) {
     if (detectSpaceInviteLinkMessage(text.slice(start, end)) !== null) return end;
     if (LINK_BODY.test(text[end - 1]!)) return null;

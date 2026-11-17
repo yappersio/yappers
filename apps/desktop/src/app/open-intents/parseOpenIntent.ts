@@ -1,3 +1,4 @@
+import { parseInviteInput, shareCodeFromLink } from "../../features/shortCodes/shortCode";
 import type {
   AppOpenIntent,
   OpenIntentParseError,
@@ -166,6 +167,19 @@ export function isFriendInvite(value: string): boolean {
   return FRIEND_INVITE.test(value);
 }
 
+/**
+ * What Add person opens with for `value` (pure): the long friend invite as it
+ * stands, or a short code or lookup code in its canonical form, with a
+ * `yapp.contact/#` wrapper stripped first; null when the value is no friend
+ * code or invite. The dialog's own look-up runs for the codes.
+ */
+export function addFriendInvite(value: string): string | null {
+  const raw = shareCodeFromLink(value) ?? value;
+  if (FRIEND_INVITE.test(raw)) return raw;
+  const input = parseInviteInput(raw);
+  return input.kind === "code" ? input.code : null;
+}
+
 function routeIntent(
   host: string,
   path: readonly string[],
@@ -183,12 +197,9 @@ function routeIntent(
   if (host === "people") {
     if (path.length !== 1) return failure("invalid-path");
     if (path[0] === "add") {
-      const invite = query.get("invite");
-      if (
-        query.size !== 1 ||
-        invite === undefined ||
-        !FRIEND_INVITE.test(invite)
-      ) {
+      const value = query.get("invite");
+      const invite = value === undefined ? null : addFriendInvite(value);
+      if (query.size !== 1 || invite === null) {
         return failure("invalid-query");
       }
       return { ok: true, intent: { kind: "add-friend", invite } };
@@ -203,12 +214,9 @@ function routeIntent(
   }
   if (host === "spaces") {
     if (path.length === 1 && path[0] === "join") {
-      const link = query.get("link");
-      if (
-        query.size !== 1 ||
-        link === undefined ||
-        classifyScopedSpaceLink(link) === null
-      ) {
+      const value = query.get("link");
+      const link = value === undefined ? null : (shareCodeFromLink(value) ?? value);
+      if (query.size !== 1 || link === null || classifyScopedSpaceLink(link) === null) {
         return failure("invalid-query");
       }
       return { ok: true, intent: { kind: "join-space", link } };

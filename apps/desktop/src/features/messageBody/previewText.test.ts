@@ -4,7 +4,7 @@ import { withoutPreviewSecrets } from "./previewText";
 
 const body = "AAAQEAYEAUDAOCAJBIFQYDIOB4";
 const code = `YAPPERS:${body}`;
-const link = `https://yappers.io/#${body}`;
+const link = `https://yapp.contact/#${body}`;
 const labels = { inviteLink: "Invite link", code: "Code", friendCode: "Friend code" };
 
 describe("chat previews", () => {

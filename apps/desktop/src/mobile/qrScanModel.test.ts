@@ -26,11 +26,16 @@ describe("QR destination isolation", () => {
     for (const kind of ["friend", "space"] as const) {
       expect(classifyScannedQr(lookup, kind)).toBe(lookup);
       expect(classifyScannedQr(` ${lookup.toLowerCase()} `, kind)).toBe(lookup);
-      expect(classifyScannedQr("https://yappers.io/#AAAQEAYEAUDAOCAJBIFQYDIOB4", kind)).toBe(lookup);
+      expect(classifyScannedQr("https://yapp.contact/#AAAQEAYEAUDAOCAJBIFQYDIOB4", kind)).toBe(lookup);
+      expect(classifyScannedQr("https://yappers.io/#AAAQEAYEAUDAOCAJBIFQYDIOB4", kind)).toBeNull();
       expect(classifyScannedQr(lookup.slice(0, -1), kind)).toBeNull();
       expect(classifyScannedQr(lookup, "pair")).toBeNull();
     }
     expect(classifyScannedQr("yapjoin1:Abc_123", "space")).toBe("yapjoin1:Abc_123");
+    expect(classifyScannedQr("https://yapp.contact/#yapjoin1:Abc_123", "space")).toBe("yapjoin1:Abc_123");
+    expect(classifyScannedQr("https://yapp.contact/#yapjoin1:Abc_123", "friend")).toBeNull();
+    expect(classifyScannedQr("https://yapp.contact/#hubfriend1:Abc_123", "friend")).toBe("hubfriend1:Abc_123");
+    expect(classifyScannedQr("https://yapp.contact/#hubfriend1:Abc_123", "space")).toBeNull();
     expect(classifyScannedQr("yappers://spaces/join?link=yapjoin1%3AAbc_123", "space")).toBe("yapjoin1:Abc_123");
     expect(classifyScannedQr("hubpair:ybndrfg8", "pair")).toBe("hubpair:ybndrfg8");
     expect(classifyScannedQr("hubjoin:ybndrfg8", "pair")).toBeNull();

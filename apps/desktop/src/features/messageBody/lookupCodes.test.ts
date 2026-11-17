@@ -4,14 +4,20 @@ import { withoutLookupCodes } from "./lookupCodes";
 
 const body = "AAAQEAYEAUDAOCAJBIFQYDIOB4";
 const code = `YAPPERS:${body}`;
-const link = `https://yappers.io/#${body}`;
+const link = `https://yapp.contact/#${body}`;
 const labels = { code: "Code", friendCode: "Friend code" };
 
 describe("lookup codes in text", () => {
   it("reads a raw code and the link spelling as their own words", () => {
     expect(withoutLookupCodes(code, labels)).toBe("Code");
     expect(withoutLookupCodes(link, labels)).toBe("Friend code");
-    expect(withoutLookupCodes(`yappers.io/#${body}`, labels)).toBe("Friend code");
+    expect(withoutLookupCodes(`yapp.contact/#${body}`, labels)).toBe("Friend code");
+    // A link may carry the code's own prefix too; the whole link is one code.
+    expect(withoutLookupCodes(`https://yapp.contact/#${code}`, labels)).toBe("Friend code");
+  });
+
+  it("no longer reads the old yappers.io host as a code", () => {
+    expect(withoutLookupCodes(`https://yappers.io/#${body}`, labels)).toBe(`https://yappers.io/#${body}`);
   });
 
   it("finds a code with whitespace inside its prefix, which the code field drops", () => {
@@ -19,7 +25,7 @@ describe("lookup codes in text", () => {
       `YAPPERS : ${body}`,
       `YAP PERS:\n${body}`,
       `ya ppers : ${body}`,
-      `https ://yap pers.io/# ${body}`,
+      `https ://yap p.contact/# ${body}`,
     ]) {
       expect(withoutLookupCodes(text, labels)).not.toContain(body);
     }

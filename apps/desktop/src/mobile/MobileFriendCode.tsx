@@ -12,6 +12,7 @@ import {
   usePermanentFriendCode,
 } from "../features/people/friendCodeStore";
 import { friendCodeMasked, useFriendCodeMasked } from "../features/people/friendCodeMask";
+import { shareLinkFor } from "../features/shortCodes/shortCode";
 import { useI18n } from "../i18n/I18nProvider";
 import { useNetworkPhase } from "../shared/network/useNetworkPhase";
 import { showsNetworkLoader } from "../shared/network/networkPhase";
@@ -137,9 +138,10 @@ function MobilePermanentFriendCode({ accountId, current }: { accountId: string; 
     return <><p role="alert">{messages.people.error(entry.errorCode)}</p>
       <HubButton variant="secondary" onClick={() => void loadPermanentFriendCode(accountId, true)}>{text.friendCodeRetry}</HubButton></>;
   }
+  const link = shareLinkFor(entry.code);
   return <>
-    <HubQrFrame value={entry.code} label={text.friendCodeQrTitle} size={240} />
-    <HubCopyField value={entry.code} label={text.friendLinkLabel} copyLabel={messages.ui.copyField.copy}
+    <HubQrFrame value={link} label={text.friendCodeQrTitle} size={240} />
+    <HubCopyField value={link} label={text.friendLinkLabel} copyLabel={text.copyLink}
       copiedLabel={messages.ui.copyField.copied} failedLabel={messages.ui.copyField.failed} format="code" />
     <p>{text.friendCodeQrDetail}</p>
     <HubButton type="button" variant="quiet" icon={<RefreshCw size={18} />} onClick={changeLink}>{text.changeLink}</HubButton>

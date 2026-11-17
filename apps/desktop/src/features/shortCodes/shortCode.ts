@@ -4,14 +4,21 @@
 // (uppercase, dashes and spaces dropped, I and L as 1, O as 0); these helpers
 // do the same for what the field shows while the person types. The one-line
 // lookup code -- a permanent friend code, a Space join or invite code -- is
-// `YAPPERS:` and 26 base32 characters, or the same 26 in the fragment of
-// `https://yappers.io/#`; it is read in any case, with whitespace anywhere,
-// and handed on in its canonical form (`hub_core::friend_code`). A long
-// invite (`hubfriend1:`, `yapinvite1:`, `yapjoin1:`) always carries a colon
-// and is left exactly as pasted. Besides the plain dash and
-// space they take the ones a paste brings (en and em dashes, the
-// non-breaking hyphen, the no-break space), which the backend itself would
-// refuse: a code always goes out in its displayed form.
+// `YAPPERS:` and 26 base32 characters, read in any case with whitespace
+// anywhere and handed on in its canonical form (`hub_core::friend_code`). A
+// long invite (`hubfriend1:`, `yapinvite1:`, `yapjoin1:`) always carries a
+// colon and is left exactly as pasted. Besides the plain dash and space they
+// take the ones a paste brings (en and em dashes, the non-breaking hyphen, the
+// no-break space), which the backend itself would refuse: a code always goes
+// out in its displayed form.
+//
+// Every shared code rides in the fragment of one link,
+// `https://yapp.contact/#` (owner decision 2026-11-17): a short code as
+// `XXXXX-XXXXX`, a lookup code as its 26-character body (no `YAPPERS:`), and
+// a long invite exactly as it stands. A fragment never reaches a server, so
+// Space names and device addresses stay out of server logs. Nothing is
+// percent-encoded: every character of every code form is one a fragment
+// carries as it is.
 
 /** A short code's length, shown as two groups of 5. */
 export const SHORT_CODE_LENGTH = 10;
@@ -19,21 +26,16 @@ const GROUP = SHORT_CODE_LENGTH / 2;
 
 /** What a lookup code starts with (`hub_core::friend_code::PERMANENT_CODE_PREFIX`). */
 export const PERMANENT_CODE_PREFIX = "YAPPERS:";
-/** The link's host and fragment, as it may appear with or without a scheme (any case). */
-export const PERMANENT_CODE_LINK_HOST = "yappers.io/#";
-/** Its link spelling: the code rides in the fragment, which no server receives. */
-export const PERMANENT_CODE_LINK_PREFIX = `https://${PERMANENT_CODE_LINK_HOST}`;
+/** The shared link's host, as it may appear with or without a scheme (any case). */
+export const SHARE_LINK_HOST = "yapp.contact";
+/** Its link spelling: the raw code rides in the fragment, which no server receives. */
+const SHARE_LINK_PREFIX = `https://${SHARE_LINK_HOST}/#`;
 /** The base32 body's length: 128 bits. */
 export const PERMANENT_CODE_BODY_LENGTH = 26;
-/** The prefixes a lookup code may come behind, uppercased. */
-const LOOKUP_PREFIXES = [
-  PERMANENT_CODE_PREFIX,
-  PERMANENT_CODE_LINK_PREFIX.toUpperCase(),
-  `HTTP://${PERMANENT_CODE_LINK_HOST.toUpperCase()}`,
-  PERMANENT_CODE_LINK_HOST.toUpperCase(),
-];
 /** 26 base32 characters whose last leaves the two unused bits zero. */
 const LOOKUP_BODY = /^[A-Z2-7]{25}[AEIMQUY4]$/u;
+const SHARE_LINK = /^(?:https?:\/\/)?yapp\.contact\/#(.*)$/iu;
+const CONTROL = /[\u0000-\u001f\u007f]/u;
 
 /** Whether `body` is a lookup code's 26-character base32 body (pure). */
 export function isLookupCodeBody(body: string): boolean {
@@ -41,18 +43,43 @@ export function isLookupCodeBody(body: string): boolean {
 }
 
 /**
- * The lookup code `text` spells (pure): `{ code }` for any spelling of the prefix or the link,
- * `code` being the canonical code or null when what follows the prefix is no valid code (a cut,
- * long or mistyped paste); null when `text` is no lookup code at all.
+ * The link `code` is shared as (pure): `https://yapp.contact/#<raw code>`. A
+ * lookup code loses its `YAPPERS:` prefix, so the fragment is the 26-character
+ * body; every other form -- a short code, a long invite -- rides exactly as it
+ * stands. Nothing is encoded.
+ */
+export function shareLinkFor(code: string): string {
+  const body = code.toUpperCase().startsWith(PERMANENT_CODE_PREFIX)
+    ? code.slice(PERMANENT_CODE_PREFIX.length)
+    : code;
+  return `${SHARE_LINK_PREFIX}${body}`;
+}
+
+/**
+ * The raw code `text` carries when it is a `yapp.contact` link (pure): the
+ * fragment as it stands, `""` for an empty fragment, or null when `text` is no
+ * such link. The scheme and host are read in any case and may be left off.
+ * Surrounding whitespace is trimmed; nothing inside the code is dropped.
+ */
+export function shareCodeFromLink(text: string): string | null {
+  const match = SHARE_LINK.exec(text.trim());
+  if (match === null || CONTROL.test(match[1]!)) return null;
+  return match[1]!;
+}
+
+/**
+ * The lookup code `text` spells (pure): `{ code }` for the `YAPPERS:` prefix,
+ * `code` being the canonical code or null when what follows the prefix is no
+ * valid code (a cut, long or mistyped paste); null when `text` is no lookup
+ * code at all.
  */
 function lookupCode(text: string): { code: string | null } | null {
   if (text.length > 128) return null;
   const compact = text.replace(/\s/gu, "").toUpperCase();
   // `yappers://` is the app's own open-intent scheme, not a code.
   if (compact.startsWith(`${PERMANENT_CODE_PREFIX}//`)) return null;
-  const prefix = LOOKUP_PREFIXES.find((candidate) => compact.startsWith(candidate));
-  if (prefix === undefined) return null;
-  const body = compact.slice(prefix.length);
+  if (!compact.startsWith(PERMANENT_CODE_PREFIX)) return null;
+  const body = compact.slice(PERMANENT_CODE_PREFIX.length);
   return { code: isLookupCodeBody(body) ? `${PERMANENT_CODE_PREFIX}${body}` : null };
 }
 
@@ -135,17 +162,30 @@ export type InviteInput =
   /** Anything else: a long invite or link, passed on trimmed for its own validation. */
   | { kind: "long"; text: string };
 
-export function parseInviteInput(text: string): InviteInput {
+/** The submission a raw code or invite (already unwrapped from its link) holds. */
+function parseInviteText(text: string): InviteInput {
   const trimmed = text.trim();
-  if (trimmed === "") return { kind: "empty" };
+  if (trimmed === "") return { kind: "malformed" };
   const lookup = lookupCode(trimmed);
   if (lookup !== null) return lookup.code === null ? { kind: "malformed" } : { kind: "code", code: lookup.code };
+  // A link's permanent form carries the 26-character body alone.
+  const body = trimmed.toUpperCase();
+  if (isLookupCodeBody(body)) {
+    return { kind: "code", code: `${PERMANENT_CODE_PREFIX}${body}` };
+  }
   if (!CODE_TEXT.test(trimmed)) return { kind: "long", text: trimmed };
   const characters = codeCharacters(trimmed);
   if (characters.length === SHORT_CODE_LENGTH) {
     return { kind: "code", code: `${characters.slice(0, GROUP)}-${characters.slice(GROUP)}` };
   }
   return { kind: "malformed" };
+}
+
+export function parseInviteInput(text: string): InviteInput {
+  const trimmed = text.trim();
+  if (trimmed === "") return { kind: "empty" };
+  const linked = shareCodeFromLink(trimmed);
+  return parseInviteText(linked ?? trimmed);
 }
 
 /** The short-code failures a code field shows in its own message line, not the dialog's. */

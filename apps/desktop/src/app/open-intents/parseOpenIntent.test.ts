@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  addFriendInvite,
   classifyScopedSpaceLink,
   isFriendInvite,
   parseOpenIntent,
@@ -9,6 +10,8 @@ import {
 
 const accountId = "a".repeat(64);
 const friendInvite = "hubfriend1:Abc_123";
+const shortCode = "4XH2K-9MQ7R";
+const lookupCode = "YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB4";
 const inviteLink = `yapinvite1:${"A".repeat(50)}`;
 const joinLink = `yapjoin1:${"B".repeat(50)}`;
 // One char past `SCOPED_INVITE_LINK_MAX_CHARS` (8,192, prefix included):
@@ -83,11 +86,39 @@ describe("validated app-open intents", () => {
       { kind: "add-friend", invite: friendInvite },
     ],
     [
+      `yappers://people/add?invite=${shortCode}`,
+      { kind: "add-friend", invite: shortCode },
+    ],
+    [
+      `yappers://people/add?invite=${lookupCode}`,
+      { kind: "add-friend", invite: lookupCode },
+    ],
+    [
+      "yappers://people/add?invite=AAAQEAYEAUDAOCAJBIFQYDIOB4",
+      { kind: "add-friend", invite: lookupCode },
+    ],
+    [
+      `yappers://people/add?invite=${encodeURIComponent("https://yapp.contact/#AAAQEAYEAUDAOCAJBIFQYDIOB4")}`,
+      { kind: "add-friend", invite: lookupCode },
+    ],
+    [
+      `yappers://people/add?invite=${encodeURIComponent("https://yapp.contact/#hubfriend1:Abc_123")}`,
+      { kind: "add-friend", invite: friendInvite },
+    ],
+    [
       `yappers://spaces/join?link=${inviteLink}`,
       { kind: "join-space", link: inviteLink },
     ],
     [
       `yappers://spaces/join?link=${joinLink}`,
+      { kind: "join-space", link: joinLink },
+    ],
+    [
+      `yappers://spaces/join?link=${encodeURIComponent(`https://yapp.contact/#${inviteLink}`)}`,
+      { kind: "join-space", link: inviteLink },
+    ],
+    [
+      `yappers://spaces/join?link=${encodeURIComponent(`https://yapp.contact/#${joinLink}`)}`,
       { kind: "join-space", link: joinLink },
     ],
     // The longest join link still fits the `spaces/join` deep link's cap.
@@ -126,7 +157,13 @@ describe("validated app-open intents", () => {
       "invalid-query",
     ],
     [`yappers://people/add?unknown=${friendInvite}`, "invalid-query"],
-    ["yappers://people/add?invite=hub1-secret", "invalid-query"],
+    ["yappers://people/add?invite=hub1", "invalid-query"],
+    ["yappers://people/add?invite=4XH2K-9MQ7", "invalid-query"],
+    ["yappers://people/add?invite=YAPPERS%3Aabc", "invalid-query"],
+    [
+      `yappers://people/add?invite=${encodeURIComponent("https://yappers.io/#AAAQEAYEAUDAOCAJBIFQYDIOB4")}`,
+      "invalid-query",
+    ],
     [`yappers://people/add?invite=${friendInvite}%00`, "invalid-query"],
     [`yappers://people/%2F${accountId}`, "invalid-path"],
     [`yappers://people/${accountId}%2F`, "invalid-path"],
@@ -146,6 +183,7 @@ describe("validated app-open intents", () => {
     [`yappers://spaces/join?link=${joinLink}&link=${joinLink}`, "invalid-query"],
     [`yappers://spaces/join?link=${inviteLink}&extra=1`, "invalid-query"],
     [`yappers://spaces/join?link=${oversizedInviteLink}`, "invalid-query"],
+    [`yappers://spaces/join?link=${encodeURIComponent(`https://yappers.io/#${joinLink}`)}`, "invalid-query"],
     [`yappers://spaces/join?link=yapinvite2:${"A".repeat(20)}`, "invalid-query"],
     [`yappers://spaces/join?link=yapinvite1:not-base64!`, "invalid-query"],
     // "/" is in base64's standard alphabet but not base64url's -- rejected
@@ -196,6 +234,15 @@ describe("validated app-open intents", () => {
     expect(isFriendInvite(friendInvite)).toBe(true);
     expect(isFriendInvite("HUBFRIEND2:Abc_123")).toBe(false);
     expect(isFriendInvite("hub1-secret")).toBe(false);
+  });
+
+  it("hands Add person a short or lookup code in its canonical form, or a long invite as it stands", () => {
+    expect(addFriendInvite(" 4xh2k 9mq7r ")).toBe(shortCode);
+    expect(addFriendInvite(" yappers:aaaqeayeaudaocajbifqydiob4 ")).toBe(lookupCode);
+    expect(addFriendInvite("https://yapp.contact/#AAAQEAYEAUDAOCAJBIFQYDIOB4")).toBe(lookupCode);
+    expect(addFriendInvite("https://yapp.contact/#4xh2k-9mq7r")).toBe(shortCode);
+    expect(addFriendInvite("https://yapp.contact/#hubfriend1:Abc_123")).toBe(friendInvite);
+    expect(addFriendInvite("hub1")).toBeNull();
   });
 
   // `classifyScopedSpaceLink` is the one shared validator this route and

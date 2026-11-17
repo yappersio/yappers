@@ -7,6 +7,8 @@ import { refreshGroups } from "../features/groups/groupData";
 // English text, a step runner, an animation freeze/thaw pair, a look switch
 // and direct navigation -- the surface capture.mjs and motion.mjs drive.
 
+import { openIntentCoordinator } from "../app/open-intents/OpenIntentCoordinator";
+import { parseOpenIntent } from "../app/open-intents/parseOpenIntent";
 import { enCatalog } from "../i18n/catalogs/en";
 import { trCatalog } from "../i18n/catalogs/tr";
 import { readLocalePreference, resolveLocalePreference } from "../i18n/localePreference";
@@ -68,6 +70,8 @@ export type PreviewStep =
   | { readonly kind: "assert-call-layout" }
   | { readonly kind: "assert-call-roster"; readonly count: number }
   | { readonly kind: "navigate"; readonly route: string }
+  /** An app deep link, through the app's own parser and open-intent coordinator. */
+  | { readonly kind: "open-intent"; readonly url: string }
   | { readonly kind: "assert-call-media"; readonly cameras: number; readonly page?: number;
       readonly collapsed?: boolean; readonly dm?: boolean }
   | { readonly kind: "seed-group-controls" }
@@ -369,6 +373,12 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
         break;
       }
       case "navigate": navigate(step.route); break;
+      case "open-intent": {
+        const parsed = parseOpenIntent(step.url);
+        if (!parsed.ok) throw new Error(`previewControls.run: open intent ${parsed.error}`);
+        openIntentCoordinator.accept(parsed.intent);
+        break;
+      }
       case "assert-call-media": {
         const cap = step.dm ? 1 : document.querySelector('[data-platform="mobile"]') ? 2 : 4;
         const expected = step.collapsed ? 0

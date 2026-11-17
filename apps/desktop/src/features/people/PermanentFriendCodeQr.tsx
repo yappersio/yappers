@@ -10,6 +10,7 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { HubQrFrame } from "../../shared/ui/primitive/HubQrFrame";
+import { shareLinkFor } from "../shortCodes/shortCode";
 
 import {
   loadPermanentFriendCode,
@@ -41,12 +42,12 @@ export function changeFriendLinkRequest(
 }
 
 /**
- * The friend QR (R-FRIEND-1): the permanent friend code, one line
- * (`YAPPERS:` and 26 characters), as a QR and a code to copy, with Change
- * link behind its confirmation. It is read when first shown; a failure says
- * why, with Try again. The short code stays on the card that opens this.
- * Given `fullInvite`, the long friend invite waits behind a collapsed Full
- * link: the fallback when the code cannot be looked up.
+ * The friend QR (R-FRIEND-1): the permanent friend code as its
+ * `yapp.contact` link, as a QR and a link to copy, with Change link behind its
+ * confirmation. It is read when first shown; a failure says why, with Try
+ * again. The short code stays on the card that opens this. Given `fullInvite`,
+ * the long friend invite waits behind a collapsed Full link: the fallback when
+ * the code cannot be looked up.
  */
 export function PermanentFriendCodeQr({
   accountId,
@@ -90,15 +91,16 @@ export function PermanentFriendCodeQr({
     );
   }
   const code = entry.code;
+  const link = shareLinkFor(code);
   return (
     <div data-scope="short-code" data-part="qr-dialog"
       className="hub-has-scope hub-scope-short-code hub-has-part hub-part-qr-dialog"
     >
-      <HubQrFrame value={code} label={text.friendCodeQrTitle} size={QR_SIZE} />
+      <HubQrFrame value={link} label={text.friendCodeQrTitle} size={QR_SIZE} />
       <HubCopyField
-        value={code}
+        value={link}
         label={text.friendLinkLabel}
-        copyLabel={messages.ui.copyField.copy}
+        copyLabel={text.copyLink}
         copiedLabel={messages.ui.copyField.copied}
         failedLabel={messages.ui.copyField.failed}
         format="code"
@@ -158,9 +160,9 @@ export function FullLinkDisclosure({
         className="hub-has-scope hub-scope-short-code hub-has-part hub-part-full-link"
       >
         <HubCopyField
-          value={value}
+          value={shareLinkFor(value)}
           label={label}
-          copyLabel={messages.ui.copyField.copy}
+          copyLabel={text.copyLink}
           copiedLabel={messages.ui.copyField.copied}
           failedLabel={messages.ui.copyField.failed}
           format="middle"

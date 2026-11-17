@@ -3,7 +3,7 @@
 // code is an invite in a group (a Space's own code is how people join there)
 // and a plain code in a direct chat, where the same `YAPPERS:` prefix may
 // carry a friend code or a Space invite, so neither name would be honest. The
-// `yappers.io/#` spelling is always a friend's.
+// `yapp.contact/#` spelling takes the friend code's words.
 
 import { withoutLookupCodes } from "./lookupCodes";
 import { withoutSpaceLinks } from "./spaceLinks";
@@ -13,7 +13,7 @@ export interface PreviewLabels {
   inviteLink: string;
   /** A raw lookup code in a direct chat, where it may name a friend or a Space. */
   code: string;
-  /** The `yappers.io/#` spelling, always a friend's code. */
+  /** The `yapp.contact/#` spelling: the friend code's words. */
   friendCode: string;
 }
 
