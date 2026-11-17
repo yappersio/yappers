@@ -3594,6 +3594,11 @@ impl<'a> Ctx<'a> {
     /// counts leaves at worst a second live incarnation, which the next kick
     /// or leave ends with the first (see [`Ctx::ends`]).
     fn live_incarnation_in_past(&self, node: NodeId, account: AccountId) -> bool {
+        assert_eq!(
+            self.record(node).author(),
+            account,
+            "a record's self-denials are its own author's"
+        );
         let subject = SubjectId::Member(account);
         self.read(Watch::ForeignDenial(account));
         let mut denials: Vec<(NodeId, Option<RoomOperationId>)> = self

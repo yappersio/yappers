@@ -1043,7 +1043,12 @@ async fn watch_room(
                 if checkpoint_at.is_some() =>
             {
                 checkpoint_at = None;
-                write_checkpoint(&app, &device, room_id);
+                // Authoring reads and locks governance; keep it off the async
+                // runtime's thread like the sweeps beside it (B6).
+                ranked = off_runtime(&app, &device, ranked, move |app, device, _| {
+                    write_checkpoint(app, device, room_id);
+                })
+                .await;
             }
             changed = authority_changes.recv(), if !authority_changes_closed => {
                 source_retry = true;
