@@ -11270,6 +11270,9 @@ mod ownership_loop_tests;
 #[path = "self_leave_tests.rs"]
 mod self_leave_tests;
 
+#[path = "wire_tests.rs"]
+mod wire_tests;
+
 /// R5-D-02: the word filter's records are ranked again only when one of them
 /// came, went or changed: a record of anything else leaves their ranking
 /// alone, and the next filter record ranks them once.

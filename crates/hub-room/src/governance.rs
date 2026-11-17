@@ -310,6 +310,8 @@ pub use state::{
 };
 pub use store::{GovernanceReference, SubjectHeads};
 pub use stub::GovernanceStub;
+#[cfg(test)]
+pub(crate) use subject::DerivedClock;
 /// Whether a record of this action gets a frontier when it becomes present:
 /// a loss, or a channel's record of one.
 pub use subject::is_loss as has_frontier;

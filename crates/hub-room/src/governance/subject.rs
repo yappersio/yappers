@@ -53,7 +53,7 @@
 //! reads.
 
 use hub_core::room_permission_controls::RoomPermissionOverrideTarget;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use hub_core::{
     channel_key_epoch::derive_channel_key_epoch_id,
@@ -72,6 +72,7 @@ use hub_core::{
 use super::{
     GovernanceRejectReason,
     graph::{Graph, NodeId, Watch},
+    sharded::Sharded,
 };
 
 /// A [`SubjectKey`] the evaluator can order and index: the same subject,
@@ -614,20 +615,175 @@ pub(super) fn check_subjects(graph: &Graph, node: NodeId) -> Result<(), Governan
     Ok(())
 }
 
+/// How many entries a derived clock keeps inline; above this it is sharded.
+pub(crate) const DERIVED_CLOCK_INLINE: usize = 16;
+
+/// A subject's clock as the evaluator derives it from the heads a record
+/// names (design note 25, W2): the pointwise maximum of their clocks, plus a
+/// write's own dot. A record becomes present only if its stated clock agrees.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DerivedClock {
+    entries: ClockEntries,
+    /// A named head was pruned to a stub: a dot the clock does not list is
+    /// answered by the causal past, as a truncated clock's was.
+    through_stub: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ClockEntries {
+    /// Up to [`DERIVED_CLOCK_INLINE`] entries, shared whole.
+    Inline(Arc<[(ChainRef, u64)]>),
+    /// More entries, split into parts a write copies one of.
+    Wide(Sharded<ChainRef, u64>),
+}
+
+impl Default for ClockEntries {
+    fn default() -> Self {
+        Self::Inline(Arc::from(Vec::new()))
+    }
+}
+
+impl DerivedClock {
+    /// A clock holding `entries`, ascending, inline when few enough.
+    pub(crate) fn from_entries(entries: BTreeMap<ChainRef, u64>, through_stub: bool) -> Self {
+        if entries.len() <= DERIVED_CLOCK_INLINE {
+            Self {
+                entries: ClockEntries::Inline(Arc::from(entries.into_iter().collect::<Vec<_>>())),
+                through_stub,
+            }
+        } else {
+            let mut wide = Sharded::default();
+            for (chain, seq) in entries {
+                wide.insert(chain, seq);
+            }
+            Self {
+                entries: ClockEntries::Wide(wide),
+                through_stub,
+            }
+        }
+    }
+
+    /// The pointwise maximum of `heads`, plus `own` when the clock is a
+    /// write's. A clock naming one head shares it: a read shares its entries,
+    /// a write copies only the part its own dot falls in.
+    pub(crate) fn join(
+        heads: &[&DerivedClock],
+        own: Option<(ChainRef, u64)>,
+        through_stub: bool,
+    ) -> Self {
+        let through_stub = through_stub || heads.iter().any(|head| head.through_stub);
+        match (heads, own) {
+            ([], None) => Self {
+                entries: ClockEntries::default(),
+                through_stub,
+            },
+            ([head], None) => Self {
+                entries: head.entries.clone(),
+                through_stub,
+            },
+            ([head], Some((chain, seq))) => match &head.entries {
+                ClockEntries::Wide(entries) => {
+                    let mut entries = entries.clone();
+                    entries.insert(chain, seq);
+                    Self {
+                        entries: ClockEntries::Wide(entries),
+                        through_stub,
+                    }
+                }
+                ClockEntries::Inline(entries) => {
+                    let mut merged: BTreeMap<ChainRef, u64> = entries.iter().copied().collect();
+                    merged.insert(chain, seq);
+                    Self::from_entries(merged, through_stub)
+                }
+            },
+            (heads, own) => {
+                let mut merged = BTreeMap::new();
+                for head in heads {
+                    for (chain, seq) in head.entries() {
+                        let entry = merged.entry(chain).or_insert(0);
+                        *entry = (*entry).max(seq);
+                    }
+                }
+                if let Some((chain, seq)) = own {
+                    merged.insert(chain, seq);
+                }
+                Self::from_entries(merged, through_stub)
+            }
+        }
+    }
+
+    /// The dot `chain` at or below `seq`, when the clock lists it.
+    pub(crate) fn get(&self, chain: &ChainRef) -> Option<u64> {
+        match &self.entries {
+            ClockEntries::Inline(entries) => entries
+                .binary_search_by(|(entry, _)| entry.cmp(chain))
+                .ok()
+                .map(|index| entries[index].1),
+            ClockEntries::Wide(entries) => entries.get(chain).copied(),
+        }
+    }
+
+    /// Every entry, ascending by chain.
+    pub(crate) fn entries(&self) -> ClockEntriesIter<'_> {
+        match &self.entries {
+            ClockEntries::Inline(entries) => ClockEntriesIter::Inline(entries.iter()),
+            ClockEntries::Wide(entries) => {
+                ClockEntriesIter::Wide(Box::new(entries.iter().map(|(chain, seq)| (*chain, *seq))))
+            }
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        match &self.entries {
+            ClockEntries::Inline(entries) => entries.len(),
+            ClockEntries::Wide(entries) => entries.len(),
+        }
+    }
+
+    /// Test-only: how many sharded parts this clock does not share with
+    /// `other`.
+    #[cfg(test)]
+    pub(crate) fn differing_shards(&self, other: &Self) -> usize {
+        match (&self.entries, &other.entries) {
+            (ClockEntries::Wide(left), ClockEntries::Wide(right)) => left.differing_shards(right),
+            _ => usize::MAX,
+        }
+    }
+}
+
+/// The entries of a [`DerivedClock`], ascending by chain.
+pub(crate) enum ClockEntriesIter<'a> {
+    Inline(std::slice::Iter<'a, (ChainRef, u64)>),
+    Wide(Box<dyn Iterator<Item = (ChainRef, u64)> + 'a>),
+}
+
+impl Iterator for ClockEntriesIter<'_> {
+    type Item = (ChainRef, u64);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Inline(entries) => entries.next().copied(),
+            Self::Wide(entries) => entries.next(),
+        }
+    }
+}
+
 /// Every clock of a present-to-be record is the exact join of the heads it
-/// names, plus its own dot for a write (ADR 0055 design section 3.1.3, erratum
-/// E10): superseded and seen records must write the subject, and a
-/// truncated clock must state every entry it keeps exactly. A clock naming a
-/// head pruned to a stub cannot be joined: it is settled below a final
-/// checkpoint, and a write's need only hold its own dot (P-SPACE-CHECKPOINTS
-/// SC4b).
+/// names, plus its own dot for a write (ADR 0055 design section 3.1.3,
+/// erratum E10): superseded and seen records must write the subject, and a
+/// truncated clock must state every entry it keeps exactly. The join is also
+/// derived locally and kept on the record; a stated clock must agree with it.
+/// A clock naming a head pruned to a stub cannot be joined: it is settled
+/// below a final checkpoint, and a write's need only hold its own dot
+/// (P-SPACE-CHECKPOINTS SC4b).
 pub(super) fn check_clocks(
     graph: &Graph,
     node: NodeId,
     own: ChainRef,
-) -> Result<(), GovernanceRejectReason> {
+) -> Result<BTreeMap<SubjectId, DerivedClock>, GovernanceRejectReason> {
     let record = &graph.nodes[node];
     let seq = record.seq();
+    let mut derived = BTreeMap::new();
     for write in record.header.writes.as_slice() {
         let subject = SubjectId::of(&write.subject);
         if is_checkpoint_subject(subject, record.channel())
@@ -635,10 +791,17 @@ pub(super) fn check_clocks(
         {
             return Err(GovernanceRejectReason::InvalidClock);
         }
-        let Some(mut expected) = join(graph, write.supersedes.as_slice(), subject)? else {
+        let stated_join = join(graph, write.supersedes.as_slice(), subject)?;
+        let Some(mut expected) = stated_join else {
             if write_clock_lacks_own(&write.clock, own, seq) {
                 return Err(GovernanceRejectReason::InvalidClock);
             }
+            let clock = if is_checkpoint_subject(subject, record.channel()) {
+                DerivedClock::join(&[], Some((own, seq)), false)
+            } else {
+                derive_write(graph, write.supersedes.as_slice(), subject, own, seq)?
+            };
+            derived.insert(subject, clock);
             continue;
         };
         if expected.get(&own).is_some_and(|stated| *stated >= seq) {
@@ -648,19 +811,100 @@ pub(super) fn check_clocks(
         if !states(&write.clock, &expected) || write_clock_lacks_own(&write.clock, own, seq) {
             return Err(GovernanceRejectReason::InvalidClock);
         }
+        let clock = if is_checkpoint_subject(subject, record.channel()) {
+            DerivedClock::join(&[], Some((own, seq)), false)
+        } else {
+            derive_write(graph, write.supersedes.as_slice(), subject, own, seq)?
+        };
+        if !cross_check(&write.clock, &clock) {
+            return Err(GovernanceRejectReason::InvalidClock);
+        }
+        derived.insert(subject, clock);
     }
     for read in record.header.reads.as_slice() {
         let subject = SubjectId::of(&read.subject);
-        let expected = join(graph, read.seen.as_slice(), subject)?;
-        if expected.is_some_and(|expected| !states(&read.clock, &expected)) {
+        let stated_join = join(graph, read.seen.as_slice(), subject)?;
+        if stated_join
+            .as_ref()
+            .is_some_and(|expected| !states(&read.clock, expected))
+        {
             return Err(GovernanceRejectReason::InvalidClock);
         }
+        let clock = derive_read(graph, read.seen.as_slice(), subject)?;
+        if stated_join.is_some() && !cross_check(&read.clock, &clock) {
+            return Err(GovernanceRejectReason::InvalidClock);
+        }
+        derived.entry(subject).or_insert(clock);
     }
-    Ok(())
+    Ok(derived)
 }
 
-/// The pointwise maximum of `heads`' clocks for `subject`; `None` when one of
-/// them is pruned to a stub.
+/// Whether a stated clock agrees with the locally derived one: exactly for an
+/// untruncated clock, entry by entry for a truncated one. A clock naming a
+/// stub is not compared: the stub contributes no entries and its record's
+/// stated clock may hold any of them.
+fn cross_check(stated: &SubjectClock, derived: &DerivedClock) -> bool {
+    if derived.through_stub {
+        return true;
+    }
+    let entries = stated.entries.as_slice();
+    entries
+        .iter()
+        .all(|(chain, seq)| derived.get(chain) == Some(*seq))
+        && (stated.truncated || entries.len() == derived.len())
+}
+
+/// A write's derived clock: the join of its superseded heads plus its own
+/// dot, refusing a join that already holds its chain at or past `seq`.
+fn derive_write(
+    graph: &Graph,
+    heads: &[RoomOperationId],
+    subject: SubjectId,
+    own: ChainRef,
+    seq: u64,
+) -> Result<DerivedClock, GovernanceRejectReason> {
+    let joined = derive_join(graph, heads, subject)?;
+    if joined.get(&own).is_some_and(|at| at >= seq) {
+        return Err(GovernanceRejectReason::InvalidClock);
+    }
+    Ok(DerivedClock::join(&[&joined], Some((own, seq)), false))
+}
+
+/// A read's derived clock: the join of its seen heads.
+fn derive_read(
+    graph: &Graph,
+    heads: &[RoomOperationId],
+    subject: SubjectId,
+) -> Result<DerivedClock, GovernanceRejectReason> {
+    derive_join(graph, heads, subject)
+}
+
+/// The pointwise maximum of `heads`' derived clocks for `subject`. A head
+/// pruned to a stub contributes nothing and marks the clock `through_stub`.
+fn derive_join(
+    graph: &Graph,
+    heads: &[RoomOperationId],
+    subject: SubjectId,
+) -> Result<DerivedClock, GovernanceRejectReason> {
+    let mut through_stub = false;
+    let mut clocks: Vec<&DerivedClock> = Vec::with_capacity(heads.len());
+    for head in heads {
+        if graph.stubs.contains_key(head) {
+            through_stub = true;
+            continue;
+        }
+        let node = graph
+            .get(*head)
+            .ok_or(GovernanceRejectReason::InvalidSupersedes)?;
+        let clock =
+            derived_clock(graph, node, subject).ok_or(GovernanceRejectReason::InvalidSupersedes)?;
+        clocks.push(clock);
+    }
+    Ok(DerivedClock::join(&clocks, None, through_stub))
+}
+
+/// The pointwise maximum of `heads`' stated clocks for `subject`; `None` when
+/// one of them is pruned to a stub.
 fn join(
     graph: &Graph,
     heads: &[RoomOperationId],
@@ -714,24 +958,20 @@ pub(super) fn written_clock(
         .map(|write| &write.clock)
 }
 
-/// A record's clock for a subject it writes or reads.
-pub(super) fn clock_for(graph: &Graph, node: NodeId, subject: SubjectId) -> Option<&SubjectClock> {
-    written_clock(graph, node, subject).or_else(|| {
-        graph.nodes[node]
-            .header
-            .reads
-            .as_slice()
-            .iter()
-            .find(|read| SubjectId::of(&read.subject) == subject)
-            .map(|read| &read.clock)
-    })
+/// A record's derived clock for a subject it writes or reads.
+pub(super) fn derived_clock(
+    graph: &Graph,
+    node: NodeId,
+    subject: SubjectId,
+) -> Option<&DerivedClock> {
+    graph.nodes[node].clocks.get(&subject)
 }
 
 /// Whether `node` had seen `other` (ADR 0055 design section 3.1.3): its
-/// clock for `subject` holds `other`'s dot, and `other`'s does not hold its
-/// own -- two records each holding the other's dot, as two forks of one
-/// chain at one position do, are concurrent. A truncated clock that omits a
-/// chain falls back to the causal past.
+/// derived clock for `subject` holds `other`'s dot, and `other`'s does not
+/// hold its own -- two records each holding the other's dot, as two forks of
+/// one chain at one position do, are concurrent. A clock naming a stub falls
+/// back to the causal past for a chain it does not list.
 pub(super) fn dominates(graph: &Graph, node: NodeId, subject: SubjectId, other: NodeId) -> bool {
     if node == other {
         return false;
@@ -761,9 +1001,9 @@ pub(super) fn dominates(graph: &Graph, node: NodeId, subject: SubjectId, other: 
     holds_dot(graph, node, subject, other) && !holds_dot(graph, other, subject, node)
 }
 
-/// Whether `node`'s clock for `subject` holds `other`'s dot.
+/// Whether `node`'s derived clock for `subject` holds `other`'s dot.
 fn holds_dot(graph: &Graph, node: NodeId, subject: SubjectId, other: NodeId) -> bool {
-    let Some(clock) = clock_for(graph, node, subject) else {
+    let Some(clock) = derived_clock(graph, node, subject) else {
         return false;
     };
     let other_record = &graph.nodes[other];
@@ -780,14 +1020,14 @@ fn holds_dot(graph: &Graph, node: NodeId, subject: SubjectId, other: NodeId) -> 
     }
 }
 
-/// Whether `clock` holds the dot `(chain, seq)`: `None` when a truncated
-/// clock omits the chain, which only the causal past then decides.
-pub(super) fn holds(clock: &SubjectClock, chain: ChainRef, seq: u64) -> Option<bool> {
-    let entries = clock.entries.as_slice();
-    match entries.binary_search_by(|(entry, _)| entry.cmp(&chain)) {
-        Ok(index) => Some(entries[index].1 >= seq),
-        Err(_) if clock.truncated => None,
-        Err(_) => Some(false),
+/// Whether `clock` holds the dot `(chain, seq)`: `None` when the clock omits
+/// the chain because a head it joins was pruned to a stub, which only the
+/// causal past then decides.
+pub(super) fn holds(clock: &DerivedClock, chain: ChainRef, seq: u64) -> Option<bool> {
+    match clock.get(&chain) {
+        Some(at) => Some(at >= seq),
+        None if clock.through_stub => None,
+        None => Some(false),
     }
 }
 

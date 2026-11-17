@@ -37,7 +37,7 @@ use super::{
     graph::{NodeId, Watch},
     input::governance_chain_ref,
     rules::Ctx,
-    subject::{SubjectId, is_checkpoint_subject, written_clock},
+    subject::{SubjectId, derived_clock, is_checkpoint_subject},
 };
 
 /// How many clock entries one header states at most, over all its writes
@@ -380,8 +380,8 @@ impl GovernanceEvaluator {
     }
 }
 
-/// The pointwise maximum of `heads`' clocks for `subject`, plus `own` when
-/// the clock is a write's.
+/// The pointwise maximum of `heads`' derived clocks for `subject`, plus
+/// `own` when the clock is a write's.
 fn joined(
     ctx: &Ctx<'_>,
     heads: &[NodeId],
@@ -390,12 +390,12 @@ fn joined(
 ) -> std::collections::BTreeMap<ChainRef, u64> {
     let mut joined = std::collections::BTreeMap::new();
     for head in heads {
-        let Some(clock) = written_clock(ctx.graph(), *head, subject) else {
+        let Some(clock) = derived_clock(ctx.graph(), *head, subject) else {
             continue;
         };
-        for (chain, seq) in clock.entries.as_slice() {
-            let entry = joined.entry(*chain).or_insert(0);
-            *entry = (*entry).max(*seq);
+        for (chain, seq) in clock.entries() {
+            let entry = joined.entry(chain).or_insert(0);
+            *entry = (*entry).max(seq);
         }
     }
     if let Some((chain, seq)) = own {

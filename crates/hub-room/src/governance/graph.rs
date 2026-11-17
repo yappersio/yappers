@@ -121,6 +121,9 @@ pub(super) struct Node {
     pub(super) self_leaves_seen: Vec<NodeId>,
     /// Every denial of its own author in its causal past, itself included.
     pub(super) self_denials_seen: Vec<NodeId>,
+    /// The clock of each subject this record writes or reads, derived locally
+    /// from the clocks of the heads it names (design note 25, W2).
+    pub(super) clocks: BTreeMap<SubjectId, subject::DerivedClock>,
     pub(super) verdict: GovernanceVerdict,
     /// Whether the record was removed ([`Graph::remove`]): its slot stays,
     /// reached by no index, until the next compaction drops it.
@@ -645,6 +648,7 @@ impl Graph {
             newest_losses: Vec::new(),
             self_leaves_seen: Vec::new(),
             self_denials_seen: Vec::new(),
+            clocks: BTreeMap::new(),
             verdict: GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new())),
             removed: false,
             digest: seeded_digest.map_or_else(OnceLock::new, OnceLock::from),
@@ -921,6 +925,7 @@ impl Graph {
         record.newest_losses = Vec::new();
         record.self_leaves_seen = Vec::new();
         record.self_denials_seen = Vec::new();
+        record.clocks = BTreeMap::new();
         record.verdict = GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new()));
         operation_id
     }
@@ -1070,8 +1075,8 @@ impl Graph {
             return false;
         }
         match self.check(node) {
-            Ok(()) => {
-                self.make_present(node);
+            Ok(clocks) => {
+                self.make_present(node, clocks);
                 true
             }
             Err(Presence::Waiting(missing)) => {
@@ -1094,8 +1099,9 @@ impl Graph {
     }
 
     /// Whether a record can be present: `Err(Waiting)` names what it waits
-    /// for, `Err(Refused)` why it never can be.
-    fn check(&self, node: NodeId) -> Result<(), Presence> {
+    /// for, `Err(Refused)` why it never can be. On success, the clock of each
+    /// subject it writes or reads, derived from the heads it names.
+    fn check(&self, node: NodeId) -> Result<BTreeMap<SubjectId, subject::DerivedClock>, Presence> {
         let refused = |reason| Err(Presence::Refused(reason));
         let record = &self.nodes[node];
         let body = record.body();
@@ -1157,12 +1163,12 @@ impl Graph {
             return Err(Presence::Waiting(missing));
         }
         subject::check_subjects(self, node).map_err(Presence::Refused)?;
-        subject::check_clocks(self, node, self.chains[record.chain].chain_ref)
+        let clocks = subject::check_clocks(self, node, self.chains[record.chain].chain_ref)
             .map_err(Presence::Refused)?;
         if !self.anchor_covers_parents(node) {
             return refused(GovernanceRejectReason::InvalidAnchor);
         }
-        Ok(())
+        Ok(clocks)
     }
 
     /// Whether a channel-scope record names an anchor (P-SPACE-AUTHZ section
@@ -1187,9 +1193,9 @@ impl Graph {
             .all(|required| own.iter().any(|head| self.head_holds(*head, required)))
     }
 
-    /// Makes a checked record present: its jump table, depth, buckets and,
-    /// for a loss or channel record, its frontier.
-    fn make_present(&mut self, node: NodeId) {
+    /// Makes a checked record present: its jump table, depth, buckets, its
+    /// derived subject clocks and, for a loss or channel record, its frontier.
+    fn make_present(&mut self, node: NodeId, clocks: BTreeMap<SubjectId, subject::DerivedClock>) {
         let previous = self.nodes[node]
             .body()
             .previous_operation_id
@@ -1222,6 +1228,7 @@ impl Graph {
         self.nodes[node].up = up;
         self.nodes[node].held_from = held_from;
         self.nodes[node].depth = depth;
+        self.nodes[node].clocks = clocks;
         if let Some(stub) = stub_reach {
             self.stub_reach.insert(operation_id, stub);
         }
@@ -1904,6 +1911,10 @@ impl Graph {
             bytes += record.newest_losses.capacity() * size_of::<NodeId>();
             bytes += record.self_leaves_seen.capacity() * size_of::<NodeId>();
             bytes += record.self_denials_seen.capacity() * size_of::<NodeId>();
+            bytes += record.clocks.len() * (size_of::<(SubjectId, subject::DerivedClock)>() + 24);
+            for clock in record.clocks.values() {
+                bytes += clock.len() * size_of::<(ChainRef, u64)>();
+            }
             bytes += size_of_val(record.header.writes.as_slice());
             bytes += size_of_val(record.header.reads.as_slice());
             bytes += size_of_val(record.header.authority.as_slice());
