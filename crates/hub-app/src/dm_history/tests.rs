@@ -2540,6 +2540,143 @@ async fn unknown_history_page_parks_sealed_bytes_and_replays_once_its_kind_is_kn
     );
 }
 
+/// P-FORWARD-COMPAT: a sibling's copy of a message whose hyphenated content
+/// type this build does not know is refused at admission, parked as an
+/// unknown row past the page cursor, and is a normal message once the build
+/// knows the type -- simulated the way the parked-row tests here do, by
+/// re-sealing the same logical row under a lower format.
+#[tokio::test]
+async fn unknown_sibling_message_type_parks_and_replays_once_the_build_knows_it() {
+    use hub_core::{
+        bounded::BoundedBytes,
+        direct_message::{DIRECT_MESSAGE_CONTENT_TYPE, DirectMessage},
+        dm_history::{DecodedDmHistoryEntry, DmHistoryEntry, DmHistoryMessage},
+        wire::{ActivityDirection, ContentType},
+    };
+    use hub_crypto::local_history::SealedLocalHistory;
+    use hub_store::{ParkedUnknownCategory, PreparedParkedHistory};
+    let fixture = Fixture::new().await;
+    let log = [0x9c; 16];
+    let delivery = DeliveryId::from_bytes([0x9c; 16]);
+    let message = |content_type: &str, body: Vec<u8>| {
+        DmHistoryEntry::encode(
+            1,
+            fixture.peer,
+            &DecodedDmHistoryEntry::Message(DmHistoryMessage {
+                direction: ActivityDirection::RECEIVED,
+                delivery_id: delivery,
+                packet_id: PacketId::from_bytes([0x9c; 32]),
+                created_at_ms: 2_500,
+                content_type: ContentType::new(content_type.to_owned()).unwrap(),
+                body: BoundedBytes::new(body).unwrap(),
+                ext: Default::default(),
+            }),
+        )
+        .unwrap()
+    };
+    let unknown = message(
+        "application/vnd.hub.direct-message.poll.v1",
+        b"a newer kind".to_vec(),
+    );
+    send_unknown_history_page(&fixture, unknown, log).await;
+    assert_eq!(
+        fixture.apps[0]
+            .store()
+            .message_archive()
+            .history_cursor(fixture.account, fixture.devices[1].device_id(), 1, log)
+            .unwrap(),
+        1,
+        "the cursor moves past the unknown row"
+    );
+    let rows = fixture.apps[0]
+        .store()
+        .parked_unknown(ParkedUnknownCategory::DirectMessageHistory, fixture.peer)
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].format_level, hub_core::FORMAT_LEVEL);
+    assert!(
+        fixture.apps[0]
+            .store()
+            .message_archive()
+            .message(fixture.account, delivery)
+            .unwrap()
+            .is_none(),
+        "an unknown message type is not archived as a message yet"
+    );
+
+    // The older sibling kept the sealed row. The build that knows the type
+    // re-seals the same logical row under a lower format, the seam the
+    // parked-row tests use; it now archives as a normal message.
+    let sealed = SealedLocalHistory::decode(&rows[0].bytes).unwrap();
+    let scope = sealed.scope();
+    fixture.apps[0]
+        .store()
+        .remove_parked_unknown(&rows[0].key)
+        .unwrap();
+    let known = message(
+        DIRECT_MESSAGE_CONTENT_TYPE,
+        DirectMessage::encode_text("a newer kind", None).unwrap(),
+    );
+    let prepared = PreparedParkedHistory::new(
+        &fixture.devices[0],
+        scope,
+        &known,
+        5_000,
+        1,
+        &mut Entropy(0x9d),
+    )
+    .unwrap();
+    let context = fixture.apps[0]
+        .authorize_sync_peer(
+            fixture.account,
+            fixture.devices[1].device_id(),
+            1,
+            IrohEndpointId::from_bytes(*fixture.endpoints[1].id().as_bytes()),
+        )
+        .unwrap();
+    let frontier = fixture.apps[0].validated_sync_frontier(&context).unwrap();
+    fixture.apps[0]
+        .store()
+        .park_history_and_record_cursor(
+            fixture.account,
+            fixture.devices[1].device_id(),
+            1,
+            log,
+            1,
+            &fixture.identities[0],
+            &frontier,
+            vec![prepared],
+        )
+        .unwrap();
+    super::parked::replay_parked_history(
+        &fixture.apps[0],
+        fixture.identities[0],
+        &fixture.devices[0],
+    )
+    .await
+    .unwrap();
+    let page = fixture.apps[0]
+        .message_history()
+        .page(&fixture.devices[0], fixture.account, fixture.peer, None, 10)
+        .unwrap();
+    let message = page
+        .messages
+        .iter()
+        .find(|message| message.delivery_id == delivery)
+        .expect("the parked row is a normal message now");
+    assert_eq!(message.text, "a newer kind");
+    assert!(!message.unreadable);
+    assert!(
+        fixture.apps[0]
+            .store()
+            .parked_unknown(ParkedUnknownCategory::DirectMessageHistory, fixture.peer)
+            .unwrap()
+            .is_empty(),
+        "the replayed row is gone"
+    );
+    fixture.router.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn parked_history_refused_source_and_changed_device_preserve_original_and_cursor() {
     use hub_core::dm_history::{DecodedDmHistoryEntry, DmHistoryEntry, DmHistoryRead};

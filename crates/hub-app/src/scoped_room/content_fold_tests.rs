@@ -15,13 +15,18 @@
 use std::sync::Arc;
 
 use hub_core::{
+    bounded::{BoundedBytes, BoundedVec},
     channel_object::derive_channel_object_commitment_digest,
-    channel_publication::decode_scoped_channel_publication,
+    channel_publication::{ChannelPublicationError, decode_scoped_channel_publication},
+    codec::CanonicalWireError,
     governance::{DeviceAuthorizedPayload, GovernanceRefs},
     ids::{AccountId, IrohEndpointId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId},
     room_operation::RoomOperationKind,
     room_scope::RoomScopeIdBody,
-    room_scoped_operation::SignedRoomScopedOperation,
+    room_scoped_operation::{
+        RoomScopedOperationIdBody, RoomScopedOperationUnsigned, SignedRoomScopedOperation,
+        derive_room_scoped_operation_id,
+    },
     wire::WireVersion,
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy, RootVaultSession, VaultPassword, VaultRecordKind};
@@ -35,8 +40,9 @@ use crate::{
 };
 
 use super::{
-    ScopedAdmissionReport, ScopedMessageContent, ScopedMessagePageRequest, ScopedMessageView,
-    ScopedReactionSummary, ScopedRoomError, authoring, governance, index, reaction_states,
+    ScopedAdmissionReport, ScopedMessageAfterCursor, ScopedMessageContent, ScopedMessageCursor,
+    ScopedMessagePageRequest, ScopedMessageView, ScopedReactionSummary, ScopedRoomError, authoring,
+    governance, index, reaction_states,
 };
 
 const THUMBS_UP: &str = "\u{1f44d}";
@@ -161,7 +167,12 @@ fn object_of(
     if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
         return None;
     }
-    let publication = decode_scoped_channel_publication(operation).expect("decode publication");
+    let publication = match decode_scoped_channel_publication(operation) {
+        Ok(publication) => publication,
+        // A publication kind this build does not know names no object it can hold.
+        Err(ChannelPublicationError::Canonical(CanonicalWireError::Unknown(_))) => return None,
+        Err(error) => panic!("decode publication: {error:?}"),
+    };
     let object_id = derive_channel_object_commitment_digest(&publication.commitment)
         .expect("derive channel object id");
     holder
@@ -264,6 +275,44 @@ fn room_with_member(
     (room_id, channel_id)
 }
 
+/// A group `owner` created with `member` in it and its text channel, whose
+/// key reached both and which `member` holds the authority scope of and the
+/// owner's lane. Consumes `at_ms ..= at_ms + 60`.
+fn group_with_member(
+    owner: &TestAccount,
+    member: &TestAccount,
+    at_ms: u64,
+) -> (RoomId, RoomChannelId) {
+    let group = owner
+        .app
+        .scoped_rooms()
+        .create_group(owner.device(), "Group", at_ms)
+        .expect("create group");
+    let room_id = group.room_id;
+    register_each_other(owner, member, room_id);
+    join(owner, member, room_id, at_ms + 10);
+    owner
+        .app
+        .scoped_rooms()
+        .refresh_channel_epoch(owner.device(), room_id, group.text_channel_id, at_ms + 50)
+        .expect("seal the group's text channel to the member");
+    import_scope(owner, member, room_id, authoring::space_scope(room_id));
+    import_scope(
+        owner,
+        member,
+        room_id,
+        authoring::channel_scope(room_id, group.text_channel_id),
+    );
+    import_lanes_of(
+        owner,
+        member,
+        room_id,
+        group.text_channel_id,
+        owner.account_id(),
+    );
+    (room_id, group.text_channel_id)
+}
+
 /// The writer lanes `holder` holds of `channel_id` that `author` writes.
 fn lanes_of(
     holder: &TestAccount,
@@ -323,6 +372,60 @@ fn authored(
         .into_iter()
         .find(|operation| operation.unsigned.operation_id == operation_id)
         .expect("the author holds the operation")
+}
+
+/// The membership incarnation `account_id` holds in `holder`'s Space state.
+fn membership(holder: &TestAccount, room_id: RoomId, account_id: AccountId) -> RoomOperationId {
+    governance::state(&holder.app, room_id)
+        .expect("read the Space's governance")
+        .membership(account_id)
+        .expect("the account is a member")
+}
+
+/// `member`'s operation of `kind` with `body` at `seq` of its lane of
+/// `channel_id` under `membership`, after `previous`, signed by its device.
+fn forged_lane_operation(
+    member: &TestAccount,
+    (room_id, channel_id, membership): (RoomId, RoomChannelId, RoomOperationId),
+    (seq, previous): (u64, Option<RoomOperationId>),
+    kind: RoomOperationKind,
+    body: Vec<u8>,
+    created_at_ms: u64,
+) -> SignedRoomScopedOperation {
+    let device = member.device();
+    let writer = authoring::writer_scope(room_id, channel_id, member.account_id(), membership);
+    let manifest_id = member
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .expect("the member's authority")
+        .current_manifest()
+        .manifest_id;
+    let id_body = RoomScopedOperationIdBody {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        scope: writer,
+        author_account_id: member.account_id(),
+        author_device_id: device.device_id(),
+        author_device_generation: device.generation(),
+        author_manifest_id: manifest_id,
+        author_seq: seq,
+        previous_operation_id: previous,
+        causal_parents: BoundedVec::new(Vec::new()).expect("no parent"),
+        authority: authoring::writer_authority(room_id, channel_id, membership)
+            .expect("the lane's authority"),
+        created_at_ms,
+        operation_kind: kind,
+        operation_body: BoundedBytes::new(body).expect("bound the body"),
+    };
+    let operation_id = derive_room_scoped_operation_id(&id_body).expect("derive the id");
+    device
+        .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id,
+            id_body,
+        })
+        .expect("sign the forged operation")
 }
 
 /// One message of one channel, as a test names it.
@@ -625,6 +728,214 @@ fn a_send_folds_none_of_its_channels_content() {
         governance::state_builds(&member.app),
         builds,
         "the governance is read as it was built"
+    );
+}
+
+/// P-FORWARD-COMPAT: a writer-lane `MESSAGE` whose channel publication kind
+/// this build does not know is stored without effect, and neither the same
+/// author's later known message nor history paging across it stalls. The
+/// forged body takes an admitted message's publication and changes only its
+/// kind byte, as a newer build's body would arrive; the member imports it
+/// into its own store, so its next send has to chain after it.
+fn an_unknown_publication_kind_does_not_stall_the_lane_or_paging(
+    owner: &TestAccount,
+    member: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) {
+    let before = send(member, room_id, channel_id, "before", 1_100);
+    import_lanes_of(member, owner, room_id, channel_id, member.account_id());
+    let before_operation = authored(member, room_id, channel_id, before.create_operation_id);
+    let tip = lane_operations(member, room_id, channel_id)
+        .into_iter()
+        .filter(|operation| operation.unsigned.id_body.author_account_id == member.account_id())
+        .max_by_key(|operation| operation.unsigned.id_body.author_seq)
+        .expect("the member's lane");
+    let mut unknown_body = before_operation
+        .unsigned
+        .id_body
+        .operation_body
+        .as_slice()
+        .to_vec();
+    // The publication's version byte, then its kind: a number no build defines.
+    unknown_body[1] = 99;
+    let seq = tip.unsigned.id_body.author_seq;
+    let unknown = forged_lane_operation(
+        member,
+        (
+            room_id,
+            channel_id,
+            membership(member, room_id, member.account_id()),
+        ),
+        (seq + 1, Some(tip.unsigned.operation_id)),
+        RoomOperationKind::MESSAGE,
+        unknown_body,
+        1_150 + seq,
+    );
+    let unknown_id = unknown.unsigned.operation_id;
+    let report = member
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![unknown], Vec::new())
+        .expect("the author imports its newer lane");
+    assert_eq!(report.admitted, vec![unknown_id], "{report:?}");
+    assert!(report.pending.is_empty(), "{report:?}");
+
+    let after = send(member, room_id, channel_id, "after", 1_210);
+    let after_operation = authored(member, room_id, channel_id, after.create_operation_id);
+    assert_eq!(
+        after_operation.unsigned.id_body.author_seq,
+        seq + 2,
+        "the later known message follows the unknown one"
+    );
+    assert_eq!(
+        after_operation.unsigned.id_body.previous_operation_id,
+        Some(unknown_id),
+        "the later known message chains after the unknown one"
+    );
+    assert_eq!(
+        view_of(member, after).content,
+        text("after"),
+        "the author's later message folds"
+    );
+
+    import_lanes_of(member, owner, room_id, channel_id, member.account_id());
+    assert_eq!(
+        view_of(owner, before).content,
+        text("before"),
+        "the message before the unknown one still folds"
+    );
+    assert_eq!(
+        view_of(owner, after).content,
+        text("after"),
+        "the reader's later message folds past the unknown one"
+    );
+    assert!(
+        index::stored_standing(owner.app.store(), unknown_id)
+            .expect("read the unknown row")
+            .is_some(),
+        "the unknown publication is stored without effect"
+    );
+
+    // Older direction: the unknown row is no message, so the page after the
+    // newest message goes straight to the one before the unknown one.
+    let newest = owner
+        .app
+        .scoped_rooms()
+        .messages(
+            owner.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 1,
+            },
+        )
+        .expect("read the newest page");
+    assert_eq!(
+        newest
+            .messages
+            .iter()
+            .map(|message| message.message_id)
+            .collect::<Vec<_>>(),
+        vec![after.message_id]
+    );
+    let older = owner
+        .app
+        .scoped_rooms()
+        .messages(
+            owner.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: newest.next_cursor,
+                limit: 1,
+            },
+        )
+        .expect("read older than the newest message");
+    assert_eq!(
+        older
+            .messages
+            .iter()
+            .map(|message| message.message_id)
+            .collect::<Vec<_>>(),
+        vec![before.message_id]
+    );
+    assert_eq!(older.next_cursor, None);
+
+    // Newer direction: an after-read from the message before the unknown one
+    // returns the one after it, and a page around the older message says a
+    // newer one exists.
+    let after_cursor = ScopedMessageAfterCursor::new(
+        ScopedMessageCursor::new(
+            before_operation.unsigned.id_body.created_at_ms,
+            before.create_operation_id,
+        ),
+        index::channel_change_counter(owner.app.store(), room_id, channel_id)
+            .expect("read the channel's change counter"),
+    );
+    let newer = owner
+        .app
+        .scoped_rooms()
+        .messages_after(owner.device(), room_id, channel_id, after_cursor, 10)
+        .expect("read after the older message")
+        .expect("the channel did not change under the cursor");
+    assert_eq!(
+        newer
+            .messages
+            .iter()
+            .map(|message| message.message_id)
+            .collect::<Vec<_>>(),
+        vec![after.message_id]
+    );
+    let around = owner
+        .app
+        .scoped_rooms()
+        .messages_around(
+            owner.device(),
+            room_id,
+            channel_id,
+            before.create_operation_id,
+            1,
+        )
+        .expect("read around the older message")
+        .expect("the older message is held");
+    assert_eq!(
+        around
+            .page
+            .messages
+            .iter()
+            .map(|message| message.message_id)
+            .collect::<Vec<_>>(),
+        vec![before.message_id]
+    );
+    assert!(
+        around.has_newer,
+        "a message newer than the page exists past the unknown one"
+    );
+}
+
+/// A Space channel: an unknown publication kind in a writer lane leaves the
+/// same author's later known messages and both paging directions working.
+#[test]
+fn an_unknown_publication_kind_does_not_stall_a_space_lane_or_paging() {
+    let owner = TestAccount::create("freeze-unknown-space-owner");
+    let member = TestAccount::create("freeze-unknown-space-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
+    an_unknown_publication_kind_does_not_stall_the_lane_or_paging(
+        &owner, &member, room_id, channel_id,
+    );
+}
+
+/// A group uses the same scoped-room writer lane and content index, so the
+/// same unknown publication kind must not stall it either.
+#[test]
+fn an_unknown_publication_kind_does_not_stall_a_group_lane_or_paging() {
+    let owner = TestAccount::create("freeze-unknown-group-owner");
+    let member = TestAccount::create("freeze-unknown-group-member");
+    let (room_id, channel_id) = group_with_member(&owner, &member, 1_000);
+    an_unknown_publication_kind_does_not_stall_the_lane_or_paging(
+        &owner, &member, room_id, channel_id,
     );
 }
 
