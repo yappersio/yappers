@@ -1421,9 +1421,6 @@ impl LinkManager {
         let Some((local_speaks, local_streams, channel)) = channel_peers(&app, &local) else {
             return Flow::Continue;
         };
-        if !local_streams && local.video {
-            let _ = app.scoped_rooms().set_voice_video(local.join_id, false);
-        }
         let blocked = blocks::blocked_accounts(&app);
         let forwarders: BTreeSet<PeerKey> = presence
             .call_members(local.room_id, local.channel_id)

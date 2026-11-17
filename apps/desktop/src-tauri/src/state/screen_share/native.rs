@@ -302,7 +302,7 @@ impl CaptureSink for SerialSink {
 }
 
 /// The stream settings a capture at `config` produces, at `quality`, with
-/// or without the sound. M4: the native command names its track.
+/// or without the sound. A native capture is always the screen track.
 fn settings_of(quality: ShareQuality, config: &CaptureConfig, sound: bool) -> ShareSettings {
     ShareSettings {
         quality,
@@ -700,36 +700,42 @@ struct DesktopLink {
 }
 
 impl DesktopLink {
-    /// Runs `with` on the slot of this native share, if it is the live one.
-    fn with_slot<T>(&self, with: impl FnOnce(&mut PublishSlot) -> T) -> Option<T> {
+    /// Runs `with` on the publications of this device, if the live native
+    /// share is still the screen's slot.
+    fn with_slot<T>(
+        &self,
+        with: impl FnOnce(&mut std::collections::BTreeMap<TrackKind, PublishSlot>) -> T,
+    ) -> Option<T> {
         let screen = self.screen.upgrade()?;
         let mut publish = lock(&screen.publish);
-        publish
-            .get_mut(&TrackKind::SCREEN)
-            .filter(|slot| {
-                slot.native
-                    .as_ref()
-                    .is_some_and(|native| native.id == self.id)
-            })
-            .map(with)
+        let live = publish.get(&TrackKind::SCREEN).is_some_and(|slot| {
+            slot.native
+                .as_ref()
+                .is_some_and(|native| native.id == self.id)
+        });
+        live.then(|| with(&mut publish))
     }
 }
 
 impl ShareLink for DesktopLink {
     fn push_video(&self, frame: NativeFrame) -> FrameVerdict {
-        let pushed = self.with_slot(|slot| {
+        let pushed = self.with_slot(|publish| {
+            let generation = publish
+                .get(&TrackKind::SCREEN)
+                .map(PublishSlot::generation)
+                .unwrap_or(0);
             let header = FrameHeader {
                 keyframe: frame.keyframe,
                 codec: AudioCodecProfile::H264_ANNEXB,
-                track: hub_app::TrackKind::SCREEN,
+                track: TrackKind::SCREEN,
                 encoding: 0,
                 temporal: 0,
-                generation: slot.gate.generation(),
+                generation,
                 sequence: self.sequence.fetch_add(1, Ordering::AcqRel) + 1,
                 timestamp_us: frame.timestamp_us,
                 capture_unix_us: 0,
             };
-            push_into(slot, &self.app, &header, frame.payload)
+            push_into(publish, &self.app, &header, frame.payload)
         });
         match pushed {
             Some(Ok(PushOutcomeDto::Accepted)) => FrameVerdict::Taken,
@@ -738,7 +744,9 @@ impl ShareLink for DesktopLink {
     }
 
     fn stream_changed(&self, settings: ShareSettings) -> BoxFuture<Result<(), DesktopStateError>> {
-        let generation = self.with_slot(|slot| slot.gate.generation());
+        let generation = self
+            .with_slot(|publish| publish.get(&TrackKind::SCREEN).map(PublishSlot::generation))
+            .flatten();
         let app = Arc::clone(&self.app);
         Box::pin(async move {
             let generation = generation.ok_or_else(not_live)?;
