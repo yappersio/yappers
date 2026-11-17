@@ -249,6 +249,12 @@ pub(crate) async fn push_token_updated(
     if !native_available(&app) {
         return state.push_settings_get().map_err(Into::into);
     }
+    // The page keeps sending a route for compatibility, but only the host knows which slot
+    // is open now, so its route is the one a wake can carry.
+    let _ = route;
+    let route = app
+        .try_state::<crate::account_host::AccountHost>()
+        .and_then(|host| host.active_push_route());
     state
         .push_token_updated(platform, environment, token, voip_token, route)
         .map_err(Into::into)
