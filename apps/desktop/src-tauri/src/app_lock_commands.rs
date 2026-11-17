@@ -16,7 +16,7 @@
 //!
 //! `app_lock` stops a screen share and a watch (T13, `state/screen_share.rs`).
 
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
 use crate::account_host::Active;
 use crate::commands::CommandError;
@@ -53,7 +53,7 @@ pub async fn app_password_set(
         .await?;
     #[cfg(target_os = "ios")]
     crate::ios_biometric::forget(&state);
-    emit(&app, status);
+    emit(&app, &state, status);
     emit_deadhand_status(&app);
     Ok(status)
 }
@@ -67,7 +67,7 @@ pub async fn app_password_remove(
     let status = state.app_password_remove(current_password).await?;
     #[cfg(target_os = "ios")]
     crate::ios_biometric::forget(&state);
-    emit(&app, status);
+    emit(&app, &state, status);
     emit_deadhand_status(&app);
     crate::chat_lock_commands::emit_current(&app);
     Ok(status)
@@ -94,10 +94,10 @@ pub async fn app_unlock(
             if let Some(startup) = app.try_state::<crate::startup_recovery::DesktopStartup>() {
                 startup.set_failure(None);
             }
-            emit(&app, status);
+            emit(&app, &state, status);
             emit_deadhand_status(&app);
             if keys_opened {
-                crate::spawn_network_start(app);
+                crate::spawn_network_start(app, state.runtime());
             }
             Ok(status)
         }
@@ -118,7 +118,7 @@ pub async fn app_lock(
     state.screen_share_lock_stop().await;
     // App lock ends a shown pairing code; restore the standing cover.
     crate::commands::restore_pairing_code_capture(&app, &state);
-    emit(&app, status);
+    emit(&app, &state, status);
     crate::chat_lock_commands::emit_current(&app);
     Ok(status)
 }
@@ -129,20 +129,28 @@ pub(crate) fn emit_app_lock_status(app: &AppHandle) {
     if let Some(state) = crate::account_host::current(app.app_handle())
         && let Ok(status) = state.app_lock_status()
     {
-        emit(app, status);
+        emit(app, &state, status);
     }
 }
 
 /// Sends the lock status as the other unlocks do (`lock_settings_commands.rs`).
-pub(crate) fn emit_status(app: &AppHandle, status: AppLockStatusResponse) {
-    emit(app, status);
+pub(crate) fn emit_status(
+    app: &AppHandle,
+    state: &crate::state::DesktopState,
+    status: AppLockStatusResponse,
+) {
+    emit(app, state, status);
 }
 
-fn emit(app: &AppHandle, status: AppLockStatusResponse) {
-    let chat_lock_open = crate::account_host::current(app.app_handle())
-        .is_some_and(|state| state.chat_lock_session_open());
+fn emit(app: &AppHandle, state: &crate::state::DesktopState, status: AppLockStatusResponse) {
+    let chat_lock_open = state.chat_lock_session_open();
     crate::mirror_privacy_cover(status.password_set() || chat_lock_open);
-    let _ = app.emit(APP_LOCK_CHANGED_EVENT, status);
+    crate::account_events::emit_account(
+        app,
+        state.event_session_id(),
+        APP_LOCK_CHANGED_EVENT,
+        &status,
+    );
     #[cfg(target_os = "android")]
     crate::android_push::try_pending_accept(app);
 }

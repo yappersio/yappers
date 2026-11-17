@@ -6,7 +6,6 @@ use hub_app::push_registration::{
     PushDefaultReason, PushNetwork, PushRegistration, PushSettingsStorage, PushSnapshot, PushState,
     PushWakeOutcome,
 };
-use hub_core::sync::LockExt;
 use hub_core::{
     bounded::BoundedBytes,
     push::{
@@ -19,7 +18,7 @@ use serde::Serialize;
 use std::{
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, atomic::Ordering},
+    sync::{Arc, atomic::Ordering},
     time::Duration,
 };
 use tokio::sync::watch;
@@ -37,7 +36,6 @@ impl PushSettingsStorage for SettingsFile {
 pub(super) struct DesktopPushSettings {
     registration: Option<Arc<PushRegistration>>,
     network_changed: watch::Sender<()>,
-    task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
 }
 impl DesktopPushSettings {
     pub(super) fn open(data_dir: &Path, privacy: bool) -> Self {
@@ -54,16 +52,10 @@ impl DesktopPushSettings {
         Self {
             registration: registration.ok().map(Arc::new),
             network_changed: watch::channel(()).0,
-            task: Mutex::new(None),
         }
     }
     pub(super) fn network_changed(&self) {
         self.network_changed.send_replace(());
-    }
-    pub(super) fn stop(&self) {
-        if let Some(task) = self.task.lock_unpoisoned().take() {
-            task.abort();
-        }
     }
 }
 impl DesktopState {
@@ -125,12 +117,6 @@ impl DesktopState {
                 .map_err(|_| "push_notification_policy_unavailable".to_owned())?;
         }
         Ok(())
-    }
-}
-
-impl Drop for DesktopPushSettings {
-    fn drop(&mut self) {
-        self.stop();
     }
 }
 
@@ -295,23 +281,27 @@ impl DesktopState {
                 .flatten(),
         )
     }
-    pub(crate) fn start_push_registration(&self, app: tauri::AppHandle) {
+    pub(crate) fn start_push_registration(
+        &self,
+        app: tauri::AppHandle,
+        runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+    ) {
         if !cfg!(any(target_os = "android", target_os = "ios")) {
             return;
         }
         let Ok(registration) = self.push_registration() else {
             return;
         };
-        let mut task = self.push_settings.task.lock_unpoisoned();
-        if task.is_some() {
-            return;
-        }
         let changes = self.push_settings.network_changed.subscribe();
-        *task = Some(tauri::async_runtime::spawn(crate::push_commands::run(
-            app,
-            registration,
-            changes,
-        )));
+        runtime.spawn(
+            "push-registration",
+            crate::push_commands::run(
+                app,
+                std::sync::Arc::clone(runtime.state()),
+                registration,
+                changes,
+            ),
+        );
     }
     pub async fn handle_push_wake(
         &self,

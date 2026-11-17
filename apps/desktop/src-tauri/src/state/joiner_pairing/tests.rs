@@ -220,7 +220,7 @@ async fn cancelled_completion_with_inspection_error_preserves_discard_required()
         let owner = Arc::clone(&state);
         let (done, completed) = tokio::sync::oneshot::channel();
         // Exercise the completion callback without executing the destructive cleanup.
-        let task = tokio::spawn(async move {
+        tokio::spawn(async move {
             let error = if discarded {
                 JoinerPairingAttemptError::Discarded
             } else {
@@ -229,8 +229,8 @@ async fn cancelled_completion_with_inspection_error_preserves_discard_required()
             owner.finish_joiner_pairing(attempt_id, Err(error)).await;
             let _ = done.send(());
         });
-        task_registration.send(task).unwrap();
-        await_completion(&state, completed).await;
+        task_registration.send(completed).unwrap();
+        await_completion(&state).await;
         let snapshot = pairing(&state);
         assert_eq!(snapshot["state"], "discard_required");
         assert_eq!(snapshot["session_id"], session_text(session));
@@ -248,8 +248,8 @@ async fn cancelled_completion_with_inspection_error_preserves_discard_required()
         else {
             panic!("failed inspection must leave discard retryable");
         };
-        let completed = register_started(Arc::clone(&state), retry);
-        await_completion(&state, completed).await;
+        register_started(Arc::clone(&state), retry);
+        await_completion(&state).await;
         assert!(pairing(&state).is_null());
     }
 }
@@ -310,10 +310,7 @@ fn pairing(state: &DesktopState) -> serde_json::Value {
     snapshot["account"]["pairing"].clone()
 }
 
-fn register_started(
-    state: Arc<DesktopState>,
-    started: StartedJoinerPairing,
-) -> tokio::sync::oneshot::Receiver<()> {
+fn register_started(state: Arc<DesktopState>, started: StartedJoinerPairing) {
     let StartedJoinerPairing {
         attempt_id,
         attempt,
@@ -322,20 +319,15 @@ fn register_started(
         ..
     } = started;
     let (done, completed) = tokio::sync::oneshot::channel();
-    let task = tokio::spawn(async move {
+    tokio::spawn(async move {
         let result = attempt.complete(cancel, |_| {}).await;
         state.finish_joiner_pairing(attempt_id, result).await;
         let _ = done.send(());
     });
-    task_registration.send(task).unwrap();
-    completed
+    task_registration.send(completed).unwrap();
 }
 
-async fn await_completion(state: &DesktopState, completed: tokio::sync::oneshot::Receiver<()>) {
-    tokio::time::timeout(TIMEOUT, completed)
-        .await
-        .unwrap()
-        .unwrap();
+async fn await_completion(state: &DesktopState) {
     tokio::time::timeout(TIMEOUT, state.shutdown_joiner_pairing())
         .await
         .unwrap();
@@ -392,8 +384,8 @@ async fn discarding_restart_rejects_resume_and_completes_owned_cleanup() {
         else {
             panic!("unfinished discard must create an owned cleanup task");
         };
-        let completed = register_started(Arc::clone(&state), started);
-        await_completion(&state, completed).await;
+        register_started(Arc::clone(&state), started);
+        await_completion(&state).await;
         assert!(pairing(&state).is_null());
         assert!(
             state
@@ -425,12 +417,12 @@ async fn successful_discard_allows_retry_and_stale_actions_cannot_target_new_att
     else {
         panic!("orphan discard must be owned");
     };
-    let completed = register_started(Arc::clone(&state), started);
-    await_completion(&state, completed).await;
+    register_started(Arc::clone(&state), started);
+    await_completion(&state).await;
     assert!(pairing(&state).is_null());
     let retry = state.prepare_joiner_pairing().await.unwrap();
     let new_session = retry.attempt.session_id();
-    let completed = register_started(Arc::clone(&state), retry);
+    register_started(Arc::clone(&state), retry);
     let old_cancel_rejected = state
         .cancel_joiner_pairing(&session_text(old_session))
         .await
@@ -456,7 +448,7 @@ async fn successful_discard_allows_retry_and_stale_actions_cannot_target_new_att
     tokio::time::timeout(TIMEOUT, state.shutdown_joiner_pairing())
         .await
         .unwrap();
-    await_completion(&state, completed).await;
+    await_completion(&state).await;
     tokio::time::timeout(TIMEOUT, state.shutdown_network())
         .await
         .unwrap();

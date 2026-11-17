@@ -4,7 +4,7 @@
 //! `app-lock-changed` does.
 
 use serde::Deserialize;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
 use crate::account_host::Active;
 use crate::commands::CommandError;
@@ -67,7 +67,7 @@ pub async fn chat_lock_open(
         })
         .await?;
     arm_idle_close(&app, &state);
-    emit(&app, &session.status);
+    emit(&app, &state, &session.status);
     Ok(session)
 }
 
@@ -82,7 +82,7 @@ pub async fn chat_lock_open_with_code(
     }
     let session = state.chat_lock_open_with_code(&code).await?;
     arm_idle_close(&app, &state);
-    emit(&app, &session.status);
+    emit(&app, &state, &session.status);
     Ok(session)
 }
 
@@ -94,7 +94,7 @@ pub async fn chat_lock_close(
     state.chat_lock_close();
     state.disarm_chat_lock_idle_close();
     let status = state.chat_lock_event_status().await?;
-    emit(&app, &status);
+    emit(&app, &state, &status);
     Ok(status)
 }
 
@@ -119,7 +119,7 @@ pub async fn chat_lock_set(
         )
         .await?;
     arm_idle_close(&app, &state);
-    emit(&app, &status);
+    emit(&app, &state, &status);
     Ok(status)
 }
 
@@ -131,7 +131,7 @@ pub async fn chat_lock_set_code(
 ) -> Result<ChatLockSession, CommandError> {
     let session = state.chat_lock_set_code(code.as_deref()).await?;
     arm_idle_close(&app, &state);
-    emit(&app, &session.status);
+    emit(&app, &state, &session.status);
     Ok(session)
 }
 
@@ -143,7 +143,7 @@ pub async fn chat_lock_set_entry_hidden(
 ) -> Result<ChatLockSession, CommandError> {
     let session = state.chat_lock_set_entry_hidden(hidden).await?;
     arm_idle_close(&app, &state);
-    emit(&app, &session.status);
+    emit(&app, &state, &session.status);
     Ok(session)
 }
 
@@ -162,7 +162,7 @@ pub async fn chat_lock_reset_code(
         })
         .await?;
     arm_idle_close(&app, &state);
-    emit(&app, &status);
+    emit(&app, &state, &status);
     Ok(status)
 }
 
@@ -173,22 +173,27 @@ fn arm_idle_close(app: &AppHandle, state: &DesktopState) {
     state.arm_chat_lock_idle_close(move || emit_current(&app));
 }
 
-fn emit(app: &AppHandle, status: &ChatLockStatus) {
+fn emit(app: &AppHandle, state: &crate::state::DesktopState, status: &ChatLockStatus) {
     // The mobile privacy cover stays on while a locked chat's content is on screen.
     crate::mirror_privacy_cover(status.app_password || status.session_open);
-    let _ = app.emit(CHAT_LOCK_CHANGED_EVENT, status);
+    crate::account_events::emit_account(
+        app,
+        state.event_session_id(),
+        CHAT_LOCK_CHANGED_EVENT,
+        status,
+    );
 }
 
 /// Reads the status and sends it as `chat-lock-changed`; for a close made outside these commands
 /// (the app lock, the window going away) that the UI must hear.
 pub(crate) fn emit_current(app: &AppHandle) {
     let app = app.clone();
-    tauri::async_runtime::spawn(async move {
+    crate::crash_capture::spawn_logged(async move {
         let Some(state) = crate::account_host::current(app.app_handle()) else {
             return;
         };
         if let Ok(status) = state.chat_lock_event_status().await {
-            emit(&app, &status);
+            emit(&app, &state, &status);
         }
     });
 }

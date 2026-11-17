@@ -22,14 +22,14 @@
 //! voice channel's `scoped_voice_set_peer_volume` and
 //! `scoped_voice_peer_volumes`: it applies to the call's media as well.
 
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::AppHandle;
 use tokio::{sync::broadcast::error::RecvError, time::Instant};
 
 use crate::account_host::Active;
 use crate::commands::CommandError;
 use crate::scoped_voice_commands::{EventThrottle, VOICE_EVENT_INTERVAL, until};
 use crate::state::{
-    DmCallLogResponse, DmCallOwnerDto, DmCallSpeakersResponse, DmCallStartResponse,
+    DesktopState, DmCallLogResponse, DmCallOwnerDto, DmCallSpeakersResponse, DmCallStartResponse,
     DmCallStateResponse, incoming_ring,
 };
 
@@ -138,17 +138,18 @@ pub fn dm_call_log(
 
 /// Starts the task that turns DM call changes into the desktop's DM call
 /// events (see the module doc); it ends once a subscription closed.
-pub(crate) fn spawn_events(app: AppHandle) {
-    let (mut calls, mut media, mut speaking, mut ended) = {
-        let state = crate::account_host::required(app.app_handle());
-        (
-            state.subscribe_dm_call(),
-            state.subscribe_dm_call_media(),
-            state.subscribe_dm_call_speaking(),
-            state.subscribe_dm_call_ended(),
-        )
-    };
-    crate::crash_capture::spawn_logged(async move {
+pub(crate) fn spawn_events(
+    app: AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) {
+    let state = std::sync::Arc::clone(runtime.state());
+    let (mut calls, mut media, mut speaking, mut ended) = (
+        state.subscribe_dm_call(),
+        state.subscribe_dm_call_media(),
+        state.subscribe_dm_call_speaking(),
+        state.subscribe_dm_call_ended(),
+    );
+    runtime.spawn("dm-call-events", async move {
         let mut announced = None;
         let mut speakers_throttle = EventThrottle::new(VOICE_EVENT_INTERVAL);
         loop {
@@ -159,37 +160,37 @@ pub(crate) fn spawn_events(app: AppHandle) {
                     }
                     let ring = incoming_ring(*calls.borrow_and_update());
                     if let Some(ring) = ring.filter(|ring| announced.as_ref() != Some(ring)) {
-                        let _ = app.emit(DM_CALL_INCOMING_EVENT, &ring);
+                        crate::account_events::emit_account(&app, state.event_session_id(), DM_CALL_INCOMING_EVENT, &ring);
                         announced = Some(ring);
                     }
-                    emit_state(&app).await;
+                    emit_state(&app, &state).await;
                     if speakers_throttle.change(Instant::now()) {
-                        emit_speakers(&app);
+                        emit_speakers(&app, &state);
                     }
                 }
                 changed = media.changed() => {
                     if changed.is_err() {
                         return;
                     }
-                    emit_state(&app).await;
+                    emit_state(&app, &state).await;
                 }
                 changed = speaking.changed() => {
                     if changed.is_err() {
                         return;
                     }
                     if speakers_throttle.change(Instant::now()) {
-                        emit_speakers(&app);
+                        emit_speakers(&app, &state);
                     }
                 }
                 () = until(speakers_throttle.due()) => {
                     if speakers_throttle.fire(Instant::now()) {
-                        emit_speakers(&app);
+                        emit_speakers(&app, &state);
                     }
                 }
                 entry = ended.recv() => match entry {
                     Ok(entry) => {
-                        if crate::account_host::required(app.app_handle()).dm_call_notice_is_current(&entry.owner) {
-                            let _ = app.emit(DM_CALL_ENDED_EVENT, entry);
+                        if state.dm_call_notice_is_current(&entry.owner) {
+                            crate::account_events::emit_account(&app, state.event_session_id(), DM_CALL_ENDED_EVENT, &entry);
                         }
                     }
                     Err(RecvError::Lagged(_)) => {}
@@ -201,17 +202,26 @@ pub(crate) fn spawn_events(app: AppHandle) {
 }
 
 /// Sends the DM call state as it is now.
-async fn emit_state(app: &AppHandle) {
-    let state = crate::account_host::required(app.app_handle());
+async fn emit_state(app: &AppHandle, state: &DesktopState) {
     if let Ok(response) = state.dm_call_state().await {
-        let _ = app.emit(DM_CALL_CHANGED_EVENT, response);
+        crate::account_events::emit_account(
+            app,
+            state.event_session_id(),
+            DM_CALL_CHANGED_EVENT,
+            &response,
+        );
     }
 }
 
 /// Sends who speaks in the call as it is now.
-fn emit_speakers(app: &AppHandle) {
-    let speakers = crate::account_host::required(app.app_handle()).dm_call_speakers();
-    let _ = app.emit(DM_CALL_SPEAKING_EVENT, speakers);
+fn emit_speakers(app: &AppHandle, state: &DesktopState) {
+    let speakers = state.dm_call_speakers();
+    crate::account_events::emit_account(
+        app,
+        state.event_session_id(),
+        DM_CALL_SPEAKING_EVENT,
+        &speakers,
+    );
 }
 
 #[cfg(test)]

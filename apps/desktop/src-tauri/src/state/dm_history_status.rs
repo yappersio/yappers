@@ -2,7 +2,7 @@
 
 use hub_app::DmHistoryRuntimeSnapshot;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::AppHandle;
 use tokio::sync::watch;
 
 use super::{DesktopState, DesktopStateError, encode_id};
@@ -106,16 +106,18 @@ impl DesktopState {
 
 /// Owner and account lifecycle events bind replacement channels; snapshots use watch.
 /// No network/operation lock spans the event wait.
-pub(crate) fn spawn_status_forwarder(app: AppHandle) {
-    crate::crash_capture::spawn_logged(async move {
-        let state = crate::account_host::required(app.app_handle());
+pub(crate) fn spawn_status_forwarder(
+    app: AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) {
+    let state = std::sync::Arc::clone(runtime.state());
+    runtime.spawn("dm-history-status", async move {
         let mut lifecycle = state.network.lock().await.subscribe_dm_history_lifecycle();
         let mut generations = state.network_generation.subscribe();
         let mut receiver = None::<watch::Receiver<DmHistoryRuntimeSnapshot>>;
         let mut last = None::<DmHistorySyncStatusResponse>;
         loop {
             {
-                let state = crate::account_host::required(app.app_handle());
                 // Match account/lifecycle mutation order. Emission is synchronous metadata-only.
                 // `network` first and on its own (code review P5 #3).
                 let (running, live) = {
@@ -143,12 +145,15 @@ pub(crate) fn spawn_status_forwarder(app: AppHandle) {
                     snapshot,
                 );
                 if last.as_ref() != Some(&response)
-                    && crate::account_host::required(app.app_handle()).event_account_id() == account
-                    && crate::account_host::required(app.app_handle()).event_session_id() == session
+                    && state.event_account_id() == account
+                    && state.event_session_id() == session
                 {
-                    if let Err(error) = app.emit(DM_HISTORY_SYNC_CHANGED_EVENT, &response) {
-                        tracing::debug!(?error, "DM history status event was not delivered");
-                    }
+                    crate::account_events::emit_account(
+                        &app,
+                        session,
+                        DM_HISTORY_SYNC_CHANGED_EVENT,
+                        &response,
+                    );
                     last = Some(response);
                 }
             }

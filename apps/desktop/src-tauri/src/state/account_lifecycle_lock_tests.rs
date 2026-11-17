@@ -112,11 +112,13 @@ fn register_started(state: &Arc<DesktopState>, started: StartedJoinerPairing) {
         ..
     } = started;
     let task_state = Arc::clone(state);
-    let task = tokio::spawn(async move {
+    let (done, completed) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
         let result = attempt.complete(cancel, |_| {}).await;
         task_state.finish_joiner_pairing(attempt_id, result).await;
+        let _ = done.send(());
     });
-    task_registration.send(task).unwrap();
+    task_registration.send(completed).unwrap();
 }
 
 #[tokio::test]

@@ -2,6 +2,7 @@
 // methods name crate-private types; only the harness sees them, through `Serialize`.
 #![cfg_attr(feature = "swarm-hooks", allow(private_interfaces))]
 mod account_backup_commands;
+mod account_events;
 mod account_host;
 pub mod account_slots;
 #[cfg(target_os = "android")]
@@ -254,11 +255,21 @@ pub(crate) fn shutdown_on_worker(
 ) -> Option<state::DesktopShutdownOutcome> {
     let app = app.clone();
     block_on_worker(async move {
-        let state = crate::account_host::current(app.app_handle())?;
+        let runtime = crate::account_host::current_runtime(app.app_handle())?;
+        let state = std::sync::Arc::clone(runtime.state());
         let outcome = tokio::time::timeout(timeout, state.shutdown_network())
             .await
             .ok();
         state.flush_deadhand_activity();
+        let still_running = runtime
+            .stop_tasks(tokio::time::Instant::now() + timeout)
+            .await;
+        if !still_running.is_empty() {
+            tracing::warn!(
+                tasks = ?still_running,
+                "account tasks were still running at the exit deadline"
+            );
+        }
         outcome
     })
     .flatten()
@@ -973,14 +984,16 @@ fn spawn_startup_open(app: tauri::AppHandle) {
                 .then(startup_notice_commands::StartupStoreNotice::ios_backup_exclusion_failed),
         ));
         if let Ok(state) = opened {
-            let state = app.state::<account_host::AccountHost>().install(state);
+            let runtime = app.state::<account_host::AccountHost>().install(state);
+            let state = std::sync::Arc::clone(runtime.state());
             #[cfg(all(feature = "runtime-e2e", feature = "swarm-hooks"))]
             runtime_e2e::install_synthetic_voice(&state);
             // T2: the OS keystore check runs after the state is managed, with its own deadline;
             // only a start whose vault is known good runs the services (Retry starts them later).
             let checked = startup.check_device_vault(&state).await;
             if checked.is_none() {
-                startup.start_services_once(&app);
+                startup.start_app_services_once(&app);
+                runtime.start_services_once(&app);
             }
         } else {
             app.state::<account_host::AccountHost>().fail();
@@ -1069,47 +1082,52 @@ fn register_appimage_deep_links(app: &tauri::App) {
     }
 }
 
-/// Everything that runs once the desktop state is managed: at setup after a good open, or when the
-/// startup error screen's Retry opened it (`startup_recovery.rs`).
-fn start_services(app: &AppHandle) {
+/// Runs once per process, whichever open turned an account ready. Its entries look up the open
+/// account at the moment they act and do nothing when there is none.
+fn start_app_services(app: &AppHandle) {
     heap_trim::start();
     window_lifecycle::spawn_dormancy_watch(app.clone());
     #[cfg(target_os = "ios")]
     ios_push::ready();
     #[cfg(target_os = "ios")]
     ios_callkit::start(app);
-    account_host::required(app).start_push_registration(app.clone());
-    invalidation::spawn(app.clone());
-    scoped_voice_commands::spawn_events(app.clone());
-    dm_call_commands::spawn_events(app.clone());
-    #[cfg(target_os = "android")]
-    background_notify::spawn(app.clone());
-    relay_commands::spawn_events(app.clone());
-    relay_commands::spawn_last_resort_rebind(app.clone());
-    typing_events::spawn_events(app.clone());
-    state::mirror_spaces::spawn_revocation_events(app.clone());
-    screen_share_commands::spawn_events(app.clone());
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     screen_share_commands::install_capture_guard(app);
-    deadhand_commands::install(app);
-    spawn_restore_progress(app.clone());
-    spawn_network_start(app.clone());
-    spawn_content_storage_start(app.clone());
-    spawn_content_gc(app.clone());
-    spawn_backup_production(app.clone());
-    spawn_device_cleanup_resume(app.clone());
-    if let Ok(status) = crate::account_host::required(app.app_handle()).app_lock_status() {
+}
+
+/// Starts every task that serves the open account; [`account_host::AccountRuntime::start_services_once`]
+/// runs it once per runtime.
+fn start_account_services(app: &AppHandle, runtime: &std::sync::Arc<account_host::AccountRuntime>) {
+    let state = runtime.state();
+    state.start_push_registration(app.clone(), runtime);
+    invalidation::spawn(app.clone(), runtime);
+    scoped_voice_commands::spawn_events(app.clone(), runtime);
+    dm_call_commands::spawn_events(app.clone(), runtime);
+    #[cfg(target_os = "android")]
+    background_notify::spawn(runtime);
+    relay_commands::spawn_events(app.clone(), runtime);
+    relay_commands::spawn_last_resort_rebind(app.clone(), runtime);
+    typing_events::spawn_events(app.clone(), runtime);
+    state::mirror_spaces::spawn_revocation_events(app.clone(), runtime);
+    screen_share_commands::spawn_events(app.clone(), runtime);
+    deadhand_commands::install(app, runtime);
+    spawn_restore_progress(app.clone(), runtime);
+    spawn_network_start(app.clone(), runtime);
+    spawn_content_storage_start(app.clone(), runtime);
+    spawn_content_gc(app.clone(), runtime);
+    spawn_backup_production(runtime);
+    spawn_device_cleanup_resume(runtime);
+    if let Ok(status) = state.app_lock_status() {
         mirror_privacy_cover(status.password_set());
     }
-    content_signals::spawn(app.clone());
+    content_signals::spawn(runtime);
 }
 
 /// L5: finishes a removed device's message cleanup a quit or crash left half done.
-fn spawn_device_cleanup_resume(app: AppHandle) {
-    crash_capture::spawn_logged(async move {
-        crate::account_host::required(app.app_handle())
-            .resume_device_cleanups()
-            .await;
+fn spawn_device_cleanup_resume(runtime: &std::sync::Arc<account_host::AccountRuntime>) {
+    let state = std::sync::Arc::clone(runtime.state());
+    runtime.spawn("device-cleanup-resume", async move {
+        state.resume_device_cleanups().await;
     });
 }
 
@@ -1117,14 +1135,14 @@ fn spawn_device_cleanup_resume(app: AppHandle) {
 /// blocks, Spaces or profile change, when the webview's settings change, and at least daily.
 /// A burst is coalesced into one production after a short quiet period, at most one runs at
 /// a time, and productions are spaced by a minimum gap.
-fn spawn_backup_production(app: AppHandle) {
+fn spawn_backup_production(runtime: &std::sync::Arc<account_host::AccountRuntime>) {
     use tokio::sync::broadcast::error::RecvError;
     const QUIET: std::time::Duration = std::time::Duration::from_secs(30);
     const MIN_GAP: std::time::Duration = std::time::Duration::from_secs(10 * 60);
-    let state = crate::account_host::required(app.app_handle());
+    let state = std::sync::Arc::clone(runtime.state());
     let mut invalidations = state.subscribe_state_invalidations();
     let wake = state.backup_production_wake();
-    crash_capture::spawn_logged(async move {
+    runtime.spawn("backup-production", async move {
         let mut daily = tokio::time::interval(state::BACKUP_PRODUCTION_INTERVAL);
         daily.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut last: Option<tokio::time::Instant> = None;
@@ -1147,31 +1165,30 @@ fn spawn_backup_production(app: AppHandle) {
             tokio::time::sleep_until(not_before).await;
             // What arrived meanwhile is part of this production.
             while invalidations.try_recv().is_ok() {}
-            if crate::account_host::required(app.app_handle())
-                .produce_backup_for_buddies()
-                .await
-            {
+            if state.produce_backup_for_buddies().await {
                 last = Some(tokio::time::Instant::now());
             }
         }
     });
 }
 
-fn spawn_network_start(app: AppHandle) {
-    crash_capture::spawn_logged(async move {
-        crate::account_host::required(app.app_handle())
-            .keep_starting_network(|revision| commands::emit_revision(&app, revision))
+fn spawn_network_start(app: AppHandle, runtime: &std::sync::Arc<account_host::AccountRuntime>) {
+    let state = std::sync::Arc::clone(runtime.state());
+    runtime.spawn("network-start", async move {
+        state
+            .keep_starting_network(|revision| commands::emit_revision(&app, &state, revision))
             .await;
     });
 }
 
-fn spawn_restore_progress(app: AppHandle) {
-    let mut progress = crate::account_host::required(app.app_handle()).subscribe_restore_progress();
-    crash_capture::spawn_logged(async move {
+fn spawn_restore_progress(app: AppHandle, runtime: &std::sync::Arc<account_host::AccountRuntime>) {
+    let state = std::sync::Arc::clone(runtime.state());
+    let mut progress = state.subscribe_restore_progress();
+    runtime.spawn("restore-progress", async move {
         while progress.changed().await.is_ok() {
             let revision = *progress.borrow_and_update();
             if let Some(revision) = revision {
-                commands::emit_revision(&app, revision);
+                commands::emit_revision(&app, &state, revision);
             }
         }
     });
@@ -1179,21 +1196,28 @@ fn spawn_restore_progress(app: AppHandle) {
 
 /// Opens content storage, and keeps trying in the background while it does
 /// not open (SW-22: the network runs without it meanwhile).
-fn spawn_content_storage_start(app: AppHandle) {
-    crash_capture::spawn_logged(async move {
-        crate::account_host::required(app.app_handle())
-            .keep_opening_content_storage(|revision| commands::emit_revision(&app, revision))
+fn spawn_content_storage_start(
+    app: AppHandle,
+    runtime: &std::sync::Arc<account_host::AccountRuntime>,
+) {
+    let state = std::sync::Arc::clone(runtime.state());
+    runtime.spawn("content-storage-start", async move {
+        state
+            .keep_opening_content_storage(|revision| {
+                commands::emit_revision(&app, &state, revision)
+            })
             .await;
     });
 }
 
-fn spawn_content_gc(app: AppHandle) {
-    crash_capture::spawn_logged(async move {
+fn spawn_content_gc(app: AppHandle, runtime: &std::sync::Arc<account_host::AccountRuntime>) {
+    let state = std::sync::Arc::clone(runtime.state());
+    runtime.spawn("content-gc", async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(15 * 60));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let state = &state;
         let app = &app;
         content_gc_loop(interval, CONTENT_GC_TIMING, |run| async move {
-            let state = crate::account_host::required(app.app_handle());
             let before = state.revision();
             let result = match run {
                 ContentGcRun::Maintenance => state.run_content_gc_maintenance().await,
@@ -1201,7 +1225,7 @@ fn spawn_content_gc(app: AppHandle) {
             };
             let after = state.revision();
             if result.is_err() || after != before {
-                commands::emit_revision(app, after);
+                commands::emit_revision(app, state, after);
             }
             result
         })
