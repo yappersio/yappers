@@ -19,8 +19,9 @@
 //! incarnation. Only an explicit rejoin of a Space the directory hides while
 //! its governance still holds the account a member lists that incarnation
 //! again, with a `JOINED` naming the `LEFT` it overrides
-//! ([`ScopedRoomUseCases::record_explicit_rejoin`]): a directory `LEFT` never
-//! outlives a live incarnation. A leave on
+//! ([`ScopedRoomUseCases::record_explicit_rejoin`], or the upkeep once the
+//! Space's state teaches the device the live incarnation): a directory `LEFT`
+//! never outlives a live incarnation. A leave on
 //! this device records its `LEFT` at once ([`ScopedRoomUseCases::record_space_left`],
 //! from `super::denial`), with no runtime needed.
 //!
@@ -243,6 +244,29 @@ pub(super) fn space_needs_sync(
         entry.room_id == room_id
             && !state.is_some_and(|state| state.is_admitted(entry.membership_operation_id))
     })
+}
+
+/// When `entries` holds an explicit rejoin's acceptance that the Space's
+/// governance refused as `TargetAlreadyMember` while the account stayed live
+/// there under `incarnation` (see
+/// [`ScopedRoomUseCases::record_explicit_rejoin`]). A device that held
+/// nothing of the Space learns that refusal only after its session syncs the
+/// state, so the upkeep reads it from the directory record the rejoin
+/// authored.
+fn explicit_rejoin_at(
+    state: &GovernanceState,
+    entries: &[hub_core::view::SpaceDirectoryView],
+    incarnation: RoomOperationId,
+) -> Option<u64> {
+    entries
+        .iter()
+        .filter(|entry| {
+            entry.membership_operation_id != incarnation
+                && state.ineffective_reason(entry.membership_operation_id)
+                    == Some(hub_room::ScopedRejectReason::TargetAlreadyMember)
+        })
+        .map(|entry| entry.joined_at_ms)
+        .max()
 }
 
 /// Whether this device's state shows the local account left or was removed
@@ -612,12 +636,27 @@ impl ScopedRoomUseCases {
                     }));
                 }
             }
+            // An explicit rejoin whose acceptance the Space refused as
+            // `TargetAlreadyMember` lists the live incarnation again over the
+            // `LEFT` that hid it, once sync has taught this device that
+            // incarnation (see `record_explicit_rejoin`). Only a `LEFT` the
+            // acceptance had already seen is overridden.
+            let rejoin_at = if live.is_none() && directory.has_left(room_id, incarnation) {
+                explicit_rejoin_at(&state, entries_for(room_id), incarnation).filter(|rejoin_at| {
+                    directory
+                        .latest_left_at_ms(room_id, incarnation)
+                        .is_some_and(|left_at| left_at < *rejoin_at)
+                })
+            } else {
+                None
+            };
+            let relists_left = rejoin_at.and_then(|_| directory.latest_left(room_id, incarnation));
             // A record names it already -- live, dropped past the
             // directory's bound, or ended -- or it is the owner's deleted
             // Space.
             if live.is_some()
                 || directory.is_dropped(room_id, incarnation)
-                || directory.has_left(room_id, incarnation)
+                || (directory.has_left(room_id, incarnation) && relists_left.is_none())
                 || owns_deleted_space(&state, local_account_id)
             {
                 continue;
@@ -628,7 +667,10 @@ impl ScopedRoomUseCases {
                 room_id,
                 membership_operation_id: incarnation,
                 bootstrap,
-                ext: Default::default(),
+                ext: hub_core::domain::SpaceDirectoryJoinedExt {
+                    relists_left,
+                    ..Default::default()
+                },
             }));
         }
         let records: Vec<DirectoryRecord> = lefts
