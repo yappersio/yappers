@@ -8,20 +8,24 @@
 //!
 //! - Settings and state: `screen_share_settings`, `screen_share_set_help_relay`,
 //!   `screen_share_set_stream_volume`, `screen_share_state`,
-//!   `screen_share_streamers`, and `screen_share_report_media_error` for a
-//!   page media error the lifecycle log must name.
+//!   `screen_share_streamers`, and `screen_share_report_media_error` and
+//!   `screen_share_report_stats` for the lifecycle log.
 //! - Capture: `screen_share_arm_capture` before the page calls
 //!   `getDisplayMedia`, `screen_share_disarm_capture` once that call settled.
-//! - Sharing: `screen_share_start` takes a channel for the share's events,
-//!   `screen_share_push_frame` takes a frame as a raw body, or as one base64
-//!   string in `frame` where the webview has no raw body (Android),
-//!   `screen_share_update`, `screen_share_stop`. A share with sound captures
-//!   the system's sound in Rust itself (`state/screen_share/sound.rs`).
-//! - Watching: `screen_share_watch` takes a channel for the stream's info,
-//!   notices and frames (JSON events and byte frames on one channel),
-//!   `screen_share_watch_video`, `screen_share_request_keyframe`,
-//!   `screen_share_report_decoder`, `screen_share_ack_frames`,
-//!   `screen_share_unwatch`.
+//! - Sharing: `screen_share_start` names its track and takes a channel for the
+//!   share's events; `screen_share_push_frames` takes a batch as a raw body,
+//!   or as one base64 string in `frames` where the webview has no raw body
+//!   (Android); `screen_share_update` and `screen_share_stop` name their
+//!   track too. A share with sound captures the system's sound in Rust itself
+//!   (`state/screen_share/sound.rs`).
+//! - Watching: the page opens ONE frames channel with
+//!   `screen_share_open_frames`; `screen_share_subscribe` adds a
+//!   `(sharer, track)` subscription and answers its number;
+//!   `screen_share_set_subscription`, `screen_share_request_keyframe`,
+//!   `screen_share_subscription_status`, `screen_share_ack_frames`,
+//!   `screen_share_unsubscribe` and `screen_share_unsubscribe_all` steer it.
+//!   The channel carries `{ subscription, event }` JSON at once and raw frame
+//!   batches shared by every subscription.
 //!
 //! ## Event
 //!

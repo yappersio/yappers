@@ -8,8 +8,9 @@
 //! ## Sharing
 //!
 //! The webview captures and encodes (`getDisplayMedia` and WebCodecs) and
-//! hands each encoded frame to [`DesktopState::screen_share_push_frame`], one
-//! raw invoke each (`frame.rs`); the share answers at once. What the share
+//! hands each batch of encoded frames to
+//! [`DesktopState::screen_share_push_frames`], one raw invoke per batch
+//! (`frame.rs`); the share answers with one outcome per record. What the share
 //! tells its sharer -- the targets to encode at, a keyframe to make, notices,
 //! the viewers, its end -- goes back on a channel the webview opened for the
 //! share (`forward.rs`). A share ends when the webview stops it, when the
@@ -24,11 +25,13 @@
 //!
 //! ## Watching
 //!
-//! A watch opens a channel of its own. The stream's info and notices arrive
-//! on it as JSON, and each frame as bytes -- in order, whole and checked --
-//! for the webview's decoder. The webview counts the frames it received back
-//! to the forwarder, which holds frames back while too many are on their way
-//! (`forward.rs`). Camera watches have independent, bounded channel lifetimes.
+//! The page opens one frames channel for every subscription. Each
+//! subscription's info and notices arrive on it as JSON at once, and its
+//! frames in batches shared by all subscriptions, in order, whole and checked,
+//! for the webview's decoder (`mux.rs`). The page acknowledges batches; a
+//! forwarder holds its own subscription's frames back while too many are in
+//! unacknowledged batches (`forward.rs`). A camera's forwarder gives up after
+//! a few seconds without an acknowledgement; a screen's waits.
 //!
 //! ## Settings and relaying
 //!
