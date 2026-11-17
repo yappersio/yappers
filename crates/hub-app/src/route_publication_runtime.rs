@@ -65,7 +65,12 @@ pub enum RoutePublicationTrigger {
     Startup,
     EndpointAddressChanged,
     Horizon,
+    /// A sibling named account authority this device does not hold: re-read the account
+    /// authority record and publish even when this device's own source is unchanged.
     AuthorityWake,
+    /// The account network reconciled its routes and asks publication to publish only if its
+    /// source changed.
+    RouteReconcile,
     Retry,
 }
 
@@ -73,6 +78,9 @@ pub enum RoutePublicationTrigger {
 pub struct RoutePublicationReport {
     pub route_generation: u64,
     pub authority_published: bool,
+    /// A newer account authority from a sibling was merged, so the account state changed even
+    /// when this device's own publication source did not.
+    pub authority_changed: bool,
     /// This finite turn advanced exact pages or grant replay, with work still pending.
     pub progressed: bool,
     pub already_current: bool,
@@ -105,12 +113,16 @@ impl RoutePublicationRuntime {
         let (commands, command_rx) = mpsc::channel(COMMAND_CAPACITY);
         let (snapshot_tx, snapshots) = watch::channel(None);
         let (startup_reply, startup) = oneshot::channel();
+        // Subscribed before the task starts, so a wake sent right after `spawn` (a restored
+        // device asking for its account authority to be re-read) is never lost.
+        let authority_wakes = app.subscribe_authority_refresh_wakes();
         let join = scheduler::spawn_runtime(
             app,
             endpoint,
             identity,
             device,
             command_rx,
+            authority_wakes,
             snapshot_tx,
             startup_reply,
         );
@@ -140,6 +152,19 @@ impl RoutePublicationRuntime {
 
     pub fn wake(&self) -> Result<bool, RoutePublicationRuntimeError> {
         match self.commands.try_send(RuntimeCommand::Wake) {
+            Ok(()) => Ok(true),
+            Err(mpsc::error::TrySendError::Full(_)) => Ok(false),
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                Err(RoutePublicationRuntimeError::RuntimeClosed)
+            }
+        }
+    }
+
+    /// A local restore just installed this device: re-read the account authority record now,
+    /// even when this device's own source is unchanged. Unlike the spaced sibling watch, this
+    /// is a one-shot local event and must not be held by an earlier sibling wake.
+    pub(crate) fn reread_authority(&self) -> Result<bool, RoutePublicationRuntimeError> {
+        match self.commands.try_send(RuntimeCommand::RereadAuthority) {
             Ok(()) => Ok(true),
             Err(mpsc::error::TrySendError::Full(_)) => Ok(false),
             Err(mpsc::error::TrySendError::Closed(_)) => {
@@ -182,6 +207,7 @@ impl Drop for RoutePublicationRuntime {
 
 pub(super) enum RuntimeCommand {
     Wake,
+    RereadAuthority,
     Shutdown { reply: oneshot::Sender<()> },
 }
 

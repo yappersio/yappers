@@ -2023,6 +2023,21 @@ async fn start_empty_finds_the_siblings_friend_and_space() {
                 && contact.state == hub_core::wire::ContactState::ACCEPTED)
     );
 
+    // The sibling is already running when the restore starts, as it is for a person who
+    // restores onto a new device while the old one is online.
+    owner
+        .mailbox_resources
+        .close_from(owner_node.endpoint().id());
+    owner_node.shutdown().await;
+    owner
+        .unlock_app_password(VaultPassword::new(ACCOUNT_PASSWORD), now)
+        .await
+        .unwrap();
+    let mut owner_runtime =
+        crate::AccountNetworkRuntime::start(Arc::clone(&owner), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+
     let restore_dir = tempfile::tempdir().unwrap();
     let restored = Arc::new(HubApp::open(Some(restore_dir.path())).unwrap());
     service.configure(&restored);
@@ -2059,24 +2074,20 @@ async fn start_empty_finds_the_siblings_friend_and_space() {
         .consume_account_restore_local_handoff(handoff)
         .unwrap();
 
-    owner
-        .mailbox_resources
-        .close_from(owner_node.endpoint().id());
-    owner_node.shutdown().await;
-    owner
-        .unlock_app_password(VaultPassword::new(ACCOUNT_PASSWORD), now)
-        .await
-        .unwrap();
-    let owner_runtime =
-        crate::AccountNetworkRuntime::start(Arc::clone(&owner), EndpointMode::LocalOnly)
-            .await
-            .unwrap();
-    let restored_runtime =
+    let mut restored_runtime =
         crate::AccountNetworkRuntime::start(Arc::clone(&restored), EndpointMode::LocalOnly)
             .await
             .unwrap();
     tokio::time::timeout(Duration::from_secs(120), async {
+        let mut tick = 0;
         loop {
+            // The host answers a new sibling route's `NetworkRoutes` invalidation with a
+            // reconcile; drive the same one here.
+            if tick % 10 == 0 {
+                let _ = restored_runtime.reconcile_routes().await;
+                let _ = owner_runtime.reconcile_routes().await;
+            }
+            tick += 1;
             let view = restored.current_account_view(account).unwrap();
             let has_friend = view
                 .snapshot
