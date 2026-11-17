@@ -19,6 +19,14 @@ use tauri::{
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static NATIVE: OnceLock<PluginHandle<Wry>> = OnceLock::new();
 static PENDING_ACCEPT: Mutex<Option<String>> = Mutex::new(None);
+
+/// Forgets a cold-call accept that was waiting: it belongs to the account
+/// whose swap is ending.
+pub(crate) fn forget_process_state() {
+    *PENDING_ACCEPT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+}
 struct Provider(PluginHandle<Wry>);
 #[derive(Deserialize)]
 struct Answer {

@@ -360,6 +360,22 @@ impl BatchTrace {
 /// The newest revision any event told; a failed command that moved nothing past it tells nothing.
 static LAST_EMITTED_REVISION: AtomicU64 = AtomicU64::new(0);
 
+/// Starts the next account's revisions from zero: its numbers know nothing of
+/// the account that just ended.
+pub(crate) fn forget_process_state() {
+    LAST_EMITTED_REVISION.store(0, Ordering::Release);
+}
+
+#[cfg(test)]
+pub(crate) fn last_emitted_revision_for_test() -> u64 {
+    LAST_EMITTED_REVISION.load(Ordering::Acquire)
+}
+
+#[cfg(test)]
+pub(crate) fn set_last_emitted_revision_for_test(revision: u64) {
+    LAST_EMITTED_REVISION.store(revision, Ordering::Release);
+}
+
 /// A full event for a local command's result or state change ([`FullCause::Command`]).
 pub(crate) fn emit_full(app: &AppHandle, state: &crate::state::DesktopState, revision: u64) {
     emit(
@@ -1358,8 +1374,13 @@ mod tests {
         use crate::account_host::AccountHost;
 
         let root = tempfile::tempdir().unwrap();
-        let host = AccountHost::new();
-        let runtime = host.install(DesktopState::open(Some(&root.path().join("store"))).unwrap());
+        let host = AccountHost::open(root.path(), 0);
+        let slot = crate::account_slots::SlotId::parse(&host.entries().unwrap()[0].slot).unwrap();
+        let runtime = host.install(
+            slot,
+            DesktopState::open(Some(&root.path().join("store"))).unwrap(),
+        );
+        host.bind_ui();
         let session = runtime.state().event_session_id();
         let event = |revision| AppInvalidatedEvent {
             revision,

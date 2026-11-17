@@ -1,0 +1,216 @@
+//! The account switcher's commands: the page's binding, the list, add, switch,
+//! rename and the cached avatar. They use [`AccountHost`] only, never `Active`,
+//! so they also work on the lock screen and the startup error screen.
+
+use serde::Serialize;
+use tauri::{AppHandle, Manager};
+
+use crate::account_host::{AccountHost, slot_error_code};
+use crate::account_slots::{AccountEntry, SlotId};
+use crate::commands::CommandError;
+use crate::startup_recovery::DesktopStartup;
+
+/// One row of the switcher, exactly the DTO the UI bridge parses.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSlotEntry {
+    slot: String,
+    label: String,
+    display_name: Option<String>,
+    account_id: Option<String>,
+    has_avatar: bool,
+    active: bool,
+    state: &'static str,
+    last_failure: Option<String>,
+    last_active_at_ms: Option<u64>,
+    push_waiting: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSlotsResponse {
+    accounts: Vec<AccountSlotEntry>,
+}
+
+/// The page's binding: its slot and session, as a decimal string ("0" for a
+/// failed slot).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountBinding {
+    slot: String,
+    session_id: String,
+}
+
+/// Every slot argument comes from the page as text: only 16 lowercase hex
+/// characters build a path or a registry lookup.
+fn parse_slot(value: &str) -> Result<SlotId, CommandError> {
+    SlotId::parse(value).map_err(|error| CommandError::from_code(slot_error_code(&error)))
+}
+
+impl AccountSlotEntry {
+    fn from_entry(entry: &AccountEntry, active: &str, has_avatar: bool) -> Self {
+        let state = if entry.last_failure.is_some() {
+            "attention"
+        } else if entry.account_id.is_some() {
+            "ready"
+        } else {
+            "setup"
+        };
+        Self {
+            slot: entry.slot.clone(),
+            label: entry.label.clone(),
+            display_name: entry.display_name.clone(),
+            account_id: entry.account_id.clone(),
+            has_avatar,
+            active: entry.slot == active,
+            state,
+            last_failure: entry.last_failure.clone(),
+            last_active_at_ms: (entry.last_active_at_ms != 0).then_some(entry.last_active_at_ms),
+            push_waiting: entry.push_waiting,
+        }
+    }
+}
+
+/// Waits for the first open and any running swap, then binds this page to the
+/// current account. The first call of a freshly loaded page.
+#[tauri::command]
+pub async fn accounts_bind_ui(app: AppHandle) -> Result<AccountBinding, CommandError> {
+    if let Some(startup) = app.try_state::<DesktopStartup>() {
+        startup.wait_for_open().await;
+    }
+    let host = app.state::<AccountHost>();
+    {
+        let _swap = host.swap.lock().await;
+    }
+    let (slot, session_id) = host.bind_ui();
+    Ok(AccountBinding {
+        slot,
+        session_id: session_id.to_string(),
+    })
+}
+
+/// The switcher's rows, read from the registry only.
+#[tauri::command]
+pub async fn accounts_list(app: AppHandle) -> Result<AccountSlotsResponse, CommandError> {
+    let host = app.state::<AccountHost>();
+    let active = host.current_slot();
+    let active = active.as_ref().map_or("", SlotId::as_str);
+    let accounts = host
+        .entries()
+        .unwrap_or_default()
+        .iter()
+        .map(|entry| {
+            let slot = SlotId::parse(&entry.slot).ok();
+            let has_avatar = slot.as_ref().is_some_and(|slot| host.has_avatar(slot));
+            AccountSlotEntry::from_entry(entry, active, has_avatar)
+        })
+        .collect();
+    Ok(AccountSlotsResponse { accounts })
+}
+
+/// A new empty slot, then the swap into it; the page lands in onboarding.
+#[tauri::command]
+pub async fn accounts_add(app: AppHandle) -> Result<(), CommandError> {
+    app.state::<AccountHost>().add_account(&app).await
+}
+
+/// Swaps the open account to `slot`. Answers only on failure: the page reloads.
+#[tauri::command]
+pub async fn accounts_switch(
+    slot: String,
+    force: Option<bool>,
+    app: AppHandle,
+) -> Result<(), CommandError> {
+    let slot = parse_slot(&slot)?;
+    app.state::<AccountHost>()
+        .swap_to(&app, slot, force.unwrap_or(false))
+        .await
+}
+
+/// Renames a slot for this device and answers the new list.
+#[tauri::command]
+pub async fn accounts_rename(
+    slot: String,
+    label: String,
+    app: AppHandle,
+) -> Result<AccountSlotsResponse, CommandError> {
+    let slot = parse_slot(&slot)?;
+    app.state::<AccountHost>().rename(&slot, &label)?;
+    accounts_list(app).await
+}
+
+/// The cached switcher avatar as raw bytes; empty when the slot has none.
+#[tauri::command]
+pub async fn accounts_avatar(
+    slot: String,
+    app: AppHandle,
+) -> Result<tauri::ipc::Response, CommandError> {
+    let slot = parse_slot(&slot)?;
+    let bytes = app.state::<AccountHost>().avatar_bytes(&slot)?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::account_slots::AccountEntry;
+
+    fn entry(slot: &str, label: &str) -> AccountEntry {
+        AccountEntry {
+            slot: slot.to_owned(),
+            label: label.to_owned(),
+            display_name: None,
+            account_id: None,
+            created_at_ms: 0,
+            last_active_at_ms: 0,
+            last_failure: None,
+            push_route: "1011121314151617".to_owned(),
+            push_enabled: false,
+            push_waiting: false,
+        }
+    }
+
+    /// The three slot arguments (`accounts_switch`, `accounts_rename`,
+    /// `accounts_avatar`) all go through the one parser, so `..` can never
+    /// become a path.
+    #[test]
+    fn every_slot_argument_refuses_a_dot_dot_path() {
+        assert_eq!(parse_slot("..").unwrap_err().code(), "account_slot_unknown");
+        assert_eq!(
+            parse_slot("../x").unwrap_err().code(),
+            "account_slot_unknown"
+        );
+        assert!(parse_slot("0001020304050607").is_ok());
+    }
+
+    #[test]
+    fn the_list_row_names_setup_attention_ready_and_the_active_slot() {
+        let mut setup = entry("0001020304050607", "");
+        let row = AccountSlotEntry::from_entry(&setup, "0001020304050607", false);
+        assert_eq!(row.state, "setup");
+        assert!(row.active);
+        assert!(!row.has_avatar);
+        assert_eq!(row.last_active_at_ms, None);
+
+        setup.account_id = Some("11".repeat(32));
+        let row = AccountSlotEntry::from_entry(&setup, "0001020304050607", true);
+        assert_eq!(row.state, "ready");
+        assert_eq!(row.account_id.as_deref(), Some("11".repeat(32).as_str()));
+        assert!(row.has_avatar);
+
+        setup.last_failure = Some("store_corrupt".to_owned());
+        let row = AccountSlotEntry::from_entry(&setup, "0001020304050607", false);
+        assert_eq!(row.state, "attention");
+        assert_eq!(row.last_failure.as_deref(), Some("store_corrupt"));
+    }
+
+    #[test]
+    fn the_binding_serializes_the_session_as_a_string() {
+        let value = serde_json::to_value(AccountBinding {
+            slot: "0001020304050607".to_owned(),
+            session_id: "0".to_owned(),
+        })
+        .unwrap();
+        assert_eq!(value["sessionId"], "0");
+    }
+}

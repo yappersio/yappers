@@ -12,14 +12,20 @@
 //! keeps its own clipboard path; the command never writes a plain copy
 //! without the hint where a hint exists.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicU64, Ordering},
+};
 
+use hub_core::sync::LockExt;
 use zeroize::Zeroizing;
 
 /// How long a copied phrase may stay on the clipboard.
 const CLEAR_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
 /// The newest copy's generation: an older timed clear leaves a newer copy alone.
 static COPY_GENERATION: AtomicU64 = AtomicU64::new(0);
+/// The phrase a timed clear may still take back, never a phrase of another account.
+static PENDING: Mutex<Option<Zeroizing<String>>> = Mutex::new(None);
 
 /// Copies `words` through the host with the platform's exclusion hint where
 /// there is one, and arms a host-side clear after [`CLEAR_AFTER`]. `false`
@@ -43,14 +49,45 @@ pub async fn recovery_clipboard_copy(words: String) -> Result<bool, String> {
         return Err("the recovery words could not be put on the clipboard".to_owned());
     }
     let words = Zeroizing::new(words);
+    *PENDING.lock_unpoisoned() = Some(Zeroizing::new(words.to_string()));
     crate::crash_capture::spawn_logged(async move {
         tokio::time::sleep(CLEAR_AFTER).await;
-        if COPY_GENERATION.load(Ordering::SeqCst) != generation {
+        let Some(words) = take_pending(generation) else {
             return;
-        }
+        };
         let _ = tokio::task::spawn_blocking(move || platform::clear_if(&words[..])).await;
     });
     Ok(true)
+}
+
+/// Takes the pending phrase only when `generation` is still the newest copy.
+fn take_pending(generation: u64) -> Option<Zeroizing<String>> {
+    let mut pending = PENDING.lock_unpoisoned();
+    if COPY_GENERATION.load(Ordering::SeqCst) != generation {
+        return None;
+    }
+    pending.take()
+}
+
+/// Runs a pending clipboard clear now, before an account swap: the phrase the
+/// old account copied never outlives it.
+pub(crate) fn clear_now() {
+    let words = PENDING.lock_unpoisoned().take();
+    if let Some(words) = words {
+        let _ = platform::clear_if(&words[..]);
+    }
+}
+
+/// Forgets the generation after [`clear_now`]: a timed clear of the old copy
+/// can never touch the next account's clipboard.
+pub(crate) fn forget_process_state() {
+    COPY_GENERATION.fetch_add(1, Ordering::SeqCst);
+    *PENDING.lock_unpoisoned() = None;
+}
+
+#[cfg(test)]
+pub(crate) fn pending_is_empty_for_test() -> bool {
+    PENDING.lock_unpoisoned().is_none()
 }
 
 #[cfg(windows)]

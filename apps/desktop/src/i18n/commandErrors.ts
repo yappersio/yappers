@@ -6,6 +6,17 @@ import type { Locale } from "./locale";
 // acquire different meanings in different features. Group only codes with the same remedy.
 const rows: readonly (readonly [string, string, string])[] = [
   ["mailbox_settings_in_use", "Open Mailbox > Advanced on your main device. Check the mailbox and type the confirmation before changing it.", "Ana cihazında Posta kutusu > Gelişmiş bölümünü aç. Değiştirmeden önce posta kutusunu denetle ve onay ifadesini yaz."],
+  ["account_switching", "This account is still opening. Try again in a moment.", "Bu hesap hâlâ açılıyor. Birazdan yeniden dene."],
+  ["account_slot_unknown", "That account is not on this device. Refresh the list and try again.", "Bu hesap bu cihazda yok. Listeyi yenileyip tekrar dene."],
+  ["account_slot_active", "That account is already open.", "Bu hesap zaten açık."],
+  ["account_switch_busy", "End the call, voice channel or screen share first.", "Önce aramayı, ses kanalını ya da ekran paylaşımını bitir."],
+  ["account_switch_setup_running", "A setup is running. Finish or cancel it first.", "Bir kurulum sürüyor. Önce bitir ya da iptal et."],
+  ["account_switch_drain_timeout", "That account is still closing. Try again in a moment.", "O hesap hâlâ kapanıyor. Birazdan yeniden dene."],
+  ["account_label_invalid", "Use a name of up to 32 characters with no control characters.", "En fazla 32 karakterlik, kontrol karakteri olmayan bir ad kullan."],
+  ["account_remove_inactive", "Switch to this account to remove it.", "Kaldırmak için önce bu hesaba geç."],
+  ["account_remove_unregister_failed", "Couldn't turn off its notifications. Try again, or remove it anyway.", "Bildirimleri kapatılamadı. Tekrar dene ya da yine de kaldır."],
+  ["accounts_registry_write_failed", "The account list could not be saved. Check disk space and try again.", "Hesap listesi kaydedilemedi. Disk alanını kontrol edip tekrar dene."],
+  ["account_duplicate_on_device", "This account is already on this device.", "Bu hesap bu cihazda zaten var."],
   ["state_unavailable", "Local state is unavailable. Restart Yappers and try again.", "Yerel veriler okunamıyor. Yappers'ı yeniden başlatıp tekrar dene."],
   ["history_share_not_friend", "Chat history can only be requested from an accepted friend.", "Sohbet geçmişi yalnızca kabul edilmiş bir arkadaştan istenebilir."],
   ["history_share_pending", "A history request to this friend is already waiting.", "Bu arkadaşa gönderilen bir geçmiş isteği zaten bekliyor."],

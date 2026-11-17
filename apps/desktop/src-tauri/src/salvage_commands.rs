@@ -1,15 +1,28 @@
 //! Host commands for the recovery job, the Settings > Storage list and its deletion.
 
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 use crate::account_host::Active;
 use crate::state::DesktopState;
 use crate::state::salvage::{OldDataDto, SalvageCommandError, SalvageStatusDto};
 
-/// The journal, or the source the move left behind.
+/// The journal, or the source the move left behind. Reads without an account
+/// too: the startup error screen shows it before any store opens.
 #[tauri::command]
-pub fn salvage_status(state: Active) -> SalvageStatusDto {
-    state.salvage_status()
+pub fn salvage_status(app: AppHandle) -> SalvageStatusDto {
+    if let Some(state) = crate::account_host::current(&app) {
+        return state.salvage_status();
+    }
+    let directory = app
+        .try_state::<crate::startup_recovery::DesktopStartup>()
+        .and_then(|startup| startup.data_dir())
+        .or_else(|| {
+            hub_store::DataDir::resolve(None)
+                .ok()
+                .map(|directory| directory.path().to_path_buf())
+        })
+        .unwrap_or_default();
+    crate::state::salvage::salvage_status_in(&directory)
 }
 
 /// Scans the old folder off the UI thread and writes the journal.

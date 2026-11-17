@@ -417,6 +417,45 @@ impl AccountSlots {
         self.write()
     }
 
+    /// Drops the slots a start sweep finished wiping. When the active slot is
+    /// one of them, the first remaining slot takes its place; with none left,
+    /// a new empty slot is created. One durable write.
+    pub fn finish_start_sweep(
+        &mut self,
+        wiped: &[SlotId],
+        now_ms: u64,
+    ) -> Result<SlotId, AccountSlotsError> {
+        let before = self.registry.accounts.len();
+        self.registry
+            .accounts
+            .retain(|entry| !wiped.iter().any(|slot| entry.slot == slot.as_str()));
+        let mut changed = self.registry.accounts.len() != before;
+        if changed
+            && !self
+                .registry
+                .accounts
+                .iter()
+                .any(|entry| entry.slot == self.registry.active)
+        {
+            self.registry.active = self
+                .registry
+                .accounts
+                .first()
+                .map(|entry| entry.slot.clone())
+                .unwrap_or_default();
+        }
+        if self.registry.accounts.is_empty() {
+            let entry = new_entry(create_slot_directory(&self.accounts_dir())?, now_ms)?;
+            self.registry.active = entry.slot.clone();
+            self.registry.accounts.push(entry);
+            changed = true;
+        }
+        if changed {
+            self.write()?;
+        }
+        SlotId::parse(&self.registry.active)
+    }
+
     /// Forgets a non-active slot in the registry. Its directory is wiped by
     /// the caller, after the registry no longer opens it.
     pub fn remove_inactive(&mut self, slot: &SlotId) -> Result<AccountEntry, AccountSlotsError> {

@@ -106,6 +106,17 @@ impl DesktopStartup {
         let _ = done.wait_for(|done| *done).await;
     }
 
+    /// The directory the next open, Retry or Start fresh acts on: the root before
+    /// the account layout is known, then the active slot.
+    pub(crate) fn set_data_dir(&self, data_dir: Option<PathBuf>) {
+        *self.data_dir.lock_unpoisoned() = data_dir;
+    }
+
+    #[must_use]
+    pub(crate) fn data_dir(&self) -> Option<PathBuf> {
+        self.data_dir.lock_unpoisoned().clone()
+    }
+
     /// The open failure, or a managed vault proven unreadable by an authenticated unlock.
     pub(crate) fn failure(&self) -> Option<DesktopStartupFailure> {
         self.vault_failure().or(*self.failure.lock_unpoisoned())
@@ -223,29 +234,48 @@ pub async fn retry_startup_open(app: AppHandle) -> Result<(), StartupCommandErro
     let startup = managed_startup(&app)?;
     startup.wait_for_open().await;
     let _busy = startup.busy.lock().await;
-    if let Some(state) = crate::account_host::current(&app) {
+    let host = app.state::<crate::account_host::AccountHost>();
+    let _swap = host.swap.lock().await;
+    if let Some(runtime) = host.current_runtime() {
+        let state = runtime.state();
         // T2: the vault check ran after the state was managed; Retry runs it again.
-        if let Some(failure) = startup.check_device_vault(&state).await {
+        if let Some(failure) = startup.check_device_vault(state).await {
             return Err(StartupCommandError::new(failure.code()));
         }
         startup.start_app_services_once(&app);
-        if let Some(runtime) = crate::account_host::current_runtime(&app) {
-            runtime.start_services_once(&app);
-        }
+        runtime.start_services_once(&app);
         return Ok(());
     }
+    if host.failure() == Some(DesktopStartupFailure::AccountSwitchDrainTimeout) {
+        host.retry_drain(&app)
+            .await
+            .map_err(|error| StartupCommandError::new(error.code()))?;
+        if let Some(failure) = host.failure() {
+            return Err(StartupCommandError::new(failure.code()));
+        }
+        tracing::info!("the swap drain finished on retry");
+        return Ok(());
+    }
+    let slot = match host.current_slot() {
+        Some(slot) => slot,
+        None => host
+            .prepare_startup(hub_core::time::unix_now_ms_saturating())
+            .await
+            .map_err(|failure| StartupCommandError::new(failure.code()))?,
+    };
+    startup.set_data_dir(host.slot_dir(&slot));
     let state = match startup.open().await {
         Ok(state) => state,
         Err(failure) => {
-            app.state::<crate::account_host::AccountHost>().fail();
+            host.fail(Some(slot.clone()), failure);
+            host.record_failure(&slot, failure);
             return Err(StartupCommandError::new(failure.code()));
         }
     };
-    let runtime = app
-        .state::<crate::account_host::AccountHost>()
-        .install(state);
-    startup.start_app_services_once(&app);
-    runtime.start_services_once(&app);
+    host.finish_startup_open(&startup, &slot, state, &app).await;
+    if let Some(failure) = host.failure() {
+        return Err(StartupCommandError::new(failure.code()));
+    }
     tracing::info!("desktop state opened on retry");
     Ok(())
 }
@@ -268,11 +298,21 @@ async fn move_and_restart(app: AppHandle, recover: bool) -> Result<(), StartupCo
     let startup = managed_startup(&app)?;
     let _busy = startup.busy.lock().await;
     let managed = crate::account_host::current(&app).is_some();
-    let allowed = if recover {
-        recover_data_allowed(managed, startup.failure())
-    } else {
-        fresh_start_allowed(managed, startup.failure())
-    };
+    let root_retry_only = app
+        .try_state::<crate::account_host::AccountHost>()
+        .is_some_and(|host| {
+            host.root_failed()
+                && matches!(
+                    startup.failure(),
+                    Some(DesktopStartupFailure::StoreIo | DesktopStartupFailure::StoreDiskFull)
+                )
+        });
+    let allowed = !root_retry_only
+        && if recover {
+            recover_data_allowed(managed, startup.failure())
+        } else {
+            fresh_start_allowed(managed, startup.failure())
+        };
     if !allowed {
         return Err(StartupCommandError::new("startup_fresh_start_unavailable"));
     }

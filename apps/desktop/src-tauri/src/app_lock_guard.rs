@@ -21,6 +21,11 @@ use crate::state::{AppLockErrorKind, DesktopStateError};
 
 pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "account_backup_status",
+    "accounts_add",
+    "accounts_avatar",
+    "accounts_bind_ui",
+    "accounts_list",
+    "accounts_switch",
     "acknowledge_startup_store_notice",
     "app_lock",
     "app_password_status",
@@ -168,6 +173,7 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
 pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "abandon_account_restore",
     "accept_contact",
+    "accounts_rename",
     "add_dropped_dm_attachments",
     "add_dropped_space_attachments",
     "app_password_remove",
