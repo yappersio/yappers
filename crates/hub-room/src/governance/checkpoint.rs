@@ -526,7 +526,7 @@ fn measure_coverage_full(graph: &Graph, node: NodeId, keep: bool) -> Coverage {
 /// scope when that checkpoint lies in it; a full walk otherwise. The kept
 /// covered set is closed under `walk_edges`, so stopping at its bits visits
 /// only the delta, forks included.
-fn measure_coverage_kept(graph: &Graph, node: NodeId) -> Coverage {
+pub(super) fn measure_coverage_kept(graph: &Graph, node: NodeId) -> Coverage {
     if let Some((coverage, _)) = incremental_coverage(graph, node) {
         #[cfg(test)]
         if cross_check_incremental_coverage() {
@@ -759,6 +759,20 @@ fn extend_checkpoint_frontier(
                 .collect(),
         );
     }
+    // The kept checkpoint's losses, and every loss the delta adds: what a
+    // later loss's reduced frontier reads chain by chain (P1).
+    let mut loss_chains: BTreeSet<usize> = graph.nodes[checkpoint]
+        .loss_chains
+        .get()
+        .into_iter()
+        .flatten()
+        .copied()
+        .collect();
+    for member in delta {
+        if graph.is_frontier_loss(*member) {
+            loss_chains.insert(graph.nodes[*member].chain);
+        }
+    }
     let derived = Derived {
         public: Frontier::from_chains(public),
         maxima,
@@ -779,6 +793,9 @@ fn extend_checkpoint_frontier(
         );
     }
     if graph.nodes[node].checkpoint_frontier.set(derived).is_ok() {
+        let _ = graph.nodes[node]
+            .loss_chains
+            .set(loss_chains.into_iter().collect());
         graph
             .checkpoint_frontiers_derived
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2102,5 +2119,15 @@ impl GovernanceEvaluator {
             .values()
             .map(used)
             .sum()
+    }
+
+    /// How many scopes keep a measured checkpoint coverage, for the P3 trim
+    /// test.
+    pub(crate) fn kept_coverage_scopes(&self) -> usize {
+        self.graph
+            .kept_coverage
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .len()
     }
 }

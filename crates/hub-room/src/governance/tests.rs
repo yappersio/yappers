@@ -10487,6 +10487,15 @@ mod growth_tests;
 #[path = "stub_order_tests.rs"]
 mod stub_order_tests;
 
+#[path = "trim_scope_tests.rs"]
+mod trim_scope_tests;
+
+#[path = "frontier_base_tests.rs"]
+mod frontier_base_tests;
+
+#[path = "leaves_growth_tests.rs"]
+mod leaves_growth_tests;
+
 #[path = "join_link_tests.rs"]
 mod join_link_tests;
 
