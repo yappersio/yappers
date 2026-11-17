@@ -5,6 +5,7 @@
 mod bloat;
 mod chaos;
 mod coverage;
+mod cross_version;
 mod exec;
 mod faults;
 mod history;
@@ -163,6 +164,34 @@ pub struct SwarmArgs {
     /// The bot binary; defaults to `yappers-bot` beside this one.
     #[arg(long)]
     pub bot_exe: Option<PathBuf>,
+    /// A JSON file giving per-device bot binaries (cross-version runs):
+    /// `{"default": "path", "devices": {"xv-a-old-d1": "path"}}`. A device
+    /// not named there runs `--bot-exe`.
+    #[arg(long)]
+    pub bot_exe_map: Option<PathBuf>,
+    /// The cross-version suite: `a` (friends and DMs both directions), `b`
+    /// (Space join, governance and message sync), `c` (device pairing and
+    /// removal), or `all`. Uses `--mailbox local --network public` like any
+    /// run; pair it with `--bot-exe-map` to put different builds on the two
+    /// sides.
+    #[arg(
+        long,
+        value_parser = ["a", "b", "c", "all"],
+        conflicts_with_all = [
+            "smoke",
+            "spam_smoke",
+            "faults",
+            "chaos",
+            "mirror_smoke",
+            "bloat",
+            "bloat_quick",
+            "infra_off",
+            "plan_only",
+            "coverage",
+            "compare_scaling"
+        ]
+    )]
+    pub cross_version: Option<String>,
     /// Writes the configuration and the plan, then stops.
     #[arg(long)]
     pub plan_only: bool,
@@ -311,6 +340,51 @@ struct Run {
     mirror: Option<Arc<mirror::Mirror>>,
 }
 
+/// A cross-version run's per-device bot binaries (`--bot-exe-map`).
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BotExeMap {
+    #[serde(default)]
+    default: Option<PathBuf>,
+    #[serde(default)]
+    devices: BTreeMap<String, PathBuf>,
+}
+
+fn parse_bot_exe_map(text: &str) -> Result<BotExeMap, String> {
+    serde_json::from_str(text).map_err(|error| format!("invalid bot binary map: {error}"))
+}
+
+/// Reads the map; a relative path in it is relative to the map's directory.
+fn load_bot_exe_map(path: &Path) -> Result<BotExeMap, String> {
+    let text =
+        std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let mut map = parse_bot_exe_map(&text)?;
+    let directory = path.parent().unwrap_or_else(|| Path::new("."));
+    let resolve = |value: &mut PathBuf| {
+        if value.is_relative() {
+            *value = directory.join(&*value);
+        }
+    };
+    if let Some(default) = &mut map.default {
+        resolve(default);
+    }
+    for binary in map.devices.values_mut() {
+        resolve(binary);
+    }
+    Ok(map)
+}
+
+fn require_bot_binary(path: &Path, label: &str) -> Result<(), String> {
+    if path.is_file() {
+        Ok(())
+    } else {
+        Err(format!(
+            "bot binary for {label} not found: {}",
+            path.display()
+        ))
+    }
+}
+
 #[derive(Default)]
 struct Outcome {
     verification: Verification,
@@ -394,6 +468,9 @@ async fn run(args: SwarmArgs) -> ExitCode {
     };
     if let Some(seed) = args.seed {
         config.seed = seed;
+    }
+    if args.cross_version.is_some() {
+        cross_version::trim_main_plan(&mut config);
     }
     if !args.coverage.is_empty() {
         config.coverage.clone_from(&args.coverage);
@@ -720,19 +797,36 @@ async fn run(args: SwarmArgs) -> ExitCode {
     let catalog_file = catalog_file.canonicalize().unwrap_or(catalog_file);
     println!("mailbox catalog: {}", catalog_file.display());
 
-    let bot_exe = args.bot_exe.clone().unwrap_or_else(|| {
-        exe_dir().join(if cfg!(windows) {
-            "yappers-bot.exe"
-        } else {
-            "yappers-bot"
-        })
-    });
-    if !bot_exe.is_file() {
-        eprintln!(
-            "yappers-swarm: bot binary {} not found (cargo build -p yappers-swarm)",
-            bot_exe.display()
-        );
+    let bot_map = match &args.bot_exe_map {
+        Some(path) => match load_bot_exe_map(path) {
+            Ok(map) => map,
+            Err(error) => {
+                eprintln!("yappers-swarm: {error}");
+                return ExitCode::from(2);
+            }
+        },
+        None => BotExeMap::default(),
+    };
+    let bot_exe = args
+        .bot_exe
+        .clone()
+        .or_else(|| bot_map.default.clone())
+        .unwrap_or_else(|| {
+            exe_dir().join(if cfg!(windows) {
+                "yappers-bot.exe"
+            } else {
+                "yappers-bot"
+            })
+        });
+    if let Err(error) = require_bot_binary(&bot_exe, "the default devices") {
+        eprintln!("yappers-swarm: {error} (cargo build -p yappers-swarm)");
         return ExitCode::from(2);
+    }
+    for (device, binary) in &bot_map.devices {
+        if let Err(error) = require_bot_binary(binary, device) {
+            eprintln!("yappers-swarm: {error}");
+            return ExitCode::from(2);
+        }
     }
     let mut env = vec![
         (
@@ -803,6 +897,21 @@ async fn run(args: SwarmArgs) -> ExitCode {
             }
         }
     };
+    if let Some(which) = &args.cross_version {
+        // Pairing and device removal read their account's recovery words from
+        // the bot's work directory (the restore fixture's own file).
+        env.push(("HUB_SWARM_RESTORE_FIXTURE".to_owned(), "1".to_owned()));
+        let launch = LaunchConfig {
+            bot_exe,
+            bot_exes: bot_map.devices,
+            env,
+            worker_threads: config.network.bot_worker_threads,
+            log_filter: config.network.bot_log_filter.clone(),
+            poll_ms: 15_000,
+            relay_only: std::collections::BTreeSet::new(),
+        };
+        return cross_version::run(&run_dir, &config, launch, which).await;
+    }
     let (events_sender, events) = tokio::sync::mpsc::unbounded_channel();
     let devices = plan
         .devices
@@ -827,6 +936,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
     let fleet = match Fleet::new(
         LaunchConfig {
             bot_exe,
+            bot_exes: bot_map.devices,
             env,
             worker_threads: config.network.bot_worker_threads,
             log_filter: config.network.bot_log_filter.clone(),
@@ -1856,7 +1966,7 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
 mod tests {
     use clap::Parser;
 
-    use super::{SwarmArgs, bloat_preset_config, validate_coverage};
+    use super::{SwarmArgs, bloat_preset_config, parse_bot_exe_map, validate_coverage};
     use crate::config::Config;
 
     fn parse(flags: &[&str]) -> Result<SwarmArgs, clap::Error> {
@@ -1918,6 +2028,47 @@ mod tests {
         }
         let error = parse(&["--pkarr", "n0"]).expect_err("refused");
         assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
+    }
+
+    #[test]
+    fn the_bot_binary_map_is_per_device_and_refuses_unknown_keys() {
+        let map = parse_bot_exe_map(r#"{"default":"new.exe","devices":{"xv-a-old-d1":"old.exe"}}"#)
+            .unwrap();
+        assert_eq!(
+            map.default.as_deref(),
+            Some(std::path::Path::new("new.exe"))
+        );
+        assert_eq!(
+            map.devices
+                .get("xv-a-old-d1")
+                .map(std::path::PathBuf::as_path),
+            Some(std::path::Path::new("old.exe"))
+        );
+        assert!(parse_bot_exe_map(r#"{"bots":{"a":"b"}}"#).is_err());
+    }
+
+    #[test]
+    fn the_cross_version_flag_takes_one_scenario_and_refuses_a_preset() {
+        for value in ["a", "b", "c", "all"] {
+            assert_eq!(
+                parse(&["--cross-version", value])
+                    .unwrap()
+                    .cross_version
+                    .as_deref(),
+                Some(value)
+            );
+        }
+        assert!(parse(&["--cross-version", "d"]).is_err());
+        for preset in [
+            "--smoke",
+            "--faults",
+            "--chaos",
+            "--bloat",
+            "--mirror-smoke",
+        ] {
+            let error = parse(&["--cross-version", "a", preset]).expect_err("refused");
+            assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+        }
     }
 
     #[test]

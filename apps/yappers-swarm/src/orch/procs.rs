@@ -142,6 +142,10 @@ pub struct BotSlot {
     expected_exit: AtomicBool,
     next_request: AtomicU64,
     pid: AtomicU32,
+    /// The command API its last `ready` event named (0: no handshake).
+    api_version: AtomicU64,
+    /// A ready event named a command API this runner must not drive.
+    api_refused: AtomicBool,
 }
 
 impl BotSlot {
@@ -160,18 +164,43 @@ impl BotSlot {
     pub fn pid(&self) -> u32 {
         self.pid.load(Ordering::Acquire)
     }
+
+    /// The command API version its last ready event named.
+    #[must_use]
+    pub fn api_version(&self) -> u64 {
+        self.api_version.load(Ordering::Acquire)
+    }
+
+    /// Whether the runner refused it for an incompatible command API.
+    #[must_use]
+    pub fn api_refused(&self) -> bool {
+        self.api_refused.load(Ordering::Acquire)
+    }
 }
 
 /// How bots are started.
 #[derive(Clone)]
 pub struct LaunchConfig {
     pub bot_exe: PathBuf,
+    /// A per-device bot binary (the cross-version suite); `bot_exe` is the
+    /// default for every device not named here.
+    pub bot_exes: BTreeMap<String, PathBuf>,
     pub env: Vec<(String, String)>,
     pub worker_threads: u32,
     pub log_filter: String,
     pub poll_ms: u64,
     /// Devices whose app runs the relay-only transport (`--relay-only`).
     pub relay_only: std::collections::BTreeSet<String>,
+}
+
+impl LaunchConfig {
+    /// The binary `device` runs.
+    #[must_use]
+    pub fn exe_for(&self, device: &str) -> &std::path::Path {
+        self.bot_exes
+            .get(device)
+            .map_or(self.bot_exe.as_path(), PathBuf::as_path)
+    }
 }
 
 pub struct Fleet {
@@ -229,6 +258,8 @@ impl Fleet {
                     expected_exit: AtomicBool::new(false),
                     next_request: AtomicU64::new(1),
                     pid: AtomicU32::new(0),
+                    api_version: AtomicU64::new(0),
+                    api_refused: AtomicBool::new(false),
                 };
                 (id, Arc::new(slot))
             })
@@ -292,7 +323,7 @@ impl Fleet {
         if generation > 1 {
             slot.restarts.fetch_add(1, Ordering::AcqRel);
         }
-        let mut command = tokio::process::Command::new(&self.launch.bot_exe);
+        let mut command = tokio::process::Command::new(self.launch.exe_for(&slot.id));
         command
             .arg("--name")
             .arg(&slot.id)
@@ -450,6 +481,9 @@ impl Fleet {
         let mut status = slot.status.subscribe();
         let deadline = tokio::time::Instant::now() + wait;
         loop {
+            if slot.api_refused() {
+                return false;
+            }
             if *status.borrow_and_update() == Status::Online {
                 return true;
             }
@@ -642,15 +676,30 @@ fn handle_event(
             });
         }
         Some(protocol::EVENT_READY) => {
-            if slot.generation.load(Ordering::Acquire) == generation {
-                slot.fatal_starts.store(0, Ordering::Release);
-                slot.status.send_replace(Status::Online);
+            let info = value.get("info").cloned().unwrap_or(Value::Null);
+            match protocol::api_verdict(info.get("apiVersion").and_then(Value::as_u64)) {
+                Ok(version) => {
+                    slot.api_version.store(version, Ordering::Release);
+                    if slot.generation.load(Ordering::Acquire) == generation {
+                        slot.fatal_starts.store(0, Ordering::Release);
+                        slot.status.send_replace(Status::Online);
+                    }
+                }
+                Err(error) => {
+                    slot.api_refused.store(true, Ordering::Release);
+                    eprintln!("yappers-swarm: {}: {error}; refusing it", slot.id);
+                    let _ = events.send(FleetEvent::Fatal {
+                        device: slot.id.clone(),
+                        at: now_ms(),
+                        error,
+                    });
+                }
             }
             let _ = events.send(FleetEvent::Ready {
                 device: slot.id.clone(),
                 generation,
                 at: now_ms(),
-                info: value.get("info").cloned().unwrap_or(Value::Null),
+                info,
             });
         }
         Some(protocol::EVENT_FATAL) => {
@@ -841,5 +890,26 @@ mod job {
             private_bytes: resident.saturating_sub(shared) * page,
             cpu_ms: (utime + stime) * 10,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LaunchConfig;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn a_device_uses_its_own_binary_and_the_rest_the_default() {
+        let launch = LaunchConfig {
+            bot_exe: "new.exe".into(),
+            bot_exes: BTreeMap::from([("old".to_owned(), "old.exe".into())]),
+            env: Vec::new(),
+            worker_threads: 2,
+            log_filter: "info".to_owned(),
+            poll_ms: 1_000,
+            relay_only: std::collections::BTreeSet::new(),
+        };
+        assert_eq!(launch.exe_for("old"), std::path::Path::new("old.exe"));
+        assert_eq!(launch.exe_for("new"), std::path::Path::new("new.exe"));
     }
 }
