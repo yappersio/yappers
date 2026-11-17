@@ -6,7 +6,8 @@
 //! The screen offers two ways forward:
 //!
 //! - `retry_startup_open` opens the state again in this process. Once it opens, everything setup
-//!   starts after a good open starts too (`start_services` in `lib.rs`).
+//!   starts after a good open starts too (`start_app_services` and the runtime's
+//!   `start_account_services` in `lib.rs`).
 //! - `move_data_aside_and_restart`, for a damaged store or one another build's schema wrote
 //!   ([`DesktopStartupFailure::allows_fresh_start`]): renames the data folder to a sibling named
 //!   after the time, deletes nothing, and restarts the app. The next start creates an empty

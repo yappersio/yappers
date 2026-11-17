@@ -10,7 +10,7 @@ use super::{DesktopState, DesktopStateError, NetworkStatus, encode_id};
 use hub_app::{DeviceAuthorityStatus, DmCallPhase, StateInvalidation};
 use serde::Serialize;
 use std::{future::Future, time::Duration};
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 
 pub(crate) const SYNC_STATUS_CHANGED_EVENT: &str = "sync-status-changed";
 /// How fresh a completed account sync must be to read as "syncing with".
@@ -323,7 +323,15 @@ pub(crate) fn spawn_sync_status_forwarder(
                 let state = std::sync::Arc::clone(&read_state);
                 async move { state.sync_status().await }
             },
-            move |status| app.emit(SYNC_STATUS_CHANGED_EVENT, status).is_ok(),
+            move |status| {
+                crate::account_events::emit_account(
+                    &app,
+                    state.event_session_id(),
+                    SYNC_STATUS_CHANGED_EVENT,
+                    status,
+                );
+                true
+            },
         )
         .await;
     });

@@ -7,7 +7,7 @@ use std::{
 use hub_app::{StateInvalidation, StateInvalidationScope};
 use hub_core::ids::{AccountId, RoomId};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::AppHandle;
 use tokio::sync::{broadcast::error::RecvError, watch};
 
 use crate::latency_trace;
@@ -212,6 +212,7 @@ pub(crate) fn spawn(app: AppHandle, runtime: &std::sync::Arc<crate::account_host
             }
             emit(
                 &app,
+                state.event_session_id(),
                 AppInvalidatedEvent {
                     revision,
                     account_id: Some(encode_id(account_id.as_bytes())),
@@ -265,6 +266,7 @@ fn spawn_network_refresh(
                 }
                 emit(
                     &app,
+                    state.event_session_id(),
                     AppInvalidatedEvent {
                         revision,
                         account_id: Some(encode_id(account_id.as_bytes())),
@@ -359,10 +361,10 @@ impl BatchTrace {
 static LAST_EMITTED_REVISION: AtomicU64 = AtomicU64::new(0);
 
 /// A full event for a local command's result or state change ([`FullCause::Command`]).
-pub(crate) fn emit_full(app: &AppHandle, revision: u64) {
-    let state = crate::account_host::required(app.app_handle());
+pub(crate) fn emit_full(app: &AppHandle, state: &crate::state::DesktopState, revision: u64) {
     emit(
         app,
+        state.event_session_id(),
         AppInvalidatedEvent {
             revision,
             account_id: state
@@ -378,21 +380,30 @@ pub(crate) fn emit_full(app: &AppHandle, revision: u64) {
 
 /// A failed command's full event, only when the revision moved past every event told: an error
 /// that changed nothing sends the frontend nothing to read again.
-pub(crate) fn emit_full_if_moved(app: &AppHandle, revision: u64) {
+pub(crate) fn emit_full_if_moved(
+    app: &AppHandle,
+    state: &crate::state::DesktopState,
+    revision: u64,
+) {
     if revision > LAST_EMITTED_REVISION.load(Ordering::Acquire) {
-        emit_full(app, revision);
+        emit_full(app, state, revision);
     }
 }
 
 /// A local command's own change, named by the scopes it changed: a DM command's conversation and
 /// delivery. Nothing is told without a signed-in account (such a command fails before changing).
-pub(crate) fn emit_command_scopes(app: &AppHandle, revision: u64, scopes: Vec<InvalidationScope>) {
-    let state = crate::account_host::required(app.app_handle());
+pub(crate) fn emit_command_scopes(
+    app: &AppHandle,
+    state: &crate::state::DesktopState,
+    revision: u64,
+    scopes: Vec<InvalidationScope>,
+) {
     let Some(account_id) = state.event_account_id() else {
         return;
     };
     emit(
         app,
+        state.event_session_id(),
         AppInvalidatedEvent {
             revision,
             account_id: Some(encode_id(account_id.as_bytes())),
@@ -404,9 +415,9 @@ pub(crate) fn emit_command_scopes(app: &AppHandle, revision: u64, scopes: Vec<In
     );
 }
 
-fn emit(app: &AppHandle, event: AppInvalidatedEvent) {
+fn emit(app: &AppHandle, session_id: u64, event: AppInvalidatedEvent) {
     LAST_EMITTED_REVISION.fetch_max(event.revision, Ordering::AcqRel);
-    let _ = app.emit(STATE_CHANGED_EVENT, event);
+    crate::account_events::emit_account(app, session_id, STATE_CHANGED_EVENT, event);
 }
 
 #[derive(Default)]
@@ -669,7 +680,12 @@ fn spawn_device_revocations(
                         && current == event
                         && current.revoked
                     {
-                        let _ = app.emit("current-device-revoked", &current);
+                        crate::account_events::emit_account(
+                            &app,
+                            state.event_session_id(),
+                            "current-device-revoked",
+                            current.clone(),
+                        );
                     }
                 }
                 Err(RecvError::Lagged(_)) => continue,
@@ -1334,5 +1350,43 @@ mod tests {
         let value = serde_json::to_value(scope).unwrap();
         assert_eq!(value["kind"], "spaceReports");
         assert_eq!(value["spaceId"], "01".repeat(32));
+    }
+
+    /// P2: the page moved on to another session, so the old account's event is not sent.
+    #[test]
+    fn an_event_of_the_previous_session_is_dropped_after_the_page_moves_on() {
+        use crate::account_host::AccountHost;
+
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::new();
+        let runtime = host.install(DesktopState::open(Some(&root.path().join("store"))).unwrap());
+        let session = runtime.state().event_session_id();
+        let event = |revision| AppInvalidatedEvent {
+            revision,
+            account_id: None,
+            session_id: session,
+            full: true,
+            full_cause: Some(FullCause::Command),
+            scopes: Vec::new(),
+        };
+        let mut recorded = Vec::new();
+        let mut record = |_: &str, event: AppInvalidatedEvent| recorded.push(event);
+        crate::account_events::emit_if_heard(
+            host.ui_session(),
+            session,
+            STATE_CHANGED_EVENT,
+            event(1),
+            &mut record,
+        );
+        host.set_ui_session_for_test(session + 1);
+        crate::account_events::emit_if_heard(
+            host.ui_session(),
+            session,
+            STATE_CHANGED_EVENT,
+            event(2),
+            &mut record,
+        );
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].revision, 1);
     }
 }

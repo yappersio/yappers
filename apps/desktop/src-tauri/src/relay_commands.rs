@@ -17,7 +17,7 @@
 
 use hub_net::{RelayChoice, RelayRouteStatus};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 
 use crate::account_host::Active;
 use crate::commands::{CommandError, emit_revision};
@@ -37,7 +37,7 @@ pub async fn set_relay_settings(
     state: Active,
 ) -> Result<RelaySettingsResponse, CommandError> {
     let result = state.set_relay_settings(settings).await;
-    emit_revision(&app, state.revision());
+    emit_revision(&app, &state, state.revision());
     result.map_err(Into::into)
 }
 
@@ -145,9 +145,11 @@ pub(crate) fn spawn_events(
                 _ => notice,
             };
             last_resort = update.last_resort;
-            let _ = app.emit(
+            crate::account_events::emit_account(
+                &app,
+                state.event_session_id(),
                 RELAY_STATUS_EVENT,
-                RelayStatusEvent {
+                &RelayStatusEvent {
                     status: RelayStatusDto::from(&update),
                     notice,
                 },
@@ -167,10 +169,12 @@ pub(crate) fn spawn_last_resort_rebind(
     runtime.spawn("last-resort-rebind", async move {
         state
             .run_last_resort_rebind(|revision| {
-                emit_revision(&app, revision);
-                let _ = app.emit(
+                emit_revision(&app, &state, revision);
+                crate::account_events::emit_account(
+                    &app,
+                    state.event_session_id(),
                     RELAY_STATUS_EVENT,
-                    RelayStatusEvent {
+                    &RelayStatusEvent {
                         status: RelayStatusDto::from(&state.relay_status_now()),
                         notice: Some(RelayNotice::Reconnected),
                     },

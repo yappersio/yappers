@@ -22,7 +22,7 @@
 //! voice channel's `scoped_voice_set_peer_volume` and
 //! `scoped_voice_peer_volumes`: it applies to the call's media as well.
 
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 use tokio::{sync::broadcast::error::RecvError, time::Instant};
 
 use crate::account_host::Active;
@@ -160,7 +160,7 @@ pub(crate) fn spawn_events(
                     }
                     let ring = incoming_ring(*calls.borrow_and_update());
                     if let Some(ring) = ring.filter(|ring| announced.as_ref() != Some(ring)) {
-                        let _ = app.emit(DM_CALL_INCOMING_EVENT, &ring);
+                        crate::account_events::emit_account(&app, state.event_session_id(), DM_CALL_INCOMING_EVENT, &ring);
                         announced = Some(ring);
                     }
                     emit_state(&app, &state).await;
@@ -190,7 +190,7 @@ pub(crate) fn spawn_events(
                 entry = ended.recv() => match entry {
                     Ok(entry) => {
                         if state.dm_call_notice_is_current(&entry.owner) {
-                            let _ = app.emit(DM_CALL_ENDED_EVENT, entry);
+                            crate::account_events::emit_account(&app, state.event_session_id(), DM_CALL_ENDED_EVENT, &entry);
                         }
                     }
                     Err(RecvError::Lagged(_)) => {}
@@ -204,14 +204,24 @@ pub(crate) fn spawn_events(
 /// Sends the DM call state as it is now.
 async fn emit_state(app: &AppHandle, state: &DesktopState) {
     if let Ok(response) = state.dm_call_state().await {
-        let _ = app.emit(DM_CALL_CHANGED_EVENT, response);
+        crate::account_events::emit_account(
+            app,
+            state.event_session_id(),
+            DM_CALL_CHANGED_EVENT,
+            &response,
+        );
     }
 }
 
 /// Sends who speaks in the call as it is now.
 fn emit_speakers(app: &AppHandle, state: &DesktopState) {
     let speakers = state.dm_call_speakers();
-    let _ = app.emit(DM_CALL_SPEAKING_EVENT, speakers);
+    crate::account_events::emit_account(
+        app,
+        state.event_session_id(),
+        DM_CALL_SPEAKING_EVENT,
+        &speakers,
+    );
 }
 
 #[cfg(test)]

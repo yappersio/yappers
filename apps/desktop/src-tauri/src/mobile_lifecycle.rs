@@ -2,8 +2,6 @@ use std::time::Duration;
 
 use tauri::{App, AppHandle, Manager, RunEvent};
 
-use crate::state::DesktopState;
-
 const EXIT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn install(_app: &mut App) -> tauri::Result<()> {

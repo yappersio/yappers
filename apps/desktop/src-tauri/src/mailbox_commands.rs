@@ -30,7 +30,7 @@ pub async fn confirm_mailbox_change(
     let result = state
         .confirm_mailbox_change(settings, confirmation, language)
         .await;
-    emit_revision(&app, state.revision());
+    emit_revision(&app, &state, state.revision());
     result.map_err(Into::into)
 }
 
@@ -47,7 +47,7 @@ pub async fn set_mailbox_settings(
     state: Active,
 ) -> Result<MailboxSettingsResponse, CommandError> {
     let result = state.set_mailbox_settings(settings).await;
-    emit_revision(&app, state.revision());
+    emit_revision(&app, &state, state.revision());
     result.map_err(Into::into)
 }
 

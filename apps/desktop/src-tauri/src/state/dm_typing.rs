@@ -3,7 +3,7 @@ use super::{DesktopState, DesktopStateError, encode_id, parse_account_id};
 use hub_app::{DmTypingEvent, DmTypingSendOutcome};
 use serde::Serialize;
 use std::sync::atomic::Ordering;
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 use tokio::sync::broadcast;
 const EVENT: &str = "dm-typing-changed";
 #[derive(Clone, Debug, Serialize)]
@@ -131,7 +131,7 @@ pub(crate) fn spawn_typing_forwarder(
                         active: false,
                         reset: true,
                     };
-                    let _ = app.emit(EVENT, &response);
+                    crate::account_events::emit_account(&app, session, EVENT, &response);
                 }
             }
             enum Change {
@@ -179,7 +179,7 @@ pub(crate) fn spawn_typing_forwarder(
                         active: notice.active,
                         reset: false,
                     };
-                    let _ = app.emit(EVENT, &response);
+                    crate::account_events::emit_account(&app, session, EVENT, &response);
                 }
             }
         }

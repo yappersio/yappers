@@ -935,7 +935,7 @@ pub fn create_account(
             .create_account_with_password(password)
             .await
             .map_err(CommandError::from)?;
-        emit_revision(&app, response.revision());
+        emit_revision(&app, &state, response.revision());
         crate::app_lock_commands::emit_app_lock_status(&app);
         crate::spawn_network_start(app, state.runtime());
         Ok(response)
@@ -960,7 +960,7 @@ pub async fn confirm_account_backup(
         .confirm_account_backup(verification_words)
         .await
         .map_err(CommandError::from)?;
-    emit_revision(&app, snapshot.revision());
+    emit_revision(&app, &state, snapshot.revision());
     Ok(snapshot)
 }
 
@@ -978,7 +978,7 @@ pub fn import_account(
             .import_account_with_password(words, password.map(zeroize::Zeroizing::new))
             .await
             .map_err(CommandError::from)?;
-        emit_revision(&app, snapshot.revision());
+        emit_revision(&app, &state, snapshot.revision());
         crate::app_lock_commands::emit_app_lock_status(&app);
         crate::spawn_network_start(app, state.runtime());
         Ok(snapshot)
@@ -996,7 +996,7 @@ pub fn abandon_account_restore(
             .abandon_account_restore()
             .await
             .map_err(CommandError::from)?;
-        emit_revision(&app, snapshot.revision());
+        emit_revision(&app, &state, snapshot.revision());
         crate::app_lock_commands::emit_app_lock_status(&app);
         crate::spawn_network_start(app, state.runtime());
         Ok(snapshot)
@@ -1011,7 +1011,7 @@ pub fn start_account_restore_empty(
     state: Active,
 ) -> Result<AppSnapshot, CommandError> {
     let snapshot = state.start_account_restore_empty()?;
-    emit_revision(&app, snapshot.revision());
+    emit_revision(&app, &state, snapshot.revision());
     Ok(snapshot)
 }
 
@@ -1025,7 +1025,7 @@ pub async fn enable_device_admin(
         .enable_device_admin(words)
         .await
         .map_err(CommandError::from)?;
-    emit_revision(&app, snapshot.revision());
+    emit_revision(&app, &state, snapshot.revision());
     Ok(snapshot)
 }
 
@@ -1084,7 +1084,7 @@ fn finish_pairing_action(
             snapshot,
             account_ready,
         } => {
-            emit_revision(&app, snapshot.revision());
+            emit_revision(&app, runtime.state(), snapshot.revision());
             if account_ready {
                 crate::spawn_network_start(app, runtime);
             }
@@ -1114,7 +1114,7 @@ fn spawn_joiner_pairing(
                 if let Some(revision) =
                     progress_state.update_joiner_pairing_progress(attempt_id, progress)
                 {
-                    emit_revision(&progress_app, revision);
+                    emit_revision(&progress_app, &progress_state, revision);
                 }
             })
             .await
@@ -1133,7 +1133,7 @@ fn spawn_joiner_pairing(
                     Err(_) => Err(JoinerPairingAttemptError::TaskFailed),
                 };
                 if let Some(completion) = task_state.finish_joiner_pairing(attempt_id, result).await {
-                    emit_revision(&task_app, completion.revision);
+                    emit_revision(&task_app, &task_state, completion.revision);
                     if completion.account_ready {
                         crate::spawn_network_start(task_app.clone(), &follow_up);
                     }
@@ -1145,7 +1145,7 @@ fn spawn_joiner_pairing(
     if task_registration.send(task_done).is_err() {
         stop.notify_one();
     }
-    emit_revision(&app, snapshot.revision());
+    emit_revision(&app, runtime.state(), snapshot.revision());
     snapshot
 }
 
@@ -1162,7 +1162,7 @@ pub async fn remove_ignored_request(
         .await;
     match result {
         Ok(snapshot) => {
-            emit_revision(&app, snapshot.revision());
+            emit_revision(&app, &state, snapshot.revision());
             Ok(snapshot)
         }
         Err(error) => {
@@ -1182,7 +1182,7 @@ pub async fn ignore_contact(
     let result = state.ignore_contact(peer_account_id, request_id).await;
     match result {
         Ok(snapshot) => {
-            emit_revision(&app, snapshot.revision());
+            emit_revision(&app, &state, snapshot.revision());
             Ok(snapshot)
         }
         Err(error) => {
@@ -1201,7 +1201,7 @@ pub async fn block_contact(
     let result = state.block_contact(peer_account_id).await;
     match result {
         Ok(snapshot) => {
-            emit_revision(&app, snapshot.revision());
+            emit_revision(&app, &state, snapshot.revision());
             Ok(snapshot)
         }
         Err(error) => {
@@ -1221,7 +1221,7 @@ pub async fn unblock_contact(
     let result = state.unblock_contact(peer_account_id).await;
     match result {
         Ok(snapshot) => {
-            emit_revision(&app, snapshot.revision());
+            emit_revision(&app, &state, snapshot.revision());
             Ok(snapshot)
         }
         Err(error) => {
@@ -1241,7 +1241,7 @@ pub async fn remove_friend(
     let result = state.remove_friend(peer_account_id).await;
     match result {
         Ok(snapshot) => {
-            emit_revision(&app, snapshot.revision());
+            emit_revision(&app, &state, snapshot.revision());
             Ok(snapshot)
         }
         Err(error) => {
@@ -1303,7 +1303,7 @@ pub async fn approve_pairing(
     restore_pairing_code_capture(&app, &state);
     match result {
         Ok(response) => {
-            emit_revision(&app, response.revision());
+            emit_revision(&app, &state, response.revision());
             Ok(response)
         }
         Err(error) => {
@@ -1360,7 +1360,7 @@ pub async fn show_pairing_code(app: AppHandle, state: Active) -> Result<AppSnaps
     state.runtime().spawn("pairing-invitation", async move {
         let result = tokio::select! {
             result = invitation_state.drive_pairing_invitation(handle, session_id, |update| {
-                emit_revision(&task_app, update.revision());
+                emit_revision(&task_app, &invitation_state, update.revision());
                 if matches!(update, crate::state::PairingInvitationUpdate::Claimed(_)) {
                     restore_pairing_code_capture(&task_app, &invitation_state);
                 }
@@ -1372,7 +1372,7 @@ pub async fn show_pairing_code(app: AppHandle, state: Active) -> Result<AppSnaps
         }
     });
     state.set_pairing_invitation_task(stop);
-    emit_revision(&app, snapshot.revision());
+    emit_revision(&app, &state, snapshot.revision());
     Ok(snapshot)
 }
 
@@ -1388,7 +1388,7 @@ pub async fn cancel_pairing_code(
         .cancel_pairing_invitation(session_id)
         .map_err(CommandError::from)?;
     restore_pairing_code_capture(&app, &state);
-    emit_revision(&app, snapshot.revision());
+    emit_revision(&app, &state, snapshot.revision());
     Ok(snapshot)
 }
 
@@ -1797,7 +1797,7 @@ pub async fn mark_conversation_read(
         .mark_conversation_read(peer_account_id, archive_seq)
         .await
         .map_err(CommandError::from)?;
-    crate::invalidation::emit_command_scopes(&app, response.revision(), scopes);
+    crate::invalidation::emit_command_scopes(&app, &state, response.revision(), scopes);
     Ok(response)
 }
 
@@ -1812,7 +1812,7 @@ pub async fn clear_conversation_history(
         .clear_conversation_history(peer_account_id)
         .await
         .map_err(CommandError::from)?;
-    crate::invalidation::emit_command_scopes(&app, response.revision(), scopes);
+    crate::invalidation::emit_command_scopes(&app, &state, response.revision(), scopes);
     Ok(response)
 }
 
@@ -1839,7 +1839,7 @@ pub async fn remove_download(
     expected: crate::state::attachment_safety::ReceivedAttachmentExpectedMetadata,
 ) -> Result<(), CommandError> {
     let result = state.remove_download(binding, target, expected).await;
-    emit_revision(&app, state.revision());
+    emit_revision(&app, &state, state.revision());
     result.map_err(|code| CommandError {
         code,
         entry: None,
@@ -1874,7 +1874,7 @@ pub async fn clear_content_cache(
     binding: crate::state::LocalDeviceBinding,
 ) -> Result<crate::state::ContentCacheClearedResponse, CommandError> {
     let result = state.clear_content_cache(binding).await;
-    emit_revision(&app, state.revision());
+    emit_revision(&app, &state, state.revision());
     result.map_err(|code| CommandError {
         code,
         entry: None,
@@ -1909,7 +1909,7 @@ pub async fn update_content_resource_settings(
     let result = state.replace_content_resource_settings(settings).await;
     match result {
         Ok(response) => {
-            emit_revision(&app, response.revision());
+            emit_revision(&app, &state, response.revision());
             Ok(response)
         }
         Err(error) => {
@@ -1929,7 +1929,7 @@ pub async fn revoke_device(
     let result = state.revoke_device(device_id, device_generation).await;
     match result {
         Ok(response) => {
-            emit_revision(&app, response.revision());
+            emit_revision(&app, &state, response.revision());
             Ok(response)
         }
         Err(error) => {
@@ -1992,12 +1992,12 @@ pub async fn remove_devices(
     let result = state.remove_devices(targets).await;
     match result {
         Ok((response, follow_up)) => {
-            emit_revision(&app, response.revision());
+            emit_revision(&app, &state, response.revision());
             let background = app.clone();
             let removal_state = std::sync::Arc::clone(state.state());
             state.runtime().spawn("device-removal", async move {
                 let revision = removal_state.finish_device_removal(follow_up).await;
-                emit_revision(&background, revision);
+                emit_revision(&background, &removal_state, revision);
             });
             Ok(response)
         }
@@ -2027,7 +2027,7 @@ pub fn keep_unused_device(
     state: Active,
 ) -> Result<(), CommandError> {
     let revision = state.keep_unused_device(device_id, device_generation)?;
-    emit_revision(&app, revision);
+    emit_revision(&app, &state, revision);
     Ok(())
 }
 
@@ -2047,7 +2047,7 @@ pub async fn confirm_restore_backup(
     state: Active,
 ) -> Result<crate::state::RestoreBackupSearchResponse, CommandError> {
     let result = state.confirm_restore_backup(install).await;
-    emit_revision(&app, state.revision());
+    emit_revision(&app, &state, state.revision());
     result.map_err(Into::into)
 }
 
@@ -2060,7 +2060,7 @@ pub async fn ask_friend_for_restore_backup(
     state: Active,
 ) -> Result<crate::state::RestoreBackupAskResponse, CommandError> {
     let result = state.ask_friend_for_restore_backup(code, account_id).await;
-    emit_revision(&app, state.revision());
+    emit_revision(&app, &state, state.revision());
     result.map_err(Into::into)
 }
 
@@ -2071,7 +2071,7 @@ pub async fn merge_friend_backup(
     state: Active,
 ) -> Result<crate::state::BackupMergeResponse, CommandError> {
     let result = state.merge_friend_backup().await;
-    emit_revision(&app, state.revision());
+    emit_revision(&app, &state, state.revision());
     result.map_err(Into::into)
 }
 
@@ -2132,7 +2132,7 @@ fn emit_snapshot_result(
 ) -> Result<AppSnapshot, CommandError> {
     match result {
         Ok(snapshot) => {
-            emit_revision(app, snapshot.revision());
+            emit_revision(app, state, snapshot.revision());
             Ok(snapshot)
         }
         Err(error) => {
@@ -2149,7 +2149,7 @@ pub(crate) fn emit_friend_result(
 ) -> Result<FriendControlResponse, CommandError> {
     match result {
         Ok(response) => {
-            emit_revision(app, response.revision());
+            emit_revision(app, state, response.revision());
             Ok(response)
         }
         Err(error) => {
@@ -2168,7 +2168,7 @@ fn emit_delivery_action_result(
 ) -> Result<DeliveryActionResponse, CommandError> {
     match result {
         Ok(response) => {
-            crate::invalidation::emit_command_scopes(app, response.revision(), scopes);
+            crate::invalidation::emit_command_scopes(app, state, response.revision(), scopes);
             Ok(response)
         }
         Err(error) => {
@@ -2202,7 +2202,7 @@ pub(crate) fn emit_dm_result(
     match result {
         Ok(response) => {
             let scopes = delivery_scopes(response.peer_account_id(), response.delivery_id());
-            crate::invalidation::emit_command_scopes(app, response.revision(), scopes);
+            crate::invalidation::emit_command_scopes(app, state, response.revision(), scopes);
             Ok(response)
         }
         Err(error) => {
@@ -2215,13 +2215,13 @@ pub(crate) fn emit_dm_result(
 /// A command that may change anything of the account tells a full event ([`FullCause::Command`]).
 ///
 /// [`FullCause::Command`]: crate::invalidation::FullCause::Command
-pub(crate) fn emit_revision(app: &AppHandle, revision: u64) {
-    crate::invalidation::emit_full(app, revision);
+pub(crate) fn emit_revision(app: &AppHandle, state: &DesktopState, revision: u64) {
+    crate::invalidation::emit_full(app, state, revision);
 }
 
 /// A failed command tells a full event only when it moved the revision anyway.
 pub(crate) fn emit_failed(app: &AppHandle, state: &DesktopState) {
-    crate::invalidation::emit_full_if_moved(app, state.revision());
+    crate::invalidation::emit_full_if_moved(app, state, state.revision());
 }
 
 /// The bytes a JSON invoke body carries as standard base64 in its string field `field`,

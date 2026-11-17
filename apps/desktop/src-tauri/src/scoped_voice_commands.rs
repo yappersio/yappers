@@ -34,7 +34,7 @@
 use std::time::Duration;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 use tokio::{sync::watch, time::Instant};
 
 use crate::account_host::Active;
@@ -366,10 +366,10 @@ pub(crate) fn spawn_events(
             };
             let now = Instant::now();
             match step {
-                EventStep::State => emit_changed(&app, VoiceChangedEvent::State),
+                EventStep::State => emit_changed(&app, &state, VoiceChangedEvent::State),
                 EventStep::Links => {
                     if links_throttle.change(now) {
-                        emit_changed(&app, VoiceChangedEvent::Links);
+                        emit_changed(&app, &state, VoiceChangedEvent::Links);
                     }
                 }
                 EventStep::Speakers => {
@@ -380,18 +380,28 @@ pub(crate) fn spawn_events(
                 EventStep::Level => {
                     if let Some(level) = &level {
                         let payload: ScopedVoiceLevel = *level.borrow();
-                        let _ = app.emit(VOICE_LEVEL_EVENT, payload);
+                        crate::account_events::emit_account(
+                            &app,
+                            state.event_session_id(),
+                            VOICE_LEVEL_EVENT,
+                            &payload,
+                        );
                     }
                 }
                 EventStep::MicTest => {
                     if let Some(mic_test) = &mic_test {
                         let payload: ScopedVoiceMicTestResponse = *mic_test.borrow();
-                        let _ = app.emit(VOICE_MIC_TEST_EVENT, payload);
+                        crate::account_events::emit_account(
+                            &app,
+                            state.event_session_id(),
+                            VOICE_MIC_TEST_EVENT,
+                            &payload,
+                        );
                     }
                 }
                 EventStep::Due => {
                     if links_throttle.fire(now) {
-                        emit_changed(&app, VoiceChangedEvent::Links);
+                        emit_changed(&app, &state, VoiceChangedEvent::Links);
                     }
                     if speakers_throttle.fire(now) {
                         emit_speakers(&app, &state);
@@ -410,14 +420,19 @@ pub(crate) fn spawn_events(
     });
 }
 
-fn emit_changed(app: &AppHandle, event: VoiceChangedEvent) {
-    let _ = app.emit(VOICE_CHANGED_EVENT, event);
+fn emit_changed(app: &AppHandle, state: &crate::state::DesktopState, event: VoiceChangedEvent) {
+    crate::account_events::emit_account(app, state.event_session_id(), VOICE_CHANGED_EVENT, &event);
 }
 
 /// Sends the speaking set as it is now.
 fn emit_speakers(app: &AppHandle, state: &crate::state::DesktopState) {
     let speakers = state.scoped_voice_speakers();
-    let _ = app.emit(VOICE_SPEAKING_EVENT, speakers);
+    crate::account_events::emit_account(
+        app,
+        state.event_session_id(),
+        VOICE_SPEAKING_EVENT,
+        &speakers,
+    );
 }
 
 /// Whether `receiver`'s value changed; `false` once its sender is gone, and

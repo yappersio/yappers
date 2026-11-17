@@ -51,9 +51,6 @@ pub fn list_old_data(state: Active) -> Vec<OldDataDto> {
 
 /// Deletes one moved-aside folder after destroying its keys first.
 #[tauri::command]
-pub async fn delete_old_data(
-    state: Active,
-    path: String,
-) -> Result<(), SalvageCommandError> {
+pub async fn delete_old_data(state: Active, path: String) -> Result<(), SalvageCommandError> {
     state.delete_old_data(&path).await
 }

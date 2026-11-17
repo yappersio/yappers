@@ -16,7 +16,7 @@
 //! changed or removed (which makes the triggers available, or turns them
 //! off), and a successful password or biometric unlock.
 
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
 use crate::account_host::Active;
 use crate::commands::CommandError;
@@ -41,7 +41,7 @@ pub async fn deadhand_set_panic(
     state: Active,
 ) -> Result<DeadhandStatusResponse, CommandError> {
     let status = state.deadhand_set_panic(password, shortcut, proof).await?;
-    emit(&app, &status);
+    emit(&app, &state, &status);
     Ok(status)
 }
 
@@ -56,7 +56,7 @@ pub async fn deadhand_set_duress(
     let status = state
         .deadhand_set_duress(password, duress_password, proof)
         .await?;
-    emit(&app, &status);
+    emit(&app, &state, &status);
     Ok(status)
 }
 
@@ -69,7 +69,7 @@ pub async fn deadhand_set_inactivity(
     state: Active,
 ) -> Result<DeadhandStatusResponse, CommandError> {
     let status = state.deadhand_set_inactivity(password, days, proof).await?;
-    emit(&app, &status);
+    emit(&app, &state, &status);
     Ok(status)
 }
 
@@ -159,7 +159,7 @@ pub(crate) fn emit_deadhand_status(app: &AppHandle) {
     if let Some(state) = crate::account_host::current(app.app_handle())
         && let Ok(status) = state.deadhand_status()
     {
-        emit(app, &status);
+        emit(app, &state, &status);
     }
 }
 
@@ -233,8 +233,13 @@ pub(crate) async fn inactivity_timer_step(
     false
 }
 
-fn emit(app: &AppHandle, status: &DeadhandStatusResponse) {
-    let _ = app.emit(DEADHAND_CHANGED_EVENT, status);
+fn emit(app: &AppHandle, state: &crate::state::DesktopState, status: &DeadhandStatusResponse) {
+    crate::account_events::emit_account(
+        app,
+        state.event_session_id(),
+        DEADHAND_CHANGED_EVENT,
+        status,
+    );
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 
 use hub_app::DmHistoryRuntimeSnapshot;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 use tokio::sync::watch;
 
 use super::{DesktopState, DesktopStateError, encode_id};
@@ -148,9 +148,12 @@ pub(crate) fn spawn_status_forwarder(
                     && state.event_account_id() == account
                     && state.event_session_id() == session
                 {
-                    if let Err(error) = app.emit(DM_HISTORY_SYNC_CHANGED_EVENT, &response) {
-                        tracing::debug!(?error, "DM history status event was not delivered");
-                    }
+                    crate::account_events::emit_account(
+                        &app,
+                        session,
+                        DM_HISTORY_SYNC_CHANGED_EVENT,
+                        &response,
+                    );
                     last = Some(response);
                 }
             }

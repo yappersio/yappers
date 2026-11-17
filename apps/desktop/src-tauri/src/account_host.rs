@@ -1,11 +1,11 @@
 //! The one managed holder of the open desktop account.
 //!
-//! A command asks for [`Active`] instead of `State<'_, DesktopState>`; every lookup outside a
-//! command goes through [`current`] or [`required`]. Later slices replace the open account in
-//! this holder without restarting the process.
+//! A command asks for [`Active`] instead of `State<'_, DesktopState>`; a remaining app-level
+//! lookup goes through [`current`] and does nothing when no account is open. Later slices
+//! replace the open account in this holder without restarting the process.
 
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use hub_core::sync::LockExt;
@@ -18,6 +18,8 @@ use crate::state::{DesktopStartupFailure, DesktopState};
 /// Managed once, in setup. The only thing that knows which account is open.
 pub(crate) struct AccountHost {
     current: RwLock<Phase>,
+    /// The session the page is bound to; 0 while no page is bound.
+    ui_session: AtomicU64,
 }
 
 enum Phase {
@@ -96,14 +98,28 @@ impl AccountHost {
     pub(crate) const fn new() -> Self {
         Self {
             current: RwLock::new(Phase::Opening),
+            ui_session: AtomicU64::new(0),
         }
     }
 
     /// Makes `state` the open account and answers the runtime every account task starts through.
     pub(crate) fn install(&self, state: DesktopState) -> Arc<AccountRuntime> {
+        let session = state.event_session_id();
         let runtime = Arc::new(AccountRuntime::new(Arc::new(state)));
+        self.ui_session.store(session, Ordering::Release);
         *self.write() = Phase::Ready(Arc::clone(&runtime));
         runtime
+    }
+
+    /// The session the page is bound to; 0 while no page is bound.
+    pub(crate) fn ui_session(&self) -> u64 {
+        self.ui_session.load(Ordering::Acquire)
+    }
+
+    /// Moves the page's binding, as a swap does; a test binds a number directly.
+    #[cfg(test)]
+    pub(crate) fn set_ui_session_for_test(&self, session: u64) {
+        self.ui_session.store(session, Ordering::Release);
     }
 
     /// Records that the open attempt failed.
@@ -206,12 +222,6 @@ pub(crate) fn current_runtime<R: Runtime>(app: &AppHandle<R>) -> Option<Arc<Acco
         .and_then(|host| host.current_runtime())
 }
 
-/// The account that is open now. Panics when none is, as Tauri's `state()` did before the
-/// holder existed. This is a bridge for this slice only: H1 deletes it.
-pub(crate) fn required<R: Runtime>(app: &AppHandle<R>) -> Arc<DesktopState> {
-    current(app).unwrap_or_else(|| panic!("no desktop account is open"))
-}
-
 /// The code a command answers while no account is open: the startup failure's code, else the
 /// store's. It is what `commands::opened_state` answered before the holder existed.
 pub(crate) fn failure_code(startup: Option<tauri::State<'_, DesktopStartup>>) -> &'static str {
@@ -244,6 +254,14 @@ mod tests {
         let runtime = host.install(open_state(root.path()));
         let current = host.current().unwrap();
         assert!(Arc::ptr_eq(runtime.state(), &current));
+    }
+
+    #[test]
+    fn install_binds_the_page_to_the_installed_session() {
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::new();
+        let runtime = host.install(open_state(root.path()));
+        assert_eq!(host.ui_session(), runtime.state().event_session_id());
     }
 
     #[test]
@@ -289,9 +307,7 @@ mod tests {
         });
         is_entered.recv().unwrap();
         let still_running = tauri::async_runtime::block_on(
-            runtime.stop_tasks(
-                tokio::time::Instant::now() + std::time::Duration::from_millis(20),
-            ),
+            runtime.stop_tasks(tokio::time::Instant::now() + std::time::Duration::from_millis(20)),
         );
         assert_eq!(still_running, vec!["blocked"]);
     }
@@ -342,6 +358,110 @@ mod tests {
         }
         sources.sort();
         sources
+    }
+
+    /// Every account event goes through `account_events`; only the app-level events emit directly.
+    #[test]
+    fn account_events_are_gated() {
+        const ALLOWED: [(&str, &str); 3] = [
+            ("startup_recovery.rs", "startup-phase is app-level"),
+            ("update_commands.rs", "the updater's progress is app-level"),
+            ("runtime_e2e.rs", "the runtime-e2e test hook is app-level"),
+        ];
+        let needles = [[".", "emit("].concat(), [".", "emit_to("].concat()];
+        let source_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut bypasses = Vec::new();
+        for path in rust_sources(&source_root) {
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
+            if name == "account_events.rs" || ALLOWED.iter().any(|(file, _)| *file == name) {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let relative = path.strip_prefix(&source_root).unwrap_or(&path);
+            for (index, line) in text.lines().enumerate() {
+                if needles.iter().any(|needle| line.contains(needle.as_str())) {
+                    bypasses.push(format!(
+                        "{}:{}: {}",
+                        relative.display(),
+                        index + 1,
+                        line.trim()
+                    ));
+                }
+            }
+        }
+        assert!(
+            bypasses.is_empty(),
+            "an account event bypasses account_events:\n{}",
+            bypasses.join("\n")
+        );
+    }
+
+    /// Every account task starts through `AccountRuntime::spawn`; only app-level tasks are direct.
+    #[test]
+    fn account_tasks_start_through_the_runtime() {
+        const ALLOWED: [(&str, &str); 9] = [
+            ("account_host.rs", "the runtime itself"),
+            ("window_lifecycle.rs", "the opener task is app-level"),
+            ("android_audio.rs", "a mobile audio bridge"),
+            ("android_network.rs", "a mobile network bridge"),
+            ("crash_capture.rs", "the panic-logging spawn wrapper"),
+            ("lib.rs", "block_on_worker runs the exit work on a worker"),
+            (
+                "state/salvage.rs",
+                "the headless swarm import the harness owns",
+            ),
+            ("swarm_hooks.rs", "the swarm test harness"),
+            ("runtime_e2e.rs", "the runtime-e2e test hook"),
+        ];
+        let needle = ["async_runtime::", "spawn("].concat();
+        let source_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut bypasses = Vec::new();
+        for path in rust_sources(&source_root) {
+            let relative = path.strip_prefix(&source_root).unwrap_or(&path);
+            let relative = relative.to_string_lossy().replace('\\', "/");
+            if ALLOWED.iter().any(|(file, _)| relative.ends_with(file)) {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            for (index, line) in text.lines().enumerate() {
+                if line.contains(needle.as_str()) {
+                    bypasses.push(format!("{relative}:{}: {}", index + 1, line.trim()));
+                }
+            }
+        }
+        assert!(
+            bypasses.is_empty(),
+            "an account task starts outside AccountRuntime::spawn:\n{}",
+            bypasses.join("\n")
+        );
+    }
+
+    /// H1 removed the panicking bridge: an app-level lookup answers `None` instead.
+    #[test]
+    fn no_lookup_panics_without_an_account() {
+        let needles = [
+            ["account_host::", "required("].concat(),
+            ["fn ", "required<"].concat(),
+        ];
+        let source_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = Vec::new();
+        for path in rust_sources(&source_root) {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let name = path.strip_prefix(&source_root).unwrap_or(&path);
+            for (index, line) in text.lines().enumerate() {
+                if needles.iter().any(|needle| line.contains(needle.as_str())) {
+                    found.push(format!("{}:{}: {}", name.display(), index + 1, line.trim()));
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "a panic-on-no-account lookup remains:\n{}",
+            found.join("\n")
+        );
     }
 
     fn state_parameter(line: &str) -> bool {

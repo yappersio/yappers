@@ -2,6 +2,7 @@
 // methods name crate-private types; only the harness sees them, through `Serialize`.
 #![cfg_attr(feature = "swarm-hooks", allow(private_interfaces))]
 mod account_backup_commands;
+mod account_events;
 mod account_host;
 pub mod account_slots;
 #[cfg(target_os = "android")]
@@ -1096,7 +1097,7 @@ fn start_account_services(app: &AppHandle, runtime: &std::sync::Arc<account_host
     scoped_voice_commands::spawn_events(app.clone(), runtime);
     dm_call_commands::spawn_events(app.clone(), runtime);
     #[cfg(target_os = "android")]
-    background_notify::spawn(app.clone(), runtime);
+    background_notify::spawn(runtime);
     relay_commands::spawn_events(app.clone(), runtime);
     relay_commands::spawn_last_resort_rebind(app.clone(), runtime);
     typing_events::spawn_events(app.clone(), runtime);
@@ -1164,29 +1165,23 @@ fn spawn_backup_production(runtime: &std::sync::Arc<account_host::AccountRuntime
     });
 }
 
-fn spawn_network_start(
-    app: AppHandle,
-    runtime: &std::sync::Arc<account_host::AccountRuntime>,
-) {
+fn spawn_network_start(app: AppHandle, runtime: &std::sync::Arc<account_host::AccountRuntime>) {
     let state = std::sync::Arc::clone(runtime.state());
     runtime.spawn("network-start", async move {
         state
-            .keep_starting_network(|revision| commands::emit_revision(&app, revision))
+            .keep_starting_network(|revision| commands::emit_revision(&app, &state, revision))
             .await;
     });
 }
 
-fn spawn_restore_progress(
-    app: AppHandle,
-    runtime: &std::sync::Arc<account_host::AccountRuntime>,
-) {
+fn spawn_restore_progress(app: AppHandle, runtime: &std::sync::Arc<account_host::AccountRuntime>) {
     let state = std::sync::Arc::clone(runtime.state());
     let mut progress = state.subscribe_restore_progress();
     runtime.spawn("restore-progress", async move {
         while progress.changed().await.is_ok() {
             let revision = *progress.borrow_and_update();
             if let Some(revision) = revision {
-                commands::emit_revision(&app, revision);
+                commands::emit_revision(&app, &state, revision);
             }
         }
     });
@@ -1201,15 +1196,14 @@ fn spawn_content_storage_start(
     let state = std::sync::Arc::clone(runtime.state());
     runtime.spawn("content-storage-start", async move {
         state
-            .keep_opening_content_storage(|revision| commands::emit_revision(&app, revision))
+            .keep_opening_content_storage(|revision| {
+                commands::emit_revision(&app, &state, revision)
+            })
             .await;
     });
 }
 
-fn spawn_content_gc(
-    app: AppHandle,
-    runtime: &std::sync::Arc<account_host::AccountRuntime>,
-) {
+fn spawn_content_gc(app: AppHandle, runtime: &std::sync::Arc<account_host::AccountRuntime>) {
     let state = std::sync::Arc::clone(runtime.state());
     runtime.spawn("content-gc", async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(15 * 60));
@@ -1224,7 +1218,7 @@ fn spawn_content_gc(
             };
             let after = state.revision();
             if result.is_err() || after != before {
-                commands::emit_revision(app, after);
+                commands::emit_revision(app, state, after);
             }
             result
         })

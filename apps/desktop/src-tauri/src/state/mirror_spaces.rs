@@ -34,7 +34,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 
 /// The event a revoked mirror is told by, once per Space.
 pub(crate) const SCOPED_MIRROR_REVOKED_EVENT: &str = "scoped-mirror-revoked";
@@ -581,7 +581,12 @@ pub(crate) fn spawn_revocation_events(
         loop {
             let events = state.take_mirror_revocations().await;
             for event in &events {
-                let _ = app.emit(SCOPED_MIRROR_REVOKED_EVENT, event);
+                crate::account_events::emit_account(
+                    &app,
+                    state.event_session_id(),
+                    SCOPED_MIRROR_REVOKED_EVENT,
+                    event,
+                );
             }
             if revocations.changed().await.is_err() {
                 return;

@@ -11,9 +11,7 @@ use hub_app::{
 use hub_core::ids::PairingSessionId;
 use hub_net::{EndpointMode, RelayChoice};
 use hub_store::PairingBootstrapStage;
-use tokio::{
-    sync::{Notify, oneshot},
-};
+use tokio::sync::{Notify, oneshot};
 use zeroize::Zeroizing;
 
 #[cfg(test)]

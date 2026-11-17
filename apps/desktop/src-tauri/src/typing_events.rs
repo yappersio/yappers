@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 
 use hub_app::ScopedTypingChange;
 use hub_core::ids::{RoomChannelId, RoomId};
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::state::ScopedChannelTypers;
@@ -82,7 +82,12 @@ pub(crate) fn spawn_events(
                 Err(RecvError::Closed) => return,
             };
             for change in &sent {
-                let _ = app.emit(SCOPED_TYPING_EVENT, ScopedChannelTypers::from(change));
+                crate::account_events::emit_account(
+                    &app,
+                    state.event_session_id(),
+                    SCOPED_TYPING_EVENT,
+                    &ScopedChannelTypers::from(change),
+                );
             }
         }
     });

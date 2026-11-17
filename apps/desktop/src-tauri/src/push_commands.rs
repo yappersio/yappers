@@ -11,7 +11,7 @@ use hub_app::push_registration::{
 };
 use hub_core::push::{PushRegistrationPlain, PushWakeClass};
 use std::{sync::Arc, time::Duration};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
 /// Install before start_services. Enable must report permission failure or request a fresh
 /// token callback, and a late native answer as `Retry`; APNs/PushKit tokens are raw bytes, and
@@ -109,7 +109,12 @@ impl PushHost for Host {
         if !snapshot.enabled {
             crate::crash_capture::spawn_logged(crate::android_push::suspend_delivery());
         }
-        let _ = self.app.emit("push-settings-changed", response);
+        crate::account_events::emit_account(
+            &self.app,
+            self.state.event_session_id(),
+            "push-settings-changed",
+            &response,
+        );
     }
 }
 

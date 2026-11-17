@@ -43,7 +43,7 @@
 use std::sync::Arc;
 
 use tauri::{
-    AppHandle, Emitter, Manager,
+    AppHandle, Manager,
     ipc::{Channel, InvokeBody, InvokeResponseBody, Request},
 };
 
@@ -272,7 +272,12 @@ pub(crate) fn spawn_events(
         state.apply_screen_share_relay_settings().await;
         while changes.changed().await.is_ok() {
             let state_now = state.screen_share_state();
-            let _ = app.emit(SCREEN_SHARE_CHANGED_EVENT, state_now);
+            crate::account_events::emit_account(
+                &app,
+                state.event_session_id(),
+                SCREEN_SHARE_CHANGED_EVENT,
+                &state_now,
+            );
         }
     });
 }

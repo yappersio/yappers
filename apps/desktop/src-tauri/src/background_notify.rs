@@ -751,13 +751,12 @@ pub(crate) use watcher::spawn;
 #[cfg(target_os = "android")]
 mod watcher {
     use hub_app::{DmCallDirection, DmCallPhase, StateInvalidationScope};
-    use tauri::{AppHandle, Manager};
     use tokio::sync::broadcast::error::RecvError;
 
     use super::{
         ChannelMessage, PAGE_MESSAGES, call_notice, channel_level, channel_notice, channel_subject,
         chat_locked_notice, count_told, direct_message_open, direct_notice, direct_open,
-        first_tell, level_admits, news_from, policy, shown_caller, summarized,
+        direct_target, first_tell, level_admits, news_from, policy, shown_caller, summarized,
     };
     use crate::{
         android_background,
@@ -765,10 +764,7 @@ mod watcher {
     };
 
     /// Follows the events of the module doc for as long as the state lives.
-    pub(crate) fn spawn(
-        app: AppHandle,
-        runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
-    ) {
+    pub(crate) fn spawn(runtime: &std::sync::Arc<crate::account_host::AccountRuntime>) {
         let state = std::sync::Arc::clone(runtime.state());
         let mut invalidations = state.subscribe_state_invalidations();
         let mut calls = state.subscribe_dm_call();
@@ -787,12 +783,12 @@ mod watcher {
                                 match scope {
                                     StateInvalidationScope::Conversation { peer_account_id } => {
                                         let peer = encode_id(peer_account_id.as_bytes());
-                                        direct(&app, &state, &account, &peer, since).await;
+                                        direct(&state, &account, &peer, since).await;
                                     }
                                     StateInvalidationScope::SpaceChannel { room_id, channel_id } => {
                                         let space = encode_id(room_id.as_bytes());
                                         let channel = encode_id(channel_id.as_bytes());
-                                        channel_message(&app, &state, &account, &space, &channel, since).await;
+                                        channel_message(&state, &account, &space, &channel, since).await;
                                     }
                                     _ => {}
                                 }
@@ -826,7 +822,7 @@ mod watcher {
                         }
                         if let (Some(view), Some(call)) = (ring, call) {
                             let peer = encode_id(view.peer_account_id.as_bytes());
-                            if ring_call(&app, &state, &peer, &call, view.video) {
+                            if ring_call(&state, &peer, &call, view.video) {
                                 ringing = Some(call);
                             }
                         }
@@ -838,16 +834,12 @@ mod watcher {
 
     /// Whether the app is locked; a failed read counts as locked.
     fn locked(state: &DesktopState) -> bool {
-        state.app_lock_status().map_or(true, |status| status.locked())
+        state
+            .app_lock_status()
+            .map_or(true, |status| status.locked())
     }
 
-    async fn direct(
-        app: &AppHandle,
-        state: &DesktopState,
-        account: &str,
-        peer: &str,
-        since: u64,
-    ) {
+    async fn direct(state: &DesktopState, account: &str, peer: &str, since: u64) {
         // Never a text or an id in the log (m12).
         let Some(policy) = policy().filter(|policy| policy.account_id == account) else {
             tracing::info!("background notice: suppressed, no notification policy from the app");
@@ -891,7 +883,6 @@ mod watcher {
     }
 
     async fn channel_message(
-        app: &AppHandle,
         state: &DesktopState,
         account: &str,
         space: &str,
@@ -969,13 +960,7 @@ mod watcher {
     }
 
     /// Rings for an incoming DM call while in the background; whether it rang.
-    fn ring_call(
-        app: &AppHandle,
-        state: &DesktopState,
-        peer: &str,
-        call: &str,
-        video: bool,
-    ) -> bool {
+    fn ring_call(state: &DesktopState, peer: &str, call: &str, video: bool) -> bool {
         if super::background_since().is_none() {
             return false;
         }
