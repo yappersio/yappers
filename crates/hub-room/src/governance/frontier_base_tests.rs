@@ -62,18 +62,14 @@ fn p2_kick(story: &mut SignedPermissionStory<'_>, acceptance: RoomOperationId) -
     )
 }
 
-/// Two whole role-update losses on separate branches, a fork of the second
-/// branch, a reduced kick between them, and a final role update that names
-/// all three. Returns the inputs before the final loss and that loss.
-fn p2_fixture() -> (Vec<GovernanceInput>, GovernanceInput) {
-    let cast = cast();
-    let mut story = SignedPermissionStory::new(&cast, 8812, member_bits());
-    let role = story.control(
+/// A role definition for the base fixture.
+fn p2_role(story: &mut SignedPermissionStory<'_>, name: &str) -> RoomOperationId {
+    story.control(
         0,
         None,
         RoomScopedControlAction::role_defined(&RoomRoleDefinedAction {
             version: WireVersion::new(),
-            name: RoomChannelName::new("p2 role".into()).unwrap(),
+            name: RoomChannelName::new(name.to_string()).unwrap(),
             permissions: RoomPermissions::NONE,
             color: None,
             badge: None,
@@ -81,15 +77,32 @@ fn p2_fixture() -> (Vec<GovernanceInput>, GovernanceInput) {
             ext: Default::default(),
         })
         .unwrap(),
-    );
+    )
+}
+
+/// Two whole role-update losses on separate branches, a fork of the second
+/// branch, a reduced kick between them, and a final role update that names
+/// all three. The bases write different roles, so neither names or reaches
+/// the other. Returns the inputs before the final loss, that loss, and the
+/// two bases.
+fn p2_fixture() -> (
+    Vec<GovernanceInput>,
+    GovernanceInput,
+    RoomOperationId,
+    RoomOperationId,
+) {
+    let cast = cast();
+    let mut story = SignedPermissionStory::new(&cast, 8812, member_bits());
+    let role = p2_role(&mut story, "p2 role");
+    let other_role = p2_role(&mut story, "p2 other role");
     // Base one on the owner's first device.
     let base_one = p2_role_update(&mut story, 0, role, "p2 base one");
     // The member joins so the kick has a subject.
     let member = story.join(2);
-    // Base two on the owner's second device, naming only the role, so neither
-    // whole base holds the other.
-    story.parents = Some(vec![role]);
-    let base_two = p2_role_update(&mut story, 1, role, "p2 base two");
+    // Base two on the owner's second device, naming only the other role, so
+    // neither whole base holds the other.
+    story.parents = Some(vec![other_role]);
+    let base_two = p2_role_update(&mut story, 1, other_role, "p2 base two");
     // A fork of the second branch: two invites at the same chain place.
     let mut fork = Vec::with_capacity(2);
     for index in 0..2_u32 {
@@ -127,16 +140,21 @@ fn p2_fixture() -> (Vec<GovernanceInput>, GovernanceInput) {
         .position(|input| input.operation.unsigned.operation_id == target)
         .expect("the target");
     let target = inputs.remove(at);
-    (inputs, target)
+    (inputs, target, base_one, base_two)
 }
 
 #[test]
 fn a_loss_between_two_bases_a_fork_and_a_reduced_loss_uses_a_stored_base() {
-    let (before_inputs, target) = p2_fixture();
+    let (before_inputs, target, base_one, base_two) = p2_fixture();
     let room = before_inputs[0].operation.unsigned.id_body.scope.room_id;
     let mut evaluator = GovernanceEvaluator::new(room, NOW_MS);
     let report = evaluator.insert(before_inputs);
     assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+    let (one_reaches_two, two_reaches_one) = evaluator
+        .reaches_each_other(base_one, base_two)
+        .expect("both bases");
+    assert!(!one_reaches_two, "base one reaches base two");
+    assert!(!two_reaches_one, "base two reaches base one");
     let before = evaluator.measurements();
     let report = evaluator.insert(vec![target]);
     assert!(report.refused.is_empty(), "refused {:?}", report.refused);
@@ -145,12 +163,13 @@ fn a_loss_between_two_bases_a_fork_and_a_reduced_loss_uses_a_stored_base() {
         after.loss_frontier_full_walks, before.loss_frontier_full_walks,
         "the base path fell back to the full walk"
     );
-    // The deepest-first walk reaches the branch's whole base before the
-    // reduced loss's branch, so one whole base answers this frontier; the
-    // full-walk cross-check still compares every record of it.
+    // The deepest-first walk reaches both concurrent branches' whole bases,
+    // so two bases answer this frontier; the full-walk cross-check still
+    // compares every record of it.
     assert!(
-        after.loss_frontier_bases > before.loss_frontier_bases,
-        "the base path answered with no base"
+        after.loss_frontier_bases >= before.loss_frontier_bases + 2,
+        "the base path found {} bases, expected at least 2",
+        after.loss_frontier_bases - before.loss_frontier_bases
     );
     assert_eq!(
         after.loss_frontier_builds,

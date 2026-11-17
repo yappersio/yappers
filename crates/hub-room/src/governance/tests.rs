@@ -8751,6 +8751,207 @@ fn a_space_checkpoint_keeps_the_live_digest_over_uncovered_channel_records() {
     );
 }
 
+/// A Space name update by `author`.
+fn space_name(story: &mut SignedPermissionStory<'_>, author: usize, text: &str) -> RoomOperationId {
+    story.control(
+        author,
+        None,
+        RoomScopedControlAction::space_updated(
+            &hub_core::room_scoped_control::RoomSpaceUpdatedAction {
+                version: WireVersion::new(),
+                name: Some(RoomName::new(text.to_string()).unwrap()),
+                description: None,
+                ext: Default::default(),
+            },
+        )
+        .unwrap(),
+    )
+}
+
+/// A channel checkpoint whose anchor names the highest branch of a forked
+/// Space chain and every other chain's top, but not the fork's other branch:
+/// a role deletion there flips a channel row the live state holds and the
+/// anchor's replay does not judge. Returns the inputs, the checkpoint, and
+/// whether the authoring digest came from the live state.
+fn channel_checkpoint_over_a_forked_space_chain() -> (Vec<GovernanceInput>, RoomOperationId, bool) {
+    use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+    let cast = cast();
+    let mut story = SignedPermissionStory::new(&cast, 9613, member_bits());
+    let member = story.join(2);
+    let channel = story.channel();
+    let role = story.control(
+        0,
+        None,
+        RoomScopedControlAction::role_defined(&RoomRoleDefinedAction {
+            version: WireVersion::new(),
+            name: RoomChannelName::new("forked role".into()).unwrap(),
+            permissions: RoomPermissions::MANAGE_CHANNELS,
+            color: None,
+            badge: None,
+            hoist: false,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    story.override_(
+        0,
+        channel,
+        Target::Role { role_id: role },
+        RoomPermissions::ATTACH_FILES,
+        RoomPermissions::NONE,
+    );
+    // The fork: the role deletion and a plain update share a sequence and
+    // previous operation, and the plain branch continues one record further.
+    // Its head is the chain's highest sequence, so an anchor naming only it
+    // passes a chain-top test while the deletion's branch stays unseen.
+    let prefix = space_name(&mut story, 0, "fork prefix");
+    let (sequence, _) = story.story.next(0, &story.story.space());
+    story.parents = Some(vec![prefix]);
+    story.place = Some((sequence, Some(prefix)));
+    story.control(
+        0,
+        None,
+        RoomScopedControlAction::role_deleted(&RoomRoleDeletedAction {
+            version: WireVersion::new(),
+            role_id: role,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    story.parents = Some(vec![prefix]);
+    story.place = Some((sequence, Some(prefix)));
+    let fork = space_name(&mut story, 0, "fork sibling");
+    story.parents = Some(vec![fork]);
+    let fork_head = space_name(&mut story, 0, "fork head");
+    // Every channel record names the plain branch's head and the member
+    // chain's top, never the deletion's branch.
+    let anchor = space_anchor(vec![fork_head, member]);
+    story.anchor = Some(anchor.clone());
+    let mut head = story.control(
+        0,
+        Some(channel),
+        RoomScopedControlAction::channel_updated(&RoomChannelUpdatedAction {
+            version: WireVersion::new(),
+            name: Some(RoomChannelName::new("forked head 0".into()).unwrap()),
+            topic: None,
+            icon: None,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    // Enough channel records above the last checkpoint for one to be due.
+    for index in 1..256_u32 {
+        story.anchor = Some(anchor.clone());
+        head = story.control(
+            0,
+            Some(channel),
+            RoomScopedControlAction::channel_updated(&RoomChannelUpdatedAction {
+                version: WireVersion::new(),
+                name: Some(RoomChannelName::new(format!("forked head {index}")).unwrap()),
+                topic: None,
+                icon: None,
+                ext: Default::default(),
+            })
+            .unwrap(),
+        );
+    }
+    let _ = story.evaluator.current_state();
+    let uses_before = story.evaluator.measurements().live_digest_uses;
+    let scope = super::channel_scope(story.story.room(), channel);
+    let digest = story
+        .evaluator
+        .checkpoint_digest_at(scope, &[head])
+        .expect("the channel checkpoint digest");
+    let uses = story.evaluator.measurements().live_digest_uses > uses_before;
+    story.parents = Some(vec![head]);
+    let checkpoint = story.control(0, Some(channel), checkpoint_control(&digest, None));
+    (story.inputs(), checkpoint, uses)
+}
+
+/// Must-fix 1 (r14): a forked Space chain's other branch is a head, so a
+/// channel checkpoint whose anchor names only the highest branch must replay;
+/// the live state holds the deletion its anchor's past does not.
+#[test]
+fn a_forked_space_chain_keeps_a_channel_checkpoint_on_its_replay() {
+    let (inputs, checkpoint, live) = channel_checkpoint_over_a_forked_space_chain();
+    assert!(
+        !live,
+        "the authoring digest took the live state over the fork's unseen branch"
+    );
+    let evaluator = evaluate(&inputs);
+    assert_eq!(
+        verdict(&evaluator, checkpoint),
+        GovernanceVerdict::Effective,
+        "a peer replaying the checkpoint rejects it"
+    );
+}
+
+/// A channel checkpoint in a two-chain Space whose anchor names the only
+/// present Space head (the owner chain's top is that head's causal parent).
+/// Returns the inputs, the checkpoint, and whether the authoring digest came
+/// from the live state.
+fn channel_checkpoint_over_two_space_chains() -> (Vec<GovernanceInput>, RoomOperationId, bool) {
+    let cast = cast();
+    let mut story = SignedPermissionStory::new(&cast, 9614, member_bits());
+    let _member = story.join(2);
+    let owner_record = space_name(&mut story, 0, "two-chain owner");
+    story.parents = Some(vec![owner_record]);
+    space_name(&mut story, 2, "two-chain member head");
+    let channel = story.channel();
+    let mut head = story
+        .story
+        .history()
+        .iter()
+        .rev()
+        .find(|operation| operation.unsigned.id_body.scope.channel_id == Some(channel))
+        .map(|operation| operation.unsigned.operation_id)
+        .expect("the channel grant");
+    // Enough channel records above the last checkpoint for one to be due.
+    for index in 0..256_u32 {
+        head = story.control(
+            0,
+            Some(channel),
+            RoomScopedControlAction::channel_updated(&RoomChannelUpdatedAction {
+                version: WireVersion::new(),
+                name: Some(RoomChannelName::new(format!("two-chain head {index}")).unwrap()),
+                topic: None,
+                icon: None,
+                ext: Default::default(),
+            })
+            .unwrap(),
+        );
+    }
+    let _ = story.evaluator.current_state();
+    let uses_before = story.evaluator.measurements().live_digest_uses;
+    let scope = super::channel_scope(story.story.room(), channel);
+    let digest = story
+        .evaluator
+        .checkpoint_digest_at(scope, &[head])
+        .expect("the channel checkpoint digest");
+    let uses = story.evaluator.measurements().live_digest_uses > uses_before;
+    story.parents = Some(vec![head]);
+    let checkpoint = story.control(0, Some(channel), checkpoint_control(&digest, None));
+    (story.inputs(), checkpoint, uses)
+}
+
+/// Must-fix 1 control: a two-chain Space whose only present head the anchor
+/// names still takes the live digest; the old chain-top comparison treated
+/// the superseded owner-chain top as an anchor head and always replayed.
+#[test]
+fn a_covered_two_chain_space_keeps_a_channel_checkpoint_live() {
+    let (inputs, checkpoint, live) = channel_checkpoint_over_two_space_chains();
+    assert!(
+        live,
+        "the authoring digest needlessly left the live state over two covered chains"
+    );
+    let evaluator = evaluate(&inputs);
+    assert_eq!(
+        verdict(&evaluator, checkpoint),
+        GovernanceVerdict::Effective,
+        "a peer replaying the checkpoint rejects it"
+    );
+}
+
 /// The kept coverage of a chained checkpoint is one delta walk from its
 /// predecessor: a chain of six measures one full past and five deltas. The
 /// coverage cross-check is off here so the counters see the production path

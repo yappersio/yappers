@@ -648,14 +648,28 @@ fn measure_growth_paths() {
         let after = {
             let started = Instant::now();
             let evaluator = evaluate(&inputs);
+            let elapsed = started.elapsed();
+            let measured = evaluator.measurements();
             (
-                started.elapsed(),
+                elapsed,
                 evaluator.self_denial_entries(),
                 evaluator.self_denial_bytes(),
                 evaluator
                     .self_denials_of(owner_record)
                     .map_or(0, |(leaves, denials)| leaves.len() + denials.len()),
-                evaluator.measurements().self_denial_nanos,
+                measured.self_denial_nanos,
+                evaluator.judgments(),
+                measured.judgment_nanos,
+                measured.cut_refresh_nanos,
+                measured.settle_nanos,
+                measured.settle_check_nanos,
+                measured.settle_present_nanos,
+                measured.settle_frontier_nanos,
+                measured.settle_checks,
+                evaluator.cut_checks(),
+                evaluator.ancestry_walk_visits(),
+                measured.causal_fallbacks,
+                evaluator.judgment_kinds(),
             )
         };
         let before = {
@@ -672,10 +686,14 @@ fn measure_growth_paths() {
                 evaluator.measurements().self_denial_nanos,
             )
         };
+        let after_millis = |nanos: u64| nanos as f64 / 1_000_000.0;
         eprintln!(
             "G0 A3 at {records} records ({leaves} leaves): before {:?} ({} ms self-denial), {} \
              entries, {} bytes, owner record {} entries; after {:?} ({} ms self-denial), {} entries, \
-             {} bytes, owner record {} entries",
+             {} bytes, owner record {} entries; after cost: judgments {}, judgment_nanos {:.1} ms; \
+             cut_refresh_nanos {:.1} ms, cuts.checks {}; settle_nanos {:.1} ms (check {:.1}, make \
+             present {:.1}, loss frontier {:.1}, {} checks); ancestry_walk_visits {}, \
+             causal_fallbacks {}",
             before.0,
             before.4 as f64 / 1_000_000.0,
             before.1,
@@ -685,8 +703,25 @@ fn measure_growth_paths() {
             after.4 as f64 / 1_000_000.0,
             after.1,
             after.2,
-            after.3
+            after.3,
+            after.5,
+            after_millis(after.6),
+            after_millis(after.7),
+            after.13,
+            after_millis(after.8),
+            after_millis(after.9),
+            after_millis(after.10),
+            after_millis(after.11),
+            after.12,
+            after.14,
+            after.15
         );
+        for (kind, (count, nanos)) in &after.16 {
+            eprintln!(
+                "G0 A3 kind at {records} records: {kind}: {count} judgments, {:.3} ms",
+                after_millis(*nanos)
+            );
+        }
 
         let (inputs, checkpoints, channel_records) = channel_history(256 * scale, checkpoints);
         let after = {

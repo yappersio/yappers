@@ -608,6 +608,68 @@ pub struct GovernanceEvaluator {
     pub(crate) tracker: Option<StateTracker>,
 }
 
+#[cfg(test)]
+/// The action kind a judgment is tallied under in the A3 measurement: the
+/// variant name, without the payload's `Debug` formatting.
+fn action_kind(
+    action: &hub_core::room_scoped_control::DecodedRoomScopedControlAction,
+) -> &'static str {
+    use hub_core::room_scoped_control::DecodedRoomScopedControlAction as Action;
+    match action {
+        Action::Denial(_) => "Denial",
+        Action::ObservedUnban(_) => "ObservedUnban",
+        Action::RevocationCutoff(_) => "RevocationCutoff",
+        Action::ChannelAccessGranted(_) => "ChannelAccessGranted",
+        Action::TargetInviteCreated(_) => "TargetInviteCreated",
+        Action::TargetInviteAccepted(_) => "TargetInviteAccepted",
+        Action::TargetInviteCancelled(_) => "TargetInviteCancelled",
+        Action::SpaceCreated(_) => "SpaceCreated",
+        Action::ChannelCreated(_) => "ChannelCreated",
+        Action::ChannelKeyEpoch(_) => "ChannelKeyEpoch",
+        Action::CategoryCreated(_) => "CategoryCreated",
+        Action::CategoryUpdated(_) => "CategoryUpdated",
+        Action::CategoryArchived(_) => "CategoryArchived",
+        Action::ChannelPlacementSet(_) => "ChannelPlacementSet",
+        Action::SpaceAvatarSet(_) => "SpaceAvatarSet",
+        Action::SpaceJoinPolicySet(_) => "SpaceJoinPolicySet",
+        Action::SpaceInfrastructureSet(_) => "SpaceInfrastructureSet",
+        Action::RoleDefined(_) => "RoleDefined",
+        Action::RoleUpdated(_) => "RoleUpdated",
+        Action::RoleDeleted(_) => "RoleDeleted",
+        Action::RoleAssigned(_) => "RoleAssigned",
+        Action::RoleUnassigned(_) => "RoleUnassigned",
+        Action::AdminAppointed(_) => "AdminAppointed",
+        Action::AdminRemoved(_) => "AdminRemoved",
+        Action::ChannelAccessRevoked(_) => "ChannelAccessRevoked",
+        Action::SpaceHistoryPolicySet(_) => "SpaceHistoryPolicySet",
+        Action::ChannelUpdated(_) => "ChannelUpdated",
+        Action::ChannelArchived(_) => "ChannelArchived",
+        Action::SpaceUpdated(_) => "SpaceUpdated",
+        Action::SpaceArchived(_) => "SpaceArchived",
+        Action::MessagePinned(_) => "MessagePinned",
+        Action::MessageUnpinned(_) => "MessageUnpinned",
+        Action::OwnershipOffered(_) => "OwnershipOffered",
+        Action::OwnershipAccepted(_) => "OwnershipAccepted",
+        Action::OwnershipOfferClosed(_) => "OwnershipOfferClosed",
+        Action::WordFilterSet(_) => "WordFilterSet",
+        Action::WordFilterEntriesSet(_) => "WordFilterEntriesSet",
+        Action::MessageApproved(_) => "MessageApproved",
+        Action::GovernanceCheckpoint(_) => "GovernanceCheckpoint",
+        Action::SpaceEveryonePermissionsSet(_) => "SpaceEveryonePermissionsSet",
+        Action::ChannelPermissionOverrideSet(_) => "ChannelPermissionOverrideSet",
+        Action::CategoryPermissionOverrideSet(_) => "CategoryPermissionOverrideSet",
+        Action::ChannelPermissionSyncSet(_) => "ChannelPermissionSyncSet",
+        Action::MemberPurged(_) => "MemberPurged",
+        Action::DevicePastFixed(_) => "DevicePastFixed",
+        Action::ContentPruned(_) => "ContentPruned",
+        Action::ChannelSlowModeSet(_) => "ChannelSlowModeSet",
+        Action::NewMemberWaitSet(_) => "NewMemberWaitSet",
+        Action::JoinLinkCreated(_) => "JoinLinkCreated",
+        Action::JoinLinkRevoked(_) => "JoinLinkRevoked",
+        Action::Unknown(_) => "Unknown",
+    }
+}
+
 impl GovernanceEvaluator {
     /// An evaluator of `room_id` holding no record, judging future dates
     /// against `now_ms`.
@@ -645,6 +707,18 @@ impl GovernanceEvaluator {
         self.graph
             .judgments
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    #[doc(hidden)]
+    /// Every judgment by its action kind, with its count and nanoseconds,
+    /// for the A3 measurement's per-kind table.
+    pub(crate) fn judgment_kinds(&self) -> BTreeMap<&'static str, (u64, u64)> {
+        self.graph
+            .judgments_by_kind
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
     }
 
     #[cfg(test)]
@@ -735,6 +809,22 @@ impl GovernanceEvaluator {
             digest_extensions: self.graph.digest_extensions.load(Relaxed),
             digest_extended_records: self.graph.digest_extended_records.load(Relaxed),
         }
+    }
+
+    /// The two records' causal answers to each other, for the base fixture's
+    /// concurrency assertion.
+    #[cfg(test)]
+    pub(crate) fn reaches_each_other(
+        &self,
+        left: RoomOperationId,
+        right: RoomOperationId,
+    ) -> Option<(bool, bool)> {
+        let left = self.graph.get(left)?;
+        let right = self.graph.get(right)?;
+        Some((
+            self.graph.reaches(left, right),
+            self.graph.reaches(right, left),
+        ))
     }
 
     /// The graph numbers of the present records, for the past-walk test.
@@ -1394,6 +1484,15 @@ impl GovernanceEvaluator {
                         use std::sync::atomic::Ordering::Relaxed;
                         let nanos = started.elapsed().as_nanos() as u64;
                         self.graph.judgment_nanos.fetch_add(nanos, Relaxed);
+                        let kind = action_kind(&self.graph.nodes[node].action);
+                        let mut tallies = self
+                            .graph
+                            .judgments_by_kind
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        let tally = tallies.entry(kind).or_insert((0, 0));
+                        tally.0 += 1;
+                        tally.1 += nanos;
                         use hub_core::room_scoped_control::DecodedRoomScopedControlAction;
                         match &self.graph.nodes[node].action {
                             DecodedRoomScopedControlAction::GovernanceCheckpoint(_) => {

@@ -983,8 +983,8 @@ fn digest_from_live(
     // A channel checkpoint's rows read the Space's records (a role deletion,
     // a kick of a granter), while its replay judges only the Space records
     // its covered channel records name. Take the live state only when the
-    // channel heads' anchors hold every present Space chain's top; otherwise
-    // a peer replaying the checkpoint would judge an older Space.
+    // channel heads' anchors name every present Space head; otherwise a peer
+    // replaying the checkpoint would judge an older Space.
     if scope.channel_id.is_some() && !graph.space_anchor_covers_present(roots.iter().copied()) {
         return None;
     }
@@ -1452,7 +1452,7 @@ fn cross_check_stub_eligibility() -> bool {
 }
 
 #[cfg(test)]
-fn cross_check_live_digests() -> bool {
+pub(super) fn cross_check_live_digests() -> bool {
     CROSS_CHECK_LIVE_DIGESTS.with(std::cell::Cell::get)
 }
 

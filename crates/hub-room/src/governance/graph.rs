@@ -227,10 +227,6 @@ pub(super) struct Chain {
     /// record of the chain is in a past closed under `previous` (P1). A
     /// chain can carry more than one when a device signed a seq-1 fork.
     pub(super) roots: BTreeSet<NodeId>,
-    /// The chain's highest present operation, by sequence and then id: the
-    /// top a Space anchor frontier must hold (see
-    /// [`Graph::space_anchor_covers_present`]).
-    pub(super) top: Option<(u64, RoomOperationId)>,
 }
 
 /// A loss's or channel record's frontier (ADR 0055 design section 3.1.7, errata E2
@@ -549,6 +545,10 @@ pub(super) struct Graph {
     /// re-judgment, for the scale measurements.
     #[cfg(test)]
     pub(super) judgment_nanos: std::sync::atomic::AtomicU64,
+    /// Every judgment by its action kind, its count and nanoseconds, for the
+    /// per-kind table of the A3 measurement.
+    #[cfg(test)]
+    pub(super) judgments_by_kind: Mutex<BTreeMap<&'static str, (u64, u64)>>,
     /// The checkpoint, invite and cut-refresh parts of those judgments.
     #[cfg(test)]
     pub(super) checkpoint_judgment_nanos: std::sync::atomic::AtomicU64,
@@ -638,6 +638,10 @@ pub(super) struct Graph {
     pub(super) nodes: Vec<Node>,
     pub(super) by_id: BTreeMap<RoomOperationId, NodeId>,
     pub(super) chains: Vec<Chain>,
+    /// Every present Space record no present Space record has as a causal
+    /// parent or previous operation: the heads a channel checkpoint's Space
+    /// anchors must all name (see [`Graph::space_anchor_covers_present`]).
+    pub(super) space_heads: BTreeSet<NodeId>,
     /// Each account's device chains, by index (P1's subject chains).
     pub(super) chains_by_account: BTreeMap<AccountId, BTreeSet<usize>>,
     chain_by_ref: BTreeMap<ChainRef, usize>,
@@ -952,7 +956,6 @@ impl Graph {
             scope,
             nodes: Vec::new(),
             roots: BTreeSet::new(),
-            top: None,
         });
         let chain = self.chains.len() - 1;
         self.chains_by_account
@@ -1052,6 +1055,7 @@ impl Graph {
     /// One node's part of [`Graph::remove`], returning its operation id.
     fn remove_one(&mut self, node: NodeId) -> RoomOperationId {
         let operation_id = self.nodes[node].id();
+        let was_present = self.nodes[node].is_present();
         let offered_link = match &self.nodes[node].action {
             DecodedRoomScopedControlAction::OwnershipOffered(_) => self.nodes[node]
                 .header
@@ -1156,13 +1160,6 @@ impl Graph {
             let chain = self.nodes[node].chain;
             self.chains[chain].nodes.retain(|other| *other != node);
             self.chains[chain].roots.remove(&node);
-            if self.chains[chain].top == Some((self.nodes[node].seq(), operation_id)) {
-                self.chains[chain].top = self.chains[chain]
-                    .nodes
-                    .iter()
-                    .map(|other| (self.nodes[*other].seq(), self.nodes[*other].id()))
-                    .max();
-            }
             for watch in self.touched(node) {
                 if let Some(bucket) = self.buckets.get_mut(&watch) {
                     bucket.retain(|other| *other != node);
@@ -1212,7 +1209,32 @@ impl Graph {
             record.self_denials_seen_all = Vec::new();
         }
         record.verdict = GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new()));
+        if was_present && self.nodes[node].channel().is_none() {
+            self.space_heads.remove(&node);
+            for parent in self.nodes[node].parents() {
+                let Some(parent) = self.get(parent) else {
+                    continue;
+                };
+                if self.nodes[parent].channel().is_none()
+                    && self.nodes[parent].is_present()
+                    && !self.has_present_child(parent)
+                {
+                    self.space_heads.insert(parent);
+                }
+            }
+        }
         operation_id
+    }
+
+    /// Whether a present record other than `parent` names it as a causal
+    /// parent or its previous operation: a child edge in the Space-head test.
+    fn has_present_child(&self, parent: NodeId) -> bool {
+        let id = self.nodes[parent].id();
+        self.namers.get(&id).into_iter().flatten().any(|other| {
+            *other != parent
+                && self.nodes[*other].is_present()
+                && self.nodes[*other].parents().contains(&id)
+        })
     }
 
     /// How many slots removed records hold ([`Graph::remove`]).
@@ -1302,6 +1324,10 @@ impl Graph {
             kept.push(record);
         }
         self.nodes = kept;
+        self.space_heads = std::mem::take(&mut self.space_heads)
+            .into_iter()
+            .filter_map(|node| map.get(node).copied().flatten())
+            .collect();
         self.member_chains = MemberChains::default();
         self.incarnation_records.clear();
         for chain in &mut self.chains {
@@ -1561,10 +1587,17 @@ impl Graph {
         self.nodes[node].presence = Presence::Present;
         self.present_revision = self.present_revision.wrapping_add(1);
         self.chains[chain].nodes.push(node);
-        let key = (self.nodes[node].seq(), operation_id);
-        let top = &mut self.chains[chain].top;
-        if top.is_none_or(|current| current < key) {
-            *top = Some(key);
+        if self.nodes[node].channel().is_none() {
+            let parents = self.nodes[node].parents();
+            for parent in parents {
+                if let Some(parent) = self.get(parent)
+                    && self.nodes[parent].channel().is_none()
+                    && self.nodes[parent].is_present()
+                {
+                    self.space_heads.remove(&parent);
+                }
+            }
+            self.space_heads.insert(node);
         }
         let loss = self.is_frontier_loss(node)
             || previous.is_some_and(|previous| self.nodes[previous].saw_loss);
@@ -2652,16 +2685,25 @@ impl Graph {
         })
     }
 
-    /// Whether every present record of the Space scope lies in the causal
-    /// past of the Space anchors the same-scope `roots` name. Anchors only
-    /// move forward along a chain, so a root's own anchor covers its
-    /// ancestors' anchors too; it is enough that each present Space chain's
-    /// top is one the roots name.
+    /// Whether every present Space record lies in the causal past of the
+    /// Space anchors the same-scope `roots` name. Anchors only move forward
+    /// along a chain, so naming every present Space head covers every record
+    /// below it: each present record is an ancestor-or-self of one head. A
+    /// fork's other branch is a head of its own, so naming only the highest
+    /// sequence cannot hide it.
     pub(super) fn space_anchor_covers_present(
         &self,
         roots: impl IntoIterator<Item = NodeId>,
     ) -> bool {
-        let mut named: BTreeMap<usize, (u64, RoomOperationId)> = BTreeMap::new();
+        #[cfg(test)]
+        if super::checkpoint::cross_check_live_digests() {
+            assert_eq!(
+                self.space_heads,
+                self.derive_space_heads(),
+                "the maintained Space heads differ from the present records"
+            );
+        }
+        let mut named = BTreeSet::new();
         for root in roots {
             for head in self.nodes[root].anchor_heads() {
                 let Some(node) = self.get(head) else {
@@ -2671,18 +2713,34 @@ impl Graph {
                 if record.channel().is_some() {
                     continue;
                 }
-                let entry = named
-                    .entry(record.chain)
-                    .or_insert_with(|| (record.seq(), record.id()));
-                *entry = (*entry).max((record.seq(), record.id()));
+                named.insert(node);
             }
         }
-        self.chains.iter().enumerate().all(|(chain, records)| {
-            records.scope.channel_id.is_some()
-                || records
-                    .top
-                    .is_none_or(|top| named.get(&chain) == Some(&top))
-        })
+        self.space_heads.is_subset(&named)
+    }
+
+    /// The present Space heads from every present record's parent and
+    /// previous edges, the oracle [`Graph::space_heads`] is checked against.
+    #[cfg(test)]
+    fn derive_space_heads(&self) -> BTreeSet<NodeId> {
+        let present: BTreeSet<NodeId> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| record.channel().is_none() && record.is_present())
+            .map(|(node, _)| node)
+            .collect();
+        let mut followed = BTreeSet::new();
+        for node in &present {
+            for parent in self.nodes[*node].parents() {
+                if let Some(parent) = self.get(parent)
+                    && present.contains(&parent)
+                {
+                    followed.insert(parent);
+                }
+            }
+        }
+        present.difference(&followed).copied().collect()
     }
 
     /// Each chain `frontier` holds to its top: its highest maximal operation,
