@@ -1091,10 +1091,10 @@ fn start_services(app: &AppHandle) {
     scoped_voice_commands::spawn_events(app.clone(), &runtime);
     dm_call_commands::spawn_events(app.clone(), &runtime);
     #[cfg(target_os = "android")]
-    background_notify::spawn(app.clone());
-    relay_commands::spawn_events(app.clone());
-    relay_commands::spawn_last_resort_rebind(app.clone());
-    typing_events::spawn_events(app.clone());
+    background_notify::spawn(app.clone(), &runtime);
+    relay_commands::spawn_events(app.clone(), &runtime);
+    relay_commands::spawn_last_resort_rebind(app.clone(), &runtime);
+    typing_events::spawn_events(app.clone(), &runtime);
     state::mirror_spaces::spawn_revocation_events(app.clone(), &runtime);
     screen_share_commands::spawn_events(app.clone(), &runtime);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1109,7 +1109,7 @@ fn start_services(app: &AppHandle) {
     if let Ok(status) = runtime.state().app_lock_status() {
         mirror_privacy_cover(status.password_set());
     }
-    content_signals::spawn(app.clone());
+    content_signals::spawn(&runtime);
 }
 
 /// L5: finishes a removed device's message cleanup a quit or crash left half done.

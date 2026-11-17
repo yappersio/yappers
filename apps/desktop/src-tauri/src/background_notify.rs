@@ -765,13 +765,16 @@ mod watcher {
     };
 
     /// Follows the events of the module doc for as long as the state lives.
-    pub(crate) fn spawn(app: AppHandle) {
-        let state = crate::account_host::required(app.app_handle());
+    pub(crate) fn spawn(
+        app: AppHandle,
+        runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+    ) {
+        let state = std::sync::Arc::clone(runtime.state());
         let mut invalidations = state.subscribe_state_invalidations();
         let mut calls = state.subscribe_dm_call();
         // The Lock setting the lock-screen call screen reads; Rust holds the truth.
         android_background::mirror_calls_require_unlock(state.lock_calls_require_unlock());
-        crate::crash_capture::spawn_logged(async move {
+        runtime.spawn("background-notify", async move {
             let mut ringing: Option<String> = None;
             let mut current: Option<String> = None;
             loop {
@@ -784,12 +787,12 @@ mod watcher {
                                 match scope {
                                     StateInvalidationScope::Conversation { peer_account_id } => {
                                         let peer = encode_id(peer_account_id.as_bytes());
-                                        direct(&app, &account, &peer, since).await;
+                                        direct(&app, &state, &account, &peer, since).await;
                                     }
                                     StateInvalidationScope::SpaceChannel { room_id, channel_id } => {
                                         let space = encode_id(room_id.as_bytes());
                                         let channel = encode_id(channel_id.as_bytes());
-                                        channel_message(&app, &account, &space, &channel, since).await;
+                                        channel_message(&app, &state, &account, &space, &channel, since).await;
                                     }
                                     _ => {}
                                 }
@@ -823,7 +826,7 @@ mod watcher {
                         }
                         if let (Some(view), Some(call)) = (ring, call) {
                             let peer = encode_id(view.peer_account_id.as_bytes());
-                            if ring_call(&app, &peer, &call, view.video) {
+                            if ring_call(&app, &state, &peer, &call, view.video) {
                                 ringing = Some(call);
                             }
                         }
@@ -834,13 +837,17 @@ mod watcher {
     }
 
     /// Whether the app is locked; a failed read counts as locked.
-    fn locked(app: &AppHandle) -> bool {
-        crate::account_host::required(app.app_handle())
-            .app_lock_status()
-            .map_or(true, |status| status.locked())
+    fn locked(state: &DesktopState) -> bool {
+        state.app_lock_status().map_or(true, |status| status.locked())
     }
 
-    async fn direct(app: &AppHandle, account: &str, peer: &str, since: u64) {
+    async fn direct(
+        app: &AppHandle,
+        state: &DesktopState,
+        account: &str,
+        peer: &str,
+        since: u64,
+    ) {
         // Never a text or an id in the log (m12).
         let Some(policy) = policy().filter(|policy| policy.account_id == account) else {
             tracing::info!("background notice: suppressed, no notification policy from the app");
@@ -850,7 +857,6 @@ mod watcher {
             tracing::info!("background notice: suppressed by notification settings");
             return;
         }
-        let state = crate::account_host::required(app.app_handle());
         let Ok(page) = state.conversation_page(peer.to_owned(), None).await else {
             return;
         };
@@ -869,7 +875,7 @@ mod watcher {
         }
         let count = count_told(&key, fresh);
         tracing::info!(count, "background notice: direct message posted");
-        let app_locked = locked(app);
+        let app_locked = locked(state);
         let chat_locked = crate::state::parse_chat_key(&format!("dm:{peer}"))
             .is_some_and(|target| state.chat_lock_is_locked(target));
         let notice = if chat_locked {
@@ -886,6 +892,7 @@ mod watcher {
 
     async fn channel_message(
         app: &AppHandle,
+        state: &DesktopState,
         account: &str,
         space: &str,
         channel: &str,
@@ -897,7 +904,6 @@ mod watcher {
         let Some(level) = channel_level(&policy, space, channel) else {
             return;
         };
-        let state = crate::account_host::required(app.app_handle());
         let chat_locked = crate::state::parse_chat_key(&format!("group:{space}"))
             .is_some_and(|target| state.chat_lock_is_locked(target));
         let Ok(page) = state
@@ -940,7 +946,7 @@ mod watcher {
             return;
         }
         let count = count_told(&key, fresh);
-        let app_locked = locked(app);
+        let app_locked = locked(state);
         let notice = if chat_locked {
             let target = (!app_locked && !state.chat_lock_entry_hidden()).then(|| {
                 serde_json::json!({ "kind": "channel", "spaceId": space, "channelId": channel })
@@ -963,7 +969,13 @@ mod watcher {
     }
 
     /// Rings for an incoming DM call while in the background; whether it rang.
-    fn ring_call(app: &AppHandle, peer: &str, call: &str, video: bool) -> bool {
+    fn ring_call(
+        app: &AppHandle,
+        state: &DesktopState,
+        peer: &str,
+        call: &str,
+        video: bool,
+    ) -> bool {
         if super::background_since().is_none() {
             return false;
         }
@@ -973,7 +985,7 @@ mod watcher {
         if !direct_open(&policy, peer) {
             return false;
         }
-        let locked = locked(app);
+        let locked = locked(state);
         let notice = call_notice(&policy, peer, locked, video);
         // The same rule as the title: a name only while content shows and the app is unlocked.
         let caller = shown_caller(Some(&*policy), peer, locked).map(String::as_str);

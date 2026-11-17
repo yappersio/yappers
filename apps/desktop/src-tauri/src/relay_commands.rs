@@ -17,7 +17,7 @@
 
 use hub_net::{RelayChoice, RelayRouteStatus};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 use crate::account_host::Active;
 use crate::commands::{CommandError, emit_revision};
@@ -119,9 +119,13 @@ fn relay_notice(
 /// Starts the task that turns relay status changes into the
 /// `relay-status-changed` event (see the module doc); it ends once the
 /// status publisher is gone.
-pub(crate) fn spawn_events(app: AppHandle) {
-    let mut statuses = crate::account_host::required(app.app_handle()).subscribe_relay_status();
-    crate::crash_capture::spawn_logged(async move {
+pub(crate) fn spawn_events(
+    app: AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) {
+    let state = std::sync::Arc::clone(runtime.state());
+    let mut statuses = state.subscribe_relay_status();
+    runtime.spawn("relay-events", async move {
         // The status the task starts from brings no notice.
         let (mut pending, _, mut last_resort) = {
             let update = statuses.borrow_and_update();
@@ -155,9 +159,12 @@ pub(crate) fn spawn_events(app: AppHandle) {
 /// Starts the task that rebinds the account endpoint once the last resort
 /// comes in (`state/last_resort_rebind.rs`), with a `reconnected` notice and
 /// a revision after each rebind.
-pub(crate) fn spawn_last_resort_rebind(app: AppHandle) {
-    crate::crash_capture::spawn_logged(async move {
-        let state = crate::account_host::required(app.app_handle());
+pub(crate) fn spawn_last_resort_rebind(
+    app: AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) {
+    let state = std::sync::Arc::clone(runtime.state());
+    runtime.spawn("last-resort-rebind", async move {
         state
             .run_last_resort_rebind(|revision| {
                 emit_revision(&app, revision);

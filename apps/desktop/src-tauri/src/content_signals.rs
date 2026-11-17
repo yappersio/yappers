@@ -26,7 +26,6 @@ use tokio::sync::Notify;
 #[cfg(any(windows, target_os = "macos", test))]
 use hub_app::ContentResourceCondition;
 use hub_app::ContentResourceSignals;
-use tauri::{AppHandle, Manager};
 
 #[cfg(windows)]
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
@@ -45,10 +44,11 @@ enum Watch {
     Once,
 }
 
-/// Keeps the content server's conditions current for the app's lifetime.
-pub(crate) fn spawn(app: AppHandle) {
+/// Keeps the content server's conditions current for the account's lifetime.
+pub(crate) fn spawn(runtime: &std::sync::Arc<crate::account_host::AccountRuntime>) {
     let watch = platform::watch();
-    crate::crash_capture::spawn_logged(async move {
+    let state = std::sync::Arc::clone(runtime.state());
+    runtime.spawn("content-signals", async move {
         let mut previously_connected = None;
         loop {
             if let Ok((signals, connected)) = tokio::task::spawn_blocking(|| {
@@ -62,10 +62,8 @@ pub(crate) fn spawn(app: AppHandle) {
             .await
             {
                 let restored = network_restored(&mut previously_connected, connected);
-                crate::account_host::required(app.app_handle())
-                    .set_content_resource_signals(signals);
+                state.set_content_resource_signals(signals);
                 if restored {
-                    let state = crate::account_host::required(app.app_handle());
                     let generation = state.network_change_generation();
                     state.notify_network_change(generation).await;
                 }
