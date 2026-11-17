@@ -48,7 +48,7 @@ fn parse_slot(value: &str) -> Result<SlotId, CommandError> {
 }
 
 impl AccountSlotEntry {
-    fn from_entry(entry: &AccountEntry, active: &str, has_avatar: bool) -> Self {
+    fn from_entry(entry: &AccountEntry, active: &str, has_avatar: bool, hidden: bool) -> Self {
         let state = if entry.last_failure.is_some() {
             "attention"
         } else if entry.account_id.is_some() {
@@ -59,9 +59,17 @@ impl AccountSlotEntry {
         Self {
             slot: entry.slot.clone(),
             label: entry.label.clone(),
-            display_name: entry.display_name.clone(),
-            account_id: entry.account_id.clone(),
-            has_avatar,
+            display_name: if hidden {
+                None
+            } else {
+                entry.display_name.clone()
+            },
+            account_id: if hidden {
+                None
+            } else {
+                entry.account_id.clone()
+            },
+            has_avatar: has_avatar && !hidden,
             active: entry.slot == active,
             state,
             last_failure: entry.last_failure.clone(),
@@ -69,6 +77,12 @@ impl AccountSlotEntry {
             push_waiting: entry.push_waiting,
         }
     }
+}
+
+/// Whether the open account's lock screen is up: labels only, no names, ids or avatars.
+fn names_hidden(host: &AccountHost) -> bool {
+    host.current()
+        .is_some_and(|state| state.app_lock_status().is_ok_and(|status| status.locked()))
 }
 
 /// Waits for the first open and any running swap, then binds this page to the
@@ -93,6 +107,7 @@ pub async fn accounts_bind_ui(app: AppHandle) -> Result<AccountBinding, CommandE
 #[tauri::command]
 pub async fn accounts_list(app: AppHandle) -> Result<AccountSlotsResponse, CommandError> {
     let host = app.state::<AccountHost>();
+    let hidden = names_hidden(&host);
     let active = host.current_slot();
     let active = active.as_ref().map_or("", SlotId::as_str);
     let accounts = host
@@ -102,7 +117,7 @@ pub async fn accounts_list(app: AppHandle) -> Result<AccountSlotsResponse, Comma
         .map(|entry| {
             let slot = SlotId::parse(&entry.slot).ok();
             let has_avatar = slot.as_ref().is_some_and(|slot| host.has_avatar(slot));
-            AccountSlotEntry::from_entry(entry, active, has_avatar)
+            AccountSlotEntry::from_entry(entry, active, has_avatar, hidden)
         })
         .collect();
     Ok(AccountSlotsResponse { accounts })
@@ -171,7 +186,12 @@ pub async fn accounts_avatar(
     app: AppHandle,
 ) -> Result<tauri::ipc::Response, CommandError> {
     let slot = parse_slot(&slot)?;
-    let bytes = app.state::<AccountHost>().avatar_bytes(&slot)?;
+    let host = app.state::<AccountHost>();
+    let bytes = if names_hidden(&host) {
+        Vec::new()
+    } else {
+        host.avatar_bytes(&slot)?
+    };
     Ok(tauri::ipc::Response::new(bytes))
 }
 
@@ -211,22 +231,34 @@ mod tests {
     #[test]
     fn the_list_row_names_setup_attention_ready_and_the_active_slot() {
         let mut setup = entry("0001020304050607", "");
-        let row = AccountSlotEntry::from_entry(&setup, "0001020304050607", false);
+        let row = AccountSlotEntry::from_entry(&setup, "0001020304050607", false, false);
         assert_eq!(row.state, "setup");
         assert!(row.active);
         assert!(!row.has_avatar);
         assert_eq!(row.last_active_at_ms, None);
 
         setup.account_id = Some("11".repeat(32));
-        let row = AccountSlotEntry::from_entry(&setup, "0001020304050607", true);
+        let row = AccountSlotEntry::from_entry(&setup, "0001020304050607", true, false);
         assert_eq!(row.state, "ready");
         assert_eq!(row.account_id.as_deref(), Some("11".repeat(32).as_str()));
         assert!(row.has_avatar);
 
         setup.last_failure = Some("store_corrupt".to_owned());
-        let row = AccountSlotEntry::from_entry(&setup, "0001020304050607", false);
+        let row = AccountSlotEntry::from_entry(&setup, "0001020304050607", false, false);
         assert_eq!(row.state, "attention");
         assert_eq!(row.last_failure.as_deref(), Some("store_corrupt"));
+    }
+
+    #[test]
+    fn a_locked_list_keeps_the_local_label_only() {
+        let mut entry = entry("0001020304050607", "Home");
+        entry.display_name = Some("Ada".to_owned());
+        entry.account_id = Some("11".repeat(32));
+        let row = AccountSlotEntry::from_entry(&entry, "", true, true);
+        assert_eq!(row.label, "Home");
+        assert_eq!(row.display_name, None);
+        assert_eq!(row.account_id, None);
+        assert!(!row.has_avatar);
     }
 
     #[test]
