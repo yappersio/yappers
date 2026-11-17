@@ -4,8 +4,10 @@
 //! command goes through [`current`] or [`required`]. Later slices replace the open account in
 //! this holder without restarting the process.
 
-use std::sync::{Arc, RwLock};
+use std::future::Future;
+use std::sync::{Arc, Mutex, RwLock};
 
+use hub_core::sync::LockExt;
 use tauri::{AppHandle, Manager, Runtime};
 
 use crate::commands::CommandError;
@@ -20,9 +22,64 @@ pub(crate) struct AccountHost {
 enum Phase {
     /// The process started and the first open has not ended.
     Opening,
-    Ready(Arc<DesktopState>),
+    Ready(Arc<AccountRuntime>),
     /// The open failed; `retry_startup_open` may replace it.
     Failed,
+}
+
+/// One open account: its state and every task that serves it.
+pub(crate) struct AccountRuntime {
+    state: Arc<DesktopState>,
+    tasks: Mutex<Vec<(&'static str, tauri::async_runtime::JoinHandle<()>)>>,
+}
+
+impl AccountRuntime {
+    fn new(state: Arc<DesktopState>) -> Self {
+        Self {
+            state,
+            tasks: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The account this runtime serves.
+    pub(crate) fn state(&self) -> &Arc<DesktopState> {
+        &self.state
+    }
+
+    /// Starts a task of this account and keeps its handle. The only way an account task starts.
+    pub(crate) fn spawn(
+        &self,
+        name: &'static str,
+        task: impl Future<Output = ()> + Send + 'static,
+    ) {
+        let handle = tauri::async_runtime::spawn(task);
+        self.tasks.lock_unpoisoned().push((name, handle));
+    }
+
+    /// Aborts every task and waits for each to end. Answers the names still running at `deadline`.
+    pub(crate) async fn stop_tasks(&self, deadline: tokio::time::Instant) -> Vec<&'static str> {
+        let tasks = std::mem::take(&mut *self.tasks.lock_unpoisoned());
+        for (_, task) in &tasks {
+            task.abort();
+        }
+        let mut running = Vec::new();
+        for (name, task) in tasks {
+            if tokio::time::timeout_at(deadline, task).await.is_err() {
+                running.push(name);
+            }
+        }
+        running
+    }
+
+    /// Every task name this runtime keeps, in spawn order.
+    #[cfg(test)]
+    fn task_names(&self) -> Vec<&'static str> {
+        self.tasks
+            .lock_unpoisoned()
+            .iter()
+            .map(|(name, _)| *name)
+            .collect()
+    }
 }
 
 impl AccountHost {
@@ -32,11 +89,11 @@ impl AccountHost {
         }
     }
 
-    /// Makes `state` the open account and answers the shared handle the commands use.
-    pub(crate) fn install(&self, state: DesktopState) -> Arc<DesktopState> {
-        let state = Arc::new(state);
-        *self.write() = Phase::Ready(Arc::clone(&state));
-        state
+    /// Makes `state` the open account and answers the runtime every account task starts through.
+    pub(crate) fn install(&self, state: DesktopState) -> Arc<AccountRuntime> {
+        let runtime = Arc::new(AccountRuntime::new(Arc::new(state)));
+        *self.write() = Phase::Ready(Arc::clone(&runtime));
+        runtime
     }
 
     /// Records that the open attempt failed.
@@ -46,14 +103,22 @@ impl AccountHost {
 
     /// The open account; `None` while the first open runs or after it failed.
     pub(crate) fn current(&self) -> Option<Arc<DesktopState>> {
+        self.current_runtime()
+            .map(|runtime| Arc::clone(runtime.state()))
+    }
+
+    /// The open account's runtime; `None` while the first open runs or after it failed.
+    pub(crate) fn current_runtime(&self) -> Option<Arc<AccountRuntime>> {
         match &*self.read() {
-            Phase::Ready(state) => Some(Arc::clone(state)),
+            Phase::Ready(runtime) => Some(Arc::clone(runtime)),
             Phase::Opening | Phase::Failed => None,
         }
     }
 
     pub(crate) fn active(&self) -> Option<Active> {
-        self.current().map(Active)
+        let runtime = self.current_runtime()?;
+        let state = Arc::clone(runtime.state());
+        Some(Active { state, runtime })
     }
 
     /// The lock is held only to read or replace the phase, never across an await.
@@ -76,14 +141,30 @@ impl Default for AccountHost {
     }
 }
 
-/// What a command takes instead of `State<'_, DesktopState>`: the account that is open now.
-pub(crate) struct Active(Arc<DesktopState>);
+/// What a command takes instead of `State<'_, DesktopState>`: the account that is open now and
+/// the runtime every task it starts belongs to.
+pub(crate) struct Active {
+    state: Arc<DesktopState>,
+    runtime: Arc<AccountRuntime>,
+}
+
+impl Active {
+    /// The account's shared state.
+    pub(crate) fn state(&self) -> &Arc<DesktopState> {
+        &self.state
+    }
+
+    /// The runtime that owns the account's tasks.
+    pub(crate) fn runtime(&self) -> &Arc<AccountRuntime> {
+        &self.runtime
+    }
+}
 
 impl std::ops::Deref for Active {
     type Target = DesktopState;
 
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.state
     }
 }
 
@@ -107,6 +188,12 @@ impl<'de, R: Runtime> tauri::ipc::CommandArg<'de, R> for Active {
 pub(crate) fn current<R: Runtime>(app: &AppHandle<R>) -> Option<Arc<DesktopState>> {
     app.try_state::<AccountHost>()
         .and_then(|host| host.current())
+}
+
+/// The open account's runtime, for an app-level lookup that can do nothing without one.
+pub(crate) fn current_runtime<R: Runtime>(app: &AppHandle<R>) -> Option<Arc<AccountRuntime>> {
+    app.try_state::<AccountHost>()
+        .and_then(|host| host.current_runtime())
 }
 
 /// The account that is open now. Panics when none is, as Tauri's `state()` did before the
@@ -144,18 +231,59 @@ mod tests {
     fn install_makes_the_same_shared_state_current() {
         let root = tempfile::tempdir().unwrap();
         let host = AccountHost::new();
-        let installed = host.install(open_state(root.path()));
+        let runtime = host.install(open_state(root.path()));
         let current = host.current().unwrap();
-        assert!(Arc::ptr_eq(&installed, &current));
+        assert!(Arc::ptr_eq(runtime.state(), &current));
     }
 
     #[test]
     fn active_derefs_to_the_installed_state() {
         let root = tempfile::tempdir().unwrap();
         let host = AccountHost::new();
-        let installed = host.install(open_state(root.path()));
+        let runtime = host.install(open_state(root.path()));
         let active = host.active().unwrap();
-        assert!(std::ptr::eq(&*active, &*installed));
+        assert!(std::ptr::eq(&*active, &**runtime.state()));
+        assert!(Arc::ptr_eq(active.runtime(), &runtime));
+    }
+
+    #[test]
+    fn a_spawned_task_is_listed() {
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::new();
+        let runtime = host.install(open_state(root.path()));
+        runtime.spawn("probe", std::future::pending());
+        assert_eq!(runtime.task_names(), vec!["probe"]);
+    }
+
+    #[test]
+    fn stop_tasks_ends_a_task_that_waits_forever() {
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::new();
+        let runtime = host.install(open_state(root.path()));
+        runtime.spawn("waiting", std::future::pending());
+        let still_running = tauri::async_runtime::block_on(
+            runtime.stop_tasks(tokio::time::Instant::now() + std::time::Duration::from_secs(5)),
+        );
+        assert!(still_running.is_empty(), "{still_running:?}");
+    }
+
+    #[test]
+    fn stop_tasks_names_a_task_stuck_in_a_blocking_section() {
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::new();
+        let runtime = host.install(open_state(root.path()));
+        let (entered, is_entered) = std::sync::mpsc::channel();
+        runtime.spawn("blocked", async move {
+            entered.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        });
+        is_entered.recv().unwrap();
+        let still_running = tauri::async_runtime::block_on(
+            runtime.stop_tasks(
+                tokio::time::Instant::now() + std::time::Duration::from_millis(20),
+            ),
+        );
+        assert_eq!(still_running, vec!["blocked"]);
     }
 
     /// The scan is text, so it also covers the mobile files this PC cannot compile.

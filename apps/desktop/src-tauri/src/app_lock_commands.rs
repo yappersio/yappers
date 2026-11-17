@@ -97,7 +97,7 @@ pub async fn app_unlock(
             emit(&app, status);
             emit_deadhand_status(&app);
             if keys_opened {
-                crate::spawn_network_start(app);
+                crate::spawn_network_start(app, state.runtime());
             }
             Ok(status)
         }

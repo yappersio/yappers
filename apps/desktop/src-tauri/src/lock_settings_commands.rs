@@ -134,7 +134,7 @@ pub async fn app_unlock_biometric(
             crate::app_lock_commands::emit_status(&app, status);
             crate::deadhand_commands::emit_deadhand_status(&app);
             if keys_opened {
-                crate::spawn_network_start(app);
+                crate::spawn_network_start(app, state.runtime());
             }
             Ok(status)
         }

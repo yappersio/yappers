@@ -937,7 +937,7 @@ pub fn create_account(
             .map_err(CommandError::from)?;
         emit_revision(&app, response.revision());
         crate::app_lock_commands::emit_app_lock_status(&app);
-        crate::spawn_network_start(app);
+        crate::spawn_network_start(app, state.runtime());
         Ok(response)
     })
 }
@@ -980,7 +980,7 @@ pub fn import_account(
             .map_err(CommandError::from)?;
         emit_revision(&app, snapshot.revision());
         crate::app_lock_commands::emit_app_lock_status(&app);
-        crate::spawn_network_start(app);
+        crate::spawn_network_start(app, state.runtime());
         Ok(snapshot)
     })
 }
@@ -998,7 +998,7 @@ pub fn abandon_account_restore(
             .map_err(CommandError::from)?;
         emit_revision(&app, snapshot.revision());
         crate::app_lock_commands::emit_app_lock_status(&app);
-        crate::spawn_network_start(app);
+        crate::spawn_network_start(app, state.runtime());
         Ok(snapshot)
     })
 }
@@ -1041,7 +1041,7 @@ pub async fn start_device_pairing(
             return Err(error.into());
         }
     };
-    Ok(spawn_joiner_pairing(app, started))
+    Ok(spawn_joiner_pairing(app, state.runtime(), started))
 }
 
 #[tauri::command]
@@ -1057,7 +1057,7 @@ pub async fn resume_device_pairing(
             return Err(error.into());
         }
     };
-    Ok(finish_pairing_action(app, action))
+    Ok(finish_pairing_action(app, state.runtime(), action))
 }
 
 #[tauri::command]
@@ -1070,26 +1070,34 @@ pub async fn cancel_device_pairing(
         .cancel_joiner_pairing(&session_id)
         .await
         .map_err(CommandError::from)?;
-    Ok(finish_pairing_action(app, action))
+    Ok(finish_pairing_action(app, state.runtime(), action))
 }
 
-fn finish_pairing_action(app: AppHandle, action: JoinerPairingAction) -> AppSnapshot {
+fn finish_pairing_action(
+    app: AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+    action: JoinerPairingAction,
+) -> AppSnapshot {
     match action {
-        JoinerPairingAction::Started(started) => spawn_joiner_pairing(app, started),
+        JoinerPairingAction::Started(started) => spawn_joiner_pairing(app, runtime, started),
         JoinerPairingAction::Snapshot {
             snapshot,
             account_ready,
         } => {
             emit_revision(&app, snapshot.revision());
             if account_ready {
-                crate::spawn_network_start(app);
+                crate::spawn_network_start(app, runtime);
             }
             snapshot
         }
     }
 }
 
-fn spawn_joiner_pairing(app: AppHandle, started: StartedJoinerPairing) -> AppSnapshot {
+fn spawn_joiner_pairing(
+    app: AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+    started: StartedJoinerPairing,
+) -> AppSnapshot {
     let StartedJoinerPairing {
         attempt_id,
         attempt,
@@ -1099,29 +1107,29 @@ fn spawn_joiner_pairing(app: AppHandle, started: StartedJoinerPairing) -> AppSna
     } = started;
     let task_app = app.clone();
     let progress_app = app.clone();
+    let progress_state = std::sync::Arc::clone(runtime.state());
     let pairing_task = tokio::spawn(async move {
         attempt
             .complete(cancel, move |progress| {
-                if let Some(revision) = crate::account_host::required(progress_app.app_handle())
-                    .update_joiner_pairing_progress(attempt_id, progress)
+                if let Some(revision) =
+                    progress_state.update_joiner_pairing_progress(attempt_id, progress)
                 {
                     emit_revision(&progress_app, revision);
                 }
             })
             .await
     });
+    let task_state = std::sync::Arc::clone(runtime.state());
+    let follow_up = std::sync::Arc::clone(runtime);
     let task = tokio::spawn(async move {
         let result = match pairing_task.await {
             Ok(result) => result,
             Err(_) => Err(JoinerPairingAttemptError::TaskFailed),
         };
-        if let Some(completion) = crate::account_host::required(task_app.app_handle())
-            .finish_joiner_pairing(attempt_id, result)
-            .await
-        {
+        if let Some(completion) = task_state.finish_joiner_pairing(attempt_id, result).await {
             emit_revision(&task_app, completion.revision);
             if completion.account_ready {
-                crate::spawn_network_start(task_app.clone());
+                crate::spawn_network_start(task_app.clone(), &follow_up);
             }
         }
     });
@@ -1385,7 +1393,7 @@ pub async fn start_device_pairing_from_code(
             return Err(error.into());
         }
     };
-    Ok(spawn_joiner_pairing(app, started))
+    Ok(spawn_joiner_pairing(app, state.runtime(), started))
 }
 
 #[tauri::command]
