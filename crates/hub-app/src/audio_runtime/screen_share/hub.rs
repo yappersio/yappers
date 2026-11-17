@@ -552,9 +552,12 @@ impl ShareHub {
                 if reply.is_closed() {
                     return;
                 }
-                let result = self.start_watch(id, sharer, track, decoders, ask, events);
-                if reply.send(result).is_err() {
-                    let _ = self.stop_watch(id, WatchEnd::Stopped);
+                let mut reply = Some(reply);
+                let result = self.start_watch(id, sharer, track, decoders, ask, events, &mut reply);
+                if let Err(error) = result
+                    && let Some(reply) = reply
+                {
+                    let _ = reply.send(Err(error));
                 }
             }
             HubCommand::WatchAsk { id, ask, reply } => {

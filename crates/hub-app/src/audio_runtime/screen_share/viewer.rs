@@ -20,7 +20,10 @@ use hub_core::{
         StreamServing, StreamSubscribe, StreamSubscribeExtensions, TrackKind, VideoDecoders,
     },
 };
-use tokio::{sync::mpsc, time::Instant};
+use tokio::{
+    sync::{mpsc, oneshot},
+    time::Instant,
+};
 
 use super::{
     ScreenShareError, ViewerEvent, ViewerFrame, ViewerNotice, WatchAsk, WatchEnd, WatchParent,
@@ -53,8 +56,9 @@ const BITRATE_WINDOW: usize = 5;
 const MIN_QUEUE_BYTES: usize = 256 * 1024;
 /// How long a placement under a relaying viewer, or a child handed to this
 /// one, waits for the link between the two: in a large voice call they
-/// link on demand (P-VOICE-FORWARDERS section 3.12).
-const LINK_WAIT: Duration = Duration::from_secs(5);
+/// link on demand (P-VOICE-FORWARDERS section 3.12). A watch also waits
+/// this long for a link to its publisher, which a camera's viewer opens.
+pub(crate) const LINK_WAIT: Duration = Duration::from_secs(5);
 
 /// Whether the stream `info` announces carries `codec`: its sound, or a video
 /// codec one of its encodings names. A codec this build does not know is
@@ -109,6 +113,11 @@ pub(super) struct Viewer {
     origins: BTreeMap<u16, OriginWindow>,
     /// The children this device relays the publication to.
     pub(super) children: BTreeSet<StreamPeer>,
+    /// The link to the publisher this watch waits for before its watch goes
+    /// out, and until when: a camera's viewer opens it on demand.
+    awaiting_sharer: Option<Instant>,
+    /// The answer to the watch command, held while that link is missing.
+    awaiting_reply: Option<oneshot::Sender<Result<(), ScreenShareError>>>,
     /// A placement under a relaying viewer this device holds no link to
     /// yet, and until when it waits for one.
     awaiting_parent: Option<(StreamParent, Instant)>,
@@ -168,6 +177,8 @@ impl Viewer {
             reorder: ReorderBuffer::new(),
             origins: BTreeMap::new(),
             children: BTreeSet::new(),
+            awaiting_sharer: None,
+            awaiting_reply: None,
             awaiting_parent: None,
             awaiting_children: BTreeMap::new(),
             last_frame: None,
@@ -273,6 +284,11 @@ impl Viewer {
 }
 
 impl ShareHub {
+    /// Starts the watch with `id`, bounded by [`LINK_WAIT`] when this device
+    /// holds no link to `sharer` yet: the watch waits for it, sends its
+    /// control when the link stands, and answers `reply` then or with
+    /// [`ScreenShareError::SharerUnreachable`] when the wait ends. A caller
+    /// that holds the link already is answered at once.
     pub(super) fn start_watch(
         &mut self,
         id: u64,
@@ -281,6 +297,7 @@ impl ShareHub {
         decoders: VideoDecoders,
         ask: WatchAsk,
         events: mpsc::Sender<ViewerEvent>,
+        reply: &mut Option<oneshot::Sender<Result<(), ScreenShareError>>>,
     ) -> Result<(), ScreenShareError> {
         if sharer == self.scope.local {
             return Err(ScreenShareError::OwnStream);
@@ -290,9 +307,6 @@ impl ShareHub {
         }
         if self.is_blocked(sharer) {
             return Err(ScreenShareError::Blocked);
-        }
-        if self.link_of(sharer).is_none() {
-            return Err(ScreenShareError::SharerUnreachable);
         }
         let key = (sharer, track);
         if self.subscriptions.contains_key(&key) {
@@ -304,7 +318,23 @@ impl ShareHub {
             super::log::track_label(track.is_camera()),
             &super::log::short_peer(sharer),
         );
-        self.send_to(sharer, viewer.watch());
+        if self.link_of(sharer).is_some() {
+            viewer.watch_attempts = 1;
+            self.send_to(sharer, viewer.watch());
+            if let Some(reply) = reply.take()
+                && reply.send(Ok(())).is_err()
+            {
+                // The page went away before the watch started: hold nothing.
+                return Ok(());
+            }
+        } else {
+            // A viewer of a camera has no link until its watch asks for one:
+            // the call's link manager dials the publishers its watches need
+            // (P-VOICE-FORWARDERS section 3.12).
+            viewer.awaiting_sharer = Some(Instant::now() + LINK_WAIT);
+            viewer.awaiting_reply = reply.take();
+            viewer.watch_attempts = 0;
+        }
         self.subscriptions.insert(key, viewer);
         Ok(())
     }
@@ -1114,9 +1144,31 @@ impl ShareHub {
         }
     }
 
-    /// A link to `peer` stood: a placement under it or a child waiting for
-    /// it goes ahead.
+    /// A link to `peer` stood: a watch waiting for its publisher sends its
+    /// control and is answered, and a placement under the peer or a child
+    /// waiting for it goes ahead.
     pub(super) fn viewer_link_up(&mut self, peer: StreamPeer) {
+        let Some(viewer) = self.focus.as_mut() else {
+            return;
+        };
+        let started = if viewer.awaiting_sharer.is_some() && viewer.sharer == peer {
+            viewer.awaiting_sharer = None;
+            viewer.watch_sent = Instant::now();
+            viewer.watch_attempts = 1;
+            Some((viewer.watch(), viewer.awaiting_reply.take()))
+        } else {
+            None
+        };
+        if let Some((watch, reply)) = started {
+            self.send_to(peer, watch);
+            if let Some(reply) = reply
+                && reply.send(Ok(())).is_err()
+            {
+                // The page gave up before its publisher was reachable.
+                let _ = self.stop_focused(WatchEnd::Stopped);
+                return;
+            }
+        }
         let Some(viewer) = self.focus.as_mut() else {
             return;
         };
@@ -1144,7 +1196,8 @@ impl ShareHub {
             .subscriptions
             .iter()
             .filter(|(_, viewer)| {
-                viewer.parent == Some(Some(peer))
+                (viewer.awaiting_sharer.is_some() && viewer.sharer == peer)
+                    || viewer.parent == Some(Some(peer))
                     || viewer
                         .awaiting_parent
                         .and_then(|(placement, _)| placement.parent)
@@ -1181,12 +1234,17 @@ impl ShareHub {
     }
 
     /// The peers every watch needs a link to beyond its publisher: its relay
-    /// parent and its children, placed or waiting for their link.
+    /// parent and its children, placed or waiting for their link, and the
+    /// publisher while it feeds this device itself (before a placement, or a
+    /// camera's direct one).
     pub(super) fn subscriptions_link_wants(&self) -> BTreeSet<StreamPeer> {
         let mut wanted = BTreeSet::new();
         for viewer in self.subscriptions.values() {
             if !self.stream_allowed(viewer.sharer) || self.is_blocked(viewer.sharer) {
                 continue;
+            }
+            if viewer.parent.flatten().is_none() {
+                wanted.insert(viewer.sharer);
             }
             wanted.extend(
                 viewer
@@ -1206,12 +1264,28 @@ impl ShareHub {
     }
 
     /// A placement or a child whose link did not stand within [`LINK_WAIT`]
-    /// is refused, as one with a block between them is.
+    /// is refused, as one with a block between them is. A watch whose
+    /// publisher stayed unreachable that long is refused with
+    /// [`ScreenShareError::SharerUnreachable`].
     fn expire_link_waits(&mut self) {
         let now = Instant::now();
         let Some(viewer) = self.focus.as_mut() else {
             return;
         };
+        let unreachable = viewer
+            .awaiting_sharer
+            .filter(|until| now >= *until)
+            .map(|_| {
+                viewer.awaiting_sharer = None;
+                viewer.awaiting_reply.take()
+            });
+        if let Some(reply) = unreachable {
+            if let Some(reply) = reply {
+                let _ = reply.send(Err(ScreenShareError::SharerUnreachable));
+            }
+            let _ = self.stop_focused(WatchEnd::Unavailable);
+            return;
+        }
         let parent = match viewer.awaiting_parent {
             Some((placement, until)) if now >= until => {
                 viewer.awaiting_parent = None;
@@ -1266,6 +1340,11 @@ impl ShareHub {
         };
         let sharer = viewer.sharer;
         let Some(generation) = viewer.generation() else {
+            if viewer.awaiting_sharer.is_some() {
+                // The link manager is bringing the publisher's link up; the
+                // watch goes out when it stands.
+                return;
+            }
             if now.duration_since(viewer.watch_sent) < WATCH_RETRY {
                 return;
             }

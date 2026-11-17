@@ -23,7 +23,10 @@
 //! ## Pairing
 //!
 //! Exactly one side dials each pair of participant devices: the one with the
-//! lower (account id, device id). A first dial waits a random 0 to 1,500 ms,
+//! lower (account id, device id) -- except a link a share needs on demand,
+//! which the side that needs it may dial whichever of the two it is: a
+//! camera's publisher knows its viewer only once the watch reaches it (see
+//! "Screen sharing"). A first dial waits a random 0 to 1,500 ms,
 //! and at most [`MAX_DIALS_IN_FLIGHT`] dials run at once. A failed dial, or a
 //! link that fails, is dialed again after a jittered backoff doubling from 1
 //! to 30 seconds; a `BUSY` refusal waits the retry hint it carries. A link
@@ -1019,7 +1022,8 @@ enum Flow {
 /// One participant device this device links to.
 struct Peer {
     participation: VoiceParticipation,
-    /// This device dials it: this device's key is the lower of the pair.
+    /// This device dials it: this device's key is lower of the pair, or a
+    /// watch or relay of this device needs the link now.
     dials: bool,
     state: PeerState,
     /// The next failure's backoff, before jitter.
@@ -1070,6 +1074,22 @@ impl Peer {
             dials,
             state,
             backoff: RETRY_BACKOFF_FIRST,
+        }
+    }
+
+    /// Follows a changed pairing: a peer only awaited that this device now
+    /// needs a link to is dialed at once. A dial already waiting or under
+    /// way is left as it is, so a want that comes and goes never cancels it.
+    fn follow_pairing(&mut self, dials: bool) {
+        if self.dials == dials {
+            return;
+        }
+        self.dials = dials;
+        if dials && matches!(self.state, PeerState::AwaitingPeer) {
+            self.state = PeerState::Waiting {
+                at: Instant::now(),
+                reason: None,
+            };
         }
     }
 
@@ -1433,6 +1453,16 @@ impl LinkManager {
             .into_iter()
             .collect();
         let share_wants = app.screen_share_runtime.link_wants();
+        // The viewers placed under this device's own publications: a link
+        // one of them opened for a camera stays theirs while they watch.
+        let viewers: BTreeSet<PeerKey> = app
+            .screen_share()
+            .state()
+            .live
+            .values()
+            .flat_map(|live| live.viewers.iter())
+            .map(|viewer| (viewer.peer.account_id, viewer.peer.device_id))
+            .collect();
         drop(app);
 
         let relink = local.room_id != self.local.room_id
@@ -1458,7 +1488,11 @@ impl LinkManager {
                 account_id: key.0,
                 device_id: key.1,
             };
-            if sharing || streamers.contains(key) || share_wants.contains(&peer) {
+            if sharing
+                || streamers.contains(key)
+                || share_wants.contains(&peer)
+                || viewers.contains(key)
+            {
                 self.share_links.insert(*key, now + SHARE_LINGER);
             }
         }
@@ -1512,10 +1546,19 @@ impl LinkManager {
         }
         let local_key = self.local_key();
         for (key, channel_peer) in desired {
+            // A watch opens its publisher's link on demand, whichever of the
+            // pair is lower: the publisher knows the viewer only once the
+            // watch reaches it.
+            let wanted = share_wants.contains(&StreamPeer {
+                account_id: key.0,
+                device_id: key.1,
+            }) && !streamers.contains(&key);
+            let dials = local_key < key || wanted;
             let peer = self
                 .peers
                 .entry(key)
-                .or_insert_with(|| Peer::new(channel_peer.participation, local_key < key));
+                .or_insert_with(|| Peer::new(channel_peer.participation, dials));
+            peer.follow_pairing(dials);
             if let PeerState::Linked(linked) = &peer.state {
                 linked.heard.store(channel_peer.heard, Ordering::Release);
             }

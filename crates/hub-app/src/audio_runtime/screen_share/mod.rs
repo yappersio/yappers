@@ -101,6 +101,7 @@ pub(crate) use carrier::{
 };
 use hub::{HubCommand, HubHandle, HubInput};
 pub use rate::{CameraEncoding, ShareFrameRate, ShareQuality, ShareResolution, camera_encodings};
+pub(crate) use viewer::LINK_WAIT;
 
 use crate::HubApp;
 
@@ -938,9 +939,10 @@ impl ScreenShareUseCases {
         self.runtime().stop(track, ShareEnd::Stopped).await
     }
 
-    /// Watches `sharer`'s `track`, each publication on its own.
-    /// Refused without a link to it, for this device's own stream, or for an
-    /// account this device blocked.
+    /// Watches `sharer`'s `track`, each publication on its own. In a large
+    /// call the link is made on demand: the watch waits up to a few seconds
+    /// for it, then [`ScreenShareError::SharerUnreachable`]. Refused for this
+    /// device's own stream or for an account this device blocked.
     pub async fn watch(
         &self,
         sharer: StreamPeer,

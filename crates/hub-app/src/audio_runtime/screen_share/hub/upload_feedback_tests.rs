@@ -207,6 +207,7 @@ fn watch(hub: &mut ShareHub, root: &Arc<ControlsOnly>) -> mpsc::Receiver<ViewerE
         VideoDecoders::H264_ANNEXB,
         WatchAsk::MAIN,
         events,
+        &mut None,
     )
     .expect("watch");
     hub.focus_on((root.peer.peer, TRACK), |hub| {
@@ -601,7 +602,8 @@ async fn stream_permission_refuses_modified_sharer_and_revocation_ends_viewer_an
             TRACK,
             VideoDecoders::H264_ANNEXB,
             WatchAsk::MAIN,
-            events
+            events,
+            &mut None,
         ),
         Err(ScreenShareError::SharerUnreachable)
     ));
@@ -672,7 +674,8 @@ async fn stream_permission_refuses_modified_sharer_and_revocation_ends_viewer_an
             TRACK,
             VideoDecoders::H264_ANNEXB,
             WatchAsk::MAIN,
-            events
+            events,
+            &mut None,
         )
         .is_ok()
     );
@@ -697,8 +700,14 @@ async fn a_sharer_adding_children_past_the_fan_out_is_refused() {
         });
     }
     let wants = hub.subscriptions_link_wants();
+    // The publisher is wanted too, for the viewer's own watch; every child
+    // past the tree's fan-out is not.
+    assert!(
+        wants.contains(&root.peer.peer),
+        "the publisher stays wanted"
+    );
     assert_eq!(
-        wants.len(),
+        wants.len() - 1,
         usize::from(hub_core::limits::STREAM_MAX_CHILDREN),
         "{wants:?}"
     );
@@ -722,6 +731,7 @@ async fn steady_frames_do_not_rebuild_the_call_metadata() {
         VideoDecoders::H264_ANNEXB,
         WatchAsk::MAIN,
         sender,
+        &mut None,
     )
     .unwrap();
     hub.handle_stream_control(
@@ -816,6 +826,7 @@ async fn camera_intent_ignores_a_parent_before_info_and_refuses_a_relay_parent_w
         VideoDecoders::H264_ANNEXB,
         WatchAsk::MAIN,
         events,
+        &mut None,
     )
     .unwrap();
 
@@ -979,6 +990,7 @@ async fn an_undecodable_watched_encoding_moves_the_watch_to_one_it_decodes() {
         VideoDecoders::H264_ANNEXB,
         WatchAsk::MAIN,
         events,
+        &mut None,
     )
     .unwrap();
     let future = hub_core::wire::AudioCodecProfile::from_code(77).unwrap();
@@ -1045,6 +1057,7 @@ async fn a_watched_encoding_the_new_info_does_not_name_moves_the_watch_to_one_it
             ..WatchAsk::MAIN
         },
         events,
+        &mut None,
     )
     .unwrap();
     let info = stream_info();
@@ -1092,6 +1105,7 @@ async fn refused_camera_watch_tells_the_sharer_it_stopped() {
         VideoDecoders::H264_ANNEXB,
         WatchAsk::MAIN,
         events,
+        &mut None,
     )
     .unwrap();
     hub.handle_stream_control(
@@ -1616,4 +1630,73 @@ async fn camera_budget_order_lowers_one_viewer_to_low_before_full() {
     }
     let live = hub.published.get(&TrackKind::CAMERA).expect("camera live");
     assert_eq!(live.tree.viewers().len(), 5);
+}
+
+/// A watch of a camera starts without a link to its publisher: it waits,
+/// the link manager brings the link up, and only then does its control go
+/// out.
+#[tokio::test(start_paused = true)]
+async fn a_watch_without_a_link_sends_its_control_when_the_link_stands() {
+    let mut hub = hub();
+    let root = ControlsOnly::new(2);
+    let (events, _events) = mpsc::channel(8);
+    let (reply, mut answered) = oneshot::channel();
+    let mut reply = Some(reply);
+    hub.start_watch(
+        1,
+        root.peer.peer,
+        TRACK,
+        VideoDecoders::H264_ANNEXB,
+        WatchAsk::MAIN,
+        events,
+        &mut reply,
+    )
+    .expect("the watch waits for its link");
+    assert!(answered.try_recv().is_err(), "no answer before the link");
+    assert!(
+        root.received.lock().unwrap().is_empty(),
+        "no watch goes out without a link"
+    );
+    assert_eq!(
+        hub.subscriptions_link_wants(),
+        BTreeSet::from([root.peer.peer]),
+        "the link manager is asked for the publisher"
+    );
+    hub.link_up(2, root.clone(), false);
+    settle().await;
+    assert!(matches!(answered.try_recv(), Ok(Ok(()))));
+    assert!(root.received.lock().unwrap().iter().any(|control| {
+        matches!(control, StreamControl::Subscribe { track, .. } if *track == TRACK)
+    }));
+}
+
+/// A watch whose publisher stays unreachable is refused only when
+/// [`super::super::LINK_WAIT`] is over, never at once.
+#[tokio::test(start_paused = true)]
+async fn a_watch_is_unreachable_only_after_the_link_wait() {
+    let mut hub = hub();
+    let root = ControlsOnly::new(2);
+    let (events, _events) = mpsc::channel(8);
+    let (reply, mut answered) = oneshot::channel();
+    let mut reply = Some(reply);
+    hub.start_watch(
+        1,
+        root.peer.peer,
+        TRACK,
+        VideoDecoders::H264_ANNEXB,
+        WatchAsk::MAIN,
+        events,
+        &mut reply,
+    )
+    .expect("the watch waits for its link");
+    tokio::time::advance(super::super::LINK_WAIT / 2).await;
+    hub.viewer_tick_all();
+    assert!(answered.try_recv().is_err(), "not before the wait ends");
+    tokio::time::advance(super::super::LINK_WAIT).await;
+    hub.viewer_tick_all();
+    assert!(matches!(
+        answered.try_recv(),
+        Ok(Err(ScreenShareError::SharerUnreachable))
+    ));
+    assert!(hub.subscriptions.is_empty());
 }
