@@ -1,6 +1,7 @@
 import { connectionPrivacyHandlers } from "./connection-privacy.mjs";
 import { reportingHandlers } from "./reporting-backend.mjs";
 import { groupHandlers } from "./groups-backend.mjs";
+import { accountsHandlers } from "./accounts-backend.mjs";
 // The scoped preview backend: every scoped, voice, channel access, roles,
 // moderation, join and invite, categories, search, attachments, mailbox and
 // relay command the frontend's bridges call (`src/bridge/scoped*Bridge.ts`,
@@ -54,6 +55,7 @@ export function createScopedBackend(world, host) {
   const spaces = spaceHandlers(context);
   const groups = groupHandlers(context, spaces, voice.commands);
   const commands = {
+    ...accountsHandlers(world),
     ...reportingHandlers(context),
     ...spaces,
     ...groups.commands,
