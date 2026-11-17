@@ -90,7 +90,13 @@
         "schemes": ["yappers"]
       },
       "mobile": [
-        { "scheme": ["yappers", "yapjoin1"], "appLink": false }
+        { "scheme": ["yappers", "yapjoin1"], "appLink": false },
+        {
+          "scheme": ["https"],
+          "host": "yapp.contact",
+          "appLink": true,
+          "path": ["/", "/tr/", "/es/", "/pt-br/", "/de/", "/fr/"]
+        }
       ]
     }
   }
