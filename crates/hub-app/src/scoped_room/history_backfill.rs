@@ -2627,7 +2627,7 @@ pub(super) fn validate_page(
             ));
         }
     }
-    if request.phase == RoomScopedBackfillPhase::Walk {
+    if request.phase == RoomScopedBackfillPhase::Walk && request.chain.is_none() {
         for run in &runs {
             if run.seed.is_some()
                 && operations[run.first].unsigned.id_body.created_at_ms <= request.since
