@@ -32,7 +32,7 @@ pub struct CommandError {
 type BoxedCommandFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, CommandError>> + Send + 'a>>;
 
 #[tauri::command]
-pub fn recovery_words_available(state: Active) -> bool {
+pub async fn recovery_words_available(state: Active) -> bool {
     state.recovery_words_available()
 }
 
@@ -2083,7 +2083,7 @@ pub fn decline_friend_backup(state: Active) -> Result<(), CommandError> {
 
 /// #59: whether "Get your backup from a trusted friend" offers itself after a restore.
 #[tauri::command]
-pub fn restore_backup_available(state: Active) -> Result<bool, CommandError> {
+pub async fn restore_backup_available(state: Active) -> Result<bool, CommandError> {
     state.restore_backup_available().map_err(Into::into)
 }
 
@@ -2258,6 +2258,32 @@ mod tests {
                 source.contains(&format!("pub async fn {command}(")),
                 "{command} must be async so its snapshot leaves the main thread"
             );
+        }
+    }
+
+    /// F8: a command that touches disk must not run on the UI main thread.
+    #[test]
+    fn the_disk_touching_commands_are_async() {
+        for (source, commands) in [
+            (
+                include_str!("commands.rs"),
+                &["recovery_words_available", "restore_backup_available"][..],
+            ),
+            (
+                include_str!("salvage_commands.rs"),
+                &["salvage_status", "list_old_data"][..],
+            ),
+            (
+                include_str!("link_preview_commands.rs"),
+                &["link_previews_set"][..],
+            ),
+        ] {
+            for command in commands {
+                assert!(
+                    source.contains(&format!("pub async fn {command}(")),
+                    "{command} touches disk and must be async"
+                );
+            }
         }
     }
 
