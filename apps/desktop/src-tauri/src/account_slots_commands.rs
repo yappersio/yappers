@@ -79,10 +79,14 @@ impl AccountSlotEntry {
     }
 }
 
-/// Whether the open account's lock screen is up: labels only, no names, ids or avatars.
+/// Whether names, account ids and avatars must stay hidden: only an open, unlocked account
+/// may show them. A failed or not-yet-open slot shows none.
 fn names_hidden(host: &AccountHost) -> bool {
-    host.current()
-        .is_some_and(|state| state.app_lock_status().is_ok_and(|status| status.locked()))
+    host.current().is_none_or(|state| {
+        state
+            .app_lock_status()
+            .map_or(true, |status| status.locked())
+    })
 }
 
 /// Waits for the first open and any running swap, then binds this page to the
@@ -259,6 +263,15 @@ mod tests {
         assert_eq!(row.display_name, None);
         assert_eq!(row.account_id, None);
         assert!(!row.has_avatar);
+    }
+
+    /// A startup failure or a slot that has not opened yet has no account to unlock, so
+    /// the switcher shows labels only there too.
+    #[test]
+    fn a_failed_or_missing_account_hides_names_too() {
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::open(root.path(), 0);
+        assert!(names_hidden(&host));
     }
 
     #[test]
