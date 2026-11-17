@@ -184,6 +184,15 @@ impl PushRegistration {
             .snapshot()
     }
 
+    /// Whether the mailbox answered the last unregister (`Ok(None)`): the device may cut the
+    /// network without losing a mailbox registration that would wake it again.
+    pub fn unregister_acknowledged(&self) -> bool {
+        let machine = self.machine.lock().unwrap_or_else(PoisonError::into_inner);
+        machine.record.state == PushState::Off
+            && machine.record.last_registered.is_none()
+            && !machine.record.unregister_pending
+    }
+
     fn change(&self, update: impl FnOnce(&mut Machine), notify: bool) -> io::Result<PushSnapshot> {
         let mut current = self.machine.lock().unwrap_or_else(PoisonError::into_inner);
         let mut next = current.clone();

@@ -1197,7 +1197,9 @@ impl AccountHost {
             return false;
         }
         loop {
-            if registration.snapshot().state == hub_app::push_registration::PushState::Off {
+            // The mailbox's `Ok(None)` is the acknowledgement that matters: only then may
+            // the network go without leaving a registration that still wakes this device.
+            if registration.unregister_acknowledged() {
                 return true;
             }
             if tokio::time::Instant::now() >= deadline {
