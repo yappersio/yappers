@@ -54,6 +54,14 @@ describe("redeemScopedLinkText", () => {
     expect(result).toEqual({ outcome: "joined", spaceId: SPACE_ID });
   });
 
+  it("strips a yapp.contact link to the raw link it carries", async () => {
+    vi.mocked(scopedRedeemJoinLink).mockResolvedValue({ outcome: "joined", spaceId: SPACE_ID });
+
+    await redeemScopedLinkText("https://yapp.contact/#yapjoin1:Xyz_789", null, null);
+
+    expect(scopedRedeemJoinLink).toHaveBeenCalledWith("yapjoin1:Xyz_789", null, null);
+  });
+
   it("surfaces a join link's own requestPending outcome instead of joined", async () => {
     vi.mocked(scopedRedeemJoinLink).mockResolvedValue({
       outcome: "requestPending",

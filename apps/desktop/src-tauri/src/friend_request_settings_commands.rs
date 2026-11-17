@@ -1,14 +1,13 @@
 //! Backlog item 7h: who may send this account a friend request, as Tauri commands. Each
 //! forwards to its `DesktopState` method; see `hub_app::FriendRequestSources` for the rule.
 
-use tauri::State;
-
+use crate::account_host::Active;
 use crate::commands::CommandError;
-use crate::state::{DesktopState, FriendRequestSourcesDto};
+use crate::state::FriendRequestSourcesDto;
 
 #[tauri::command]
 pub async fn friend_request_sources(
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<FriendRequestSourcesDto, CommandError> {
     // Code review P5 #5: on a runtime worker, never the UI thread; the store read hands the
     // worker's other tasks on.
@@ -19,7 +18,7 @@ pub async fn friend_request_sources(
 #[tauri::command]
 pub async fn set_friend_request_sources(
     sources: FriendRequestSourcesDto,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<FriendRequestSourcesDto, CommandError> {
     hub_app::run_store_work(|| state.set_friend_request_sources(sources)).map_err(Into::into)
 }

@@ -7,32 +7,38 @@ use std::{
 use hub_app::{StateInvalidation, StateInvalidationScope};
 use hub_core::ids::{AccountId, RoomId};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::AppHandle;
 use tokio::sync::{broadcast::error::RecvError, watch};
 
 use crate::latency_trace;
-use crate::state::{DesktopState, NetworkRefreshBinding, encode_id};
+use crate::state::{NetworkRefreshBinding, encode_id};
 
 pub(crate) const STATE_CHANGED_EVENT: &str = "app-state-changed";
 pub(crate) const INVALIDATION_BATCH_WINDOW: Duration = Duration::from_millis(16);
 /// B5: the batch window while the main window is not in the foreground: nobody watches a frame,
 /// so a burst of changes reaches the webview as one event instead of many.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) const BACKGROUND_INVALIDATION_BATCH_WINDOW: Duration = Duration::from_millis(150);
 /// Whether the main window is focused, as its focus events say.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 static FOREGROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// Follows the main window's focus (`window_lifecycle`).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn set_foreground(foreground: bool) {
     FOREGROUND.store(foreground, Ordering::Relaxed);
 }
 
 /// The batch window for the next batch.
 fn batch_window() -> Duration {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if FOREGROUND.load(Ordering::Relaxed) {
-        INVALIDATION_BATCH_WINDOW
-    } else {
-        BACKGROUND_INVALIDATION_BATCH_WINDOW
+        return INVALIDATION_BATCH_WINDOW;
     }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    return BACKGROUND_INVALIDATION_BATCH_WINDOW;
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    INVALIDATION_BATCH_WINDOW
 }
 pub(crate) const MAX_INVALIDATION_BATCH_EVENTS: usize = 64;
 const MAX_TAURI_INVALIDATION_SCOPES: usize = 64;
@@ -141,13 +147,15 @@ pub(crate) struct AppInvalidatedEvent {
     pub scopes: Vec<InvalidationScope>,
 }
 
-pub(crate) fn spawn(app: AppHandle) {
-    crate::state::spawn_status_forwarder(app.clone());
-    crate::state::spawn_typing_forwarder(app.clone());
-    spawn_device_revocations(app.clone());
-    let mut invalidations = app.state::<DesktopState>().subscribe_state_invalidations();
-    let network_refresh = spawn_network_refresh(app.clone());
-    crate::crash_capture::spawn_logged(async move {
+pub(crate) fn spawn(app: AppHandle, runtime: &std::sync::Arc<crate::account_host::AccountRuntime>) {
+    let state = std::sync::Arc::clone(runtime.state());
+    crate::state::spawn_status_forwarder(app.clone(), runtime);
+    crate::state::spawn_typing_forwarder(app.clone(), runtime);
+    crate::state::spawn_sync_status_forwarder(app.clone(), runtime);
+    spawn_device_revocations(app.clone(), runtime);
+    let mut invalidations = state.subscribe_state_invalidations();
+    let network_refresh = spawn_network_refresh(app.clone(), runtime);
+    runtime.spawn("invalidation", async move {
         let mut last_sequence = None;
         let mut pending_full = false;
         loop {
@@ -180,7 +188,7 @@ pub(crate) fn spawn(app: AppHandle) {
                 }
             }
 
-            let Some(account_id) = app.state::<DesktopState>().event_account_id() else {
+            let Some(account_id) = state.event_account_id() else {
                 continue;
             };
             let trace = received_at.map(|received| BatchTrace::new(received, &batch));
@@ -189,9 +197,7 @@ pub(crate) fn spawn(app: AppHandle) {
             };
             // MC3 F1-b: a refresh runs apart, and this batch goes out now.
             if prepared.refresh_network
-                && let Some(binding) = app
-                    .state::<DesktopState>()
-                    .network_refresh_binding(account_id)
+                && let Some(binding) = state.network_refresh_binding(account_id)
             {
                 network_refresh.send_replace(Some(binding));
             }
@@ -201,8 +207,7 @@ pub(crate) fn spawn(app: AppHandle) {
                 continue;
             }
             let applying = trace.as_ref().map(|_| Instant::now());
-            let Some(revision) = app
-                .state::<DesktopState>()
+            let Some(revision) = state
                 .apply_state_invalidation(account_id, prepared.serialize)
                 .await
             else {
@@ -213,10 +218,11 @@ pub(crate) fn spawn(app: AppHandle) {
             }
             emit(
                 &app,
+                state.event_session_id(),
                 AppInvalidatedEvent {
                     revision,
                     account_id: Some(encode_id(account_id.as_bytes())),
-                    session_id: app.state::<DesktopState>().event_session_id(),
+                    session_id: state.event_session_id(),
                     full: prepared.full_cause.is_some(),
                     full_cause: prepared.full_cause,
                     scopes: prepared.scopes,
@@ -234,25 +240,26 @@ pub(crate) fn spawn(app: AppHandle) {
 /// A refresh that ran for the account still in place is told to the
 /// frontend as that account's own scope, so it reads the refreshed network
 /// condition. The task ends with the loop, which owns the returned sender.
-fn spawn_network_refresh(app: AppHandle) -> watch::Sender<Option<NetworkRefreshBinding>> {
+fn spawn_network_refresh(
+    app: AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) -> watch::Sender<Option<NetworkRefreshBinding>> {
     let (sender, receiver) = watch::channel::<Option<NetworkRefreshBinding>>(None);
-    crate::crash_capture::spawn_logged(async move {
+    let state = std::sync::Arc::clone(runtime.state());
+    runtime.spawn("network-refresh", async move {
         run_network_refresh(receiver, |binding| {
             let app = app.clone();
+            let state = std::sync::Arc::clone(&state);
             async move {
                 let account_id = binding.account_id();
                 let started = latency_trace::enabled().then(Instant::now);
-                let Some(revision) = app
-                    .state::<DesktopState>()
+                let Some(revision) = state
                     .refresh_network_after_invalidation_for_binding(binding)
                     .await
                 else {
                     return;
                 };
-                if !app
-                    .state::<DesktopState>()
-                    .network_refresh_binding_is_current(binding)
-                {
+                if !state.network_refresh_binding_is_current(binding) {
                     return;
                 }
                 if let Some(started) = started {
@@ -265,6 +272,7 @@ fn spawn_network_refresh(app: AppHandle) -> watch::Sender<Option<NetworkRefreshB
                 }
                 emit(
                     &app,
+                    state.event_session_id(),
                     AppInvalidatedEvent {
                         revision,
                         account_id: Some(encode_id(account_id.as_bytes())),
@@ -358,11 +366,27 @@ impl BatchTrace {
 /// The newest revision any event told; a failed command that moved nothing past it tells nothing.
 static LAST_EMITTED_REVISION: AtomicU64 = AtomicU64::new(0);
 
+/// Starts the next account's revisions from zero: its numbers know nothing of
+/// the account that just ended.
+pub(crate) fn forget_process_state() {
+    LAST_EMITTED_REVISION.store(0, Ordering::Release);
+}
+
+#[cfg(test)]
+pub(crate) fn last_emitted_revision_for_test() -> u64 {
+    LAST_EMITTED_REVISION.load(Ordering::Acquire)
+}
+
+#[cfg(test)]
+pub(crate) fn set_last_emitted_revision_for_test(revision: u64) {
+    LAST_EMITTED_REVISION.store(revision, Ordering::Release);
+}
+
 /// A full event for a local command's result or state change ([`FullCause::Command`]).
-pub(crate) fn emit_full(app: &AppHandle, revision: u64) {
-    let state = app.state::<DesktopState>();
+pub(crate) fn emit_full(app: &AppHandle, state: &crate::state::DesktopState, revision: u64) {
     emit(
         app,
+        state.event_session_id(),
         AppInvalidatedEvent {
             revision,
             account_id: state
@@ -378,21 +402,30 @@ pub(crate) fn emit_full(app: &AppHandle, revision: u64) {
 
 /// A failed command's full event, only when the revision moved past every event told: an error
 /// that changed nothing sends the frontend nothing to read again.
-pub(crate) fn emit_full_if_moved(app: &AppHandle, revision: u64) {
+pub(crate) fn emit_full_if_moved(
+    app: &AppHandle,
+    state: &crate::state::DesktopState,
+    revision: u64,
+) {
     if revision > LAST_EMITTED_REVISION.load(Ordering::Acquire) {
-        emit_full(app, revision);
+        emit_full(app, state, revision);
     }
 }
 
 /// A local command's own change, named by the scopes it changed: a DM command's conversation and
 /// delivery. Nothing is told without a signed-in account (such a command fails before changing).
-pub(crate) fn emit_command_scopes(app: &AppHandle, revision: u64, scopes: Vec<InvalidationScope>) {
-    let state = app.state::<DesktopState>();
+pub(crate) fn emit_command_scopes(
+    app: &AppHandle,
+    state: &crate::state::DesktopState,
+    revision: u64,
+    scopes: Vec<InvalidationScope>,
+) {
     let Some(account_id) = state.event_account_id() else {
         return;
     };
     emit(
         app,
+        state.event_session_id(),
         AppInvalidatedEvent {
             revision,
             account_id: Some(encode_id(account_id.as_bytes())),
@@ -404,9 +437,9 @@ pub(crate) fn emit_command_scopes(app: &AppHandle, revision: u64, scopes: Vec<In
     );
 }
 
-fn emit(app: &AppHandle, event: AppInvalidatedEvent) {
+fn emit(app: &AppHandle, session_id: u64, event: AppInvalidatedEvent) {
     LAST_EMITTED_REVISION.fetch_max(event.revision, Ordering::AcqRel);
-    let _ = app.emit(STATE_CHANGED_EVENT, event);
+    crate::account_events::emit_account(app, session_id, STATE_CHANGED_EVENT, event);
 }
 
 #[derive(Default)]
@@ -654,21 +687,27 @@ fn map_scope(scope: StateInvalidationScope) -> Option<InvalidationScope> {
 }
 
 /// Separate transient cause event; the fresh readonly query repairs missed events.
-fn spawn_device_revocations(app: AppHandle) {
-    let mut events = app.state::<DesktopState>().subscribe_device_revocation();
-    crate::crash_capture::spawn_logged(async move {
+fn spawn_device_revocations(
+    app: AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) {
+    let state = std::sync::Arc::clone(runtime.state());
+    let mut events = state.subscribe_device_revocation();
+    runtime.spawn("device-revocations", async move {
         loop {
             match events.recv().await {
                 Ok(event) => {
                     // An event queued before a device/account transition is never attributed to the new one.
-                    if let Ok(current) = app
-                        .state::<DesktopState>()
-                        .current_device_revocation()
-                        .await
+                    if let Ok(current) = state.current_device_revocation().await
                         && current == event
                         && current.revoked
                     {
-                        let _ = app.emit("current-device-revoked", &current);
+                        crate::account_events::emit_account(
+                            &app,
+                            state.event_session_id(),
+                            "current-device-revoked",
+                            current.clone(),
+                        );
                     }
                 }
                 Err(RecvError::Lagged(_)) => continue,
@@ -682,6 +721,8 @@ fn spawn_device_revocations(app: AppHandle) {
 mod tests {
     use hub_app::BoundedInvalidationScopes;
     use hub_core::ids::{DeliveryId, RoomChannelId, RoomId};
+
+    use crate::state::DesktopState;
 
     use super::*;
 
@@ -1331,5 +1372,48 @@ mod tests {
         let value = serde_json::to_value(scope).unwrap();
         assert_eq!(value["kind"], "spaceReports");
         assert_eq!(value["spaceId"], "01".repeat(32));
+    }
+
+    /// P2: the page moved on to another session, so the old account's event is not sent.
+    #[test]
+    fn an_event_of_the_previous_session_is_dropped_after_the_page_moves_on() {
+        use crate::account_host::AccountHost;
+
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::open(root.path(), 0);
+        let slot = crate::account_slots::SlotId::parse(&host.entries().unwrap()[0].slot).unwrap();
+        let runtime = host.install(
+            slot,
+            DesktopState::open(Some(&root.path().join("store"))).unwrap(),
+        );
+        host.bind_ui();
+        let session = runtime.state().event_session_id();
+        let event = |revision| AppInvalidatedEvent {
+            revision,
+            account_id: None,
+            session_id: session,
+            full: true,
+            full_cause: Some(FullCause::Command),
+            scopes: Vec::new(),
+        };
+        let mut recorded = Vec::new();
+        let mut record = |_: &str, event: AppInvalidatedEvent| recorded.push(event);
+        crate::account_events::emit_if_heard(
+            host.ui_session(),
+            session,
+            STATE_CHANGED_EVENT,
+            event(1),
+            &mut record,
+        );
+        host.set_ui_session_for_test(session + 1);
+        crate::account_events::emit_if_heard(
+            host.ui_session(),
+            session,
+            STATE_CHANGED_EVENT,
+            event(2),
+            &mut record,
+        );
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].revision, 1);
     }
 }

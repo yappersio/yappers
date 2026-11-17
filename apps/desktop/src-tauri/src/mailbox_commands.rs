@@ -1,16 +1,17 @@
 //! Explicit mailbox catalog settings and bounded service probes. Changes invalidate the
 //! app snapshot after the account runtime reconciles its configured sources.
 
+use crate::account_host::Active;
 use crate::state::mailbox_settings::MailboxCatalogSource;
-use tauri::{AppHandle, State};
+use tauri::AppHandle;
 
 use crate::commands::{CommandError, emit_revision};
-use crate::state::{DesktopState, MailboxSetting, MailboxSettingsResponse, MailboxTestResponse};
+use crate::state::{MailboxSetting, MailboxSettingsResponse, MailboxTestResponse};
 
 #[tauri::command]
 pub async fn check_mailbox_change(
     settings: MailboxSetting,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<Vec<hub_app::mailbox::switching::MailboxCheckReport>, CommandError> {
     state
         .check_mailbox_change(settings)
@@ -24,19 +25,17 @@ pub async fn confirm_mailbox_change(
     confirmation: String,
     language: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<MailboxSettingsResponse, CommandError> {
     let result = state
         .confirm_mailbox_change(settings, confirmation, language)
         .await;
-    emit_revision(&app, state.revision());
+    emit_revision(&app, &state, state.revision());
     result.map_err(Into::into)
 }
 
 #[tauri::command]
-pub async fn mailbox_settings(
-    state: State<'_, DesktopState>,
-) -> Result<MailboxSettingsResponse, CommandError> {
+pub async fn mailbox_settings(state: Active) -> Result<MailboxSettingsResponse, CommandError> {
     state.require_app_unlocked()?;
     state.mailbox_settings().await.map_err(Into::into)
 }
@@ -45,10 +44,10 @@ pub async fn mailbox_settings(
 pub async fn set_mailbox_settings(
     settings: MailboxSetting,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<MailboxSettingsResponse, CommandError> {
     let result = state.set_mailbox_settings(settings).await;
-    emit_revision(&app, state.revision());
+    emit_revision(&app, &state, state.revision());
     result.map_err(Into::into)
 }
 
@@ -56,7 +55,7 @@ pub async fn set_mailbox_settings(
 #[tauri::command]
 pub async fn test_mailbox(
     source: MailboxCatalogSource,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<MailboxTestResponse, CommandError> {
     state.require_app_unlocked()?;
     Ok(state.test_mailbox(source).await)

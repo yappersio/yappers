@@ -14,7 +14,6 @@ impl DesktopState {
         &self,
         operation_drain_timeout: Duration,
     ) -> DesktopShutdownOutcome {
-        self.push_settings.stop();
         // Plan slice S44f: peers see this device go offline at once, its
         // going-offline states enqueued before the sessions end; best effort
         // and without waiting, so it costs the deadlines below nothing.

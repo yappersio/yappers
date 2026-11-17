@@ -1,5 +1,5 @@
 // Lookup codes inside message text (plan slice FF1): a raw `YAPPERS:` code or
-// the `yappers.io/#` link spelling is a capability -- it may let anyone add a
+// the `yapp.contact/#` link spelling is a capability -- it may let anyone add a
 // friend, join a Space or spend an invite -- so no preview or notice may show
 // it. The code field itself drops whitespace anywhere before reading a code
 // (`shortCode.ts`), so a pasted code may carry spaces inside its prefix; and a
@@ -8,8 +8,8 @@
 
 import {
   PERMANENT_CODE_BODY_LENGTH,
-  PERMANENT_CODE_LINK_HOST,
   PERMANENT_CODE_PREFIX,
+  SHARE_LINK_HOST,
   isLookupCodeBody,
 } from "../shortCodes/shortCode";
 
@@ -33,7 +33,8 @@ function spaced(text: string): string {
 
 const CODE_PREFIX = new RegExp(spaced(PERMANENT_CODE_PREFIX), "giu");
 const CODE_LINK_PREFIX = new RegExp(
-  `(?:${spaced("https://")}|${spaced("http://")})?${spaced(PERMANENT_CODE_LINK_HOST)}`,
+  `(?:${spaced("https://")}|${spaced("http://")})?${spaced(`${SHARE_LINK_HOST}/#`)}` +
+    `(?:${spaced(PERMANENT_CODE_PREFIX)})?`,
   "giu",
 );
 
@@ -81,14 +82,14 @@ function withoutPrefixedCodes(text: string, prefix: RegExp, label: string): stri
 export interface LookupCodeLabels {
   /** What a raw `YAPPERS:` code becomes; it may name a friend or a Space. */
   code: string;
-  /** What the `yappers.io/#` link becomes: that spelling always names a friend. */
+  /** What the `yapp.contact/#` link becomes: the old friend-code link's words. */
   friendCode: string;
 }
 
 /**
  * `text` with every lookup code read as words: a raw code becomes `labels.code` (a Space invite in
- * a channel, a plain code in a direct chat where it may name either), and the `yappers.io/#` link
- * spelling -- with or without a scheme -- always `labels.friendCode`.
+ * a channel, a plain code in a direct chat where it may name either), and the `yapp.contact/#` link
+ * spelling -- with or without a scheme -- becomes `labels.friendCode`.
  */
 export function withoutLookupCodes(text: string, labels: LookupCodeLabels): string {
   const withoutLinks = withoutPrefixedCodes(text, CODE_LINK_PREFIX, labels.friendCode);

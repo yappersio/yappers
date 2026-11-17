@@ -97,19 +97,25 @@ describe("bounded command registry", () => {
     expect(experiences.some((result) => result.id === "appearance:sky")).toBe(false);
   });
 
-  it("recognizes only strict friend codes as memory-only proposals", () => {
-    const code = "hubfriend1:Abc_123";
+  it("recognizes strict friend codes and invites as memory-only proposals", () => {
+    for (const [text, code] of [
+      ["hubfriend1:Abc_123", "hubfriend1:Abc_123"],
+      [" 4xh2k 9mq7r ", "4XH2K-9MQ7R"],
+      ["yappers:aaaqeayeaudaocajbifqydiob4", "YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB4"],
+      ["https://yapp.contact/#AAAQEAYEAUDAOCAJBIFQYDIOB4", "YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB4"],
+    ] as const) {
+      expect(
+        buildCommandQueryProposals(readyContext(), copy, text),
+      ).toEqual([
+        expect.objectContaining({
+          id: "action:add-person-code",
+          intent: { kind: "add-person", code },
+          safeRecentDestination: false,
+        }),
+      ]);
+    }
     expect(
-      buildCommandQueryProposals(readyContext(), copy, code),
-    ).toEqual([
-      expect.objectContaining({
-        id: "action:add-person-code",
-        intent: { kind: "add-person", code },
-        safeRecentDestination: false,
-      }),
-    ]);
-    expect(
-      buildCommandQueryProposals(readyContext(), copy, "hub1-secret"),
+      buildCommandQueryProposals(readyContext(), copy, "hub1"),
     ).toEqual([]);
   });
 });

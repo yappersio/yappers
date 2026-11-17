@@ -33,11 +33,11 @@ describe("DM reaction debounce", () => {
       return { outboxPending: emoji === "❤️" };
     });
     expect(sent).toEqual([["👍", false], ["🎉", false], ["❤️", true]]);
-    expect(outcome).toEqual({ queued: true, failed: true, error: failure });
+    expect(outcome).toEqual({ failed: true, error: failure });
   });
 
   it("reports a window that went out cleanly", async () => {
     expect(await sendReactionToggles([["👍", true], ["🎉", true]], async () => ({ outboxPending: false })))
-      .toEqual({ queued: false, failed: false, error: undefined });
+      .toEqual({ failed: false, error: undefined });
   });
 });

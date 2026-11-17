@@ -15,6 +15,7 @@ export function DmCallStageSlot({ accountId, peerAccountId }: {
     state.accountId === accountId ? dmCallWith(state.state, peerAccountId) : null);
   const starting = useDmCallStore(state => state.accountId === accountId && !call &&
     state.outgoing?.peerAccountId === peerAccountId ? state.outgoing : null);
+  const allow = useDmCallStore(state => state.accountId === accountId ? state.allow : null);
   const held = call !== null && dmCallHeldStage(call) !== null;
   const name = usePeerName(peerAccountId);
   const { messages } = useI18n();
@@ -22,8 +23,9 @@ export function DmCallStageSlot({ accountId, peerAccountId }: {
   // A running call keeps the stage, not the side column: the DM header still opens the profile.
   useSuspendContextColumn(starting !== null);
   if (starting) return <StageNoticeSlot>
-    <div className="call-starting" role="status">
-      <span dir="auto">{messages.calls.callingThem(name)}</span>
+    <div className="call-starting" role="status" data-call-permission={allow ?? undefined}>
+      <span dir="auto">{allow === "microphone" ? messages.calls.allowMicrophone
+        : allow === "camera" ? messages.calls.allowCamera : messages.calls.callingThem(name)}</span>
       <HubButton disabled={starting.cancelled} onClick={() => cancelStartingDmCall(dmCallStore)}>
         {messages.calls.cancelCall}
       </HubButton>

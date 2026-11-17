@@ -171,6 +171,12 @@ export interface ScopedChannelSummary {
   chatChannelId?: string;
   /** How many of the channel's messages show as pinned on this device. */
   pinnedCount: number;
+  /**
+   * SEC-1: the local account lacks `manage_channels` and this channel has been exposed to a
+   * removed member for more than ten minutes, so the UI says they may still read new messages.
+   * Sends are not held.
+   */
+  removedMemberMayRead: boolean;
 }
 
 /** What a channel carries: messages, or live voice. */
@@ -356,9 +362,12 @@ function parseScopedCreateSpaceResponse(value: unknown): ScopedCreateSpaceRespon
 
 function parseScopedChannelSummary(value: unknown): ScopedChannelSummary {
   const channel = record(value, "Scoped channel summary");
+  // #214: the host names a voice channel's chat only when it has one.
+  const hasChat = Object.hasOwn(channel, "chatChannelId");
   exactKeys(
     channel,
     [
+      ...(hasChat ? ["chatChannelId"] : []),
       "channelId",
       "name",
       "mode",
@@ -369,6 +378,7 @@ function parseScopedChannelSummary(value: unknown): ScopedChannelSummary {
       "topic",
       "icon",
       "pinnedCount",
+      "removedMemberMayRead",
     ],
     "Scoped channel summary",
   );
@@ -389,6 +399,11 @@ function parseScopedChannelSummary(value: unknown): ScopedChannelSummary {
   }
   assertOptionalScopedIconId(channel.icon, "Scoped channel summary icon");
   assertSafeCount(channel.pinnedCount, "Scoped channel summary pinnedCount", U32_MAX);
+  if (hasChat) assertScopedId(channel.chatChannelId, "chatChannelId");
+  assertBoolean(
+    channel.removedMemberMayRead,
+    "Scoped channel summary removedMemberMayRead",
+  );
   return {
     channelId: channel.channelId,
     name: channel.name,
@@ -400,6 +415,8 @@ function parseScopedChannelSummary(value: unknown): ScopedChannelSummary {
     topic: channel.topic as string | null,
     icon: channel.icon,
     pinnedCount: channel.pinnedCount,
+    ...(hasChat ? { chatChannelId: channel.chatChannelId as string } : {}),
+    removedMemberMayRead: channel.removedMemberMayRead,
   };
 }
 

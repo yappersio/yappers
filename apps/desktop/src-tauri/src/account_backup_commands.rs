@@ -1,10 +1,10 @@
 //! Account backup (P-ACCOUNT-BACKUP) commands that need no file dialog. Each forwards to its
 //! `DesktopState` method; see `state/account_state_import.rs` and
 //! `state/account_backup_buddies.rs`.
-use tauri::{AppHandle, State};
+use tauri::AppHandle;
 
+use crate::account_host::Active;
 use crate::state::{
-    DesktopState,
     account_backup_buddies::AccountBackupStatusResponse,
     account_state_export::{AccountExportCommandError, AccountExportInput},
     account_state_import::{BackupImportResponse, BackupImportSource},
@@ -25,14 +25,14 @@ pub async fn resume_account_backup_import(
     account_id: String,
     root_password: Option<String>,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<BackupImportResponse, AccountExportCommandError> {
     let password = root_password.map(zeroize::Zeroizing::new);
     let prepared = state.prepare_account_backup_action(account_id).await?;
     let result = state
         .import_backup(prepared, BackupImportSource::Pending, password)
         .await;
-    crate::commands::emit_revision(&app, state.revision());
+    crate::commands::emit_revision(&app, &state, state.revision());
     result
 }
 
@@ -41,7 +41,7 @@ pub async fn resume_account_backup_import(
 pub async fn finish_account_backup_import(
     account_id: String,
     ciphertext_hash: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<(), AccountExportCommandError> {
     state
         .finish_backup_import(account_id, ciphertext_hash)
@@ -50,7 +50,7 @@ pub async fn finish_account_backup_import(
 
 #[tauri::command]
 pub async fn account_backup_status(
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<AccountBackupStatusResponse, AccountExportCommandError> {
     state.account_backup_status(now_ms()?)
 }
@@ -62,7 +62,7 @@ pub async fn set_backup_buddies(
     peer_account_ids: Vec<String>,
     trusted: bool,
     root_password: Option<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<AccountBackupStatusResponse, AccountExportCommandError> {
     let password = root_password.map(zeroize::Zeroizing::new);
     state
@@ -77,7 +77,7 @@ pub async fn set_backup_buddies(
 pub async fn back_up_to_buddies(
     input: AccountExportInput,
     root_password: Option<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<AccountBackupStatusResponse, AccountExportCommandError> {
     let password = root_password.map(zeroize::Zeroizing::new);
     let prepared = state.prepare_desktop_account_export(input).await?;
@@ -91,7 +91,7 @@ pub async fn back_up_to_buddies(
 #[tauri::command]
 pub async fn persist_backup_preferences(
     input: AccountExportInput,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<(), AccountExportCommandError> {
     state.persist_backup_preferences(input).await
 }
@@ -101,7 +101,7 @@ pub async fn persist_backup_preferences(
 #[tauri::command]
 pub async fn set_backup_friends_enabled(
     enabled: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<AccountBackupStatusResponse, AccountExportCommandError> {
     state.set_backup_friends_enabled(enabled).await?;
     state.account_backup_status(now_ms()?)

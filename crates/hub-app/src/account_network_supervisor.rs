@@ -10,7 +10,7 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy};
 use hub_net::{
-    EndpointMode, IrohEndpointAddr,
+    EndpointMode, IrohEndpointAddr, IrohRelayUrl, RelayChoice,
     short_code_registry::{PkarrShortCodeRegistry, ShortCodeRegistry},
 };
 #[cfg(test)]
@@ -187,6 +187,34 @@ impl AccountNetworkSupervisor {
             .map(|runtime| runtime.endpoint().clone())
     }
 
+    /// Runs the foreground mailbox pass an app-password unlock opened the
+    /// root for, then releases that unlock's hold on the root. A network
+    /// without a runtime releases it without a pass.
+    pub async fn resume_mailbox_setup(&self) {
+        let Ok(runtime) = self.active_runtime() else {
+            self.app.release_unlock_root();
+            return;
+        };
+        let account = runtime.identity().account_id();
+        // Only a password unlock (or another action) leaves the root open;
+        // a platform root stays the background mailbox pass's business.
+        if !self.app.app_password_root_is_open(account) {
+            self.app.release_unlock_root();
+            return;
+        }
+        if let Err(error) = crate::mailbox::enrollment::resume_foreground(
+            &self.app,
+            runtime.endpoint(),
+            account,
+            &runtime.signing_device(),
+        )
+        .await
+        {
+            tracing::debug!(%error, "the unlocked mailbox setup remains pending");
+        }
+        self.app.release_unlock_root();
+    }
+
     /// Tells the running endpoint that the device's network may have changed, so it reads its
     /// interfaces again and checks its paths: on Android iroh sees no route change itself.
     /// Harmless when nothing changed; `false` while no runtime runs.
@@ -328,11 +356,38 @@ impl AccountNetworkSupervisor {
             .map(AccountNetworkRuntime::route_report)
     }
 
+    /// What the running endpoint already knows of `relays` under `choice`, never dialing;
+    /// every relay is address only while no runtime runs.
+    #[must_use]
+    pub fn relay_states(
+        &self,
+        choice: &RelayChoice,
+        relays: &[IrohRelayUrl],
+    ) -> Vec<hub_net::RelayReading> {
+        self.active_runtime().map_or_else(
+            |_| {
+                relays
+                    .iter()
+                    .cloned()
+                    .map(hub_net::RelayReading::address_only)
+                    .collect()
+            },
+            |runtime| runtime.relay_states(choice, relays),
+        )
+    }
+
     #[must_use]
     pub fn account_sync_snapshot(&self) -> Option<AccountSyncRuntimeSnapshot> {
         self.active_runtime()
             .ok()
             .and_then(AccountNetworkRuntime::account_sync_snapshot)
+    }
+
+    #[must_use]
+    pub fn mailbox_poll_snapshot(&self) -> Option<crate::MailboxPollRuntimeSnapshot> {
+        self.active_runtime()
+            .ok()
+            .and_then(AccountNetworkRuntime::mailbox_poll_snapshot)
     }
 
     #[must_use]

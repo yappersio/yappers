@@ -165,6 +165,8 @@ struct Fixture {
     root: RootSigningKey,
     /// `grow` imports cards without a device route, so no route expires.
     unrouted: bool,
+    /// Build past the growth-rate gate with real records (the 3,000-friend measurement).
+    fixture_growth: bool,
 }
 impl Fixture {
     fn new() -> Self {
@@ -212,6 +214,7 @@ impl Fixture {
             peers: vec![],
             root,
             unrouted: false,
+            fixture_growth: false,
         }
     }
 
@@ -297,39 +300,56 @@ impl Fixture {
                 .unwrap();
             let mut reductions = vec![own];
             reductions.sort_by_key(|reduction| reduction.selector());
-            self.app
-                .store()
-                .relationships()
-                .commit_synced_document(
-                    &descriptor,
-                    None,
-                    &hub_store::PeerCommitAuthority::new(
-                        authority
-                            .manifest()
-                            .id_body
-                            .governance_heads
-                            .as_slice()
-                            .to_vec(),
-                    )
-                    .unwrap(),
-                    expected_peer.as_ref(),
-                    None,
-                    &usage,
-                    &mut document,
-                    &reductions,
-                    &hub_store::PeerSyncStateUpdate {
-                        key: hub_store::PeerSyncKey::new(
-                            local,
-                            descriptor.document_id,
-                            peer.device.device_id(),
-                            1,
-                        )
-                        .unwrap(),
-                        expected_revision: None,
-                        bytes: vec![],
-                    },
+            let relationships = self.app.store().relationships();
+            let peer_update = hub_store::PeerSyncStateUpdate {
+                key: hub_store::PeerSyncKey::new(
+                    local,
+                    descriptor.document_id,
+                    peer.device.device_id(),
+                    1,
                 )
-                .unwrap();
+                .unwrap(),
+                expected_revision: None,
+                bytes: vec![],
+            };
+            let authority = hub_store::PeerCommitAuthority::new(
+                authority
+                    .manifest()
+                    .id_body
+                    .governance_heads
+                    .as_slice()
+                    .to_vec(),
+            )
+            .unwrap();
+            if self.fixture_growth {
+                relationships
+                    .commit_synced_document_for_fixture(
+                        &descriptor,
+                        None,
+                        &authority,
+                        expected_peer.as_ref(),
+                        None,
+                        &usage,
+                        &mut document,
+                        &reductions,
+                        &peer_update,
+                    )
+                    .unwrap();
+            } else {
+                relationships
+                    .commit_synced_document(
+                        &descriptor,
+                        None,
+                        &authority,
+                        expected_peer.as_ref(),
+                        None,
+                        &usage,
+                        &mut document,
+                        &reductions,
+                        &peer_update,
+                    )
+                    .unwrap();
+            }
             self.peers.push(peer);
         }
         let checkpoint = self.app.rebuild_account_view(local).unwrap();
@@ -1417,6 +1437,48 @@ async fn ended_peers_that_cannot_retire_are_never_handed_to_retirement() {
     mailbox.close().await;
 }
 
+/// S2: a full-plan request survives a failed full plan. The next pass must rebuild again
+/// instead of falling back to the incremental book, which never learns a sibling route admitted
+/// from the account authority record.
+#[tokio::test]
+async fn a_failed_full_plan_keeps_the_rebuild_request_for_the_next_pass() {
+    let mut fixture = Fixture::new();
+    fixture.grow(1);
+    let local = fixture.identity.account_id();
+    let (mut runtime, mailbox) = start_fixture(&fixture).await;
+    fixture.app.request_full_route_reconcile(local);
+    assert!(
+        fixture
+            .app
+            .network_route_changes
+            .full_reconcile_pending(local)
+    );
+    {
+        let _forced =
+            crate::account_network_runtime::force_candidate_changed_through_route_rebuild_limit(
+                local,
+            );
+        runtime.reconcile_routes().await.unwrap_err();
+    }
+    assert!(
+        fixture
+            .app
+            .network_route_changes
+            .full_reconcile_pending(local),
+        "a failed full plan dropped the rebuild request"
+    );
+    runtime.reconcile_routes().await.unwrap();
+    assert!(
+        !fixture
+            .app
+            .network_route_changes
+            .full_reconcile_pending(local),
+        "a successful full plan did not clear the rebuild request"
+    );
+    runtime.shutdown().await.unwrap();
+    mailbox.close().await;
+}
+
 /// SW-26 (seed 3): a failed route pass leaves its pending peers in place for
 /// the supervisor's failure backoff. It must not wake the next pass at once:
 /// with an account view that could not be rebuilt, that wake retried the
@@ -1547,3 +1609,6 @@ fn a_failed_peer_is_deferred_by_its_own_backoff() {
 
 #[path = "route_reconcile_tests/backup_budget.rs"]
 mod backup_budget;
+
+#[path = "route_reconcile_tests/account_view_measurement.rs"]
+mod account_view_measurement;

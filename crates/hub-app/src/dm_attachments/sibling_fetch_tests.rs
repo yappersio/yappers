@@ -479,6 +479,7 @@ async fn a_sibling_fetches_a_sent_file_from_the_sending_device_then_from_the_pee
         r,
         files,
         now_ms(),
+        None,
     )
     .await
     .unwrap();
@@ -649,6 +650,7 @@ async fn small_signed_attachment_cannot_import_a_large_blob() {
             media_type: ContentType::new("image/png".to_owned()).unwrap(),
         }],
         now_ms(),
+        None,
     )
     .await
     .unwrap();

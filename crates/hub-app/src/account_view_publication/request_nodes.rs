@@ -33,7 +33,7 @@ pub(super) fn reduce(
     evidence: &UntrustedAccountViewEvidence,
     local_governance: &CompleteGovernance,
     local_manifests: &ManifestCatalog,
-    peers: &BTreeMap<AccountId, PeerContext>,
+    peers: &BTreeMap<AccountId, std::sync::Arc<PeerContext>>,
     descriptor: &RelationshipDocumentIdBody,
 ) -> Result<Requests, AccountViewPublicationError> {
     let mut output = Requests {

@@ -60,7 +60,7 @@ async fn a_new_grant_reconciles_even_when_the_signed_route_does_not_change() {
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             if snapshots.borrow().is_some_and(|snapshot| {
-                snapshot.trigger == RoutePublicationTrigger::AuthorityWake
+                snapshot.trigger == RoutePublicationTrigger::RouteReconcile
                     && snapshot.report.authority_published
                     && !snapshot.report.already_current
             }) {

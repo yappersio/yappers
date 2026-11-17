@@ -5,12 +5,11 @@
 //! off or Private mode is on (`state/link_previews.rs`, M10), whatever the
 //! renderer asks.
 
-use serde::Serialize;
-use tauri::State;
-
+use crate::account_host::Active;
 use crate::commands::CommandError;
-use crate::link_image::{LinkImage, LinkImageError, link_image_fetcher};
+use crate::link_image::{LinkImage, LinkImageError};
 use crate::state::{DesktopState, LinkPreviewsResponse, ScopedJoinPreviewResponse};
+use serde::Serialize;
 
 /// M-06: `user_asked` is true when the user asked for the preview (a "Load
 /// preview" click on a card that read `needsClick`); a card showing itself
@@ -19,7 +18,7 @@ use crate::state::{DesktopState, LinkPreviewsResponse, ScopedJoinPreviewResponse
 pub async fn scoped_preview_join(
     link_or_code: String,
     user_asked: Option<bool>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedJoinPreviewResponse, CommandError> {
     let dial = if user_asked.unwrap_or(false) {
         hub_app::ScopedPreviewDial::UserAsked
@@ -54,14 +53,14 @@ fn previews_allowed(state: &DesktopState) -> Result<(), LinkImageCommandError> {
 }
 
 #[tauri::command]
-pub fn link_previews_get(state: State<'_, DesktopState>) -> LinkPreviewsResponse {
+pub fn link_previews_get(state: Active) -> LinkPreviewsResponse {
     state.link_previews_get()
 }
 
 #[tauri::command]
-pub fn link_previews_set(
+pub async fn link_previews_set(
     enabled: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<LinkPreviewsResponse, CommandError> {
     state.link_previews_set(enabled).map_err(Into::into)
 }
@@ -74,10 +73,10 @@ pub fn link_previews_set(
 pub async fn fetch_link_image(
     url: String,
     request_id: Option<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<tauri::ipc::Response, LinkImageCommandError> {
     previews_allowed(&state)?;
-    let fetcher = link_image_fetcher()?;
+    let fetcher = state.runtime().link_image_fetcher()?;
     let (image, place) = fetcher
         .fetch_request_queued(
             &url,
@@ -126,26 +125,36 @@ async fn clean_link_image(
 }
 
 #[tauri::command]
-pub fn cancel_link_image(request_id: String) -> Result<(), LinkImageCommandError> {
-    link_image_fetcher()?.cancel_image(&request_id);
+pub fn cancel_link_image(request_id: String, state: Active) -> Result<(), LinkImageCommandError> {
+    state
+        .runtime()
+        .link_image_fetcher()?
+        .cancel_image(&request_id);
     Ok(())
 }
 
 #[tauri::command]
 pub async fn fetch_link_metadata(
     url: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<crate::link_metadata::LinkMetadata, LinkImageCommandError> {
     previews_allowed(&state)?;
-    crate::link_metadata::fetch(&url).await.map_err(Into::into)
+    let fetcher = state.runtime().link_image_fetcher()?;
+    crate::link_metadata::fetch(&fetcher, &url)
+        .await
+        .map_err(Into::into)
 }
 
 #[tauri::command]
 pub async fn fetch_link_media(
     url: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<tauri::ipc::Response, LinkImageCommandError> {
     previews_allowed(&state)?;
-    let media = link_image_fetcher()?.fetch_media(&url).await?;
+    let media = state
+        .runtime()
+        .link_image_fetcher()?
+        .fetch_media(&url)
+        .await?;
     Ok(tauri::ipc::Response::new(media.into_response_bytes()))
 }

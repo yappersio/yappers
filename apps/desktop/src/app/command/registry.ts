@@ -14,7 +14,7 @@ import type {
   CommandProviderContext,
   CommandResult,
 } from "./types";
-import { isFriendInvite } from "../open-intents/parseOpenIntent";
+import { addFriendInvite } from "../open-intents/parseOpenIntent";
 
 export const commandProviders: readonly CommandProvider[] = [
   voiceProvider,
@@ -64,8 +64,8 @@ export function buildCommandQueryProposals(
   copy: CommandCopy,
   query: string,
 ): CommandResult[] {
-  const code = query.trim();
-  if (!isFriendInvite(code)) return [];
+  const code = addFriendInvite(query.trim());
+  if (code === null) return [];
   return [
     {
       id: "action:add-person-code",

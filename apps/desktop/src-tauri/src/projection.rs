@@ -23,6 +23,9 @@ pub struct ReadyAccountSnapshot {
     pub backup_pending: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mailbox_recovery: Option<MailboxRecoverySnapshot>,
+    /// #182: when this device was restored from the words, for the history hint.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restored_at_ms: Option<u64>,
     /// T49: the words the approving device is comparing, or null.
     pub pairing_approval: Option<ApproverComparisonSnapshot>,
     /// #79: the `hubjoin:` code this device shows, or null.
@@ -63,7 +66,7 @@ pub struct MailboxRecoverySnapshot {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileSnapshot {
-    display_name: String,
+    pub(crate) display_name: String,
     about: Option<String>,
     status: Option<String>,
     has_avatar: bool,
@@ -223,6 +226,8 @@ pub fn ready_account_snapshot(
         pairing_approval,
         pairing_invitation,
     );
+    // #182: the one-line "Older messages aren't on this device" hint reads this mark.
+    snapshot.restored_at_ms = app.account_restored_at_ms();
     // account_restore_status corroborates retrying against the actual live App
     // driver/service registration. A retained journal alone is never a retry.
     snapshot.mailbox_recovery = app
@@ -268,6 +273,7 @@ fn map_projection(
             revision: profile.revision,
         }),
         friend_invite,
+        restored_at_ms: None,
         contacts: projection
             .contacts
             .into_iter()

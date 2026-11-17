@@ -172,6 +172,25 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         Ok(outcome)
     }
 
+    /// BKP-03: takes an ignore a restored backup carried, with no request of its own here, off
+    /// the Ignored list. Device-local: nothing is signed, and nothing else changes.
+    pub fn remove_restored_ignore(
+        &self,
+        peer_account: AccountId,
+    ) -> Result<(), FriendPrivateDecisionError> {
+        let account_id = self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?
+            .account_id();
+        self.app
+            .store()
+            .forget_restored_ignore(account_id, peer_account)?;
+        self.app.notify_account_projection_changed(account_id);
+        Ok(())
+    }
+
     /// Blocks `peer_account`: a signed private policy published into the
     /// account core, which only this account's devices read. Anyone may be
     /// blocked, as on Discord (plan slice S40c): a friend, a pending or
@@ -752,11 +771,10 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             .collect();
         // A block learned from a sibling ends the pair's share handshake here too; the local
         // block path clears it directly and a retired pair does so in the retirement write.
-        for peer in &owing {
-            self.app
-                .store()
-                .remove_dm_history_share_contact(account_id, *peer)?;
-        }
+        // One write for the pass, not one per blocked peer that holds no share row.
+        self.app
+            .store()
+            .remove_dm_history_share_contacts(account_id, &owing)?;
         let standing = standing_friendships_for_peers(
             self.app,
             checkpoint,

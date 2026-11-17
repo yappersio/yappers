@@ -163,12 +163,19 @@ pub struct CatalogRequestUnsigned {
     pub initiator_endpoint_id: IrohEndpointId,
     pub responder_endpoint_id: IrohEndpointId,
     pub request_nonce: CatalogRequestNonce,
-    /// The catalog id the requester last verified from this responder, when its own state has
-    /// not changed since; the responder may then answer with one empty page that carries the
-    /// same id.
-    pub known_catalog_id: Option<CatalogId>,
     pub limit: u16,
-    pub ext: crate::codec::OpaqueExtensions,
+    pub ext: CatalogRequestExtensions,
+}
+
+extensions! {
+    /// A catalog request's extension region (P-FORWARD-COMPAT).
+    pub struct CatalogRequestExtensions {
+        /// The catalog id the requester last verified from this responder, when its own state
+        /// has not changed since; the responder may then answer with one empty page that carries
+        /// the same id. Ignorable: a responder that skips it sends the whole catalog, which the
+        /// requester verifies as always.
+        2 => known_catalog_id: CatalogId,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -326,6 +333,7 @@ impl CatalogRequestUnsigned {
         if self.requester_device_generation == 0
             || !(1..=256).contains(&self.limit)
             || self
+                .ext
                 .known_catalog_id
                 .is_some_and(|catalog_id| catalog_id.as_bytes().iter().all(|byte| *byte == 0))
         {
@@ -689,11 +697,15 @@ pub fn derive_catalog_page_id(
 
 fn validate_entries(entries: &[CatalogEntry]) -> Result<(), DeviceCatalogShapeError> {
     for entry in entries {
-        if entry
-            .descriptor
-            .derive_document_id()
-            .map_err(|_| DeviceCatalogShapeError::InvalidDescriptor)?
-            != entry.document_id
+        let document_id =
+            entry
+                .descriptor
+                .derive_document_id()
+                .map_err(|error| match error.unknown_kind() {
+                    Some(kind) => DeviceCatalogShapeError::UnknownDescriptorKind(kind),
+                    None => DeviceCatalogShapeError::InvalidDescriptor,
+                })?;
+        if document_id != entry.document_id
             || entry
                 .heads
                 .as_slice()
@@ -710,6 +722,18 @@ fn validate_entries(entries: &[CatalogEntry]) -> Result<(), DeviceCatalogShapeEr
         return Err(DeviceCatalogShapeError::DescriptorsNotSortedUnique);
     }
     Ok(())
+}
+
+/// Maps a catalog shape error to the codec's: an unknown descriptor kind makes the body
+/// unknown, anything else malformed.
+fn device_catalog_shape_error(
+    reason: &'static str,
+    error: DeviceCatalogShapeError,
+) -> CanonicalShapeError {
+    match error {
+        DeviceCatalogShapeError::UnknownDescriptorKind(kind) => CanonicalShapeError::unknown(kind),
+        _ => CanonicalShapeError::new(reason),
+    }
 }
 
 /// A catalog references the account's own manifests only (see [`MAX_CATALOG_MANIFESTS`]).
@@ -831,6 +855,7 @@ canonical_body!(
     "catalog-entry-v1",
     MAX_CATALOG_ENTRY_BYTES,
     |entry: &CatalogEntry| validate_entries(std::slice::from_ref(entry))
+    => |error| device_catalog_shape_error("invalid catalog-entry-v1", error)
 );
 canonical_body!(
     PeerGovernanceSummary,
@@ -856,14 +881,16 @@ canonical_body!(
     CatalogIdBody,
     "catalog-id-body-v1",
     MAX_CATALOG_ID_BODY_BYTES,
-    CatalogIdBody::validate_shape;
+    CatalogIdBody::validate_shape
+    => |error| device_catalog_shape_error("invalid catalog-id-body-v1", error);
     ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     CatalogPageUnsigned,
     "catalog-page-unsigned-v1",
     MAX_CATALOG_SELECTED_BODY_BYTES,
-    CatalogPageUnsigned::validate_shape;
+    CatalogPageUnsigned::validate_shape
+    => |error| device_catalog_shape_error("invalid catalog-page-unsigned-v1", error);
     ext = DEVICE_CATALOG_EXTENSION_BYTES;
     nested = |value: &CatalogPageUnsigned| {
 if let Some(statements) = &value.ext.backup_statements {
@@ -879,7 +906,8 @@ canonical_body!(
     CatalogPage,
     "catalog-page-v1",
     MAX_CATALOG_SELECTED_BODY_BYTES,
-    CatalogPage::validate_shape;
+    CatalogPage::validate_shape
+    => |error| device_catalog_shape_error("invalid catalog-page-v1", error);
     nested = |value: &CatalogPage| crate::codec::validate_nested_body(&value.unsigned)
 );
 impl private::Sealed for DeviceCatalogBody {}
@@ -925,6 +953,8 @@ pub enum DeviceCatalogShapeError {
     InvalidPage,
     #[error("device catalog descriptor is invalid")]
     InvalidDescriptor,
+    #[error("device catalog descriptor kind {0} is unknown to this build")]
+    UnknownDescriptorKind(u16),
     #[error("device catalog descriptors are not strictly id-sorted and unique")]
     DescriptorsNotSortedUnique,
     #[error("device catalog manifest is invalid")]

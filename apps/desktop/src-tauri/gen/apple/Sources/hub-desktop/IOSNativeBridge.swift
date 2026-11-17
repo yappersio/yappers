@@ -180,7 +180,11 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
 
   func acceptOpenURL(_ raw: String) {
     guard raw.utf8.count <= 9_000, let url = URL(string: raw),
-      let scheme = url.scheme?.lowercased(), scheme == "yappers" || scheme == "yapjoin1" else { return }
+      let scheme = url.scheme?.lowercased() else { return }
+    // An iOS Universal Link arrives as the page's https URL; the web layer reads
+    // its fragment and turns it into the same open intent as yappers://.
+    let webLink = scheme == "https" && url.host?.lowercased() == "yapp.contact"
+    guard scheme == "yappers" || scheme == "yapjoin1" || webLink else { return }
     let queryValue = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
     let normalized = scheme == "yapjoin1"
       ? "yappers://spaces/join?link=" + (raw.addingPercentEncoding(withAllowedCharacters: queryValue) ?? "")

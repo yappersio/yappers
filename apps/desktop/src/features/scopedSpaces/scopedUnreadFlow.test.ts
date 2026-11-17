@@ -65,6 +65,7 @@ function summary(channelId: string, name: string, unreadCount: number): ScopedCh
     topic: null,
     icon: null,
     pinnedCount: 0,
+    removedMemberMayRead: false,
   };
 }
 

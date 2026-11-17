@@ -315,6 +315,23 @@ impl RoomGovernances {
         guard.as_mut().map(RoomGovernance::read)
     }
 
+    /// Drops the nested evaluator a room's last checkpoint digest kept for
+    /// its successor once it has been idle a minute: never loads a room and
+    /// never waits on a busy one.
+    pub(super) fn release_digest_scratch(&self, room: RoomId, now_ms: u64) {
+        let Some(slot) = self.existing_slot(room) else {
+            return;
+        };
+        let mut guard = match slot.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        if let Some(governance) = guard.as_mut() {
+            governance.evaluator.release_digest_scratch(now_ms);
+        }
+    }
+
     /// How many more of `origin`'s governance records `room_id`'s evaluator
     /// may reject in the window running at `now`.
     fn remaining(&self, room_id: RoomId, origin: AccountId, now: Instant) -> u32 {
@@ -1644,7 +1661,7 @@ fn signing_manifest(
 /// operation, its causal parents and the records its header names, as every
 /// device recomputes it.
 fn committed_checkpoint(
-    governance: &RoomGovernance,
+    governance: &mut RoomGovernance,
     scope: RoomScopeIdBody,
     placeholder: &RoomGovernanceCheckpointAction,
     header: &GovernanceHeader,
@@ -1671,6 +1688,9 @@ fn committed_checkpoint(
     {
         return Err(ScopedRoomError::Pending { missing: 0 });
     }
+    // Bring the kept state up to the records this writer already inserted, so
+    // the digest can come from it when the roots cover the live graph (B6).
+    let _ = governance.state();
     let digest = governance
         .evaluator
         .checkpoint_digest_at(scope, &roots)

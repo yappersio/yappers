@@ -73,7 +73,9 @@ macro_rules! descriptor_impl {
 
             pub fn validate_shape(&self) -> Result<(), DocumentDescriptorError> {
                 if !self.descriptor_kind.is_known() {
-                    return Ok(());
+                    return Err(DocumentDescriptorError::UnknownKind(
+                        self.descriptor_kind.code(),
+                    ));
                 }
                 if self.descriptor_kind == SyncDocumentDescriptorKind::ACCOUNT {
                     let body = self
@@ -141,6 +143,31 @@ pub enum DocumentDescriptorError {
     InvalidAccountDescriptor,
     #[error("relationship document descriptor is invalid")]
     InvalidRelationshipDescriptor,
+    #[error("document descriptor kind {0} is unknown to this build")]
+    UnknownKind(u16),
+}
+
+impl DocumentDescriptorError {
+    /// The document kind this build does not know, when that is why the descriptor is invalid.
+    #[must_use]
+    pub const fn unknown_kind(self) -> Option<u16> {
+        match self {
+            Self::UnknownKind(kind) => Some(kind),
+            _ => None,
+        }
+    }
+}
+
+/// Maps a descriptor error to the codec's: an unknown kind makes the containing body unknown,
+/// anything else malformed.
+pub fn descriptor_shape_error(
+    error: DocumentDescriptorError,
+    reason: &'static str,
+) -> CanonicalShapeError {
+    match error.unknown_kind() {
+        Some(kind) => CanonicalShapeError::unknown(kind),
+        None => CanonicalShapeError::new(reason),
+    }
 }
 
 impl private::Sealed for RelationshipDocumentIdBody {}
@@ -159,10 +186,12 @@ canonical_body!(
     "sync-document-descriptor-v1",
     DOCUMENT_DESCRIPTOR_BYTES,
     SyncDocumentDescriptor::validate_shape
+    => |error| descriptor_shape_error(error, "invalid sync-document-descriptor-v1")
 );
 canonical_body!(
     PersistedDocumentDescriptor,
     "persisted-document-descriptor-v1",
     DOCUMENT_DESCRIPTOR_BYTES,
     PersistedDocumentDescriptor::validate_shape
+    => |error| descriptor_shape_error(error, "invalid persisted-document-descriptor-v1")
 );

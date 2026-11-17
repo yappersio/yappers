@@ -3594,6 +3594,11 @@ impl<'a> Ctx<'a> {
     /// counts leaves at worst a second live incarnation, which the next kick
     /// or leave ends with the first (see [`Ctx::ends`]).
     fn live_incarnation_in_past(&self, node: NodeId, account: AccountId) -> bool {
+        assert_eq!(
+            self.record(node).author(),
+            account,
+            "a record's self-denials are its own author's"
+        );
         let subject = SubjectId::Member(account);
         self.read(Watch::ForeignDenial(account));
         let mut denials: Vec<(NodeId, Option<RoomOperationId>)> = self
@@ -4524,7 +4529,7 @@ impl<'a> Ctx<'a> {
         if let Some(reason) = checkpoint::precheck(&covered, checkpoint) {
             return Ok(reject(reason));
         }
-        let digest = checkpoint::of_record(self.graph, node);
+        let digest = checkpoint::of_record(self.graph, node, self.now_ms);
         Ok(if digest.matches(checkpoint) {
             GovernanceVerdict::Effective
         } else {
@@ -4552,6 +4557,8 @@ impl<'a> Ctx<'a> {
         previous_id: Option<RoomOperationId>,
         previous: Option<NodeId>,
     ) -> SeenCheckpoints {
+        #[cfg(test)]
+        let started = std::time::Instant::now();
         let subject = SubjectId::of(&subject::checkpoint_subject(self.record(node).channel()));
         let author = self.record(node).author();
         let mut seen = SeenCheckpoints {
@@ -4587,6 +4594,11 @@ impl<'a> Ctx<'a> {
             seen.not_latest |= repeated || newer;
         }
         (seen.own_base, seen.effective_base) = checkpoint::due_bases(self.graph, past, author);
+        #[cfg(test)]
+        self.graph.checkpoints_seen_nanos.fetch_add(
+            started.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         seen
     }
 

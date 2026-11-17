@@ -7,7 +7,8 @@ import { anatomyProps } from "../anatomy";
 // the portal preserves the React tree's Tab order. Enter or Space on the
 // trigger toggles, Down moves into the content, Escape (through the layer
 // stack) closes and returns focus to the trigger. `morphFrom` grows the
-// surface out of its trigger (M2).
+// surface out of its trigger (M2). `hoverPreview` shows it on pointer enter
+// without moving focus; a click then pins it.
 
 import { FloatingFocusManager, FloatingPortal } from "@floating-ui/react";
 import { CloseIcon } from "../icons/HubIcons";
@@ -21,6 +22,7 @@ import {
   useState,
   type KeyboardEventHandler,
   type MouseEventHandler,
+  type PointerEventHandler,
   type ReactElement,
   type ReactNode,
   type Ref,
@@ -40,6 +42,8 @@ export interface HubPopoverTriggerProps {
   "aria-controls": string | undefined;
   "data-state": "open" | "closed";
   onClick: MouseEventHandler<HTMLButtonElement>;
+  onPointerEnter: PointerEventHandler<HTMLButtonElement>;
+  onPointerLeave: PointerEventHandler<HTMLButtonElement>;
   onKeyDown: KeyboardEventHandler<HTMLButtonElement>;
 }
 
@@ -84,6 +88,7 @@ export function HubPopover({
   defaultOpen = false,
   ownedElements,
   lightFocus = false,
+  hoverPreview = false,
 }: {
   label: string;
   trigger: HubPopoverTrigger;
@@ -92,6 +97,12 @@ export function HubPopover({
   pending?: boolean;
   dismissLocked?: boolean;
   onOpenChange?(open: boolean): void;
+  /**
+   * Hovering the trigger shows the surface without moving focus; clicking
+   * pins it open until an outside press or Escape, and leaving closes only
+   * the unpinned preview.
+   */
+  hoverPreview?: boolean;
   /** With a title, the popover draws its header (title, description, close button). */
   title?: string;
   description?: string;
@@ -116,28 +127,61 @@ export function HubPopover({
 }) {
   const staticSpecimen = !portal;
   const [open, setOpenState] = useState(staticSpecimen && defaultOpen);
+  /** A hover preview, never pinned: it draws and allows outside dismissal without taking focus. */
+  const [preview, setPreviewState] = useState(false);
+  const surfaceOpen = open || preview;
   // The floating surface (positioning, the layer, focus management) mounts when the popover first
   // opens and goes once its exit has played: a closed popover costs its trigger alone, and a
   // timeline holds one per message row.
   const [surfaceMounted, setSurfaceMounted] = useState(false);
-  if (open && !staticSpecimen && !surfaceMounted) setSurfaceMounted(true);
+  if (surfaceOpen && !staticSpecimen && !surfaceMounted) setSurfaceMounted(true);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const content = useRef<HTMLElement | null>(null);
   const returnToTrigger = useRef(false);
   const dismissLockedRef = useRef(dismissLocked);
   dismissLockedRef.current = dismissLocked;
+  const hoverClose = useRef<number | null>(null);
   const titleId = useId();
 
+  function clearHoverClose() {
+    if (hoverClose.current !== null) {
+      window.clearTimeout(hoverClose.current);
+      hoverClose.current = null;
+    }
+  }
+
+  function setPreview(next: boolean) {
+    if (!hoverPreview) return;
+    // A morph can briefly cover the pointer and fire leave then enter: the
+    // enter always cancels the pending close, even while already previewing.
+    if (next) clearHoverClose();
+    if (next !== preview) setPreviewState(next);
+  }
+
+  function schedulePreviewClose() {
+    if (!hoverPreview || open || !preview) return;
+    clearHoverClose();
+    hoverClose.current = window.setTimeout(() => {
+      hoverClose.current = null;
+      if (!dismissLockedRef.current) setPreviewState(false);
+    }, 180);
+  }
+
+  useEffect(() => clearHoverClose, []);
+
   function setOpen(next: boolean, focus: "trigger" | "preserve" = "preserve") {
-    if (next === open) return;
     if (!next && dismissLockedRef.current) return;
+    if (!next && !open && !preview) return;
+    if (next === open && next) return;
+    clearHoverClose();
+    setPreviewState(false);
     returnToTrigger.current = !next && focus === "trigger";
     setOpenState(next);
     onOpenChange?.(next);
   }
 
   useLayoutEffect(() => {
-    if (disabled && open) setOpen(false);
+    if (disabled && surfaceOpen) setOpen(false);
   });
 
   function close({ focus = "preserve" }: HubPopoverCloseOptions = {}) {
@@ -149,17 +193,25 @@ export function HubPopover({
     type: "button",
     disabled,
     "aria-haspopup": "dialog",
-    "aria-expanded": open,
-    "aria-controls": open ? `${titleId}-content` : undefined,
-    "data-state": open ? "open" : "closed",
+    "aria-expanded": surfaceOpen,
+    "aria-controls": surfaceOpen ? `${titleId}-content` : undefined,
+    "data-state": surfaceOpen ? "open" : "closed",
     onClick: () => {
       if (disabled || staticSpecimen) return;
       setOpen(!open, "trigger");
     },
+    onPointerEnter: () => {
+      if (disabled || staticSpecimen || open) return;
+      setPreview(true);
+    },
+    onPointerLeave: () => {
+      if (disabled || staticSpecimen) return;
+      schedulePreviewClose();
+    },
     onKeyDown: (event) => {
       if (event.key !== "ArrowDown" || disabled || staticSpecimen) return;
       event.preventDefault();
-      if (open && content.current !== null) initialFocusTarget(content.current).focus();
+      if (surfaceOpen && content.current !== null) initialFocusTarget(content.current).focus();
       else setOpen(true);
     },
   };
@@ -186,7 +238,10 @@ export function HubPopover({
         data-status={status}
         data-side={side}
         data-busy={pending ? "" : undefined}
-        tabIndex={-1} className="hub-has-scope hub-scope-popover hub-has-part hub-part-content"
+        tabIndex={-1}
+        onPointerEnter={() => { if (!open) setPreview(true); }}
+        onPointerLeave={schedulePreviewClose}
+        className="hub-has-scope hub-scope-popover hub-has-part hub-part-content"
       >
         {title !== undefined && (
           <header data-scope="popover" data-part="header" className="hub-has-scope hub-scope-popover hub-has-part hub-part-header">
@@ -233,7 +288,8 @@ export function HubPopover({
         ? open && surface({ "data-side": "bottom", "data-align": "end", "data-positioned": "", "data-static": "" }, "open", "bottom")
         : surfaceMounted && (
             <PopoverSurface
-              open={open}
+              open={surfaceOpen}
+              focusOnOpen={open}
               trigger={trigger}
               content={content}
               dismissLocked={dismissLocked}
@@ -254,6 +310,7 @@ export function HubPopover({
 /** The positioned, focus-managed surface of an open (or closing) popover, in the floating layer. */
 function PopoverSurface({
   open,
+  focusOnOpen,
   trigger,
   content,
   dismissLocked,
@@ -267,6 +324,8 @@ function PopoverSurface({
   surface,
 }: {
   open: boolean;
+  /** Pinned rather than hovered: only then does opening take focus. */
+  focusOnOpen: boolean;
   trigger: RefObject<HTMLButtonElement | null>;
   content: RefObject<HTMLElement | null>;
   dismissLocked: boolean;
@@ -346,9 +405,18 @@ function PopoverSurface({
     if (!open || floating.status !== "initial" || !floating.isPositioned) return;
     const element = content.current;
     if (element === null) return;
-    if (morphFrom && trigger.current !== null) playMorph(element, trigger.current.getBoundingClientRect());
-    initialFocusTarget(element).focus({ preventScroll: true });
-  }, [content, floating.isPositioned, floating.status, morphFrom, open, trigger]);
+    if (morphFrom && trigger.current !== null) {
+      const morph = playMorph(element, trigger.current.getBoundingClientRect());
+      if (morph !== null) {
+        // While it grows out of its trigger the surface covers it: a press there meanwhile is the
+        // trigger's (a quick click on a hover preview pins it), not the surface's.
+        element.style.pointerEvents = "none";
+        const settle = () => element.style.removeProperty("pointer-events");
+        morph.finished.then(settle, settle);
+      }
+    }
+    if (focusOnOpen) initialFocusTarget(element).focus({ preventScroll: true });
+  }, [content, floating.isPositioned, floating.status, focusOnOpen, morphFrom, open, trigger]);
 
   const exited = !floating.mounted;
   useEffect(() => {

@@ -11,7 +11,7 @@ use tauri::{
     window::Color,
 };
 
-use crate::state::{DesktopShutdownOutcome, DesktopState};
+use crate::state::DesktopShutdownOutcome;
 
 pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
 const OPEN_MENU_ID: &str = "hub-tray-open";
@@ -302,7 +302,7 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
             ..
         } if label == MAIN_WINDOW_LABEL => {
             crate::invalidation::set_foreground(foreground);
-            if let Some(state) = app.try_state::<DesktopState>() {
+            if let Some(state) = crate::account_host::current(app.app_handle()) {
                 state.foreground_changed(foreground);
             }
         }
@@ -312,7 +312,7 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
             ..
         } if should_hide_on_close(&label, app.state::<QuitCoordinator>().phase()) => {
             api.prevent_close();
-            if let Some(state) = app.try_state::<DesktopState>() {
+            if let Some(state) = crate::account_host::current(app.app_handle()) {
                 state.foreground_changed(false);
                 // #173 D5: hiding to the tray closes the Locked chats session.
                 state.chat_lock_close();
@@ -335,7 +335,7 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
                 .get_webview_window(MAIN_WINDOW_LABEL)
                 .and_then(|window| window.is_minimized().ok())
                 .unwrap_or(false)
-                && let Some(state) = app.try_state::<DesktopState>()
+                && let Some(state) = crate::account_host::current(app.app_handle())
             {
                 state.chat_lock_close();
                 crate::chat_lock_commands::emit_current(app);
@@ -349,7 +349,7 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
             }
         }
         RunEvent::Exit if app.state::<QuitCoordinator>().phase() != QuitPhase::ReadyToExit => {
-            let Some(state) = app.try_state::<DesktopState>() else {
+            let Some(state) = crate::account_host::current(app.app_handle()) else {
                 app.state::<QuitCoordinator>().mark_ready_to_exit();
                 return;
             };
@@ -374,7 +374,7 @@ pub(crate) fn refresh_dormancy(app: &AppHandle) {
     if !app.state::<TrayHidden>().get() {
         return;
     }
-    let Some(state) = app.try_state::<DesktopState>() else {
+    let Some(state) = crate::account_host::current(app.app_handle()) else {
         return;
     };
     let sleep = should_sleep_in_tray(true, state.call_or_share_live());
@@ -394,7 +394,9 @@ const fn should_sleep_in_tray(hidden: bool, live: bool) -> bool {
 /// a call that starts ringing or goes live wakes the webview and one that ends lets it sleep.
 pub(crate) fn spawn_dormancy_watch(app: AppHandle) {
     let (mut call, mut voice, mut share, mut groups) = {
-        let state = app.state::<DesktopState>();
+        let Some(state) = crate::account_host::current(app.app_handle()) else {
+            return;
+        };
         (
             state.subscribe_dm_call(),
             state.subscribe_voice_changes(),
@@ -487,25 +489,35 @@ fn request_quit(app: &AppHandle) {
     if !app.state::<QuitCoordinator>().begin_shutdown() {
         return;
     }
-    if app.try_state::<DesktopState>().is_none() {
+    let Some(state) = crate::account_host::current(app.app_handle()) else {
         app.state::<QuitCoordinator>().mark_ready_to_exit();
         app.exit(CLEAN_EXIT_CODE);
         return;
-    }
+    };
+    let runtime = crate::account_host::current_runtime(app.app_handle());
     let app = app.clone();
     // Shutdown ends a shown pairing code; restore the standing cover before the window goes.
-    crate::commands::restore_pairing_code_capture(&app, &app.state::<DesktopState>());
+    crate::commands::restore_pairing_code_capture(&app, &state);
     crate::crash_capture::spawn_logged(async move {
         let outcome = finish_shutdown(
             &app.state::<QuitCoordinator>(),
             QUIT_SHUTDOWN_TIMEOUT,
-            app.state::<DesktopState>().shutdown_network(),
-            || app.state::<DesktopState>().flush_deadhand_activity(),
+            state.shutdown_network(),
+            || state.flush_deadhand_activity(),
         )
         .await;
-        let clean = app
-            .state::<DesktopState>()
-            .consume_shutdown_outcome(outcome);
+        if let Some(runtime) = runtime {
+            let still_running = runtime
+                .stop_tasks(tokio::time::Instant::now() + QUIT_SHUTDOWN_TIMEOUT)
+                .await;
+            if !still_running.is_empty() {
+                tracing::warn!(
+                    tasks = ?still_running,
+                    "account tasks were still running at the exit deadline"
+                );
+            }
+        }
+        let clean = state.consume_shutdown_outcome(outcome);
         app.exit(shutdown_exit_code(clean));
     });
 }

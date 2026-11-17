@@ -73,6 +73,105 @@ async fn committed_wake() -> Fixture {
 }
 
 #[tokio::test]
+async fn a_wake_grant_wakes_its_slot_into_the_existing_wake_row_path() {
+    let f = Fixture::with_push(30, true).await;
+    let registration = SealedPushRegistration {
+        version: WireVersion::new(),
+        gateway_key_id: PushGatewayKeyId([4; 8]),
+        hpke_enc: [5; 32],
+        ciphertext: BoundedBytes::new(vec![6; SEALED_PUSH_REGISTRATION_CIPHERTEXT_BYTES]).unwrap(),
+        ext: Default::default(),
+    };
+    let reply: PushWakeReply = call(
+        &f.session,
+        FrameKind::PUSH_SET,
+        72,
+        &PushSet {
+            decision_version: 1,
+            registration: Some(
+                BoundedBytes::new(encode_canonical_body(&registration).unwrap()).unwrap(),
+            ),
+            ext: Default::default(),
+        },
+    )
+    .await;
+    assert_eq!(reply.state, PushState::ACCEPTED);
+
+    let waker_seed = 203_u8;
+    let waker_endpoint = *iroh::SecretKey::from_bytes(&[waker_seed; 32])
+        .public()
+        .as_bytes();
+    let tag = [88; 32];
+    let grant_id = allocation_binding::grant_id(f.recovery.allocation(), &tag).unwrap();
+    let wake_grant = WakeGrant {
+        id: grant_id,
+        waker_endpoint,
+        revision: 1,
+        wakes_per_hour: 30,
+        not_after_ms: f.clock.wall_ms + 60_000,
+        state: GrantState::ACTIVE,
+        ext: Default::default(),
+    };
+    let grant_update = GrantUpdate {
+        kind: GrantKind::WAKE,
+        id: grant_id,
+        payload: BoundedBytes::new(encode_canonical_body(&wake_grant).unwrap()).unwrap(),
+        ext: AllocationBindingExtensions::new(tag),
+    };
+    let reply: GrantBatchReply = call(
+        &f.session,
+        FrameKind::GRANT_BATCH,
+        73,
+        &GrantBatch {
+            grants: BoundedVec::new(vec![CanonicalBytes::from_value(&grant_update).unwrap()])
+                .unwrap(),
+            ext: Default::default(),
+        },
+    )
+    .await;
+    assert_eq!(
+        reply.results.as_slice()[0].decode().unwrap().state,
+        hub_core::mailbox::inbox::GrantResultState::APPLIED
+    );
+
+    let service_endpoint = f
+        .service
+        .shared
+        .store()
+        .unwrap()
+        .config()
+        .endpoint_key
+        .into_bytes();
+    let waker = connect(&f.network, service_endpoint, waker_seed).await;
+    let reply: PushWakeReply = call(
+        &waker,
+        FrameKind::SPACE_WAKE,
+        74,
+        &SpaceWake {
+            entries: BoundedVec::new(vec![(grant_id, f.slots[0])]).unwrap(),
+            ext: Default::default(),
+        },
+    )
+    .await;
+    assert_eq!(reply.state, PushState::ACCEPTED);
+    let later = hub_mailbox_store::ClockSample {
+        wall_ms: f.clock.wall_ms + 3_001,
+        monotonic_ms: f.clock.monotonic_ms + 3_001,
+    };
+    let wakes = f
+        .service
+        .shared
+        .store()
+        .unwrap()
+        .take_wakes(later)
+        .unwrap()
+        .into_outcome();
+    assert_eq!(wakes.len(), 1);
+    assert_eq!(wakes[0].wake().class, PushWakeClass::MESSAGE);
+    f.close().await;
+}
+
+#[tokio::test]
 async fn committed_call_custody_precedes_the_existing_r5_gateway_batch() {
     let f = committed_wake().await;
     let sink = Recorder::default();

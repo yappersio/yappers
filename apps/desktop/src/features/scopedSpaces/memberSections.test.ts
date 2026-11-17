@@ -4,12 +4,13 @@ import type { ContactSnapshot } from "../../bridge/backend";
 import type { ScopedMemberPresence, ScopedSpacePresence } from "../../bridge/scopedPresenceBridge";
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
+import { EXPERIENCE_IDS } from "../../shared/theme/experiences";
+import { getThemePack } from "../../shared/theme/packRegistry";
 
 import {
   createMemberViewCache,
   filterMemberViews,
   lastSeenAgo,
-  MEMBER_METRICS,
   memberItemOffsets,
   memberItemSize,
   memberListItems,
@@ -490,7 +491,7 @@ describe("peersPending", () => {
 });
 
 describe("the list geometry", () => {
-  const sky = MEMBER_METRICS.sky;
+  const sky = getThemePack("sky").memberPanel.metrics;
   const sections = memberSections(memberViews(MEMBERS, PRESENCE, NAMING, ROLES), "presence", "en", ROLES);
 
   it("places headings and rows at the concept's fixed heights, with the gap above later headings", () => {
@@ -539,7 +540,8 @@ describe("the list geometry", () => {
       { ...PRESENCE, sharing: false },
       { sharing: true, members: everyone },
     ];
-    for (const look of Object.values(MEMBER_METRICS)) {
+    for (const experience of EXPERIENCE_IDS) {
+      const look = getThemePack(experience).memberPanel.metrics;
       for (const grouping of ["presence", "path"] as const) {
         for (const answer of answers) {
           const { items, offsets } = listOf(answer, grouping, look);

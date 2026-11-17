@@ -42,14 +42,18 @@ function ConnectedDmCallChip({
   const name = usePeerName(peerAccountId);
   const muted = useDmCallStore((state) => state.state.muted);
   const pending = useDmCallStore((state) => state.pending !== null);
+  const allow = useDmCallStore((state) => state.allow);
   const text = messages.shell.voiceChip;
   const mediaError = useDmCallStore((state) => state.state.mediaError);
-  const label = dmCallStateText(messages.calls, dmCallDisplay(stage, mediaError), name);
+  const label = allow === "microphone" ? messages.calls.allowMicrophone
+    : allow === "camera" ? messages.calls.allowCamera
+      : dmCallStateText(messages.calls, dmCallDisplay(stage, mediaError), name);
   return (
     <div
       data-scope="voice-chip"
       data-part="root"
       data-state={drawer.open ? "hidden" : undefined}
+      data-allow={allow ?? undefined}
       role="group"
       aria-label={messages.calls.panelLabel}
       inert={drawer.open || undefined}

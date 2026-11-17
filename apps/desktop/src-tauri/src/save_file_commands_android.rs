@@ -20,8 +20,7 @@ use crate::received_file_safety::{
     remove_mobile_import,
 };
 use crate::state::{
-    DesktopState, account_state_export::AccountExportCommandError as E,
-    account_state_import::BackupImportSource,
+    account_state_export::AccountExportCommandError as E, account_state_import::BackupImportSource,
 };
 
 fn staged(app: &AppHandle, name: &str) -> Result<PathBuf, SaveFileError> {
@@ -70,7 +69,7 @@ pub async fn export_account_backup(
     input: crate::state::account_state_export::AccountExportInput,
     root_password: Option<String>,
     app: AppHandle,
-    state: tauri::State<'_, DesktopState>,
+    state: crate::account_host::Active,
 ) -> Result<Option<SavedAccountBackup>, E> {
     let password = root_password.map(Zeroizing::new);
     let prepared = state.prepare_desktop_account_export(input).await?;
@@ -98,7 +97,7 @@ pub async fn import_account_backup(
     root_password: Option<String>,
     path: String,
     app: AppHandle,
-    state: tauri::State<'_, DesktopState>,
+    state: crate::account_host::Active,
 ) -> Result<Option<crate::state::account_state_import::BackupImportResponse>, E> {
     let file = opened(&app, &path)?;
     let password = root_password.map(Zeroizing::new);
@@ -111,7 +110,7 @@ pub async fn import_account_backup(
         Err(error) => Err(error),
     };
     remove_mobile_import(&file);
-    crate::commands::emit_revision(&app, state.revision());
+    crate::commands::emit_revision(&app, &state, state.revision());
     result.map(Some)
 }
 
@@ -119,7 +118,7 @@ pub async fn import_account_backup(
 #[tauri::command]
 pub async fn stage_restore_account_backup(
     app: AppHandle,
-    state: tauri::State<'_, DesktopState>,
+    state: crate::account_host::Active,
     account_id: String,
     path: String,
 ) -> Result<Option<crate::state::restore_backup_selection::RestoreBackupStageResponse>, E> {

@@ -8,6 +8,8 @@ import {
   formatShortCodeInput,
   isInlineCodeError,
   parseInviteInput,
+  shareCodeFromLink,
+  shareLinkFor,
   shortCodeCaret,
 } from "./shortCode";
 
@@ -82,6 +84,41 @@ describe("formatShortCodeInput: a code as it is typed", () => {
   });
 });
 
+describe("shareLinkFor: one link for every shared code", () => {
+  it("puts a short code and a long invite in the fragment exactly as they stand", () => {
+    expect(shareLinkFor("4XH2K-9MQ7R")).toBe("https://yapp.contact/#4XH2K-9MQ7R");
+    expect(shareLinkFor("hubfriend1:Abc_123")).toBe("https://yapp.contact/#hubfriend1:Abc_123");
+    expect(shareLinkFor("yapjoin1:Abc_123")).toBe("https://yapp.contact/#yapjoin1:Abc_123");
+  });
+
+  it("drops a lookup code's YAPPERS: prefix, leaving its 26-character body", () => {
+    expect(shareLinkFor("YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB4")).toBe(
+      "https://yapp.contact/#AAAQEAYEAUDAOCAJBIFQYDIOB4",
+    );
+  });
+});
+
+describe("shareCodeFromLink: the raw code a yapp.contact link carries", () => {
+  it("reads the fragment with or without a scheme, in any case", () => {
+    for (const text of [
+      "https://yapp.contact/#4XH2K-9MQ7R",
+      "http://yapp.contact/#4XH2K-9MQ7R",
+      "yapp.contact/#4XH2K-9MQ7R",
+      "HTTPS://YAPP.CONTACT/#4XH2K-9MQ7R",
+      " https://yapp.contact/#4XH2K-9MQ7R ",
+    ]) {
+      expect(shareCodeFromLink(text)).toBe("4XH2K-9MQ7R");
+    }
+  });
+
+  it("says an empty fragment is a link with no code, and refuses another host or a path", () => {
+    expect(shareCodeFromLink("https://yapp.contact/#")).toBe("");
+    expect(shareCodeFromLink("https://yappers.io/#4XH2K-9MQ7R")).toBeNull();
+    expect(shareCodeFromLink("https://yapp.contact/c/4XH2K-9MQ7R")).toBeNull();
+    expect(shareCodeFromLink("https://example.org/#4XH2K-9MQ7R")).toBeNull();
+  });
+});
+
 describe("parseInviteInput: what a submitted field holds", () => {
   it("tells a code from a long invite or a permanent code", () => {
     expect(parseInviteInput(" 4xh2k 9mq7r ")).toEqual({ kind: "code", code: "4XH2K-9MQ7R" });
@@ -91,19 +128,26 @@ describe("parseInviteInput: what a submitted field holds", () => {
 
   it("reads a lookup code in any case, spacing or link spelling, in its canonical form", () => {
     const code = "YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB4";
-    for (const text of [code, ` ${code.toLowerCase()} `, "YAPPERS: AAAQ EAYE AUDA OCAJ BIFQ YDIO B4", "https://yappers.io/#AAAQEAYEAUDAOCAJBIFQYDIOB4", "yappers.io/#aaaqeayeaudaocajbifqydiob4"]) {
+    for (const text of [code, ` ${code.toLowerCase()} `, "YAPPERS: AAAQ EAYE AUDA OCAJ BIFQ YDIO B4", "https://yapp.contact/#AAAQEAYEAUDAOCAJBIFQYDIOB4", "yapp.contact/#aaaqeayeaudaocajbifqydiob4", "https://yapp.contact/#YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB4"]) {
       expect(parseInviteInput(text)).toEqual({ kind: "code", code });
     }
   });
 
+  it("reads a short code or a long invite through its link, stripped to the raw code", () => {
+    expect(parseInviteInput("https://yapp.contact/#4xh2k-9mq7r")).toEqual({ kind: "code", code: "4XH2K-9MQ7R" });
+    expect(parseInviteInput("https://yapp.contact/#hubfriend1:Abc_123")).toEqual({ kind: "long", text: "hubfriend1:Abc_123" });
+    expect(parseInviteInput("yapp.contact/#yapjoin1:Abc_123")).toEqual({ kind: "long", text: "yapjoin1:Abc_123" });
+    expect(parseInviteInput("https://yapp.contact/#")).toEqual({ kind: "malformed" });
+  });
+
   it("refuses a cut, long or mistyped lookup code without a call", () => {
-    for (const text of ["YAPPERS:", "YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB", "YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB4A", "YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB1", "YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB5", "https://yappers.io/#abc"]) {
+    for (const text of ["YAPPERS:", "YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB", "YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB4A", "YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB1", "YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB5", "https://yapp.contact/#abc"]) {
       expect(parseInviteInput(text)).toEqual({ kind: "malformed" });
     }
     // The app's own open-intent scheme is no code.
     expect(parseInviteInput("yappers://spaces/join?link=yapjoin1%3AAbc").kind).toBe("long");
     // The code only ever rides in the fragment, never a path.
-    expect(parseInviteInput("https://yappers.io/c/AAAQEAYEAUDAOCAJBIFQYDIOB4").kind).toBe("long");
+    expect(parseInviteInput("https://yapp.contact/c/AAAQEAYEAUDAOCAJBIFQYDIOB4").kind).toBe("long");
   });
 
   it("refuses code-like text of another length as malformed, and knows an empty field", () => {

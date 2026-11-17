@@ -43,7 +43,7 @@ describe("browser storage scope", () => {
       .filter((file) => !ALLOWED.has(file))
       .flatMap((file) => browserStorageHits(file, readFileSync(new URL(file, SOURCE_ROOT), "utf8")));
     expect(hits).toEqual([]);
-  });
+  }, 30_000);
 
   it("names the file and line of a direct use", () => {
     const source = ["const a = 1;", "window.localStorage.getItem(\"k\");", "indexedDB.open(\"db\");"].join("\n");

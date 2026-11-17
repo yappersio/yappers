@@ -27,6 +27,13 @@ pub struct AccountRecoveryMaterial {
 }
 
 impl AccountRecoveryMaterial {
+    pub(crate) fn from_parts(capability: RecoveryCapability, topic_id: RecoveryTopicId) -> Self {
+        Self {
+            capability,
+            topic_id,
+        }
+    }
+
     #[must_use]
     pub fn capability(&self) -> RecoveryCapability {
         self.capability.clone()

@@ -16,8 +16,9 @@
 //! changed or removed (which makes the triggers available, or turns them
 //! off), and a successful password or biometric unlock.
 
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager};
 
+use crate::account_host::{AccountHost, Active};
 use crate::commands::CommandError;
 use crate::state::{DeadhandProofInput, DeadhandStatusResponse, DeadhandTick, DesktopState};
 
@@ -25,9 +26,7 @@ pub(crate) const DEADHAND_CHANGED_EVENT: &str = "deadhand-changed";
 const MAIN_WINDOW_LABEL: &str = "main";
 
 #[tauri::command]
-pub async fn deadhand_status(
-    state: State<'_, DesktopState>,
-) -> Result<DeadhandStatusResponse, CommandError> {
+pub async fn deadhand_status(state: Active) -> Result<DeadhandStatusResponse, CommandError> {
     // Code review P5 #5: on a runtime worker, never the UI thread; the store read hands the
     // worker's other tasks on.
     hub_app::run_store_work(|| state.deadhand_status()).map_err(Into::into)
@@ -39,10 +38,10 @@ pub async fn deadhand_set_panic(
     shortcut: Option<String>,
     proof: Option<DeadhandProofInput>,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DeadhandStatusResponse, CommandError> {
     let status = state.deadhand_set_panic(password, shortcut, proof).await?;
-    emit(&app, &status);
+    emit(&app, &state, &status);
     Ok(status)
 }
 
@@ -52,12 +51,12 @@ pub async fn deadhand_set_duress(
     duress_password: Option<String>,
     proof: Option<DeadhandProofInput>,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DeadhandStatusResponse, CommandError> {
     let status = state
         .deadhand_set_duress(password, duress_password, proof)
         .await?;
-    emit(&app, &status);
+    emit(&app, &state, &status);
     Ok(status)
 }
 
@@ -67,10 +66,10 @@ pub async fn deadhand_set_inactivity(
     days: Option<u16>,
     proof: Option<DeadhandProofInput>,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DeadhandStatusResponse, CommandError> {
     let status = state.deadhand_set_inactivity(password, days, proof).await?;
-    emit(&app, &status);
+    emit(&app, &state, &status);
     Ok(status)
 }
 
@@ -80,30 +79,66 @@ pub async fn deadhand_set_inactivity(
 pub async fn deadhand_panic(
     password: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<(), CommandError> {
     state.deadhand_confirm_panic(password).await?;
-    wipe_and_restart(&app, &state).await
+    wipe_and_restart(&app, &state, WipeScope::WholeDevice).await
 }
 
-/// Wipes this device and restarts the app (see the module doc): it answers
-/// only a refusal, when nothing was destroyed (the wipe's marker could not
-/// be written) or another wipe runs already. The window hides before anything
-/// else.
-pub(crate) async fn wipe_and_restart<T>(
+/// Which directories a wipe takes: the whole device (panic and duress) or only
+/// the account whose inactivity timer fired.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WipeScope {
+    WholeDevice,
+    ActiveSlot,
+}
+
+/// Wipes the scope and restarts, or for an inactivity wipe swaps to the next
+/// account. It answers only a refusal, when nothing was destroyed (the wipe's
+/// marker could not be written) or another wipe runs already. The window hides
+/// before anything else.
+pub(crate) async fn wipe_and_restart(
     app: &AppHandle,
     state: &DesktopState,
-) -> Result<T, CommandError> {
+    scope: WipeScope,
+) -> Result<(), CommandError> {
+    // The root marker is durable before anything is destroyed: if the process dies anywhere
+    // after the active slot's marker, the next start wipes every remaining slot. A marker that
+    // cannot be written is logged and the wipe goes on: it is a second safety net, never a
+    // reason to refuse a panic or duress wipe.
+    if scope == WipeScope::WholeDevice
+        && let Some(host) = app.try_state::<AccountHost>()
+    {
+        mark_whole_device_wipe_best_effort(&host);
+    }
     #[cfg(target_os = "ios")]
     let biometric_alias = crate::ios_biometric::alias(state).ok();
+    let active_slot = app
+        .try_state::<crate::account_host::AccountHost>()
+        .and_then(|host| host.current_slot());
+    // An inactivity wipe with another slot only swaps; the window and the shared
+    // WebView profile stay, and the reloaded page opens the next account.
+    let next_slot = if scope == WipeScope::ActiveSlot {
+        active_slot.as_ref().and_then(|active| {
+            app.try_state::<crate::account_host::AccountHost>()
+                .and_then(|host| host.next_slot_after(active))
+        })
+    } else {
+        None
+    };
+    let restarts = wipe_restarts(scope, next_slot.is_some());
     let window = app.get_webview_window(MAIN_WINDOW_LABEL);
     let was_visible = window
         .as_ref()
         .is_some_and(|window| window.is_visible().unwrap_or(false));
-    if let Some(window) = &window {
+    if restarts && let Some(window) = &window {
         let _ = window.hide();
     }
     if let Err(error) = state.deadhand_wipe().await {
+        if scope == WipeScope::WholeDevice {
+            let host = app.try_state::<AccountHost>();
+            clear_wipe_marker_after_failure(host.as_deref(), state.deadhand_wiping());
+        }
         restore_wipe_window(was_visible, state.deadhand_wiping(), || {
             if let Some(window) = &window {
                 crate::window_lifecycle::mark_main_window_shown(app);
@@ -112,39 +147,88 @@ pub(crate) async fn wipe_and_restart<T>(
         });
         return Err(error.into());
     }
-    if let Some(window) = &window {
+    // The active slot's marker and keys are gone: take every other slot now, before the
+    // browsing-data clear and the native push teardown add seconds to the window. The wipe
+    // clears the root marker only once nothing unmarked survives; otherwise it stays for the
+    // next start.
+    if scope == WipeScope::WholeDevice
+        && let Some(active) = active_slot.as_ref()
+        && let Some(host) = app.try_state::<AccountHost>()
+    {
+        let _ = host.wipe_whole_device_slots(active).await;
+    }
+    if restarts && let Some(window) = &window {
         let _ = window.clear_all_browsing_data();
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    crate::received_file_safety::wipe_mobile_caches(app);
+    let keep_push = match scope {
+        WipeScope::WholeDevice => false,
+        WipeScope::ActiveSlot => active_slot.as_ref().is_some_and(|slot| {
+            app.try_state::<crate::account_host::AccountHost>()
+                .is_some_and(|host| host.another_slot_has_push(slot))
+        }),
+    };
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    disable_native_push(app).await;
+    crate::received_file_safety::wipe_mobile_caches(app);
+    // The native "push is on" flag and the device token go only when no slot
+    // still has push on.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    if !keep_push {
+        crate::push_commands::disable_native_push(app).await;
+    }
     #[cfg(target_os = "ios")]
     if let Some(alias) = biometric_alias {
         crate::ios_biometric::delete(alias);
+    }
+    if let (Some(active), Some(next)) = (active_slot.as_ref(), next_slot) {
+        let active = active.clone();
+        // Swap on a task of its own: the old runtime's timer task (this one) is
+        // aborted by the swap, and the removal must outlive it.
+        let app = app.clone();
+        let swap = tauri::async_runtime::spawn(async move {
+            let host = app.state::<crate::account_host::AccountHost>();
+            if let Err(error) = host.swap_to(&app, next, true).await {
+                tracing::warn!(
+                    ?error,
+                    "the swap after an inactivity wipe failed; restarting"
+                );
+                crate::restart_app(&app).await;
+                return;
+            }
+            let _ = host.remove_inactive_slot(&active).await;
+        });
+        let _ = swap.await;
+        return Ok(());
     }
     crate::restart_app(app).await;
     std::future::pending().await
 }
 
-/// M9: a wiped device stops receiving pushes at once. The OS registration is dropped (iOS
-/// unregisters and clears `yappers.nativePushRegistered`; Android turns delivery off and deletes
-/// the FCM token), and on Android the `hub-fcm` prefs and cold notices go too. Bounded: a stuck
-/// native side never holds the restart.
-#[cfg(any(target_os = "android", target_os = "ios"))]
-async fn disable_native_push(app: &AppHandle) {
-    const NATIVE_PUSH_WIPE: std::time::Duration = std::time::Duration::from_secs(5);
-    if let Some(adapter) = app.try_state::<crate::push_commands::NativePushAdapter>() {
-        let provider = std::sync::Arc::clone(&adapter.0);
-        if !matches!(
-            tokio::time::timeout(NATIVE_PUSH_WIPE, provider.disable()).await,
-            Ok(Ok(()))
-        ) {
-            tracing::warn!("deadhand: native push could not be turned off");
-        }
+/// Whether a wipe restarts the process: only leaving the last slot does. An inactivity wipe
+/// with another slot swaps in place and keeps the window and the shared WebView profile.
+const fn wipe_restarts(scope: WipeScope, has_next_slot: bool) -> bool {
+    !matches!(scope, WipeScope::ActiveSlot) || !has_next_slot
+}
+
+/// Writes the whole-device wipe's root marker; a failure is logged and never refuses the wipe.
+fn mark_whole_device_wipe_best_effort(host: &AccountHost) {
+    if let Err(error) = host.mark_whole_device_wipe() {
+        tracing::warn!(
+            ?error,
+            "the whole-device wipe marker could not be written; the wipe goes on"
+        );
     }
-    #[cfg(target_os = "android")]
-    crate::android_push::forget_native().await;
+}
+
+/// Clears the root marker after a failed wipe only when no other wipe owns this process: the
+/// other wipe wrote the marker, and removing it would undo that wipe's crash safety.
+fn clear_wipe_marker_after_failure(host: Option<&AccountHost>, wiping: bool) {
+    if wiping {
+        return;
+    }
+    if let Some(host) = host {
+        let _ = host.clear_whole_device_wipe();
+    }
 }
 
 // A failed retry must preserve a tray-hidden window, and another wipe owns hiding it.
@@ -157,18 +241,21 @@ fn restore_wipe_window(was_visible: bool, wiping: bool, show: impl FnOnce()) {
 /// Sends the current status as `deadhand-changed`, for a change made outside
 /// these commands (the app password set, changed or removed).
 pub(crate) fn emit_deadhand_status(app: &AppHandle) {
-    if let Some(state) = app.try_state::<DesktopState>()
+    if let Some(state) = crate::account_host::current(app.app_handle())
         && let Ok(status) = state.deadhand_status()
     {
-        emit(app, &status);
+        emit(app, &state, &status);
     }
 }
 
 /// After the desktop state is managed: clears the webview's own storage (and on mobile the
 /// file caches outside the data folder) once more when this start finished a wipe (a clear the
 /// wiped process asked for may not have landed), and starts the running inactivity timer.
-pub(crate) fn install(app: &AppHandle) {
-    let state = app.state::<DesktopState>();
+pub(crate) fn install(
+    app: &AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) {
+    let state = std::sync::Arc::clone(runtime.state());
     if state.deadhand_wiped_at_start()
         && let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL)
     {
@@ -179,15 +266,14 @@ pub(crate) fn install(app: &AppHandle) {
         crate::received_file_safety::wipe_mobile_caches(app);
     }
     let app = app.clone();
-    crate::crash_capture::spawn_logged(async move {
+    runtime.spawn("deadhand-timer", async move {
         // Code review P5 #7: it sleeps until its next deadline, or until its settings, the
         // password or the lock change; with the timer off it only waits for a change.
         loop {
-            let state = app.state::<DesktopState>();
             if inactivity_timer_step(
                 &state,
                 state.deadhand_tick_now(),
-                wipe_and_restart::<()>(&app, &state),
+                wipe_and_restart(&app, &state, WipeScope::ActiveSlot),
             )
             .await
             {
@@ -232,14 +318,74 @@ pub(crate) async fn inactivity_timer_step(
     false
 }
 
-fn emit(app: &AppHandle, status: &DeadhandStatusResponse) {
-    let _ = app.emit(DEADHAND_CHANGED_EVENT, status);
+fn emit(app: &AppHandle, state: &crate::state::DesktopState, status: &DeadhandStatusResponse) {
+    crate::account_events::emit_account(
+        app,
+        state.event_session_id(),
+        DEADHAND_CHANGED_EVENT,
+        status,
+    );
 }
 
 #[cfg(test)]
 mod visibility_tests {
-    use super::restore_wipe_window;
+    use super::{
+        WipeScope, clear_wipe_marker_after_failure, mark_whole_device_wipe_best_effort,
+        restore_wipe_window, wipe_restarts,
+    };
+    use crate::account_host::{AccountHost, WHOLE_DEVICE_WIPE_FILE};
+    use crate::account_slots::SlotId;
     use std::cell::Cell;
+
+    fn slot(host: &AccountHost, index: usize) -> SlotId {
+        SlotId::parse(&host.entries().unwrap()[index].slot).unwrap()
+    }
+
+    #[test]
+    fn an_inactivity_wipe_swaps_in_place_while_a_last_slot_restarts() {
+        assert!(!wipe_restarts(WipeScope::ActiveSlot, true));
+        assert!(wipe_restarts(WipeScope::ActiveSlot, false));
+        assert!(wipe_restarts(WipeScope::WholeDevice, true));
+        assert!(wipe_restarts(WipeScope::WholeDevice, false));
+    }
+
+    #[test]
+    fn a_root_marker_that_cannot_be_written_does_not_stop_the_wipe() {
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::open(root.path(), 0);
+        let active = slot(&host, 0);
+        let other = host.create_slot_for_test(0);
+        host.set_active_for_test(&active, 0);
+        let other_dir = host.slot_dir(&other).unwrap();
+        std::fs::write(
+            host.slot_dir(&active).unwrap().join("deadhand.wipe"),
+            b"HUBWIPE1",
+        )
+        .unwrap();
+        std::fs::write(other_dir.join("kept"), b"other").unwrap();
+        // A directory where the marker file belongs makes `mark_whole_device_wipe` fail.
+        std::fs::create_dir(root.path().join(WHOLE_DEVICE_WIPE_FILE)).unwrap();
+
+        mark_whole_device_wipe_best_effort(&host);
+
+        // The wipe still runs; remove the broken marker path first so a finished wipe can clear it.
+        std::fs::remove_dir(root.path().join(WHOLE_DEVICE_WIPE_FILE)).unwrap();
+        tauri::async_runtime::block_on(host.wipe_whole_device_slots(&active)).unwrap();
+        assert!(!other_dir.exists());
+    }
+
+    #[test]
+    fn a_failed_wipe_keeps_the_marker_another_wipe_wrote() {
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::open(root.path(), 0);
+        host.mark_whole_device_wipe().unwrap();
+
+        clear_wipe_marker_after_failure(Some(&host), true);
+        assert!(root.path().join(WHOLE_DEVICE_WIPE_FILE).exists());
+
+        clear_wipe_marker_after_failure(Some(&host), false);
+        assert!(!root.path().join(WHOLE_DEVICE_WIPE_FILE).exists());
+    }
 
     #[test]
     fn repeated_failed_wipes_preserve_the_windows_prior_visibility() {

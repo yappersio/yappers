@@ -4630,7 +4630,6 @@ async fn forged_authority_response_closes_protocol_and_persists_nothing() {
 /// again -- and once room frees, the same answer is received and kept.
 #[tokio::test]
 async fn a_relayed_authority_without_budget_room_is_asked_again_later() {
-    const MIB: u64 = 1_024 * 1_024;
     let author = TestAccount::create("budget-relay-author").await;
     let c = TestAccount::create("budget-relay-c").await;
     let room_id = RoomId::from_bytes([56; 32]);
@@ -4651,21 +4650,25 @@ async fn a_relayed_authority_without_budget_room_is_asked_again_later() {
     let nonce = RoomScopedAuthorityRequestNonce::from_bytes([82; 32]);
     let budget = c.app.scoped_room_runtime.authority_reception();
     // The whole budget held elsewhere, small lane included.
-    let fillers = (0..=17_u8)
+    // Small closures from as many peers as the budget holds, so it stays full whatever its
+    // size, lanes or per-peer share.
+    let fillers = (0..super::authority_budget::AUTHORITY_RECEPTION_BUDGET_BYTES
+        / super::authority_budget::AUTHORITY_SMALL_CLOSURE_BYTES)
         .map(|index| {
-            let bytes = match index {
-                0 => 64 * MIB,
-                1 => 16 * MIB,
-                _ => MIB,
-            };
+            let mut peer = [0xf0_u8; 32];
+            peer[..8].copy_from_slice(&index.to_be_bytes());
             budget
                 .try_reserve(
-                    hub_core::ids::IrohEndpointId::from_bytes([index; 32]),
-                    bytes,
+                    hub_core::ids::IrohEndpointId::from_bytes(peer),
+                    super::authority_budget::AUTHORITY_SMALL_CLOSURE_BYTES,
                 )
                 .expect("an empty budget takes it")
         })
         .collect::<Vec<_>>();
+    assert_eq!(
+        budget.held(),
+        super::authority_budget::AUTHORITY_RECEPTION_BUDGET_BYTES
+    );
 
     let mut relay = sync::AuthorityRelayState::default();
     relay
@@ -4915,6 +4918,12 @@ async fn delivered_waits_for_the_receivers_flush_and_a_crash_before_it_resyncs()
     let owner = TestAccount::create("sp4-owner-1").await;
     let member = TestAccount::create("sp4-member-1").await;
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
+    // Delivery, not a join window (G4): hold the channel whole.
+    member
+        .app
+        .scoped_rooms()
+        .set_device_history_window(room_id, hub_store::RoomScopedHistoryChoice::All, 1_100)
+        .unwrap();
     let parked: hub_store::RelayedFlushWaker = Arc::new(|| {});
     member
         .app
@@ -5010,6 +5019,12 @@ async fn a_store_reopen_drops_the_evidence_for_what_it_lost_and_resyncs() {
     let owner = TestAccount::create("sw16-owner-1").await;
     let member = TestAccount::create("sw16-member-1").await;
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
+    // Delivery, not a join window (G4): hold the channel whole.
+    member
+        .app
+        .scoped_rooms()
+        .set_device_history_window(room_id, hub_store::RoomScopedHistoryChoice::All, 1_100)
+        .unwrap();
     let parked: hub_store::RelayedFlushWaker = Arc::new(|| {});
     member
         .app

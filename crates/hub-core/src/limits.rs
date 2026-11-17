@@ -933,16 +933,25 @@ const _: () = assert!(
     ROOM_SCOPED_SESSION_OPS_PUSH_EXTENSION_BYTES <= ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES,
     "an OpsPush's region must fit a frame's region cap"
 );
+/// P-RANGED-HISTORY D3 (2026-11-16, W5): a `HistoryPage` names at most this
+/// many seeds (its `floors`), one per run. A page of short segments covers a
+/// 30-day window of a busy Space in about half the round trips eight seeds
+/// did; a `BoundedVec` bound cannot grow after the freeze.
+pub const ROOM_SCOPED_SESSION_HISTORY_PAGE_FLOORS: usize = 32;
+/// One such floor as the page bound counts it: chain ref (32), position
+/// (10, the sequence and operation with framing slack, as the bound always
+/// counted it) and operation id (32): 74 bytes, W5's +24 x 74.
+pub const ROOM_SCOPED_SESSION_HISTORY_FLOOR_BYTES: usize = 32 + 10 + 32;
 /// `RoomScopedFrameKind` ceiling: `OpsPush` dominates every other variant
 /// (`Heads`, `WantOps`, `Objects`, `JoinRequest`, `JoinAccepted`, `Close`,
 /// `AuthorityPage`, whose own ceilings are all far smaller), plus slack for
 /// the manual tag/padding framing shared by every variant.
 /// RH1's final page includes full operation/object bounds, its own
-/// region, and eight (chain,seq,operation) floors. No payload cap is guessed.
+/// region, and the page's seeds (W5: 32). No payload cap is guessed.
 pub const ROOM_SCOPED_SESSION_HISTORY_PAGE_BYTES: usize = ROOM_SCOPED_SESSION_OPS_PUSH_OPS_BYTES
     + ROOM_SCOPED_SESSION_OBJECTS_BATCH_BYTES
     + ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES
-    + ROOM_SCOPED_SESSION_NOT_HELD_CHAINS * (32 + 10 + 32)
+    + ROOM_SCOPED_SESSION_HISTORY_PAGE_FLOORS * ROOM_SCOPED_SESSION_HISTORY_FLOOR_BYTES
     + 128;
 pub const ROOM_SCOPED_SESSION_FRAME_KIND_BYTES: usize =
     (if ROOM_SCOPED_SESSION_OPS_PUSH_BYTES > ROOM_SCOPED_SESSION_HISTORY_PAGE_BYTES {
@@ -1376,27 +1385,31 @@ const _: () = assert!(
     "every topic pull frame must fit the scoped session frame budget"
 );
 
-/// Plan milestone M12 (ADR 0055 owner decisions 19 and 48): exact maximum
-/// canonical `VoiceLinkHello`: V1 byte + 32-byte room, channel, account and
-/// device ids + five-byte device generation + 32-byte manifest id + 32-byte
-/// signing key + 16-byte join id + 32-byte nonce + two ten-byte times = 266.
+/// Plan milestone M12 (ADR 0055 owner decisions 19 and 48): maximum canonical
+/// `VoiceLinkHello` core: V1 byte + 32-byte room, channel, account and device
+/// ids + five-byte device generation + 32-byte manifest id + 32-byte signing
+/// key + 16-byte join id + 32-byte nonce + two ten-byte times = 266, plus the
+/// 1,024-byte frame extension region.
 pub const VOICE_LINK_HELLO_BYTES: usize =
     1 + 4 * 32 + 5 + 32 + 32 + 16 + 32 + 10 + 10 + crate::limits::FRAME_EXTENSION_BYTES;
-/// Exact maximum canonical `VoiceLinkTranscript`: V1 byte + two hellos = 533.
+/// Maximum canonical `VoiceLinkTranscript`: V1 byte + two hellos, each with
+/// its own extension region.
 pub const VOICE_LINK_TRANSCRIPT_BYTES: usize = 1 + 2 * VOICE_LINK_HELLO_BYTES;
-/// Exact maximum canonical `VoiceLinkProofUnsigned`: V1 byte + role byte +
-/// 32-byte transcript digest + 32-byte exporter binding = 66.
+/// Maximum canonical `VoiceLinkProofUnsigned` core: V1 byte + role byte +
+/// 32-byte transcript digest + 32-byte exporter binding = 66, plus the
+/// 1,024-byte frame extension region.
 pub const VOICE_LINK_PROOF_UNSIGNED_BYTES: usize =
     1 + 1 + 32 + 32 + crate::limits::FRAME_EXTENSION_BYTES;
-/// Exact maximum canonical `SignedVoiceLinkProof`: V1 byte + unsigned proof +
-/// 64-byte device signature = 131.
+/// Maximum canonical `SignedVoiceLinkProof`: V1 byte + unsigned proof (with
+/// its extension region) + 64-byte device signature.
 pub const VOICE_LINK_PROOF_BYTES: usize = 1 + VOICE_LINK_PROOF_UNSIGNED_BYTES + 64 + 1;
-/// Exact canonical `VoiceLinkReady`: V1 byte + 32-byte transcript digest = 33.
+/// Maximum canonical `VoiceLinkReady` core: V1 byte + 32-byte transcript
+/// digest = 33, plus the 1,024-byte frame extension region.
 pub const VOICE_LINK_READY_BYTES: usize = 1 + 32 + crate::limits::FRAME_EXTENSION_BYTES;
 /// Exact maximum canonical `VoiceLinkFrame`: V1 byte + tag byte + the largest
-/// kind's body, a stream control carrying one maximal signed media key grant
-/// ([`STREAM_CONTROL_BYTES`]) = 435. A bare media key grant takes 432 bytes, a
-/// receiver report at most 45, a heartbeat 10 and a close 9.
+/// kind's body, a stream control carrying a maximal stream info = 1,085. A
+/// video key carrying one maximal signed media key grant
+/// (`MEDIA_KEY_GRANT_SIGNED_BYTES`, 689) is smaller.
 pub const VOICE_LINK_FRAME_BYTES: usize = 1 + 1 + STREAM_CONTROL_BYTES;
 /// P-VOICE-FORWARDERS: the extension region cap of a voice link frame. A
 /// forward attachment's core (tag byte and ten-byte generation) beside it
@@ -1425,24 +1438,32 @@ pub const VOICE_LINK_HEARTBEAT_INTERVAL_MS: u64 = 5_000;
 pub const VOICE_LINK_HEARTBEAT_TIMEOUT_MS: u64 = 3 * VOICE_LINK_HEARTBEAT_INTERVAL_MS;
 
 /// T13 (`docs/design/screen-share.md`): exact maximum canonical
-/// `StreamControl`: tag byte + the largest kind's body, one maximal signed
-/// media key grant = 433.
-pub const STREAM_CONTROL_BYTES: usize = 1 + MEDIA_KEY_GRANT_SIGNED_BYTES;
+/// `StreamControl`: tag byte + track byte + the largest kind's body, a stream
+/// info = 1 + 1 + 1,081 = 1,083. Its core is the generation's ten-byte varint,
+/// the sound byte, a one-byte encoding count and three maximal `EncodingInfo`s
+/// of 271 bytes each = 813; its own extension region is 256. A maximal
+/// `EncodingInfo` is its 15-byte core (id, a three-byte codec, width, height,
+/// fps, a three-byte bitrate and temporal layers) plus a 256-byte extension
+/// region.
+pub const STREAM_CONTROL_BYTES: usize = 1 + 1 + 10 + 1 + 1 + 3 * 271 + SMALL_EXTENSION_BYTES;
 /// T13: the most ciphertext one video frame carries on its stream, 2 MiB. A
 /// bigger frame is dropped and forces a keyframe.
 pub const VIDEO_FRAME_MAX_BYTES: usize = 2 * 1024 * 1024;
 /// T13: the fixed header before a video frame's ciphertext on its stream:
-/// four magic bytes, two-byte version and codec, the flags byte, eight-byte
-/// share generation, four-byte key epoch, eight-byte sequence and capture
-/// time, and the four-byte ciphertext length = 41.
-pub const VIDEO_FRAME_HEADER_BYTES: usize = 4 + 2 + 2 + 1 + 8 + 4 + 8 + 8 + 4;
+/// four magic bytes, two-byte version and codec, the flags byte, the track
+/// and encoding bytes, eight-byte share generation, four-byte key epoch,
+/// eight-byte sequence and capture time, and the four-byte ciphertext length
+/// = 43.
+pub const VIDEO_FRAME_HEADER_BYTES: usize = 4 + 2 + 2 + 1 + 1 + 1 + 8 + 4 + 8 + 8 + 4;
 /// T13: the most bytes of one canonical `VideoFrameOrigin`: V1 byte + 32-byte
-/// room, channel and sharer device ids + three ten-byte integers + the flags
-/// byte + a three-byte codec + the 32-byte payload digest = 163.
+/// room, channel and sharer device ids + five ten-byte integers (generation,
+/// sequence, dependency, capture time and Unix capture time) + the track,
+/// encoding and temporal bytes + the flags byte + a three-byte codec + the
+/// 32-byte payload digest = 186, then the small extension region = 442.
 pub const VIDEO_FRAME_ORIGIN_BYTES: usize =
-    1 + 3 * 32 + 3 * 10 + 1 + 3 + 32 + crate::limits::SMALL_EXTENSION_BYTES;
+    1 + 3 * 32 + 5 * 10 + 3 + 1 + 3 + 32 + SMALL_EXTENSION_BYTES;
 /// T13: what a sealed video frame adds to its payload: the origin's two-byte
-/// length, the origin, the sharer's 64-byte signature and the AEAD tag = 245.
+/// length, the origin, the sharer's 64-byte signature and the AEAD tag = 524.
 pub const VIDEO_FRAME_ENVELOPE_BYTES: usize =
     2 + VIDEO_FRAME_ORIGIN_BYTES + 64 + PAYLOAD_AEAD_TAG_BYTES;
 /// T13: the most bytes of one encoded video frame's payload.

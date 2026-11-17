@@ -3,6 +3,7 @@ import { KeyRound, Laptop, ShieldAlert, ShieldOff } from "lucide-react";
 import { useState } from "react";
 
 import { removeDevices } from "../../bridge/backend";
+import { useRootPassword } from "../lock/useRootPassword";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import { formatDateTime } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -56,6 +57,7 @@ export function DeviceInspector({
   const { messages, localeTag } = useI18n();
   const text = messages.devices;
   const confirm = useConfirm();
+  const password = useRootPassword(projection.accountId);
   const openModal = useUtilityStore((state) => state.openModal);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [retryingRemoval, setRetryingRemoval] = useState(false);
@@ -67,9 +69,12 @@ export function DeviceInspector({
     if (device === null || device.removal !== "failed") return;
     setRetryingRemoval(true);
     try {
-      const result = await removeDevices([
-        { deviceId: device.deviceId, deviceGeneration: device.deviceGeneration },
-      ]);
+      const secret = await password.request();
+      if (secret === null) return;
+      const result = await removeDevices(
+        [{ deviceId: device.deviceId, deviceGeneration: device.deviceGeneration }],
+        secret === "" ? undefined : secret,
+      );
       if (result.snapshot !== null) canonicalStore.getState().acceptSnapshot(result.snapshot);
       if (result.removed > 0) toast.show({ tone: "positive", title: text.restore.removed(result.removed) });
       if (result.incomplete) toast.show({ tone: "warning", title: text.restore.removeIncomplete });
@@ -85,6 +90,8 @@ export function DeviceInspector({
   }
 
   async function revoke() {
+    const secret = await password.request();
+    if (secret === null) return;
     const pending = device?.status === "pending";
     // Only an active device can have sent messages worth cleaning up.
     const cleanup: DeviceCleanupChoice | undefined =
@@ -97,6 +104,7 @@ export function DeviceInspector({
       pending,
       cleanup,
       onSnapshot: (snapshot) => canonicalStore.getState().acceptSnapshot(snapshot),
+      rootPassword: secret === "" ? undefined : secret,
     });
     const answer = await confirm(
       cleanup === undefined
@@ -118,6 +126,7 @@ export function DeviceInspector({
   }
 
   return (
+    <>
     <SheetPanel data-device-target={deviceTargetKey(target)} data-request-generation={sessionId}>
       <header className="device-inspector-header">
         <span className="device-inspector-icon" aria-hidden="true">
@@ -265,6 +274,8 @@ export function DeviceInspector({
         </>
       )}
     </SheetPanel>
+    {password.prompt}
+    </>
   );
 }
 

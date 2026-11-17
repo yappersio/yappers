@@ -140,6 +140,46 @@ impl RelationshipRepository<'_> {
             reductions,
             Some(peer_update),
             admission,
+            true,
+        )?;
+        Ok(SyncedRelationshipCommit {
+            document,
+            peer_state: peer_state.ok_or(RelationshipStoreError::Corrupt(
+                "synced relationship commit omitted peer state",
+            ))?,
+            document_changed,
+        })
+    }
+
+    /// Test-support fixture building: [`Self::commit_synced_document`] without the growth-rate
+    /// gate, so a fixture can hold thousands of real signed relationship records. Every record,
+    /// reduction, authority and CAS check still runs.
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn commit_synced_document_for_fixture(
+        &self,
+        descriptor: &RelationshipDocumentDescriptor,
+        expected_revision: Option<u64>,
+        expected_authority: &PeerCommitAuthority,
+        expected_peer_frontier: Option<&PeerGovernanceFrontier>,
+        expected_reservation: Option<&AccountViewRelationshipReservation>,
+        expected_usage: &(Vec<u8>, Vec<u8>),
+        candidate: &mut RelationshipDocument,
+        reductions: &[RelationshipLaneReduction],
+        peer_update: &PeerSyncStateUpdate,
+    ) -> Result<SyncedRelationshipCommit, RelationshipStoreError> {
+        let (document, peer_state, document_changed) = self.commit_document(
+            descriptor,
+            expected_revision,
+            expected_authority,
+            expected_peer_frontier,
+            expected_reservation,
+            expected_usage,
+            candidate,
+            reductions,
+            Some(peer_update),
+            None,
+            false,
         )?;
         Ok(SyncedRelationshipCommit {
             document,
@@ -176,6 +216,7 @@ impl RelationshipRepository<'_> {
             reductions,
             None,
             Some(admission),
+            true,
         )
         .map(|(document, _, _)| document)
     }
@@ -193,6 +234,7 @@ impl RelationshipRepository<'_> {
         reductions: &[RelationshipLaneReduction],
         peer_update: Option<&PeerSyncStateUpdate>,
         admission: Option<&super::PreparedRelationshipGrowthAdmission>,
+        enforce_growth: bool,
     ) -> Result<
         (
             RelationshipDocumentSnapshot,
@@ -345,12 +387,21 @@ impl RelationshipRepository<'_> {
             return Ok((document, peer_state, false));
         }
         for reduction in reductions {
-            append_verified_lane_in_write(
-                &write,
-                descriptor.account_id(),
-                reduction,
-                checked_admission.as_ref(),
-            )?;
+            if enforce_growth {
+                append_verified_lane_in_write(
+                    &write,
+                    descriptor.account_id(),
+                    reduction,
+                    checked_admission.as_ref(),
+                )?;
+            } else {
+                #[cfg(any(test, feature = "test-support"))]
+                super::repository::append_verified_lane_in_write_for_fixture(
+                    &write,
+                    descriptor.account_id(),
+                    reduction,
+                )?;
+            }
         }
         super::request_nodes::apply_delta(
             &write,

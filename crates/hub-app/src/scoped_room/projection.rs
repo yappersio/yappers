@@ -170,7 +170,7 @@ use hub_room::{
 
 use super::{
     ScopedRoomError, ScopedRoomUseCases, authoring, blocks, delivery::ScopedDeliveryWatermarks,
-    derived, governance, index, member_profiles, text_refs::ScopedTextReference,
+    derived, epoch_rotation, governance, index, member_profiles, text_refs::ScopedTextReference,
     word_filter::ScopedMessageReview,
 };
 
@@ -489,6 +489,12 @@ pub struct ScopedChannelSummary {
     /// exactly the `(order_key, id)` total order
     /// `hub_core::fractional_index`'s module doc requires.
     pub order_key: OrderKey,
+    /// SEC-1: whether a non-manager should be told that a removed member may
+    /// still read new messages here. True only while the local account lacks
+    /// `manage_channels`, the channel's epoch is exposed, and this device
+    /// first saw that exposure more than ten minutes ago
+    /// ([`epoch_rotation::removed_member_may_read`]). Sends are not held.
+    pub removed_member_may_read: bool,
 }
 
 /// One participant of a voice channel (plan slice V4, ADR 0055 owner
@@ -970,6 +976,21 @@ pub struct ScopedMessageView {
     /// reads each under its current name, or neutrally where this reader may
     /// not know it (`super::text_refs`). Empty for content without text.
     pub references: Vec<ScopedTextReference>,
+}
+
+/// One message's typed Space-wake targets (#170), resolved before the due
+/// pass chooses registrations.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SpaceWakeMessageFacts {
+    pub author: AccountId,
+    /// `@person` references, in message order.
+    pub member_refs: Vec<AccountId>,
+    /// `@role` references, in message order.
+    pub role_refs: Vec<RoomOperationId>,
+    pub reply_author: Option<AccountId>,
+    pub deleted: bool,
+    pub held_for_review: bool,
+    pub newcomer: bool,
 }
 
 /// The message a reply answers (test round 1, T20): the target's create
@@ -1459,6 +1480,9 @@ impl ScopedRoomUseCases {
             unread_count,
             category_id,
             order_key,
+            removed_member_may_read: epoch_rotation::removed_member_may_read(
+                &self.app, state, channel_id,
+            ),
         }))
     }
 
@@ -1470,6 +1494,23 @@ impl ScopedRoomUseCases {
     /// [`ScopedRoomError::NoChannelAccess`] otherwise, and for a deleted
     /// channel or Space (ADR 0055 plan slice S41c); a text channel has
     /// nobody in it.
+    /// How many distinct people are in this device's live voice channel, by
+    /// account: a count only, never a name or a member row.
+    #[must_use]
+    pub fn local_voice_people(&self) -> Option<u32> {
+        let (room_id, channel_id) = self.local_voice_channel()?;
+        let participants = self
+            .app
+            .scoped_room_runtime
+            .voice_presence()
+            .participants(room_id, channel_id);
+        let accounts: BTreeSet<_> = participants
+            .iter()
+            .map(|participant| participant.account_id)
+            .collect();
+        Some(u32::try_from(accounts.len()).unwrap_or(u32::MAX))
+    }
+
     pub fn voice_participants(
         &self,
         room_id: RoomId,
@@ -1478,12 +1519,9 @@ impl ScopedRoomUseCases {
         let local_account_id = self.local_account_id()?;
         let state = governance::state(&self.app, room_id)?;
         if state.channel_access(local_account_id, channel_id).is_none() {
-            return Err(ScopedRoomError::NoChannelAccess {
-                room_id,
-                channel_id,
-                account_id: local_account_id,
-            }
-            .into());
+            return Err(self
+                .channel_refusal(&state, room_id, channel_id, local_account_id)
+                .into());
         }
         super::channel_settings::require_live_channel(&state, channel_id)?;
         let participants = self
@@ -2209,25 +2247,45 @@ impl ScopedRoomUseCases {
             .channel_lane_basis(channel_id, local_account_id)
             .is_none()
         {
-            return Err(ScopedRoomError::NoChannelAccess {
-                room_id,
-                channel_id,
-                account_id: local_account_id,
-            }
-            .into());
+            return Err(self
+                .channel_refusal(&state, room_id, channel_id, local_account_id)
+                .into());
         }
         super::channel_settings::require_live_channel(&state, channel_id)?;
         // `channel_lane_basis` just confirmed access, so a history always
         // resolves too (`GovernanceState::channel_history`'s own contract).
-        let history = state.channel_history(local_account_id, channel_id).ok_or(
+        let history = state
+            .channel_history(local_account_id, channel_id)
+            .ok_or_else(|| self.channel_refusal(&state, room_id, channel_id, local_account_id))?;
+        index::ensure_index_ready(&self.app, room_id)?;
+        Ok((local_account_id, state, history))
+    }
+
+    /// SPC-02: the refusal a channel read gives when `channel_id` has no basis for `account_id`.
+    /// A member whose device has not completed its first opening exchange in `room_id` since
+    /// this process started may still be waiting for the channel's scope and the member's own
+    /// grant, so the channel may arrive: that is [`ScopedRoomError::ChannelCatchingUp`], not a
+    /// denial. Once one exchange completed in the room, or for a non-member, the refusal is
+    /// [`ScopedRoomError::NoChannelAccess`] as before.
+    fn channel_refusal(
+        &self,
+        state: &GovernanceState,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        account_id: AccountId,
+    ) -> ScopedRoomError {
+        if state.is_member(account_id) && !self.app.scoped_room_runtime.room_exchanged(room_id) {
+            ScopedRoomError::ChannelCatchingUp {
+                room_id,
+                channel_id,
+            }
+        } else {
             ScopedRoomError::NoChannelAccess {
                 room_id,
                 channel_id,
-                account_id: local_account_id,
-            },
-        )?;
-        index::ensure_index_ready(&self.app, room_id)?;
-        Ok((local_account_id, state, history))
+                account_id,
+            }
+        }
     }
 
     /// One newest-first page of at most `limit` messages strictly before
@@ -2359,6 +2417,80 @@ impl ScopedRoomUseCases {
             return Ok(None);
         }
         Ok(Some(view))
+    }
+
+    /// #170: what a Space waker needs of one message to choose its typed
+    /// targets, without the reader's block list or UI references. A message
+    /// that cannot be opened still reports its author, so ALL-level
+    /// registrations can be woken; mentions need the opened body.
+    pub(crate) fn space_wake_message_facts(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        create_operation_id: RoomOperationId,
+    ) -> Result<Option<SpaceWakeMessageFacts>, ScopedProjectionError> {
+        let Some(message) = self.resolve_message(room_id, channel_id, create_operation_id)? else {
+            return Ok(None);
+        };
+        let body = &message.create.unsigned.id_body;
+        let mut facts = SpaceWakeMessageFacts {
+            author: body.author_account_id,
+            member_refs: Vec::new(),
+            role_refs: Vec::new(),
+            reply_author: None,
+            deleted: message.deleted,
+            held_for_review: false,
+            newcomer: message.newcomer,
+        };
+        if facts.deleted {
+            return Ok(Some(facts));
+        }
+        let Some(current) = &message.current else {
+            return Ok(Some(facts));
+        };
+        let body =
+            match self.open_message_body_in_state(device, room_id, channel_id, current, None)? {
+                MessageBodyRead::Opened(body) => *body,
+                MessageBodyRead::ContentPending
+                | MessageBodyRead::KeyPending
+                | MessageBodyRead::Malformed => return Ok(Some(facts)),
+            };
+        facts.member_refs = body
+            .payload
+            .ext
+            .member_refs
+            .iter()
+            .flat_map(|refs| refs.as_slice())
+            .map(|member| member.account_id)
+            .collect();
+        facts.role_refs = body
+            .payload
+            .ext
+            .role_refs
+            .iter()
+            .flat_map(|refs| refs.as_slice())
+            .map(|role| role.role_id)
+            .collect();
+        facts.reply_author = body.reply_to.and_then(|reply| {
+            self.resolve_message(room_id, channel_id, reply.target_operation_id)
+                .ok()
+                .flatten()
+                .map(|target| target.create.unsigned.id_body.author_account_id)
+        });
+        let text = body.payload.text.map(|text| text.into_inner());
+        let shown = self.filter_message_content(
+            room_id,
+            channel_id,
+            current,
+            ScopedMessageContent::Available {
+                text,
+                attachments: Vec::new(),
+            },
+            &body.payload.ext,
+        )?;
+        facts.held_for_review = shown.review.is_some();
+        Ok(Some(facts))
     }
 
     /// Inactive held-Arc data-read foundation, NOT an attachment authority or

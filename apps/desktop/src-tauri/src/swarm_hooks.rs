@@ -287,6 +287,7 @@ fn spawn_joiner_pairing(state: &Arc<DesktopState>, started: StartedJoinerPairing
             .await
     });
     let task_state = Arc::clone(state);
+    let (done, done_rx) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(async move {
         let result = match pairing_task.await {
             Ok(result) => result,
@@ -297,8 +298,9 @@ fn spawn_joiner_pairing(state: &Arc<DesktopState>, started: StartedJoinerPairing
         {
             spawn_network_start(Arc::clone(&task_state));
         }
+        let _ = done.send(());
     });
-    if let Err(task) = task_registration.send(task) {
+    if task_registration.send(done_rx).is_err() {
         task.abort();
     }
     snapshot
@@ -611,8 +613,8 @@ pub use crate::state::swarm_coverage::{
     backdated_record, directory_left_fixture, relay_operations,
 };
 pub use crate::state::swarm_coverage::{
-    effective_space_relays, ensure_space_session, history_evidence, relationship_lane_evidence,
-    space_message_time, word_filter_position,
+    effective_space_relays, ensure_space_session, history_evidence, peer_devices,
+    relationship_lane_evidence, space_message_time, word_filter_position,
 };
 
 pub use crate::state::swarm_coverage::{push_test_register, push_test_wake};

@@ -71,6 +71,8 @@ export function MobileVoiceView({ accountId, spaceId, channelId, channelName, ca
   const bound = useScopedVoiceStore(state => state.accountId === accountId);
   const pending = useScopedVoiceStore(state =>
     state.accountId === accountId ? state.pending : null);
+  const allow = useScopedVoiceStore(state =>
+    state.accountId === accountId ? state.allow : null);
   const joined = useScopedVoiceStore(state => state.accountId === accountId &&
     state.voice?.channel?.spaceId === spaceId && state.voice.channel.channelId === channelId);
   useFocusAfterJoin(joined, () =>
@@ -137,7 +139,10 @@ export function MobileVoiceView({ accountId, spaceId, channelId, channelName, ca
             {art?.name ?? copy.voiceChannel}
           </h1>
           <div className="mobile-voice-summary-status"><span className="mobile-voice-status-dot" />
-            <span>{pending === "join" ? copy.connecting : copy.notJoined}</span>
+            <span>{pending === "join"
+              ? allow === "microphone" ? messages.calls.allowMicrophone
+                : allow === "camera" ? messages.calls.allowCamera : copy.connecting
+              : copy.notJoined}</span>
           </div>
         </div>
         {art && <div className="mobile-voice-summary-art"><MobileSpaceArt item={art} /></div>}

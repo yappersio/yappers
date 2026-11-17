@@ -3,10 +3,10 @@ use hub_core::{
     wire::{
         ActivityDirection, AudioRejectReason, AudioScopeKind, AudioStopReason, BackupBuddyOutcome,
         BackupBuddyRequestKind, CapabilitySecret, ContactState, ContentKeyCiphertext, ContentType,
-        ContentTypeError, DescriptorCarrierKind, DeviceCatalogKind, DeviceOperationKind,
-        DeviceSyncCarrierKind, DeviceSyncErrorCode, DeviceSyncRecordKind, DocumentKind,
-        Ed25519PublicKey, Ed25519Signature, FriendDecisionKind, FriendSubmissionSecret,
-        GovernanceActionKind, HpkeEncapsulation, HubCardGovernanceBootstrapPurpose,
+        ContentTypeError, DeviceCatalogKind, DeviceOperationKind, DeviceSyncCarrierKind,
+        DeviceSyncErrorCode, DeviceSyncRecordKind, DocumentKind, Ed25519PublicKey,
+        Ed25519Signature, FriendDecisionKind, FriendSubmissionSecret, GovernanceActionKind,
+        HpkeEncapsulation, HubCardGovernanceBootstrapPurpose,
         HubCardGovernanceBootstrapRequestNonce, KeyWrapSuite, ManifestRefreshKind, PacketKind,
         PacketNonce, PairingCarrierKind, PairingMode, PairingNonce, PairingRecoveryPurpose,
         PayloadClass, PeerGovernanceKind, PrivateRelationshipPolicyCode, ReceiptStatus,
@@ -229,7 +229,6 @@ fn open_u16_registries_keep_frozen_codes_and_decode_future_codes_as_unknown() {
     assert_open_registry!(HubCardGovernanceBootstrapPurpose, [
         HubCardGovernanceBootstrapPurpose::HUB_CARD_IMPORT => 1,
     ]);
-    assert_open_registry!(DescriptorCarrierKind, [DescriptorCarrierKind::OPAQUE_DESCRIPTOR => 1]);
     assert_open_registry!(SpaceDirectoryLeftReason, [
         SpaceDirectoryLeftReason::LEFT => 1,
         SpaceDirectoryLeftReason::REMOVED => 2,

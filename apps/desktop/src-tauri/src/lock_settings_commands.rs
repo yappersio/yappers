@@ -6,10 +6,11 @@
 //! unlock and these answer `biometric_unavailable`.
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State};
+use tauri::AppHandle;
 
+use crate::account_host::Active;
 use crate::commands::CommandError;
-use crate::state::{AppLockStatusResponse, DesktopState};
+use crate::state::AppLockStatusResponse;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,9 +38,7 @@ fn unavailable() -> CommandError {
 }
 
 #[tauri::command]
-pub async fn lock_settings_status(
-    state: State<'_, DesktopState>,
-) -> Result<LockSettingsStatus, CommandError> {
+pub async fn lock_settings_status(state: Active) -> Result<LockSettingsStatus, CommandError> {
     let offer = state.biometric_offer().map_err(CommandError::from)?;
     Ok(LockSettingsStatus {
         biometric_available: native::available(),
@@ -53,7 +52,7 @@ pub async fn lock_settings_status(
 pub async fn set_lock_calls_require_unlock(
     enabled: bool,
     password: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<(), CommandError> {
     state
         .set_lock_calls_require_unlock(enabled, password)
@@ -68,7 +67,7 @@ pub async fn set_lock_calls_require_unlock(
 pub async fn biometric_unlock_enable(
     password: String,
     copy: BiometricPromptCopy,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<(), CommandError> {
     if !native::available() {
         return Err(unavailable());
@@ -87,10 +86,7 @@ pub async fn biometric_unlock_enable(
 }
 
 #[tauri::command]
-pub async fn biometric_unlock_disable(
-    password: String,
-    state: State<'_, DesktopState>,
-) -> Result<(), CommandError> {
+pub async fn biometric_unlock_disable(password: String, state: Active) -> Result<(), CommandError> {
     state
         .disable_biometric_unlock(password)
         .await
@@ -106,7 +102,7 @@ pub async fn biometric_unlock_disable(
 pub async fn app_unlock_biometric(
     copy: BiometricPromptCopy,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<AppLockStatusResponse, CommandError> {
     let Some(material) = state.biometric_material().map_err(CommandError::from)? else {
         return Err(CommandError::from_code("app_password_current_required"));
@@ -135,10 +131,10 @@ pub async fn app_unlock_biometric(
             status,
             keys_opened,
         } => {
-            crate::app_lock_commands::emit_status(&app, status);
+            crate::app_lock_commands::emit_status(&app, &state, status);
             crate::deadhand_commands::emit_deadhand_status(&app);
             if keys_opened {
-                crate::spawn_network_start(app);
+                crate::spawn_network_start(app, state.runtime());
             }
             Ok(status)
         }

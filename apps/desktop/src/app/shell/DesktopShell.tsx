@@ -16,6 +16,7 @@ import {
   ManagedBackgroundLifecycleOwner,
 } from "../../features/messages/appearance/ManagedBackgroundLifecycleOwner";
 import { DmCallIncomingHost } from "../../features/messages/calls/DmCallIncomingCard";
+import { DmCallPermissionHost } from "../../features/messages/calls/DmCallPermissionHost";
 import { useDmCallOwner } from "../../features/messages/calls/useDmCallOwner";
 import { CurrentDeviceRevocationOwner } from "../../features/devices/CurrentDeviceRevocation";
 import { conversationStore } from "../../features/messages/conversationStore";
@@ -157,6 +158,7 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
       <GroupCallNotice accountId={account.accountId} />
       <OpenIntentDispatcher accountId={account.accountId} revision={revision} />
       <DmCallIncomingHost accountId={account.accountId} />
+      <DmCallPermissionHost />
       <ScreenShareNoticeHost />
       <ScopedJoinRequestsSheetHost accountId={account.accountId} />
       <MessageClockNotice accountId={account.accountId} />

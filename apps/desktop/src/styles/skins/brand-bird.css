@@ -230,4 +230,3 @@
 .hub-scope-wordmark > .hub-scope-brand-bird { flex: none; align-self: center; }
 .hub-scope-wordmark .hub-part-name { white-space: nowrap; }
 .hub-exp-pixel .hub-scope-wordmark.hub-part-mark:has(> .hub-scope-brand-bird) { display: flex; align-items: center; justify-content: center; }
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-wordmark.hub-part-mark:has(> .hub-scope-brand-bird) { height: auto; }

@@ -222,6 +222,7 @@ describe("scopedSpaceChannels", () => {
     topic: "Plans\nand dates",
     icon: "crossed-swords",
     pinnedCount: 3,
+    removedMemberMayRead: false,
   };
   const category = { categoryId: CATEGORY_ID, name: "Topics" };
 
@@ -254,6 +255,22 @@ describe("scopedSpaceChannels", () => {
     expect(response.channels[0]).toMatchObject({ topic: null, pinnedCount: 0 });
   });
 
+  it("reads a voice channel's chat channel, which the host sends only when set (#214)", async () => {
+    const voice = { ...channel, channelType: "voice", chatChannelId: CATEGORY_ID };
+    vi.mocked(invoke).mockResolvedValue({ channels: [voice, channel], categories: [] });
+    const response = await scopedSpaceChannels(SPACE_ID);
+    expect(response.channels[0]?.chatChannelId).toBe(CATEGORY_ID);
+    expect(response.channels[1]).not.toHaveProperty("chatChannelId");
+  });
+
+  it("refuses an invalid chat channel id", async () => {
+    vi.mocked(invoke).mockResolvedValue({
+      channels: [{ ...channel, chatChannelId: "nope" }],
+      categories: [],
+    });
+    await expect(scopedSpaceChannels(SPACE_ID)).rejects.toThrow("chatChannelId");
+  });
+
   it("accepts a channel with no icon", async () => {
     vi.mocked(invoke).mockResolvedValue({ channels: [{ ...channel, icon: null }], categories: [] });
     const response = await scopedSpaceChannels(SPACE_ID);
@@ -270,6 +287,14 @@ describe("scopedSpaceChannels", () => {
     ["non-string topic", { channels: [{ ...channel, topic: 7 }], categories: [] }],
     ["negative pinned count", { channels: [{ ...channel, pinnedCount: -1 }], categories: [] }],
     ["missing pinned count", { channels: [{ ...channel, pinnedCount: undefined }], categories: [] }],
+    [
+      "missing removed-member flag",
+      { channels: [{ ...channel, removedMemberMayRead: undefined }], categories: [] },
+    ],
+    [
+      "non-boolean removed-member flag",
+      { channels: [{ ...channel, removedMemberMayRead: "yes" }], categories: [] },
+    ],
     ["missing icon", { channels: [{ ...channel, icon: undefined }], categories: [] }],
     ["icon not kebab-case", { channels: [{ ...channel, icon: "Crossed_Swords" }], categories: [] }],
     ["empty icon", { channels: [{ ...channel, icon: "" }], categories: [] }],

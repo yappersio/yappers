@@ -14,12 +14,12 @@ use hub_core::{
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_net::{
-    EndpointMode, FilesystemBlobStore, IrohEndpoint, IrohEndpointAddr, IrohScopedDialer,
-    KnownPeerGroup, LastResortTask, LastResortTimings, RelayChoice, RelayFallbackTask,
-    RelayFallbackTimings, RelayLivenessTask, RelayLivenessTimings, RelayRouteStatus,
-    RelayStatusPublisher, ScopedDialer, ScopedLink, ScopedLinkError, ScopedLinkFuture,
-    ScopedListener, default_relay_map, endpoint_addr_from_device_route, last_resort_relay_map,
-    spawn_last_resort, spawn_relay_fallback, spawn_relay_liveness,
+    EndpointMode, FilesystemBlobStore, IrohEndpoint, IrohEndpointAddr, IrohRelayUrl,
+    IrohScopedDialer, KnownPeerGroup, LastResortTask, LastResortTimings, RelayChoice,
+    RelayFallbackTask, RelayFallbackTimings, RelayLivenessTask, RelayLivenessTimings,
+    RelayRouteStatus, RelayStatusPublisher, ScopedDialer, ScopedLink, ScopedLinkError,
+    ScopedLinkFuture, ScopedListener, default_relay_map, endpoint_addr_from_device_route,
+    last_resort_relay_map, spawn_last_resort, spawn_relay_fallback, spawn_relay_liveness,
 };
 use hub_store::{DeviceRouteSelector, LocalIdentity};
 use tokio::{sync::mpsc, time::Instant};
@@ -156,6 +156,7 @@ pub enum AccountNetworkChildRuntime {
     ProfilePhotos,
     BackupBuddies,
     DmHistory,
+    DmHistoryShare,
     CachedMirrors,
     AttachmentRetries,
     AccountSync,
@@ -181,6 +182,7 @@ impl AccountNetworkChildRuntime {
             Self::ProfilePhotos => "profile_photos",
             Self::BackupBuddies => "backup_buddies",
             Self::DmHistory => "dm_history",
+            Self::DmHistoryShare => "dm_history_share",
             Self::CachedMirrors => "cached_mirrors",
             Self::AttachmentRetries => "attachment_retries",
             Self::AccountSync => "account_sync",
@@ -252,6 +254,7 @@ pub struct AccountNetworkRuntime {
     /// P-ACCOUNT-BACKUP: meets the account's backup buddies.
     backup_buddies: crate::account_backup_buddies::BackupBuddyRuntime,
     dm_history: crate::dm_history::DmHistoryRuntime,
+    dm_history_share: crate::dm_history_share::DmHistoryShareRuntime,
     cached_mirrors: Option<crate::scoped_room::CachedMirrorRuntime>,
     /// Retries the Space files that wait for a holder, while content runs.
     attachment_retries: Option<crate::scoped_room::AttachmentRetryRuntime>,
@@ -265,6 +268,10 @@ pub struct AccountNetworkRuntime {
     /// #37: keeps the message clock's server offset; stops with the network.
     _message_clock: crate::message_clock::MessageClockTask,
     sibling_wake: crate::sibling_wake::SiblingWakeRuntime,
+    /// #170: the member side keeps its WAKE grants and Space registrations current.
+    space_wake: crate::push_registration::SpaceWakeMemberRuntime,
+    /// #170: the waker side sends the Space's member wakes from this device.
+    space_waker: crate::space_waker::SpaceWakerRuntime,
     relay_status: Option<RelayStatusPublisher>,
     /// The relay choice every status of this runtime is published with.
     relays: RelayChoice,
@@ -511,6 +518,12 @@ impl AccountNetworkRuntime {
             server.signing_device(),
             crate::dm_history::DmHistorySessionConfig::production(),
         );
+        let dm_history_share = crate::dm_history_share::DmHistoryShareRuntime::spawn(
+            Arc::clone(&app),
+            server.endpoint().clone(),
+            server.identity(),
+            server.signing_device(),
+        );
         let scoped_attachment_fetch_guards = Arc::<ScopedAttachmentFetchGuards>::default();
         let cached_mirrors = content.as_ref().and_then(|content| {
             // The mirror fetches through this runtime's own fetcher, so its fetches share the
@@ -567,8 +580,34 @@ impl AccountNetworkRuntime {
             },
             ScopedRoomSessionClient::clone(&backgrounds.scoped_room_sessions),
         );
+        let space_wake = crate::push_registration::SpaceWakeMemberRuntime::spawn(
+            crate::push_registration::PushNetwork {
+                app: Arc::clone(&app),
+                endpoint: server.endpoint().clone(),
+                device: server.signing_device(),
+                account_id: server.identity().account_id(),
+                poll: backgrounds
+                    .mailbox_poll
+                    .as_ref()
+                    .map(MailboxPollRuntime::push_handle),
+            },
+            ScopedRoomSessionClient::clone(&backgrounds.scoped_room_sessions),
+        );
+        let space_waker =
+            crate::space_waker::SpaceWakerRuntime::spawn(crate::push_registration::PushNetwork {
+                app: Arc::clone(&app),
+                endpoint: server.endpoint().clone(),
+                device: server.signing_device(),
+                account_id: server.identity().account_id(),
+                poll: backgrounds
+                    .mailbox_poll
+                    .as_ref()
+                    .map(MailboxPollRuntime::push_handle),
+            });
         Ok(Self {
             sibling_wake,
+            space_wake,
+            space_waker,
             app,
             mode,
             authority_manifest_id: backgrounds.authority_manifest_id,
@@ -590,6 +629,7 @@ impl AccountNetworkRuntime {
             profile_photos,
             backup_buddies,
             dm_history,
+            dm_history_share,
             cached_mirrors,
             attachment_retries,
             recovery_discovery: backgrounds.recovery_discovery,
@@ -817,7 +857,18 @@ impl AccountNetworkRuntime {
         };
         if let Some(mut route_publication) = publication {
             match route_publication.wait_startup().await {
-                Ok(_) => backgrounds.route_publication = Some(route_publication),
+                Ok(_) => {
+                    // A restored device knows its siblings only by what the account authority
+                    // record names. The publication runtime is listening now, so re-read that
+                    // record once: the sibling's signed route is admitted and account sync can
+                    // fill the restored account (and its Spaces) from it. This local one-shot
+                    // bypasses the sibling wake spacing, which may hold a wake sent before the
+                    // runtime existed.
+                    if identity.kind() == hub_store::LocalIdentityKind::Restored {
+                        let _ = route_publication.reread_authority();
+                    }
+                    backgrounds.route_publication = Some(route_publication);
+                }
                 Err(error) if restoring => {
                     let _ = route_publication.shutdown().await;
                     degradations.note(AccountNetworkChildRuntime::RoutePublication, error, true);
@@ -857,6 +908,17 @@ impl AccountNetworkRuntime {
     #[must_use]
     pub fn endpoint(&self) -> &IrohEndpoint {
         self.server.endpoint()
+    }
+
+    /// What this runtime's endpoint already knows of `relays` under `choice`, read from its
+    /// cached home-relay statuses and the monitors' dead sets; it never opens a connection.
+    #[must_use]
+    pub fn relay_states(
+        &self,
+        choice: &RelayChoice,
+        relays: &[IrohRelayUrl],
+    ) -> Vec<hub_net::RelayReading> {
+        hub_net::read_relay_states(self.endpoint(), choice, relays)
     }
 
     pub(crate) fn invitation_registry(&self) -> Arc<crate::PairingInvitationRegistry> {
@@ -924,6 +986,13 @@ impl AccountNetworkRuntime {
     #[must_use]
     pub fn account_sync_snapshot(&self) -> Option<crate::AccountSyncRuntimeSnapshot> {
         *self.account_sync.subscribe().borrow()
+    }
+
+    /// The mailbox's latest receive opportunity, without waking it.
+    pub fn mailbox_poll_snapshot(&self) -> Option<crate::MailboxPollRuntimeSnapshot> {
+        self.mailbox_poll
+            .as_ref()
+            .and_then(MailboxPollRuntime::snapshot)
     }
 
     #[must_use]
@@ -1177,6 +1246,15 @@ impl AccountNetworkRuntime {
             self.route_publication = Some(publication);
             self.degradations
                 .clear(AccountNetworkChildRuntime::RoutePublication);
+        }
+        // The mailbox is usable now: a restored device reads the account authority record once
+        // more, so the sibling card it names is admitted and the account (and its Spaces) can
+        // fill from that sibling. A publication started before this point may have read a
+        // record that did not answer yet.
+        if self.identity().kind() == hub_store::LocalIdentityKind::Restored
+            && let Some(publication) = self.route_publication.as_ref()
+        {
+            let _ = publication.reread_authority();
         }
         if let Some(service) = self.restore_service.take() {
             let _ = service.shutdown().await;
@@ -1483,6 +1561,8 @@ impl AccountNetworkRuntime {
         let Self {
             app,
             sibling_wake,
+            space_wake,
+            space_waker,
             _message_clock: message_clock,
             route_reconcile,
             delivery_retry,
@@ -1496,6 +1576,7 @@ impl AccountNetworkRuntime {
             profile_photos,
             backup_buddies,
             dm_history,
+            dm_history_share,
             cached_mirrors,
             attachment_retries,
             relationship_publication,
@@ -1510,6 +1591,8 @@ impl AccountNetworkRuntime {
         // Aborting on Drop only schedules cancellation. Join endpoint-owning tasks before
         // closing the router so a restart cannot race their retained UDP sockets.
         sibling_wake.shutdown().await;
+        space_wake.shutdown().await;
+        space_waker.shutdown().await;
         message_clock.shutdown().await;
         drop(route_reconcile);
         let mut first_failed = ChildShutdowns::default();
@@ -1535,6 +1618,12 @@ impl AccountNetworkRuntime {
             .stop(
                 AccountNetworkChildRuntime::AccountRestoreService,
                 restore_service.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::DmHistoryShare,
+                Some(dm_history_share.shutdown()),
             )
             .await;
         first_failed

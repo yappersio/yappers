@@ -4,11 +4,10 @@
 //! that file. Each forwards straight to its `DesktopState` method; see
 //! `state/scoped_moderation.rs` for the guards, DTOs and error mapping.
 
-use tauri::State;
-
+use crate::account_host::Active;
 use crate::commands::CommandError;
 use crate::state::{
-    DesktopState, ScopedOperationResponse, ScopedOperationsResponse, ScopedPrunePreviewResponse,
+    ScopedOperationResponse, ScopedOperationsResponse, ScopedPrunePreviewResponse,
     ScopedPurgePreviewResponse, ScopedSendPacingResponse, ScopedSpaceModerationResponse,
 };
 
@@ -16,7 +15,7 @@ use crate::state::{
 pub async fn scoped_moderation_log(
     space_id: String,
     cursor: Option<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<crate::state::ScopedModerationLogResponse, CommandError> {
     state
         .scoped_moderation_log(space_id, cursor)
@@ -28,7 +27,7 @@ pub async fn scoped_moderation_log(
 pub async fn scoped_kick_member(
     space_id: String,
     account_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_kick_member(space_id, account_id)
@@ -41,7 +40,7 @@ pub async fn scoped_ban_member(
     space_id: String,
     account_id: String,
     purge: Option<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_ban_member(space_id, account_id, purge)
@@ -54,7 +53,7 @@ pub async fn scoped_purge_member(
     space_id: String,
     account_id: String,
     window: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_purge_member(space_id, account_id, window)
@@ -67,7 +66,7 @@ pub async fn scoped_purge_preview(
     space_id: String,
     account_id: String,
     window: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedPurgePreviewResponse, CommandError> {
     state
         .scoped_purge_preview(space_id, account_id, window)
@@ -81,7 +80,7 @@ pub async fn scoped_prune_content(
     channel_ids: Option<Vec<String>>,
     before_ms: u64,
     keep_pinned: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationsResponse, CommandError> {
     state
         .scoped_prune_content(space_id, channel_ids, before_ms, keep_pinned)
@@ -95,7 +94,7 @@ pub async fn scoped_prune_preview(
     channel_ids: Option<Vec<String>>,
     before_ms: u64,
     keep_pinned: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedPrunePreviewResponse, CommandError> {
     state
         .scoped_prune_preview(space_id, channel_ids, before_ms, keep_pinned)
@@ -108,7 +107,7 @@ pub async fn scoped_set_slow_mode(
     space_id: String,
     channel_id: String,
     seconds: u32,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_set_slow_mode(space_id, channel_id, seconds)
@@ -120,7 +119,7 @@ pub async fn scoped_set_slow_mode(
 pub async fn scoped_set_new_member_wait(
     space_id: String,
     minutes: u32,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_set_new_member_wait(space_id, minutes)
@@ -132,7 +131,7 @@ pub async fn scoped_set_new_member_wait(
 pub async fn scoped_send_pacing(
     space_id: String,
     channel_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedSendPacingResponse, CommandError> {
     state
         .scoped_send_pacing(space_id, channel_id)
@@ -144,7 +143,7 @@ pub async fn scoped_send_pacing(
 pub async fn scoped_unban_member(
     space_id: String,
     account_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_unban_member(space_id, account_id)
@@ -155,7 +154,7 @@ pub async fn scoped_unban_member(
 #[tauri::command]
 pub async fn scoped_leave_space(
     space_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state.scoped_leave_space(space_id).await.map_err(Into::into)
 }
@@ -164,7 +163,7 @@ pub async fn scoped_leave_space(
 #[tauri::command]
 pub async fn scoped_space_bans(
     space_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<crate::state::ScopedSpaceBansResponse, CommandError> {
     state.scoped_space_bans(space_id).await.map_err(Into::into)
 }
@@ -172,7 +171,7 @@ pub async fn scoped_space_bans(
 #[tauri::command]
 pub async fn scoped_space_moderation(
     space_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedSpaceModerationResponse, CommandError> {
     state
         .scoped_space_moderation(space_id)

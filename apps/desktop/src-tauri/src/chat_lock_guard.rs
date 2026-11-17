@@ -554,6 +554,10 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
         "presence, typing or voice metadata only; no message content.",
     ),
     (
+        "scoped_space_relay_status",
+        "relay connection state only; no message content.",
+    ),
+    (
         "scoped_space_relays",
         "relay settings only; no message content.",
     ),
@@ -592,6 +596,10 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
     (
         "scoped_word_filter",
         "word-filter settings and the caller's own draft only; no stored message.",
+    ),
+    (
+        "screen_share_report_media_error",
+        "media error metadata only; no message content.",
     ),
     (
         "screen_share_streamers",
@@ -636,6 +644,7 @@ pub(crate) const PASSIVE: &[&str] = &[
     "cancel_delivery",
     "cancel_link_image",
     "dm_call_accept",
+    "dm_call_accept_permission",
     "dm_call_decline",
     "dm_call_hang_up",
     "dm_call_set_flags",
@@ -667,6 +676,13 @@ pub(crate) const FREE: &[&str] = &[
     "abandon_account_restore",
     "accept_contact",
     "account_backup_status",
+    "accounts_add",
+    "accounts_avatar",
+    "accounts_bind_ui",
+    "accounts_list",
+    "accounts_remove",
+    "accounts_rename",
+    "accounts_switch",
     "acknowledge_startup_store_notice",
     "answer_pairing_words",
     "app_lock",
@@ -875,6 +891,8 @@ pub(crate) const FREE: &[&str] = &[
     "scoped_set_join_policy",
     "scoped_set_mirror_limit",
     "scoped_set_mirror_space",
+    "scoped_set_space_wake_waker",
+    "scoped_space_wake_wakers",
     "scoped_set_new_member_wait",
     "scoped_set_on_screen",
     "scoped_set_slow_mode",
@@ -891,6 +909,7 @@ pub(crate) const FREE: &[&str] = &[
     "scoped_space_members_page",
     "scoped_space_moderation",
     "scoped_space_presence",
+    "scoped_space_relay_status",
     "scoped_space_relays",
     "scoped_space_roles",
     "scoped_spaces_dashboard",
@@ -916,9 +935,9 @@ pub(crate) const FREE: &[&str] = &[
     "screen_share_change_source_native",
     "screen_share_disarm_capture",
     "screen_share_open_capture_settings",
-    "screen_share_prepare_cameras",
     "screen_share_push_frame",
     "screen_share_report_decoder",
+    "screen_share_report_media_error",
     "screen_share_request_keyframe",
     "screen_share_set_help_relay",
     "screen_share_set_stream_volume",
@@ -956,6 +975,7 @@ pub(crate) const FREE: &[&str] = &[
     "start_device_pairing_from_code",
     "storage_compaction_status",
     "summon_main_window",
+    "sync_status",
     "test_mailbox",
     "test_relay",
     "unblock_contact",
@@ -996,7 +1016,7 @@ pub(crate) fn guarded<R: Runtime>(
 ) -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
     move |invoke| {
         let webview = invoke.message.webview();
-        let Some(state) = webview.try_state::<DesktopState>() else {
+        let Some(state) = crate::account_host::current(webview.app_handle()) else {
             return handler(invoke);
         };
         if before_command(&state, invoke.message.command(), invoke.message.payload())

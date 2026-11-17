@@ -10,13 +10,15 @@
 // owners complete by declaration merging from their own modules:
 // `EffectsWorker` (5.3.5) and `TextureCache` (5.3.4), both P1D.
 
-import type { ComponentType } from "react";
+import type { ComponentType, ReactNode } from "react";
+import type { StoreApi } from "zustand/vanilla";
 
-import type { TerminalColors } from "../../state/appearance/terminalColors";
+import type { MessageCatalog } from "../../i18n/types";
 import type { PlaceRef } from "../../state/appearance/spaceArtStore";
 import type { DecorKit, EmptyArtKind } from "./decorSlots";
 import type { MobileKit } from "./mobileKit";
 import type { ExperienceId, LookId } from "./experiences";
+import type { PackLook } from "./packMeta";
 
 /** The one effects worker's client (5.3.5); completed by P1D. */
 export interface EffectsWorker {}
@@ -167,11 +169,91 @@ export interface PortalKit {
 }
 
 // ---------------------------------------------------------------------------
+// Small layout traits and pack-owned pieces of the shared surfaces.
+
+export interface BrandMarkProps {
+  size?: number;
+  mode?: "brand" | "typing";
+  typing?: boolean;
+}
+
+/** How a pack prints the member panel's header and group counts (design-system 10.4). */
+export interface MemberPanelTrait {
+  kind: "members" | "peers";
+  grouping: "presence" | "path";
+  /** Open Sky lists who is here and keeps the rest behind "Show all". */
+  collapsible: boolean;
+  action: "invite" | "find" | "close" | "none";
+  foot: "offline" | "facts" | "mesh" | "shelf" | "service" | "none";
+  metrics: { row: number; head: number; gap: number; avatar: number };
+  count: "online-of" | "total" | "online-of-total" | "members" | "padded-caps";
+  /** Aperture heads its online group "Here now" and its offline one "Away". */
+  onlineHead?: "here-now";
+  offlineHead?: "away";
+  /** Relay prints a Space kicker above the title and a waiting note above the rows. */
+  kicker?: boolean;
+  waitingNote?: boolean;
+  /** Relay prints counts as 02/07. */
+  paddedCounts?: boolean;
+}
+
+/** Everything a pack's Space-menu contribution needs from the shared menu. */
+export interface SpaceMenuContext {
+  accountId: string;
+  spaceId: string;
+  spaceName: string;
+  /** The pack entry the reader opened, or null. */
+  activeItem: string | null;
+  openItem(id: string): void;
+  closeItem(): void;
+}
+
+export interface SpaceMenuItem {
+  id: string;
+  label: string;
+  icon: ReactNode;
+  /** A promise keeps the row busy until it settles. */
+  onSelect(): void | Promise<void>;
+}
+
+/** The entries a pack adds to a Space's shared menu, and the dialog they open. */
+export interface SpaceMenuKit {
+  items(context: SpaceMenuContext, messages: MessageCatalog): readonly SpaceMenuItem[];
+  overlay(context: SpaceMenuContext, messages: MessageCatalog): ReactNode;
+}
+
+/** A pack-owned on/off preference that the shared header reads. */
+export interface NavLabelsState {
+  value: "on" | "off";
+}
+
+/**
+ * A pack-owned Appearance setting that uses the shared Keep/Cancel bar: its
+ * switch shows a preview, Keep persists it and Cancel restores the committed
+ * value. The settings page subscribes to every manifest's preview, so a
+ * pending pack change keeps the bar on screen even after a look switch.
+ */
+export interface AppearancePreview {
+  /** Notifies while `isPending` changes. */
+  subscribe(listener: () => void): () => void;
+  /** True while a value is shown but not yet persisted. */
+  isPending(): boolean;
+  /** Persists the previewed value; a no-op when nothing is pending. */
+  commit(): void;
+  /** Drops the previewed value and shows the committed one; a no-op when nothing is pending. */
+  rollback(): void;
+  /** Restores the setting's default and persists it, as Reset Appearance does. */
+  reset(): void;
+}
+
+// ---------------------------------------------------------------------------
 // The manifest.
 
 export interface ThemePack<L extends LookId = LookId> {
   id: ExperienceId;
-  looks: readonly L[];
+  looks: readonly PackLook<L>[];
+  /** The faces the pack's roles load before its first visible frame (design-system 3.6). */
+  fonts: readonly string[];
   palettes: Record<L, PackPalette>;
   motion: MotionProfile;
   art: () => Promise<ArtKit>;
@@ -187,9 +269,18 @@ export interface ThemePack<L extends LookId = LookId> {
    */
   phonePreviewArt?: ComponentType<{ look: L }>;
   /** Optional optical mark; the shared brand consumer keeps its behavior in other packs. */
-  brandMark?: ComponentType<{ size?: number }>;
+  brandMark?: ComponentType<BrandMarkProps>;
   /** Optional look-owned controls inside the shared Appearance page. */
   appearanceSettings?: ComponentType;
+  /**
+   * Where the pack's Appearance controls render: its own group before the backdrop (the default),
+   * or a row at the end of the shared Rendering group.
+   */
+  appearanceSettingsPlacement?: "group" | "rendering";
+  /** A pack-owned header-label preference, read by the shared navigation. */
+  navLabels?: StoreApi<NavLabelsState>;
+  /** A pack-owned Appearance setting that joins the shared Keep/Cancel preview. */
+  appearancePreview?: AppearancePreview;
   /** The phone's kit (shared/theme/mobileKit.ts): lazy, loaded only in the mobile runtime. */
   mobile?: () => Promise<MobileKit>;
   /**
@@ -203,8 +294,31 @@ export interface ThemePack<L extends LookId = LookId> {
   headerDockPriority?: "names";
   /** Compact footers keep screen share among the existing call keys. */
   voiceSharePlacement?: "controls";
-  /** Optional device-colour surfaces used to keep role names readable. */
-  roleSurfaces?(colors: TerminalColors): readonly string[];
+  /** The member panel's dialect and row geometry. */
+  memberPanel: MemberPanelTrait;
+  /** The Space menu entries and dialog this pack contributes. */
+  spaceMenu?: SpaceMenuKit;
+  /** The primary navigation is a vertical rail rather than a horizontal row. */
+  navOrientation?: "vertical";
+  /** A private channel keeps its "#" and puts the lock at the row's end. */
+  lockAtEnd?: boolean;
+  /**
+   * The bubble corner's largest radius: a number for a cut corner, `null` for square corners,
+   * and absent for the shared rounded maximum.
+   */
+  bubbleRadiusMax?: number | null;
+  /** Attachment rows draw the look's barcode beside their name. */
+  attachmentRowTools?: boolean;
+  /** Portals own the world's A/B slots and must prepare them before a switch. */
+  ownsWorldSlots?: boolean;
+  /** The pack's art is drawn on whole device pixels (Pixel City). */
+  integerScaleArt?: boolean;
+  /** How many slots the Activity traffic motif has; three when absent. */
+  activityTrafficSlots?: number;
+  /** A profile without a usable banner seeds from the shared dark abstracts. */
+  profileBannerSource?: "shared-dark";
+  /** Onboarding shows the look's own default place instead of a city. */
+  onboardingPlace?: "own-default";
 }
 
 /** See `ThemePack.voiceContext`. */

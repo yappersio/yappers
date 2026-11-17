@@ -24,6 +24,7 @@ import type {
   ScopedVoiceSpeakers,
   ScopedVoiceState,
 } from "../../bridge/scopedVoiceBridge";
+import type { CallPermissionStep } from "../calls/callPermissions";
 
 import {
   DEFAULT_SCOPED_VOICE_SHORTCUT_PREFERENCE,
@@ -64,6 +65,8 @@ export interface ScopedVoiceSessionState {
   pending: ScopedVoiceCommand | null;
   /** The channel a join is moving to while it runs. */
   joiningChannelId: string | null;
+  /** The OS permission the join is asking for now (#187), while it asks. */
+  allow: CallPermissionStep | null;
   /** The last command's typed refusal, until the next command starts. */
   errorCode: string | null;
   /** Whether the device was muted when it deafened, which undeafening restores. */
@@ -80,6 +83,7 @@ export interface ScopedVoiceSessionState {
     errorCode: string | null,
   ): void;
   begin(command: ScopedVoiceCommand, joiningChannelId?: string | null): void;
+  setAllow(allow: CallPermissionStep | null): void;
   finish(errorCode: string | null): void;
   setMutedBeforeDeafen(muted: boolean): void;
   setShortcut(shortcut: ScopedVoiceShortcutPreference): void;
@@ -131,6 +135,7 @@ export function createScopedVoiceStore(): ScopedVoiceStore {
     devicesErrorCode: null,
     pending: null,
     joiningChannelId: null,
+    allow: null,
     errorCode: null,
     mutedBeforeDeafen: false,
     shortcut: DEFAULT_SCOPED_VOICE_SHORTCUT_PREFERENCE,
@@ -148,6 +153,7 @@ export function createScopedVoiceStore(): ScopedVoiceStore {
         devicesErrorCode: null,
         pending: null,
         joiningChannelId: null,
+        allow: null,
         errorCode: null,
         mutedBeforeDeafen: false,
         shortcut,
@@ -173,8 +179,9 @@ export function createScopedVoiceStore(): ScopedVoiceStore {
         devicesErrorCode,
       })),
     begin: (pending, joiningChannelId = null) =>
-      set({ pending, joiningChannelId, errorCode: null }),
-    finish: (errorCode) => set({ pending: null, joiningChannelId: null, errorCode }),
+      set({ pending, joiningChannelId, allow: null, errorCode: null }),
+    setAllow: (allow) => set({ allow }),
+    finish: (errorCode) => set({ pending: null, joiningChannelId: null, allow: null, errorCode }),
     setMutedBeforeDeafen: (mutedBeforeDeafen) => set({ mutedBeforeDeafen }),
     setShortcut: (shortcut) => set({ shortcut }),
     setGlobalShortcutStatus: (globalShortcutStatus) => set({ globalShortcutStatus }),

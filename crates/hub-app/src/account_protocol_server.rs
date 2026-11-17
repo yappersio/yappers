@@ -10,7 +10,6 @@ use hub_core::{
     ALPN_ROOM_SCOPED_PREVIEW, ALPN_ROOM_SCOPED_SESSION,
     ids::{AccountId, IrohEndpointId, ManifestId},
 };
-use hub_crypto::VaultRecordKind;
 use hub_net::{
     DeviceCatalogHandler, EndpointMode, FriendPacketHandler, FriendRequestHandler, HubProtocol,
     HubRouter, HubRouterBuilder, IrohEndpoint, IrohEndpointAddr, IrohScopedAcceptHandler,
@@ -18,7 +17,7 @@ use hub_net::{
     live_audio::LiveAudioProtocolHandler,
     voice_link::{IrohVoiceLinkAcceptHandler, IrohVoiceLinkDialer},
 };
-use hub_store::{LocalIdentity, VaultKey};
+use hub_store::LocalIdentity;
 use tokio::sync::mpsc;
 
 use crate::{
@@ -110,12 +109,13 @@ impl AccountProtocolServer {
         Ok((server, runtime))
     }
 
-    /// The recovery service's context, and the restore rendezvous grants due this session,
-    /// signed while the root is open here (`crate::account_restore::friends::GrantIssuer`): the
-    /// network's start is the only time the root opens for either.
+    /// The recovery service's context from the device vault's derived material (SEC-2), and the
+    /// restore rendezvous grants due this session, signed only when the root is already open in
+    /// memory. The start itself never opens the root.
     async fn load_recovery_context(
         app: &Arc<HubApp>,
         account_id: AccountId,
+        recovery: Option<&hub_crypto::DeviceRecoveryMaterial>,
     ) -> Result<
         (
             AccountRecoveryContext,
@@ -124,23 +124,26 @@ impl AccountProtocolServer {
         ),
         AccountProtocolServerError,
     > {
-        let root = if let Some(root) = app
-            .app_password_open_root(account_id)
-            .map_err(AccountProtocolServerError::AppPassword)?
-        {
-            root
-        } else {
-            app.store()
-                .vault()
-                .unlock_root_platform_user(VaultKey::new(account_id, VaultRecordKind::Root))
-                .await?
-        };
-        if root.root().account_id() != account_id {
+        let recovery = recovery.ok_or(AccountProtocolServerError::RecoveryMaterialMissing)?;
+        if recovery.account_id() != account_id {
             return Err(AccountProtocolServerError::RecoveryRootMismatch);
         }
         app.signal_mailbox_work(account_id);
-        let material = root.recovery_material()?;
-        let grants = crate::account_restore::friends::GrantIssuer::prepare(app, account_id, &root);
+        let material = recovery.recovery_material();
+        // Grant signing is a root operation: it runs when the root is open anyway, never by
+        // opening it here.
+        let grants = match app
+            .app_password_open_root(account_id)
+            .map_err(AccountProtocolServerError::AppPassword)?
+        {
+            Some(root) => {
+                let grants =
+                    crate::account_restore::friends::GrantIssuer::prepare(app, account_id, &root);
+                root.lock();
+                grants
+            }
+            None => None,
+        };
         // #32: the open backup search's locator secrets, never the root itself.
         let search = app
             .store()
@@ -155,9 +158,7 @@ impl AccountProtocolServer {
                         .flatten()
                         .is_some_and(|status| status.phase != crate::AccountRestorePhase::Ready)
             })
-            .and_then(|_| root.restore_rendezvous().ok())
-            .map(Arc::new);
-        root.lock();
+            .map(|_| Arc::new(recovery.restore_rendezvous()));
         Ok((AccountRecoveryContext::load(app, material)?, grants, search))
     }
 
@@ -168,6 +169,7 @@ impl AccountProtocolServer {
         content: Option<&AccountContentRuntimeConfig>,
     ) -> Result<(Self, Option<ContentServePolicyRuntime>), AccountProtocolServerError> {
         let unlocked = app.unlock_local_device_platform_user().await?;
+        let recovery_material = unlocked.vault().recovery_material().cloned();
         run_protocol_bind_hook(&app, unlocked.identity().account_id())?;
         let node = unlocked.bind_account_runtime(&app, mode, relays).await?;
         macro_rules! try_with_node_shutdown {
@@ -187,7 +189,13 @@ impl AccountProtocolServer {
             if app.has_local_root(node.identity().account_id())? {
                 // The recovery service is optional: a device that cannot offer it still runs
                 // every other protocol.
-                match Self::load_recovery_context(&app, node.identity().account_id()).await {
+                match Self::load_recovery_context(
+                    &app,
+                    node.identity().account_id(),
+                    recovery_material.as_ref(),
+                )
+                .await
+                {
                     Ok((context, grants, search)) => (Some(context), grants, search),
                     Err(error) => {
                         tracing::warn!(
@@ -660,6 +668,8 @@ pub enum AccountProtocolServerError {
     IncomingAudioState,
     #[error("recovery root identity does not match local account")]
     RecoveryRootMismatch,
+    #[error("the device vault holds no recovery material for this account")]
+    RecoveryMaterialMissing,
     #[error("system clock is unavailable")]
     ClockUnavailable,
     #[error("system clock exceeds the supported range")]

@@ -40,10 +40,10 @@ pub(crate) use ring_admission::{
     RingTargetsError, dm_call_current_authority, dm_call_ring_targets, prepare_ring,
 };
 pub use screen_share::{
-    AnnouncedStream, EncodedVideoFrame, EncoderTargets, LiveShare, LiveViewer, LockStopped,
-    PushOutcome, RelaySettings, ScreenShareError, ScreenShareState, ScreenShareUseCases, ShareEnd,
+    EncodedVideoFrame, EncoderTargets, LiveShare, LiveViewer, LockStopped, PushOutcome,
+    RelaySettings, ScreenShareError, ScreenShareState, ScreenShareUseCases, ShareEnd,
     ShareFrameRate, ShareQuality, ShareResolution, ShareSession, ShareSettings, SharerEvent,
-    SharerNotice, StreamAudioFrame, StreamInfo, StreamPeer, StreamSettings, StreamSource,
+    SharerNotice, StreamAudioFrame, StreamInfo, StreamPeer, StreamSettings, TrackKind,
     VideoDecoders, ViewerEvent, ViewerFrame, ViewerNotice, WatchEnd, WatchParent, WatchSession,
     WatchStatus, WatchTotals,
 };
@@ -61,7 +61,9 @@ pub(crate) use voice_engine::VoiceSpeaker;
 pub use voice_engine::{MAX_VOICE_GATEWAY_LINKS, MAX_VOICE_PEER_LINKS, VoiceLinkKind};
 pub(crate) use voice_forwarding::{
     CallMember,
-    capacity::{ForwardingSettings, relayed_slots, reported_capacity, voice_reserve},
+    capacity::{
+        ForwardingSettings, relayed_slots, reported_capacity, voice_reserve, voice_upload_bps,
+    },
     election::{
         CallMode, ClaimStep, ForwarderElection, HomeCandidate, JoinVerdict, ModeTracker,
         home_order, join_verdict, over_the_cap,

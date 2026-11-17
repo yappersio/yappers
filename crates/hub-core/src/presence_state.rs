@@ -156,6 +156,10 @@ extensions! {
         /// Optional local mirror hint. It grants no authority, membership,
         /// history entitlement or key role; all ordinary validation remains.
         4 => mirror: (),
+        /// Optional local Space-waker hint (#170). It grants no wake right:
+        /// readers honour it only for an account that passes `grants_mirror`,
+        /// and every ordinary validation remains.
+        6 => waker: (),
     }
 }
 
@@ -182,6 +186,11 @@ impl PresenceStateUnsigned {
     #[must_use]
     pub fn mirror(&self) -> bool {
         self.ext.mirror.is_some()
+    }
+    /// A signed Space-waker hint only, independent of every authority check.
+    #[must_use]
+    pub fn waker(&self) -> bool {
+        self.ext.waker.is_some()
     }
     pub fn validate_shape(&self) -> Result<(), PresenceStateShapeError> {
         if all_zero(self.room_id.as_bytes()) {
@@ -384,26 +393,27 @@ mod mirror_forward_compat {
     crate::codec::extensions! {pub struct RenewalOnlyExt {2 => renewal_ms:u64}}
 
     #[test]
-    fn mirror_even_hint_round_trips_through_the_renewal_only_reader() {
+    fn mirror_and_waker_even_hints_round_trip_through_the_renewal_only_reader() {
         use super::PresenceStateExt;
         use crate::codec::ExtensionRegion;
-        // Independently assembled field2 renewal600000, then field4 unit.
-        let bytes = [7, 2, 3, 0xc0, 0xcf, 0x24, 4, 0];
+        // Independently assembled field2 renewal600000, then fields 4 and 6 as units.
+        let bytes = [9, 2, 3, 0xc0, 0xcf, 0x24, 4, 0, 6, 0];
         let old: RenewalOnlyExt = postcard::from_bytes(&bytes).unwrap();
         assert_eq!(old.renewal_ms, Some(600000));
         assert_eq!(
             old.unknown.iter().collect::<Vec<_>>(),
-            vec![(4, [].as_slice())]
+            vec![(4, [].as_slice()), (6, [].as_slice())]
         );
         assert_eq!(old.unknown_critical(), None);
         assert_eq!(postcard::to_allocvec(&old).unwrap(), bytes);
         let new: PresenceStateExt =
             postcard::from_bytes(&postcard::to_allocvec(&old).unwrap()).unwrap();
         assert_eq!(new.mirror, Some(()));
+        assert_eq!(new.waker, Some(()));
         assert_eq!(new.renewal_ms, old.renewal_ms);
-        assert_eq!(new.encoded_len(), 8);
-        // Unit has exactly zero value bytes; nonempty field4 is malformed,
+        assert_eq!(new.encoded_len(), 10);
+        // Unit has exactly zero value bytes; nonempty field6 is malformed,
         // rather than silently ignored by a reader that now knows it.
-        assert!(postcard::from_bytes::<PresenceStateExt>(&[3, 4, 1, 0]).is_err());
+        assert!(postcard::from_bytes::<PresenceStateExt>(&[3, 6, 1, 0]).is_err());
     }
 }

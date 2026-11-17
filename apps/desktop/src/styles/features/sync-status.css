@@ -1,0 +1,196 @@
+/* The logo's sync state and the status rows it opens (owner 2026-11-15).
+   No mark while idle, a quiet ring while syncing, a dot for a real problem.
+   Every colour, radius and motion value is a look token. */
+
+/* The ring around the header bird: the mark's glyph (`--hub-icon-2xl`, the header's bird in
+   every look) and a 3 px gap on each side. */
+.hub-sync-logo,
+.hub-sync-logo-mark {
+  --hub-sync-ring: calc(var(--hub-icon-2xl) + 6px);
+}
+
+.hub-sync-logo {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* Covers the mark's fixed box (the title bar's shared control box), whose centre is the
+   bird's; out of flow, so the header layout never moves. */
+.hub-sync-logo-trigger {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--_hit-radius, var(--hub-radius-control));
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  z-index: 1;
+}
+
+.hub-sync-logo-trigger:focus-visible {
+  outline: 2px solid var(--hub-focus-ring);
+  outline-offset: 2px;
+}
+
+.hub-sync-logo-mark {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  inline-size: var(--hub-icon-2xl);
+  block-size: var(--hub-icon-2xl);
+}
+
+.hub-sync-logo-trigger::after,
+.hub-sync-logo-mark::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+}
+
+.hub-sync-logo-trigger::after,
+.hub-sync-logo-mark::after {
+  inset: calc(50% - var(--hub-sync-ring) / 2);
+  border-radius: 50%;
+}
+
+.hub-sync-logo[data-sync-state="syncing"] .hub-sync-logo-trigger::after,
+.hub-sync-logo-mark[data-sync-state="syncing"]::after {
+  border: 1.5px solid transparent;
+  border-block-start-color: var(--hub-presence-online);
+  border-inline-end-color: var(--hub-presence-online);
+  opacity: 0.55;
+  animation: hub-sync-logo-ring 1.4s linear infinite;
+}
+
+.hub-sync-logo[data-sync-state="attention"] .hub-sync-logo-trigger::after,
+.hub-sync-logo-mark[data-sync-state="attention"]::after {
+  inset: auto;
+  inset-block-start: calc(50% - var(--hub-sync-ring) / 2);
+  inset-inline-end: calc(50% - var(--hub-sync-ring) / 2);
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 50%;
+  background: var(--hub-attention);
+  box-shadow: 0 0 0 2px var(--hub-surface-nav-solid, var(--hub-surface-overlay-solid));
+}
+
+@keyframes hub-sync-logo-ring {
+  to { rotate: 360deg; }
+}
+
+:root[data-hub-motion="reduced"] .hub-sync-logo[data-sync-state="syncing"] .hub-sync-logo-trigger::after,
+:root[data-hub-motion="reduced"] .hub-sync-logo-mark[data-sync-state="syncing"]::after {
+  animation: none;
+  border-color: var(--hub-presence-online);
+  opacity: 0.28;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hub-sync-logo[data-sync-state="syncing"] .hub-sync-logo-trigger::after,
+  .hub-sync-logo-mark[data-sync-state="syncing"]::after {
+    animation: none;
+    border-color: var(--hub-presence-online);
+    opacity: 0.28;
+  }
+}
+
+/* Rows: one list, one mark per row, no captions above self-evident controls. */
+.hub-scope-sync-status.hub-part-root {
+  display: grid;
+  gap: var(--hub-space-3);
+}
+
+.hub-scope-sync-status.hub-part-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+}
+
+.hub-scope-sync-status.hub-part-row {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr);
+  gap: var(--hub-space-2);
+  align-items: start;
+  padding-block: var(--hub-space-2);
+  border-block-start: 1px solid var(--hub-line-subtle);
+}
+
+.hub-scope-sync-status.hub-part-row:first-child {
+  padding-block-start: 0;
+  border-block-start: 0;
+}
+
+.hub-scope-sync-status.hub-part-row:last-child {
+  padding-block-end: 0;
+}
+
+.hub-scope-sync-status.hub-part-mark {
+  inline-size: 6px;
+  block-size: 6px;
+  margin-block-start: 0.55em;
+  border-radius: 50%;
+  background: var(--hub-text-tertiary);
+  opacity: 0.45;
+}
+
+.hub-scope-sync-status.hub-part-row[data-kind="connection"] .hub-part-mark {
+  background: var(--hub-presence-online);
+  opacity: 0.8;
+}
+
+.hub-scope-sync-status.hub-part-row[data-kind="connection"][data-tone="attention"] .hub-part-mark {
+  background: var(--hub-attention);
+  opacity: 1;
+}
+
+.hub-scope-sync-status.hub-part-content {
+  display: grid;
+  gap: var(--hub-space-1);
+  min-inline-size: 0;
+}
+
+.hub-scope-sync-status.hub-part-text {
+  color: var(--hub-text-body);
+  font: var(--hub-type-body);
+  font-stretch: var(--hub-type-body-stretch);
+  letter-spacing: var(--hub-type-body-tracking);
+  overflow-wrap: anywhere;
+}
+
+.hub-scope-sync-status.hub-part-meta {
+  color: var(--hub-text-tertiary);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+}
+
+.hub-scope-sync-status.hub-part-content .hub-progress {
+  inline-size: 100%;
+}
+
+.hub-scope-sync-status.hub-part-content .hub-button {
+  justify-self: start;
+}
+
+.hub-scope-sync-status.hub-part-unavailable {
+  display: grid;
+  gap: var(--hub-space-2);
+  justify-items: start;
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-body);
+  font-stretch: var(--hub-type-body-stretch);
+  letter-spacing: var(--hub-type-body-tracking);
+}
+
+.hub-scope-sync-status.hub-part-sheet {
+  padding-block: var(--hub-space-2) var(--hub-space-4);
+}
+
+@media (pointer: coarse) {
+  .hub-scope-sync-status.hub-part-content .hub-button {
+    min-height: 48px;
+  }
+}

@@ -2,8 +2,6 @@ use std::time::Duration;
 
 use tauri::{App, AppHandle, Manager, RunEvent};
 
-use crate::state::DesktopState;
-
 const EXIT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn install(_app: &mut App) -> tauri::Result<()> {
@@ -20,22 +18,28 @@ pub(crate) fn mark_main_window_shown(_app: &AppHandle) {}
 pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     if let RunEvent::WindowEvent { event, .. } = &event {
-        if let Some(state) = app.try_state::<DesktopState>() {
+        // Record the lifecycle even while a swap runs: the new account applies it at its open.
+        if let Some(host) = app.try_state::<crate::account_host::AccountHost>() {
+            match event {
+                tauri::WindowEvent::Suspended => host.foreground_changed(false),
+                tauri::WindowEvent::Resumed => host.foreground_changed(true),
+                _ => {}
+            }
+        }
+        if let Some(state) = crate::account_host::current(app.app_handle()) {
             match event {
                 tauri::WindowEvent::Suspended => {
-                    state.foreground_changed(false);
                     // #173 D5: the app going to the background closes the Locked chats session.
                     state.chat_lock_close();
                     crate::chat_lock_commands::emit_current(app);
                     let app = app.clone();
                     crate::crash_capture::spawn_blocking_logged(move || {
-                        if let Some(state) = app.try_state::<DesktopState>() {
+                        if let Some(state) = crate::account_host::current(app.app_handle()) {
                             state.prepare_for_background();
                         }
                     });
                 }
                 tauri::WindowEvent::Resumed => {
-                    state.foreground_changed(true);
                     // FT-08: a transfer the system paused when the background window ran out
                     // is due again at once.
                     state.app().resume_attachment_transfers();
@@ -52,13 +56,10 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
             ..
         }
     ) {
-        if let Some(state) = app.try_state::<DesktopState>() {
+        if let Some(state) = crate::account_host::current(app.app_handle()) {
             let generation = state.network_change_generation();
-            let app = app.clone();
             crate::crash_capture::spawn_logged(async move {
-                app.state::<DesktopState>()
-                    .notify_network_change(generation)
-                    .await;
+                state.notify_network_change(generation).await;
             });
         }
     }
@@ -77,7 +78,7 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
         // FT-08: the transfer service never outlives the app that owns the transfers.
         #[cfg(target_os = "android")]
         crate::android_background::stop_transfer_service();
-        let Some(state) = app.try_state::<DesktopState>() else {
+        let Some(state) = crate::account_host::current(app.app_handle()) else {
             return;
         };
         let outcome = crate::shutdown_on_worker(app, EXIT_SHUTDOWN_TIMEOUT);

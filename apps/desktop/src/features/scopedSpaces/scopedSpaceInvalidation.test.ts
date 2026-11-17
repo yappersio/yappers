@@ -322,6 +322,18 @@ describe("applyScopedInvalidation: per-scope refetch, cached entries only", () =
     expect(loadScopedChannelMessages).toHaveBeenCalledWith(store, SPACE_ID, CHANNEL_ID);
   });
 
+  it("spaceChannels also refetches the Space's cached message page when it is on screen (SPC-02)", () => {
+    const store = createScopedSpaceQueryStore();
+    const scope: InvalidationScope = { kind: "spaceChannels", spaceId: SPACE_ID };
+    applyScopedInvalidation(store, [scope]);
+    expect(loadScopedChannelMessages).not.toHaveBeenCalled();
+
+    store.getState().replace(scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID), readyMessages);
+    store.getState().retain(store.getState().accountId ?? "", scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID));
+    applyScopedInvalidation(store, [scope]);
+    expect(loadScopedChannelMessages).toHaveBeenCalledWith(store, SPACE_ID, CHANNEL_ID);
+  });
+
   // ADR 0055 plan slice S36c: a grant or revocation publishes the channel's
   // own scope, and no Space-wide one reaches its access list.
   it("spaceChannel refetches that channel's access list only when cached", () => {

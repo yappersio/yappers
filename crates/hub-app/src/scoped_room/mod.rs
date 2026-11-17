@@ -238,6 +238,10 @@ mod member_profiles_tests;
 // of a message naming them, and the fetch they start.
 mod mention_notice;
 mod sibling_wake;
+mod space_wake;
+pub(crate) use space_wake::{SpaceWakeAck, SpaceWakeTargetClass};
+#[cfg(test)]
+mod space_wake_tests;
 // ADR 0055 plan slice B1a: phase timers the measurement reads, and the bot
 // swarm's CPU by path (`crate::swarm_hooks::cpu_paths`); its session event
 // counters serve the scale lab too.
@@ -610,6 +614,11 @@ enum OwedSealOutcome {
 /// day, so a chain is held from at most about a day before a joiner's
 /// history window starts.
 const ANCHOR_REFRESH_MS: u64 = 86_400_000;
+/// A1 (2026-11-16): a lane also anchors again once its last anchor lies this
+/// many operations below its tip, so a segment (the run from its anchor to
+/// the position below the next anchor) fits one history page and the newest
+/// message of any author is one round trip away.
+const ANCHOR_EVERY_OPERATIONS: u64 = 24;
 
 /// SW-4b: the devices of a content's author a fetch dials one by one
 /// ([`ScopedRoomUseCases::content_author_devices`]).
@@ -736,6 +745,14 @@ pub enum ScopedRoomError {
         room_id: RoomId,
         channel_id: RoomChannelId,
         account_id: AccountId,
+    },
+    /// SPC-02: the local member's device has not finished its first exchange in this Space since
+    /// it started, so a channel it cannot read yet may still arrive. Not a denial: the read asks
+    /// again once the exchange completes.
+    #[error("room {room_id:?} channel {channel_id:?} is still catching up")]
+    ChannelCatchingUp {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
     },
     /// ADR 0055 plan slice S34d: [`ScopedRoomUseCases::revoke_channel_access`]'s
     /// own refusal when `grant_operation_id` names no live access grant of
@@ -1371,6 +1388,14 @@ pub struct ScopedRoomUseCases {
     admission_peer_authorities: Vec<Arc<AcceptedRoomAccountAuthority>>,
     // Set with it: that admission refuses what it was handed and cannot settle at once.
     catch_up: bool,
+}
+
+/// SEC-1: the owed channel rotation a loss batch records in its own write.
+struct OwedRotation {
+    /// The line whose rotation the batch skipped.
+    line: RoomChannelId,
+    /// When the room's watcher should pay it.
+    due_at_ms: u64,
 }
 
 impl ScopedRoomUseCases {
@@ -3133,6 +3158,22 @@ impl ScopedRoomUseCases {
         let local_authority = self.local_account_authority(ticket.room_id)?;
         let account_id = local_authority.account_id();
         self.require_new_member_capacity(&state, account_id)?;
+        // G4: every join path stores the 30-day default before it starts,
+        // unless the device already chose a window (the link dialog does).
+        if self
+            .app
+            .store()
+            .room_scoped_history_window_row(ticket.room_id)?
+            .is_none()
+        {
+            self.app.store().put_room_scoped_history_window(
+                ticket.room_id,
+                hub_store::RoomScopedHistoryWindow::at(
+                    hub_store::RoomScopedHistoryChoice::Last30Days,
+                    now_ms,
+                ),
+            )?;
+        }
         let manifest_id = local_authority.current_manifest().manifest_id;
 
         let mut entropy = OsEntropy;
@@ -3474,7 +3515,7 @@ impl ScopedRoomUseCases {
     ) -> Result<(), ScopedRoomError> {
         let room_id = author.room_id();
         let store = self.app.store();
-        if let Some((current, anchored_at_ms)) =
+        if let Some((anchor_seq, current, anchored_at_ms)) =
             index::lane_anchor_at(store, room_id, lane, u64::MAX)?
         {
             let heads = index::anchor_heads(&current);
@@ -3482,6 +3523,24 @@ impl ScopedRoomUseCases {
             // least daily, which bounds how far below a joiner's history
             // window its chain is served from (`index::history_seed`).
             let mut stale = anchored_at_ms.saturating_add(ANCHOR_REFRESH_MS) <= now_ms;
+            // A1: and at most every 24 operations, so a segment fits a page.
+            if !stale {
+                let lane_scope =
+                    hub_core::room_scope::derive_room_scope_id(&authoring::writer_scope(
+                        room_id,
+                        lane.channel_id,
+                        lane.account_id,
+                        lane.membership,
+                    ))?;
+                if let Some((tip_seq, _)) = index::lane_chain_tip(
+                    store,
+                    lane_scope,
+                    lane.device_id,
+                    lane.device_generation,
+                )? {
+                    stale = tip_seq.saturating_sub(anchor_seq) >= ANCHOR_EVERY_OPERATIONS;
+                }
+            }
             // P-MODERATION-SCALE: a lane anchored before a purge of its own
             // account is written under it again, so what it writes next is
             // not covered by it; and before a grant of it, so what it writes
@@ -3943,6 +4002,7 @@ impl ScopedRoomUseCases {
                     },
                 )
             }),
+            None,
         )?;
 
         Ok(ScopedMessageSent {
@@ -5201,6 +5261,29 @@ impl ScopedRoomUseCases {
         )
     }
 
+    /// [`Self::commit_operations`] that also records `owed_rotation` in the
+    /// same write (SEC-1): a loss batch records the rotation it skipped, so
+    /// it is never split across two commits.
+    fn commit_operations_with_owed_rotation(
+        &self,
+        room_id: RoomId,
+        operations: Vec<SignedRoomScopedOperation>,
+        authorities: &BTreeMap<(RoomId, AccountId), Arc<AcceptedRoomAccountAuthority>>,
+        invalidation_scopes: Vec<StateInvalidationScope>,
+        owed_rotation: OwedRotation,
+    ) -> Result<(), ScopedRoomError> {
+        self.commit_operations_inner(
+            room_id,
+            operations,
+            Vec::new(),
+            authorities,
+            invalidation_scopes,
+            None,
+            None,
+            Some(owed_rotation),
+        )
+    }
+
     fn commit_operations_with_custody(
         &self,
         room_id: RoomId,
@@ -5218,6 +5301,7 @@ impl ScopedRoomUseCases {
             invalidation_scopes,
             attachment_custody_at_ms,
             None,
+            None,
         )
     }
 
@@ -5234,6 +5318,7 @@ impl ScopedRoomUseCases {
         mut invalidation_scopes: Vec<StateInvalidationScope>,
         attachment_custody_at_ms: Option<u64>,
         completes: Option<(hub_store::PendingSendRequest, hub_store::SendReceipt)>,
+        owed_rotation: Option<OwedRotation>,
     ) -> Result<(), ScopedRoomError> {
         let Some(author_account_id) = operations
             .first()
@@ -5359,6 +5444,15 @@ impl ScopedRoomUseCases {
                     authoring::SCOPED_ROOM_WORK_LIMIT,
                     request,
                     receipt,
+                )?
+        } else if let Some(OwedRotation { line, due_at_ms }) = owed_rotation {
+            self.app
+                .store()
+                .commit_room_scoped_admission_owing_rotation(
+                    &batch,
+                    authoring::SCOPED_ROOM_WORK_LIMIT,
+                    line,
+                    due_at_ms,
                 )?
         } else {
             self.app

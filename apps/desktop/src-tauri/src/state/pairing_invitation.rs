@@ -96,6 +96,7 @@ impl DesktopState {
     }
 
     /// Opens the code and stores its shown state; the caller spawns the X0 wait.
+    #[cfg(any(test, feature = "swarm-hooks"))]
     pub async fn begin_pairing_invitation(
         &self,
     ) -> Result<
@@ -106,6 +107,30 @@ impl DesktopState {
         ),
         DesktopStateError,
     > {
+        let (snapshot, handle, session_id, _root_opened) =
+            self.begin_pairing_invitation_with_password(None).await?;
+        Ok((snapshot, handle, session_id))
+    }
+
+    /// Shows a pairing code, opening a password-sealed root for the approval
+    /// that follows the claim. The caller closes it with `close_root_action`.
+    pub async fn begin_pairing_invitation_with_password(
+        &self,
+        root_password: Option<String>,
+    ) -> Result<
+        (
+            AppSnapshot,
+            PairingInvitationHandle,
+            hub_core::ids::PairingSessionId,
+            bool,
+        ),
+        DesktopStateError,
+    > {
+        let root_opened = self.open_root_for_action(root_password).await?;
+        let mut root_guard = RootActionGuard {
+            state: self,
+            armed: root_opened,
+        };
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(self.pairing_context_unavailable("invitation_shutdown"));
         }
@@ -175,8 +200,9 @@ impl DesktopState {
             handle: handle.clone(),
         });
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        let snapshot = self.build_snapshot(StartupAccount::Ready(context.identity), revision)?;
-        Ok((snapshot, handle, session_id))
+        let snapshot = self.snapshot_for(StartupAccount::Ready(context.identity), revision)?;
+        root_guard.armed = false;
+        Ok((snapshot, handle, session_id, root_opened))
     }
 
     /// The X0 was accepted: the code is no longer shown.
@@ -238,7 +264,7 @@ impl DesktopState {
         drop(shown);
         let account = *self.account.lock_unpoisoned();
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        self.build_snapshot(account, revision)
+        self.snapshot_for(account, revision)
     }
 
     /// App lock and shutdown end a shown code and any approval using it.
@@ -250,19 +276,21 @@ impl DesktopState {
         }
     }
 
-    fn cancel_pairing_invitation_task(&self) {
+    pub(crate) fn cancel_pairing_invitation_task(&self) {
         if let Ok(mut task) = self.pairing_invitation_task.lock()
             && let Some(task) = task.take()
         {
-            task.abort();
+            // Dropping the stop signal ends the task's wait.
+            drop(task);
         }
     }
 
-    pub(crate) fn set_pairing_invitation_task(&self, task: tokio::task::JoinHandle<()>) {
+    pub(crate) fn set_pairing_invitation_task(&self, task: tokio::sync::oneshot::Sender<()>) {
         if let Ok(mut slot) = self.pairing_invitation_task.lock()
             && let Some(previous) = slot.replace(task)
         {
-            previous.abort();
+            // Dropping the stop signal ends the previous task's wait.
+            drop(previous);
         }
     }
 
@@ -326,6 +354,21 @@ pub(crate) fn invitation_failure_code(error: &DesktopStateError) -> &'static str
         DesktopStateError::PairingStart => "pairing_start_failed",
         DesktopStateError::PairingUnavailable => "pairing_unavailable",
         _ => "pairing_approval_failed",
+    }
+}
+
+/// Closes the root one invitation opened if starting it fails; the caller
+/// owns it after a successful start.
+struct RootActionGuard<'a> {
+    state: &'a super::DesktopState,
+    armed: bool,
+}
+
+impl Drop for RootActionGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.state.close_root_action();
+        }
     }
 }
 

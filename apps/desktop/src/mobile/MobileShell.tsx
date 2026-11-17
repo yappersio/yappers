@@ -1,9 +1,8 @@
-import { useOptionalDecor } from "../shared/theme/decorSlots";
+import { useDecor, useOptionalDecor } from "../shared/theme/decorSlots";
 import { MobileInboxBell } from "../app/notifications/InboxCentre";
 
 import { useChatPreferences, setChatMode } from "../features/groups/chatPreferences";
 import { ArrowLeft, Building2, House, Menu, MessageCircle, MoreHorizontal, Settings, Users } from "lucide-react";
-import { BrandBird } from "../shared/ui/brand/BrandBird";
 import { CloseIcon } from "../shared/ui/icons/HubIcons";
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -18,8 +17,6 @@ import { useScopedVoiceStore } from "../features/scopedSpaces/scopedVoiceStore";
 import { useI18n } from "../i18n/I18nProvider";
 import { SwitcherHost, useSwitcherItems } from "../app/shell/SwitcherHost";
 import { MobileDock } from "./MobileDock";
-import { BarBuildingsContext, useBarBuildings }
-  from "../shared/experiences/pixel/decor/barBuildings";
 import { HubIconButton } from "../shared/ui/primitive/HubButton";
 import { useMobileCopy } from "./mobileCopy";
 import { setMobileDrawerGestureEligible } from "./nativeMetrics";
@@ -44,6 +41,8 @@ import { UnusedDevicesStrip } from "../app/shell/UnusedDevicesStrip";
 import { withUserText } from "../shared/ui/primitive/withUserText";
 import { trackMorphPresses } from "../shared/ui/motion/morphOrigin";
 import { PerfTourHost } from "../features/perfDiagnostics/PerfTourHost";
+import { DownloadsWindow } from "../features/downloads/DownloadsWindow";
+import { MobileSyncStatusLogo } from "./MobileSyncStatusLogo";
 
 function createHosts(): RegionHosts {
   return Object.fromEntries(["navHeader", "nav", "stageHeader", "stageNotice", "context", "mobileActions", "mobileSearch", "mobilePrimary", "mobileTools"].map((key) => {
@@ -99,7 +98,7 @@ export function MobileShell({ accountId, profile, spaces, listStatus }: {
   const metrics = useMemo(() => ({ ...DEFAULT_OPT_INS, switcherOrientation: "vertical" as const, width: "narrow" as const, short: false, compactNav: true, drawer: true }), []);
   const switcher = useSwitcherItems({ accountId, spaces, listStatus });
   useSwitcherPrefetch(accountId, listStatus === "ready" ? spaces : null);
-  const buildings = useBarBuildings(accountId, spaces);
+  const BuildingsProvider = useDecor("SpaceBuildingsProvider");
   const messagesList = path === "/messages" || path === "/messages/classic";
   const homeOpen = path === productRoutePaths.home;
   const spacesList = path === productRoutePaths.spaces;
@@ -231,7 +230,7 @@ export function MobileShell({ accountId, profile, spaces, listStatus }: {
     <MobileHeaderSearchContext.Provider value={searchControl}>
     <MobileHeaderBackContext.Provider value={backControl}>
     <ScenePlacementContext.Provider value={placement}>
-    <BarBuildingsContext.Provider value={buildings}>
+    <BuildingsProvider accountId={accountId} spaces={spaces}>
     <MobileTabContext.Provider value={tab}>
       <div ref={root} data-platform="mobile" data-mobile-shell=""
         data-chat={dmOpen ? "" : undefined}
@@ -244,7 +243,7 @@ export function MobileShell({ accountId, profile, spaces, listStatus }: {
           <header className="mobile-header" data-search={headerSearch?.open ? "open" : "closed"}>
             <MobileThemeChrome />
             {/* Keyed: a tap on Back that closes a tab's search never lands on the logo that replaces it. */}
-            {tabRoot && !headerSearch?.open && headerBack === null ? <HubIconButton key="home" label={copy.home} icon={<BrandBird size={30} />} className="mobile-header-logo" data-mobile-action="home" onClick={() => go(productRoutePaths.home)} /> :
+            {tabRoot && !headerSearch?.open && headerBack === null ? <MobileSyncStatusLogo key="sync" accountId={accountId} /> :
               <HubIconButton key="leading" label={page || dmOpen || headerBack || headerSearch?.open ? copy.back : copy.menu} icon={page || dmOpen || headerBack || headerSearch?.open ? <ArrowLeft size={24} /> : <Menu size={24} />}
                 data-mobile-action={page || dmOpen || headerBack || headerSearch?.open ? "back" : "left"} onClick={headerSearch?.open ? headerSearch.close : headerBack ?? (dmOpen ? () => go(buildMessagesClassicRoute(null)) : page ? back : () => drawer.setSide("left"))} />}
             {tab !== null ? <div className="mobile-header-title hub-scope-shell hub-part-stage-header" data-tab-title="">
@@ -312,9 +311,11 @@ export function MobileShell({ accountId, profile, spaces, listStatus }: {
         </div>
       </div>
       {Shader && <Shader shell={root} routeKey={path} />}
+      {/* Phone headers keep their own slots: the Downloads window opens from the sync status only. */}
+      <DownloadsWindow accountId={accountId} />
       <PerfTourHost accountId={accountId} />
     </MobileTabContext.Provider>
-    </BarBuildingsContext.Provider>
+    </BuildingsProvider>
     </ScenePlacementContext.Provider>
     </MobileHeaderBackContext.Provider>
     </MobileHeaderSearchContext.Provider>

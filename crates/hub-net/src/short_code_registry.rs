@@ -82,6 +82,8 @@ use n0_future::{FuturesUnordered, StreamExt};
 use tokio::time::Instant;
 use url::Url;
 
+#[cfg(any(test, feature = "swarm-hooks"))]
+pub mod file;
 mod lookup;
 pub use lookup::{ShortCodeLookup, ShortCodeLookupError};
 

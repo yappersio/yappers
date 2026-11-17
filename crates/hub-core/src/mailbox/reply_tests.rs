@@ -44,7 +44,7 @@ fn check<T: CanonicalBody>(kind: FrameKind, value: &T) {
 }
 
 #[test]
-fn all_eighteen_reply_payloads_and_error_round_trip_through_dispatch() {
+fn all_nineteen_reply_payloads_and_error_round_trip_through_dispatch() {
     let plan = CanonicalBytes::from_value(&super::control_tests::plan()).unwrap();
     let descriptor = Descriptor {
         store_id: StoreId::from_bytes([1; 16]),
@@ -189,7 +189,11 @@ fn all_eighteen_reply_payloads_and_error_round_trip_through_dispatch() {
             ext: ext(),
         },
     );
-    for kind in [FrameKind::PUSH_SET_REPLY, FrameKind::SIBLING_WAKE_REPLY] {
+    for kind in [
+        FrameKind::PUSH_SET_REPLY,
+        FrameKind::SIBLING_WAKE_REPLY,
+        FrameKind::SPACE_WAKE_REPLY,
+    ] {
         check(
             kind,
             &PushWakeReply {

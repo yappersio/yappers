@@ -110,8 +110,7 @@ export const messagesMessages = {
       : count === 1
         ? "1 new message"
         : `${count} new messages`,
-  newMessagesFrom: (name: string, count: number) =>
-    count === 1 ? `1 new message from ${name}` : `${count} new messages from ${name}`,
+  newMessageAnnouncement: (name: string, text: string) => `${name}: ${text}`,
   authorYou: "You",
   messageActions: "Message actions",
   copyText: "Copy text",
@@ -142,7 +141,6 @@ export const messagesMessages = {
   pinTimeline: (name: string) => `${name} pinned a message`,
   pinFailed: "Couldn't pin the message",
   unpinFailed: "Couldn't unpin the message",
-  reactionQueued: "Reaction queued",
   reactionError: (code: string) => commandErrorMessage("en", code, "messages.reactionError"),
 
   // Composer.
@@ -267,6 +265,7 @@ export const messagesMessages = {
   messageInfo: "Message info",
   messageSentAt: "Sent",
   messageReceivedAt: "Received",
+  messageSource: "Source",
   messageInfoClockNote: "Sent is the author's time; Received is this device's.",
   clockOff: (amount: string, behind: boolean) => (behind ? `This device's clock is ~${amount} behind` : `This device's clock is ~${amount} ahead`),
   clockOffDetail: "Messages use the server's time meanwhile, so their order stays right.",
@@ -282,6 +281,49 @@ export const messagesMessages = {
     linux: "In a terminal, run timedatectl set-ntp true.",
     android: "Settings > System > Date & time: turn on Set time automatically.",
     ios: "Settings > General > Date & Time: turn on Set Automatically.",
+  },
+  // #182: request a friend's copy of this chat after a restore.
+  historyShare: {
+    drawerRow: "Request history",
+    tipLabel: "About requesting history",
+    tip: (name: string) =>
+      `Missing chats on this device? Ask ${name} for their copy. They say yes once, and the messages you picked appear here. Photos and files load when you open them.`,
+    rangeLegend: "How far back",
+    range7: "Last 7 days",
+    range30: "Last 30 days",
+    range90: "Last 90 days",
+    rangeAll: "Everything",
+    rangeDays: (days: number) => `Last ${days} days`,
+    chooseLine: (name: string) => `${name} approves once on their side.`,
+    ask: (name: string) => `Ask ${name}`,
+    waiting: (name: string) => `Waiting for ${name}`,
+    getting: (done: number, total: number | null) =>
+      total === null ? `${done} messages so far` : `${done} of about ${total} messages`,
+    done: "History added",
+    doneButton: "Done",
+    ended: "Some messages didn't arrive",
+    noAnswer: "No answer yet",
+    askAgain: "Ask again",
+    stop: "Stop",
+    stateAsked: "Asked",
+    stateGetting: "Getting messages",
+    stateAdded: "Added",
+    restoreHint: "Older messages aren't on this device",
+    restoreAction: "Request history",
+    dismiss: "Dismiss",
+    messageInfo: (name: string) => `From ${name}'s copy`,
+    bellRow: (name: string, range: string) => `${name} asks for your chat history · ${range}`,
+    deviceLine: (time: string) => `Asked from a device added ${time} ago`,
+    cardSend: "Send",
+    cardDecline: "Decline",
+    confirmTitle: "Send your chat history?",
+    confirmText: (name: string, range: string) =>
+      `${name} gets your copy of this chat (${range}). Say yes only if you're sure it's really them.`,
+    confirmSend: "Send",
+    sending: "Sending history",
+    sent: "History sent",
+    securityBell: (name: string, device: string) =>
+      `Chat history with ${name} was requested on ${device}`,
   },
   controlFailed: (code: string) =>
     commandErrorMessage("en", code, "messages.controlFailed"),

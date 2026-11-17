@@ -374,9 +374,23 @@ async fn a_buffered_chain_wakes_whole_in_a_bounded_number_of_passes() {
     let owner = TestAccount::create("pb-a-chain-owner");
     let importer = TestAccount::create("pb-a-chain-importer");
     let (room_id, channels) = space_with_channels(&owner, &importer, &["general"]);
-    let chain: Vec<SignedRoomScopedOperation> = (0..=LINKS)
-        .map(|index| send(&owner, room_id, channels[0], 2_000 + index))
+    for index in 0..=LINKS {
+        send(&owner, room_id, channels[0], 2_000 + index);
+    }
+    // The lane whole: A1's anchors between the messages are links of the
+    // chain too, and the buffered chain crosses them as it normally does.
+    let lane = lane_scope(&owner, room_id, channels[0]);
+    let mut chain = authoring::fetch_scope_operations(owner.app.store(), lane).unwrap();
+    chain.sort_by_key(|operation| operation.unsigned.id_body.author_seq);
+    // `space_with_channels` imported the lane's opening anchor; the buffered
+    // chain starts at its first message and carries the anchors written with
+    // it.
+    let held: BTreeSet<_> = authoring::fetch_scope_operations(importer.app.store(), lane)
+        .unwrap()
+        .iter()
+        .map(|operation| operation.unsigned.operation_id)
         .collect();
+    chain.retain(|operation| !held.contains(&operation.unsigned.operation_id));
     let rooms = importer.app.scoped_rooms();
     let report = rooms
         .admit_batch(room_id, chain[1..].to_vec(), Vec::new())
@@ -569,10 +583,12 @@ fn message_commitment(owner: &TestAccount, room_id: RoomId) -> ChannelObjectComm
 
 /// PB-A (review m10): past its object bound the buffer drops its oldest
 /// entries, whole, and hands back those whose signature verified, for
-/// repair, as an admission of the whole buffer evicts them.
+/// repair, as an admission of the whole buffer evicts them. Each entry
+/// carries a quarter of the bound, so four fit and a fifth evicts one,
+/// whatever the channel object limit is.
 #[test]
 fn the_buffer_evicts_its_oldest_past_its_object_bound() {
-    const MIB: usize = 1024 * 1024;
+    const QUARTER: usize = registry::MAX_PENDING_IMPORT_OBJECT_BYTES / 4;
     let owner = TestAccount::create("pb-a-evict-owner");
     let (room_id, template) = verified_entry(&owner);
     let commitment = message_commitment(&owner, room_id);
@@ -580,7 +596,7 @@ fn the_buffer_evicts_its_oldest_past_its_object_bound() {
         let mut bearing_entry = entry(&template, n, &[]);
         bearing_entry.objects = vec![RoomScopedAdmissionObject {
             commitment: commitment.clone(),
-            ciphertext: vec![0; MIB],
+            ciphertext: vec![0; QUARTER],
         }];
         bearing_entry
     };

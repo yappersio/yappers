@@ -44,7 +44,7 @@ pub(crate) fn init<R: Runtime>() -> TauriPlugin<R> {
             let _ = ACT.set(Box::new(move |call_id, action| {
                 let app = app.clone();
                 crate::crash_capture::spawn_logged(async move {
-                    let Some(state) = app.try_state::<crate::state::DesktopState>() else {
+                    let Some(state) = crate::account_host::current(app.app_handle()) else {
                         refuse_answer(&call_id, action);
                         return;
                     };

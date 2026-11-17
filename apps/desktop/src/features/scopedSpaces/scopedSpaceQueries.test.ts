@@ -189,6 +189,7 @@ describe("fetchScopedSpaceChannels", () => {
       topic: null,
       icon: null,
       pinnedCount: 0,
+      removedMemberMayRead: false,
     };
     const category = { categoryId: "c".repeat(64), name: "Topics" };
     vi.mocked(scopedSpaceChannels).mockResolvedValue({ channels: [channel], categories: [category] });

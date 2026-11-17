@@ -49,16 +49,16 @@ use hub_viewbase::validate_complete_governance;
 use super::DmHistoryShareHandler;
 use crate::{HubApp, responder_work::ResponderProtocol, sync::AccountDocumentDescriptor};
 
-const REQUESTER_WORDS: &str =
+pub(super) const REQUESTER_WORDS: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-const FRIEND_WORDS: &str =
+pub(super) const FRIEND_WORDS: &str =
     "legal winner thank year wave sausage worth useful legal winner thank yellow";
 const STRANGER_WORDS: &str =
     "letter advice cage absurd amount doctor acoustic avoid letter advice cage above";
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 const GRANT_ID: [u8; 16] = [0x71; 16];
 
-struct PatternEntropy(u8);
+pub(super) struct PatternEntropy(pub(super) u8);
 
 impl EntropySource for PatternEntropy {
     fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
@@ -68,7 +68,7 @@ impl EntropySource for PatternEntropy {
     }
 }
 
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -77,25 +77,43 @@ fn now_ms() -> u64 {
         .unwrap()
 }
 
-struct TestDevice {
-    app: Arc<HubApp>,
-    device: Arc<DeviceKeyBundle>,
-    account: AccountId,
-    endpoint: IrohEndpoint,
+pub(super) struct TestDevice {
+    pub(super) app: Arc<HubApp>,
+    pub(super) device: Arc<DeviceKeyBundle>,
+    pub(super) account: AccountId,
+    pub(super) endpoint: IrohEndpoint,
     _directory: tempfile::TempDir,
     route: DeviceRouteEnvelope,
 }
 
 impl TestDevice {
-    fn endpoint_id(&self) -> IrohEndpointId {
+    /// Wraps an app that already holds its identity, as a restored device does.
+    pub(super) fn from_app(
+        app: Arc<HubApp>,
+        device: Arc<DeviceKeyBundle>,
+        endpoint: IrohEndpoint,
+    ) -> Self {
+        let identity = app.store().local_identity().unwrap().unwrap();
+        let route = signed_route(identity.account_id(), &device, &endpoint);
+        Self {
+            app,
+            device,
+            account: identity.account_id(),
+            endpoint,
+            _directory: tempfile::tempdir().unwrap(),
+            route,
+        }
+    }
+
+    pub(super) fn endpoint_id(&self) -> IrohEndpointId {
         IrohEndpointId::from_bytes(*self.endpoint.id().as_bytes())
     }
 
-    fn identity(&self) -> LocalIdentity {
+    pub(super) fn identity(&self) -> LocalIdentity {
         self.app.store().local_identity().unwrap().unwrap()
     }
 
-    fn authority(&self) -> crate::CurrentManifestAuthority {
+    pub(super) fn authority(&self) -> crate::CurrentManifestAuthority {
         self.app.current_manifest_authority(self.account).unwrap()
     }
 
@@ -104,7 +122,7 @@ impl TestDevice {
     }
 
     /// This device's hub card, carrying its route and its account's current manifest.
-    fn card(&self) -> HubCard {
+    pub(super) fn card(&self) -> HubCard {
         let authority = self.authority();
         let mut operations = authority.operations().to_vec();
         operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
@@ -145,7 +163,7 @@ impl TestDevice {
 
 /// Every device of one account, each authorized by the account root and holding the account's
 /// whole governance in its own real store.
-async fn account(words: &str, markers: &[u8]) -> Vec<TestDevice> {
+pub(super) async fn account(words: &str, markers: &[u8]) -> Vec<TestDevice> {
     let mnemonic = AccountMnemonic::import(words).unwrap();
     let root = mnemonic.derive_root_signing_key().unwrap();
     let account = root.account_id();
@@ -277,18 +295,33 @@ fn finalize(
 
 /// `requester` asks `accepter` for friendship and takes the acceptance; both hold each other's
 /// cards, routes and governance and see an accepted contact.
-fn befriend(requester: &TestDevice, accepter: &TestDevice) {
+pub(super) fn befriend(requester: &TestDevice, accepter: &TestDevice) {
     befriend_all(requester, &[accepter]);
 }
 
 /// Every device of the accepting account takes the request and accepts it, so each knows the
 /// friendship; the requester takes the first decision.
 fn befriend_all(requester: &TestDevice, accepters: &[&TestDevice]) {
+    // #182: every grant in these tests was issued after the friendship; accepting eight days
+    // back keeps that true for grants whose seven-day life is already over.
+    befriend_all_at(
+        requester,
+        accepters,
+        now_ms().saturating_sub(8 * 24 * 60 * 60 * 1_000),
+    );
+}
+
+pub(super) fn befriend_all_at(requester: &TestDevice, accepters: &[&TestDevice], now: u64) {
     crate::friend_test_support::know_peer(&requester.app, &accepters[0].app);
     for accepter in accepters {
         crate::friend_test_support::know_peer(&accepter.app, &requester.app);
     }
-    let now = now_ms();
+    befriend_installed(requester, accepters, now);
+}
+
+/// [`befriend_all_at`] once both sides' cards and authority are installed, for an app that
+/// cannot publish its own discovery, such as a restored store.
+pub(super) fn befriend_installed(requester: &TestDevice, accepters: &[&TestDevice], now: u64) {
     let requested = requester
         .app
         .friend_authoring()
@@ -348,7 +381,12 @@ fn befriend_all(requester: &TestDevice, accepters: &[&TestDevice]) {
 }
 
 /// One message in the friend's archive, as their own device holds the conversation.
-fn archive_message_at(friend: &TestDevice, requester: AccountId, marker: u8, created_at_ms: u64) {
+pub(super) fn archive_message_at(
+    friend: &TestDevice,
+    requester: AccountId,
+    marker: u8,
+    created_at_ms: u64,
+) {
     friend
         .app
         .store()
@@ -554,7 +592,7 @@ fn deliver_share_request_with(
     )
 }
 
-fn signed_grant_range(
+pub(super) fn signed_grant_range(
     friend: &TestDevice,
     requester: &TestDevice,
     grant_id: [u8; 16],
@@ -601,33 +639,43 @@ fn signed_grant(
     signed_grant_until(friend, requester, now_ms)
 }
 
-struct FriendServer {
+pub(super) struct FriendServer {
     router: iroh::protocol::Router,
 }
 
 impl FriendServer {
-    fn start(friend: &TestDevice) -> Self {
+    pub(super) fn start(friend: &TestDevice) -> Self {
+        Self::start_with_max_pages(friend, None)
+    }
+
+    /// A server that drops the link after `max_pages` pages, as a lost connection does.
+    pub(super) fn start_limited(friend: &TestDevice, max_pages: usize) -> Self {
+        Self::start_with_max_pages(friend, Some(max_pages))
+    }
+
+    fn start_with_max_pages(friend: &TestDevice, max_pages: Option<usize>) -> Self {
         let mut limits = hub_net::ProtocolLimits::for_protocol(HubProtocol::DmHistoryShare);
         // The session-key test holds one live connection while a second one from the same
         // endpoint asks again.
         limits.max_inbound_connections_per_endpoint = 2;
+        let handler = DmHistoryShareHandler::new(
+            Arc::clone(&friend.app),
+            friend.identity(),
+            Arc::clone(&friend.device),
+        );
+        let handler = match max_pages {
+            Some(max_pages) => handler.with_max_pages(max_pages),
+            None => handler,
+        };
         let router = HubRouterBuilder::new(friend.endpoint.clone())
-            .accept_handler_with_limits(
-                HubProtocol::DmHistoryShare,
-                DmHistoryShareHandler::new(
-                    Arc::clone(&friend.app),
-                    friend.identity(),
-                    Arc::clone(&friend.device),
-                ),
-                limits,
-            )
+            .accept_handler_with_limits(HubProtocol::DmHistoryShare, handler, limits)
             .unwrap()
             .spawn()
             .unwrap();
         Self { router }
     }
 
-    async fn shutdown(self) {
+    pub(super) async fn shutdown(self) {
         let _ = self.router.shutdown().await;
     }
 }
@@ -647,13 +695,13 @@ fn raw_frame_body(kind: u16, grant_id: [u8; 16], payload: &[u8]) -> Vec<u8> {
     body
 }
 
-struct ShareClient {
+pub(super) struct ShareClient {
     send: hub_net::HubSendStream,
     recv: hub_net::HubRecvStream,
 }
 
 impl ShareClient {
-    async fn connect(requester: &TestDevice, friend: &TestDevice) -> Self {
+    pub(super) async fn connect(requester: &TestDevice, friend: &TestDevice) -> Self {
         let connection = HubDialer::new(HubProtocol::DmHistoryShare)
             .connect(&requester.endpoint, friend.endpoint.addr())
             .await
@@ -662,7 +710,7 @@ impl ShareClient {
         Self { send, recv }
     }
 
-    async fn send(&mut self, frame: &DmHistoryShareFrame) {
+    pub(super) async fn send(&mut self, frame: &DmHistoryShareFrame) {
         let body = encode_canonical_body(frame).unwrap();
         write_frame(
             self.send.send_mut(),
@@ -699,7 +747,7 @@ impl ShareClient {
         .unwrap()
     }
 
-    async fn read_close(&mut self) -> hub_core::dm_history_share::DmHistoryShareClose {
+    pub(super) async fn read_close(&mut self) -> hub_core::dm_history_share::DmHistoryShareClose {
         let frame = self.read().await;
         let DmHistorySharePayload::Close(close) = frame.payload().unwrap() else {
             panic!("expected CLOSE");
@@ -712,7 +760,7 @@ impl ShareClient {
     }
 }
 
-fn hello(grant: &SignedDmHistoryShareGrant) -> DmHistoryShareFrame {
+pub(super) fn hello(grant: &SignedDmHistoryShareGrant) -> DmHistoryShareFrame {
     DmHistoryShareFrame::hello(
         grant.unsigned.grant_id,
         &DmHistoryShareHello {

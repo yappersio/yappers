@@ -114,7 +114,11 @@ use super::{
     ScopedMessageSent, ScopedRoomError, ScopedRoomUseCases, authoring, governance, index,
     require_text_channel,
 };
-use crate::{StateInvalidationScope, content_blocking::BlockingContentTask};
+use crate::{
+    StateInvalidationScope,
+    attachment_upload_progress::{AttachmentUploadProgress, UploadProgressReader},
+    content_blocking::BlockingContentTask,
+};
 
 /// The most file bytes one attachment may hold (ADR 0055 plan slice S23b2):
 /// the content container's own plaintext ceiling
@@ -278,7 +282,15 @@ impl ScopedRoomUseCases {
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
         scoped_attachment_caption(text)?;
         let mut staged = self
-            .stage_attachments(device, blobs, room_id, channel_id, attachments, now_ms)
+            .stage_attachments(
+                device,
+                blobs,
+                room_id,
+                channel_id,
+                attachments,
+                now_ms,
+                None,
+            )
             .await?;
         let result = self.commit_staged_attachments(device, &mut staged, text, &[], None, now_ms);
         let completed = self.finish_staged_attachments(blobs, staged).await;
@@ -308,7 +320,8 @@ impl ScopedRoomUseCases {
     /// same device, since admission refuses an origin whose identity names
     /// another.
     ///
-    /// `now_ms` stamps each custody row.
+    /// `now_ms` stamps each custody row. `progress` receives the plaintext
+    /// bytes read as deltas; `None` reports no progress.
     ///
     /// Refuses more than [`CHANNEL_MESSAGE_ATTACHMENT_REFS`] attachments, or
     /// any single attachment over [`SCOPED_ATTACHMENT_MAX_FILE_BYTES`], with
@@ -328,6 +341,7 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         attachments: Vec<ScopedOutgoingAttachment>,
         now_ms: u64,
+        progress: Option<AttachmentUploadProgress>,
     ) -> Result<ScopedStagedAttachments, ScopedRoomError> {
         // FT-08: staging encrypts and imports the whole file before the message exists, so it
         // holds the phone's background window for as long as the work runs.
@@ -467,6 +481,7 @@ impl ScopedRoomUseCases {
                 let (sink, import) = blobs.stream_scoped_attachment_import(content_id)?;
                 let source_path = attachment.source_path.clone();
                 let epoch_key_handle = Arc::clone(&epoch_key);
+                let progress = progress.clone();
                 let task: BlockingContentTask<StreamedAttachment, ScopedRoomError> =
                     BlockingContentTask::spawn(move |_cancelled| {
                         encrypt_attachment_to_stream(
@@ -474,6 +489,7 @@ impl ScopedRoomUseCases {
                             &identity,
                             &source_path,
                             sink,
+                            progress,
                         )
                     });
                 pending.push_back(PendingAttachment {
@@ -1050,6 +1066,7 @@ fn encrypt_attachment_to_stream(
     identity: &ChannelObjectIdentity,
     source_path: &Path,
     mut sink: CiphertextSink,
+    progress: Option<AttachmentUploadProgress>,
 ) -> Result<StreamedAttachment, ScopedRoomError> {
     let mut source = ContentSourceFile::open(source_path)?;
     let file_bytes = source.byte_len();
@@ -1057,12 +1074,13 @@ fn encrypt_attachment_to_stream(
         hub_crypto::channel_attachment_plaintext_hash(identity, source.reader(), file_bytes)?;
     source.reader().seek(SeekFrom::Start(0))?;
     let mut entropy = OsEntropy;
+    let reader = source.reader();
     let object = hub_crypto::encrypt_channel_attachment_stream_with_epoch(
         epoch_key,
         identity,
         file_bytes,
         plaintext_blake3,
-        source.reader(),
+        &mut UploadProgressReader::new(reader, progress.as_ref()),
         &mut sink,
         &mut entropy,
     )

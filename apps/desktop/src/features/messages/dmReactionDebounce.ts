@@ -39,8 +39,6 @@ export function changedReactions(pending: ReadonlyMap<string, PendingReaction>):
 
 /** What sending one window's toggles came to. */
 export interface SentReactions {
-  /** At least one toggle waits in the outbox. */
-  readonly queued: boolean;
   /** The first toggle that failed, if any; the others were still sent. */
   readonly error: unknown;
   readonly failed: boolean;
@@ -53,16 +51,16 @@ export interface SentReactions {
  */
 export async function sendReactionToggles(
   toggles: readonly (readonly [string, boolean])[],
-  send: (emoji: string, present: boolean) => Promise<{ readonly outboxPending: boolean }>,
+  send: (emoji: string, present: boolean) => Promise<unknown>,
 ): Promise<SentReactions> {
-  let queued = false, failed = false, error: unknown = undefined;
+  let failed = false, error: unknown = undefined;
   for (const [emoji, present] of toggles) {
     try {
-      if ((await send(emoji, present)).outboxPending) queued = true;
+      await send(emoji, present);
     } catch (cause) {
       if (!failed) error = cause;
       failed = true;
     }
   }
-  return { queued, error, failed };
+  return { error, failed };
 }

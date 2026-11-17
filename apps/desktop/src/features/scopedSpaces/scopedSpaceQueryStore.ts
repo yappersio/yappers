@@ -48,6 +48,7 @@ export type ScopedQueryStatus =
   | "refreshing"
   | "loadingMore"
   | "ready"
+  | "catchingUp"
   | "error";
 
 interface ScopedEntryBase {

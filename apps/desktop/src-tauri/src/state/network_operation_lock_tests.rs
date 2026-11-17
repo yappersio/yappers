@@ -225,7 +225,10 @@ impl PairingFixture {
         &self,
     ) -> Result<ApprovedPairingResponse, DesktopStateError> {
         let answers = spawn_word_answers(&self.owner, &self.joiner);
-        let result = self.owner.approve_pairing(self.pairing_code.clone()).await;
+        let result = self
+            .owner
+            .approve_pairing(self.pairing_code.clone(), None)
+            .await;
         answers.abort();
         result
     }
@@ -277,7 +280,8 @@ impl PairingFixture {
         let attempt_id = started.attempt_id;
         let task_joiner = Arc::clone(&joiner);
         let progress_joiner = Arc::clone(&joiner);
-        let task = tokio::spawn(async move {
+        let (done, completed) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
             let result = started
                 .attempt
                 .complete(started.cancel, move |progress| {
@@ -285,8 +289,9 @@ impl PairingFixture {
                 })
                 .await;
             task_joiner.finish_joiner_pairing(attempt_id, result).await;
+            let _ = done.send(());
         });
-        started.task_registration.send(task).unwrap();
+        started.task_registration.send(completed).unwrap();
 
         Self {
             mailbox,
@@ -331,7 +336,7 @@ async fn pairing_approval_waits_through_same_device_network_start() {
         let answers = spawn_word_answers(&fixture.owner, &fixture.joiner);
         let owner = Arc::clone(&fixture.owner);
         let code = fixture.pairing_code.clone();
-        let approval = tokio::spawn(async move { owner.approve_pairing(code).await });
+        let approval = tokio::spawn(async move { owner.approve_pairing(code, None).await });
         gate.wait_until_entered().await;
         let mut generations = fixture.owner.network_generation.subscribe();
         let owner = Arc::clone(&fixture.owner);
@@ -460,7 +465,7 @@ async fn pairing_approval_releases_the_network_lock_while_the_words_are_shown() 
     timeout(Duration::from_secs(60), async {
         let owner = Arc::clone(&fixture.owner);
         let pairing_code = fixture.pairing_code.clone();
-        let approval = tokio::spawn(async move { owner.approve_pairing(pairing_code).await });
+        let approval = tokio::spawn(async move { owner.approve_pairing(pairing_code, None).await });
         let session = timeout(Duration::from_secs(20), async {
             loop {
                 if let Some(active) = fixture
@@ -513,7 +518,7 @@ async fn pairing_approval_holds_no_network_lock_while_the_joiner_has_not_answere
     timeout(Duration::from_secs(60), async {
         let owner = Arc::clone(&fixture.owner);
         let pairing_code = fixture.pairing_code.clone();
-        let approval = tokio::spawn(async move { owner.approve_pairing(pairing_code).await });
+        let approval = tokio::spawn(async move { owner.approve_pairing(pairing_code, None).await });
         let session = timeout(Duration::from_secs(20), async {
             loop {
                 if let Some(active) = fixture
@@ -600,7 +605,7 @@ async fn pairing_approval_releases_operations_during_network_work() {
         let answers = spawn_word_answers(&fixture.owner, &fixture.joiner);
         let owner = Arc::clone(&fixture.owner);
         let pairing_code = fixture.pairing_code.clone();
-        let approve = tokio::spawn(async move { owner.approve_pairing(pairing_code).await });
+        let approve = tokio::spawn(async move { owner.approve_pairing(pairing_code, None).await });
         timeout(SHORT_WAIT, gate.wait_until_entered())
             .await
             .expect("pairing approval must reach its network gate");
@@ -638,7 +643,7 @@ async fn stale_pairing_approval_result_does_not_publish_state() {
         let answers = spawn_word_answers(&fixture.owner, &fixture.joiner);
         let owner = Arc::clone(&fixture.owner);
         let pairing_code = fixture.pairing_code.clone();
-        let approve = tokio::spawn(async move { owner.approve_pairing(pairing_code).await });
+        let approve = tokio::spawn(async move { owner.approve_pairing(pairing_code, None).await });
         timeout(COMMAND_WAIT, gate.wait_until_entered())
             .await
             .expect("pairing approval must reach its commit gate");
@@ -848,8 +853,11 @@ async fn device_revoke_releases_operations_during_network_refresh() {
         let owner = Arc::clone(&fixture.owner);
         let device_id = approved.paired_device_id.clone();
         let device_generation = approved.paired_device_generation;
-        let revoke =
-            tokio::spawn(async move { owner.revoke_device(device_id, device_generation).await });
+        let revoke = tokio::spawn(async move {
+            owner
+                .revoke_device(device_id, device_generation, None)
+                .await
+        });
         timeout(SHORT_WAIT, gate.wait_until_entered())
             .await
             .expect("device revoke must reach its network gate");
@@ -903,10 +911,13 @@ async fn a_pending_removal_shows_failed_after_the_app_quits_and_reopens() {
             Some(vec![hub_core::ids::AccountId::from_bytes([7; 32])]);
         let (response, follow_up) = fixture
             .owner
-            .remove_devices(vec![(
-                approved.paired_device_id.clone(),
-                approved.paired_device_generation,
-            )])
+            .remove_devices(
+                vec![(
+                    approved.paired_device_id.clone(),
+                    approved.paired_device_generation,
+                )],
+                None,
+            )
             .await
             .unwrap();
         let value = serde_json::to_value(&response).unwrap();
@@ -968,10 +979,13 @@ async fn removing_an_unreachable_device_returns_before_the_network_part() {
         let network = fixture.owner.network.lock().await;
         let (response, follow_up) = timeout(
             SHORT_WAIT,
-            fixture.owner.remove_devices(vec![(
-                approved.paired_device_id.clone(),
-                approved.paired_device_generation,
-            )]),
+            fixture.owner.remove_devices(
+                vec![(
+                    approved.paired_device_id.clone(),
+                    approved.paired_device_generation,
+                )],
+                None,
+            ),
         )
         .await
         .expect("the removal must not wait on the network")
@@ -1031,11 +1045,13 @@ async fn a_pending_removal_unlocks_the_root_up_front_and_locks_it_on_every_exit(
         *fixture.owner.removal_resync_override.lock().unwrap() =
             Some(vec![hub_core::ids::AccountId::from_bytes([7; 32])]);
 
-        let (response, follow_up) =
-            timeout(SHORT_WAIT, fixture.owner.remove_devices(target.clone()))
-                .await
-                .expect("a pending removal returns at once")
-                .unwrap();
+        let (response, follow_up) = timeout(
+            SHORT_WAIT,
+            fixture.owner.remove_devices(target.clone(), None),
+        )
+        .await
+        .expect("a pending removal returns at once")
+        .unwrap();
         let value = serde_json::to_value(&response).unwrap();
         assert_eq!(value["removed"], 0);
         assert_eq!(value["pending"], 1);
@@ -1052,7 +1068,7 @@ async fn a_pending_removal_unlocks_the_root_up_front_and_locks_it_on_every_exit(
         let snapshot = serde_json::to_value(fixture.owner.snapshot().unwrap()).unwrap();
         assert_eq!(device(&snapshot)["status"], "active", "nothing was signed");
 
-        let (_, follow_up) = fixture.owner.remove_devices(target).await.unwrap();
+        let (_, follow_up) = fixture.owner.remove_devices(target, None).await.unwrap();
         let locked = follow_up.held_root().unwrap();
         timeout(COMMAND_WAIT, fixture.owner.finish_device_removal(follow_up))
             .await
@@ -1084,8 +1100,11 @@ async fn stale_device_revoke_result_does_not_publish_state() {
         let owner = Arc::clone(&fixture.owner);
         let device_id = approved.paired_device_id.clone();
         let device_generation = approved.paired_device_generation;
-        let revoke =
-            tokio::spawn(async move { owner.revoke_device(device_id, device_generation).await });
+        let revoke = tokio::spawn(async move {
+            owner
+                .revoke_device(device_id, device_generation, None)
+                .await
+        });
         timeout(COMMAND_WAIT, gate.wait_until_entered())
             .await
             .expect("device revoke must reach its commit gate");

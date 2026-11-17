@@ -19,9 +19,10 @@
 
 use std::sync::Arc;
 
-use tauri::{AppHandle, State, ipc::Channel};
+use tauri::{AppHandle, ipc::Channel};
 use tauri_plugin_opener::OpenerExt;
 
+use crate::account_host::Active;
 use crate::commands::CommandError;
 use crate::state::{
     DesktopState, DesktopStateError, NativeShareInput, NativeUpdateInput,
@@ -36,7 +37,7 @@ const SCREEN_RECORDING_SETTINGS: &str =
 pub async fn screen_share_start_native(
     request: NativeShareInput,
     events: Channel<SharerEventDto>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScreenShareStartedResponse, CommandError> {
     let sink: SharerSink = Arc::new(move |event| events.send(event).is_ok());
     state
@@ -46,9 +47,7 @@ pub async fn screen_share_start_native(
 }
 
 #[tauri::command]
-pub async fn screen_share_change_source_native(
-    state: State<'_, DesktopState>,
-) -> Result<(), CommandError> {
+pub async fn screen_share_change_source_native(state: Active) -> Result<(), CommandError> {
     state
         .screen_share_change_source_native()
         .await
@@ -56,14 +55,14 @@ pub async fn screen_share_change_source_native(
 }
 
 #[tauri::command]
-pub fn screen_share_cancel_pick_native(state: State<'_, DesktopState>) {
+pub fn screen_share_cancel_pick_native(state: Active) {
     state.screen_share_cancel_pick_native();
 }
 
 #[tauri::command]
 pub async fn screen_share_update_native(
     request: NativeUpdateInput,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<(), CommandError> {
     state
         .screen_share_update_native(request)

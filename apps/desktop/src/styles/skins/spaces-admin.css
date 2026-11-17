@@ -8,7 +8,7 @@
  * Night Transit's Peers panel (.peers__head, .netmap, .pgroup, .peer) and Relay's (.pp-hd,
  * .linkmap, .pp-sec, .pp-row, .pp-foot). Values are the mockups', literally; colours read the
  * look tokens that carry them, else the pack's --<exp>-* tokens with the nearest look token as
- * the fallback. Row and heading heights come from the model (MEMBER_METRICS).
+ * the fallback. Row and heading heights come from the pack's `memberPanel` metrics.
  */
 
 /* ------------------------------------------------------------------------------------------ */

@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 mod calls;
 mod catch_up;
+mod dm_history;
 mod enrollment;
 mod fixture;
 mod friends;
@@ -142,7 +143,7 @@ async fn poll(
         + Duration::from_secs(
             if matches!(
                 exec.plan.coverage.as_slice(),
-                [22 | 31 | 32 | 34 | 35 | 36 | 37]
+                [22 | 31 | 32 | 34 | 35 | 36 | 37 | 38]
             ) {
                 180
             } else {
@@ -392,6 +393,7 @@ coverage_ranks! {
     35 => recover::recover_under_traffic(exec).await,
     36 => pairing::comparison_words(exec).await,
     37 => pairing::reverse_pairing(exec).await,
+    38 => dm_history::dm_history_rerequest(exec).await,
 }
 
 #[cfg(test)]

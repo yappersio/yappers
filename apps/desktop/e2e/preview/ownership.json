@@ -98,7 +98,7 @@
     "P12": [],
     "P1A": [
       "apps/desktop/index.html",
-      "apps/desktop/public/boot-appearance.js",
+      "apps/desktop/scripts/boot-appearance.template.js",
       "i18n/catalogs/en/appearance.ts",
       "i18n/catalogs/en/index.ts",
       "i18n/catalogs/tr/appearance.ts",
@@ -193,7 +193,6 @@
     "P1B": [
       "i18n/catalogs/en/ui.ts",
       "i18n/catalogs/tr/ui.ts",
-      "shared/ui/guards/deprecations.ts",
       "shared/ui/guards/nativeControls.test.ts",
       "shared/ui/guards/nativeControls.ts",
       "shared/ui/icons/HubIcons.ts",

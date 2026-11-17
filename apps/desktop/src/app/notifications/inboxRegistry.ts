@@ -46,6 +46,8 @@ export const INBOX_KINDS = {
   missedCall: { category: "calls", default: true, os: "on", action: "call" },
   voiceActivity: { category: "calls", default: false, os: "quiet", optIn: "voice" },
   screenShare: { category: "calls", default: false, os: "quiet", optIn: "voice" },
+  historyRequest: { category: "messages", default: true, os: "on" },
+  historyRequestedElsewhere: { category: "security", default: true, os: "on" },
   deviceAdded: { category: "security", default: true, os: "on" },
   deviceRemoved: { category: "security", default: true, os: "on" },
   accountRestored: {

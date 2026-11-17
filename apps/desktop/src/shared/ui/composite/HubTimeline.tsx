@@ -141,8 +141,8 @@ export interface HubTimelineProps<G> {
   newDivider?: { label: string; read: boolean };
   /** The older-page band's copy. */
   olderCopy: { loading: string; failed: string; retry: string };
-  /** The polite announcement for new messages from others ("3 new messages"). */
-  announce?(count: number): string;
+  /** The polite announcement for one new group from another person ("Aiko: hello"), or undefined. */
+  announce?(group: G): string | undefined;
   /** Group keys that must stay mounted while windowed (the message being edited). */
   keepMounted?: readonly string[];
   /**
@@ -316,6 +316,22 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     }
     return { token: (previous?.token ?? 0) + 1, keys, tailKey };
   }, [growth, groups, groupKey, messageCount]);
+  /**
+   * The newest group that gained rows from another person in this commit: the one row the
+   * polite live region announces. History pages and the reader's own sends never match.
+   */
+  const announcedGroup = useMemo<G | null>(() => {
+    if (committedNewer.current || growth.fromOthers === 0) return null;
+    const tail = committedTail.current;
+    for (let index = groups.length - 1; index >= 0; index -= 1) {
+      const group = groups[index];
+      if (tail !== null && groupKey(group) === tail.key) {
+        return !isOwn(group) && messageCount(group) > tail.count ? group : null;
+      }
+      if (!isOwn(group)) return group;
+    }
+    return null;
+  }, [growth, groups, groupKey, isOwn, messageCount]);
   // Arrivals that must not animate again ("token:key"): ended, or landed out of view.
   const settledArrivals = useRef(new Set<string>());
   const settleArrival = useCallback((key: string, token: number) => {
@@ -807,19 +823,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   const announceRef = useRef(announce);
   announceRef.current = announce;
   useEffect(() => {
-    const instance = createAnnouncer({
-      schedule: (callback, ms) => {
-        const timer = window.setTimeout(callback, ms);
-        return () => window.clearTimeout(timer);
-      },
-      emit: (count) => {
-        const text = announceRef.current?.(count);
-        if (text !== undefined) announceMessage(text);
-      },
-    });
-    announcer.current = instance;
+    announcer.current = createAnnouncer((text) => announceMessage(text));
     return () => {
-      instance.dispose();
       announcer.current = null;
     };
   }, []);
@@ -858,8 +863,11 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     const viewport = viewportRef.current;
     syncPill(stick.current, viewport === null ? null : metricsOf(viewport));
     if (stick.current.pinned) reachNewest.current?.();
-    announcer.current?.push(growth.fromOthers);
-  }, [groups, tailAccessors, arrival, growth, hasNewer, scrollToBottom, followNewest, followOwnSend, syncPill, setSlack]);
+    if (announcedGroup !== null) {
+      const text = announceRef.current?.(announcedGroup);
+      if (text !== undefined && text !== "") announcer.current?.push(text);
+    }
+  }, [groups, tailAccessors, arrival, announcedGroup, growth, hasNewer, scrollToBottom, followNewest, followOwnSend, syncPill, setSlack]);
 
   // A page that did not fill the viewport asks for the next one.
   useEffect(() => {

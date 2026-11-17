@@ -6,7 +6,7 @@
 import { Bell, BellOff } from "lucide-react";
 
 import type { ChatKey } from "../../features/groups/chatModel";
-import { updateChatPreferences, useChatPreferences } from "../../features/groups/chatPreferences";
+import { updateChatPreferences } from "../../features/groups/chatPreferences";
 import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
 import {
   MUTE_DURATIONS,
@@ -25,7 +25,6 @@ import {
   isChatMutedTimed,
   isSpaceMuted,
   notificationPreferencesStore,
-  useNotificationPreferences,
   type NotificationPreferences,
 } from "./notificationPreferences";
 
@@ -178,23 +177,6 @@ export function unmuteChat(accountId: string, chatKey: ChatKey): void {
   }));
   store.setChatMutedUntil(chatKey, null);
   if (chatKey.startsWith("group:")) store.setSpaceMuted(chatKey.slice("group:".length), false);
-}
-
-/** A direct chat's mute rows, with the chat wording and its own mute lists read live. */
-export function useChatMuteEntries(
-  accountId: string,
-  chatKey: ChatKey,
-  text: MuteMenuText & { muteChat: string; unmuteChat: string },
-): HubMenuEntry[] {
-  const preferences = useNotificationPreferences((state) => state.preferences);
-  const chats = useChatPreferences(accountId);
-  return chatMuteEntries(
-    accountId,
-    chatKey,
-    { ...text, mute: text.muteChat, unmute: text.unmuteChat },
-    preferences,
-    chats.muted,
-  );
 }
 
 export function chatMuteEntries(

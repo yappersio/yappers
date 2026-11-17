@@ -141,6 +141,8 @@ impl VideoSealer {
         let header = VideoFrameHeader {
             codec: origin.codec,
             flags: origin.flags,
+            track: origin.track.code(),
+            encoding: origin.encoding,
             generation: origin.generation,
             key_epoch: aad.key_epoch,
             sequence,
@@ -391,9 +393,18 @@ mod tests {
             channel_id: RoomChannelId::from_bytes([2; 32]),
             sharer_device_id: DeviceId::from_bytes([3; 32]),
             generation: 7,
+            track: hub_core::video_media::TrackKind::SCREEN,
+            encoding: 0,
+            temporal: 0,
             sequence,
+            depends_on: if sequence == 0 { 0 } else { sequence - 1 },
             capture_timestamp_us: sequence,
-            flags: VideoFrameFlags::NONE,
+            capture_unix_us: 1,
+            flags: if sequence == 0 {
+                VideoFrameFlags::KEYFRAME
+            } else {
+                VideoFrameFlags::NONE
+            },
             codec: AudioCodecProfile::VP8,
             payload_digest: video_payload_digest(&payload),
         };
@@ -442,6 +453,28 @@ mod tests {
         assert!(other_session.install(&grant, now_ms(), now).is_err());
         let mut reverse = VideoOpeners::new(link(&alice, &bob, 7));
         assert!(reverse.install(&grant, now_ms(), now).is_err());
+    }
+
+    #[test]
+    fn a_frame_of_a_codec_this_build_does_not_know_opens() {
+        // MD-1: the AAD's codec binds the frame to its selector; it is not a
+        // decode decision, so a later codec's frame reaches the viewer.
+        let (alice, bob) = (device(0x61), device(0x62));
+        let now = Instant::now();
+        let (mut sealer, grant) = VideoSealer::new(link(&alice, &bob, 7), 1, now_ms()).unwrap();
+        let mut openers = VideoOpeners::new(link(&bob, &alice, 7));
+        assert!(openers.install(&grant, now_ms(), now).unwrap().is_empty());
+
+        let mut original = frame(0);
+        original.origin.codec = AudioCodecProfile::from_code(77).unwrap();
+        let sealed = sealer.seal(&original, now).unwrap();
+        match openers.open(sealed, now) {
+            Opened::Plaintext(header, plaintext) => {
+                assert_eq!(header.codec, original.origin.codec);
+                assert_eq!(plaintext, original.plaintext);
+            }
+            _ => panic!("a frame of a codec this build does not know did not open"),
+        }
     }
 
     #[test]
@@ -500,6 +533,32 @@ mod tests {
             old_openers.open(in_flight, much_later),
             Opened::Dropped
         ));
+    }
+
+    #[test]
+    fn one_sealer_counts_every_lane_of_a_link_direction() {
+        // SEC-9: one sealer per link direction owns the hop sequence, so two
+        // interleaving lanes never repeat a nonce.
+        let (alice, bob) = (device(0x51), device(0x52));
+        let now = Instant::now();
+        let (mut sealer, _grant) = VideoSealer::new(link(&alice, &bob, 7), 1, now_ms()).unwrap();
+        let mut sequences = Vec::new();
+        for (index, (track, encoding)) in [
+            (hub_core::video_media::TrackKind::SCREEN, 0),
+            (hub_core::video_media::TrackKind::CAMERA, 0),
+            (hub_core::video_media::TrackKind::CAMERA, 1),
+            (hub_core::video_media::TrackKind::SCREEN, 0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut frame = frame(index as u64);
+            frame.origin.track = track;
+            frame.origin.encoding = encoding;
+            let sealed = sealer.seal(&frame, now).unwrap();
+            sequences.push(sealed.header.sequence);
+        }
+        assert_eq!(sequences, [0, 1, 2, 3]);
     }
 
     #[test]

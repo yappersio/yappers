@@ -6,7 +6,7 @@ describe("parseAppearance", () => {
   it("accepts the defaults and a fully changed document", () => {
     expect(parseAppearance(structuredClone(DEFAULT_APPEARANCE))).toEqual(DEFAULT_APPEARANCE);
     const changed = {
-      version: 3,
+      version: 5,
       selection: { kind: "fixed", look: "pixel-dark" },
       schemePreference: "dark",
       material: "solid",
@@ -14,8 +14,6 @@ describe("parseAppearance", () => {
       portals: "off",
       ambient: "off",
       density: "compact",
-      terminalColors: { ink: "#0b1020", paper: "#ffcc66" },
-      relayLabels: "off",
       autoTuned: { material: true, ambient: true },
       pickedAt: 1_758_800_000_000,
     };
@@ -27,7 +25,6 @@ describe("parseAppearance", () => {
     expect(DEFAULT_APPEARANCE.selection).toEqual({ kind: "auto", day: "sky-light", night: "sky-dark" });
     expect(DEFAULT_APPEARANCE.schemePreference).toBe("system");
     expect(DEFAULT_APPEARANCE.pickedAt).toBeNull();
-    expect(DEFAULT_APPEARANCE.relayLabels).toBe("on");
   });
 
   it.each([
@@ -37,10 +34,11 @@ describe("parseAppearance", () => {
     ["an unknown selection kind", { ...DEFAULT_APPEARANCE, selection: { kind: "timed", look: "sky-light" } }],
     ["a selection with extra keys", { ...DEFAULT_APPEARANCE, selection: { kind: "fixed", look: "sky-light", night: "night-dark" } }],
     ["a version 1 document", { ...DEFAULT_APPEARANCE, version: 1 }],
-    ["a version 1 document without relayLabels",
-      { ...DEFAULT_APPEARANCE, version: 1, relayLabels: undefined }],
+    ["a version 3 document", { ...DEFAULT_APPEARANCE, version: 3 }],
+    ["a version 4 document", { ...DEFAULT_APPEARANCE, version: 4 }],
     ["a wrong enum", { ...DEFAULT_APPEARANCE, material: "clear" }],
-    ["a wrong relayLabels", { ...DEFAULT_APPEARANCE, relayLabels: "icons" }],
+    ["a legacy relayLabels key", { ...DEFAULT_APPEARANCE, relayLabels: "on" }],
+    ["a legacy terminalColors key", { ...DEFAULT_APPEARANCE, terminalColors: { ink: "#000000", paper: "#ffffff" } }],
     ["autoTuned with a string", { ...DEFAULT_APPEARANCE, autoTuned: { material: "yes", ambient: false } }],
     ["a NaN pickedAt", { ...DEFAULT_APPEARANCE, pickedAt: Number.NaN }],
     ["an array", []],

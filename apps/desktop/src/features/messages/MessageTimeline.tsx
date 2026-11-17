@@ -442,7 +442,12 @@ export function MessageTimeline({
   );
 
   const announce = useCallback(
-    (count: number) => text.newMessagesFrom(peer.name, count),
+    (group: DirectTimelineGroup) => {
+      if (isLineGroup(group)) return undefined;
+      const message = group.messages[group.messages.length - 1];
+      const body = message?.text.trim() ?? "";
+      return body === "" ? undefined : text.newMessageAnnouncement(peer.name, body);
+    },
     [peer.name, text],
   );
 
@@ -727,13 +732,9 @@ const DirectMessageRow = memo(function DirectMessageRow({
         description: text.reactionError(commandErrorCode(sent.error)),
         dedupeKey: `dm-reaction:${message.deliveryId}`,
       });
-    } else if (sent.queued) {
-      toast.show({
-        tone: "info",
-        title: text.reactionQueued,
-        dedupeKey: `dm-reaction-queued:${message.deliveryId}`,
-      });
     }
+    // A reaction to a friend who is offline waits in the mailbox like a message does; that is
+    // the normal path, so it raises no toast (owner 2026-11-17).
     // Actual send/pending outcome ends the optimistic count; archived projection is authoritative.
     setPendingReactions(new Map(pendingRef.current));
     setReactionBusy(false);
@@ -1288,6 +1289,8 @@ const DirectMessageRow = memo(function DirectMessageRow({
           onClose={() => setInfoOpen(false)}
           sentAtMs={message.createdAtMs}
           receivedAtMs={own ? null : message.admittedAtMs}
+          friendName={peerName}
+          friendCopy={message.friendCopy === true}
         />
       )}
       {phonePicker !== null && reactable && (

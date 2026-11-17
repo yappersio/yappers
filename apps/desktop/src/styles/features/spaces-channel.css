@@ -544,6 +544,15 @@
   color: var(--hub-warning-ink);
 }
 
+/* SEC-1: one quiet line above the composer; information, never a warning. */
+.hub-scope-space-channel.hub-part-removed-member-notice {
+  margin: 0;
+  padding: var(--hub-space-1) var(--hub-space-4);
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+  text-align: center;
+}
+
 .hub-scope-space-channel.hub-part-notice-text {
   min-width: 0;
   overflow: hidden;
@@ -637,6 +646,18 @@
   margin: 0;
   padding: var(--hub-space-3) var(--hub-space-5);
   color: var(--hub-text-tertiary);
+}
+
+/* SPC-02: a member's device still fetching this channel with the Space's members shows the
+ * shared status layout (#184), centred like a Space still syncing: its title, the one quiet
+ * animation and its one line, never the error screen and never a composer. */
+.hub-scope-space-channel.hub-part-catching-up > .hub-scope-space-status.hub-part-screen {
+  inline-size: min(100%, 520px);
+}
+
+.hub-scope-space-channel.hub-part-catching-up-title {
+  margin: 0;
+  color: var(--hub-text-primary);
 }
 
 /* The channel's start (THEME2): the look's small mark beside two short lines -- the welcome, and

@@ -196,6 +196,9 @@ pub(super) struct KnownInboundEndpoints {
     /// The rooms whose membership changed since the last refresh (SP-09):
     /// a join, a leave or a channel-scope change diff one room alone.
     dirty_rooms: BTreeSet<RoomId>,
+    /// Members whose membership changed since the last refresh. Each is applied
+    /// as the one add or remove it names, never by walking the room's roster.
+    member_changes: BTreeMap<RoomId, BTreeSet<AccountId>>,
     accounts: AccountEndpoints,
     /// Every account each room listed at the last refresh, the room ->
     /// account book a change diffs against.
@@ -211,6 +214,9 @@ pub(super) struct KnownInboundEndpoints {
     /// Test-only: how many rooms the last refresh read.
     #[cfg(test)]
     rooms_walked: usize,
+    /// Test-only: shaped room states for the member-cost fixture (see `room_state`).
+    #[cfg(test)]
+    test_room_states: BTreeMap<RoomId, Arc<hub_room::GovernanceState>>,
 }
 
 type AccountEndpoints = BTreeMap<AccountId, CachedAccountEndpoints>;
@@ -293,6 +299,7 @@ impl Default for KnownInboundEndpoints {
             dirty: true,
             scan_all_rooms: true,
             dirty_rooms: BTreeSet::new(),
+            member_changes: BTreeMap::new(),
             accounts: BTreeMap::new(),
             room_members: BTreeMap::new(),
             account_rooms: BTreeMap::new(),
@@ -302,6 +309,8 @@ impl Default for KnownInboundEndpoints {
             known_peers_replaced: false,
             #[cfg(test)]
             rooms_walked: 0,
+            #[cfg(test)]
+            test_room_states: BTreeMap::new(),
         }
     }
 }
@@ -323,12 +332,16 @@ impl KnownInboundEndpoints {
     pub(super) fn invalidate_room(&mut self, room: RoomId) {
         self.dirty = true;
         self.dirty_rooms.insert(room);
+        self.member_changes.remove(&room);
     }
 
-    /// A member of `room` joined, left, or had its authority change.
+    /// A member of `room` joined, left, or had its authority change. The
+    /// refresh applies that one add or remove; it never walks the room's
+    /// whole member set for one event.
     pub(super) fn invalidate_member(&mut self, room: RoomId, account: AccountId) {
-        self.invalidate_room(room);
-        self.invalidate_authority(account);
+        self.dirty = true;
+        self.member_changes.entry(room).or_default().insert(account);
+        self.changed_authorities.insert(account);
     }
 
     pub(super) fn invalidate_all(&mut self) {
@@ -512,6 +525,7 @@ impl KnownInboundEndpoints {
                     }
                     self.room_members.clear();
                     self.account_rooms.clear();
+                    self.member_changes.clear();
                     return;
                 }
             }
@@ -519,6 +533,7 @@ impl KnownInboundEndpoints {
             // included. A room whose read fails below is put back.
             self.scan_all_rooms = false;
             self.dirty_rooms.clear();
+            self.member_changes.clear();
             rooms
         } else {
             std::mem::take(&mut self.dirty_rooms)
@@ -526,52 +541,37 @@ impl KnownInboundEndpoints {
         let blocked = blocks::blocked_accounts(app);
         let mut changed_accounts = BTreeSet::new();
         for room in std::mem::take(&mut rooms) {
+            // A whole-room read covers every member change queued for it.
+            self.member_changes.remove(&room);
             #[cfg(test)]
             {
                 self.rooms_walked += 1;
             }
-            let members = match governance::state(app, room) {
-                Ok(state)
-                    if !state.is_archived()
-                        && state.is_member(local_account)
-                        && !directory.is_some_and(|directory| {
-                            space_directory::space_hidden(directory, &state, local_account)
-                        }) =>
-                {
-                    state
-                        .members()
-                        .map(|(account, _)| account)
-                        .filter(|account| !blocked.contains(account))
-                        .collect::<BTreeSet<_>>()
-                }
-                Ok(_) => BTreeSet::new(),
+            let members = match self.room_members(app, local_account, directory, &blocked, room) {
+                Ok(members) => members,
                 // A room that does not read drops what the book has of it now
                 // and stays due, so the next invalidation of any kind reads it
                 // again rather than keeping stale members until a full scan.
-                Err(_) => {
+                Err(()) => {
                     self.dirty_rooms.insert(room);
                     BTreeSet::new()
                 }
             };
-            let previous = self.room_members.remove(&room).unwrap_or_default();
-            for account in previous.difference(&members) {
-                let Some(rooms) = self.account_rooms.get_mut(account) else {
-                    continue;
-                };
-                rooms.remove(&room);
-                let empty = rooms.is_empty();
-                if empty {
-                    self.account_rooms.remove(account);
-                }
-                changed_accounts.insert(*account);
-            }
-            for account in members.difference(&previous) {
-                self.account_rooms.entry(*account).or_default().insert(room);
-                changed_accounts.insert(*account);
-            }
-            if !members.is_empty() {
-                self.room_members.insert(room, members);
-            }
+            self.diff_room_members(room, members, &mut changed_accounts);
+        }
+        // SP-09: one member's join or leave applies that one add or remove.
+        // Only a whole-room change (an archived room, the local account
+        // leaving, a hidden Space) drops the room's roster.
+        for (room, accounts) in std::mem::take(&mut self.member_changes) {
+            self.apply_member_changes(
+                app,
+                local_account,
+                directory,
+                &blocked,
+                room,
+                &accounts,
+                &mut changed_accounts,
+            );
         }
         let all_authorities_dirty = std::mem::take(&mut self.all_authorities_dirty);
         if all_authorities_dirty {
@@ -581,6 +581,157 @@ impl KnownInboundEndpoints {
         }
         for account in changed_accounts {
             self.resolve_account(app, local_account, account);
+        }
+    }
+
+    /// `room`'s current member set, or `Err` when its governance does not read.
+    fn room_members(
+        &self,
+        app: &HubApp,
+        local_account: AccountId,
+        directory: Option<&hub_viewbase::SpaceDirectoryReduction>,
+        blocked: &blocks::BlockedAccounts,
+        room: RoomId,
+    ) -> Result<BTreeSet<AccountId>, ()> {
+        let state = self.room_state(app, room).map_err(|_| ())?;
+        if state.is_archived()
+            || !state.is_member(local_account)
+            || directory.is_some_and(|directory| {
+                space_directory::space_hidden(directory, &state, local_account)
+            })
+        {
+            return Ok(BTreeSet::new());
+        }
+        Ok(state
+            .members()
+            .map(|(account, _)| account)
+            .filter(|account| !blocked.contains(account))
+            .collect())
+    }
+
+    /// `room`'s governance as the book reads it; a test shape for the member-cost fixture.
+    fn room_state(
+        &self,
+        app: &HubApp,
+        room: RoomId,
+    ) -> Result<Arc<hub_room::GovernanceState>, crate::ScopedRoomError> {
+        #[cfg(test)]
+        if let Some(state) = self.test_room_states.get(&room) {
+            return Ok(Arc::clone(state));
+        }
+        governance::state(app, room)
+    }
+
+    /// Replaces `room`'s stored member set with `members`, queueing every account whose
+    /// membership changed for an endpoint read.
+    fn diff_room_members(
+        &mut self,
+        room: RoomId,
+        members: BTreeSet<AccountId>,
+        changed_accounts: &mut BTreeSet<AccountId>,
+    ) {
+        let previous = self.room_members.remove(&room).unwrap_or_default();
+        for account in previous.difference(&members) {
+            let Some(rooms) = self.account_rooms.get_mut(account) else {
+                continue;
+            };
+            rooms.remove(&room);
+            let empty = rooms.is_empty();
+            if empty {
+                self.account_rooms.remove(account);
+            }
+            changed_accounts.insert(*account);
+        }
+        for account in members.difference(&previous) {
+            self.account_rooms.entry(*account).or_default().insert(room);
+            changed_accounts.insert(*account);
+        }
+        if !members.is_empty() {
+            self.room_members.insert(room, members);
+        }
+    }
+
+    /// Applies the member changes queued for one room as the single add or remove each names.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one room's queued member changes over the refresh's shared reads"
+    )]
+    fn apply_member_changes(
+        &mut self,
+        app: &HubApp,
+        local_account: AccountId,
+        directory: Option<&hub_viewbase::SpaceDirectoryReduction>,
+        blocked: &blocks::BlockedAccounts,
+        room: RoomId,
+        accounts: &BTreeSet<AccountId>,
+        changed_accounts: &mut BTreeSet<AccountId>,
+    ) {
+        if !self.room_members.contains_key(&room) {
+            // No roster is stored for this room yet: read it once for the baseline.
+            match self.room_members(app, local_account, directory, blocked, room) {
+                Ok(members) => self.diff_room_members(room, members, changed_accounts),
+                Err(()) => {
+                    self.dirty_rooms.insert(room);
+                }
+            }
+            return;
+        }
+        let state = match self.room_state(app, room) {
+            Ok(state) => state,
+            Err(_) => {
+                self.dirty_rooms.insert(room);
+                return;
+            }
+        };
+        if state.is_archived()
+            || !state.is_member(local_account)
+            || directory.is_some_and(|directory| {
+                space_directory::space_hidden(directory, &state, local_account)
+            })
+        {
+            self.drop_room_members(room, changed_accounts);
+            return;
+        }
+        for account in accounts {
+            if state.is_member(*account) && !blocked.contains(account) {
+                self.room_members.entry(room).or_default().insert(*account);
+                self.account_rooms.entry(*account).or_default().insert(room);
+            } else {
+                self.remove_room_member(room, *account);
+            }
+            changed_accounts.insert(*account);
+        }
+    }
+
+    /// Forgets one account's membership of `room`, keeping the reverse book in step.
+    fn remove_room_member(&mut self, room: RoomId, account: AccountId) {
+        if let Some(members) = self.room_members.get_mut(&room) {
+            members.remove(&account);
+            if members.is_empty() {
+                self.room_members.remove(&room);
+            }
+        }
+        if let Some(rooms) = self.account_rooms.get_mut(&account) {
+            rooms.remove(&room);
+            if rooms.is_empty() {
+                self.account_rooms.remove(&account);
+            }
+        }
+    }
+
+    /// Drops a whole room's stored roster; only a whole-Space change takes this path.
+    fn drop_room_members(&mut self, room: RoomId, changed_accounts: &mut BTreeSet<AccountId>) {
+        let Some(members) = self.room_members.remove(&room) else {
+            return;
+        };
+        for account in members {
+            if let Some(rooms) = self.account_rooms.get_mut(&account) {
+                rooms.remove(&room);
+                if rooms.is_empty() {
+                    self.account_rooms.remove(&account);
+                }
+            }
+            changed_accounts.insert(account);
         }
     }
 
@@ -1051,10 +1202,10 @@ mod tests {
         assert!(known.contains(&id(3)));
     }
 
-    /// SC-05/SP-09: a member's change in one room diffs that room alone, not
-    /// every known room, and the account keeps its other rooms.
+    /// SC-05/SP-09: a member's change in one room applies that one add or
+    /// remove, not every known room, and the account keeps its other rooms.
     #[test]
-    fn an_endpoint_book_update_after_a_member_change_walks_one_room() {
+    fn an_endpoint_book_update_after_a_member_change_walks_no_room() {
         let directory = tempfile::tempdir().unwrap();
         let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
         let password = hub_crypto::VaultPassword::new("endpoint book delta");
@@ -1081,14 +1232,88 @@ mod tests {
         book.invalidate_member(second, local);
         book.refresh(&app, local, &shared);
         assert_eq!(
-            book.rooms_walked, 1,
-            "one room's member change reads one room"
+            book.rooms_walked, 0,
+            "one member's change reads no room roster"
         );
         assert_eq!(
             book.account_rooms.get(&local),
             Some(&BTreeSet::from([first, second])),
             "the account keeps its other rooms"
         );
+    }
+
+    /// Structure scan item 5: one member's join or leave in a 5,000-member
+    /// Space applies that one add or remove. The old path walked the whole
+    /// roster on every event; `GovernanceState::members` counts each visit.
+    #[test]
+    fn one_member_change_visits_no_roster_in_a_5000_member_space() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        let password = hub_crypto::VaultPassword::new("endpoint book 5000");
+        app.create_account(crate::InitialVaultProtector::Password(&password))
+            .unwrap();
+        let unlocked = app.unlock_local_device_password(&password, 1).unwrap();
+        let local = app.store().local_identity().unwrap().unwrap().account_id();
+        let room = app
+            .scoped_rooms()
+            .create_space(unlocked.signing_device(), "large", 1_000)
+            .unwrap()
+            .room_id;
+        let synthetic = |marker: u8, n: u32| {
+            let mut bytes = [marker; 32];
+            bytes[..4].copy_from_slice(&n.to_be_bytes());
+            AccountId::from_bytes(bytes)
+        };
+        let roster: BTreeSet<AccountId> = (1..=4_999)
+            .map(|n| synthetic(0x6d, n))
+            .chain(std::iter::once(local))
+            .collect();
+        let shaped = Arc::new(
+            governance::state(&app, room)
+                .unwrap()
+                .with_member_roster_for_test(roster.iter().copied()),
+        );
+        assert_eq!(shaped.members().count(), 5_000);
+
+        let shared = SharedDirectory::default();
+        let mut book = KnownInboundEndpoints::default();
+        book.test_room_states.insert(room, Arc::clone(&shaped));
+        hub_room::GovernanceState::take_member_visits_for_test();
+        book.refresh(&app, local, &shared);
+        assert_eq!(
+            hub_room::GovernanceState::take_member_visits_for_test(),
+            5_000,
+            "the first read walks the roster once"
+        );
+        assert_eq!(book.room_members.get(&room).map(BTreeSet::len), Some(5_000));
+
+        let joiner = synthetic(0x7e, 1);
+        let joined = Arc::new(shaped.with_member_roster_for_test([joiner]));
+        book.test_room_states.insert(room, Arc::clone(&joined));
+        hub_room::GovernanceState::take_member_visits_for_test();
+        book.invalidate_member(room, joiner);
+        book.refresh(&app, local, &shared);
+        assert_eq!(
+            hub_room::GovernanceState::take_member_visits_for_test(),
+            0,
+            "one join visits no member"
+        );
+        assert_eq!(
+            book.room_members.get(&room),
+            Some(&roster.iter().copied().chain([joiner]).collect())
+        );
+
+        book.test_room_states.insert(room, Arc::clone(&shaped));
+        hub_room::GovernanceState::take_member_visits_for_test();
+        book.invalidate_member(room, joiner);
+        book.refresh(&app, local, &shared);
+        assert_eq!(
+            hub_room::GovernanceState::take_member_visits_for_test(),
+            0,
+            "one leave visits no member"
+        );
+        assert_eq!(book.room_members.get(&room), Some(&roster));
+        assert!(!book.account_rooms.contains_key(&joiner));
     }
 
     async fn pending_link(pool: &InboundAcceptPool) -> (Arc<dyn ScopedLink>, PendingInboundAccept) {

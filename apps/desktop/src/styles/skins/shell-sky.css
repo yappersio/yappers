@@ -344,48 +344,13 @@
     box-shadow: var(--sky-shadow-glass);
   }
 
-  /* The home window (`.gbtn.home-btn`): the logo stands on the sky at the header's control
-     height, and the glass comes with hover and focus, as on the other glass buttons (0.0.1 test
-     #130: a white disc at rest read as a stray button). */
-  .hub-scope-shell.hub-part-brand {
-    gap: var(--hub-space-2);
-    padding-inline-end: 0;
-  }
-
-  .hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-wordmark {
-    display: grid;
-    place-items: center;
-    width: var(--hub-header-control-h);
-    height: var(--hub-header-control-h);
-    border: var(--hub-line-width) solid transparent;
-    border-radius: var(--hub-radius-avatar);
-    color: var(--hub-text-secondary);
-    transition: transform var(--hub-motion-control) var(--hub-ease-standard);
-  }
-
-  .hub-scope-shell.hub-part-titlebar a.hub-scope-shell.hub-part-wordmark:is(:hover, :focus-visible) {
-    border-color: var(--sky-line-glass);
-    background: var(--sky-glass-strong);
-    box-shadow: var(--sky-shadow-glass);
-  }
-
-  .hub-scope-shell.hub-part-titlebar a.hub-scope-shell.hub-part-wordmark:hover {
-    transform: translateY(-1px);
-  }
-
-  .hub-scope-shell.hub-part-titlebar a.hub-scope-shell.hub-part-wordmark:active {
-    transform: translateY(0) scale(var(--hub-press-scale));
-  }
-
   .hub-scope-wordmark.hub-part-root {
     display: grid;
     place-items: center;
   }
 
-  /* The nav drawer's toggle (below 900 px) is a glass button like the home window. */
+  /* The nav drawer's toggle (below 900 px) is a glass button like the edge controls. */
   .hub-scope-shell.hub-part-brand [data-shell-part="drawer-toggle"] {
-    width: var(--hub-header-control-h);
-    height: var(--hub-header-control-h);
     border: var(--hub-line-width) solid var(--sky-line-glass);
     border-radius: var(--hub-radius-avatar);
     color: var(--hub-text-secondary);
@@ -553,10 +518,7 @@
 
   /* Reduced motion: the windows and glass buttons do not lift on hover. */
   &[data-hub-motion="reduced"]
-    :is(
-      .hub-scope-switcher.hub-part-item,
-      .hub-scope-shell.hub-part-titlebar a.hub-scope-shell.hub-part-wordmark
-    ):hover {
+    .hub-scope-switcher.hub-part-item:hover {
     transform: none;
   }
 
@@ -994,7 +956,6 @@
 @media (forced-colors: active) {
   .hub-exp-sky {
     :is(
-        .hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-wordmark,
         .hub-scope-sysnav.hub-part-root,
         .hub-scope-window-controls.hub-part-root,
         .hub-scope-switcher.hub-part-thumb

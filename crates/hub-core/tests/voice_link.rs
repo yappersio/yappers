@@ -16,7 +16,10 @@ use hub_core::{
         VOICE_LINK_READY_BYTES, VOICE_LINK_TRANSCRIPT_BYTES,
     },
     message::MessageType,
-    video_media::{StreamControl, StreamRefusal, StreamWatch, VideoDecoders},
+    video_media::{
+        StreamControl, StreamRefusal, StreamServing, StreamSubscribe, StreamSubscribeExtensions,
+        TrackKind, VideoDecoders,
+    },
     voice_link::*,
     voice_state::VoiceJoinId,
     wire::{
@@ -321,10 +324,7 @@ fn voice_link_bodies_meet_their_exact_bounds() {
         VOICE_LINK_READY_BYTES,
         33 + hub_core::limits::FRAME_EXTENSION_BYTES
     );
-    assert_eq!(
-        VOICE_LINK_FRAME_BYTES,
-        436 + hub_core::limits::SMALL_EXTENSION_BYTES
-    );
+    assert_eq!(VOICE_LINK_FRAME_BYTES, 1_085);
 
     let issued = 1 << 63;
     let maximal = |hello: VoiceLinkHello| VoiceLinkHello {
@@ -356,23 +356,28 @@ fn voice_link_bodies_meet_their_exact_bounds() {
     aad.grant_sequence = u64::MAX;
     aad.issued_at_ms = issued;
     aad.expires_at_ms = issued + MEDIA_KEY_GRANT_LIFETIME_MS;
+    // A maximal signed grant body: one byte of version and tag beside 433
+    // bytes of grant. The link's maximum is now a stream control.
     assert_eq!(
         encode_canonical_body(&frame(VoiceLinkFrameKind::MediaKeyGrant(
             maximal_grant.clone()
         )))
         .unwrap()
         .len(),
-        VOICE_LINK_FRAME_BYTES - 1 - hub_core::limits::SMALL_EXTENSION_BYTES
+        435
     );
-    // A stream key grant is the largest frame: one tag byte more.
-    assert_eq!(
-        encode_canonical_body(&frame(VoiceLinkFrameKind::Stream(StreamControl::KeyGrant(
-            maximal_grant
-        ))))
+    let media_key_len = encode_canonical_body(&frame(VoiceLinkFrameKind::MediaKeyGrant(
+        maximal_grant.clone(),
+    )))
+    .unwrap()
+    .len();
+    // A link-level video key carries the same maximal grant body.
+    let video_key_len = encode_canonical_body(&frame(VoiceLinkFrameKind::VideoKey(maximal_grant)))
         .unwrap()
-        .len(),
-        VOICE_LINK_FRAME_BYTES - hub_core::limits::SMALL_EXTENSION_BYTES
-    );
+        .len();
+    assert_eq!(video_key_len, media_key_len);
+    assert!(video_key_len <= VOICE_LINK_FRAME_BYTES);
+    assert_eq!(VOICE_LINK_FRAME_BYTES, 1_085);
 
     // Trailing bytes, a later wire version and an oversize body do not decode.
     for name in ["grant.frame", "heartbeat.frame", "busy.frame"] {
@@ -392,9 +397,9 @@ fn voice_link_bodies_meet_their_exact_bounds() {
 }
 
 #[test]
-fn voice_link_frame_tags_are_open_and_close_reasons_and_roles_closed_sets() {
+fn voice_link_frame_tags_and_close_reasons_are_open_and_roles_closed_sets() {
     // A tag this build does not know is unknown, never malformed.
-    for tag in [0, 11, 0x7f] {
+    for tag in [0, 12, 0x7f] {
         let mut encoded = vector("heartbeat.frame");
         encoded[1] = tag;
         assert!(
@@ -405,15 +410,26 @@ fn voice_link_frame_tags_are_open_and_close_reasons_and_roles_closed_sets() {
             "tag {tag}"
         );
     }
+    // A close reason this build does not know decodes and reads as PROTOCOL.
     for code in [0, 3, 6, 8, 10] {
         let mut encoded = vector("close.frame");
         encoded[2] = code;
-        assert!(
-            decode_canonical_body::<VoiceLinkFrame>(&encoded).is_err(),
+        let reason = VoiceLinkCloseReason::from_code(u16::from(code)).unwrap();
+        assert!(!reason.is_known());
+        assert_eq!(reason.effective(), VoiceLinkCloseReason::PROTOCOL);
+        assert_eq!(
+            decode_canonical_body::<VoiceLinkFrame>(&encoded).unwrap(),
+            frame(VoiceLinkFrameKind::Close {
+                reason,
+                retry_after_ms: None,
+            }),
             "reason {code}"
         );
-        assert!(VoiceLinkCloseReason::from_code(u16::from(code)).is_err());
     }
+    // A later reason may carry a retry hint this build cannot interpret.
+    let mut busy = vector("busy.frame");
+    busy[2] = 10;
+    assert!(decode_canonical_body::<VoiceLinkFrame>(&busy).is_ok());
     for reason in [
         VoiceLinkCloseReason::DONE,
         VoiceLinkCloseReason::UNAUTHORIZED,
@@ -422,7 +438,9 @@ fn voice_link_frame_tags_are_open_and_close_reasons_and_roles_closed_sets() {
         VoiceLinkCloseReason::BUSY,
         VoiceLinkCloseReason::TIMEOUT,
     ] {
-        assert_eq!(VoiceLinkCloseReason::from_code(reason.code()), Ok(reason));
+        assert!(reason.is_known());
+        assert_eq!(reason.effective(), reason);
+        assert_eq!(VoiceLinkCloseReason::from_code(reason.code()), Some(reason));
     }
     assert_eq!(
         [1, 2, 4, 5, 7, 9],
@@ -790,19 +808,46 @@ fn voice_link_proof_and_ready_reject_zero_digests_bindings_and_signatures() {
     );
 }
 
-/// T13: a screen-share control rides the link's control stream under tag 5,
-/// and the link's video session id is its own, apart from the audio one.
+/// T13: a stream control rides the link's control stream under tag 5, a
+/// link-level video key under tag 11, and the link's video session id is its
+/// own, apart from the audio one.
 #[test]
 fn stream_controls_ride_a_voice_link_under_their_own_tag() {
     let controls = [
-        StreamControl::Watch(StreamWatch {
-            video: true,
-            decoders: VideoDecoders::H264_ANNEXB | VideoDecoders::VP8,
-        }),
-        StreamControl::Stop,
-        StreamControl::Refused(StreamRefusal::FULL),
-        StreamControl::KeyframeRequest { generation: 9 },
-        StreamControl::KeyGrant(grant()),
+        StreamControl::Subscribe {
+            track: TrackKind::CAMERA,
+            request: StreamSubscribe {
+                encoding: Some(0),
+                max_temporal: 1,
+                decoders: VideoDecoders::H264_ANNEXB | VideoDecoders::VP8,
+                max_height: 720,
+                ext: StreamSubscribeExtensions {
+                    h264_level: Some(42),
+                    ..StreamSubscribeExtensions::default()
+                },
+            },
+        },
+        StreamControl::Unsubscribe {
+            track: TrackKind::SCREEN,
+        },
+        StreamControl::Refused {
+            track: TrackKind::SCREEN,
+            reason: StreamRefusal::FULL,
+        },
+        StreamControl::KeyframeRequest {
+            track: TrackKind::CAMERA,
+            generation: 9,
+            encoding: 1,
+        },
+        StreamControl::Serving {
+            track: TrackKind::CAMERA,
+            serving: StreamServing {
+                generation: 9,
+                encoding: Some(1),
+                reason: StreamServing::UPLOAD,
+                ext: Default::default(),
+            },
+        },
     ];
     for control in controls {
         let value = frame(VoiceLinkFrameKind::Stream(control));
@@ -813,17 +858,30 @@ fn stream_controls_ride_a_voice_link_under_their_own_tag() {
             value
         );
     }
+    // A link-level video key has its own tag and body.
+    let value = frame(VoiceLinkFrameKind::VideoKey(grant()));
+    let encoded = encode_canonical_body(&value).unwrap();
+    assert_eq!(encoded[1], 11);
+    assert_eq!(
+        decode_canonical_body::<VoiceLinkFrame>(&encoded).unwrap(),
+        value
+    );
     // A malformed control inside is refused with the frame.
     assert_eq!(
         frame(VoiceLinkFrameKind::Stream(StreamControl::Ended {
-            generation: 0
+            track: TrackKind::SCREEN,
+            generation: 0,
         }))
         .validate_shape(),
         Err(VoiceLinkShapeError::InvalidStreamControl)
     );
-    let mut unknown =
-        encode_canonical_body(&frame(VoiceLinkFrameKind::Stream(StreamControl::Stop))).unwrap();
-    unknown[2] = 15;
+    let mut unknown = encode_canonical_body(&frame(VoiceLinkFrameKind::Stream(
+        StreamControl::Unsubscribe {
+            track: TrackKind::SCREEN,
+        },
+    )))
+    .unwrap();
+    unknown[2] = 16;
     assert!(decode_canonical_body::<VoiceLinkFrame>(&unknown).is_err());
 
     let video = derive_voice_link_video_session_id(&digest());

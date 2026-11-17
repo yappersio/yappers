@@ -1,11 +1,16 @@
 //! Component integration through actual ShareHub authoring/assignment/control paths.
 //! No transport delivery/capacity proof is inferred from these control-only carriers.
+use super::super::SharerEvent;
 use super::super::carrier::{CarrierError, CarrierFuture, FrameLane};
 use super::super::frame::ShareFrame;
+use super::super::sender::LaneKey;
 use super::*;
 use hub_core::{
     ids::{AudioSessionId, RoomChannelId, RoomId},
-    video_media::{ChildAction, StreamChild, StreamParent},
+    video_media::{
+        ChildAction, ReparentReason, StreamChild, StreamParent, StreamRefusal, StreamReport,
+        StreamServing, StreamSubscribe, TrackKind,
+    },
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy};
 use hub_net::{
@@ -44,7 +49,7 @@ impl ControlsOnly {
             .unwrap()
             .iter()
             .filter_map(|control| match control {
-                StreamControl::Report(report) => Some(*report),
+                StreamControl::Report { report, .. } => Some(report.clone()),
                 _ => None,
             })
             .collect()
@@ -59,6 +64,12 @@ impl StreamCarrier for ControlsOnly {
     }
     fn send_control(&self, control: StreamControl) -> CarrierFuture<'_, Result<(), CarrierError>> {
         self.received.lock().unwrap().push(control);
+        Box::pin(async { Ok(()) })
+    }
+    fn send_video_key(
+        &self,
+        _grant: hub_core::audio_media::SignedMediaKeyGrant,
+    ) -> CarrierFuture<'_, Result<(), CarrierError>> {
         Box::pin(async { Ok(()) })
     }
     fn open_frame_stream(
@@ -126,13 +137,43 @@ fn hub() -> ShareHub {
 fn report(generation: u64) -> StreamReport {
     StreamReport {
         generation,
+        encoding: 0,
         interval_ms: 1000,
         received_frames: 25,
         received_bytes: 250_000,
         skipped_frames: 0,
         late_frames: 0,
         decoder_queue: 0,
+        decoded_frames: 0,
+        delay_ms: 0,
+        frozen_ms: 0,
+        ext: Default::default(),
     }
+}
+
+const TRACK: hub_core::video_media::TrackKind = hub_core::video_media::TrackKind::SCREEN;
+
+fn info_control(track: TrackKind, info: StreamInfo) -> StreamControl {
+    StreamControl::Info { track, info }
+}
+
+fn parent_control(track: TrackKind, parent: StreamParent) -> StreamControl {
+    StreamControl::Parent { track, parent }
+}
+
+fn child_control(track: TrackKind, child: StreamChild) -> StreamControl {
+    StreamControl::Child { track, child }
+}
+
+fn report_control(report: StreamReport) -> StreamControl {
+    StreamControl::Report {
+        track: TRACK,
+        report,
+    }
+}
+
+fn refused_control(track: TrackKind, reason: StreamRefusal) -> StreamControl {
+    StreamControl::Refused { track, reason }
 }
 async fn settle() {
     for _ in 0..16 {
@@ -142,19 +183,29 @@ async fn settle() {
 fn stream_info() -> StreamInfo {
     StreamInfo {
         generation: 7,
-        codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
-        width: 1920,
-        height: 1080,
-        fps: 30,
-        audio: false,
+        sound: false,
+        encodings: hub_core::bounded::BoundedVec::new(vec![hub_core::video_media::EncodingInfo {
+            id: 0,
+            codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            bitrate_kbps: 2_500,
+            temporal_layers: 0,
+            ext: Default::default(),
+        }])
+        .unwrap(),
         ext: Default::default(),
     }
 }
 fn watch(hub: &mut ShareHub, root: &Arc<ControlsOnly>) -> mpsc::Receiver<ViewerEvent> {
     let (events, receiver) = mpsc::channel(32);
-    hub.start_watch(root.peer.peer, VideoDecoders::H264_ANNEXB, events)
+    hub.start_watch(1, root.peer.peer, TRACK, VideoDecoders::H264_ANNEXB, events)
         .expect("watch");
-    hub.viewer_info(root.peer.peer, stream_info());
+    hub.focus_on((root.peer.peer, TRACK), |hub| {
+        hub.viewer_info(TRACK, stream_info());
+        Ok(())
+    });
     receiver
 }
 
@@ -168,42 +219,51 @@ async fn viewer_copies_report_only_to_current_nonroot_parent_while_root_gets_one
     hub.link_up(3, old_parent.clone(), false);
     hub.link_up(4, parent.clone(), false);
     let _events = watch(&mut hub, &root);
-    hub.viewer_parent(
-        root.peer.peer,
-        StreamParent {
+    hub.focus_on((root.peer.peer, TRACK), |hub| {
+        hub.viewer_parent(StreamParent {
             generation: 7,
             parent: Some(old_parent.peer.peer),
             depth: 2,
-        },
-    );
-    hub.viewer_parent(
-        root.peer.peer,
-        StreamParent {
+        });
+        Ok(())
+    });
+    hub.focus_on((root.peer.peer, TRACK), |hub| {
+        hub.viewer_parent(StreamParent {
             generation: 7,
             parent: Some(parent.peer.peer),
             depth: 2,
-        },
-    );
-    hub.viewer_tick();
+        });
+        Ok(())
+    });
+    hub.viewer_tick_all();
     settle().await;
     assert_eq!(root.reports().len(), 1);
     assert_eq!(parent.reports(), root.reports());
     assert!(old_parent.reports().is_empty());
-    hub.viewer_parent(
-        root.peer.peer,
-        StreamParent {
+    hub.focus_on((root.peer.peer, TRACK), |hub| {
+        hub.viewer_parent(StreamParent {
             generation: 7,
             parent: None,
             depth: 1,
-        },
-    );
-    hub.viewer_tick();
+        });
+        Ok(())
+    });
+    hub.viewer_tick_all();
     settle().await;
     assert_eq!(root.reports().len(), 2);
     assert_eq!(parent.reports().len(), 1);
-    assert!(root.received.lock().unwrap().iter().any(|control| matches!(control,
-        StreamControl::Capacity(capacity) if capacity.children == 0 && capacity.relayed_children == 0)),
-        "empty inbound seconds must not invent relay capacity");
+    assert!(
+        root.received
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|control| matches!(control,
+        StreamControl::Capacity {
+            capacity,
+            ..
+        } if capacity.children == 0 && capacity.relayed_children == 0)),
+        "empty inbound seconds must not invent relay capacity"
+    );
     assert!(old_parent.reports().is_empty());
 }
 
@@ -218,20 +278,20 @@ async fn budget_feedback_requires_current_authenticated_assigned_child_and_exact
     hub.link_up(3, child.clone(), false);
     hub.link_up(4, outsider.clone(), false);
     let _events = watch(&mut hub, &root);
-    hub.viewer_child(
-        root.peer.peer,
-        StreamChild {
+    hub.focus_on((root.peer.peer, TRACK), |hub| {
+        hub.viewer_child(StreamChild {
             generation: 7,
             child: child.peer.peer,
             action: ChildAction::ADD,
-        },
-    );
-    let (binding, _, _) = hub.upload_link(3, true).expect("authorized child sender");
-    hub.handle_control(99, StreamControl::Report(report(7)));
-    hub.handle_control(4, StreamControl::Report(report(7)));
-    hub.handle_control(3, StreamControl::Report(report(6)));
+        });
+        Ok(())
+    });
+    let (binding, _, _) = hub.upload_link(3).expect("authorized child sender");
+    hub.handle_stream_control(99, report_control(report(7)));
+    hub.handle_stream_control(4, report_control(report(7)));
+    hub.handle_stream_control(3, report_control(report(6)));
     assert_eq!(hub.upload_sampler.accepted_feedback(&binding), None);
-    hub.handle_control(3, StreamControl::Report(report(7)));
+    hub.handle_stream_control(3, report_control(report(7)));
     assert_eq!(
         hub.upload_sampler.accepted_feedback(&binding),
         Some(report(7))
@@ -241,50 +301,50 @@ async fn budget_feedback_requires_current_authenticated_assigned_child_and_exact
         received_bytes: 0,
         ..report(7)
     };
-    hub.handle_control(3, StreamControl::Report(changed_duplicate));
+    hub.handle_stream_control(3, report_control(changed_duplicate.clone()));
     assert_eq!(
         hub.upload_sampler.accepted_feedback(&binding),
         Some(report(7)),
         "same local interval cannot replace healthy receipt with another sample"
     );
-    hub.viewer_child(
-        root.peer.peer,
-        StreamChild {
+    hub.focus_on((root.peer.peer, TRACK), |hub| {
+        hub.viewer_child(StreamChild {
             generation: 7,
             child: child.peer.peer,
             action: ChildAction::PAUSE,
-        },
-    );
-    let (paused, _, snapshot) = hub.upload_link(3, true).expect("paused owner remains");
+        });
+        Ok(())
+    });
+    let (paused, _, snapshot) = hub.upload_link(3).expect("paused owner remains");
     assert!(snapshot.paused);
-    hub.handle_control(3, StreamControl::Report(changed_duplicate));
+    hub.handle_stream_control(3, report_control(changed_duplicate.clone()));
     assert_eq!(hub.upload_sampler.accepted_feedback(&paused), None);
-    hub.viewer_child(
-        root.peer.peer,
-        StreamChild {
+    hub.focus_on((root.peer.peer, TRACK), |hub| {
+        hub.viewer_child(StreamChild {
             generation: 7,
             child: child.peer.peer,
             action: ChildAction::RESUME,
-        },
-    );
-    let (resumed, _, _) = hub.upload_link(3, true).expect("resumed sender");
+        });
+        Ok(())
+    });
+    let (resumed, _, _) = hub.upload_link(3).expect("resumed sender");
     assert!(!binding.matches(&resumed));
     assert_eq!(hub.upload_sampler.accepted_feedback(&resumed), None);
-    hub.handle_control(3, StreamControl::Report(report(7)));
+    hub.handle_stream_control(3, report_control(report(7)));
     assert_eq!(
         hub.upload_sampler.accepted_feedback(&resumed),
         Some(report(7))
     );
-    hub.viewer_child(
-        root.peer.peer,
-        StreamChild {
+    hub.focus_on((root.peer.peer, TRACK), |hub| {
+        hub.viewer_child(StreamChild {
             generation: 7,
             child: child.peer.peer,
             action: ChildAction::REMOVE,
-        },
-    );
-    assert!(hub.upload_link(3, true).is_none());
-    hub.handle_control(3, StreamControl::Report(changed_duplicate));
+        });
+        Ok(())
+    });
+    assert!(hub.upload_link(3).is_none());
+    hub.handle_stream_control(3, report_control(changed_duplicate));
     assert_eq!(
         hub.upload_sampler.accepted_feedback(&resumed),
         Some(report(7)),
@@ -300,15 +360,15 @@ async fn replacing_same_device_link_rejects_old_serial_and_binds_new_session_and
     hub.link_up(2, root.clone(), false);
     hub.link_up(3, child.clone(), false);
     let _events = watch(&mut hub, &root);
-    hub.viewer_child(
-        root.peer.peer,
-        StreamChild {
+    hub.focus_on((root.peer.peer, TRACK), |hub| {
+        hub.viewer_child(StreamChild {
             generation: 7,
             child: child.peer.peer,
             action: ChildAction::ADD,
-        },
-    );
-    let (old, _, _) = hub.upload_link(3, true).expect("first sender");
+        });
+        Ok(())
+    });
+    let (old, _, _) = hub.upload_link(3).expect("first sender");
     let replacement = Arc::new(ControlsOnly {
         device: Arc::clone(&child.device),
         peer: child.peer,
@@ -316,20 +376,20 @@ async fn replacing_same_device_link_rejects_old_serial_and_binds_new_session_and
         received: Mutex::new(Vec::new()),
     });
     hub.link_up(33, replacement.clone(), false);
-    hub.viewer_child(
-        root.peer.peer,
-        StreamChild {
+    hub.focus_on((root.peer.peer, TRACK), |hub| {
+        hub.viewer_child(StreamChild {
             generation: 7,
             child: replacement.peer.peer,
             action: ChildAction::ADD,
-        },
-    );
-    let (current, _, _) = hub.upload_link(33, true).expect("replacement sender");
+        });
+        Ok(())
+    });
+    let (current, _, _) = hub.upload_link(33).expect("replacement sender");
     assert!(!old.matches(&current));
     assert_ne!(old.session, current.session);
-    hub.handle_control(3, StreamControl::Report(report(7)));
+    hub.handle_stream_control(3, report_control(report(7)));
     assert_eq!(hub.upload_sampler.accepted_feedback(&current), None);
-    hub.handle_control(33, StreamControl::Report(report(7)));
+    hub.handle_stream_control(33, report_control(report(7)));
     assert_eq!(
         hub.upload_sampler.accepted_feedback(&current),
         Some(report(7))
@@ -340,7 +400,7 @@ async fn replacing_same_device_link_rejects_old_serial_and_binds_new_session_and
 async fn upload_capacity_shrink_detaches_old_root_ownership_and_reparents_the_intact_subtree_without_extra_rate_drop()
  {
     use super::super::{ShareFrameRate, ShareQuality, ShareResolution, StreamSettings};
-    use hub_core::video_media::{StreamCapacity, StreamWatch};
+    use hub_core::video_media::StreamCapacity;
     let mut hub = hub();
     let parent = ControlsOnly::new(2);
     let moved = ControlsOnly::new(3);
@@ -362,31 +422,44 @@ async fn upload_capacity_shrink_detaches_old_root_ownership_and_reparents_the_in
                     height: 1080,
                     fps: 30,
                     audio: false,
-                    source: hub_core::video_media::StreamSource::SCREEN,
+                    source: hub_core::video_media::TrackKind::SCREEN,
+                    low: false,
                 },
             },
             events,
         )
         .unwrap();
-    let watching = StreamWatch {
-        video: true,
+    let watching = StreamSubscribe {
+        encoding: Some(0),
+        max_temporal: 0,
         decoders: VideoDecoders::H264_ANNEXB,
+        max_height: 0,
+        ext: Default::default(),
     };
-    hub.sharer_watch(parent.peer.peer, watching);
-    hub.sharer_watch(moved.peer.peer, watching);
-    assert_eq!(hub.sharer.as_ref().unwrap().tree.root_children().len(), 2);
-    hub.sharer_capacity(
+    hub.sharer_watch(parent.peer.peer, TRACK, watching.clone());
+    hub.sharer_watch(moved.peer.peer, TRACK, watching.clone());
+    assert_eq!(
+        hub.published
+            .get(&TRACK)
+            .unwrap()
+            .tree
+            .root_children()
+            .len(),
+        2
+    );
+    hub.publication_capacity(
         moved.peer.peer,
+        TRACK,
         StreamCapacity {
             generation,
             children: 8,
             relayed_children: 8,
         },
     );
-    hub.sharer_watch(descendant.peer.peer, watching);
+    hub.sharer_watch(descendant.peer.peer, TRACK, watching);
     assert_eq!(
-        hub.sharer
-            .as_ref()
+        hub.published
+            .get(&TRACK)
             .unwrap()
             .tree
             .placement(descendant.peer.peer)
@@ -394,15 +467,16 @@ async fn upload_capacity_shrink_detaches_old_root_ownership_and_reparents_the_in
             .parent,
         Some(moved.peer.peer)
     );
-    hub.sharer_capacity(
+    hub.publication_capacity(
         parent.peer.peer,
+        TRACK,
         StreamCapacity {
             generation,
             children: 8,
             relayed_children: 8,
         },
     );
-    let bitrate = hub.sharer.as_ref().unwrap().rate.bitrate_bps();
+    let bitrate = hub.published.get(&TRACK).unwrap().rate.bitrate_bps();
     assert!(hub.upload.record(
         super::super::upload_estimate::UploadWindow {
             failures: 1,
@@ -411,7 +485,7 @@ async fn upload_capacity_shrink_detaches_old_root_ownership_and_reparents_the_in
         Instant::now() + Duration::from_secs(1)
     ));
     hub.reconsider_upload_room();
-    let sharer = hub.sharer.as_ref().unwrap();
+    let sharer = hub.published.get(&TRACK).unwrap();
     assert_eq!(
         sharer.rate.bitrate_bps(),
         bitrate,
@@ -427,32 +501,48 @@ async fn upload_capacity_shrink_detaches_old_root_ownership_and_reparents_the_in
         Some(moved.peer.peer)
     );
     assert!(
-        hub.links.get(&3).unwrap().share_sender.is_none(),
+        hub.links
+            .get(&3)
+            .unwrap()
+            .mux
+            .as_ref()
+            .is_none_or(|mux| !mux.has_lane(LaneKey::own(TRACK, 0))),
         "new relayed ownership drops only old direct sender"
     );
-    assert!(hub.links.get(&2).unwrap().share_sender.is_some());
+    assert!(
+        hub.links
+            .get(&2)
+            .unwrap()
+            .mux
+            .as_ref()
+            .is_some_and(|mux| mux.has_lane(LaneKey::own(TRACK, 0)))
+    );
     let before = sharer.tree.placed();
     hub.reconsider_upload_room();
     assert_eq!(
-        hub.sharer.as_ref().unwrap().tree.placed(),
+        hub.published.get(&TRACK).unwrap().tree.placed(),
         before,
         "an unchanged next tick does not churn placement"
     );
 
     // The same ownership rule applies to a relay's capacity report. Remove
     // its old child producer before assigning that child to the other parent.
-    hub.sharer_capacity(
+    hub.publication_capacity(
         moved.peer.peer,
+        TRACK,
         StreamCapacity {
             generation,
             children: 0,
             relayed_children: 0,
         },
     );
-    assert_eq!(hub.sharer.as_ref().unwrap().rate.bitrate_bps(), bitrate);
     assert_eq!(
-        hub.sharer
-            .as_ref()
+        hub.published.get(&TRACK).unwrap().rate.bitrate_bps(),
+        bitrate
+    );
+    assert_eq!(
+        hub.published
+            .get(&TRACK)
             .unwrap()
             .tree
             .placement(descendant.peer.peer)
@@ -461,8 +551,8 @@ async fn upload_capacity_shrink_detaches_old_root_ownership_and_reparents_the_in
         Some(parent.peer.peer)
     );
     assert_eq!(
-        hub.sharer
-            .as_ref()
+        hub.published
+            .get(&TRACK)
             .unwrap()
             .tree
             .placement(moved.peer.peer)
@@ -474,7 +564,7 @@ async fn upload_capacity_shrink_detaches_old_root_ownership_and_reparents_the_in
         tokio::task::yield_now().await;
     }
     assert!(moved.received.lock().unwrap().iter().any(|control| matches!(control,
-        StreamControl::Child(child) if child.generation == generation && child.child == descendant.peer.peer
+        StreamControl::Child { child, .. } if child.generation == generation && child.child == descendant.peer.peer
             && child.action == ChildAction::REMOVE)), "previous parent must retire exactly its old child sender");
 }
 
@@ -494,55 +584,67 @@ async fn stream_permission_refuses_modified_sharer_and_revocation_ends_viewer_an
     hub.link_up(3, child.clone(), false);
     let info = stream_info();
     // A modified sender announces without current STREAM: no stream or watch.
-    hub.handle_control(2, StreamControl::Info(info.clone()));
+    hub.handle_stream_control(2, info_control(TRACK, info.clone()));
     assert!(hub.announced.is_empty());
     let (events, _) = mpsc::channel(8);
     assert!(matches!(
-        hub.start_watch(root.peer.peer, VideoDecoders::H264_ANNEXB, events),
+        hub.start_watch(1, root.peer.peer, TRACK, VideoDecoders::H264_ANNEXB, events),
         Err(ScreenShareError::SharerUnreachable)
     ));
     hub.handle_input(HubInput::StreamPermissions(BTreeSet::from([root
         .peer
         .peer])));
-    hub.handle_control(2, StreamControl::Info(info.clone()));
-    assert!(hub.announced.contains_key(&root.peer.peer));
+    hub.handle_stream_control(2, info_control(TRACK, info.clone()));
+    assert!(hub.announced.contains_key(&(root.peer.peer, TRACK)));
     let mut events = watch(&mut hub, &root);
-    hub.viewer_child(
-        root.peer.peer,
-        StreamChild {
+    hub.focus_on((root.peer.peer, TRACK), |hub| {
+        hub.viewer_child(StreamChild {
             generation: 7,
             child: child.peer.peer,
             action: ChildAction::ADD,
-        },
-    );
+        });
+        Ok(())
+    });
     assert!(
-        hub.viewer
-            .as_ref()
+        hub.subscriptions
+            .get(&(root.peer.peer, TRACK))
             .unwrap()
             .children
             .contains(&child.peer.peer)
     );
-    assert!(hub.link_of(child.peer.peer).unwrap().relay_sender.is_some());
+    assert!(
+        hub.link_of(child.peer.peer)
+            .unwrap()
+            .mux
+            .as_ref()
+            .is_some_and(|mux| mux.has_lane(LaneKey::relayed(root.peer.peer, TRACK, 0)))
+    );
     hub.handle_input(HubInput::StreamPermissions(BTreeSet::new()));
-    assert!(hub.viewer.is_none());
+    assert!(hub.subscriptions.is_empty());
     assert!(hub.announced.is_empty());
-    assert!(hub.link_of(child.peer.peer).unwrap().relay_sender.is_none());
+    assert!(
+        hub.link_of(child.peer.peer)
+            .unwrap()
+            .mux
+            .as_ref()
+            .is_none_or(|mux| !mux.has_lane(LaneKey::relayed(root.peer.peer, TRACK, 0)))
+    );
     let mut ended = false;
     while let Ok(event) = events.try_recv() {
         ended |= matches!(event, ViewerEvent::Ended(WatchEnd::Unavailable));
     }
     assert!(ended);
     // Subsequent controls cannot recreate child placement or announcement.
-    hub.handle_control(2, StreamControl::Info(info));
-    hub.viewer_child(
-        root.peer.peer,
-        StreamChild {
+    hub.handle_stream_control(2, info_control(TRACK, info));
+    hub.focus_on((root.peer.peer, TRACK), |hub| {
+        hub.viewer_child(StreamChild {
             generation: 7,
             child: child.peer.peer,
             action: ChildAction::ADD,
-        },
-    );
-    assert!(hub.viewer.is_none());
+        });
+        Ok(())
+    });
+    assert!(hub.subscriptions.is_empty());
     assert!(hub.announced.is_empty());
     // DM call policy is independent from channel permissions.
     hub.scope.key = ShareScopeKey::Call {
@@ -550,7 +652,7 @@ async fn stream_permission_refuses_modified_sharer_and_revocation_ends_viewer_an
     };
     let (events, _) = mpsc::channel(8);
     assert!(
-        hub.start_watch(root.peer.peer, VideoDecoders::H264_ANNEXB, events)
+        hub.start_watch(1, root.peer.peer, TRACK, VideoDecoders::H264_ANNEXB, events)
             .is_ok()
     );
 }
@@ -564,16 +666,16 @@ async fn a_sharer_adding_children_past_the_fan_out_is_refused() {
     hub.link_up(2, root.clone(), false);
     let _events = watch(&mut hub, &root);
     for index in 10..60 {
-        hub.viewer_child(
-            root.peer.peer,
-            StreamChild {
+        hub.focus_on((root.peer.peer, TRACK), |hub| {
+            hub.viewer_child(StreamChild {
                 generation: 7,
                 child: ControlsOnly::new(index).peer.peer,
                 action: ChildAction::ADD,
-            },
-        );
+            });
+            Ok(())
+        });
     }
-    let wants = hub.viewer_link_wants();
+    let wants = hub.subscriptions_link_wants();
     assert_eq!(
         wants.len(),
         usize::from(hub_core::limits::STREAM_MAX_CHILDREN),
@@ -587,31 +689,52 @@ async fn steady_frames_do_not_rebuild_the_call_metadata() {
     let root = ControlsOnly::new(2);
     hub.link_up(2, root.clone(), false);
     let mut info = stream_info();
-    info.set_source(hub_core::video_media::StreamSource::CAMERA);
-    hub.handle_control(2, StreamControl::Info(info.clone()));
-    let (sender, mut events) = mpsc::channel(32);
-    hub.open_watch(0, true, root.peer.peer, VideoDecoders::H264_ANNEXB, sender)
-        .unwrap();
-    hub.handle_control(2, StreamControl::Info(info.clone()));
-    hub.handle_control(
+    hub.handle_stream_control(
         2,
-        StreamControl::Parent(StreamParent {
-            generation: 7,
-            parent: None,
-            depth: 1,
-        }),
+        info_control(hub_core::video_media::TrackKind::CAMERA, info.clone()),
+    );
+    let (sender, mut events) = mpsc::channel(32);
+    hub.start_watch(
+        0,
+        root.peer.peer,
+        hub_core::video_media::TrackKind::CAMERA,
+        VideoDecoders::H264_ANNEXB,
+        sender,
+    )
+    .unwrap();
+    hub.handle_stream_control(
+        2,
+        info_control(hub_core::video_media::TrackKind::CAMERA, info.clone()),
+    );
+    hub.handle_stream_control(
+        2,
+        parent_control(
+            hub_core::video_media::TrackKind::CAMERA,
+            StreamParent {
+                generation: 7,
+                parent: None,
+                depth: 1,
+            },
+        ),
     );
     assert!(hub.publish());
     assert_eq!(hub.publisher.state.borrow().streams.len(), 1);
     let frame: Arc<_> = ShareFrame::sign(
         &root.device,
         (hub.scope.room_id, hub.scope.channel_id),
+        hub_core::video_media::TrackKind::CAMERA,
         7,
         0,
+        0,
+        0,
+        0,
         EncodedVideoFrame {
+            track: hub_core::video_media::TrackKind::CAMERA,
+            encoding: 0,
+            temporal: 0,
             keyframe: true,
             capture_timestamp_us: 0,
-            codec: info.codec,
+            codec: info.codec().unwrap(),
             payload: vec![42],
         },
     )
@@ -641,109 +764,240 @@ async fn steady_frames_do_not_rebuild_the_call_metadata() {
         "queue reports and status reads change no metadata"
     );
     info.generation = 8;
-    hub.handle_control(2, StreamControl::Info(info));
+    hub.handle_stream_control(
+        2,
+        info_control(hub_core::video_media::TrackKind::CAMERA, info),
+    );
     assert!(
         hub.publish(),
         "a metadata change still publishes immediately"
     );
 }
 
-#[tokio::test]
-async fn camera_preparation_is_bounded_authorized_and_incarnation_guarded_before_info() {
-    use hub_core::voice_state::VoiceJoinId;
+#[tokio::test(start_paused = true)]
+async fn camera_intent_ignores_a_parent_before_info_and_refuses_a_relay_parent_while_main() {
     let mut hub = hub();
-    let join_id = VoiceJoinId::from_bytes([3; 16]);
-    hub.scope.key = ShareScopeKey::Space {
-        room_id: hub.scope.room_id,
-        channel_id: hub.scope.channel_id,
-        join_id,
-    };
-    let peers: Vec<_> = (10..15).map(|id| ControlsOnly::new(id).peer.peer).collect();
-    hub.handle_input(HubInput::StreamPermissions(peers.iter().copied().collect()));
-    assert!(hub.announced.is_empty());
-    hub.prepare_cameras(
-        join_id,
-        peers[..super::super::cameras::CAMERA_LIMIT].to_vec(),
+    let root = ControlsOnly::new(2);
+    let relay = ControlsOnly::new(3);
+    hub.link_up(2, root.clone(), false);
+    hub.link_up(3, relay.clone(), false);
+    let camera = hub_core::video_media::TrackKind::CAMERA;
+    let (events, mut received) = mpsc::channel(8);
+    hub.start_watch(
+        1,
+        root.peer.peer,
+        camera,
+        VideoDecoders::H264_ANNEXB,
+        events,
     )
     .unwrap();
-    assert_eq!(
-        hub.viewer_link_wants().len(),
-        super::super::cameras::CAMERA_LIMIT
+
+    // Before the stream info names a generation, a parent is ignored: it
+    // belongs to no placement this watch knows.
+    hub.handle_stream_control(
+        2,
+        parent_control(
+            camera,
+            StreamParent {
+                generation: 7,
+                parent: Some(relay.peer.peer),
+                depth: 2,
+            },
+        ),
     );
-    assert!(hub.prepare_cameras(join_id, peers.clone()).is_err());
+    settle().await;
+    assert!(received.try_recv().is_err(), "the watch does not end");
+    assert_eq!(hub.subscriptions.len(), 1);
+
+    // The camera's intent is main before any Serving: its ADD is refused.
+    hub.handle_stream_control(
+        2,
+        child_control(
+            camera,
+            StreamChild {
+                generation: 7,
+                child: relay.peer.peer,
+                action: ChildAction::ADD,
+            },
+        ),
+    );
+    settle().await;
+    let removes: Vec<_> = root
+        .received
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|control| match control {
+            StreamControl::Child { child, .. } if child.action == ChildAction::REMOVE => {
+                Some(*child)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(removes.len(), 1);
+    assert_eq!(removes[0].child, relay.peer.peer);
     assert!(
-        hub.prepare_cameras(VoiceJoinId::from_bytes([4; 16]), vec![])
-            .is_err()
+        hub.link_of(relay.peer.peer)
+            .unwrap()
+            .mux
+            .as_ref()
+            .is_none_or(|mux| !mux.has_lane(LaneKey::relayed(root.peer.peer, camera, 0)))
     );
-    assert!(!hub.viewer_link_wants().is_empty());
-    hub.handle_input(HubInput::StreamPermissions(BTreeSet::new()));
-    assert!(hub.viewer_link_wants().is_empty());
-    hub.handle_input(HubInput::StreamPermissions(peers.iter().copied().collect()));
-    hub.stop_watches(WatchEnd::Stopped).unwrap();
-    assert!(hub.viewer_link_wants().is_empty());
+
+    hub.handle_stream_control(2, info_control(camera, stream_info()));
+    hub.handle_stream_control(
+        2,
+        parent_control(
+            camera,
+            StreamParent {
+                generation: 7,
+                parent: Some(relay.peer.peer),
+                depth: 2,
+            },
+        ),
+    );
+    settle().await;
+    // Still served main: the viewer asks for another parent and stays.
+    let reparent = root
+        .received
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|control| match control {
+            StreamControl::Reparent { reparent, .. } => Some(*reparent),
+            _ => None,
+        })
+        .expect("the viewer asks to leave the relay");
+    assert_eq!(reparent.parent, relay.peer.peer);
+    assert_eq!(reparent.reason, ReparentReason::REFUSED);
+    assert_eq!(hub.subscriptions.len(), 1);
+    while let Ok(event) = received.try_recv() {
+        assert!(
+            !matches!(event, ViewerEvent::Ended(_)),
+            "the watch does not end"
+        );
+    }
+
+    // Served low, the same relay parent is accepted, and its child too.
+    hub.handle_stream_control(
+        2,
+        StreamControl::Serving {
+            track: camera,
+            serving: StreamServing {
+                generation: 7,
+                encoding: Some(1),
+                reason: StreamServing::RELAY_BUDGET,
+                ext: Default::default(),
+            },
+        },
+    );
+    hub.handle_stream_control(
+        2,
+        parent_control(
+            camera,
+            StreamParent {
+                generation: 7,
+                parent: Some(relay.peer.peer),
+                depth: 2,
+            },
+        ),
+    );
+    settle().await;
+    let status = hub.with_watch(1, |hub| hub.watch_status()).unwrap();
+    assert_eq!(
+        status.parent,
+        Some(crate::audio_runtime::screen_share::WatchParent::Relay(
+            relay.peer.peer
+        ))
+    );
+    assert_eq!(status.depth, Some(2));
+    while let Ok(event) = received.try_recv() {
+        assert!(
+            !matches!(event, ViewerEvent::Ended(_)),
+            "the watch still does not end"
+        );
+    }
+
+    hub.handle_stream_control(
+        2,
+        child_control(
+            camera,
+            StreamChild {
+                generation: 7,
+                child: relay.peer.peer,
+                action: ChildAction::ADD,
+            },
+        ),
+    );
+    settle().await;
+    assert!(
+        hub.subscriptions
+            .get(&(root.peer.peer, camera))
+            .is_some_and(|viewer| viewer.children.contains(&relay.peer.peer)),
+        "a low camera viewer relays its child"
+    );
 }
 
 #[tokio::test(start_paused = true)]
-async fn camera_intent_refuses_relay_parent_and_child_before_stream_info() {
-    for assign_parent in [false, true] {
-        let mut hub = hub();
-        let root = ControlsOnly::new(2);
-        let relay = ControlsOnly::new(3);
-        hub.link_up(2, root.clone(), false);
-        hub.link_up(3, relay.clone(), false);
-        let mut info = stream_info();
-        info.set_source(hub_core::video_media::StreamSource::CAMERA);
-        hub.handle_control(2, StreamControl::Info(info));
-        let (events, mut received) = mpsc::channel(8);
-        hub.open_watch(1, true, root.peer.peer, VideoDecoders::H264_ANNEXB, events)
-            .unwrap();
-        let status = hub.with_watch(1, |hub| hub.watch_status()).unwrap();
-        assert!(status.generation.is_none());
-        if assign_parent {
-            hub.handle_control(
-                2,
-                StreamControl::Parent(StreamParent {
-                    generation: 7,
-                    parent: Some(relay.peer.peer),
-                    depth: 2,
-                }),
-            );
-            assert!(!hub.cameras.contains_key(&root.peer.peer));
-            assert!(matches!(
-                received.try_recv(),
-                Ok(ViewerEvent::Ended(WatchEnd::Unavailable))
-            ));
-        } else {
-            // The REMOVE names another generation, so the answer shows which one was answered.
-            for (generation, action) in [(7, ChildAction::ADD), (9, ChildAction::REMOVE)] {
-                hub.handle_control(
-                    2,
-                    StreamControl::Child(StreamChild {
-                        generation,
-                        child: relay.peer.peer,
-                        action,
-                    }),
-                );
-            }
-            settle().await;
-            // Only the ADD is answered: a REMOVE coming back is never reflected again.
-            let received = root.received.lock().unwrap();
-            let children: Vec<_> = received
-                .iter()
-                .filter_map(|control| match control {
-                    StreamControl::Child(child) => Some(*child),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(children.len(), 1);
-            assert_eq!(children[0].child, relay.peer.peer);
-            assert_eq!(children[0].action, ChildAction::REMOVE);
-            assert_eq!(children[0].generation, 7);
-            drop(received);
-            assert!(!hub.viewer_link_wants().contains(&relay.peer.peer));
-        }
-        assert!(hub.link_of(relay.peer.peer).unwrap().relay_sender.is_none());
-    }
+async fn an_undecodable_watched_encoding_moves_the_watch_to_one_it_decodes() {
+    let mut hub = hub();
+    let root = ControlsOnly::new(2);
+    hub.link_up(2, root.clone(), false);
+    let camera = hub_core::video_media::TrackKind::CAMERA;
+    let (events, mut received) = mpsc::channel(8);
+    hub.start_watch(
+        1,
+        root.peer.peer,
+        camera,
+        VideoDecoders::H264_ANNEXB,
+        events,
+    )
+    .unwrap();
+    let future = hub_core::wire::AudioCodecProfile::from_code(77).unwrap();
+    let encoding = |id, codec| hub_core::video_media::EncodingInfo {
+        id,
+        codec,
+        width: 1_280,
+        height: 720,
+        fps: 30,
+        bitrate_kbps: 2_500,
+        temporal_layers: 0,
+        ext: Default::default(),
+    };
+    let info = StreamInfo {
+        generation: 7,
+        sound: false,
+        encodings: hub_core::bounded::BoundedVec::new(vec![
+            encoding(0, future),
+            encoding(1, hub_core::wire::AudioCodecProfile::H264_ANNEXB),
+        ])
+        .unwrap(),
+        ext: Default::default(),
+    };
+    hub.handle_stream_control(2, info_control(camera, info));
+    settle().await;
+
+    let subscribe = root
+        .received
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find_map(|control| match control {
+            StreamControl::Subscribe { request, .. } => Some(request.clone()),
+            _ => None,
+        })
+        .expect("the viewer asks again");
+    assert_eq!(subscribe.encoding, Some(1));
+    let viewer = hub
+        .subscriptions
+        .get(&(root.peer.peer, camera))
+        .expect("the watch lives");
+    assert_eq!(viewer.encoding, 1);
+    assert!(
+        !matches!(received.try_recv(), Ok(ViewerEvent::Ended(_))),
+        "a decodable encoding keeps the watch alive"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -751,72 +1005,540 @@ async fn refused_camera_watch_tells_the_sharer_it_stopped() {
     let mut hub = hub();
     let root = ControlsOnly::new(2);
     hub.link_up(2, root.clone(), false);
-    let mut info = stream_info();
-    info.set_source(hub_core::video_media::StreamSource::CAMERA);
-    hub.handle_control(2, StreamControl::Info(info));
-    let (events, mut received) = mpsc::channel(8);
-    hub.open_watch(1, true, root.peer.peer, VideoDecoders::H264_ANNEXB, events)
-        .unwrap();
-    hub.handle_control(
+    let info = stream_info();
+    hub.handle_stream_control(
         2,
-        StreamControl::Refused(hub_core::video_media::StreamRefusal::FULL),
+        info_control(hub_core::video_media::TrackKind::CAMERA, info),
     );
-    assert!(hub.cameras.is_empty());
+    let (events, mut received) = mpsc::channel(8);
+    hub.start_watch(
+        1,
+        root.peer.peer,
+        hub_core::video_media::TrackKind::CAMERA,
+        VideoDecoders::H264_ANNEXB,
+        events,
+    )
+    .unwrap();
+    hub.handle_stream_control(
+        2,
+        refused_control(
+            hub_core::video_media::TrackKind::CAMERA,
+            hub_core::video_media::StreamRefusal::FULL,
+        ),
+    );
+    assert!(hub.subscriptions.is_empty());
     assert!(matches!(
         received.try_recv(),
         Ok(ViewerEvent::Ended(WatchEnd::Full))
     ));
     settle().await;
     // The Stop takes this device out of a sharer that still queued it.
-    assert!(
-        root.received
+    assert!(root.received.lock().unwrap().iter().any(|control| matches!(
+        control,
+        StreamControl::Unsubscribe {
+            track: hub_core::video_media::TrackKind::CAMERA
+        }
+    )));
+}
+
+#[tokio::test(start_paused = true)]
+async fn camera_budget_order_is_main_then_low_then_tree_then_full() {
+    use super::super::{
+        ShareFrameRate, ShareQuality, ShareResolution, ShareSettings, StreamSettings,
+    };
+    use hub_core::video_media::StreamCapacity;
+    let mut hub = hub();
+    let peers: Vec<_> = (2..=18).map(ControlsOnly::new).collect();
+    for (index, peer) in peers.iter().enumerate() {
+        hub.link_up(index as u64 + 2, peer.clone(), false);
+    }
+    let (events, _events) = mpsc::channel(64);
+    hub.start_share(
+        ShareSettings {
+            quality: ShareQuality {
+                resolution: ShareResolution::P1080,
+                frame_rate: ShareFrameRate::Fps30,
+            },
+            stream: StreamSettings {
+                codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
+                width: 1280,
+                height: 720,
+                fps: 30,
+                audio: false,
+                source: TrackKind::CAMERA,
+                low: true,
+            },
+        },
+        events,
+    )
+    .unwrap();
+    let watching = StreamSubscribe {
+        encoding: Some(0),
+        max_temporal: 0,
+        decoders: VideoDecoders::H264_ANNEXB,
+        max_height: 0,
+        ext: Default::default(),
+    };
+    // Two main lanes fit the upload; the next six land at the root lowered
+    // to low.
+    for peer in &peers[..8] {
+        hub.sharer_watch(peer.peer.peer, TrackKind::CAMERA, watching.clone());
+    }
+    // A low viewer offers eight relay places; the next eight go into the
+    // camera's tree.
+    let generation = hub.published.get(&TrackKind::CAMERA).unwrap().generation;
+    hub.publication_capacity(
+        peers[2].peer.peer,
+        TrackKind::CAMERA,
+        StreamCapacity {
+            generation,
+            children: 8,
+            relayed_children: 8,
+        },
+    );
+    for peer in &peers[8..16] {
+        hub.sharer_watch(peer.peer.peer, TrackKind::CAMERA, watching.clone());
+    }
+    assert_eq!(
+        hub.published
+            .get(&TrackKind::CAMERA)
+            .unwrap()
+            .tree
+            .viewers()
+            .len(),
+        16
+    );
+    // The seventeenth has no place at the root or in the tree: it waits and
+    // is refused FULL.
+    hub.sharer_watch(peers[16].peer.peer, TrackKind::CAMERA, watching);
+    tokio::time::advance(Duration::from_secs(11)).await;
+    hub.publications_tick();
+    settle().await;
+
+    let serving = |peer: &Arc<ControlsOnly>| {
+        peer.received
             .lock()
             .unwrap()
             .iter()
-            .any(|control| matches!(control, StreamControl::Stop))
+            .filter_map(|control| match control {
+                StreamControl::Serving { serving, .. } => Some(serving.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for peer in &peers[..2] {
+        assert!(
+            serving(peer)
+                .iter()
+                .any(|serving| serving.encoding == Some(0)
+                    && serving.reason == StreamServing::UPLOAD),
+            "a main lane comes first"
+        );
+    }
+    for peer in &peers[2..8] {
+        assert!(
+            serving(peer)
+                .iter()
+                .any(|serving| serving.encoding == Some(1)
+                    && serving.reason == StreamServing::UPLOAD),
+            "the low encoding comes next"
+        );
+    }
+    for peer in &peers[8..16] {
+        assert!(
+            serving(peer).iter().any(|serving| {
+                serving.encoding == Some(1) && serving.reason == StreamServing::RELAY_BUDGET
+            }),
+            "a viewer past the root is placed in the camera's tree"
+        );
+    }
+    assert!(
+        peers[16]
+            .received
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|control| matches!(
+                control,
+                StreamControl::Refused {
+                    reason: StreamRefusal::FULL,
+                    ..
+                }
+            )),
+        "the last viewer is refused FULL"
     );
 }
 
-#[tokio::test]
-async fn a_camera_watch_drops_frames_past_the_camera_cap() {
+#[tokio::test(start_paused = true)]
+async fn a_camera_main_viewer_never_offers_relay_places() {
+    use super::super::{
+        ShareFrameRate, ShareQuality, ShareResolution, ShareSettings, StreamSettings,
+    };
+    use hub_core::video_media::StreamCapacity;
+    let mut hub = hub();
+    let peers: Vec<_> = (2..=4).map(ControlsOnly::new).collect();
+    for (index, peer) in peers.iter().enumerate() {
+        hub.link_up(index as u64 + 2, peer.clone(), false);
+    }
+    let (events, _events) = mpsc::channel(64);
+    hub.start_share(
+        ShareSettings {
+            quality: ShareQuality {
+                resolution: ShareResolution::P1080,
+                frame_rate: ShareFrameRate::Fps30,
+            },
+            stream: StreamSettings {
+                codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
+                width: 1280,
+                height: 720,
+                fps: 30,
+                audio: false,
+                source: TrackKind::CAMERA,
+                low: true,
+            },
+        },
+        events,
+    )
+    .unwrap();
+    let watching = StreamSubscribe {
+        encoding: Some(0),
+        max_temporal: 0,
+        decoders: VideoDecoders::H264_ANNEXB,
+        max_height: 0,
+        ext: Default::default(),
+    };
+    for peer in &peers[..3] {
+        hub.sharer_watch(peer.peer.peer, TrackKind::CAMERA, watching.clone());
+    }
+    let generation = hub.published.get(&TrackKind::CAMERA).unwrap().generation;
+    let capacity = |children| StreamCapacity {
+        generation,
+        children,
+        relayed_children: children,
+    };
+    // The two main viewers report eight places; a camera's main never relays,
+    // so the publisher keeps none of them.
+    for peer in &peers[..2] {
+        hub.publication_capacity(peer.peer.peer, TrackKind::CAMERA, capacity(8));
+        assert_eq!(
+            hub.published
+                .get(&TrackKind::CAMERA)
+                .unwrap()
+                .tree
+                .capacity(Some(peer.peer.peer))
+                .children,
+            0
+        );
+    }
+    // The low viewer's report stands: its tree carries the low encoding.
+    hub.publication_capacity(peers[2].peer.peer, TrackKind::CAMERA, capacity(8));
+    assert_eq!(
+        hub.published
+            .get(&TrackKind::CAMERA)
+            .unwrap()
+            .tree
+            .capacity(Some(peers[2].peer.peer))
+            .children,
+        8
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_joining_viewer_of_a_large_audience_waits_for_the_next_keyframe() {
+    use super::super::{
+        ShareFrameRate, ShareQuality, ShareResolution, ShareSettings, StreamSettings,
+    };
+    fn camera() -> ShareSettings {
+        ShareSettings {
+            quality: ShareQuality {
+                resolution: ShareResolution::P1080,
+                frame_rate: ShareFrameRate::Fps30,
+            },
+            stream: StreamSettings {
+                codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
+                width: 1280,
+                height: 720,
+                fps: 30,
+                audio: false,
+                source: TrackKind::CAMERA,
+                low: true,
+            },
+        }
+    }
+    let watching = StreamSubscribe {
+        encoding: Some(0),
+        max_temporal: 0,
+        decoders: VideoDecoders::H264_ANNEXB,
+        max_height: 0,
+        ext: Default::default(),
+    };
+    let mut hub = hub();
+    let peers: Vec<_> = (2..=7).map(ControlsOnly::new).collect();
+    for (index, peer) in peers.iter().enumerate() {
+        hub.link_up(index as u64 + 2, peer.clone(), false);
+    }
+    let (events, mut wanted) = mpsc::channel(64);
+    hub.start_share(camera(), events).unwrap();
+    for peer in &peers[..4] {
+        hub.sharer_watch(peer.peer.peer, TrackKind::CAMERA, watching.clone());
+    }
+    while wanted.try_recv().is_ok() {}
+    // The fifth and sixth viewers join a large audience: no forced keyframe,
+    // so they wait for the encoder's next regular one.
+    for peer in &peers[4..] {
+        hub.sharer_watch(peer.peer.peer, TrackKind::CAMERA, watching.clone());
+    }
+    while let Ok(event) = wanted.try_recv() {
+        assert!(
+            !matches!(event, SharerEvent::KeyframeWanted),
+            "a large audience is not asked for a keyframe per joiner"
+        );
+    }
+
+    // The first viewer of a small audience gets one at once.
+    let mut small = self::hub();
+    let peer = ControlsOnly::new(2);
+    small.link_up(2, peer.clone(), false);
+    let (events, mut wanted) = mpsc::channel(8);
+    small.start_share(camera(), events).unwrap();
+    while wanted.try_recv().is_ok() {}
+    small.sharer_watch(peer.peer.peer, TrackKind::CAMERA, watching);
+    let mut asked = false;
+    while let Ok(event) = wanted.try_recv() {
+        asked |= matches!(event, SharerEvent::KeyframeWanted);
+    }
+    assert!(
+        asked,
+        "the first viewer of a small audience gets a keyframe"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_encoding_switch_starts_at_a_keyframe_and_stops_the_old_encoding() {
+    use super::super::{
+        ShareFrameRate, ShareQuality, ShareResolution, ShareSettings, StreamSettings,
+    };
+    let mut hub = hub();
+    let peer = ControlsOnly::new(2);
+    hub.link_up(2, peer.clone(), false);
+    let (events, _events) = mpsc::channel(64);
+    hub.start_share(
+        ShareSettings {
+            quality: ShareQuality {
+                resolution: ShareResolution::P1080,
+                frame_rate: ShareFrameRate::Fps30,
+            },
+            stream: StreamSettings {
+                codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
+                width: 1280,
+                height: 720,
+                fps: 30,
+                audio: false,
+                source: TrackKind::CAMERA,
+                low: true,
+            },
+        },
+        events,
+    )
+    .unwrap();
+    let subscribe = |encoding: u8| StreamSubscribe {
+        encoding: Some(encoding),
+        max_temporal: 0,
+        decoders: VideoDecoders::H264_ANNEXB,
+        max_height: 0,
+        ext: Default::default(),
+    };
+    hub.sharer_watch(peer.peer.peer, TrackKind::CAMERA, subscribe(0));
+    let main = LaneKey::own(TrackKind::CAMERA, 0);
+    let low = LaneKey::own(TrackKind::CAMERA, 1);
+    fn mux(hub: &ShareHub) -> &super::super::sender::LinkMux {
+        hub.links
+            .get(&2)
+            .and_then(|link| link.mux.as_ref())
+            .expect("the viewer's lane")
+    }
+    assert!(mux(&hub).has_lane(main));
+
+    let frame = |encoding: u8, keyframe: bool, timestamp: u64| EncodedVideoFrame {
+        track: TrackKind::CAMERA,
+        encoding,
+        temporal: 0,
+        keyframe,
+        capture_timestamp_us: timestamp,
+        codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
+        payload: vec![0x42; 16],
+    };
+    hub.push_local(frame(0, true, 1));
+    assert_eq!(mux(&hub).video_waiting(main), [0], "a main frame goes out");
+
+    // The viewer asks for low: the old main lane stops here, and the low
+    // lane waits for a keyframe.
+    hub.sharer_watch(peer.peer.peer, TrackKind::CAMERA, subscribe(1));
+    settle().await;
+    assert!(!mux(&hub).has_lane(main), "the old encoding's lane is gone");
+    assert!(mux(&hub).has_lane(low));
+    assert!(
+        peer.received.lock().unwrap().iter().any(|control| matches!(
+            control,
+            StreamControl::Serving { serving, .. }
+                if serving.encoding == Some(1) && serving.reason == StreamServing::UPLOAD
+        )),
+        "the viewer hears what it gets"
+    );
+
+    // A main frame after the switch reaches no lane.
+    hub.push_local(frame(0, false, 2));
+    assert!(mux(&hub).video_waiting(main).is_empty());
+    assert!(mux(&hub).video_waiting(low).is_empty());
+    // The low lane skips non-keyframes until the switch's keyframe.
+    hub.push_local(frame(1, false, 3));
+    assert!(mux(&hub).video_waiting(low).is_empty());
+    hub.push_local(frame(1, true, 4));
+    assert_eq!(
+        mux(&hub).video_waiting(low),
+        [0],
+        "the first low frame that goes out is a keyframe"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_frame_of_a_codec_the_watched_info_does_not_name_reaches_no_child_and_no_viewer() {
+    // MD-2: a generation-1 device relays only what it watches, and it never
+    // watches a codec it cannot decode.
     let mut hub = hub();
     let root = ControlsOnly::new(2);
+    let child = ControlsOnly::new(3);
     hub.link_up(2, root.clone(), false);
-    let mut info = stream_info();
-    info.set_source(hub_core::video_media::StreamSource::CAMERA);
-    hub.handle_control(2, StreamControl::Info(info.clone()));
-    let (events, _events) = mpsc::channel(32);
-    hub.open_watch(0, true, root.peer.peer, VideoDecoders::H264_ANNEXB, events)
-        .unwrap();
-    hub.handle_control(2, StreamControl::Info(info.clone()));
-    hub.handle_control(
+    hub.link_up(3, child.clone(), false);
+    let mut events = watch(&mut hub, &root);
+    hub.handle_stream_control(
         2,
-        StreamControl::Parent(StreamParent {
-            generation: 7,
-            parent: None,
-            depth: 1,
-        }),
-    );
-    let cap = super::super::viewer::CAMERA_FRAME_MAX_BYTES;
-    for (payload, received) in [(cap, 0), (cap / 2, 1)] {
-        let frame = ShareFrame::sign(
-            &root.device,
-            (hub.scope.room_id, hub.scope.channel_id),
-            7,
-            0,
-            EncodedVideoFrame {
-                keyframe: true,
-                capture_timestamp_us: 0,
-                codec: info.codec,
-                payload: vec![0; payload],
+        parent_control(
+            TRACK,
+            StreamParent {
+                generation: 7,
+                parent: None,
+                depth: 1,
             },
-        )
-        .unwrap();
-        hub.receive_frame(InboundFrame {
-            serial: 2,
-            frame: frame.into(),
+        ),
+    );
+    hub.focus_on((root.peer.peer, TRACK), |hub| {
+        hub.viewer_child(StreamChild {
+            generation: 7,
+            child: child.peer.peer,
+            action: ChildAction::ADD,
         });
-        let totals = hub.with_watch(0, |hub| hub.watch_status()).unwrap().totals;
-        assert_eq!(totals.received_frames, received);
+        Ok(())
+    });
+    while events.try_recv().is_ok() {}
+
+    let future = hub_core::wire::AudioCodecProfile::from_code(77).unwrap();
+    let frame: Arc<_> = ShareFrame::sign(
+        &root.device,
+        (hub.scope.room_id, hub.scope.channel_id),
+        TRACK,
+        7,
+        0,
+        0,
+        0,
+        0,
+        EncodedVideoFrame {
+            track: TRACK,
+            encoding: 0,
+            temporal: 0,
+            keyframe: true,
+            capture_timestamp_us: 1,
+            codec: future,
+            payload: vec![42],
+        },
+    )
+    .unwrap()
+    .into();
+    let (_, _, before) = hub.upload_link(3).expect("the child's link");
+    assert_eq!(before.counters.offered_bytes, 0);
+    hub.receive_frame(InboundFrame { serial: 2, frame });
+    let (_, _, after) = hub.upload_link(3).expect("the child's link");
+    assert_eq!(
+        after.counters.offered_bytes, 0,
+        "a child's lane takes no frame of an unannounced codec"
+    );
+    assert!(
+        events.try_recv().is_err(),
+        "the viewer raises no frame event for it"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn camera_budget_order_lowers_one_viewer_to_low_before_full() {
+    use super::super::{
+        ShareFrameRate, ShareQuality, ShareResolution, ShareSettings, StreamSettings,
+    };
+    let mut hub = hub();
+    let peers: Vec<_> = (2..=6).map(ControlsOnly::new).collect();
+    for (index, peer) in peers.iter().enumerate() {
+        hub.link_up(index as u64 + 2, peer.clone(), false);
     }
+    let (events, _events) = mpsc::channel(64);
+    let mut settings = ShareSettings {
+        quality: ShareQuality {
+            resolution: ShareResolution::P1080,
+            frame_rate: ShareFrameRate::Fps30,
+        },
+        stream: StreamSettings {
+            codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
+            width: 1280,
+            height: 720,
+            fps: 30,
+            audio: false,
+            source: TrackKind::CAMERA,
+            low: true,
+        },
+    };
+    settings.stream.source = TrackKind::CAMERA;
+    hub.start_share(settings, events).unwrap();
+    let watching = StreamSubscribe {
+        encoding: Some(0),
+        max_temporal: 0,
+        decoders: VideoDecoders::H264_ANNEXB,
+        max_height: 0,
+        ext: Default::default(),
+    };
+    for peer in &peers {
+        hub.sharer_watch(peer.peer.peer, TrackKind::CAMERA, watching.clone());
+    }
+    settle().await;
+    let serving = |peer: &Arc<ControlsOnly>| {
+        peer.received
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|control| match control {
+                StreamControl::Serving { serving, .. } => Some(serving.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    // The upload carries two camera main lanes; the third is lowered to the
+    // low encoding with Serving UPLOAD, and the rest follow.
+    assert!(
+        serving(&peers[0])
+            .iter()
+            .all(|serving| serving.encoding == Some(0))
+    );
+    assert!(
+        serving(&peers[1])
+            .iter()
+            .all(|serving| serving.encoding == Some(0))
+    );
+    for peer in &peers[2..] {
+        assert!(
+            serving(peer).iter().any(|serving| {
+                serving.encoding == Some(1) && serving.reason == StreamServing::UPLOAD
+            }),
+            "{:?}",
+            serving(peer)
+        );
+    }
+    let live = hub.published.get(&TrackKind::CAMERA).expect("camera live");
+    assert_eq!(live.tree.viewers().len(), 5);
 }

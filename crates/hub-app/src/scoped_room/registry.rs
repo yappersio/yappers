@@ -93,7 +93,7 @@ const MAX_STALE_EXPIRED_PER_ROOM: usize = 1_024;
 /// whole entry (operation plus its own objects) rather than erroring: a
 /// room that is simply behind on causal history should keep making room for
 /// its newest pending work, not refuse it outright.
-const MAX_PENDING_IMPORT_OBJECT_BYTES: usize =
+pub(super) const MAX_PENDING_IMPORT_OBJECT_BYTES: usize =
     hub_core::limits::ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES * MAX_PENDING_IMPORT_OPERATIONS;
 
 /// One still-pending operation, together with the exact companion channel
@@ -769,6 +769,9 @@ pub(crate) struct ScopedRoomRuntime {
     /// every scope that peer shows this device matched or pulled -- since the store was last
     /// lost; see [`Self::note_room_opened`].
     opened_rooms: Mutex<BTreeSet<RoomId>>,
+    /// SPC-02: the rooms whose session opening exchange with any peer completed since this
+    /// process started; see [`Self::note_room_exchanged`].
+    exchanged_rooms: Mutex<BTreeSet<RoomId>>,
     /// Bounded source receipts for deferred shared permission losses.
     #[expect(
         clippy::type_complexity,
@@ -784,6 +787,9 @@ pub(crate) struct ScopedRoomRuntime {
     /// P-SPACE-SCALE SS5: the channels whose keys were last found complete, with the governance
     /// and seal generation they were found complete under; see [`Self::channel_keys_complete`].
     complete_channels: Mutex<BTreeMap<(RoomId, RoomChannelId), CompleteChannelKeys>>,
+    /// SEC-1: per room and channel, the epoch this device first saw an exposure
+    /// on and when; see [`Self::note_exposure`].
+    exposure_first_seen: Mutex<BTreeMap<(RoomId, RoomChannelId), (ChannelKeyEpochId, u64)>>,
     /// ADR 0055 plan slice S46g: per room, how many operations its pending
     /// buffer ever dropped unadmitted; see [`Self::pending_drops`].
     pending_drops: Mutex<BTreeMap<RoomId, u64>>,
@@ -941,6 +947,10 @@ impl ScopedRoomRuntime {
                 len(&self.complete_channels, |map| map.len()),
             ),
             ("bootstraps", len(&self.bootstraps, |map| map.len())),
+            (
+                "exchanged_rooms",
+                len(&self.exchanged_rooms, |rooms| rooms.len()),
+            ),
             ("gossip_rooms", gossip_rooms),
             ("gossip_seen_operations", seen),
             ("gossip_cached_digests", digests),
@@ -1902,6 +1912,85 @@ impl ScopedRoomRuntime {
         );
     }
 
+    /// SEC-1: notes that this device saw `channel_id` of `room_id` exposed on
+    /// `epoch_id` at `now_ms`, and returns when that exposure was first seen.
+    /// The same epoch keeps its first sight; a different one starts afresh.
+    pub(super) fn note_exposure(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        epoch_id: ChannelKeyEpochId,
+        now_ms: u64,
+    ) -> u64 {
+        let mut seen = self
+            .exposure_first_seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match seen.entry((room_id, channel_id)) {
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                if entry.get().0 == epoch_id {
+                    entry.get().1
+                } else {
+                    entry.insert((epoch_id, now_ms));
+                    now_ms
+                }
+            }
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert((epoch_id, now_ms));
+                now_ms
+            }
+        }
+    }
+
+    /// SEC-1: when this device first saw `channel_id` of `room_id` exposed on
+    /// `epoch_id`; an entry from an earlier epoch is no longer current and is
+    /// dropped here.
+    pub(super) fn exposure_first_seen(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        epoch_id: ChannelKeyEpochId,
+    ) -> Option<u64> {
+        let mut seen = self
+            .exposure_first_seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let key = (room_id, channel_id);
+        match seen.get(&key) {
+            Some((stored, first_seen_ms)) if *stored == epoch_id => Some(*first_seen_ms),
+            Some(_) => {
+                seen.remove(&key);
+                None
+            }
+            None => None,
+        }
+    }
+
+    /// SEC-1: forgets `channel_id` of `room_id`'s exposure, since it is no
+    /// longer exposed or a new epoch already covers it; returns whether an
+    /// entry was there.
+    pub(super) fn forget_exposure(&self, room_id: RoomId, channel_id: RoomChannelId) -> bool {
+        self.exposure_first_seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&(room_id, channel_id))
+            .is_some()
+    }
+
+    /// SEC-1: the earliest first-seen time of `room_id`'s exposures that is
+    /// later than `after_ms`, for the watcher to arm the next notice after one
+    /// fell due.
+    pub(super) fn next_exposure_first_seen(&self, room_id: RoomId, after_ms: u64) -> Option<u64> {
+        self.exposure_first_seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|((room, _), _)| *room == room_id)
+            .map(|(_, (_, first_seen_ms))| *first_seen_ms)
+            .filter(|first_seen_ms| *first_seen_ms > after_ms)
+            .min()
+    }
+
     /// P-SPACE-SCALE SS6: how many equal digest exchanges on `topic` of `room_id` with a peer of
     /// another account this device has had ([`Self::note_digest_exchange`]). A sweep step
     /// deferred by its rank acts only once this grew after it was deferred: what an earlier rank
@@ -1928,6 +2017,26 @@ impl ScopedRoomRuntime {
     /// ([`Self::note_room_opened`]).
     pub(super) fn room_opened(&self, room_id: RoomId) -> bool {
         self.opened_rooms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&room_id)
+    }
+
+    /// SPC-02: a session of this process completed its opening exchange in `room_id` -- both
+    /// sides acknowledged a whole catalog, so this device holds what the peer showed it and the
+    /// peer holds what this device showed. Returns whether it is the room's first since this
+    /// process started.
+    pub(super) fn note_room_exchanged(&self, room_id: RoomId) -> bool {
+        self.exchanged_rooms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(room_id)
+    }
+
+    /// Whether a session of this process completed its opening exchange in `room_id`
+    /// ([`Self::note_room_exchanged`]).
+    pub(super) fn room_exchanged(&self, room_id: RoomId) -> bool {
+        self.exchanged_rooms
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .contains(&room_id)
@@ -2132,8 +2241,12 @@ impl ScopedRoomRuntime {
                 ScopedAdmissionPath::Broadcast | ScopedAdmissionPath::Pushed { .. }
             )
         }) {
+            let channel = admission
+                .operations
+                .iter()
+                .find_map(|live| live.operation.unsigned.id_body.scope.channel_id);
             self.history_backfill
-                .live(room_id, tokio::time::Instant::now());
+                .live(room_id, channel, tokio::time::Instant::now());
         }
         if admission.operations.iter().any(|live| {
             matches!(

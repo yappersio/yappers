@@ -17,7 +17,7 @@ use hub_app::is_moved_aside_name;
 use hub_core::{ids::AccountId, sync::LockExt};
 use hub_store::salvage::{SalvageCategory, SalvageKeys, SalvageReader, SalvageReport};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager as _};
+use tauri::AppHandle;
 use zeroize::Zeroizing;
 
 use super::{
@@ -43,6 +43,11 @@ fn claim_job_slot() -> bool {
 
 fn release_job_slot() {
     SALVAGE_RUNNING.store(false, Ordering::Release);
+}
+
+/// Whether an import, a scan or a deletion holds the one salvage job slot.
+pub(crate) fn salvage_running() -> bool {
+    SALVAGE_RUNNING.load(Ordering::Acquire)
 }
 
 /// Releases the one job slot however the work that claimed it ends.
@@ -253,6 +258,20 @@ fn now_ms() -> u64 {
 
 fn data_dir(state: &DesktopState) -> PathBuf {
     state.app.store().data_dir().to_path_buf()
+}
+
+/// The journal, or the source the move left behind, for a directory read
+/// without an open account (the startup error screen).
+pub(crate) fn salvage_status_in(directory: &Path) -> SalvageStatusDto {
+    // A crash left the journal importing with no job alive: report it failed, so the screen
+    // offers the categories that did not finish.
+    if !SALVAGE_RUNNING.load(Ordering::Acquire) {
+        fail_interrupted_journal(directory);
+    }
+    match load_journal(directory) {
+        Some(journal) => status_from_journal(&journal),
+        None => status_from_source(resolve_source(directory)),
+    }
 }
 
 /// The request file the move writes into the fresh folder.
@@ -513,6 +532,36 @@ fn adoption_restores(journal: &SalvageJournal) -> bool {
     journal.created_account
 }
 
+/// Whether importing this category recovers the account itself, which reissues the mailbox
+/// tickets; the mailbox category then ends with its note even though the screen hides it.
+const fn recovers_account(category: SalvageCategory) -> bool {
+    matches!(
+        category,
+        SalvageCategory::Keys
+            | SalvageCategory::Profile
+            | SalvageCategory::Friends
+            | SalvageCategory::Blocks
+            | SalvageCategory::Spaces
+            | SalvageCategory::BackupBuddies
+            | SalvageCategory::HeldCopies
+    )
+}
+
+/// Adds the mailbox note to a selection that recovers the account: the note is not a choice the
+/// screen offers, and a completed recovery always reissues the old tickets for the new device.
+fn with_mailbox_note(mut selected: Vec<String>, created_account: bool) -> Vec<String> {
+    let mailbox = SalvageCategory::Mailbox.as_str();
+    let recovers = created_account
+        || selected
+            .iter()
+            .filter_map(|name| SalvageCategory::parse(name))
+            .any(recovers_account);
+    if recovers && !selected.iter().any(|name| name == mailbox) {
+        selected.push(mailbox.to_owned());
+    }
+    selected
+}
+
 /// Claims the one job and writes the importing journal. The returned guard releases the slot when
 /// the task that owns it ends, however it ends.
 fn prepare_salvage_import(
@@ -536,11 +585,10 @@ fn prepare_salvage_import(
     if selected.is_empty() {
         return Err(SalvageCommandError::new("salvage_category_invalid"));
     }
-    // A fresh start after a finished or failed job never reuses its copies; a resume keeps
-    // them for the database category.
-    if journal.state != SalvageState::Importing {
-        cleanup_work(&directory.join(WORK_DIR));
-    }
+    let selected = with_mailbox_note(selected, journal.created_account);
+    // Every import starts from the old folder; `SalvageReader::database_copy` repairs its own
+    // copy, so a retry after a failed, cancelled or killed attempt never reads raw bytes.
+    cleanup_work(&directory.join(WORK_DIR));
     for name in &selected {
         journal.failed.remove(name);
     }
@@ -556,30 +604,19 @@ fn prepare_salvage_import(
 /// Ends a journal left importing when the task did not finish. The job slot is released by the
 /// guard `prepare_salvage_import` returns, which the task holds from start to end.
 struct SalvageTask {
-    app: AppHandle,
+    state: std::sync::Arc<DesktopState>,
 }
 
 impl Drop for SalvageTask {
     fn drop(&mut self) {
-        if let Some(state) = self.app.try_state::<DesktopState>() {
-            fail_interrupted_journal(&data_dir(&state));
-        }
+        fail_interrupted_journal(&data_dir(&self.state));
     }
 }
 
 impl DesktopState {
     /// The current journal, or the source the move left behind.
     pub(crate) fn salvage_status(&self) -> SalvageStatusDto {
-        let directory = data_dir(self);
-        // A crash left the journal importing with no job alive: report it failed, so the screen
-        // offers the categories that did not finish.
-        if !SALVAGE_RUNNING.load(Ordering::Acquire) {
-            fail_interrupted_journal(&directory);
-        }
-        match load_journal(&directory) {
-            Some(journal) => status_from_journal(&journal),
-            None => status_from_source(resolve_source(&directory)),
-        }
+        salvage_status_in(&data_dir(self))
     }
 
     /// Scans the old folder and writes the first journal. Never called at startup. Claims the
@@ -645,31 +682,32 @@ impl DesktopState {
     /// Begins (or resumes) an import off the UI thread. Progress is in the journal.
     pub(crate) fn start_salvage_import(
         app: AppHandle,
-        state: &DesktopState,
+        state: &std::sync::Arc<DesktopState>,
+        runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
         categories: Vec<String>,
         password: Option<String>,
     ) -> Result<SalvageStatusDto, SalvageCommandError> {
         let password = password.map(Zeroizing::new);
         let (status, job) = prepare_salvage_import(state, categories)?;
-        let task_app = app.clone();
-        tauri::async_runtime::spawn(async move {
+        let directory = data_dir(state);
+        let task_state = std::sync::Arc::clone(state);
+        let task_runtime = std::sync::Arc::clone(runtime);
+        runtime.spawn("salvage-import", async move {
             let _job = job;
             let _task = SalvageTask {
-                app: task_app.clone(),
+                state: std::sync::Arc::clone(&task_state),
             };
-            let result = run_import(task_app.clone(), password).await;
-            if let Err(error) = result {
-                let state = task_app.state::<DesktopState>();
-                let directory = data_dir(&state);
-                if let Some(mut journal) = load_journal(&directory) {
-                    journal.error = Some(error.to_owned());
-                    let ended = if SALVAGE_CANCEL.load(Ordering::Acquire) {
-                        SalvageState::Cancelled
-                    } else {
-                        SalvageState::Failed
-                    };
-                    finish_job(&directory, &mut journal, ended);
-                }
+            let result = run_import(app.clone(), task_state, task_runtime, password).await;
+            if let Err(error) = result
+                && let Some(mut journal) = load_journal(&directory)
+            {
+                journal.error = Some(error.to_owned());
+                let ended = if SALVAGE_CANCEL.load(Ordering::Acquire) {
+                    SalvageState::Cancelled
+                } else {
+                    SalvageState::Failed
+                };
+                finish_job(&directory, &mut journal, ended);
             }
         });
         Ok(status)
@@ -791,12 +829,13 @@ fn delete_old_data_now(directory: &Path, candidate: &Path) -> Result<(), Salvage
 
 async fn run_import(
     app: AppHandle,
+    state: std::sync::Arc<DesktopState>,
+    runtime: std::sync::Arc<crate::account_host::AccountRuntime>,
     password: Option<Zeroizing<String>>,
 ) -> Result<(), &'static str> {
-    let state = app.state::<DesktopState>();
     let task_app = app.clone();
-    let mut start_network = move || crate::spawn_network_start(task_app.clone());
-    run_import_state(state.inner(), password, &mut start_network).await
+    let mut start_network = move || crate::spawn_network_start(task_app.clone(), &runtime);
+    run_import_state(&state, password, &mut start_network).await
 }
 
 async fn run_import_state(
@@ -998,22 +1037,32 @@ async fn import_keys(
     // nothing ever drives the restore driver and the account stays pending. Spawned, not
     // awaited: the driver may wait for a source indefinitely, and the job's own wait is bounded.
     start_network();
-    wait_for_identity(state).await?;
+    wait_for_ready_account(state).await?;
     Ok((SalvageCategoryDone::imported(), true))
 }
 
-async fn wait_for_identity(state: &DesktopState) -> Result<(), &'static str> {
+/// A restore begins with the identity installed but the account still `Restoring`, while the
+/// restore service owns the store. An adoption is safe only after the desktop hands the account
+/// off as Ready, whether this run performed the keys step or a resume finds them already there.
+async fn wait_for_restore_handoff(state: &DesktopState) -> Result<(), &'static str> {
+    if !matches!(
+        *state.account.lock_unpoisoned(),
+        StartupAccount::Restoring(_)
+    ) {
+        return Ok(());
+    }
+    wait_for_ready_account(state).await
+}
+
+/// A restored identity exists before the desktop hands the account off as Ready, while the restore
+/// service still owns the store. The account body is imported only after that handoff: a view
+/// rebuild during the restore loses to the restore's own writes.
+async fn wait_for_ready_account(state: &DesktopState) -> Result<(), &'static str> {
     for _ in 0..1_200 {
         if SALVAGE_CANCEL.load(Ordering::Acquire) {
             return Err("salvage_cancelled");
         }
-        if state
-            .app
-            .store()
-            .local_identity()
-            .map_err(|_| "salvage_store_unreadable")?
-            .is_some()
-        {
+        if matches!(*state.account.lock_unpoisoned(), StartupAccount::Ready(_)) {
             return Ok(());
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -1029,6 +1078,7 @@ async fn import_account(
     password: Option<&str>,
     journal: &SalvageJournal,
 ) -> Result<SalvageCategoryDone, &'static str> {
+    wait_for_restore_handoff(state).await?;
     let root = if keys.root_needs_password() {
         let password = password.ok_or("salvage_password_required")?;
         keys.unlock_root_password(
@@ -1055,12 +1105,19 @@ async fn import_account(
     let adoption = state
         .app
         .salvage_adopt_account_body(&root, &body.bytes, adoption_restores(journal))
-        .or_else(|_| {
+        .or_else(|first| {
+            tracing::warn!(
+                ?first,
+                "salvage: the restored account body was refused; merging it instead"
+            );
             state
                 .app
                 .salvage_adopt_account_body(&root, &body.bytes, false)
         })
-        .map_err(|_| "salvage_account_import_failed")?;
+        .map_err(|error| {
+            tracing::warn!(?error, "salvage: the old account body could not be adopted");
+            "salvage_account_import_failed"
+        })?;
     Ok(SalvageCategoryDone {
         read: (adoption.contacts
             + adoption.account_records_merged
@@ -1079,6 +1136,7 @@ async fn import_dm(
     password: Option<&str>,
     work: &Path,
 ) -> Result<SalvageCategoryDone, &'static str> {
+    wait_for_restore_handoff(state).await?;
     let Some(database) = database else {
         return Ok(SalvageCategoryDone::noted(
             SalvageNoteCode::DatabaseUnreadable,
@@ -1135,10 +1193,16 @@ async fn import_dm(
         )
     })
     .await
-    .map_err(|_| "salvage_dm_import_failed")?
-    .map_err(|error| match error {
-        hub_store::salvage::dm::SalvageDmError::WrongAccount => "salvage_wrong_account",
-        _ => "salvage_dm_import_failed",
+    .map_err(|_| {
+        tracing::warn!("salvage: the old DM archive import task failed");
+        "salvage_dm_import_failed"
+    })?
+    .map_err(|error| {
+        tracing::warn!(?error, "salvage: the old DM archive could not be imported");
+        match error {
+            hub_store::salvage::dm::SalvageDmError::WrongAccount => "salvage_wrong_account",
+            _ => "salvage_dm_import_failed",
+        }
     })?;
     Ok(SalvageCategoryDone {
         read: report.messages
@@ -1944,6 +2008,33 @@ mod tests {
     }
 
     #[test]
+    fn an_account_recovery_selection_ends_with_the_mailbox_note() {
+        assert_eq!(
+            with_mailbox_note(vec!["keys".to_owned(), "friends".to_owned()], false),
+            vec![
+                "keys".to_owned(),
+                "friends".to_owned(),
+                "mailbox".to_owned()
+            ]
+        );
+        // A resume after the keys already created the account still notes it.
+        assert_eq!(
+            with_mailbox_note(vec!["friends".to_owned()], true),
+            vec!["friends".to_owned(), "mailbox".to_owned()]
+        );
+        // A local-only import changes no device, so the mailbox is not reissued.
+        assert_eq!(
+            with_mailbox_note(vec!["settings".to_owned()], false),
+            vec!["settings".to_owned()]
+        );
+        // A selection that already names it never adds it twice.
+        assert_eq!(
+            with_mailbox_note(vec!["keys".to_owned(), "mailbox".to_owned()], false),
+            vec!["keys".to_owned(), "mailbox".to_owned()]
+        );
+    }
+
+    #[test]
     fn adoption_restores_only_when_this_job_created_the_account() {
         let directory = tempfile::tempdir().unwrap();
         let mut journal = SalvageJournal {
@@ -2129,6 +2220,43 @@ mod tests {
         assert_eq!(result, Ok(()));
         let journal = load_journal(directory.path()).expect("journal");
         assert_eq!(journal.state, SalvageState::Cancelled);
+    }
+
+    /// S4: a resume finds the identity already installed and skips the keys step. The adoption
+    /// itself must still wait for the restore handoff, never writing while the account is
+    /// `Restoring`; a wait only in `import_keys` left that resume path open.
+    #[tokio::test(start_paused = true)]
+    async fn a_resumed_adoption_waits_for_the_restore_handoff() {
+        let _serialized = cancel_test_lock().await;
+        let _cancel = CancelFlagReset;
+        SALVAGE_CANCEL.store(false, Ordering::Release);
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let (source, keys) = old_account_vault();
+        let account = keys.account_id().expect("the old vault names its account");
+        *state.account.lock_unpoisoned() = StartupAccount::Restoring(account);
+        write_import_journal(directory.path(), source.path(), &keys);
+        let journal = load_journal(directory.path()).expect("journal");
+        let began = tokio::time::Instant::now();
+
+        let error = import_account(
+            &state,
+            source.path(),
+            &directory.path().join("work"),
+            &keys,
+            Some(IMPORT_TEST_PASSWORD),
+            &journal,
+        )
+        .await
+        .expect_err("the restore never handed the account off");
+
+        assert_eq!(error, "salvage_restore_timeout");
+        let waited = began.elapsed();
+        assert!(
+            waited >= std::time::Duration::from_secs(120)
+                && waited < std::time::Duration::from_secs(121),
+            "the resumed adoption waited {waited:?}, not the restore's 120 s bound"
+        );
     }
 
     #[tokio::test]

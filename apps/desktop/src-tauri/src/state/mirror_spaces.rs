@@ -20,6 +20,7 @@ use super::scoped_spaces::{
 };
 use super::settings_file::write_settings_file;
 use super::{DesktopState, DesktopStateError, LocalDeviceBinding, ScopedErrorKind, encode_id};
+use crate::account_host::Active;
 use crate::commands::CommandError;
 use hub_core::ids::RoomId;
 use hub_core::sync::LockExt;
@@ -33,7 +34,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::AppHandle;
 
 /// The event a revoked mirror is told by, once per Space.
 pub(crate) const SCOPED_MIRROR_REVOKED_EVENT: &str = "scoped-mirror-revoked";
@@ -570,17 +571,22 @@ impl DesktopState {
 /// Starts the task that turns hub-app's mirror revocations into dropped
 /// consent and the `scoped-mirror-revoked` event (see the module doc); it
 /// ends once hub-app's revocation watch is gone.
-pub(crate) fn spawn_revocation_events(app: AppHandle) {
-    let mut revocations = app
-        .state::<DesktopState>()
-        .app
-        .scoped_rooms()
-        .subscribe_mirror_revocations();
-    crate::crash_capture::spawn_logged(async move {
+pub(crate) fn spawn_revocation_events(
+    app: AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) {
+    let state = std::sync::Arc::clone(runtime.state());
+    let mut revocations = state.app.scoped_rooms().subscribe_mirror_revocations();
+    runtime.spawn("mirror-revocations", async move {
         loop {
-            let events = app.state::<DesktopState>().take_mirror_revocations().await;
+            let events = state.take_mirror_revocations().await;
             for event in &events {
-                let _ = app.emit(SCOPED_MIRROR_REVOKED_EVENT, event);
+                crate::account_events::emit_account(
+                    &app,
+                    state.event_session_id(),
+                    SCOPED_MIRROR_REVOKED_EVENT,
+                    event,
+                );
             }
             if revocations.changed().await.is_err() {
                 return;
@@ -590,22 +596,20 @@ pub(crate) fn spawn_revocation_events(app: AppHandle) {
 }
 
 #[tauri::command]
-pub async fn scoped_mirror_spaces(
-    state: State<'_, DesktopState>,
-) -> Result<MirrorSpacesResponse, CommandError> {
+pub async fn scoped_mirror_spaces(state: Active) -> Result<MirrorSpacesResponse, CommandError> {
     state.mirror_spaces_response().await.map_err(Into::into)
 }
 #[tauri::command]
 pub async fn scoped_set_mirror_space(
     request: MirrorSpaceInput,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<MirrorSpacesResponse, CommandError> {
     state.set_mirror_space(request).await.map_err(Into::into)
 }
 #[tauri::command]
 pub async fn scoped_set_mirror_limit(
     request: MirrorLimitInput,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<MirrorSpacesResponse, CommandError> {
     state.set_mirror_limit(request).await.map_err(Into::into)
 }

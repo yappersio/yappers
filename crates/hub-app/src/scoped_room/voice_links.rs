@@ -186,7 +186,7 @@ use crate::{
         ForwardingPlan, ForwardingSettings, HomeCandidate, LinkRole, LiveAudioMediaControls,
         LocalSpeech, ModeTracker, ShareScope, ShareScopeKey, SpaceLinkEnded, SpaceLinkSetup,
         VoiceLinkCarrier, VoiceSpeaker, home_order, over_the_cap, relayed_slots, reported_capacity,
-        voice_reserve,
+        voice_reserve, voice_upload_bps,
     },
     start_voice_session,
 };
@@ -623,15 +623,19 @@ impl ScopedRoomUseCases {
 
 /// The capacity step this device reports while the call it is in has
 /// `forwarders` forwarders (P-VOICE-FORWARDERS section 3.2): none on a phone,
-/// in privacy mode or with relaying turned off.
+/// in privacy mode or with relaying turned off. It counts on the upload the
+/// hub measured, else on the voice estimate ([`voice_upload_bps`]), never on
+/// the screen-share advisory one.
 pub(super) fn local_capacity(app: &Arc<HubApp>, forwarders: usize) -> u8 {
-    let relay = app.screen_share().relay_settings();
+    let screen_share = app.screen_share();
+    let relay = screen_share.relay_settings();
     let settings = ForwardingSettings {
         desktop: cfg!(not(any(target_os = "android", target_os = "ios"))),
         help_relay: relay.help_relay,
         privacy_mode: relay.privacy_mode,
     };
-    reported_capacity(settings, relay.upload_estimate_bps, forwarders)
+    let upload = voice_upload_bps(screen_share.measured_upload_bps());
+    reported_capacity(settings, upload, forwarders)
 }
 
 /// The device's voice link capacity, which its router admits inbound links

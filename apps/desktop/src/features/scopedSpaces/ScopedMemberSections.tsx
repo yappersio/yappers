@@ -36,7 +36,7 @@ const FIRST_WINDOW = { width: 0, height: 800 };
 /**
  * The members panel's list (design-system 10.4, 5.2): the groups' headings
  * and the member rows at the fixed heights of the applied experience
- * (`MEMBER_METRICS`), in one scrolling area that ends with `after` (the
+ * (`memberPanel.metrics`), in one scrolling area that ends with `after` (the
  * banned list). Up to `LIST_ANIMATE_MAX` items render in flow, and a row
  * that moves (someone comes online, a role changes their place) glides to
  * its new place on the experience's spring: the offsets come from the

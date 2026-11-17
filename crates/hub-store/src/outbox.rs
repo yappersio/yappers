@@ -26,7 +26,9 @@ const MAX_ATTEMPTS_PER_DELIVERY: u32 = 64;
 const MAX_ATTEMPT_QUERY: usize = 50;
 const MAX_DELIVERY_ID_ATTEMPTS: usize = 4;
 const MAX_ENQUEUE_PREFLIGHT_ATTEMPTS: usize = 8;
-const MAX_REVISIONS_PER_DELIVERY: u32 = 8;
+/// One deliberate carrier renewal per mailbox copy lifetime must fit a message pending for
+/// years; the pending-byte quota, not this count, is the storage bound.
+const MAX_REVISIONS_PER_DELIVERY: u32 = 64;
 const PAYLOAD_SOURCE_REVISION: u32 = u32::MAX;
 const MAX_PAYLOAD_SOURCE_BYTES: usize = hub_core::limits::INLINE_PLAINTEXT_PAYLOAD_BYTES + 256;
 const USAGE_KEY: &str = "pending";
@@ -50,6 +52,19 @@ fn note_history_row_read() {
 /// 2.7 s ahead were not due for the new-work wake and waited for an idle sweep, 4 s to 5 min.
 fn first_retry_at_ms(created_at_ms: u64) -> u64 {
     created_at_ms.min(hub_core::time::unix_now_ms_saturating())
+}
+
+/// The active revision of `delivery_id` while its house outbox row is still pending.
+pub(crate) fn pending_revision_in_write(
+    tx: &redb::WriteTransaction,
+    delivery_id: DeliveryId,
+) -> Result<Option<u32>, OutboxStoreError> {
+    let outbox = tx.open_table(schema::OUTBOX)?;
+    let Some(value) = outbox.get(delivery_id.as_bytes().as_slice())? else {
+        return Ok(None);
+    };
+    let meta = decode_meta(value.value())?;
+    Ok((meta.state == OutboxState::Pending).then_some(meta.active_revision))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,8 +205,8 @@ struct EnqueueEffects<'message> {
         &'message crate::mailbox::tickets::PreparedRequestAcceptance,
         &'message hub_core::relationship::SignedRelationshipEvent,
     )>,
-    /// #182: an approved share's row and decision commit with the grant packet.
-    dm_history_share_approval: Option<crate::DmHistoryShareApproval<'message>>,
+    /// #182: the share row that commits with its packet (an approval or an ask).
+    dm_history_share: Option<crate::DmHistoryShareCommit<'message>>,
 }
 
 pub struct OutboxRepository<'store> {

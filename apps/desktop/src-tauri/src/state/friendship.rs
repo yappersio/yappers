@@ -282,7 +282,7 @@ impl DesktopState {
             if cleared {
                 let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
                 return self
-                    .build_snapshot(StartupAccount::Ready(context.identity), revision)
+                    .snapshot_for(StartupAccount::Ready(context.identity), revision)
                     .map(Some);
             }
             return Ok(None);
@@ -298,7 +298,7 @@ impl DesktopState {
         *cached = Some(encoded);
         drop(cached);
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        self.build_snapshot(StartupAccount::Ready(context.identity), revision)
+        self.snapshot_for(StartupAccount::Ready(context.identity), revision)
             .map(Some)
     }
 
@@ -539,7 +539,7 @@ impl DesktopState {
     ) -> Result<FriendControlResponse, DesktopStateError> {
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         Ok(FriendControlResponse {
-            snapshot: self.build_snapshot(account, revision)?,
+            snapshot: self.snapshot_for(account, revision)?,
             request_id: encode_id(delivery.request_id.as_bytes()),
             delivery_id: delivery.delivery_id.map(|id| encode_id(id.as_bytes())),
             packet_id: delivery.packet_id.map(|id| encode_id(id.as_bytes())),

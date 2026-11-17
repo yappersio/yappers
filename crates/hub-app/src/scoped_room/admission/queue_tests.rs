@@ -4,7 +4,7 @@
 //! panicking drainer, a full queue nor a dropped submitter loses anything.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::Arc,
     task::{Context, Waker},
 };
@@ -289,6 +289,45 @@ async fn a_dropped_submitter_is_admitted_all_the_same() {
     assert!(stored.is_some());
 }
 
+/// F7 (swap): neither a drainer waiting with a queued submission nor a
+/// pending reaction debounce holds the app, so a closing app's last strong
+/// reference is its owner's; the queue still drains for a live app. Before,
+/// each held a strong reference -- the drainer until its queue emptied, the
+/// debounce for its two seconds -- and the count was two above the baseline.
+#[tokio::test]
+async fn a_waiting_drainer_and_a_pending_debounce_hold_no_app() {
+    let owner = TestAccount::create("f7-weak-owner");
+    let importer = TestAccount::create("f7-weak-importer");
+    let (room_id, channels) = space_with_channels(&owner, &importer, &["general"]);
+    let message = send(&owner, room_id, channels[0], 2_000);
+    let app = &importer.app;
+    let queues = app.scoped_room_runtime.admission_queues();
+    let baseline = Arc::strong_count(app);
+
+    queues.hold(true);
+    let submitter = submit(app, room_id, pulled(vec![message.clone()]));
+    queues.wait_queued(1).await;
+    submitter.abort();
+    let _ = submitter.await;
+    let topic =
+        hub_core::room_scope::derive_room_scope_id(&authoring::channel_scope(room_id, channels[0]))
+            .unwrap();
+    crate::scoped_room::reaction_sync::authored(app, room_id, topic, id(&message), Vec::new());
+    assert_eq!(
+        Arc::strong_count(app),
+        baseline,
+        "a waiting drainer or a pending debounce holds the app"
+    );
+
+    queues.hold(false);
+    admit_queued(app, room_id, pulled(Vec::new()))
+        .await
+        .expect("admitted");
+    let lane = lane_scope(&owner, room_id, channels[0]);
+    let stored = authoring::find_scope_operation(app.store(), lane, id(&message)).unwrap();
+    assert!(stored.is_some(), "a live app's queue still drains");
+}
+
 /// PB-A: an admission stamps when its commit admitted each operation, which
 /// the scale harness counts as the operation's delivery.
 #[tokio::test]
@@ -477,9 +516,22 @@ async fn a_lone_source_streaming_pushes_never_waits() {
     let owner = TestAccount::create("gc-lone-owner");
     let importer = TestAccount::create("gc-lone-importer");
     let (room_id, channels) = space_with_channels(&owner, &importer, &["general"]);
-    let messages: Vec<SignedRoomScopedOperation> = (0..30)
-        .map(|index| send(&owner, room_id, channels[0], 2_000 + 10 * index))
+    for index in 0..30 {
+        send(&owner, room_id, channels[0], 2_000 + 10 * index);
+    }
+    // The lane whole: A1's anchors between the messages are pushed too, as
+    // a session streaming the lane normally pushes them.
+    let lane = lane_scope(&owner, room_id, channels[0]);
+    let mut messages = authoring::fetch_scope_operations(owner.app.store(), lane).unwrap();
+    messages.sort_by_key(|operation| operation.unsigned.id_body.author_seq);
+    // `space_with_channels` imported the lane's opening anchor; the stream
+    // starts at its first message and carries the anchors written with it.
+    let held: BTreeSet<_> = authoring::fetch_scope_operations(importer.app.store(), lane)
+        .unwrap()
+        .iter()
+        .map(|operation| operation.unsigned.operation_id)
         .collect();
+    messages.retain(|operation| !held.contains(&operation.unsigned.operation_id));
     let pusher = AccountId::from_bytes([7; 32]);
     let app = &importer.app;
     let queues = app.scoped_room_runtime.admission_queues();

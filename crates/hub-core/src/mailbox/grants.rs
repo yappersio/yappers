@@ -22,7 +22,7 @@ pub const MAX_GRANT_DECISIONS: usize = MAX_ACTIVE_GRANTS + MAX_RETIRED_GRANTS;
 
 crate::wire::open_u16_registry!(
     /// Store grant families; future kinds grant no rights in this build.
-    GrantKind { WRITE = 0, AUTHORITY_READ = 1 }
+    GrantKind { WRITE = 0, AUTHORITY_READ = 1, WAKE = 2 }
 );
 crate::wire::open_u16_registry!(
     /// Permission decision state; future states grant no rights in this build.
@@ -76,6 +76,24 @@ mailbox_body! {
 }
 
 mailbox_body! {
+    /// Content-free Space wake permission held by one waker endpoint.
+    WakeGrant, max = 134, ext = 64, {
+        /// Stable nonzero grant identity reused across re-registration.
+        id: GrantId,
+        /// The only iroh endpoint allowed to present this grant.
+        waker_endpoint: [u8; 32],
+        /// Monotonic revision used for exact-byte convergence.
+        revision: u32,
+        /// Maximum wakes this grant allows in one rolling hour.
+        wakes_per_hour: u16,
+        /// Absolute expiry in Unix milliseconds.
+        not_after_ms: u64,
+        /// Open state code: 0 active, 1 revoked.
+        state: GrantState,
+    }; validate = validate_wake_grant
+}
+
+mailbox_body! {
     /// Open grant carrier; its canonical payload is never rebuilt from defaults.
     GrantUpdate, max = 219, ext = 64, ext_type=super::allocation_binding::AllocationBindingExtensions, {
         /// Open kind: 0 write Grant, 1 AuthorityReadGrant.
@@ -109,7 +127,7 @@ fn validate_store_state(state: &StoreGrantState) -> Result<(), CanonicalShapeErr
     let (mut active, mut retired) = (0, 0);
     for bytes in state.updates.as_slice() {
         let (update, decision) = inspect_decision(bytes).map_err(super::validation::child_error)?;
-        if !retained_in_ledger(bytes).map_err(super::validation::child_error)? {
+        if !retained_pending_in_ledger(bytes).map_err(super::validation::child_error)? {
             return Err(CanonicalShapeError::new(
                 "grant ledger holds a decision the GC rule drops",
             ));
@@ -162,6 +180,20 @@ fn validate_read_grant(grant: &AuthorityReadGrant) -> Result<(), CanonicalShapeE
     validate_state(grant.state)
 }
 
+fn validate_wake_grant(grant: &WakeGrant) -> Result<(), CanonicalShapeError> {
+    if grant.id.is_zero() {
+        return Err(CanonicalShapeError::new(
+            "grant zero is reserved for authenticated own-history",
+        ));
+    }
+    if grant.waker_endpoint == [0; 32] || grant.not_after_ms == 0 {
+        return Err(CanonicalShapeError::new(
+            "wake grant needs an endpoint and an expiry",
+        ));
+    }
+    validate_state(grant.state)
+}
+
 fn validate_update(update: &GrantUpdate) -> Result<(), CanonicalShapeError> {
     if update.id.is_zero() {
         return Err(CanonicalShapeError::new(
@@ -182,6 +214,12 @@ fn validate_update(update: &GrantUpdate) -> Result<(), CanonicalShapeError> {
             .map_err(super::validation::child_error)?;
             (grant.id, unknown)
         }
+        GrantKind::WAKE => {
+            let (grant, unknown) =
+                decode_canonical_body_preserving_unknown::<WakeGrant>(update.payload.as_slice())
+                    .map_err(super::validation::child_error)?;
+            (grant.id, unknown)
+        }
         unknown => return Err(CanonicalShapeError::unknown(unknown.code())),
     };
     if update.id != inner_id {
@@ -195,26 +233,53 @@ fn validate_update(update: &GrantUpdate) -> Result<(), CanonicalShapeError> {
     }
 }
 
-/// The grant GC rule, applied the same way by the client's ledger and digest and by the
-/// store's grant table and digest: whether `bytes` stays in a store's grant ledger.
+/// The grant GC rule for a settled ledger, applied the same way by the client's
+/// digest and by the store's grant table: whether `bytes` stays once delivery
+/// is done.
 ///
-/// A revoked provider-check grant (one carrying `probe_slot`) leaves it, and with it the
-/// ledger's digest: its id comes from a fresh random tag of one check, it is never activated
-/// again, and with no row the store refuses every write under it. Every other decision stays.
-/// A revoked contact grant is its own revision floor: its id is the peer's, so a later
-/// activation continues above every revision it ever had, and a ticket of an older revision
-/// never verifies again. Those rows are bounded by the peers ever revoked, not by checks.
+/// A revoked provider-check grant (one carrying `probe_slot`) leaves it, and
+/// with it the ledger's digest: its id comes from a fresh random tag of one
+/// check, it is never activated again, and with no row the store refuses every
+/// write under it. A revoked WAKE grant leaves it too: its id is stable, the
+/// revoke is a one-shot decision, the store drops its own row in the same
+/// apply, and a later activation continues above the revoked revision from the
+/// member device's high-water. Every other decision stays, including a revoked
+/// contact grant: its id is the peer's, so a later activation continues above
+/// every revision it ever had, and a ticket of an older revision never
+/// verifies again. Those rows are bounded by the peers ever revoked, not by
+/// checks.
 pub fn retained_in_ledger(
     bytes: &CanonicalBytes<GrantUpdate, 219>,
 ) -> Result<bool, CanonicalWireError> {
+    retained(bytes, false)
+}
+
+/// The same rule while a revoked WAKE decision is still being delivered to its
+/// store: the member's own ledger holds it until the replayed `GrantBatch`
+/// answers APPLIED, then `retire_space_wake_grant` drops it. This is delivery
+/// state, never the settled rule.
+pub fn retained_pending_in_ledger(
+    bytes: &CanonicalBytes<GrantUpdate, 219>,
+) -> Result<bool, CanonicalWireError> {
+    retained(bytes, true)
+}
+
+fn retained(
+    bytes: &CanonicalBytes<GrantUpdate, 219>,
+    keep_pending_wake_revoke: bool,
+) -> Result<bool, CanonicalWireError> {
     let (update, decision) = inspect_decision(bytes)?;
-    if update.kind != GrantKind::WRITE
-        || decision.is_none_or(|(_, state)| state != GrantState::REVOKED)
-    {
+    if decision.is_none_or(|(_, state)| state != GrantState::REVOKED) {
         return Ok(true);
     }
-    let grant = decode_canonical_body::<Grant>(update.payload.as_slice())?;
-    Ok(grant.ext.probe_slot.is_none())
+    match update.kind {
+        GrantKind::WRITE => {
+            let grant = decode_canonical_body::<Grant>(update.payload.as_slice())?;
+            Ok(grant.ext.probe_slot.is_none())
+        }
+        GrantKind::WAKE => Ok(keep_pending_wake_revoke),
+        _ => Ok(true),
+    }
 }
 
 /// Reads the visible identity and only a fully understood policy decision.
@@ -233,6 +298,10 @@ pub fn inspect_decision(
         }
         GrantKind::AUTHORITY_READ => {
             let grant = decode_canonical_body::<AuthorityReadGrant>(update.payload.as_slice())?;
+            Some((grant.revision, grant.state))
+        }
+        GrantKind::WAKE => {
+            let grant = decode_canonical_body::<WakeGrant>(update.payload.as_slice())?;
             Some((grant.revision, grant.state))
         }
         _ => None,

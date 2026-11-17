@@ -260,20 +260,16 @@ impl UploadEstimate {
 #[derive(Clone)]
 pub(super) struct UploadBinding {
     pub serial: u64,
-    pub relay: bool,
     pub peer: StreamPeer,
     pub session: AudioSessionId,
-    pub generation: u64,
     pub sender: Arc<()>,
     pub activity: Arc<()>,
 }
 impl UploadBinding {
     pub(super) fn matches(&self, other: &Self) -> bool {
         self.serial == other.serial
-            && self.relay == other.relay
             && self.peer == other.peer
             && self.session == other.session
-            && self.generation == other.generation
             && Arc::ptr_eq(&self.sender, &other.sender)
             && Arc::ptr_eq(&self.activity, &other.activity)
     }
@@ -295,9 +291,8 @@ struct Baseline {
 
 #[derive(Default)]
 pub(super) struct UploadSampler {
-    baseline: BTreeMap<(u64, bool), Baseline>,
-    feedback: BTreeMap<(u64, bool), Feedback>,
-    role_generation: BTreeMap<bool, u64>,
+    baseline: BTreeMap<u64, Baseline>,
+    feedback: BTreeMap<u64, Feedback>,
     pending_invalidation: bool,
 }
 
@@ -318,15 +313,14 @@ impl UploadSampler {
     #[cfg(test)]
     pub(super) fn accepted_feedback(&self, binding: &UploadBinding) -> Option<StreamReport> {
         self.feedback
-            .get(&(binding.serial, binding.relay))
+            .get(&binding.serial)
             .filter(|feedback| feedback.binding.matches(binding))
-            .map(|feedback| feedback.report)
+            .map(|feedback| feedback.report.clone())
     }
 
     pub(super) fn reset(&mut self) {
         self.baseline.clear();
         self.feedback.clear();
-        self.role_generation.clear();
         self.pending_invalidation = false;
     }
 
@@ -336,18 +330,11 @@ impl UploadSampler {
         path: HubTransportPath,
         snapshot: UploadSnapshot,
     ) {
-        let key = (binding.serial, binding.relay);
+        let key = binding.serial;
         self.feedback.remove(&key);
-        if let Some(previous) = self
-            .role_generation
-            .insert(binding.relay, binding.generation)
-        {
-            self.pending_invalidation |= previous != binding.generation;
-        }
         if let Some(previous) = self.baseline.get(&key) {
             self.pending_invalidation |= previous.path != path
                 || previous.binding.session != binding.session
-                || previous.binding.generation != binding.generation
                 || snapshot.counters.regressed(previous.snapshot.counters)
                 || Self::transport_regressed(snapshot.transport, previous.snapshot.transport);
         }
@@ -369,10 +356,10 @@ impl UploadSampler {
         report: StreamReport,
         now: Instant,
     ) -> bool {
-        if report.generation != binding.generation || report.validate_shape().is_err() {
+        if report.validate_shape().is_err() {
             return false;
         }
-        let key = (binding.serial, binding.relay);
+        let key = binding.serial;
         if self
             .baseline
             .get(&key)
@@ -418,7 +405,7 @@ impl UploadSampler {
         };
         let mut current = BTreeMap::new();
         for (binding, path, snapshot) in links {
-            let key = (binding.serial, binding.relay);
+            let key = binding.serial;
             if snapshot.paused {
                 self.feedback.remove(&key);
                 continue;
@@ -446,7 +433,6 @@ impl UploadSampler {
                 window.reset = true;
                 self.feedback.remove(&key);
                 window.invalidate_proof |= previous.path != path
-                    || previous.binding.generation != binding.generation
                     || previous.binding.session != binding.session
                     || snapshot.counters.regressed(previous.snapshot.counters)
                     || Self::transport_regressed(snapshot.transport, previous.snapshot.transport);

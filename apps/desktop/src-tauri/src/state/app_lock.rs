@@ -317,6 +317,14 @@ impl DesktopState {
         if entry == AppPasswordEntry::Duress {
             return Ok(AppUnlock::Duress);
         }
+        // With a network already running, the mailbox pass an unlock makes
+        // possible runs now, on the root the unlock opened. The first unlock
+        // leaves the root for the network start that follows it; an unlock
+        // with no network to start either releases the root now.
+        let resumed = self.network.lock().await.resume_mailbox_setup().await;
+        if resumed || !keys_sealed {
+            self.app.release_unlock_root();
+        }
         self.app_lock.set_locked(false);
         self.deadhand_moved();
         Ok(AppUnlock::Unlocked {

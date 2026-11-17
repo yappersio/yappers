@@ -223,6 +223,9 @@ class MainActivity : TauriActivity() {
     val raw = when (uri.scheme) {
       "yappers" -> uri.toString()
       "yapjoin1" -> "yappers://spaces/join?link=" + Uri.encode(uri.toString())
+      // An Android App Link arrives as the page's https URL; the web layer reads
+      // its fragment and turns it into the same open intent as yappers://.
+      "https" -> if (uri.host?.lowercase() == "yapp.contact") uri.toString() else return
       else -> return
     }
     if (pendingUrls.size >= 8) urlOverflow = true

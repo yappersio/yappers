@@ -43,11 +43,11 @@ const CATALOG_PREIMAGE: &str = concat!(
     "2424242424242424242424242424242424242424242424242424242424242424",
     "2525252525252525252525252525252525252525252525252525252525252525",
     "2626262626262626262626262626262626262626262626262626262626262626",
-    "0005"
+    "05"
 );
-const CATALOG_REQUEST_ID: &str = "a29701a2ecac17b663366ae221d1da4b65212d2b3a46c2e23c3c17a48176ea10";
+const CATALOG_REQUEST_ID: &str = "757ba7b1523c7e72e11fab8e3093d3b33c5a1368b0e0415dcbb09e089b26e08e";
 const CATALOG_WRONG_DOMAIN_ID: &str =
-    "3bd35c225dac463e65eb70766bb70f838472f4dc7c2cf872b06f37263932c684";
+    "f70b169977e105cdf366383175e0821cf76fe234bb1e3c48c6ec3da9a2aedc88";
 
 const PEER_GOVERNANCE_PREIMAGE: &str = concat!(
     "01",
@@ -121,7 +121,6 @@ fn catalog_authority_subject_has_exact_preimage_id_and_wrong_domain_vector() {
         initiator_endpoint_id: IrohEndpointId::from_bytes([0x24; 32]),
         responder_endpoint_id: IrohEndpointId::from_bytes([0x25; 32]),
         request_nonce: CatalogRequestNonce::from_bytes([0x26; 32]),
-        known_catalog_id: None,
         limit: 5,
     };
 

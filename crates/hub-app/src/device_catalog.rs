@@ -252,7 +252,7 @@ impl DeviceCatalogIngress {
         let parts = catalog_parts(&self.app, &checkpoint)?;
         // P-1: a requester that already holds this catalog id gets one data-empty page with that
         // id; anything else gets the full catalog. The id is recomputed for every request.
-        let mut pages = if request.unsigned.known_catalog_id == Some(parts.catalog_id) {
+        let mut pages = if request.unsigned.ext.known_catalog_id == Some(parts.catalog_id) {
             let empty_summaries = BoundedVec::new(Vec::new())?;
             vec![
                 make_catalog_page(
@@ -518,9 +518,12 @@ impl DeviceCatalogIngress {
             });
         if signed_by_sibling {
             self.app.wake_account_sync_from_sibling(unsigned.account_id);
+            self.app.wake_authority_refresh(unsigned.account_id);
         } else {
             self.app
                 .wake_account_sync_for_unverified_copy(unsigned.account_id);
+            self.app
+                .wake_authority_refresh_for_unverified_copy(unsigned.account_id);
         }
     }
 }
@@ -646,7 +649,10 @@ impl<'app> DeviceCatalogUseCases<'app> {
         let mut nonce = [0_u8; 32];
         entropy.fill(&mut nonce)?;
         let request = local_device.sign_catalog_request(CatalogRequestUnsigned {
-            ext: Default::default(),
+            ext: hub_core::device_catalog::CatalogRequestExtensions {
+                known_catalog_id,
+                ..Default::default()
+            },
             version: WireVersion::new(),
             account_id: current_manifest.id_body.account_id,
             requester_device_id: local_device.device_id(),
@@ -655,7 +661,6 @@ impl<'app> DeviceCatalogUseCases<'app> {
             initiator_endpoint_id: requester.iroh_endpoint_id,
             responder_endpoint_id: destination_id,
             request_nonce: CatalogRequestNonce::from_bytes(nonce),
-            known_catalog_id,
             limit: 256,
         })?;
         let authority = local_authority.for_catalog_request(local_device, request.request_id)?;
@@ -691,7 +696,7 @@ impl<'app> DeviceCatalogUseCases<'app> {
         }
         // P-1: when this device sent a known id and every page carries no data and that same
         // id, the catalog is unchanged; a page with any data (or another id) is a full catalog.
-        if let Some(known) = request.unsigned.known_catalog_id {
+        if let Some(known) = request.unsigned.ext.known_catalog_id {
             let unchanged = pages.iter().all(|page| {
                 page.unsigned.catalog_id == known
                     && page.unsigned.entries.is_empty()

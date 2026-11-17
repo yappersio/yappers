@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::{BoundedBytes, BoundedString, BoundedVec, LimitError},
-    codec::CanonicalWireError,
+    codec::{CanonicalShapeError, CanonicalWireError},
     document::SyncDocumentDescriptor,
     governance::{ScopeIdBody, derive_scope_id},
     ids::{AccountId, DeviceId, DocumentId, ManifestId},
@@ -131,7 +131,10 @@ impl SyncOpen {
         if self
             .document
             .derive_document_id()
-            .map_err(|_| SyncOpenShapeError::InvalidDescriptor)?
+            .map_err(|error| match error.unknown_kind() {
+                Some(kind) => SyncOpenShapeError::UnknownDescriptorKind(kind),
+                None => SyncOpenShapeError::InvalidDescriptor,
+            })?
             != self.document_id
         {
             return Err(SyncOpenShapeError::InvalidDescriptor);
@@ -159,6 +162,7 @@ canonical_body!(
     "sync-open-v1",
     CONTROL_PAYLOAD_BYTES,
     SyncOpen::validate_shape
+    => sync_open_shape_error
 ; ext = crate::limits::FRAME_EXTENSION_BYTES
 );
 canonical_body!(
@@ -189,10 +193,21 @@ pub enum SyncOpenShapeError {
     ZeroDeviceGeneration,
     #[error("sync-open document descriptor is invalid")]
     InvalidDescriptor,
+    #[error("sync-open document descriptor kind {0} is unknown to this build")]
+    UnknownDescriptorKind(u16),
     #[error("sync-open heads must be sorted and unique")]
     HeadsNotSortedUnique,
     #[error("sync-open budget is outside the supported profile")]
     InvalidBudget,
+}
+
+/// Maps an open's shape error to the codec's: an unknown descriptor kind makes the body
+/// unknown, anything else malformed.
+fn sync_open_shape_error(error: SyncOpenShapeError) -> CanonicalShapeError {
+    match error {
+        SyncOpenShapeError::UnknownDescriptorKind(kind) => CanonicalShapeError::unknown(kind),
+        _ => CanonicalShapeError::new("invalid sync-open-v1"),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

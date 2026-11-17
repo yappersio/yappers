@@ -24,7 +24,10 @@
 //! rotates a channel only once a member lost access to it (ADR 0055 plan
 //! slice S32).
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
@@ -164,6 +167,41 @@ fn outgoing_attachment(
         file_name: ContentFileName::new(name.to_owned()).unwrap(),
         media_type: ContentType::new(media_type.to_owned()).unwrap(),
     }
+}
+
+/// The sync status's file row: staging reports the plaintext bytes it reads,
+/// as deltas that add up to the file exactly.
+#[tokio::test]
+async fn staging_reports_the_file_bytes_it_reads() {
+    let owner = TestAccount::create("sync-upload-progress").await;
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let source = tempfile::tempdir().unwrap();
+    let bytes = vec![0x5a_u8; 256 * 1_024];
+    let progress = Arc::new(AtomicU64::new(0));
+    let reported = Arc::clone(&progress);
+    let staged = owner
+        .app
+        .scoped_rooms()
+        .stage_attachments(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            vec![outgoing_attachment(
+                source.path(),
+                "clip.bin",
+                "application/octet-stream",
+                &bytes,
+            )],
+            1_100,
+            Some(Arc::new(move |delta| {
+                reported.fetch_add(delta, Ordering::Relaxed);
+            })),
+        )
+        .await
+        .unwrap();
+    assert_eq!(progress.load(Ordering::Relaxed), bytes.len() as u64);
+    drop(staged);
 }
 
 #[tokio::test]
@@ -1326,6 +1364,7 @@ async fn zero_and_over_maximum_files_are_refused_before_staging() {
                     media_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
                 }],
                 1_100,
+                None,
             )
             .await;
         assert!(
@@ -1649,6 +1688,7 @@ async fn staged_attachments_commit_into_a_message_that_opens() {
             channel_id,
             vec![first, second],
             1_100,
+            None,
         )
         .await
         .unwrap();
@@ -1734,6 +1774,7 @@ async fn commit_after_another_message_in_the_same_lane_chains_after_it() {
             channel_id,
             vec![attachment],
             1_100,
+            None,
         )
         .await
         .unwrap();
@@ -1816,6 +1857,7 @@ async fn commit_after_the_channel_epoch_rotated_is_refused() {
             channel_id,
             vec![attachment],
             1_100,
+            None,
         )
         .await
         .unwrap();
@@ -4092,6 +4134,7 @@ async fn unsigned_stage_failure_and_abandonment_release_full_size_holds_before_r
             channel,
             vec![first.clone(), second.clone()],
             1100,
+            None,
         )
         .await;
     assert!(
@@ -4148,6 +4191,7 @@ async fn unsigned_stage_failure_and_abandonment_release_full_size_holds_before_r
             channel,
             vec![first.clone()],
             1200,
+            None,
         )
         .await
         .unwrap();
@@ -4281,6 +4325,7 @@ async fn later_origin_failure_preserves_first_committed_origin_only_and_retry_cu
             channel,
             vec![first.clone(), second.clone()],
             1100,
+            None,
         )
         .await
         .unwrap();

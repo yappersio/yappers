@@ -56,7 +56,6 @@ fn summary_pages_split_by_bytes_and_preserve_local_planning() {
         initiator_endpoint_id: IrohEndpointId::from_bytes([13; 32]),
         responder_endpoint_id: IrohEndpointId::from_bytes([14; 32]),
         request_nonce: CatalogRequestNonce::from_bytes([15; 32]),
-        known_catalog_id: None,
         limit: 256,
     };
     let request = device.sign_catalog_request(unsigned).unwrap();
@@ -234,7 +233,6 @@ fn catalog_authority_subject_and_signer_fail_closed_before_proof_use() {
         initiator_endpoint_id: IrohEndpointId::from_bytes([41; 32]),
         responder_endpoint_id: IrohEndpointId::from_bytes([42; 32]),
         request_nonce: hub_core::wire::CatalogRequestNonce::from_bytes([43; 32]),
-        known_catalog_id: None,
         limit: 1,
     };
     let request = CatalogRequest {
@@ -289,8 +287,8 @@ fn catalog_authority_subject_and_signer_fail_closed_before_proof_use() {
 }
 
 /// App-content #1/#2: a request is checked before any page work, and only a request naming
-/// an unknown manifest wakes account sync: at once when a current device signed it, else
-/// at most once a minute.
+/// an unknown manifest wakes account sync and the account authority refresh: at once when a
+/// current device signed it, else at most once a minute.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn catalog_requests_are_authorized_first_and_only_a_signed_ahead_sibling_wakes_at_once() {
     let directory = tempfile::tempdir().unwrap();
@@ -340,7 +338,6 @@ async fn catalog_requests_are_authorized_first_and_only_a_signed_ahead_sibling_w
             initiator_endpoint_id: endpoint,
             responder_endpoint_id: endpoint,
             request_nonce: CatalogRequestNonce::from_bytes([nonce; 32]),
-            known_catalog_id: None,
             limit: 1,
         };
         signer.sign_catalog_request(unsigned).unwrap()
@@ -369,6 +366,7 @@ async fn catalog_requests_are_authorized_first_and_only_a_signed_ahead_sibling_w
         inline_manifest_proof: None,
     };
     let wakes = app.subscribe_account_sync_wakes();
+    let authority_wakes = app.subscribe_authority_refresh_wakes();
     let send = |peer: IrohEndpointId, request: CatalogRequest| {
         let carrier = carrier(&request);
         let ingress = &ingress;
@@ -393,6 +391,7 @@ async fn catalog_requests_are_authorized_first_and_only_a_signed_ahead_sibling_w
     .await;
     assert!(matches!(refused, Err(DeviceCatalogServiceError::Rejected)));
     assert_eq!(*wakes.borrow(), 0);
+    assert_eq!(*authority_wakes.borrow(), 0);
     assert_eq!(app.summary_targets.builds(), 0);
 
     // Unknown manifest, signed by a device this manifest does not hold, or not signed by
@@ -406,8 +405,15 @@ async fn catalog_requests_are_authorized_first_and_only_a_signed_ahead_sibling_w
         ));
     }
     assert_eq!(*wakes.borrow(), 1);
+    assert_eq!(
+        *authority_wakes.borrow(),
+        1,
+        "unverified ingress requests re-read the account authority at most once a minute"
+    );
 
-    // Unknown manifest signed by a current device: a sibling ahead, woken for every request.
+    // Unknown manifest signed by a current device: a sibling ahead, so account sync wakes for
+    // every request while the forced authority re-read stays inside its spacing from the
+    // unverified wake above.
     for nonce in [4, 5] {
         assert!(matches!(
             send(endpoint, request(&device, unknown, nonce)).await,
@@ -415,6 +421,96 @@ async fn catalog_requests_are_authorized_first_and_only_a_signed_ahead_sibling_w
         ));
     }
     assert_eq!(*wakes.borrow(), 3);
+    assert_eq!(
+        *authority_wakes.borrow(),
+        1,
+        "the unverified re-read covers the burst; a verified wake inside the spacing is coalesced"
+    );
+}
+
+/// M2: the unverified ingress path keeps its own minute between authority re-reads, so a
+/// stranger repeating a request cannot publish more often than the review accepted.
+#[tokio::test(start_paused = true)]
+async fn unverified_ingress_requests_re_read_the_authority_once_a_minute() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    let password = hub_crypto::VaultPassword::new("unverified-authority-wake-test");
+    let AccountInitializationOutcome::Ready(initialized) = app
+        .create_seeded_account_fixture(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            InitialVaultProtector::Password(&password),
+        )
+        .unwrap()
+    else {
+        panic!("fresh store must create account");
+    };
+    let account_id = initialized.identity().account_id();
+    let wakes = app.subscribe_authority_refresh_wakes();
+    for _ in 0..20 {
+        app.wake_authority_refresh_for_unverified_copy(account_id);
+    }
+    assert_eq!(*wakes.borrow(), 1, "a burst re-reads the authority once");
+    tokio::time::advance(std::time::Duration::from_secs(59)).await;
+    app.wake_authority_refresh_for_unverified_copy(account_id);
+    assert_eq!(
+        *wakes.borrow(),
+        1,
+        "the minute still holds at fifty-nine seconds"
+    );
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    app.wake_authority_refresh_for_unverified_copy(account_id);
+    assert_eq!(
+        *wakes.borrow(),
+        2,
+        "a request a minute later re-reads again"
+    );
+}
+
+/// M2: a sibling that repeats the verified request cannot keep this device publishing back to
+/// back; the re-read re-arms only after the one spacing.
+#[tokio::test(start_paused = true)]
+async fn repeated_verified_sibling_requests_re_read_the_authority_once_per_spacing() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    let password = hub_crypto::VaultPassword::new("authority-wake-spacing-test");
+    let AccountInitializationOutcome::Ready(initialized) = app
+        .create_seeded_account_fixture(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            InitialVaultProtector::Password(&password),
+        )
+        .unwrap()
+    else {
+        panic!("fresh store must create account");
+    };
+    let account_id = initialized.identity().account_id();
+    let wakes = app.subscribe_authority_refresh_wakes();
+    for _ in 0..20 {
+        app.wake_authority_refresh(account_id);
+    }
+    assert_eq!(*wakes.borrow(), 1, "a burst re-reads the authority once");
+    tokio::time::advance(
+        crate::AUTHORITY_REFRESH_WAKE_SPACING - std::time::Duration::from_millis(1),
+    )
+    .await;
+    app.wake_authority_refresh(account_id);
+    assert_eq!(
+        *wakes.borrow(),
+        1,
+        "the spacing still holds one millisecond early"
+    );
+    tokio::time::advance(std::time::Duration::from_millis(1)).await;
+    app.wake_authority_refresh(account_id);
+    assert_eq!(
+        *wakes.borrow(),
+        2,
+        "a request after the spacing re-reads again"
+    );
+    app.wake_authority_refresh(AccountId::from_bytes([9; 32]));
+    assert_eq!(
+        *wakes.borrow(),
+        2,
+        "a claim for another account wakes nothing"
+    );
 }
 
 #[test]
@@ -712,7 +808,6 @@ fn a_catalog_page_keeps_a_newer_document_kind_and_the_fetch_skips_only_that_entr
             initiator_endpoint_id: IrohEndpointId::from_bytes([13; 32]),
             responder_endpoint_id: IrohEndpointId::from_bytes([14; 32]),
             request_nonce: CatalogRequestNonce::from_bytes([15; 32]),
-            known_catalog_id: None,
             limit: 256,
         })
         .unwrap();
@@ -800,7 +895,6 @@ fn head_heavy_catalog_uses_byte_bounded_pages() {
             initiator_endpoint_id: IrohEndpointId::from_bytes([13; 32]),
             responder_endpoint_id: IrohEndpointId::from_bytes([14; 32]),
             request_nonce: CatalogRequestNonce::from_bytes([15; 32]),
-            known_catalog_id: None,
             limit: 256,
         })
         .unwrap();
@@ -866,7 +960,6 @@ fn manifest_pagination_cursor_follows_own_manifests() {
             initiator_endpoint_id: IrohEndpointId::from_bytes([82; 32]),
             responder_endpoint_id: IrohEndpointId::from_bytes([83; 32]),
             request_nonce: CatalogRequestNonce::from_bytes([84; 32]),
-            known_catalog_id: None,
             limit: 1,
         })
         .unwrap();
@@ -1073,7 +1166,6 @@ fn catalog_pages_omit_a_retired_peers_entry_and_summary() {
         initiator_endpoint_id: endpoint,
         responder_endpoint_id: endpoint,
         request_nonce: CatalogRequestNonce::from_bytes([61; 32]),
-        known_catalog_id: None,
         limit: 256,
     };
     let request = device.sign_catalog_request(unsigned).unwrap();
@@ -1143,7 +1235,10 @@ fn serve_catalog(
         .unwrap()
         .iroh_endpoint_id;
     let unsigned = CatalogRequestUnsigned {
-        ext: Default::default(),
+        ext: hub_core::device_catalog::CatalogRequestExtensions {
+            known_catalog_id,
+            ..Default::default()
+        },
         version: WireVersion::new(),
         account_id: account,
         requester_device_id: device.device_id(),
@@ -1152,7 +1247,6 @@ fn serve_catalog(
         initiator_endpoint_id: endpoint,
         responder_endpoint_id: endpoint,
         request_nonce: CatalogRequestNonce::from_bytes([nonce; 32]),
-        known_catalog_id,
         limit: 256,
     };
     let request = device.sign_catalog_request(unsigned).unwrap();

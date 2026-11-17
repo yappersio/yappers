@@ -1,3 +1,5 @@
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -19,7 +21,7 @@ use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId},
     pairing::PairingQrPayload,
 };
-use hub_net::{EndpointMode, RelayChoice, RelayStatusPublisher};
+use hub_net::{EndpointMode, IrohRelayUrl, RelayChoice, RelayReading, RelayStatusPublisher};
 use hub_store::LocalIdentity;
 
 mod dm_attachment;
@@ -148,6 +150,9 @@ pub struct DesktopNetwork {
     /// Wave R3: the same for a rebind while the custom relays' fallback had dropped them.
     start_off_custom_relays: bool,
     start_off_space_relays: Vec<hub_net::IrohRelayUrl>,
+    /// Tests count the mailbox resumes an unlock drives.
+    #[cfg(test)]
+    mailbox_resume_runs: AtomicUsize,
 }
 
 enum DesktopNetworkOwner {
@@ -429,7 +434,28 @@ impl DesktopNetwork {
             start_on_last_resort: false,
             start_off_custom_relays: false,
             start_off_space_relays: Vec::new(),
+            #[cfg(test)]
+            mailbox_resume_runs: AtomicUsize::new(0),
         }
+    }
+
+    /// Runs the foreground mailbox pass for a password unlock that opened the
+    /// root; `false` while no full network runs, so the caller keeps the root
+    /// for the start that follows (`ensure_running` runs the same pass).
+    pub(crate) async fn resume_mailbox_setup(&self) -> bool {
+        let Some(supervisor) = self.full_supervisor() else {
+            return false;
+        };
+        supervisor.resume_mailbox_setup().await;
+        #[cfg(test)]
+        self.mailbox_resume_runs.fetch_add(1, Ordering::AcqRel);
+        true
+    }
+
+    /// Tests: how many unlock-driven mailbox resumes this network ran.
+    #[cfg(test)]
+    pub(crate) fn mailbox_resume_runs(&self) -> usize {
+        self.mailbox_resume_runs.load(Ordering::Acquire)
     }
 
     pub(crate) fn configure(&mut self, config: DesktopNetworkConfig) {
@@ -667,9 +693,41 @@ impl DesktopNetwork {
         }
     }
 
+    /// What the running endpoint already knows of `relays` under `choice`, read from cached
+    /// statuses and monitors alone, never dialing: every relay is address only while the
+    /// local-only network or no full network runs.
+    pub(crate) fn relay_states(
+        &self,
+        choice: &RelayChoice,
+        relays: &[IrohRelayUrl],
+    ) -> Vec<RelayReading> {
+        let address_only = || {
+            relays
+                .iter()
+                .cloned()
+                .map(RelayReading::address_only)
+                .collect()
+        };
+        if self.endpoint_mode() == EndpointMode::LocalOnly {
+            return address_only();
+        }
+        match self.full_supervisor() {
+            Some(supervisor) => supervisor.relay_states(choice, relays),
+            None => address_only(),
+        }
+    }
+
     pub fn account_sync_snapshot(&self) -> Option<AccountSyncRuntimeSnapshot> {
         match self.owner.as_ref() {
             Some(DesktopNetworkOwner::Full(supervisor)) => supervisor.account_sync_snapshot(),
+            _ => None,
+        }
+    }
+
+    /// The mailbox's latest receive opportunity, content-free.
+    pub fn mailbox_poll_snapshot(&self) -> Option<hub_app::MailboxPollRuntimeSnapshot> {
+        match self.owner.as_ref() {
+            Some(DesktopNetworkOwner::Full(supervisor)) => supervisor.mailbox_poll_snapshot(),
             _ => None,
         }
     }
@@ -867,6 +925,11 @@ impl DesktopNetwork {
                 };
                 guard.complete_start(&result);
                 let supervisor = result?;
+                // A password unlock before this start left its root open for
+                // the mailbox pass; run it here and release that hold.
+                supervisor.resume_mailbox_setup().await;
+                #[cfg(test)]
+                self.mailbox_resume_runs.fetch_add(1, Ordering::AcqRel);
                 self.started_without_content = without_content;
                 self.full_owner_generation = attempted_generation;
                 self.owner = Some(DesktopNetworkOwner::Full(Box::new(supervisor)));
@@ -1652,10 +1715,9 @@ mod tests {
             (
                 "command_prepare_friend_invite",
                 argument_future_bytes(
-                    |(app, state): (
-                        tauri::AppHandle,
-                        tauri::State<'static, crate::state::DesktopState>,
-                    )| crate::commands::prepare_friend_invite(app, state),
+                    |(app, state): (tauri::AppHandle, crate::account_host::Active)| {
+                        crate::commands::prepare_friend_invite(app, state)
+                    },
                 ),
                 DESKTOP_BUDGET,
             ),

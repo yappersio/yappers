@@ -290,14 +290,23 @@ use mailbox_settings::DesktopMailboxSettings;
 pub use mailbox_settings::{MailboxSetting, MailboxSettingsResponse, MailboxTestResponse};
 pub(crate) mod mirror_spaces;
 mod presence_settings;
+mod space_relay_status;
 mod space_relay_trust;
+pub(crate) mod space_wake;
+pub use space_relay_status::ScopedSpaceRelayStatusResponse;
+mod sync_status;
 mod syncing_spaces;
+pub use sync_status::SyncStatusResponse;
+pub(crate) use sync_status::spawn_sync_status_forwarder;
+mod sync_uploads;
 use mirror_spaces::DesktopMirrorSpaces;
 use presence_settings::DesktopPresenceSettings;
 pub use presence_settings::{
     ContactPresenceResponse, PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse,
 };
 use space_relay_trust::DesktopSpaceRelayTrust;
+use space_wake::DesktopSpaceWakers;
+use sync_uploads::SyncUploads;
 use syncing_spaces::DesktopSyncingSpaces;
 mod profile;
 pub use profile::{ProfileAvatarInput, ProfileBannerInput};
@@ -397,7 +406,7 @@ pub use scoped_word_filter::{
 use screen_share::DesktopScreenShare;
 pub(crate) use screen_share::{CaptureGate, SharerSink, ViewerMessage, ViewerSink};
 pub use screen_share::{
-    CodecDto, EncoderReportInput, PushOutcomeDto, ScreenShareSettingsResponse,
+    CodecDto, EncoderReportInput, MediaErrorInput, PushOutcomeDto, ScreenShareSettingsResponse,
     ScreenShareStartedResponse, ScreenShareStateResponse, ScreenShareStreamersResponse,
     ShareSettingsInput, SharerEventDto, StreamPeerDto,
 };
@@ -495,7 +504,7 @@ pub struct DesktopState {
     approver_comparison: Arc<Mutex<Option<ApproverComparison>>>,
     /// #79: the `hubjoin:` code this device shows and the state of its X0 claim.
     pairing_invitation: Mutex<Option<pairing_invitation::ShownPairingInvitation>>,
-    pairing_invitation_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    pairing_invitation_task: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     next_pairing_attempt: AtomicU64,
     account_lifecycle: Mutex<AccountLifecycleState>,
     network: AsyncMutex<DesktopNetwork>,
@@ -610,9 +619,14 @@ pub struct DesktopState {
     /// Backups to trusted friends (P-ACCOUNT-BACKUP; see `state/backup_production.rs`).
     backup_production: backup_production::BackupProduction,
     mirror_spaces: DesktopMirrorSpaces,
+    /// #170: the Spaces this device chose to wake, beside the mirrors.
+    space_wake_wakers: DesktopSpaceWakers,
     /// 0.0.1 test #75: the Spaces this device is still fetching (see
     /// `state/syncing_spaces.rs`).
     syncing_spaces: DesktopSyncingSpaces,
+    /// The file uploads running now, for the sync status (see
+    /// `state/sync_uploads.rs`).
+    sync_uploads: Arc<SyncUploads>,
     /// R7-4: the Spaces whose relays this device trusts in privacy mode (see
     /// `state/space_relay_trust.rs`).
     space_relay_trust: DesktopSpaceRelayTrust,
@@ -1439,6 +1453,12 @@ pub(crate) enum DesktopStartupFailure {
     StoreVersionUnreadable,
     /// A device pairing left a journal this start cannot finish.
     PairingJournal,
+    /// This slot opened with an account id another slot on the device already
+    /// holds; the two copies may not run together.
+    AccountDuplicateOnDevice,
+    /// A swap could not drain the old account within its bound; Retry runs the
+    /// drain again and then opens the slot.
+    AccountSwitchDrainTimeout,
     /// Anything else that stopped the open.
     StoreOpen,
 }
@@ -1494,6 +1514,8 @@ impl DesktopStartupFailure {
             Self::KeystoreUnavailablePersistent => "keystore_unavailable_persistent",
             Self::StoreVersionUnreadable => "store_version_unreadable",
             Self::PairingJournal => "pairing_journal_failed",
+            Self::AccountDuplicateOnDevice => "account_duplicate_on_device",
+            Self::AccountSwitchDrainTimeout => "account_switch_drain_timeout",
             Self::StoreOpen => "store_open_failed",
         }
     }
@@ -1674,7 +1696,7 @@ impl DesktopState {
             .lock()
             .map_err(|_| DesktopStateError::StateUnavailable)? = StartupAccount::Ready(identity);
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        self.build_snapshot(StartupAccount::Ready(identity), revision)
+        self.snapshot_for(StartupAccount::Ready(identity), revision)
     }
     pub async fn network_route_report(&self) -> Option<hub_app::AccountNetworkRouteReport> {
         self.network.lock().await.route_report()
@@ -1947,6 +1969,8 @@ impl DesktopState {
             Some(&crate::startup_recovery::set_startup_phase),
         )?;
         let app = Arc::new(app);
+        #[cfg(feature = "runtime-e2e")]
+        crate::runtime_e2e::install_registry(&app);
         let schema_version = app.store().schema_version()?;
         let pairing_recovery = app.pairing_recovery_status()?;
         let pending_restore = app.account_restore_status()?;
@@ -1995,6 +2019,7 @@ impl DesktopState {
         let push_settings =
             DesktopPushSettings::open(app.store().data_dir(), connection_privacy.is_private());
         let mirror_spaces = DesktopMirrorSpaces::open(app.store().data_dir());
+        let space_wake_wakers = DesktopSpaceWakers::open(app.store().data_dir());
         let syncing_spaces = DesktopSyncingSpaces::open(app.store().data_dir());
         let space_relay_trust = DesktopSpaceRelayTrust::open(app.store().data_dir());
         let device_book = DeviceBook::open(
@@ -2109,7 +2134,9 @@ impl DesktopState {
             push_settings,
             backup_production: backup_production::BackupProduction::default(),
             mirror_spaces,
+            space_wake_wakers,
             syncing_spaces,
+            sync_uploads: Arc::new(SyncUploads::default()),
             space_relay_trust,
             device_book,
             app_lock,
@@ -2119,6 +2146,7 @@ impl DesktopState {
         };
         state.apply_presence_settings();
         state.apply_mirror_spaces();
+        state.apply_space_wake_wakers();
         state.apply_space_relay_trust();
         Ok(state)
     }
@@ -2128,10 +2156,17 @@ impl DesktopState {
             .account
             .lock()
             .map_err(|_| DesktopStateError::StateUnavailable)?;
-        // R-DESK-1: the account projection may rebuild the account view.
-        hub_app::run_store_work(|| {
-            self.build_snapshot(account, self.revision.load(Ordering::Acquire))
-        })
+        self.snapshot_for(account, self.revision.load(Ordering::Acquire))
+    }
+
+    /// Builds `account`'s snapshot off the runtime worker (R-DESK-1): the account
+    /// projection may rebuild the account view.
+    fn snapshot_for(
+        &self,
+        account: StartupAccount,
+        revision: u64,
+    ) -> Result<AppSnapshot, DesktopStateError> {
+        hub_app::run_store_work(|| self.build_snapshot(account, revision))
     }
 
     pub(crate) async fn initialize_content_storage(
@@ -2706,7 +2741,7 @@ impl DesktopState {
         }
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         Ok(AccountBackupResponse {
-            snapshot: self.build_snapshot(account, revision)?,
+            snapshot: self.snapshot_for(account, revision)?,
             verification_positions: BACKUP_VERIFICATION_POSITIONS,
             backup_words,
         })
@@ -2740,7 +2775,7 @@ impl DesktopState {
         }
         let backup_words = result.map_err(map_backup_resume_error)?;
         Ok(AccountBackupResponse {
-            snapshot: self.build_snapshot(account, self.revision())?,
+            snapshot: self.snapshot_for(account, self.revision())?,
             verification_positions: BACKUP_VERIFICATION_POSITIONS,
             backup_words,
         })
@@ -2786,7 +2821,7 @@ impl DesktopState {
             .lock()
             .map_err(|_| DesktopStateError::StateUnavailable)?;
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        self.build_snapshot(account, revision)
+        self.snapshot_for(account, revision)
     }
 
     /// Imports an account without an app password.
@@ -2839,7 +2874,7 @@ impl DesktopState {
             self.app_password_created();
         }
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        self.build_snapshot(account, revision)
+        self.snapshot_for(account, revision)
     }
 
     async fn drive_relationship_recovery(
@@ -3240,14 +3275,15 @@ impl DesktopState {
             .await
     }
 
-    /// Takes an ignored request off the Ignored list (test 0.0.1 #62).
+    /// Takes an ignored request off the Ignored list (test 0.0.1 #62). Without a request id it
+    /// lifts an ignore a restored backup carried without its request (BKP-03).
     pub async fn remove_ignored_request(
         &self,
         peer_account_id: String,
-        request_id: String,
+        request_id: Option<String>,
     ) -> Result<AppSnapshot, DesktopStateError> {
         let peer_account = parse_account_id(&peer_account_id)?;
-        let request_id = parse_request_id(&request_id)?;
+        let request_id = request_id.as_deref().map(parse_request_id).transpose()?;
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::FriendNetworkUnavailable);
         }
@@ -3265,11 +3301,13 @@ impl DesktopState {
                 device.lock();
                 return Err(DesktopStateError::FriendNetworkUnavailable);
             }
-            let result = self
-                .app
-                .friend_private_decisions()
-                .remove_ignored(device.signing_device(), peer_account, request_id, now_ms()?)
-                .map(|_| ());
+            let decisions = self.app.friend_private_decisions();
+            let result = match request_id {
+                Some(request_id) => decisions
+                    .remove_ignored(device.signing_device(), peer_account, request_id, now_ms()?)
+                    .map(|_| ()),
+                None => decisions.remove_restored_ignore(peer_account),
+            };
             device.lock();
             let mutation_revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
             (result, mutation_revision)
@@ -3442,9 +3480,42 @@ impl DesktopState {
         DesktopStateError::PairingUnavailable
     }
 
+    /// Releases the root [`Self::open_root_for_action`] opened. Another
+    /// action, such as a shown pairing code, may still hold it.
+    pub(crate) fn close_root_action(&self) {
+        self.app.close_root_action();
+    }
+
+    /// Opens the root for a person's action with the app password the UI
+    /// collected. Returns whether this action opened it (and must close it
+    /// again when it ends). Without a password the action opens it as before.
+    pub(crate) async fn open_root_for_action(
+        &self,
+        root_password: Option<String>,
+    ) -> Result<bool, DesktopStateError> {
+        if !self
+            .app
+            .app_password_status()
+            .map_err(app_lock::map_app_password_error)?
+            .password_set()
+        {
+            return Ok(false);
+        }
+        let password = root_password.ok_or(DesktopStateError::AppLock(
+            AppLockErrorKind::CurrentRequired,
+        ))?;
+        let password = app_lock::app_password_input(password)?;
+        self.app
+            .open_local_root_with_password(password, now_ms()?)
+            .await
+            .map_err(device::map_root_unlock_error)?;
+        Ok(true)
+    }
+
     pub async fn approve_pairing(
         &self,
         pairing_code: String,
+        root_password: Option<String>,
     ) -> Result<ApprovedPairingResponse, DesktopStateError> {
         let pairing_code = Zeroizing::new(pairing_code);
         if pairing_code.len() > MAX_PAIRING_CODE_INPUT_BYTES {
@@ -3465,6 +3536,10 @@ impl DesktopState {
                 return Err(DesktopStateError::PairingCodeForNewDevice);
             }
         };
+        // A password-sealed root is opened for the approval through the UI's
+        // existing app-password prompt; the guard drops it when approval ends.
+        let root_opened = self.open_root_for_action(root_password).await?;
+        let _root_guard = root_opened.then(|| CloseRootOnDrop(&self.app));
         // Feeding a code to this device ends the code it was showing.
         self.cancel_open_pairing_invitation();
         self.approve_pairing_payload(&qr, hub_app::PairingOrigin::ScannedOffer)
@@ -3689,11 +3764,50 @@ impl DesktopState {
             .await
     }
 
-    fn clear_approver_comparison(&self) {
+    pub(crate) fn clear_approver_comparison(&self) {
         *self
             .approver_comparison
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    /// Cancels a shown pairing code and clears the approver comparison: a swap
+    /// ends both before the old account's network goes.
+    pub(crate) fn cancel_shown_pairing_code(&self) {
+        if let Some(snapshot) = self.pairing_invitation_snapshot()
+            && let Ok(session_id) = parse_pairing_session_id(&snapshot.session_id)
+        {
+            let _ = self.cancel_pairing_invitation(session_id);
+        }
+        self.cancel_pairing_invitation_task();
+        self.clear_approver_comparison();
+    }
+
+    /// Whether a pairing, a restore or a salvage holds this account's data:
+    /// a swap asks first, because each of them writes into the account it
+    /// started on.
+    pub(crate) fn account_setup_running(&self) -> bool {
+        let restore = self
+            .restore_owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some();
+        let invitation = self
+            .pairing_invitation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some();
+        let joining = self
+            .joiner_pairing_task
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some();
+        let approval = self
+            .approver_comparison
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some();
+        restore || invitation || joining || approval || crate::state::salvage::salvage_running()
     }
 
     /// Publishes a finished approval attempt once, under `operations`, and never a stale one.
@@ -3777,7 +3891,7 @@ impl DesktopState {
         }
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         Ok(ApprovedPairingResponse {
-            snapshot: self.build_snapshot(StartupAccount::Ready(context.identity), revision)?,
+            snapshot: self.snapshot_for(StartupAccount::Ready(context.identity), revision)?,
             paired_device_id: encode_id(report.bootstrap.device_id.as_bytes()),
             paired_device_generation: report.bootstrap.device_generation,
         })
@@ -3819,7 +3933,7 @@ impl DesktopState {
             Err(error) => Err(map_friend_decision_error(error)),
             Ok(()) => {
                 let revision = refresh_revision.unwrap_or(mutation_revision);
-                self.build_snapshot(StartupAccount::Ready(context.identity), revision)
+                self.snapshot_for(StartupAccount::Ready(context.identity), revision)
             }
         }
     }
@@ -4502,6 +4616,16 @@ pub(super) const fn map_platform_vault_error(error: VaultError) -> Option<Deskto
             Some(DesktopStateError::PlatformVaultAccessFailed)
         }
         _ => None,
+    }
+}
+
+/// Drops the root one action opened with the app password when the action
+/// ends, on success, error or cancellation.
+struct CloseRootOnDrop<'a>(&'a hub_app::HubApp);
+
+impl Drop for CloseRootOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.close_root_action();
     }
 }
 

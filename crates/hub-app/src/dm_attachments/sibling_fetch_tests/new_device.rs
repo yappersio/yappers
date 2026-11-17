@@ -180,6 +180,7 @@ async fn a_friend_takes_the_profile_and_file_of_a_sender_that_paired_a_new_devic
             media_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
         }],
         now_ms(),
+        None,
     )
     .await
     .unwrap();

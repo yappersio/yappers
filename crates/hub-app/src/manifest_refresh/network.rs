@@ -169,9 +169,12 @@ impl ManifestRefreshIngress {
         if signed_by_sibling {
             self.app
                 .wake_account_sync_from_sibling(unsigned.requester_account);
+            self.app.wake_authority_refresh(unsigned.requester_account);
         } else {
             self.app
                 .wake_account_sync_for_unverified_copy(unsigned.requester_account);
+            self.app
+                .wake_authority_refresh_for_unverified_copy(unsigned.requester_account);
         }
     }
 

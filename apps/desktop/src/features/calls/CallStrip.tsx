@@ -19,6 +19,7 @@ export function CallStrip({ model, auxiliary, talk, localSpeaking }: {
   const mobile = isMobileRuntime();
   const flagsDisabled = model.busy || model.flagsDisabled;
   return <section className="call-strip" data-call-strip="" data-mobile={mobile || undefined}
+    data-allow={model.allow ?? undefined}
     aria-label={model.name} data-expanded={model.expanded}>
     <CallSummary model={model} localSpeaking={localSpeaking} named />
     {auxiliary && <div className="call-strip-auxiliary">{auxiliary}</div>}

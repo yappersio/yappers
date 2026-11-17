@@ -301,8 +301,9 @@ async fn turning_a_trigger_on_needs_the_password_and_a_recovery_proof() {
             .await,
         Err(DeadhandError::RecoveryProofRequired)
     ));
-    // A single device, whose root vault the password seals: neither proof
-    // holds.
+    // A single device: another device cannot prove the account outlives the
+    // wipe, and the words proof opens the password-sealed root with the same
+    // password and reads the wrong words.
     assert!(matches!(
         app.set_deadhand_inactivity(
             password("app password"),
@@ -322,7 +323,7 @@ async fn turning_a_trigger_on_needs_the_password_and_a_recovery_proof() {
             T0,
         )
         .await,
-        Err(DeadhandError::RecoveryWordsUnavailable)
+        Err(DeadhandError::RecoveryWordsWrong)
     ));
     assert!(matches!(
         app.set_deadhand_inactivity(
@@ -877,6 +878,44 @@ fn sealed_account(directory: &Path) -> HubApp {
             .unwrap();
     }
     HubApp::open(Some(directory)).unwrap()
+}
+
+/// Finding 6: a re-seal journal holds frozen records with their own keystore
+/// credentials; the wipe removes it and its unfinished temporary with the keys.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wipe_removes_a_re_seal_journal_and_its_temporary() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = sealed_account(directory.path());
+    let identity = app.store().local_identity().unwrap().unwrap();
+    crate::app_password::interrupt_app_password_reseal_at(
+        identity.account_id(),
+        crate::app_password::ResealStage::BetweenFiles,
+    );
+    assert!(
+        app.set_app_password(None, password("new password"), T0)
+            .await
+            .is_err()
+    );
+    let journal = app
+        .store()
+        .data_dir()
+        .join(crate::app_password::SWAP_JOURNAL_FILE);
+    let temporary = app
+        .store()
+        .data_dir()
+        .join(crate::app_password::SWAP_JOURNAL_TEMP);
+    assert!(journal.is_file(), "the crash point left the journal");
+    fs::write(&temporary, b"unfinished").unwrap();
+
+    app.begin_deadhand_wipe().await.unwrap();
+
+    assert!(!journal.exists(), "the wipe removes the re-seal journal");
+    assert!(
+        !temporary.exists(),
+        "the wipe removes the unfinished journal temporary"
+    );
+    assert!(!directory.path().join("vault").exists());
 }
 
 /// A store still open in this process owns its files and keys: the wipe refuses
@@ -2021,6 +2060,21 @@ async fn an_incomplete_wipe_retries_a_locked_store_at_the_next_start_and_starts_
     assert!(entries(&data_dir).is_empty());
     let app = HubApp::open(Some(&data_dir)).unwrap();
     assert!(app.store().local_identity().unwrap().is_none());
+}
+
+/// F3: a settings change writes and retries its files as store work, never on
+/// the runtime worker that ran the change's only await.
+#[test]
+fn a_deadhand_change_writes_as_store_work() {
+    let source = include_str!("../deadhand.rs");
+    let start = source
+        .find("async fn store_deadhand_change")
+        .expect("the change function");
+    let end = source[start..]
+        .find("async fn verify_recovery_proof")
+        .map(|offset| start + offset)
+        .expect("the next function");
+    assert!(source[start..end].contains("run_store_work("));
 }
 
 /// S7: the incomplete marker clears once the leftovers delete.

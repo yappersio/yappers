@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { fold } from "../../app/notifications/mentions";
 import { emojiComponentSwatch } from "../../shared/emoji/emojiGraphics";
-import { buildEmojiGraphics } from "../../shared/emoji/emojiGraphicsData";
+import { buildEmojiGraphics, normalizedHexcode, renderEmojiSvg } from "../../../scripts/build-emoji-graphics.mjs";
 import { emojiOnlyCount, isEmojiGlyph, normalizedEmojiHex, splitEmojiText } from "../../shared/emoji/emojiUnicode";
 import { EMOJI } from "./emojiData";
 import { createEmojiCatalogCache } from "./emojiCatalog";
@@ -105,6 +105,15 @@ describe("complete local artwork and raw-text preservation", () => {
     }
     expect(drawn).toBe(3944);
     expect(swatches).toBe(9);
+  });
+
+  it("names a drawing file with the same hexcode the UI computes and renders one SVG document", () => {
+    for (const [char, hex] of Object.entries(qualified.glyphs)) {
+      const raw = [...char].map((point) => point.codePointAt(0)!.toString(16)).join("-");
+      expect(normalizedHexcode(raw), hex).toBe(normalizedEmojiHex(char));
+    }
+    const first = [...graphics.values()][0]!;
+    expect(renderEmojiSvg(first)).toMatch(/^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 \d/);
   });
 
   it("keeps pinned SVG bodies free of scripts, event handlers and remote references", () => {

@@ -37,6 +37,7 @@ import { PerfTourHost } from "../../features/perfDiagnostics/PerfTourHost";
 import { useI18n } from "../../i18n/I18nProvider";
 
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
+import { getThemePack } from "../../shared/theme/packRegistry";
 import { trackMorphPresses } from "../../shared/ui/motion/morphOrigin";
 import { DockMotionContext, type DockMotion } from "./dockMotionContext";
 import { loadContextDockMotion } from "./loadDockMotion";
@@ -107,7 +108,7 @@ import { useSwitcherPrefetch } from "./switcherPrefetch";
 import { SystemNav } from "./SystemNav";
 import { NetworkPanel } from "../../features/home/HomeContext";
 import { Brand, HeaderActivityToggle, HeaderSearch } from "./TitleStrip";
-import { HeaderDownloads } from "../../features/downloads/DownloadsMenu";
+import { HeaderDownloads } from "./HeaderDownloads";
 import type { SwitcherProps, SwitcherStatus } from "./useSwitcherItem";
 import { VoiceChip } from "./VoiceChip";
 import { WindowControls } from "./WindowControls";
@@ -705,7 +706,7 @@ export const ShellFrame = memo(function ShellFrame({
     const box = parts.map((part) => part.closest<HTMLElement>('[data-scope="shell"][data-part="nav"]'))
       .find((part) => part?.isConnected) ?? null;
     const navTargets = portalNavTargets([...parts, ...navFrames.current], box?.isConnected ? box : null,
-      appliedAppearanceStore.getState().effective.experience === "horizon");
+      getThemePack(appliedAppearanceStore.getState().effective.experience).navOrientation === "vertical");
     setPortalRegions({ nav: navTargets, stage: stageElement, context: contextElement, chrome });
     // The refs are stable; only the registered frames change what is published.
   }, []);
@@ -825,8 +826,8 @@ export const ShellFrame = memo(function ShellFrame({
   const worldPlace = currentSpaceId === null ? homePlace : spacePlace;
   const worldNode = useMemo(() => <World place={worldPlace} route={route} handleRef={handleWorld} />,
     [World, handleWorld, route, worldPlace]);
-  const brandNode = useMemo(() => <Brand />, []);
-  const homeNode = useMemo(() => <Brand homeFor={accountId} />, [accountId]);
+  const brandNode = useMemo(() => <Brand accountId={accountId} />, [accountId]);
+  const homeNode = useMemo(() => <Brand homeFor={accountId} accountId={accountId} />, [accountId]);
   const sysnavNode = useMemo(() => <SystemNav accountId={accountId} />, [accountId]);
   const switcherNode = useMemo(() => <SwitcherHost accountId={accountId} data={switcher} />,
     [accountId, switcher]);

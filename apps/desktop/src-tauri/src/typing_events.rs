@@ -16,10 +16,10 @@ use std::collections::BTreeSet;
 
 use hub_app::ScopedTypingChange;
 use hub_core::ids::{RoomChannelId, RoomId};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::AppHandle;
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::state::{DesktopState, ScopedChannelTypers};
+use crate::state::ScopedChannelTypers;
 
 pub(crate) const SCOPED_TYPING_EVENT: &str = "scoped-typing-changed";
 
@@ -61,9 +61,13 @@ fn catch_up(shown: &mut Shown, snapshot: Vec<ScopedTypingChange>) -> Vec<ScopedT
 /// Starts the task that turns typing changes into the
 /// `scoped-typing-changed` event (see the module doc); it ends once the
 /// app's typing book is gone.
-pub(crate) fn spawn_events(app: AppHandle) {
-    let mut changes = app.state::<DesktopState>().subscribe_typing();
-    crate::crash_capture::spawn_logged(async move {
+pub(crate) fn spawn_events(
+    app: AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) {
+    let state = std::sync::Arc::clone(runtime.state());
+    let mut changes = state.subscribe_typing();
+    runtime.spawn("typing-events", async move {
         let mut shown = Shown::new();
         loop {
             let sent = match changes.recv().await {
@@ -72,13 +76,18 @@ pub(crate) fn spawn_events(app: AppHandle) {
                     vec![change]
                 }
                 Err(RecvError::Lagged(_)) => {
-                    let snapshot = app.state::<DesktopState>().typing_snapshot();
+                    let snapshot = state.typing_snapshot();
                     catch_up(&mut shown, snapshot)
                 }
                 Err(RecvError::Closed) => return,
             };
             for change in &sent {
-                let _ = app.emit(SCOPED_TYPING_EVENT, ScopedChannelTypers::from(change));
+                crate::account_events::emit_account(
+                    &app,
+                    state.event_session_id(),
+                    SCOPED_TYPING_EVENT,
+                    &ScopedChannelTypers::from(change),
+                );
             }
         }
     });

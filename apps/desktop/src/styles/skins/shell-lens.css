@@ -192,57 +192,12 @@
   /* The band is the frame's top plate over the world, as the nav is its side plate. */
   [data-layout="lens"] > .hub-scope-shell.hub-part-titlebar {
     gap: var(--hub-space-2);
-    padding-inline-start: 0;
     background: var(--hub-chrome-bg);
   }
 
-  /* The mark keeps the mockup's inset from the window's edge (`.band__left`, 0.0.1 test #60). */
-  [data-layout="lens"] .hub-scope-shell.hub-part-brand {
-    gap: 2px;
-    padding: 0 0 0 var(--hub-space-3);
-  }
-
-  /* `.mark`: 26 px, margin 0 9 0 6, the metal ring around the graphite glass. */
   .hub-scope-wordmark.hub-part-root {
     display: inline-flex;
     align-items: center;
-  }
-
-  .hub-scope-wordmark.hub-part-mark {
-    display: block;
-    flex: none;
-    width: 26px;
-    height: 26px;
-    padding: 2px;
-    border-radius: 50%;
-    background: var(--lens-metal);
-    box-shadow: var(--lens-drop);
-  }
-
-  [data-layout="lens"] .hub-scope-wordmark.hub-part-mark {
-    margin: 0 9px 0 6px;
-  }
-
-  .hub-scope-wordmark.hub-part-glass {
-    display: grid;
-    place-items: center;
-    width: 100%;
-    height: 100%;
-    border-radius: 50%;
-    color: var(--lens-mark-glyph);
-    background: var(--lens-mark-glass);
-    box-shadow: var(--lens-mark-rim);
-  }
-
-  .hub-scope-wordmark.hub-part-root[data-size="lg"] .hub-part-mark {
-    width: 44px;
-    height: 44px;
-    padding: 3px;
-  }
-
-  .hub-scope-wordmark.hub-part-root[data-size="sm"] .hub-part-mark {
-    width: 22px;
-    height: 22px;
   }
 
   /* `.navbtn`: 36 x 30, radius 8, ink-2, 17 px glyphs. */
@@ -1271,7 +1226,6 @@
 @media (forced-colors: active) {
   .hub-exp-lens {
     [data-layout="lens"] .hub-scope-switcher.hub-part-item,
-    .hub-scope-wordmark.hub-part-mark,
     .hub-scope-channel-start.hub-part-lens,
     .hub-scope-space-peek.hub-part-lens {
       forced-color-adjust: none;
@@ -1285,7 +1239,6 @@
     }
 
     [data-layout="lens"] .hub-scope-switcher.hub-part-glass,
-    .hub-scope-wordmark.hub-part-glass,
     :is(.hub-scope-channel-start, .hub-scope-space-peek).hub-part-glass {
       color: CanvasText;
       background: Canvas;

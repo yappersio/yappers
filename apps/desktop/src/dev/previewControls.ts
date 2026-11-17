@@ -7,6 +7,8 @@ import { refreshGroups } from "../features/groups/groupData";
 // English text, a step runner, an animation freeze/thaw pair, a look switch
 // and direct navigation -- the surface capture.mjs and motion.mjs drive.
 
+import { openIntentCoordinator } from "../app/open-intents/OpenIntentCoordinator";
+import { parseOpenIntent } from "../app/open-intents/parseOpenIntent";
 import { enCatalog } from "../i18n/catalogs/en";
 import { trCatalog } from "../i18n/catalogs/tr";
 import { readLocalePreference, resolveLocalePreference } from "../i18n/localePreference";
@@ -22,7 +24,12 @@ import type { PortalKind } from "../shared/theme/themePack";
 import { textures } from "../shared/ui/portal/textureCache";
 import { switchPreviewLook } from "./previewLook";
 import { previewIds } from "../../e2e/preview/index.mjs";
-import type { PairingBackend, PreviewScenarioName, ScopedPreviewBackend } from "../../e2e/preview/index.mjs";
+import type {
+  PairingBackend,
+  PreviewScenarioName,
+  ScopedPreviewBackend,
+  SyncStatusPreviewBackend,
+} from "../../e2e/preview/index.mjs";
 import type { AppLockBackend } from "../../e2e/preview/app-lock-backend.mjs";
 import type { DeadhandBackend } from "../../e2e/preview/deadhand-backend.mjs";
 
@@ -55,7 +62,7 @@ export type PreviewStep =
       readonly meta?: boolean;
     }
   | { readonly kind: "wait"; readonly ms: number }
-  | { readonly kind: "wait-for" | "click-target" | "scroll-target"; readonly selector: string }
+  | { readonly kind: "wait-for" | "click-target" | "scroll-target" | "hover-target"; readonly selector: string }
   | { readonly kind: "fill"; readonly selector: string; readonly value: string }
   | { readonly kind: "context-menu"; readonly selector: string; readonly keyboard?: boolean }
   | { readonly kind: "assert-inbox"; readonly names: Readonly<Record<string, string>>;
@@ -63,6 +70,8 @@ export type PreviewStep =
   | { readonly kind: "assert-call-layout" }
   | { readonly kind: "assert-call-roster"; readonly count: number }
   | { readonly kind: "navigate"; readonly route: string }
+  /** An app deep link, through the app's own parser and open-intent coordinator. */
+  | { readonly kind: "open-intent"; readonly url: string }
   | { readonly kind: "assert-call-media"; readonly cameras: number; readonly page?: number;
       readonly collapsed?: boolean; readonly dm?: boolean }
   | { readonly kind: "seed-group-controls" }
@@ -85,6 +94,8 @@ export interface PreviewControls {
   readonly deadhand?: DeadhandBackend;
   /** The restore step's and clock notice's fakes (`e2e/preview/restore-backend.mjs`, #32/#34/#37). */
   readonly restore?: { set(kind: string): void };
+  /** The sync status states (`e2e/preview/sync-status-backend.mjs`): idle, syncing, offline, uploading or in a call. */
+  readonly syncStatus: SyncStatusPreviewBackend;
   /** Resolves once fonts are loaded, every present image has decoded, and a couple of frames have settled. */
   readonly ready: Promise<void>;
   /** The requested scenario has reached its final visible state. */
@@ -362,6 +373,12 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
         break;
       }
       case "navigate": navigate(step.route); break;
+      case "open-intent": {
+        const parsed = parseOpenIntent(step.url);
+        if (!parsed.ok) throw new Error(`previewControls.run: open intent ${parsed.error}`);
+        openIntentCoordinator.accept(parsed.intent);
+        break;
+      }
       case "assert-call-media": {
         const cap = step.dm ? 1 : document.querySelector('[data-platform="mobile"]') ? 2 : 4;
         const expected = step.collapsed ? 0
@@ -404,7 +421,8 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
       }
       case "wait-for":
       case "click-target":
-      case "scroll-target": {
+      case "scroll-target":
+      case "hover-target": {
         const deadline = performance.now() + 15_000;
         while (!document.querySelector(step.selector)) {
           if (performance.now() >= deadline) throw new Error(`Preview state missing: ${step.selector}`);
@@ -571,7 +589,8 @@ export function installPreviewControls(base: {
   scenario: PreviewScenarioName;
   backend: ScopedPreviewBackend;
 }): void {
-  const { pairing, appLock, deadhand, restore } = window.__HUB_PREVIEW__ ?? {};
+  const { pairing, appLock, deadhand, restore, syncStatus } = window.__HUB_PREVIEW__ ?? {};
+  if (syncStatus === undefined) throw new Error("previewControls: the sync status mock is missing");
   window.__HUB_PREVIEW__ = {
     scenario: base.scenario,
     backend: base.backend,
@@ -579,6 +598,7 @@ export function installPreviewControls(base: {
     appLock,
     deadhand,
     restore,
+    syncStatus,
     ready: createReadySignal(),
     currentRoute: () => productRouter.state.location.pathname,
     t,

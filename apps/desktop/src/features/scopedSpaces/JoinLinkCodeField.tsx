@@ -5,10 +5,12 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { FullLinkDisclosure } from "../people/PermanentFriendCodeQr";
+import { shareLinkFor } from "../shortCodes/shortCode";
 
 /**
- * The text a join link is shared by (pure use of the bridge): its one-line code, or the long link
- * when the code cannot be made (no network yet): the long link always works without a lookup.
+ * The text a join link is shared by (pure use of the bridge): its `yapp.contact` link, built from
+ * the one-line code, or from the long link when the code cannot be made (no network yet): the long
+ * link always works without a lookup.
  */
 export async function joinLinkShareText(
   spaceId: string,
@@ -16,9 +18,10 @@ export async function joinLinkShareText(
   longLink: () => Promise<string | null>,
 ): Promise<string | null> {
   try {
-    return (await spaceJoinLinkCode(spaceId, linkOperationId)).code;
+    return shareLinkFor((await spaceJoinLinkCode(spaceId, linkOperationId)).code);
   } catch {
-    return longLink();
+    const long = await longLink();
+    return long === null ? null : shareLinkFor(long);
   }
 }
 
@@ -26,8 +29,8 @@ type CodeState = { phase: "loading" } | { phase: "ready"; code: string } | { pha
 
 /**
  * A made join link as people share it (Space admin's Join link, the group invite link): its
- * one-line code (`YAPPERS:...`) to copy, the long link behind a collapsed Full link. When the code
- * cannot be made, the long link stands in its place.
+ * `yapp.contact` link to copy, the long link behind a collapsed Full link. When the code cannot be
+ * made, the long link stands in its place.
  */
 export function JoinLinkCodeField({
   spaceId,
@@ -66,7 +69,7 @@ export function JoinLinkCodeField({
   }, [spaceId, linkOperationId]);
 
   if (state.phase === "loading") return <HubSkeleton shape="rect" />;
-  const value = state.phase === "ready" ? state.code : linkText;
+  const value = shareLinkFor(state.phase === "ready" ? state.code : linkText);
   return (
     <>
       <HubCopyField
@@ -75,7 +78,7 @@ export function JoinLinkCodeField({
         copyLabel={copyLabel}
         copiedLabel={copiedLabel}
         failedLabel={failedLabel}
-        format={state.phase === "ready" ? "code" : "middle"}
+        format="middle"
       />
       {state.phase === "ready" && (
         <FullLinkDisclosure open={fullOpen} onOpenChange={setFullOpen} value={linkText}

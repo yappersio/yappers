@@ -12,6 +12,7 @@ import { callStripAdapter, dmCallPeople } from "./callStripAdapter";
 import { useScopedNaming } from "../scopedSpaces/useScopedNaming";
 import { voiceParticipantName } from "../scopedSpaces/voiceStageModel";
 import { usePeerName } from "../messages/calls/dmCallPeer";
+import { useDmCallStore } from "../messages/calls/dmCallStore";
 import { useGroups } from "../groups/groupData";
 import { useGroupLabel } from "../groups/groupMembers";
 import { useLiveKeys } from "../screenShare/streamersStore";
@@ -30,6 +31,7 @@ export function useCallStrip() {
     state.loadState.snapshot.account.state === "ready"
       ? state.loadState.snapshot.account.accountId : "");
   const owner = useActiveCallOwner();
+  const allow = useDmCallStore(state => state.accountId === accountId ? state.allow : null);
   const channel = owner?.kind === "scoped" ? owner.channel : undefined;
   const call = owner?.kind === "dm" ? owner.call : null;
   const peerName = usePeerName(call?.peerAccountId ?? "");
@@ -70,6 +72,9 @@ export function useCallStrip() {
     channels.channels.find(c => c.channelId === channel.channelId)?.name : null)
       ?? messages.voice.panelLabel : peerName;
   return { ...adapter, name, people, scope, expanded, flagsDisabled: false,
+    allow,
+    status: allow === "microphone" ? messages.calls.allowMicrophone
+      : allow === "camera" ? messages.calls.allowCamera : adapter.status,
     sinceMs: channel ? people[0]?.sinceMs ?? null : call?.connectedAtMs ?? null,
     expand() { setCallExpanded(key, true);
       // On a Canvas the floating panel is the call's place; do not leave the Canvas for it.

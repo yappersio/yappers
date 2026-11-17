@@ -386,7 +386,7 @@
   min-width: 0;
 }
 
-.hub-scope-voice-panel.hub-part-where[data-notice] > :not(.hub-part-notice, [data-voice-part="media-retry"]) {
+.hub-scope-voice-panel.hub-part-where[data-notice] > :not(.hub-part-notice, [data-voice-part="media-retry"], [data-voice-part="permission-settings"]) {
   display: none;
 }
 

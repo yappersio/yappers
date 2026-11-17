@@ -8,12 +8,12 @@ use hub_core::{
     ids::{AccountId, DeliveryId, DeviceId, EncryptionKeyId, ManifestId, PacketId},
     limits::RECIPIENT_SLOTS,
     packet::{
-        KeySlotAad, PacketAad, PacketEnvelope, PacketIdBody, PacketSignable, PayloadDescriptor,
-        RecipientKeySlot, derive_packet_id,
+        KeySlotAad, PacketAad, PacketEnvelope, PacketIdBody, PacketSignable, RecipientKeySlot,
+        derive_packet_id,
     },
     wire::{
-        ContentType, DescriptorCarrierKind, Ed25519Signature, HpkeEncapsulation, KeyWrapSuite,
-        PacketKind, PacketNonce, PayloadClass, WireVersion, WrappedKeyCiphertext,
+        ContentType, Ed25519Signature, HpkeEncapsulation, KeyWrapSuite, PacketKind, PacketNonce,
+        PayloadClass, WireVersion, WrappedKeyCiphertext,
     },
 };
 
@@ -120,13 +120,6 @@ fn packet_bodies_and_frame_round_trip() {
         &value.recipient_key_slots.as_slice()[0],
     );
     let signable = value.packet_signable();
-    let descriptor = PayloadDescriptor {
-        ext: Default::default(),
-        version: WireVersion::new(),
-        descriptor_kind: DescriptorCarrierKind::OPAQUE_DESCRIPTOR,
-        schema_version: 1,
-        descriptor_bytes: BoundedBytes::new(vec![60, 61]).unwrap(),
-    };
 
     assert_eq!(
         decode_canonical_body::<PacketAad>(&encode_canonical_body(&value.packet_aad()).unwrap())
@@ -145,11 +138,6 @@ fn packet_bodies_and_frame_round_trip() {
         decode_canonical_body::<PacketSignable>(&encode_canonical_body(&signable).unwrap())
             .unwrap(),
         signable
-    );
-    assert_eq!(
-        decode_canonical_body::<PayloadDescriptor>(&encode_canonical_body(&descriptor).unwrap())
-            .unwrap(),
-        descriptor
     );
 
     let frame = encode_wire_frame(&value).unwrap();
@@ -218,7 +206,7 @@ fn packet_shape_rejects_invalid_sequences_generations_and_expiry() {
 }
 
 #[test]
-fn slot_limit_and_unknown_descriptor_kind_fail_closed() {
+fn slot_limit_fails_closed() {
     let slots = vec![slot(1, 1, 2); RECIPIENT_SLOTS + 1];
     assert!(matches!(
         BoundedVec::<RecipientKeySlot, RECIPIENT_SLOTS>::new(slots),
@@ -226,11 +214,5 @@ fn slot_limit_and_unknown_descriptor_kind_fail_closed() {
             actual,
             limit: RECIPIENT_SLOTS,
         }) if actual == RECIPIENT_SLOTS + 1
-    ));
-
-    let unknown_descriptor_kind = [1_u8, 99, 1, 0];
-    assert!(matches!(
-        decode_canonical_body::<PayloadDescriptor>(&unknown_descriptor_kind),
-        Err(CanonicalWireError::Decode(_))
     ));
 }

@@ -17,6 +17,10 @@ const areas = [
   ["onboarding", "regression-onboarding-runtime-smoke.mjs"],
   ["spaces", "regression-spaces-runtime-smoke.mjs"],
   ["settings", "regression-settings-runtime-smoke.mjs"],
+  ["pairing", "regression-pairing-runtime-smoke.mjs"],
+  ["accounts", "regression-accounts-runtime-smoke.mjs"],
+  ["chats", "regression-chats-runtime-smoke.mjs"],
+  ["recover", "regression-recover-runtime-smoke.mjs"],
   ["edge", "regression-edge-runtime-smoke.mjs"],
 ];
 const only = process.argv.find((argument) => argument.startsWith("--only="))?.slice(7);
@@ -40,6 +44,8 @@ for (const [area, file] of selected) {
         ...process.env,
         HUB_E2E_NETWORK_MODE: "local",
         HUB_E2E_BACKGROUND: "1",
+        HUB_E2E_RESTART_EXITS: "1",
+        HUB_E2E_USER_PRESENCE: "unavailable",
         REGRESSION_SUMMARY: summaryFile,
       },
       timeout: 30 * 60_000,

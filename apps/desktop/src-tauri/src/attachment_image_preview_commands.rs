@@ -1,16 +1,11 @@
 //! Bounded native GIF/static WebP image bytes, or JSON null fallback.
 
+use crate::account_host::Active;
 use crate::{
     commands::CommandError,
-    state::{
-        DesktopState,
-        attachment_thumbnails::{AttachmentThumbnailTarget, StoredAttachmentThumbnailTarget},
-    },
+    state::attachment_thumbnails::{AttachmentThumbnailTarget, StoredAttachmentThumbnailTarget},
 };
-use tauri::{
-    State,
-    ipc::{InvokeResponseBody, Response},
-};
+use tauri::ipc::{InvokeResponseBody, Response};
 
 fn image_response(bytes: Option<Vec<u8>>) -> Response {
     Response::new(match bytes {
@@ -25,7 +20,7 @@ pub async fn attachment_selection_image_preview(
     selection_token: String,
     generation: u32,
     attachment_index: u32,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<Response, CommandError> {
     state
         .attachment_selection_image_preview(target, selection_token, generation, attachment_index)
@@ -42,7 +37,7 @@ pub async fn attachment_selection_unstrippable_photos(
     selection_token: String,
     generation: u32,
     file_count: u32,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<Vec<u32>, CommandError> {
     state
         .attachment_selection_unstrippable_photos(target, selection_token, generation, file_count)
@@ -53,7 +48,7 @@ pub async fn attachment_selection_unstrippable_photos(
 #[tauri::command]
 pub async fn attachment_stored_image_preview(
     target: StoredAttachmentThumbnailTarget,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<Response, CommandError> {
     state
         .attachment_stored_image_preview(target)

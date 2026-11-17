@@ -820,7 +820,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
           />
         )}
         {!canOpenSettings && spaceRelays !== null && spaceRelays.length > 0 && (
-          <SpaceRelaysTip relays={spaceRelays} />
+          <SpaceRelaysTip spaceId={spaceId} relays={spaceRelays} />
         )}
         {canInvite && (
           <HubIconButton

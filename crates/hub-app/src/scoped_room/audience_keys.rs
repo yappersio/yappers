@@ -433,7 +433,7 @@ impl ScopedRoomUseCases {
                 pending,
             )?,
             previous_root_id: previous_root,
-            history_link: None,
+            ext: hub_core::audience_key::AudienceRootContextExtensions::default(),
         };
         if link_history
             && let Some(previous) = previous
@@ -443,7 +443,7 @@ impl ScopedRoomUseCases {
             && let Some((previous_key, previous_history)) =
                 self.open_audience_roots(device, state, previous, pending)?
         {
-            root.history_link = Some(hub_crypto::audience_key::seal_audience_history_link(
+            root.ext.history_link = Some(hub_crypto::audience_key::seal_audience_history_link(
                 &root,
                 &history,
                 &previous_key,

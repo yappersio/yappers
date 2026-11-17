@@ -29,6 +29,7 @@ function listWith(icon: string | null) {
         topic: null,
         icon,
         pinnedCount: 0,
+        removedMemberMayRead: false,
       },
     ],
     categories: [],

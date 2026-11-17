@@ -3,7 +3,7 @@ import { useNavigate } from "react-router";
 
 import { ContextSlot, useContextColumn } from "../../app/shell/RegionSlots";
 import { setFriendRequestPrefill } from "../../app/open-intents/friendRequestPrefill";
-import { isFriendInvite } from "../../app/open-intents/parseOpenIntent";
+import { addFriendInvite, isFriendInvite } from "../../app/open-intents/parseOpenIntent";
 import { executeMessagesContactIntent } from "../../app/targets/messagesContactHandoff";
 import {
   commandErrorCode,
@@ -84,7 +84,7 @@ export function PeopleLibrary({
   const network = useNetworkPhase();
   // The long invite prepares itself once the network runs; a failure leaves Retry to the reader.
   const [inviteAttempted, setInviteAttempted] = useState(false);
-  const friendInviteProposal = isFriendInvite(query.trim());
+  const friendInviteProposal = isFriendInvite(addFriendInvite(query.trim()) ?? "");
   const friendInviteActionAvailable = friendInviteProposal && profile !== null;
 
   useEffect(() => {
@@ -153,7 +153,7 @@ export function PeopleLibrary({
   }
 
   function requestRemoveIgnored(contact: ContactSnapshot) {
-    if (contact.state !== "ignored" || contact.requestId === null) return;
+    if (contact.state !== "ignored") return;
     void confirm(
       removeIgnoredRequestConfirm(
         contact.accountId,

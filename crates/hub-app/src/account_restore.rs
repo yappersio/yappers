@@ -85,6 +85,7 @@ pub(crate) struct AccountRestoreServiceOwner {
     generation: u64,
     identity: hub_store::LocalIdentity,
     nonce: [u8; 32],
+    keys: Arc<RestoreCredentials>,
     cancel: tokio_util::sync::CancellationToken,
 }
 
@@ -154,11 +155,17 @@ impl crate::HubApp {
         password: &VaultPassword,
     ) -> Result<(), crate::AppPasswordError> {
         let owner = self.account_restore.owner.load(Ordering::Acquire);
-        let root = pending
-            .root_vault()
-            .unlock_root_platform_user()
-            .await
-            .map_err(crate::AppPasswordError::Vault)?;
+        let root = if pending.root_vault().protector_kind() == VaultProtectorKind::PasswordArgon2id
+        {
+            pending.root_vault().unlock_root_password(
+                password,
+                &mut hub_crypto::UnlockThrottle::default(),
+                0,
+            )
+        } else {
+            pending.root_vault().unlock_root_platform_user().await
+        }
+        .map_err(crate::AppPasswordError::Vault)?;
         let device = pending
             .device_vault()
             .unlock_device_password(password, &mut hub_crypto::UnlockThrottle::default(), 0)
@@ -247,6 +254,13 @@ impl crate::HubApp {
     }
 
     /// Whether the person chose "Start empty" for the current restore.
+    /// #182: when this device was restored from the words, while its search file says so; the
+    /// one-line history hint reads it and nothing else does.
+    #[must_use]
+    pub fn account_restored_at_ms(&self) -> Option<u64> {
+        backup_search::restored_at_ms(self)
+    }
+
     pub fn account_restore_start_empty_requested(&self) -> bool {
         self.account_restore.start_empty.requested()
     }
@@ -595,6 +609,8 @@ impl crate::HubApp {
             .service
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        // A service owns its credentials for its whole run. The App-held copy may be gone
+        // before Ready, when the backup search installs a copy, is skipped or is declined.
         let service_live = if let Some(service) = service.as_ref()
             && service.generation == generation
             && !service.cancel.is_cancelled()
@@ -604,8 +620,7 @@ impl crate::HubApp {
             && service.identity.iroh_endpoint_id() == projected.endpoint_id
             && let Some(pending) = self.store().pending_restore_material()?
             && pending.nonce() == service.nonce
-            && let Some(keys) = self.account_restore.credentials(service.nonce)
-            && let Some(binding) = keys.device.opened_binding()
+            && let Some(binding) = service.keys.device.opened_binding()
         {
             let vault = self
                 .store()

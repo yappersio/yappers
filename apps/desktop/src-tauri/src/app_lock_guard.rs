@@ -17,10 +17,15 @@
 use tauri::{Manager, Runtime, ipc::Invoke};
 
 use crate::commands::CommandError;
-use crate::state::{AppLockErrorKind, DesktopState, DesktopStateError};
+use crate::state::{AppLockErrorKind, DesktopStateError};
 
 pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "account_backup_status",
+    "accounts_add",
+    "accounts_avatar",
+    "accounts_bind_ui",
+    "accounts_list",
+    "accounts_switch",
     "acknowledge_startup_store_notice",
     "app_lock",
     "app_password_status",
@@ -130,6 +135,8 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "scoped_space_members_page",
     "scoped_space_moderation",
     "scoped_space_presence",
+    "scoped_space_wake_wakers",
+    "scoped_space_relay_status",
     "scoped_space_relays",
     "scoped_space_roles",
     "scoped_spaces_dashboard",
@@ -145,6 +152,7 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "scoped_word_filter",
     "screen_share_disarm_capture",
     "screen_share_report_decoder",
+    "screen_share_report_media_error",
     "screen_share_settings",
     "screen_share_state",
     "screen_share_stop",
@@ -156,6 +164,7 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "set_tray_locale",
     "show_system_notification",
     "summon_main_window",
+    "sync_status",
     "update_configuration",
     "voice_devices_changed",
 ];
@@ -165,6 +174,8 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
 pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "abandon_account_restore",
     "accept_contact",
+    "accounts_remove",
+    "accounts_rename",
     "add_dropped_dm_attachments",
     "add_dropped_space_attachments",
     "app_password_remove",
@@ -216,6 +227,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "discard_dm_attachment_selection",
     "discard_space_attachment_selection",
     "dm_call_accept",
+    "dm_call_accept_permission",
     "dm_call_start",
     "dm_history_share_ask",
     "dm_history_share_approve",
@@ -374,6 +386,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "scoped_set_join_policy",
     "scoped_set_mirror_limit",
     "scoped_set_mirror_space",
+    "scoped_set_space_wake_waker",
     "scoped_set_new_member_wait",
     "scoped_set_on_screen",
     "scoped_set_reaction",
@@ -407,7 +420,6 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "screen_share_cancel_pick_native",
     "screen_share_change_source_native",
     "screen_share_open_capture_settings",
-    "screen_share_prepare_cameras",
     "screen_share_push_frame",
     "screen_share_request_keyframe",
     "screen_share_set_help_relay",
@@ -453,10 +465,7 @@ pub(crate) fn guarded<R: Runtime>(
 ) -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
     move |invoke| {
         if !ALLOWED_WHILE_LOCKED.contains(&invoke.message.command())
-            && invoke
-                .message
-                .webview()
-                .try_state::<DesktopState>()
+            && crate::account_host::current(invoke.message.webview().app_handle())
                 .is_some_and(|state| state.app_ui_locked())
         {
             invoke
