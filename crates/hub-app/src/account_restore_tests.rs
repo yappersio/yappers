@@ -1375,7 +1375,13 @@ async fn restored_device_adopts_the_lost_devices_backup_without_new_authority() 
             .governance()
             .frontier(identity.account_id())
             .unwrap();
-        let root = restored.unlock_local_root_platform_user().await.unwrap();
+        let root = restored
+            .unlock_local_root_with_password(
+                VaultPassword::new("joined-local-handoff"),
+                hub_core::time::unix_now_ms_saturating(),
+            )
+            .await
+            .unwrap();
         let adoption = restored.adopt_account_backup(Some(&root), &backup).unwrap();
         assert_eq!(
             adoption.relation,
@@ -1514,7 +1520,13 @@ async fn a_restored_device_finds_and_installs_its_trusted_friends_backup() {
             .bind(EndpointMode::LocalOnly)
             .await
             .unwrap();
-        let root = restored.unlock_local_root_platform_user().await.unwrap();
+        let root = restored
+            .open_local_root_with_password(
+                VaultPassword::new("joined-local-handoff"),
+                hub_core::time::unix_now_ms_saturating(),
+            )
+            .await
+            .unwrap();
         let secrets = Arc::new(root.restore_rendezvous().unwrap());
         root.lock();
         let grant = secrets.grant_for(holder_account).unwrap();

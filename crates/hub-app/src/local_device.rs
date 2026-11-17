@@ -16,8 +16,9 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_crypto::{
-    AccountMnemonic, DeviceVaultSession, EntropyError, OsEntropy, RootVaultSession, UnlockThrottle,
-    VaultError, VaultPassword, VaultProtectorKind, VaultRecord, VaultRecordKind,
+    AccountMnemonic, DeviceRecoveryMaterial, DeviceVaultSession, EntropyError, OsEntropy,
+    RootVaultSession, UnlockThrottle, VaultError, VaultPassword, VaultProtectorKind, VaultRecord,
+    VaultRecordKind,
 };
 use hub_net::{
     EndpointConfig, EndpointMode, IrohEndpoint, IrohEndpointAddr, IrohSecretKey, RelayChoice,
@@ -451,9 +452,16 @@ impl HubApp {
         }
     }
 
+    /// Makes this device an admin device by importing the account's words.
+    ///
+    /// The root-derived recovery material is sealed into the device vault in
+    /// the same action (SEC-2). A password-sealed device needs the app
+    /// password to be re-sealed under the same protector.
     pub async fn import_local_root_platform_user(
         &self,
         words: &str,
+        app_password: Option<&VaultPassword>,
+        now_ms: u64,
     ) -> Result<(), LocalRootImportError> {
         let identity = self
             .activate_local_account()?
@@ -466,6 +474,9 @@ impl HubApp {
         if mnemonic.derive_root_signing_key()?.account_id() != identity.account_id() {
             return Err(LocalRootImportError::AccountMismatch);
         }
+        let recovery = DeviceRecoveryMaterial::derive_from_mnemonic(&mnemonic)?;
+        self.store_device_recovery_material(identity, &recovery, app_password, now_ms)
+            .await?;
         let pending = VaultRecord::seal_root_platform_user(&mnemonic, &mut OsEntropy).await?;
         let result = self
             .store()
@@ -474,6 +485,10 @@ impl HubApp {
         match result {
             Ok(_) => {
                 let _record = pending.commit();
+                if let Ok(root) = self.unlock_local_root_platform_user().await {
+                    self.issue_restore_rendezvous_grants(&root, now_ms).await;
+                    root.lock();
+                }
                 Ok(())
             }
             Err(error) => {
@@ -497,14 +512,86 @@ impl HubApp {
         }
     }
 
+    /// Re-seals this device's vault with the root-derived recovery material,
+    /// keeping its current protector (SEC-2). A password-sealed device needs
+    /// `app_password`; the root is not involved.
+    async fn store_device_recovery_material(
+        &self,
+        identity: LocalIdentity,
+        recovery: &DeviceRecoveryMaterial,
+        app_password: Option<&VaultPassword>,
+        now_ms: u64,
+    ) -> Result<(), LocalRootImportError> {
+        let key = VaultKey::new(identity.account_id(), VaultRecordKind::Device);
+        let sealed = self.store().vault().load(key)?;
+        let password_protected = sealed.protector_kind() == VaultProtectorKind::PasswordArgon2id;
+        let (open, replacement, published) = if password_protected {
+            let password = app_password
+                .ok_or(LocalRootImportError::AppPasswordRequired)?
+                .clone();
+            let unlocked = self
+                .unlock_with_app_password(identity, password.clone(), now_ms)
+                .await?;
+            let session = unlocked
+                .vault()
+                .duplicate()?
+                .with_recovery(recovery.clone());
+            let sealing = session.duplicate()?;
+            let account = identity.account_id();
+            let sealing_password = password.clone();
+            let record = crate::app_password::blocking(move || {
+                sealing.seal_password(account, &sealing_password, &mut OsEntropy)
+            })
+            .await??;
+            let open = validate_unlocked(identity, session)?;
+            (open, record, None)
+        } else {
+            let unlocked = match self.app_password_open_device(identity)? {
+                Some(device) => device,
+                None => self.unlock_local_device_platform_user().await?,
+            };
+            let session = unlocked
+                .vault()
+                .duplicate()?
+                .with_recovery(recovery.clone());
+            let prepared = session
+                .prepare_platform_user_async(identity.account_id(), &mut OsEntropy)
+                .await?;
+            let replacement = prepared.record().clone();
+            let open = validate_unlocked(identity, session)?;
+            (open, replacement, Some(prepared))
+        };
+        let published = match published {
+            Some(prepared) => Some(prepared.publish().await?),
+            None => None,
+        };
+        if let Err(error) = self.store().vault().replace_exact(&sealed, &replacement) {
+            if let Some(published) = published {
+                let _ = published.discard().await;
+            }
+            return Err(error.into());
+        }
+        if let Some(published) = published {
+            let _record = published.commit();
+        }
+        // The open session keeps the same keys under the new sealing.
+        self.replace_app_password_open(Some(open));
+        Ok(())
+    }
+
     pub fn unlock_local_root_windows(&self) -> Result<RootVaultSession, LocalRootUnlockError> {
         let identity = self
             .activate_local_account()?
             .ok_or(LocalRootUnlockError::AccountNotInitialized)?;
-        let root = self
-            .store()
-            .vault()
-            .unlock_root_windows(VaultKey::new(identity.account_id(), VaultRecordKind::Root))?;
+        if let Some(root) = self.app_password_open_root(identity.account_id())? {
+            return Ok(root);
+        }
+        let key = VaultKey::new(identity.account_id(), VaultRecordKind::Root);
+        if self.store().vault().load(key)?.protector_kind() == VaultProtectorKind::PasswordArgon2id
+        {
+            return Err(LocalRootUnlockError::AppPasswordRequired);
+        }
+        let root = self.store().vault().unlock_root_windows(key)?;
         if root.root().account_id() != identity.account_id() {
             root.lock();
             return Err(LocalRootUnlockError::RootIdentityMismatch);
@@ -512,6 +599,9 @@ impl HubApp {
         Ok(root)
     }
 
+    /// Opens the root with the OS keystore, or the copy the app password
+    /// already opened. A password-sealed root that is closed requires
+    /// [`Self::unlock_local_root_with_password`] instead.
     pub async fn unlock_local_root_platform_user(
         &self,
     ) -> Result<RootVaultSession, LocalRootUnlockError> {
@@ -521,15 +611,69 @@ impl HubApp {
         if let Some(root) = self.app_password_open_root(identity.account_id())? {
             return Ok(root);
         }
-        let root = self
-            .store()
-            .vault()
-            .unlock_root_platform_user(VaultKey::new(identity.account_id(), VaultRecordKind::Root))
-            .await?;
+        let key = VaultKey::new(identity.account_id(), VaultRecordKind::Root);
+        if self.store().vault().load(key)?.protector_kind() == VaultProtectorKind::PasswordArgon2id
+        {
+            return Err(LocalRootUnlockError::AppPasswordRequired);
+        }
+        let root = self.store().vault().unlock_root_platform_user(key).await?;
         if root.root().account_id() != identity.account_id() {
             root.lock();
             return Err(LocalRootUnlockError::RootIdentityMismatch);
         }
+        // A root operation: the restore grants due go out with it.
+        self.issue_restore_rendezvous_grants(&root, hub_core::time::unix_now_ms_saturating())
+            .await;
+        Ok(root)
+    }
+
+    /// Opens a password-sealed root with the app password, recording the
+    /// attempt in both vaults' existing throttles. The duress password is a
+    /// wrong one here.
+    pub async fn unlock_local_root_with_password(
+        &self,
+        password: VaultPassword,
+        now_ms: u64,
+    ) -> Result<RootVaultSession, LocalRootUnlockError> {
+        let identity = self
+            .activate_local_account()?
+            .ok_or(LocalRootUnlockError::AccountNotInitialized)?;
+        let _operation = self.app_password.operations.lock().await;
+        if let Some(root) = self.app_password_open_root(identity.account_id())? {
+            return Ok(root);
+        }
+        let key = VaultKey::new(identity.account_id(), VaultRecordKind::Root);
+        if self.store().vault().load(key)?.protector_kind() != VaultProtectorKind::PasswordArgon2id
+        {
+            return self.unlock_local_root_platform_user().await;
+        }
+        self.unlock_with_app_password(identity, password.clone(), now_ms)
+            .await?
+            .lock();
+        let root = self
+            .store()
+            .vault()
+            .unlock_root_password(key, &password, now_ms)?;
+        if root.root().account_id() != identity.account_id() {
+            root.lock();
+            return Err(LocalRootUnlockError::RootIdentityMismatch);
+        }
+        drop(_operation);
+        Ok(root)
+    }
+
+    /// Opens the root with the app password and keeps a copy for the rest of
+    /// the action ([`Self::close_app_password_root`] drops it).
+    pub async fn open_local_root_with_password(
+        &self,
+        password: VaultPassword,
+        now_ms: u64,
+    ) -> Result<RootVaultSession, LocalRootUnlockError> {
+        let root = self
+            .unlock_local_root_with_password(password, now_ms)
+            .await?;
+        let stored = root.duplicate()?;
+        self.replace_app_password_open_root(Some(stored));
         Ok(root)
     }
 
@@ -708,10 +852,16 @@ fn unix_time_ms() -> Result<u64, LocalDeviceBindError> {
 pub enum LocalRootUnlockError {
     #[error("local account is not initialized")]
     AccountNotInitialized,
+    #[error("the app password is required to open the root vault")]
+    AppPasswordRequired,
     #[error("unlocked root key does not match the durable local identity")]
     RootIdentityMismatch,
     #[error(transparent)]
     Vault(#[from] VaultAccessError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Record(#[from] VaultError),
     #[error(transparent)]
     AppPassword(#[from] crate::AppPasswordError),
     #[error(transparent)]
@@ -722,6 +872,8 @@ pub enum LocalRootUnlockError {
 pub enum LocalRootImportError {
     #[error("local account is not initialized")]
     AccountNotInitialized,
+    #[error("the app password is required to re-seal this device")]
+    AppPasswordRequired,
     #[error("the imported root belongs to another account")]
     AccountMismatch,
     #[error("a local root vault already exists")]
@@ -734,6 +886,10 @@ pub enum LocalRootImportError {
     Vault(#[from] VaultError),
     #[error(transparent)]
     Store(#[from] StoreError),
+    #[error(transparent)]
+    AppPassword(#[from] crate::AppPasswordError),
+    #[error(transparent)]
+    DeviceUnlock(#[from] LocalDeviceUnlockError),
     #[error(transparent)]
     Activation(#[from] LocalAccountActivationError),
 }

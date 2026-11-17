@@ -209,11 +209,14 @@ pub use space_avatar::{
     encrypt_space_avatar, open_space_avatar,
 };
 pub use vault::{
-    DeviceVaultSession, MAX_PASSWORD_VERIFIER_BYTES, OpenedDeviceVaultBinding, PasswordKdfParams,
-    PasswordVerifier, PendingPlatformVaultRecord, PreparedPlatformVaultRecord, RootVaultSession,
-    UnlockThrottle, VaultCapabilities, VaultError, VaultPassword, VaultProtectorKind, VaultRecord,
-    VaultRecordKind, purge_system_dek_cache, vault_capabilities,
+    DeviceRecoveryMaterial, DeviceVaultSession, MAX_PASSWORD_VERIFIER_BYTES,
+    OpenedDeviceVaultBinding, PasswordKdfParams, PasswordVerifier, PendingPlatformVaultRecord,
+    PreparedPlatformVaultRecord, RootVaultSession, UnlockThrottle, VaultCapabilities, VaultError,
+    VaultPassword, VaultProtectorKind, VaultRecord, VaultRecordKind, purge_system_dek_cache,
+    vault_capabilities,
 };
+#[cfg(feature = "internal-test-hooks")]
+pub use vault::{reset_vault_open_counts_for_test, vault_open_counts_for_test};
 pub use voice_link::{
     VOICE_LINK_EXPORTER_LABEL, VoiceLinkExporterSecret, sign_voice_link_proof,
     verify_voice_link_proof, voice_link_exporter_context,

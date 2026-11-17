@@ -301,8 +301,9 @@ async fn turning_a_trigger_on_needs_the_password_and_a_recovery_proof() {
             .await,
         Err(DeadhandError::RecoveryProofRequired)
     ));
-    // A single device, whose root vault the password seals: neither proof
-    // holds.
+    // A single device: another device cannot prove the account outlives the
+    // wipe, and the words proof opens the password-sealed root with the same
+    // password and reads the wrong words.
     assert!(matches!(
         app.set_deadhand_inactivity(
             password("app password"),
@@ -322,7 +323,7 @@ async fn turning_a_trigger_on_needs_the_password_and_a_recovery_proof() {
             T0,
         )
         .await,
-        Err(DeadhandError::RecoveryWordsUnavailable)
+        Err(DeadhandError::RecoveryWordsWrong)
     ));
     assert!(matches!(
         app.set_deadhand_inactivity(

@@ -3458,9 +3458,41 @@ impl DesktopState {
         DesktopStateError::PairingUnavailable
     }
 
+    /// Closes a root [`Self::open_root_for_action`] opened.
+    pub(crate) fn close_root_action(&self) {
+        self.app.close_app_password_root();
+    }
+
+    /// Opens the root for a person's action with the app password the UI
+    /// collected. Returns whether this action opened it (and must close it
+    /// again when it ends). Without a password the action opens it as before.
+    pub(crate) async fn open_root_for_action(
+        &self,
+        root_password: Option<String>,
+    ) -> Result<bool, DesktopStateError> {
+        if !self
+            .app
+            .app_password_status()
+            .map_err(app_lock::map_app_password_error)?
+            .password_set()
+        {
+            return Ok(false);
+        }
+        let password = root_password.ok_or(DesktopStateError::AppLock(
+            AppLockErrorKind::CurrentRequired,
+        ))?;
+        let password = app_lock::app_password_input(password)?;
+        self.app
+            .open_local_root_with_password(password, now_ms()?)
+            .await
+            .map_err(device::map_root_unlock_error)?;
+        Ok(true)
+    }
+
     pub async fn approve_pairing(
         &self,
         pairing_code: String,
+        root_password: Option<String>,
     ) -> Result<ApprovedPairingResponse, DesktopStateError> {
         let pairing_code = Zeroizing::new(pairing_code);
         if pairing_code.len() > MAX_PAIRING_CODE_INPUT_BYTES {
@@ -3481,6 +3513,10 @@ impl DesktopState {
                 return Err(DesktopStateError::PairingCodeForNewDevice);
             }
         };
+        // A password-sealed root is opened for the approval through the UI's
+        // existing app-password prompt; the guard drops it when approval ends.
+        let root_opened = self.open_root_for_action(root_password).await?;
+        let _root_guard = root_opened.then(|| CloseRootOnDrop(&self.app));
         // Feeding a code to this device ends the code it was showing.
         self.cancel_open_pairing_invitation();
         self.approve_pairing_payload(&qr, hub_app::PairingOrigin::ScannedOffer)
@@ -4518,6 +4554,16 @@ pub(super) const fn map_platform_vault_error(error: VaultError) -> Option<Deskto
             Some(DesktopStateError::PlatformVaultAccessFailed)
         }
         _ => None,
+    }
+}
+
+/// Drops the root one action opened with the app password when the action
+/// ends, on success, error or cancellation.
+struct CloseRootOnDrop<'a>(&'a hub_app::HubApp);
+
+impl Drop for CloseRootOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.close_app_password_root();
     }
 }
 

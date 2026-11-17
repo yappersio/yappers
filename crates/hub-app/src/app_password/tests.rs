@@ -1,9 +1,12 @@
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
-use hub_crypto::VaultPassword;
+use hub_crypto::{
+    AccountMnemonic, DeviceRecoveryMaterial, VaultPassword, VaultProtectorKind, VaultRecordKind,
+};
+use hub_net::EndpointMode;
 
 use super::*;
-use crate::{InitialVaultProtector, LocalDeviceUnlockError};
+use crate::{AccountProtocolServer, InitialVaultProtector, LocalDeviceUnlockError};
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -18,7 +21,10 @@ fn password_account(directory: &Path, value: &str) -> (HubApp, LocalIdentity) {
     let identity = {
         let app = HubApp::open(Some(directory)).unwrap();
         let outcome = app
-            .create_account(InitialVaultProtector::Password(&password(value)))
+            .create_seeded_account_fixture(
+                MNEMONIC,
+                InitialVaultProtector::Password(&password(value)),
+            )
             .unwrap();
         outcome.account().identity()
     };
@@ -238,6 +244,39 @@ async fn two_devices_of_one_account_keep_their_own_app_passwords() {
     assert_device_opens(&second, identities[1]);
 }
 
+#[tokio::test]
+async fn a_start_with_a_password_reads_the_recovery_material_from_the_device_vault() {
+    let directory = tempfile::tempdir().unwrap();
+    let (app, _identity) = password_account(directory.path(), "recovery password");
+    let derived =
+        DeviceRecoveryMaterial::derive_from_mnemonic(&AccountMnemonic::import(MNEMONIC).unwrap())
+            .unwrap();
+    app.unlock_app_password(password("recovery password"), 1_000)
+        .await
+        .unwrap();
+    let device = app.unlock_local_device_platform_user().await.unwrap();
+    assert_eq!(device.vault().recovery_material(), Some(&derived));
+    device.lock();
+    drop(app);
+
+    let app = reopen(directory.path());
+    hub_crypto::reset_vault_open_counts_for_test();
+    app.unlock_app_password(password("recovery password"), 2_000)
+        .await
+        .unwrap();
+    let server = AccountProtocolServer::start(Arc::new(app), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let (root_opens, device_opens) = hub_crypto::vault_open_counts_for_test();
+    assert_eq!(root_opens, 0, "a start never opens the root");
+    assert_eq!(device_opens, 1, "the app password opens the device once");
+    assert_eq!(
+        server.recovery_context().unwrap().material(),
+        derived.recovery_material()
+    );
+    server.shutdown().await.unwrap();
+}
+
 #[test]
 fn an_unavailable_keystore_is_its_own_error() {
     assert!(matches!(
@@ -304,6 +343,32 @@ mod windows {
         let status = app.app_password_status().unwrap();
         assert!(status.password_set() && !status.keys_sealed());
         assert_device_opens(&app, identity);
+        // Both vaults moved: the OS keystore no longer opens the words.
+        let root_key = VaultKey::new(identity.account_id(), VaultRecordKind::Root);
+        let sealed_root = app.store().vault().load(root_key).unwrap();
+        assert_eq!(
+            sealed_root.protector_kind(),
+            VaultProtectorKind::PasswordArgon2id
+        );
+        // The OS keystore entry this record used to have is gone: the record
+        // itself is the password-sealed blob and no longer opens as DPAPI.
+        assert!(matches!(
+            sealed_root.record().unlock_root_windows(),
+            Err(hub_crypto::VaultError::ProtectorMismatch)
+        ));
+        assert!(matches!(
+            app.unlock_local_root_platform_user().await,
+            Err(crate::LocalRootUnlockError::AppPasswordRequired)
+        ));
+        app.unlock_local_root_with_password(password("first"), 1_100)
+            .await
+            .unwrap()
+            .lock();
+        assert!(matches!(
+            app.unlock_local_root_with_password(password("wrong"), 1_200)
+                .await,
+            Err(crate::LocalRootUnlockError::AppPassword(_))
+        ));
         drop(app);
 
         let app = reopen(directory.path());
@@ -324,12 +389,31 @@ mod windows {
         app.unlock_app_password(password("second"), 4_000)
             .await
             .unwrap();
+        app.unlock_local_root_with_password(password("second"), 4_000)
+            .await
+            .unwrap()
+            .lock();
+        assert!(matches!(
+            app.unlock_local_root_with_password(password("first"), 4_100)
+                .await,
+            Err(crate::LocalRootUnlockError::AppPassword(_))
+        ));
         app.remove_app_password(password("second"), 5_000)
             .await
             .unwrap();
         let status = app.app_password_status().unwrap();
         assert!(!status.password_set() && !status.keys_sealed());
         assert_device_opens(&app, identity);
+        assert_eq!(
+            app.store().vault().load(root_key).unwrap().protector_kind(),
+            VaultProtectorKind::WindowsUserDpapi
+        );
+        app.unlock_local_root_platform_user().await.unwrap().lock();
+        // The old password no longer opens either vault.
+        assert!(matches!(
+            app.unlock_app_password(password("second"), 6_000).await,
+            Err(AppPasswordError::NotSet)
+        ));
         drop(app);
 
         // Without a password the app works as it always did: the OS keystore
@@ -391,6 +475,44 @@ mod windows {
     }
 
     #[tokio::test]
+    async fn a_crash_between_the_two_files_is_finished_at_the_next_start() {
+        let directory = tempfile::tempdir().unwrap();
+        let (app, identity) = platform_account(directory.path());
+        interrupt_app_password_reseal_at(identity.account_id(), ResealStage::BetweenFiles);
+        assert!(
+            app.set_app_password(None, password("next start"), 1_000)
+                .await
+                .is_err()
+        );
+        assert!(
+            app.store()
+                .data_dir()
+                .join(crate::app_password::SWAP_JOURNAL_FILE)
+                .is_file(),
+            "the journal covers the file that was not swapped"
+        );
+        drop(app);
+
+        let app = reopen(directory.path());
+        assert!(
+            !app.store()
+                .data_dir()
+                .join(crate::app_password::SWAP_JOURNAL_FILE)
+                .exists()
+        );
+        let status = app.app_password_status().unwrap();
+        assert!(status.password_set() && status.keys_sealed());
+        app.unlock_app_password(password("next start"), 2_000)
+            .await
+            .unwrap();
+        assert_device_opens(&app, identity);
+        app.unlock_local_root_with_password(password("next start"), 2_000)
+            .await
+            .unwrap()
+            .lock();
+    }
+
+    #[tokio::test]
     async fn an_account_created_or_imported_with_a_password_starts_open_and_reopens_sealed() {
         let created_directory = tempfile::tempdir().unwrap();
         let imported_directory = tempfile::tempdir().unwrap();
@@ -421,9 +543,16 @@ mod windows {
 
             let app = reopen(directory);
             assert!(app.app_password_status().unwrap().keys_sealed());
-            // The root vault stays with the OS keystore.
+            // The password sealed the root too, and the root is closed at start.
             if app.has_local_root(identity.account_id()).unwrap() {
-                app.unlock_local_root_platform_user().await.unwrap().lock();
+                assert!(matches!(
+                    app.unlock_local_root_platform_user().await,
+                    Err(crate::LocalRootUnlockError::AppPasswordRequired)
+                ));
+                app.unlock_local_root_with_password(password("onboarding password"), 900)
+                    .await
+                    .unwrap()
+                    .lock();
             }
             app.unlock_app_password(password("onboarding password"), 1_000)
                 .await

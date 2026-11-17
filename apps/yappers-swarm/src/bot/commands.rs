@@ -479,14 +479,18 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             Ok(json!({"started":true}))
         }
         "restore_status" => Ok(to_json(&bot.state.restore_backup_search().await?)?),
-        "restore_confirm" => Ok(to_json(&bot.state.confirm_restore_backup(true).await?)?),
+        "restore_confirm" => Ok(to_json(
+            &bot.state.confirm_restore_backup(true, None).await?,
+        )?),
         // #59: the "Get your backup from a trusted friend" dialog's ask.
         "restore_ask" => Ok(to_json(
             &bot.state
-                .ask_friend_for_restore_backup(a.opt_str("code"), a.opt_str("accountId"))
+                .ask_friend_for_restore_backup(a.opt_str("code"), a.opt_str("accountId"), None)
                 .await?,
         )?),
-        "restore_decline" => Ok(to_json(&bot.state.confirm_restore_backup(false).await?)?),
+        "restore_decline" => Ok(to_json(
+            &bot.state.confirm_restore_backup(false, None).await?,
+        )?),
         // Owner request 2026-11-06: merge a friend's copy into a working device.
         "merge_friend_backup" => Ok(to_json(&bot.state.merge_friend_backup().await?)?),
         "restore_skip" => {
@@ -524,7 +528,7 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 })
                 .unwrap_or_default();
             // The bot waits for the background part too, so a probe reads the finished removal.
-            let (response, follow_up) = bot.state.remove_devices(targets).await?;
+            let (response, follow_up) = bot.state.remove_devices(targets, None).await?;
             bot.state.finish_device_removal(follow_up).await;
             Ok(to_json(&response)?)
         }
@@ -542,7 +546,7 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 .map_err(|e| CmdError::new("relay_ops", e))
         }
         "enable_admin" => {
-            bot.state.enable_device_admin(a.str("words")?).await?;
+            bot.state.enable_device_admin(a.str("words")?, None).await?;
             Ok(json!({}))
         }
         "count_device_messages" | "delete_device_messages" => {
@@ -864,7 +868,7 @@ async fn wait_ready(bot: &Bot, a: &Args<'_>) -> CmdResult {
 }
 
 async fn approve_pairing(bot: &Bot, a: &Args<'_>) -> CmdResult {
-    let approved = to_json(&bot.state.approve_pairing(a.str("code")?).await?)?;
+    let approved = to_json(&bot.state.approve_pairing(a.str("code")?, None).await?)?;
     Ok(json!({
         "pairedDeviceId": approved["pairedDeviceId"],
         "pairedDeviceGeneration": approved["pairedDeviceGeneration"],

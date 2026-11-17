@@ -955,6 +955,11 @@ impl HubApp {
         progress: Option<&dyn Fn(bool)>,
     ) -> StoreResult<Self> {
         let store = Store::open_with_compaction(data_dir, progress)?;
+        // A crash between the two files of an app-password re-seal is finished
+        // here, before any vault status is read (SEC-2).
+        if let Err(error) = app_password::finish_pending_vault_reseal(&store) {
+            tracing::warn!(?error, "a pending vault re-seal was not finished");
+        }
         // No peer-governance refresh is in flight before the app starts; a marker left by a
         // crash would otherwise keep that contact fail-closed with no expiry.
         match store.peer_governance_refresh().abort_leftover() {

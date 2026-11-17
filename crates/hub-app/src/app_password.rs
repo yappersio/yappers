@@ -12,21 +12,24 @@
 //!   lock of the app is the UI's and never closes it, so the network, sync,
 //!   calls and transfers keep running behind a lock screen.
 //!
-//! Only the device vault is re-sealed. The root vault (the recovery words a
-//! founding or device-admin device holds) stays with the OS keystore: the
-//! account runtime reads its recovery material at every start, and pairing
-//! approval and the backup flows unlock it on their own.
+//! Both vaults are re-sealed. The device vault keeps the root-derived
+//! recovery material (capability, topic, restore rendezvous secrets), so the
+//! account runtime reads it at every start without opening the root. When the
+//! device holds the account root, the same app password seals the root too:
+//! every root operation asks for it, and the OS keystore entry opens neither
+//! vault.
 //!
-//! Every re-seal is one atomic swap of the vault file
+//! Every re-seal is one atomic swap of each vault file
 //! (`VaultRepository::replace_exact`): the old sealing stays whole until the
-//! new one is durable, so a crash at any point leaves a vault that the old or
-//! the new protector opens. A keystore credential the new sealing needs is
-//! written before the swap; one the old sealing held is deleted after it (a
-//! crash in between leaves an orphaned credential that opens nothing on
-//! disk). Wrong passwords back off exponentially through the vault's own
-//! unlock throttle, which lives in the vault file and so survives a restart.
-//! Vaults are per device: two devices of one account keep their own
-//! passwords, or none.
+//! new one is durable. When both files change, a small journal beside them
+//! records the exact old and new records before the first swap; a crash
+//! between the files leaves the next start able to finish the swap without
+//! either password. A keystore credential the new sealing needs is written
+//! before the swap; one the old sealing held is deleted after it (a crash in
+//! between leaves an orphaned credential that opens nothing on disk). Wrong
+//! passwords back off exponentially through the vault's own unlock throttle,
+//! which lives in the vault file and so survives a restart. Vaults are per
+//! device: two devices of one account keep their own passwords, or none.
 //!
 //! Every password entry derives the deadhand's duress verifier too, when one
 //! is set (test round 1, T44; see `deadhand.rs`), in the same blocking task
@@ -34,14 +37,18 @@
 //! answers [`AppPasswordEntry::Duress`] and opens nothing, and the caller
 //! wipes. A change or removal of the password treats it as a wrong one.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use hub_core::ids::AccountId;
 use hub_crypto::{
     DeviceVaultSession, OsEntropy, RootVaultSession, UnlockThrottle, VaultError, VaultPassword,
     VaultProtectorKind, VaultRecord, VaultRecordKind,
 };
-use hub_store::{LocalIdentity, Store, StoreError, VaultAccessError, VaultKey};
+use hub_store::{LocalIdentity, Store, StoreError, VaultAccessError, VaultKey, VaultSnapshot};
+use serde::{Deserialize, Serialize};
 
 use crate::{HubApp, LocalDeviceUnlockError, UnlockedLocalDevice, deadhand, local_device};
 
@@ -145,11 +152,13 @@ pub enum AppPasswordError {
 }
 
 /// Where a re-seal can be cut short: after the new sealing exists (and any
-/// keystore credential it needs is written) but before the swap, and after
-/// the swap but before the old sealing's cleanup.
+/// keystore credential it needs is written) but before the swap, between the
+/// device and root swaps, and after both swaps but before the old sealing's
+/// cleanup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ResealStage {
     Sealed,
+    BetweenFiles,
     Replaced,
 }
 
@@ -256,9 +265,9 @@ impl HubApp {
         Ok(())
     }
 
-    /// Seals the device vault with `new`: from the OS keystore when no
-    /// password is set (`current` must then be `None`), or from the current
-    /// password, which `current` must name. The vault stays open.
+    /// Seals both vaults with `new`: from the OS keystore when no password is
+    /// set (`current` must then be `None`), or from the current password,
+    /// which `current` must name. The device vault stays open.
     pub async fn set_app_password(
         &self,
         current: Option<VaultPassword>,
@@ -271,7 +280,7 @@ impl HubApp {
         let key = device_key(identity);
         let vault_store = self.store().vault();
         let sealed = vault_store.load(key).map_err(AppPasswordError::Store)?;
-        let unlocked = match (sealed.protector_kind(), current) {
+        let unlocked = match (sealed.protector_kind(), current.clone()) {
             (VaultProtectorKind::PasswordArgon2id, Some(current)) => {
                 self.unlock_with_app_password(identity, current, now_ms)
                     .await?
@@ -290,42 +299,68 @@ impl HubApp {
             }
         };
         let account_id = identity.account_id();
+        let root_key = VaultKey::new(account_id, VaultRecordKind::Root);
+        let root_sealed = match vault_store.load(root_key) {
+            Ok(snapshot) => Some(snapshot),
+            Err(StoreError::VaultNotFound) => None,
+            Err(error) => return Err(AppPasswordError::Store(error)),
+        };
+        let root = match &root_sealed {
+            Some(root_sealed) => Some(match self.app_password_open_root(account_id)? {
+                Some(root) => root,
+                None if root_sealed.protector_kind() == VaultProtectorKind::PasswordArgon2id => {
+                    let current = current.ok_or(AppPasswordError::CurrentRequired)?;
+                    vault_store
+                        .unlock_root_password(root_key, &current, now_ms)
+                        .map_err(vault_access_error)?
+                }
+                None => vault_store
+                    .unlock_root_platform_user(root_key)
+                    .await
+                    .map_err(vault_access_error)?,
+            }),
+            None => None,
+        };
+        let grant_root = root.as_ref().and_then(|root| root.duplicate().ok());
         let data_dir = self.store().data_dir().to_path_buf();
-        let (unlocked, record) = blocking(move || {
+        let (unlocked, device_record, root_record) = blocking(move || {
             // The duress password would otherwise open the vault instead of
             // wiping it.
             if deadhand::duress_matches(&data_dir, &new) {
-                return (unlocked, Err(AppPasswordError::SameAsDuress));
+                return (unlocked, Err(AppPasswordError::SameAsDuress), None);
             }
-            let vault = unlocked.vault();
-            let record = VaultRecord::seal_device_password(
-                account_id,
-                vault.device(),
-                vault.iroh_endpoint_secret(),
-                &new,
-                &mut OsEntropy,
-            )
-            .map_err(AppPasswordError::Vault);
-            (unlocked, record)
+            let device = unlocked
+                .vault()
+                .duplicate()
+                .and_then(|vault| vault.seal_password(account_id, &new, &mut OsEntropy));
+            let root = root.map(|root| root.seal_password(&new, &mut OsEntropy));
+            (unlocked, device.map_err(AppPasswordError::Vault), root)
         })
         .await?;
-        let record = record?;
+        let device_record = device_record?;
+        let root_record = root_record.transpose().map_err(AppPasswordError::Vault)?;
         reseal_fault(account_id, ResealStage::Sealed)?;
         // Refuse an unsaved renewal before changing which password opens the vault.
         self.record_deadhand_unlock(now_ms)?;
         // The open vault goes in before the swap: a device unlock racing it
         // gets the open copy rather than a refusal from the new sealing.
         let previous = self.replace_app_password_open(Some(unlocked));
-        if let Err(error) = vault_store.replace_exact(&sealed, &record) {
+        if let Err(error) = swap_both_vaults(
+            self.store(),
+            account_id,
+            &sealed,
+            &device_record,
+            root_sealed.as_ref(),
+            root_record.as_ref(),
+        ) {
             // A swap that failed after its rename left the new sealing in
             // place, which the open vault then belongs to. The old sealing's
             // cleanup waits for a swap known to be durable.
-            if !vault_store.contains_exact(&record).unwrap_or(true) {
+            if !vault_store.contains_exact(&device_record).unwrap_or(true) {
                 self.replace_app_password_open(previous);
             }
-            return Err(swap_error(error));
+            return Err(error);
         }
-        reseal_fault(account_id, ResealStage::Replaced)?;
         if matches!(
             sealed.protector_kind(),
             VaultProtectorKind::LinuxSecretService
@@ -343,14 +378,21 @@ impl HubApp {
                 )
                 .await;
         }
+        if let Some(root_sealed) = &root_sealed {
+            let _ = root_sealed.record().discard_platform_credential().await;
+        }
+        if let Some(root) = grant_root {
+            self.issue_restore_rendezvous_grants(&root, now_ms).await;
+            root.lock();
+        }
         // A new sealing: a biometric wrap of the old data key opens nothing any more.
         self.disable_biometric_unlock();
         Ok(())
     }
 
-    /// Seals the device vault back to the OS keystore once `current` is
-    /// checked. The app then works as it does without a password, so every
-    /// deadhand trigger is turned off first.
+    /// Seals both vaults back to the OS keystore once `current` is checked.
+    /// The app then works as it does without a password, so every deadhand
+    /// trigger is turned off first.
     pub async fn remove_app_password(
         &self,
         current: VaultPassword,
@@ -367,44 +409,109 @@ impl HubApp {
             return Err(AppPasswordError::NotSet);
         }
         let unlocked = self
-            .unlock_with_app_password(identity, current, now_ms)
+            .unlock_with_app_password(identity, current.clone(), now_ms)
             .await?;
         self.remove_deadhand_settings()
             .map_err(AppPasswordError::TriggersOff)?;
         let account_id = identity.account_id();
-        let prepared = VaultRecord::prepare_device_platform_user_async(
-            account_id,
-            unlocked.vault().device(),
-            unlocked.vault().iroh_endpoint_secret(),
-            &mut OsEntropy,
-        )
-        .await
-        .map_err(keystore_error)?;
+        let root_key = VaultKey::new(account_id, VaultRecordKind::Root);
+        let root_sealed = match vault_store.load(root_key) {
+            Ok(snapshot) => Some(snapshot),
+            Err(StoreError::VaultNotFound) => None,
+            Err(error) => return Err(AppPasswordError::Store(error)),
+        };
+        let root = match &root_sealed {
+            Some(root_sealed) => Some(match self.app_password_open_root(account_id)? {
+                Some(root) => root,
+                None if root_sealed.protector_kind() == VaultProtectorKind::PasswordArgon2id => {
+                    vault_store
+                        .unlock_root_password(root_key, &current, now_ms)
+                        .map_err(vault_access_error)?
+                }
+                None => vault_store
+                    .unlock_root_platform_user(root_key)
+                    .await
+                    .map_err(vault_access_error)?,
+            }),
+            None => None,
+        };
+        let device_prepared = unlocked
+            .vault()
+            .prepare_platform_user_async(account_id, &mut OsEntropy)
+            .await
+            .map_err(keystore_error)?;
+        let root_prepared = match &root {
+            Some(root) => Some(
+                root.prepare_platform_user_async(&mut OsEntropy)
+                    .await
+                    .map_err(keystore_error)?,
+            ),
+            None => None,
+        };
         // The new sealing's keystore credential is written before the swap:
         // until the swap is durable the password sealing stays in place.
-        let pending = prepared.publish().await.map_err(keystore_error)?;
+        let device_pending = device_prepared.publish().await.map_err(keystore_error)?;
+        let root_pending = match root_prepared {
+            Some(prepared) => match prepared.publish().await {
+                Ok(pending) => Some(pending),
+                Err(error) => {
+                    let _ = device_pending.discard().await;
+                    return Err(keystore_error(error));
+                }
+            },
+            None => None,
+        };
         if let Err(error) = reseal_fault(account_id, ResealStage::Sealed) {
-            let _ = pending.discard().await;
+            let _ = device_pending.discard().await;
+            if let Some(pending) = root_pending {
+                let _ = pending.discard().await;
+            }
             return Err(error);
         }
-        match vault_store.replace_exact(&sealed, pending.record()) {
-            Ok(_) => {
-                let _record = pending.commit();
-            }
-            Err(error) => {
-                let retained = vault_store.contains_exact(pending.record()).unwrap_or(true);
-                if retained {
+        let device_replacement = device_pending.record().clone();
+        let root_replacement = root_pending
+            .as_ref()
+            .map(|pending| pending.record().clone());
+        if let Err(error) = swap_both_vaults(
+            self.store(),
+            account_id,
+            &sealed,
+            &device_replacement,
+            root_sealed.as_ref(),
+            root_replacement.as_ref(),
+        ) {
+            // A journaled swap owns its new records; the next start finishes
+            // them. A failed un-journaled one keeps the old sealing.
+            let retained = vault_store
+                .contains_exact(&device_replacement)
+                .unwrap_or(true);
+            if retained {
+                let _record = device_pending.commit();
+                if let Some(pending) = root_pending {
                     let _record = pending.commit();
-                } else {
+                }
+            } else {
+                let _ = device_pending.discard().await;
+                if let Some(pending) = root_pending {
                     let _ = pending.discard().await;
                 }
-                return Err(swap_error(error));
             }
+            return Err(error);
         }
-        reseal_fault(account_id, ResealStage::Replaced)?;
+        let _record = device_pending.commit();
+        if let Some(pending) = root_pending {
+            let _record = pending.commit();
+        }
+        if let Some(root) = &root {
+            self.issue_restore_rendezvous_grants(root, now_ms).await;
+        }
         self.disable_biometric_unlock();
         self.replace_app_password_open(None);
+        self.replace_app_password_open_root(None);
         unlocked.lock();
+        if let Some(root) = root {
+            root.lock();
+        }
         Ok(())
     }
 
@@ -626,6 +733,265 @@ fn vault_access_error(error: VaultAccessError) -> AppPasswordError {
 
 fn device_key(identity: LocalIdentity) -> VaultKey {
     VaultKey::new(identity.account_id(), VaultRecordKind::Device)
+}
+
+const SWAP_JOURNAL_VERSION: u16 = 1;
+const SWAP_JOURNAL_FILE: &str = "vault-reseal.journal";
+const SWAP_JOURNAL_TEMP: &str = "vault-reseal.journal.tmp";
+const MAX_SWAP_JOURNAL_BYTES: usize = 96 * 1024;
+
+/// The exact old and new records of a two-file re-seal. It holds only sealed
+/// records, never a password or a key.
+#[derive(Serialize, Deserialize)]
+struct VaultSwapJournal {
+    version: u16,
+    account_id: AccountId,
+    device_old: Vec<u8>,
+    device_new: Vec<u8>,
+    root_old: Option<Vec<u8>>,
+    root_new: Option<Vec<u8>>,
+}
+
+impl VaultSwapJournal {
+    fn new(
+        account_id: AccountId,
+        device_old: &VaultRecord,
+        device_new: &VaultRecord,
+        root_old: Option<&VaultRecord>,
+        root_new: Option<&VaultRecord>,
+    ) -> Result<Self, AppPasswordError> {
+        Ok(Self {
+            version: SWAP_JOURNAL_VERSION,
+            account_id,
+            device_old: device_old.encode().map_err(AppPasswordError::Vault)?,
+            device_new: device_new.encode().map_err(AppPasswordError::Vault)?,
+            root_old: root_old
+                .map(|record| record.encode().map_err(AppPasswordError::Vault))
+                .transpose()?,
+            root_new: root_new
+                .map(|record| record.encode().map_err(AppPasswordError::Vault))
+                .transpose()?,
+        })
+    }
+}
+
+fn swap_journal_path(data_dir: &Path, name: &str) -> PathBuf {
+    data_dir.join(name)
+}
+
+fn write_swap_journal(data_dir: &Path, journal: &VaultSwapJournal) -> Result<(), AppPasswordError> {
+    let encoded = postcard::to_allocvec(journal)
+        .map_err(|_| AppPasswordError::Vault(VaultError::InvalidPayload))?;
+    if encoded.len() > MAX_SWAP_JOURNAL_BYTES {
+        return Err(AppPasswordError::Vault(VaultError::InvalidPayload));
+    }
+    let path = swap_journal_path(data_dir, SWAP_JOURNAL_FILE);
+    let temporary = swap_journal_path(data_dir, SWAP_JOURNAL_TEMP);
+    match std::fs::remove_file(&temporary) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(AppPasswordError::Store(StoreError::VaultIo {
+                operation: "clear an unfinished re-seal journal",
+                path: temporary,
+                source,
+            }));
+        }
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|source| {
+            AppPasswordError::Store(StoreError::VaultIo {
+                operation: "create a re-seal journal",
+                path: temporary.clone(),
+                source,
+            })
+        })?;
+    use std::io::Write;
+    file.write_all(&encoded).map_err(|source| {
+        AppPasswordError::Store(StoreError::VaultIo {
+            operation: "write a re-seal journal",
+            path: temporary.clone(),
+            source,
+        })
+    })?;
+    file.sync_all().map_err(|source| {
+        AppPasswordError::Store(StoreError::VaultIo {
+            operation: "sync a re-seal journal",
+            path: temporary.clone(),
+            source,
+        })
+    })?;
+    drop(file);
+    std::fs::rename(&temporary, &path).map_err(|source| {
+        AppPasswordError::Store(StoreError::VaultIo {
+            operation: "publish a re-seal journal",
+            path,
+            source,
+        })
+    })
+}
+
+fn read_swap_journal(data_dir: &Path) -> Result<Option<VaultSwapJournal>, AppPasswordError> {
+    use std::io::Read;
+    let path = swap_journal_path(data_dir, SWAP_JOURNAL_FILE);
+    let file = match std::fs::File::open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            return Err(AppPasswordError::Store(StoreError::VaultIo {
+                operation: "read a re-seal journal",
+                path,
+                source,
+            }));
+        }
+    };
+    let mut encoded = Vec::new();
+    file.take(MAX_SWAP_JOURNAL_BYTES as u64 + 1)
+        .read_to_end(&mut encoded)
+        .map_err(|source| {
+            AppPasswordError::Store(StoreError::VaultIo {
+                operation: "read a re-seal journal",
+                path: path.clone(),
+                source,
+            })
+        })?;
+    if encoded.len() > MAX_SWAP_JOURNAL_BYTES {
+        return Err(AppPasswordError::Vault(VaultError::InvalidPayload));
+    }
+    let (journal, trailing) = postcard::take_from_bytes::<VaultSwapJournal>(&encoded)
+        .map_err(|_| AppPasswordError::Vault(VaultError::InvalidPayload))?;
+    if !trailing.is_empty() || journal.version != SWAP_JOURNAL_VERSION {
+        return Err(AppPasswordError::Vault(VaultError::InvalidPayload));
+    }
+    Ok(Some(journal))
+}
+
+fn remove_swap_journal(data_dir: &Path) -> Result<(), AppPasswordError> {
+    let path = swap_journal_path(data_dir, SWAP_JOURNAL_FILE);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(AppPasswordError::Store(StoreError::VaultIo {
+            operation: "remove a re-seal journal",
+            path,
+            source,
+        })),
+    }
+}
+
+/// Swaps the device record, then the root record when both exist, with the
+/// journal written first so a crash between them is finished at the next
+/// start (`finish_pending_vault_reseal`).
+fn swap_both_vaults(
+    store: &Store,
+    account_id: AccountId,
+    device_old: &VaultSnapshot,
+    device_new: &VaultRecord,
+    root_old: Option<&VaultSnapshot>,
+    root_new: Option<&VaultRecord>,
+) -> Result<(), AppPasswordError> {
+    let journaled = match (root_old, root_new) {
+        (Some(root_old), Some(root_new)) => {
+            let journal = VaultSwapJournal::new(
+                account_id,
+                device_old.record(),
+                device_new,
+                Some(root_old.record()),
+                Some(root_new),
+            )?;
+            write_swap_journal(store.data_dir(), &journal)?;
+            true
+        }
+        (None, None) => false,
+        _ => return Err(AppPasswordError::Conflict),
+    };
+    if let Err(error) = store.vault().replace_exact(device_old, device_new) {
+        // A journaled swap finishes both records at the next start.
+        return Err(swap_error(error));
+    }
+    reseal_fault(account_id, ResealStage::BetweenFiles)?;
+    if let (Some(root_old), Some(root_new)) = (root_old, root_new)
+        && let Err(error) = store.vault().replace_exact(root_old, root_new)
+    {
+        return Err(swap_error(error));
+    }
+    reseal_fault(account_id, ResealStage::Replaced)?;
+    if journaled {
+        remove_swap_journal(store.data_dir())?;
+    }
+    Ok(())
+}
+
+/// Finishes a two-file re-seal a crash cut short. Idempotent: a record that
+/// already holds the journaled new sealing is left alone. Runs before any
+/// vault status is read at start.
+pub(crate) fn finish_pending_vault_reseal(store: &Store) -> Result<(), AppPasswordError> {
+    let Some(journal) = read_swap_journal(store.data_dir())? else {
+        return Ok(());
+    };
+    let device_old = VaultRecord::decode(&journal.device_old).map_err(AppPasswordError::Vault)?;
+    let device_new = VaultRecord::decode(&journal.device_new).map_err(AppPasswordError::Vault)?;
+    let root_old = journal
+        .root_old
+        .as_deref()
+        .map(VaultRecord::decode)
+        .transpose()
+        .map_err(AppPasswordError::Vault)?;
+    let root_new = journal
+        .root_new
+        .as_deref()
+        .map(VaultRecord::decode)
+        .transpose()
+        .map_err(AppPasswordError::Vault)?;
+    if device_old.kind() != VaultRecordKind::Device
+        || device_new.kind() != VaultRecordKind::Device
+        || device_old.account_id() != journal.account_id
+        || device_new.account_id() != journal.account_id
+        || root_old
+            .as_ref()
+            .is_some_and(|record| record.kind() != VaultRecordKind::Root)
+        || root_new
+            .as_ref()
+            .is_some_and(|record| record.kind() != VaultRecordKind::Root)
+        || root_old
+            .as_ref()
+            .is_some_and(|record| record.account_id() != journal.account_id)
+        || root_new
+            .as_ref()
+            .is_some_and(|record| record.account_id() != journal.account_id)
+        || root_old.is_some() != root_new.is_some()
+    {
+        return Err(AppPasswordError::Conflict);
+    }
+    apply_swap_record(store, &device_old, &device_new)?;
+    if let (Some(root_old), Some(root_new)) = (root_old, root_new) {
+        apply_swap_record(store, &root_old, &root_new)?;
+    }
+    remove_swap_journal(store.data_dir())
+}
+
+fn apply_swap_record(
+    store: &Store,
+    old: &VaultRecord,
+    new: &VaultRecord,
+) -> Result<(), AppPasswordError> {
+    let key = VaultKey::new(new.account_id(), new.kind());
+    let current = store.vault().load(key).map_err(AppPasswordError::Store)?;
+    let current_encoded = current.record().encode().map_err(AppPasswordError::Vault)?;
+    if current_encoded == new.encode().map_err(AppPasswordError::Vault)? {
+        return Ok(());
+    }
+    if current_encoded != old.encode().map_err(AppPasswordError::Vault)? {
+        return Err(AppPasswordError::Conflict);
+    }
+    store
+        .vault()
+        .replace_exact(&current, new)
+        .map_err(swap_error)?;
+    Ok(())
 }
 
 fn unlock_sealed_device(

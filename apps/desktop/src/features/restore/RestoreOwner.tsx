@@ -36,6 +36,7 @@ import {
   type DeviceSnapshot, type OwnDeviceReview, type RestoreBackupSearch,
 } from "../../bridge/backend";
 import { commandErrorCode } from "../../bridge/commandErrors";
+import { useRootPassword } from "../lock/useRootPassword";
 import { listenForInvalidations } from "../../bridge/stateEvents";
 import { formatDateTime } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -100,6 +101,22 @@ interface RestoreOmissions {
 }
 
 export function RestoreOwner({ accountId }: { accountId: string }) {
+  const password = useRootPassword(accountId);
+  return (
+    <>
+      <RestoreOwnerBody accountId={accountId} requestPassword={password.request} />
+      {password.prompt}
+    </>
+  );
+}
+
+function RestoreOwnerBody({
+  accountId,
+  requestPassword,
+}: {
+  accountId: string;
+  requestPassword(): Promise<string | null>;
+}) {
   const { messages } = useI18n();
   const confirm = useConfirm();
   const [phase, setPhase] = useState<RestorePhase>("idle");
@@ -266,10 +283,20 @@ export function RestoreOwner({ accountId }: { accountId: string }) {
     openRestoreAsk();
   }, [accountId, available, status]);
 
+  async function rootPasswordForAction(): Promise<string | undefined | null> {
+    const secret = await requestPassword();
+    return secret === null ? null : secret === "" ? undefined : secret;
+  }
+
   async function askFriend(target: AskTarget): Promise<AskResult> {
     setAsking(true);
     try {
-      const result = await askFriendForRestoreBackup("code" in target ? { code: target.code } : { accountId: target.accountId });
+      const password = await rootPasswordForAction();
+      if (password === null) return { errorCode: "app_password_current_required" };
+      const result = await askFriendForRestoreBackup(
+        "code" in target ? { code: target.code } : { accountId: target.accountId },
+        password,
+      );
       await acceptStatus.current(result.status);
       if (result.outcome === "review" && result.review !== null) {
         const summary = mergeSummary(result.review, unsetPreferenceDocuments(accountId, result.review.documents));
@@ -296,7 +323,9 @@ export function RestoreOwner({ accountId }: { accountId: string }) {
   }
   async function unlockAsked(): Promise<RestoreBackupSearch | null> {
     try {
-      const next = await confirmRestoreBackup(true);
+      const password = await rootPasswordForAction();
+      if (password === null) return null;
+      const next = await confirmRestoreBackup(true, password);
       await acceptStatus.current(next);
       return next;
     } catch (error) {
@@ -389,14 +418,19 @@ export function RestoreOwner({ accountId }: { accountId: string }) {
       onContinue={() => {
         if (status.kind === "installed") writeSession(CONTINUED_KEY, `${accountId}:${status.version}`);
         void toDevices();
-      }} onUnlock={async () => { await acceptStatus.current(await confirmRestoreBackup(true)); }} />;
+      }} onUnlock={async () => {
+        const password = await rootPasswordForAction();
+        if (password !== null) await acceptStatus.current(await confirmRestoreBackup(true, password));
+      }} />;
   }
-  if (phase === "devices" && devices !== null) return <DevicesStep devices={devices} onDone={finishDevices} />;
+  if (phase === "devices" && devices !== null) return <DevicesStep accountId={accountId} devices={devices} onDone={finishDevices} />;
   if (!startedEmpty && status?.kind === "confirm_install" && deferred !== status.version && phase !== "backup") {
     return <ConfirmInstall status={status} onAnswer={async (install) => {
       if (!install) { setDeferred(status.version); return; }
       try {
-        const next = await confirmRestoreBackup(true);
+        const password = await rootPasswordForAction();
+        if (password === null) return;
+        const next = await confirmRestoreBackup(true, password);
         setStatus(next);
         if (next.kind === "installed" && !completed.current) {
           completed.current = true;
@@ -453,8 +487,9 @@ function BackupStep({ status, onAsk, onSkip, onContinue, onUnlock }: {
   );
 }
 
-function DevicesStep({ devices, onDone }: { devices: OwnDeviceReview[]; onDone(): void }) {
+function DevicesStep({ accountId, devices, onDone }: { accountId: string; devices: OwnDeviceReview[]; onDone(): void }) {
   const { messages, localeTag } = useI18n();
+  const password = useRootPassword(accountId);
   const text = messages.devices.restore;
   const confirm = useConfirm();
   const projectionDevices = useCanonicalStore((state) =>
@@ -486,7 +521,12 @@ function DevicesStep({ devices, onDone }: { devices: OwnDeviceReview[]; onDone()
     if (targets.length === 0) return;
     setBusy(true);
     try {
-      const result = await removeDevices(targets.map(({ deviceId, deviceGeneration }) => ({ deviceId, deviceGeneration })));
+      const secret = await password.request();
+      if (secret === null) return;
+      const result = await removeDevices(
+        targets.map(({ deviceId, deviceGeneration }) => ({ deviceId, deviceGeneration })),
+        secret === "" ? undefined : secret,
+      );
       if (result.snapshot !== null) canonicalStore.getState().acceptSnapshot(result.snapshot);
       if (result.removed > 0) toast.show({ tone: "positive", title: text.removed(result.removed), dedupeKey: "restore-removed" });
       if (result.incomplete) toast.show({ tone: "warning", title: text.removeIncomplete, dedupeKey: "restore-remove-incomplete" });
@@ -517,6 +557,7 @@ function DevicesStep({ devices, onDone }: { devices: OwnDeviceReview[]; onDone()
   }
 
   return (
+    <>
     <HubDialog open onClose={onDone} size="md" title={text.reviewTitle} description={text.reviewLead} closeLabel={messages.common.close}
       contentProps={{ "data-mobile-page": "" }}
       footer={<>
@@ -560,6 +601,8 @@ function DevicesStep({ devices, onDone }: { devices: OwnDeviceReview[]; onDone()
         })}
       </ul>
     </HubDialog>
+    {password.prompt}
+    </>
   );
 }
 

@@ -121,11 +121,15 @@ impl DesktopState {
     pub async fn enable_device_admin(
         &self,
         words: String,
+        root_password: Option<String>,
     ) -> Result<AppSnapshot, DesktopStateError> {
         if words.len() > MAX_SEED_INPUT_BYTES {
             return Err(DesktopStateError::SeedInputTooLong);
         }
         let words = Zeroizing::new(words);
+        let root_password = root_password
+            .map(super::app_lock::app_password_input)
+            .transpose()?;
         // Binding captured under a short `self.operations` acquisition, released
         // before the root import - a platform prompt on Linux/macOS that can
         // block indefinitely - runs with no lock held. See
@@ -136,7 +140,11 @@ impl DesktopState {
             .await?;
         match self
             .app
-            .import_local_root_platform_user(words.as_str())
+            .import_local_root_platform_user(
+                words.as_str(),
+                root_password.as_ref(),
+                super::now_ms()?,
+            )
             .await
         {
             Ok(()) | Err(LocalRootImportError::RootAlreadyAvailable) => {}
@@ -150,6 +158,14 @@ impl DesktopState {
                 return Err(
                     map_platform_vault_error(error).unwrap_or(DesktopStateError::DeviceAdminImport)
                 );
+            }
+            Err(LocalRootImportError::AppPasswordRequired) => {
+                return Err(DesktopStateError::AppLock(
+                    super::AppLockErrorKind::CurrentRequired,
+                ));
+            }
+            Err(LocalRootImportError::AppPassword(error)) => {
+                return Err(super::app_lock::map_app_password_error(error));
             }
             Err(_) => return Err(DesktopStateError::DeviceAdminImport),
         }
@@ -177,6 +193,7 @@ impl DesktopState {
         &self,
         device_id: String,
         device_generation: u32,
+        root_password: Option<String>,
     ) -> Result<DeviceRevokeResponse, DesktopStateError> {
         let device_id = parse_device_id(&device_id)?;
         if self.shutting_down.load(Ordering::Acquire) {
@@ -195,11 +212,18 @@ impl DesktopState {
                 .prepare_revoke(device_id, device_generation)
                 .map_err(map_prepare_error)?
         };
-        let root = self
-            .app
-            .unlock_local_root_platform_user()
-            .await
-            .map_err(map_root_unlock_error)?;
+        let root = match root_password
+            .map(super::app_lock::app_password_input)
+            .transpose()?
+        {
+            Some(password) => {
+                self.app
+                    .unlock_local_root_with_password(password, super::now_ms()?)
+                    .await
+            }
+            None => self.app.unlock_local_root_platform_user().await,
+        }
+        .map_err(map_root_unlock_error)?;
 
         let (report, mutation_revision) = {
             let _operation = self.operations.write().await;
@@ -270,6 +294,7 @@ impl DesktopState {
     pub async fn remove_devices(
         &self,
         targets: Vec<(String, u32)>,
+        root_password: Option<String>,
     ) -> Result<(DevicesRemoveResponse, DeviceRemovalFollowUp), DesktopStateError> {
         if targets.is_empty() || targets.len() > hub_core::limits::ACTIVE_DEVICES {
             return Err(DesktopStateError::InvalidDeviceId);
@@ -301,12 +326,20 @@ impl DesktopState {
         let local = context.identity.account_id();
         let resync = self.removal_resync(local, &parsed);
         // The root opens now, while the person acts, on either path: never later in the
-        // background, where a keychain prompt would come out of nowhere.
-        let root = self
-            .app
-            .unlock_local_root_platform_user()
-            .await
-            .map_err(map_root_unlock_error)?;
+        // background, where a keychain prompt would come out of nowhere. A password-sealed
+        // root uses the app password the UI already asked for.
+        let root = match root_password
+            .map(super::app_lock::app_password_input)
+            .transpose()?
+        {
+            Some(password) => {
+                self.app
+                    .unlock_local_root_with_password(password, super::now_ms()?)
+                    .await
+            }
+            None => self.app.unlock_local_root_platform_user().await,
+        }
+        .map_err(map_root_unlock_error)?;
         if resync.is_empty() {
             let (removed, incomplete, revision) =
                 self.commit_device_removals(context, root, &parsed).await?;
@@ -500,7 +533,17 @@ pub(super) fn map_root_unlock_error(error: LocalRootUnlockError) -> DesktopState
         LocalRootUnlockError::Vault(VaultAccessError::Vault(error)) => {
             map_platform_vault_error(error).unwrap_or(DesktopStateError::DeviceAdminUnavailable)
         }
-        _ => DesktopStateError::DeviceAdminUnavailable,
+        LocalRootUnlockError::Vault(VaultAccessError::Store(_)) => {
+            DesktopStateError::DeviceAdminUnavailable
+        }
+        LocalRootUnlockError::AppPasswordRequired => {
+            DesktopStateError::AppLock(super::AppLockErrorKind::CurrentRequired)
+        }
+        LocalRootUnlockError::AppPassword(error) => super::app_lock::map_app_password_error(error),
+        LocalRootUnlockError::RootIdentityMismatch
+        | LocalRootUnlockError::Store(_)
+        | LocalRootUnlockError::Record(_)
+        | LocalRootUnlockError::Activation(_) => DesktopStateError::DeviceAdminUnavailable,
     }
 }
 
