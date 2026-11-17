@@ -515,18 +515,105 @@ pub(crate) fn prepare_webview_before_windows(data_dir: &Path, profile: Option<&P
         tracing::warn!(%error, "a Start fresh WebView profile move did not finish");
     }
     let now = startup_now_ms().unwrap_or_else(hub_core::time::unix_now_ms_saturating);
-    let pending = data_dir.join(FRESH_START_MARKER).is_file()
-        || data_dir.join(RECOVER_DATA_MARKER).is_file()
-        || hub_app::deadhand_wipe_pending(data_dir, now);
-    if pending {
-        if let Err(error) = hub_app::stage_webview_profile(data_dir, profile) {
-            tracing::warn!(%error, "the WebView profile could not be staged before the window opened");
+    let root_wipe =
+        fs::symlink_metadata(data_dir.join(crate::account_host::WHOLE_DEVICE_WIPE_FILE)).is_ok();
+    let pending_slot = slot_with_pending_wipe(data_dir, now);
+    let wipe_pending =
+        hub_app::deadhand_wipe_pending(data_dir, now) || root_wipe || pending_slot.is_some();
+    let fresh_pending =
+        data_dir.join(FRESH_START_MARKER).is_file() || data_dir.join(RECOVER_DATA_MARKER).is_file();
+    if wipe_pending || fresh_pending {
+        // A profile an earlier wipe could not take is deleted now, never moved into a slot
+        // another account will open from.
+        if wipe_pending
+            && let Err(error) = hub_app::retry_pending_webview_profile(data_dir, profile)
+        {
+            tracing::warn!(%error, "the WebView profile a wipe left could not be taken before the window opened");
+        }
+        // A whole-device wipe takes every slot, so the shared profile is staged into one
+        // that goes with it. With no slot to hold it, the root's own whole-device wipe
+        // deletes the staged profile folder there.
+        let target = pending_slot
+            .or_else(|| root_wipe.then(|| any_slot_directory(data_dir)).flatten())
+            .unwrap_or_else(|| data_dir.to_path_buf());
+        match hub_app::stage_webview_profile(&target, profile) {
+            Ok(_) => clear_webview_profile_pending(data_dir),
+            Err(error) => {
+                tracing::warn!(%error, "the WebView profile could not be staged before the window opened");
+                if wipe_pending {
+                    record_webview_profile_pending(data_dir);
+                }
+            }
         }
         return;
     }
     if let Err(error) = hub_app::retry_pending_webview_profile(data_dir, profile) {
         tracing::warn!(%error, "the WebView profile a wipe left could not be taken before the window opened");
     }
+}
+
+/// Records a profile the pre-window step could not stage, so the next start retries it and a
+/// whole-device wipe keeps its root marker until then.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn record_webview_profile_pending(data_dir: &Path) {
+    let path = data_dir.join(hub_app::WEBVIEW_PROFILE_PENDING_FILE);
+    let written = fs::File::create(&path).and_then(|file| file.sync_all());
+    if let Err(error) = written {
+        tracing::warn!(%error, path = %path.display(), "the WebView profile pending marker could not be written");
+    }
+}
+
+/// Clears the profile-only marker once the profile it named is gone.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn clear_webview_profile_pending(data_dir: &Path) {
+    let path = data_dir.join(hub_app::WEBVIEW_PROFILE_PENDING_FILE);
+    match fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => {
+            tracing::warn!(%error, path = %path.display(), "the WebView profile pending marker could not be removed")
+        }
+    }
+}
+
+/// The real slot directories under `data_dir/accounts`, in name order: the ones a start
+/// sweep can wipe.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn account_slot_dirs(data_dir: &Path) -> Vec<PathBuf> {
+    let accounts = data_dir.join(crate::account_slots::ACCOUNTS_DIRECTORY);
+    let Ok(entries) = fs::read_dir(&accounts) else {
+        return Vec::new();
+    };
+    let mut dirs = Vec::new();
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !crate::account_slots::is_slot_id(&name) {
+            continue;
+        }
+        let path = entry.path();
+        if is_real_directory(&path) {
+            dirs.push(path);
+        }
+    }
+    dirs.sort();
+    dirs
+}
+
+/// The first slot a start sweep wipes: a pending wipe marker, or an inactivity wipe that
+/// is due, exactly what `prepare_startup`'s sweep treats as pending.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn slot_with_pending_wipe(data_dir: &Path, now: u64) -> Option<PathBuf> {
+    account_slot_dirs(data_dir)
+        .into_iter()
+        .find(|directory| hub_app::deadhand_wipe_pending(directory, now))
+}
+
+/// A slot directory a whole-device wipe takes, so a staged profile leaves with it.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn any_slot_directory(data_dir: &Path) -> Option<PathBuf> {
+    account_slot_dirs(data_dir).into_iter().next()
 }
 
 /// Moves the WebView profile into the folder a Start fresh moved aside for it: the
@@ -1078,6 +1165,50 @@ mod tests {
         let staged = staged_profiles(&moved);
         assert_eq!(staged.len(), 1);
         assert!(staged[0].join("IndexedDB").is_file());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_profile_a_wipe_cannot_take_is_recorded_and_retried_before_the_next_window() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const FILE_SHARE_READ: u32 = 0x0000_0001;
+        const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("store");
+        let slot = data_dir.join("accounts").join("0001020304050607");
+        fs::create_dir_all(&slot).unwrap();
+        fs::write(slot.join("deadhand.wipe"), b"HUBWIPE1").unwrap();
+        let profile = root.path().join("webview-profile-live");
+        fs::create_dir_all(&profile).unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open({
+                let file = profile.join("IndexedDB");
+                fs::write(&file, b"who").unwrap();
+                file
+            })
+            .unwrap();
+
+        prepare_webview_before_windows(&data_dir, Some(&profile));
+
+        assert!(profile.exists(), "the held profile could not move");
+        assert!(
+            data_dir
+                .join(hub_app::WEBVIEW_PROFILE_PENDING_FILE)
+                .is_file()
+        );
+        drop(held);
+        prepare_webview_before_windows(&data_dir, Some(&profile));
+        assert!(!profile.exists());
+        assert!(
+            !data_dir
+                .join(hub_app::WEBVIEW_PROFILE_PENDING_FILE)
+                .exists()
+        );
     }
 
     #[test]
