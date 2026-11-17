@@ -165,6 +165,8 @@ struct Fixture {
     root: RootSigningKey,
     /// `grow` imports cards without a device route, so no route expires.
     unrouted: bool,
+    /// Build past the growth-rate gate with real records (the 3,000-friend measurement).
+    fixture_growth: bool,
 }
 impl Fixture {
     fn new() -> Self {
@@ -212,6 +214,7 @@ impl Fixture {
             peers: vec![],
             root,
             unrouted: false,
+            fixture_growth: false,
         }
     }
 
@@ -297,39 +300,56 @@ impl Fixture {
                 .unwrap();
             let mut reductions = vec![own];
             reductions.sort_by_key(|reduction| reduction.selector());
-            self.app
-                .store()
-                .relationships()
-                .commit_synced_document(
-                    &descriptor,
-                    None,
-                    &hub_store::PeerCommitAuthority::new(
-                        authority
-                            .manifest()
-                            .id_body
-                            .governance_heads
-                            .as_slice()
-                            .to_vec(),
-                    )
-                    .unwrap(),
-                    expected_peer.as_ref(),
-                    None,
-                    &usage,
-                    &mut document,
-                    &reductions,
-                    &hub_store::PeerSyncStateUpdate {
-                        key: hub_store::PeerSyncKey::new(
-                            local,
-                            descriptor.document_id,
-                            peer.device.device_id(),
-                            1,
-                        )
-                        .unwrap(),
-                        expected_revision: None,
-                        bytes: vec![],
-                    },
+            let relationships = self.app.store().relationships();
+            let peer_update = hub_store::PeerSyncStateUpdate {
+                key: hub_store::PeerSyncKey::new(
+                    local,
+                    descriptor.document_id,
+                    peer.device.device_id(),
+                    1,
                 )
-                .unwrap();
+                .unwrap(),
+                expected_revision: None,
+                bytes: vec![],
+            };
+            let authority = hub_store::PeerCommitAuthority::new(
+                authority
+                    .manifest()
+                    .id_body
+                    .governance_heads
+                    .as_slice()
+                    .to_vec(),
+            )
+            .unwrap();
+            if self.fixture_growth {
+                relationships
+                    .commit_synced_document_for_fixture(
+                        &descriptor,
+                        None,
+                        &authority,
+                        expected_peer.as_ref(),
+                        None,
+                        &usage,
+                        &mut document,
+                        &reductions,
+                        &peer_update,
+                    )
+                    .unwrap();
+            } else {
+                relationships
+                    .commit_synced_document(
+                        &descriptor,
+                        None,
+                        &authority,
+                        expected_peer.as_ref(),
+                        None,
+                        &usage,
+                        &mut document,
+                        &reductions,
+                        &peer_update,
+                    )
+                    .unwrap();
+            }
             self.peers.push(peer);
         }
         let checkpoint = self.app.rebuild_account_view(local).unwrap();
@@ -1589,3 +1609,6 @@ fn a_failed_peer_is_deferred_by_its_own_backoff() {
 
 #[path = "route_reconcile_tests/backup_budget.rs"]
 mod backup_budget;
+
+#[path = "route_reconcile_tests/account_view_measurement.rs"]
+mod account_view_measurement;
