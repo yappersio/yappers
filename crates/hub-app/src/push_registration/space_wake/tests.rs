@@ -69,7 +69,11 @@ fn state() -> SpaceWakeMemberRecord {
 }
 
 /// The test's stand-in for the secret-keyed id: deterministic and device-blind.
-fn grant_id_for(store: StoreId, allocation: AllocationId, endpoint: IrohEndpointId) -> GrantId {
+fn grant_id_for(
+    store: StoreId,
+    allocation: AllocationId,
+    endpoint: IrohEndpointId,
+) -> Option<GrantId> {
     let tag = blake3::derive_key(
         "hub.test-space-wake-grant-id.v1",
         &[
@@ -79,7 +83,7 @@ fn grant_id_for(store: StoreId, allocation: AllocationId, endpoint: IrohEndpoint
         ]
         .concat(),
     );
-    hub_core::mailbox::allocation_binding::grant_id(allocation, &tag).unwrap()
+    hub_core::mailbox::allocation_binding::grant_id(allocation, &tag).ok()
 }
 
 fn input<'a>(
@@ -94,6 +98,7 @@ fn input<'a>(
         mailboxes,
         settings: settings.clone(),
         wakers,
+        lost_standing: &[],
         grant_id: &grant_id_for,
         now_ms,
     }
@@ -187,11 +192,31 @@ fn the_first_plan_uses_two_mirrors_first_and_names_both_mailboxes() {
                 .unwrap();
             assert_eq!(
                 store.grant_id,
-                grant_id_for(mailbox.store, mailbox.allocation, endpoint)
+                grant_id_for(mailbox.store, mailbox.allocation, endpoint).unwrap()
             );
             assert_eq!(store.slot, mailbox.slot);
         }
     }
+}
+
+/// Item 2: the member side and the waker election use one order, mirror
+/// first and then the device id (never the endpoint).
+#[test]
+fn three_wakers_rank_by_mirror_then_device_id_not_endpoint() {
+    let mailboxes = [mailbox(1, 21)];
+    let mut first = waker(1, true);
+    first.device = DeviceId::from_bytes([60; 32]);
+    let mut second = waker(2, true);
+    second.device = DeviceId::from_bytes([20; 32]);
+    let mut third = waker(3, true);
+    third.device = DeviceId::from_bytes([40; 32]);
+    let wakers = [first, second, third];
+    let plan = plan(&state(), &input(&mailboxes, &wakers, &settings(false), NOW));
+    let selected: Vec<u8> = registrations(&plan)
+        .into_iter()
+        .map(|(endpoint, _)| endpoint.into_bytes()[0])
+        .collect();
+    assert_eq!(selected, [2, 3]);
 }
 
 #[test]
@@ -236,25 +261,65 @@ fn seven_days_renews_the_same_grant_at_the_same_id() {
     assert!(six_days.actions.is_empty());
 }
 
+/// S1: the first tick after an app start has an empty presence book; it
+/// writes no grant decision to the ledger.
 #[test]
-fn a_waker_that_leaves_is_revoked_and_cleared() {
+fn an_empty_presence_book_on_startup_writes_nothing_to_the_ledger() {
     let mailboxes = [mailbox(1, 21), mailbox(2, 22)];
     let all = [waker(2, true), waker(3, true)];
     let settings = settings(false);
     let first = plan(&state(), &input(&mailboxes, &all, &settings, NOW));
-    let still = [waker(2, true)];
-    let later = plan(&first.state, &input(&mailboxes, &still, &settings, NOW + 1));
-    let revoked: Vec<_> = grants(&later)
+    let startup = plan(&first.state, &input(&mailboxes, &[], &settings, NOW + 1));
+    assert!(grants(&startup).is_empty());
+    assert_eq!(startup.state.wakers.len(), 4);
+    assert_eq!(startup.state.level, 0);
+}
+
+/// S1: a waker that merely leaves presence keeps its grant and registration.
+/// Only lost standing revokes at once; seven days of absence (the renewal
+/// window) revokes the rest.
+#[test]
+fn an_offline_waker_keeps_its_grant_until_standing_is_lost_or_seven_days_pass() {
+    let mailboxes = [mailbox(1, 21), mailbox(2, 22)];
+    let all = [waker(2, true), waker(3, true)];
+    let settings = settings(false);
+    let first = plan(&state(), &input(&mailboxes, &all, &settings, NOW));
+
+    let offline = plan(&first.state, &input(&mailboxes, &[], &settings, NOW + 1));
+    assert!(grants(&offline).is_empty());
+    assert!(registrations(&offline).is_empty());
+    assert_eq!(offline.state.wakers.len(), 4);
+    assert_eq!(offline.state.registrations.len(), 2);
+
+    let lost = [IrohEndpointId::from_bytes([2; 32])];
+    let mut losing = input(&mailboxes, &[], &settings, NOW + 2);
+    losing.lost_standing = &lost;
+    let losing = plan(&first.state, &losing);
+    let revoked: Vec<_> = grants(&losing)
         .into_iter()
         .filter(|(_, _, active, _)| !*active)
         .collect();
     assert_eq!(revoked.len(), 2);
-    let cleared = registrations(&later);
+    assert!(
+        revoked
+            .iter()
+            .all(|(_, endpoint, _, _)| endpoint.as_bytes()[0] == 2)
+    );
+    let cleared = registrations(&losing);
     assert_eq!(cleared.len(), 1);
-    assert_eq!(cleared[0].0.into_bytes()[0], 3);
+    assert_eq!(cleared[0].0.into_bytes()[0], 2);
     assert!(cleared[0].1.is_clear());
-    assert_eq!(later.state.wakers.len(), 2);
-    assert_eq!(later.state.registrations.len(), 1);
+    assert_eq!(losing.state.wakers.len(), 2);
+    assert_eq!(losing.state.registrations.len(), 1);
+
+    let gone = plan(
+        &first.state,
+        &input(&mailboxes, &[], &settings, NOW + SPACE_WAKE_REFRESH_MS + 1),
+    );
+    assert_eq!(grants(&gone).len(), 4);
+    assert!(grants(&gone).iter().all(|(_, _, active, _)| !*active));
+    assert_eq!(gone.state.wakers.len(), 0);
+    assert_eq!(gone.state.registrations.len(), 0);
 }
 
 #[test]
@@ -314,6 +379,40 @@ fn adding_or_removing_a_mailbox_re_registers_the_same_waker() {
     assert!(grants(&removed).is_empty());
     assert_eq!(registrations(&removed).len(), 1);
     assert_eq!(registrations(&removed)[0].1.stores.len(), 1);
+}
+
+/// Item 11: the same allocation with a moved mailbox endpoint or relay hint
+/// re-registers the waker; it is not mistaken for an unchanged route.
+#[test]
+fn a_moved_mailbox_endpoint_or_relay_re_registers_the_same_waker() {
+    let mailboxes = [mailbox(1, 21)];
+    let all = [waker(2, true)];
+    let settings = settings(false);
+    let first = plan(&state(), &input(&mailboxes, &all, &settings, NOW));
+
+    let mut moved = mailboxes[0].clone();
+    moved.mailbox.endpoint = [99; 32];
+    let endpoint = plan(
+        &first.state,
+        &input(&[moved.clone()], &all, &settings, NOW + 1),
+    );
+    assert!(grants(&endpoint).is_empty());
+    let sent = registrations(&endpoint);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].1.revision, 2);
+    assert_eq!(sent[0].1.stores.as_slice()[0].mailbox.endpoint, [99; 32]);
+
+    let mut relayed = moved;
+    relayed.mailbox.relay_hint =
+        hub_core::bounded::BoundedBytes::new(b"https://relay.example".to_vec()).unwrap();
+    let relay = plan(
+        &endpoint.state,
+        &input(&[relayed], &all, &settings, NOW + 2),
+    );
+    assert!(grants(&relay).is_empty());
+    let sent = registrations(&relay);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].1.revision, 3);
 }
 
 #[test]

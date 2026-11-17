@@ -982,7 +982,6 @@ pub struct ScopedMessageView {
 /// pass chooses registrations.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SpaceWakeMessageFacts {
-    pub created_at_ms: u64,
     pub author: AccountId,
     /// `@person` references, in message order.
     pub member_refs: Vec<AccountId>,
@@ -992,7 +991,6 @@ pub(crate) struct SpaceWakeMessageFacts {
     pub deleted: bool,
     pub held_for_review: bool,
     pub newcomer: bool,
-    pub decodable: bool,
 }
 
 /// The message a reply answers (test round 1, T20): the target's create
@@ -2423,8 +2421,8 @@ impl ScopedRoomUseCases {
 
     /// #170: what a Space waker needs of one message to choose its typed
     /// targets, without the reader's block list or UI references. A message
-    /// that cannot be opened still reports its author and time, so ALL-level
-    /// registrations can be woken; mentions need `decodable`.
+    /// that cannot be opened still reports its author, so ALL-level
+    /// registrations can be woken; mentions need the opened body.
     pub(crate) fn space_wake_message_facts(
         &self,
         device: &DeviceKeyBundle,
@@ -2437,7 +2435,6 @@ impl ScopedRoomUseCases {
         };
         let body = &message.create.unsigned.id_body;
         let mut facts = SpaceWakeMessageFacts {
-            created_at_ms: body.created_at_ms,
             author: body.author_account_id,
             member_refs: Vec::new(),
             role_refs: Vec::new(),
@@ -2445,7 +2442,6 @@ impl ScopedRoomUseCases {
             deleted: message.deleted,
             held_for_review: false,
             newcomer: message.newcomer,
-            decodable: false,
         };
         if facts.deleted {
             return Ok(Some(facts));
@@ -2460,7 +2456,6 @@ impl ScopedRoomUseCases {
                 | MessageBodyRead::KeyPending
                 | MessageBodyRead::Malformed => return Ok(Some(facts)),
             };
-        facts.decodable = true;
         facts.member_refs = body
             .payload
             .ext

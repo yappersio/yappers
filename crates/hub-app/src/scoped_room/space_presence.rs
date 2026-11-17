@@ -1866,18 +1866,6 @@ impl ScopedSpacePresence {
         result
     }
 
-    /// Whether this device is the Space's active waker at `now_ms` (#170):
-    /// the first online waker in the order mirrors first, then device id.
-    /// Nothing is recorded; a split view only duplicates a wake downstream.
-    pub(super) fn active_waker(
-        &self,
-        room_id: RoomId,
-        local_device: DeviceId,
-        now_ms: u64,
-    ) -> bool {
-        first_waker_device(self.waker_devices(room_id, now_ms).into_iter()) == Some(local_device)
-    }
-
     /// Every account the book shows online in `room_id` at `now_ms`.
     pub(super) fn online_accounts(&self, room_id: RoomId, now_ms: u64) -> BTreeSet<AccountId> {
         let book = self.state();
@@ -3409,16 +3397,6 @@ fn own_mirror(book: &PresenceBook, room: &RoomBook, now_ms: u64) -> Option<Accou
     } else {
         None
     }
-}
-
-/// The design's first online waker (#170): mirrors before non-mirrors, then
-/// the device id. A split view only duplicates a wake downstream.
-fn first_waker_device(
-    devices: impl Iterator<Item = (AccountId, DeviceId, bool)>,
-) -> Option<DeviceId> {
-    devices
-        .min_by_key(|(_, device, mirror)| (!*mirror, *device))
-        .map(|(_, device, _)| device)
 }
 
 /// This device's own live account, device and mirror hint when it announced
@@ -5502,35 +5480,6 @@ mod tests {
         assert!(presence.note_local_membership(room(), true).is_none());
         assert!(presence.note_local_membership(room(), false).is_some());
         assert!(!presence.holds_state_of(room(), account(1)));
-    }
-}
-
-#[cfg(test)]
-mod waker_order_tests {
-    use super::*;
-
-    #[test]
-    fn a_mirror_is_first_and_then_the_lowest_device_id() {
-        let account = AccountId::from_bytes([1; 32]);
-        let low = DeviceId::from_bytes([1; 32]);
-        let mid = DeviceId::from_bytes([2; 32]);
-        let high = DeviceId::from_bytes([3; 32]);
-        assert_eq!(
-            first_waker_device(
-                [
-                    (account, high, false),
-                    (account, mid, true),
-                    (account, low, false),
-                ]
-                .into_iter()
-            ),
-            Some(mid)
-        );
-        assert_eq!(
-            first_waker_device([(account, high, false), (account, low, false)].into_iter()),
-            Some(low)
-        );
-        assert_eq!(first_waker_device(std::iter::empty()), None);
     }
 }
 

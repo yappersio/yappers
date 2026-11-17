@@ -12,6 +12,33 @@ use hub_store::mailbox::MailboxError;
 use hub_store::mailbox::control::SpaceWakeGrantRequest;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// How far above the sent revision one stale answer may move a member device;
+/// a waker cannot push the room's revision to the registry's ceiling.
+const MAX_STALE_REVISION_JUMP: u32 = 64;
+
+/// The revision to retry a stale registration at: above what was sent, what
+/// this waker row held and the waker's answer, but never more than
+/// [`MAX_STALE_REVISION_JUMP`] above the sent one. `None` when the answer
+/// cannot be a newer revision of what was sent.
+fn stale_revision(sent: u32, current: u32, held: u32) -> Option<u32> {
+    if current <= sent {
+        return None;
+    }
+    let current = current.min(sent.saturating_add(MAX_STALE_REVISION_JUMP));
+    sent.max(held).max(current).checked_add(1)
+}
+
+/// The revision a STORED answer confirms, only when it names exactly the
+/// revision that was sent.
+fn stored_revision(sent: u32, ack: &crate::scoped_room::SpaceWakeAck) -> Option<u32> {
+    match ack {
+        crate::scoped_room::SpaceWakeAck::Stored { revision } if *revision == sent => {
+            Some(*revision)
+        }
+        _ => None,
+    }
+}
+
 /// Every way one member-side Space wake pass can end without storing its plan.
 #[derive(Debug, thiserror::Error)]
 pub enum SpaceWakeRunError {
@@ -73,6 +100,32 @@ impl PushNetwork {
         if state.route == [0; 8] {
             state.route = route;
         }
+        // A grant whose waker is offline stays unless its account lost the
+        // mirror permission or membership. Presence cannot answer that, so it
+        // is read from governance.
+        let online: BTreeSet<_> = wakers.iter().map(|waker| waker.endpoint).collect();
+        let mut lost_standing = Vec::new();
+        for waker in &state.wakers {
+            let endpoint = IrohEndpointId::from_bytes(waker.endpoint);
+            if online.contains(&endpoint) {
+                continue;
+            }
+            let Some(account) = state
+                .registrations
+                .iter()
+                .find(|row| row.endpoint == waker.endpoint)
+                .map(|row| row.account)
+            else {
+                continue;
+            };
+            if !self
+                .app
+                .scoped_rooms()
+                .space_wake_waker_permitted(room_id, account)
+            {
+                lost_standing.push(endpoint);
+            }
+        }
         // The permanent grant id is keyed by the account's mailbox secret. The
         // planner only names wakers and mailboxes; this closure derives the id
         // the ledger will actually hold.
@@ -86,10 +139,23 @@ impl PushNetwork {
             return Err(SpaceWakeRunError::NotReady);
         };
         let secret = hub_crypto::mailbox::MailboxSecret::from_bytes(image.row().mrs.into());
+        let mut grant_ids = BTreeMap::new();
+        for mailbox in &mailboxes {
+            for waker in &wakers {
+                let id = secret
+                    .space_wake_grant_id(
+                        mailbox.store,
+                        mailbox.allocation,
+                        room_id,
+                        waker.endpoint,
+                        device.device_id(),
+                    )
+                    .map_err(|_| SpaceWakeRunError::Grants)?;
+                grant_ids.insert((mailbox.store, mailbox.allocation, waker.endpoint), id);
+            }
+        }
         let grant_id = |store: StoreId, allocation: AllocationId, endpoint: IrohEndpointId| {
-            secret
-                .space_wake_grant_id(store, allocation, room_id, endpoint, device.device_id())
-                .expect("a bounded wake grant id always derives")
+            grant_ids.get(&(store, allocation, endpoint)).copied()
         };
         let plan = super::plan(
             &state,
@@ -99,6 +165,7 @@ impl PushNetwork {
                 mailboxes: &mailboxes,
                 settings,
                 wakers: &wakers,
+                lost_standing: &lost_standing,
                 grant_id: &grant_id,
                 now_ms,
             },
@@ -247,32 +314,44 @@ impl PushNetwork {
                 device,
                 &mut OsEntropy,
             )?;
-            match sessions
+            let ack = sessions
                 .send_space_wake(room_id, endpoint, registration.revision, sealed)
-                .await
-            {
-                Some(crate::scoped_room::SpaceWakeAck::Stored { revision }) => {
-                    registration.revision = revision;
-                    let record = SpaceWakeRegistrationRecord {
-                        endpoint: endpoint.into_bytes(),
-                        account: waker_account,
-                        device: waker_device.into_bytes(),
-                        encryption_key: encryption_key.as_bytes().to_owned(),
-                        revision,
-                        issued_at_ms: registration.issued_at_ms,
+                .await;
+            let Some(ack) = ack else {
+                return Ok(false);
+            };
+            if let Some(revision) = stored_revision(registration.revision, &ack) {
+                let record = SpaceWakeRegistrationRecord {
+                    endpoint: endpoint.into_bytes(),
+                    account: waker_account,
+                    device: waker_device.into_bytes(),
+                    encryption_key: encryption_key.as_bytes().to_owned(),
+                    revision,
+                    issued_at_ms: registration.issued_at_ms,
+                };
+                next.revision = next.revision.max(revision);
+                upsert_registration(&mut next.registrations, record);
+                return Ok(true);
+            }
+            match ack {
+                // An answer naming another revision is not an
+                // acknowledgement of what was sent; retry above it.
+                crate::scoped_room::SpaceWakeAck::Stored { .. }
+                | crate::scoped_room::SpaceWakeAck::Refused => {}
+                crate::scoped_room::SpaceWakeAck::Stale { current } => {
+                    let held = next
+                        .registrations
+                        .iter()
+                        .find(|row| row.endpoint == endpoint.into_bytes())
+                        .map_or(0, |row| row.revision);
+                    let Some(revision) = stale_revision(registration.revision, current, held)
+                    else {
+                        return Ok(false);
                     };
                     next.revision = next.revision.max(revision);
-                    upsert_registration(&mut next.registrations, record);
-                    return Ok(true);
-                }
-                Some(crate::scoped_room::SpaceWakeAck::Stale { current }) => {
-                    let revision = next.revision.max(current).saturating_add(1);
-                    next.revision = revision;
                     registration.revision = revision;
                     registration.issued_at_ms = crate::push_registration::transport::wall_ms();
                 }
-                Some(crate::scoped_room::SpaceWakeAck::Refused) => {}
-                None => return Ok(false),
             }
         }
         Ok(false)
@@ -379,4 +458,39 @@ fn grant_requests(
         }
     }
     Ok(grants)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// S7: a huge `current` moves the retry only [`MAX_STALE_REVISION_JUMP`]
+    /// above what was sent, never to the registry's ceiling.
+    #[test]
+    fn a_stale_answer_is_bounded_and_a_non_newer_one_is_refused() {
+        assert_eq!(stale_revision(5, u32::MAX, 0), Some(5 + 64 + 1));
+        assert_eq!(stale_revision(5, 6, 0), Some(7));
+        assert_eq!(stale_revision(5, 7, 9), Some(10));
+        assert_eq!(stale_revision(5, 5, 0), None);
+        assert_eq!(stale_revision(u32::MAX, u32::MAX, 0), None);
+    }
+
+    /// S6: only a STORED answer at the sent revision counts as delivered.
+    #[test]
+    fn a_stored_answer_must_name_the_revision_that_was_sent() {
+        use crate::scoped_room::SpaceWakeAck;
+        assert_eq!(
+            stored_revision(7, &SpaceWakeAck::Stored { revision: 7 }),
+            Some(7)
+        );
+        assert_eq!(
+            stored_revision(7, &SpaceWakeAck::Stored { revision: 8 }),
+            None
+        );
+        assert_eq!(
+            stored_revision(7, &SpaceWakeAck::Stale { current: 8 }),
+            None
+        );
+        assert_eq!(stored_revision(7, &SpaceWakeAck::Refused), None);
+    }
 }

@@ -303,6 +303,32 @@ impl Store {
         let mut woken = 0_usize;
         let mut limited = false;
         for (grant, allocation, slot) in targets {
+            // Check the slot before either counter: a dormant slot, a slot
+            // this allocation does not hold, or one malformed registration
+            // skips this entry and spends nothing. A malformed row must never
+            // end the frame other members still depend on.
+            let active = match slots.get(&allocation) {
+                Some(Some(active)) => active,
+                Some(None) => continue,
+                None => {
+                    let active = match self.active_slots(tx, allocation) {
+                        Ok(active) => Some(active),
+                        Err(error) if !error.is_storage_failure() => None,
+                        Err(error) => return Err(error),
+                    };
+                    let cached = slots.entry(allocation).or_insert(active);
+                    let Some(active) = cached.as_ref() else {
+                        continue;
+                    };
+                    active
+                }
+            };
+            let Some((_, row)) = active.iter().find(|(id, _)| *id == slot) else {
+                continue;
+            };
+            if row.state == SlotState::DORMANT || !matches!(registration_known(row), Ok(true)) {
+                continue;
+            }
             // M7: this grant's own hourly budget goes first, so one waker at
             // its limit cannot spend the allocation budget of every other
             // waker. Both counters are taken per entry.
@@ -334,28 +360,6 @@ impl Store {
                 0,
             )? {
                 limited = true;
-                continue;
-            }
-            let active = match slots.get(&allocation) {
-                Some(Some(active)) => active,
-                Some(None) => continue,
-                None => {
-                    let active = match self.active_slots(tx, allocation) {
-                        Ok(active) => Some(active),
-                        Err(error) if !error.is_storage_failure() => None,
-                        Err(error) => return Err(error),
-                    };
-                    let cached = slots.entry(allocation).or_insert(active);
-                    let Some(active) = cached.as_ref() else {
-                        continue;
-                    };
-                    active
-                }
-            };
-            let Some((_, row)) = active.iter().find(|(id, _)| *id == slot) else {
-                continue;
-            };
-            if row.state == SlotState::DORMANT || !registration_known(row)? {
                 continue;
             }
             dirty(tx, allocation, slot, Wake::MESSAGE, now)?;

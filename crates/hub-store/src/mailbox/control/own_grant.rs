@@ -387,6 +387,30 @@ impl MailboxRepository<'_> {
             changed: true,
         })
     }
+
+    /// Drops a revoked WAKE decision after `store` acknowledged it at or above
+    /// `revision` (S12). Until this call the ledger row is what the grant
+    /// replay carries; afterwards the store's own row is gone too.
+    pub fn retire_space_wake_grant(
+        &self,
+        account: AccountId,
+        store: StoreId,
+        id: hub_core::mailbox::ids::GrantId,
+        revision: u32,
+    ) -> MailboxResult<bool> {
+        let _guard = self
+            .store
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let database = self.store.database();
+        let tx = crate::durable_write(&database)?;
+        let retired = owner::retire_space_wake_grant(&tx, account, store, id, revision)?;
+        if retired {
+            tx.commit()?;
+        }
+        Ok(retired)
+    }
 }
 
 #[cfg(test)]

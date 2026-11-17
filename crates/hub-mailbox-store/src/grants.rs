@@ -183,7 +183,12 @@ impl Store {
                         .checked_sub(grant_charge(old)?)
                         .ok_or(StoreError::Integrity)?;
                 }
-                if !hub_core::mailbox::grants::retained_in_ledger(bytes)? {
+                // A revoked WAKE grant retires from the store table once it is
+                // applied: the member's ledger keeps it only until this
+                // acknowledgement, then drops it too (S12).
+                let revoked_wake =
+                    update.kind == GrantKind::WAKE && policy.is_some_and(|(_, active)| !active);
+                if revoked_wake || !hub_core::mailbox::grants::retained_in_ledger(bytes)? {
                     if old.is_some() {
                         removals.push((
                             key,

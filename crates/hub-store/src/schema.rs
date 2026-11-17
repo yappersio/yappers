@@ -55,6 +55,10 @@ pub(crate) const SPACE_WAKE_ROUTES: TableDefinition<&[u8], &[u8]> =
 // account and device (`space_wake`).
 pub(crate) const SPACE_WAKE_REGISTRATIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("space_wake_registrations");
+// #170: how many registration rows each room holds, so the waker's room list
+// and the per-room cap never scan the registration table.
+pub(crate) const SPACE_WAKE_REGISTRATION_COUNTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("space_wake_registration_counts");
 // Plan slice S47b (ADR 0039): each member account's newest verified room
 // member profile card, by room and account (schema 71).
 pub(crate) const ROOM_SCOPED_MEMBER_PROFILES: TableDefinition<&[u8], &[u8]> =

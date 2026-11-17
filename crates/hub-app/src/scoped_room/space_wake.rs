@@ -5,6 +5,7 @@
 
 use super::{ScopedRoomUseCases, governance};
 use crate::push_registration::{SpaceWakeMailbox, SpaceWakeSettings, SpaceWakeWaker};
+use crate::space_waker::RoomRegistrationIndex;
 use hub_core::{
     ids::{AccountId, DeviceId, RoomChannelId, RoomId},
     mailbox::ids::StoreId,
@@ -61,10 +62,20 @@ impl ScopedRoomUseCases {
         device: DeviceId,
         now_ms: u64,
     ) -> bool {
-        self.app
-            .scoped_room_runtime
-            .space_presence()
-            .active_waker(room_id, device, now_ms)
+        self.space_wake_standing_wakers(room_id, now_ms)
+            .first()
+            .is_some_and(|waker| waker.device == device)
+    }
+
+    /// #170: whether `account` still holds the standing a waker needs: a
+    /// current member whose role mask passes `grants_mirror`.
+    pub(crate) fn space_wake_waker_permitted(&self, room_id: RoomId, account: AccountId) -> bool {
+        governance::state(&self.app, room_id).is_ok_and(|state| {
+            state.is_member(account)
+                && state
+                    .permission_of(account)
+                    .is_some_and(RoomPermissions::grants_mirror)
+        })
     }
 
     /// #170: the accounts the Space's presence book shows online now.
@@ -84,40 +95,54 @@ impl ScopedRoomUseCases {
         super::space_presence::waker_changed(&self.app, room_id, waker);
     }
 
+    /// #170: indexes one room's registrations once, with the roles their
+    /// accounts hold, so a message only looks up its own targets.
+    pub(crate) fn space_wake_registration_index(
+        &self,
+        room_id: RoomId,
+        rows: Vec<SpaceWakeWakerRegistration>,
+    ) -> RoomRegistrationIndex {
+        let state = governance::state(&self.app, room_id).ok();
+        RoomRegistrationIndex::build(rows, |account| {
+            state
+                .as_ref()
+                .map(|state| state.member_roles(account))
+                .unwrap_or_default()
+        })
+    }
+
     /// #170: the member accounts one message should wake, and why. A
     /// registration is considered only if its account still reads the
     /// channel, has not muted it, is not the author and is not seen online.
-    /// The member's own device list is the caller's business.
+    /// Only the mention refs, the reply author, the role holders and the
+    /// channel's ALL set are looked up. The member's own device list is the
+    /// caller's business.
     pub(crate) fn space_wake_targets(
         &self,
         room_id: RoomId,
         channel_id: RoomChannelId,
         facts: &SpaceWakeMessageFacts,
-        registrations: &[SpaceWakeWakerRegistration],
+        index: &RoomRegistrationIndex,
         online: &BTreeSet<AccountId>,
+        now_ms: u64,
     ) -> Vec<(AccountId, SpaceWakeTargetClass)> {
         let Ok(state) = governance::state(&self.app, room_id) else {
             return Vec::new();
         };
         let readers = state.channel_readers(channel_id);
+        let mut candidates: BTreeSet<AccountId> = facts.member_refs.iter().copied().collect();
+        candidates.extend(facts.reply_author);
+        for role in &facts.role_refs {
+            candidates.extend(index.role_accounts(*role).iter().copied());
+        }
+        candidates.extend(index.all_accounts(channel_id));
         let mut targets: BTreeMap<AccountId, SpaceWakeTargetClass> = BTreeMap::new();
-        for row in registrations {
-            let account = row.account;
-            let registration = &row.registration;
+        for account in candidates {
             if account == facts.author
                 || online.contains(&account)
                 || !readers.contains(&account)
                 || !state.is_member(account)
             {
-                continue;
-            }
-            let choice = registration
-                .channels
-                .as_slice()
-                .iter()
-                .find(|choice| choice.channel == channel_id)
-                .map(|choice| choice.state);
-            if choice == Some(SpaceWakeChannelState::MUTED) {
                 continue;
             }
             let direct = facts.member_refs.contains(&account)
@@ -126,23 +151,33 @@ impl ScopedRoomUseCases {
                     .role_refs
                     .iter()
                     .any(|role| state.member_roles(account).contains(role));
-            let all = choice == Some(SpaceWakeChannelState::ALL)
-                || (choice.is_none() && registration.level == SpaceWakeLevel::ALL);
-            let class = if direct {
-                SpaceWakeTargetClass::Mention
-            } else if all {
-                SpaceWakeTargetClass::All
-            } else {
-                continue;
-            };
-            targets
-                .entry(account)
-                .and_modify(|held| {
-                    if class == SpaceWakeTargetClass::Mention {
-                        *held = class;
-                    }
-                })
-                .or_insert(class);
+            let mut class: Option<SpaceWakeTargetClass> = None;
+            for row in index.rows_for(account) {
+                let registration = &row.registration;
+                if registration.not_after_ms <= now_ms {
+                    continue;
+                }
+                let choice = registration
+                    .channels
+                    .as_slice()
+                    .iter()
+                    .find(|choice| choice.channel == channel_id)
+                    .map(|choice| choice.state)
+                    .filter(|state| state.is_known());
+                if choice == Some(SpaceWakeChannelState::MUTED) {
+                    continue;
+                }
+                let all = choice == Some(SpaceWakeChannelState::ALL)
+                    || (choice.is_none() && registration.level == SpaceWakeLevel::ALL);
+                if direct {
+                    class = Some(SpaceWakeTargetClass::Mention);
+                } else if all {
+                    class = Some(SpaceWakeTargetClass::All);
+                }
+            }
+            if let Some(class) = class {
+                targets.insert(account, class);
+            }
         }
         targets.into_iter().collect()
     }
@@ -248,11 +283,16 @@ impl ScopedRoomUseCases {
             store.set_space_wake_registration(room_id, peer_account, peer_device.0, &registration)
         };
         match accepted {
-            Ok(current) => SpaceWakeRegisterAnswer {
-                revision: registration.revision,
-                current,
-                state: SpaceWakeRegisteredState::STORED,
-            },
+            Ok(current) => {
+                self.app
+                    .sibling_wake
+                    .space_wake_registrations_changed(room_id);
+                SpaceWakeRegisterAnswer {
+                    revision: registration.revision,
+                    current,
+                    state: SpaceWakeRegisteredState::STORED,
+                }
+            }
             Err(_) => refused,
         }
     }
@@ -372,12 +412,23 @@ impl ScopedRoomUseCases {
         mailboxes
     }
 
-    /// The online devices that announced a waker hint and whose account may wake.
+    /// The online devices that announced a waker hint and whose account may
+    /// wake, in the one shared waker order.
     pub(crate) fn space_wake_wakers(&self, room_id: RoomId, now_ms: u64) -> Vec<SpaceWakeWaker> {
-        let Ok(state) = governance::state(&self.app, room_id) else {
+        let Some((local_device, _)) = self.space_wake_local() else {
             return Vec::new();
         };
-        let Some((local_device, _)) = self.space_wake_local() else {
+        self.space_wake_standing_wakers(room_id, now_ms)
+            .into_iter()
+            .filter(|waker| waker.device != local_device.device_id())
+            .collect()
+    }
+
+    /// Every online device with a waker hint whose account passes
+    /// `grants_mirror` and whose manifest names that device, this one
+    /// included. A raw presence hint from a plain member is ignored here.
+    fn space_wake_standing_wakers(&self, room_id: RoomId, now_ms: u64) -> Vec<SpaceWakeWaker> {
+        let Ok(state) = governance::state(&self.app, room_id) else {
             return Vec::new();
         };
         let mut wakers = Vec::new();
@@ -387,10 +438,9 @@ impl ScopedRoomUseCases {
             .space_presence()
             .waker_devices(room_id, now_ms)
         {
-            if device == local_device.device_id()
-                || !state
-                    .permission_of(account)
-                    .is_some_and(RoomPermissions::grants_mirror)
+            if !state
+                .permission_of(account)
+                .is_some_and(RoomPermissions::grants_mirror)
             {
                 continue;
             }
@@ -415,6 +465,8 @@ impl ScopedRoomUseCases {
                 mirror,
             });
         }
+        wakers
+            .sort_by_key(|waker| hub_core::space_wake::waker_order_key(waker.device, waker.mirror));
         wakers
     }
 }

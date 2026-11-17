@@ -416,6 +416,53 @@ fn a_wake_grant_keeps_its_ledger_revision_across_revoke_and_a_lost_reply() {
     assert_eq!(repeated.update.as_bytes(), revoked.update.as_bytes());
 }
 
+/// S12: once the store acknowledged the revoke, the local revoked WAKE row
+/// retires; the active row before it is untouched, and a second call is a
+/// no-op.
+#[test]
+fn an_acknowledged_revoked_wake_row_retires() {
+    let f = fixture();
+    let account = f.local.account();
+    let store = Fixture::stores()[0];
+    let now = 1_800_000_000_000;
+    let prepare = |request: SpaceWakeGrantRequest| {
+        f.store
+            .mailbox()
+            .prepare_space_wake_grant(&f.local.device, account, &request)
+            .unwrap()
+    };
+    let active = prepare(wake_request(true, now + 30 * 86_400_000, now));
+    let id = wake_grant(&active).id;
+    let revoked = prepare(wake_request(false, now + 30 * 86_400_000, now));
+    assert_eq!(revoked.revision, 2);
+    assert!(
+        f.store
+            .mailbox()
+            .own_grant_decision(account, store, GrantKind::WAKE, id)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        f.store
+            .mailbox()
+            .retire_space_wake_grant(account, store, id, 2)
+            .unwrap()
+    );
+    assert!(
+        f.store
+            .mailbox()
+            .own_grant_decision(account, store, GrantKind::WAKE, id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !f.store
+            .mailbox()
+            .retire_space_wake_grant(account, store, id, 2)
+            .unwrap()
+    );
+}
+
 /// M3/M4: the tag is keyed by the account secret and names the member device,
 /// so two phones of one account never share a grant id.
 #[test]

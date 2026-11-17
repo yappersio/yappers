@@ -14,7 +14,7 @@ use hub_core::{
     space_wake::{
         SPACE_WAKE_CHANNELS, SPACE_WAKE_STORES, SpaceWakeChannel, SpaceWakeChannelState,
         SpaceWakeLevel, SpaceWakeMailboxRoute, SpaceWakeRegistration, SpaceWakeRegistrationExt,
-        SpaceWakeStore,
+        SpaceWakeStore, waker_order_key,
     },
     wire::X25519PublicKey,
 };
@@ -22,6 +22,7 @@ use hub_store::{
     SpaceWakeChannelChoice, SpaceWakeMemberRecord, SpaceWakeRegistrationRecord,
     SpaceWakeWakerRecord,
 };
+use std::collections::BTreeSet;
 
 /// A WAKE grant's absolute lifetime.
 pub const SPACE_WAKE_GRANT_LIFETIME_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
@@ -68,9 +69,13 @@ pub struct SpaceWakeInput<'a> {
     pub mailboxes: &'a [SpaceWakeMailbox],
     pub settings: SpaceWakeSettings,
     pub wakers: &'a [SpaceWakeWaker],
-    /// The account's secret-keyed grant id for (store, allocation, waker). The
-    /// planner never sees the mailbox secret; the caller derives the id.
-    pub grant_id: &'a dyn Fn(StoreId, AllocationId, IrohEndpointId) -> GrantId,
+    /// Existing wakers whose account lost `grants_mirror` or membership: they
+    /// are revoked even while offline. Others stay through short absences.
+    pub lost_standing: &'a [IrohEndpointId],
+    /// The account's secret-keyed grant id for (store, allocation, waker), or
+    /// `None` when the caller could not derive it. The planner never sees the
+    /// mailbox secret.
+    pub grant_id: &'a dyn Fn(StoreId, AllocationId, IrohEndpointId) -> Option<GrantId>,
     pub now_ms: u64,
 }
 
@@ -115,6 +120,19 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
         };
     }
 
+    // Every id this plan can ask for must derive before any decision is
+    // composed; a secret that cannot name one leaves the stored state alone.
+    if input.mailboxes.iter().any(|mailbox| {
+        input.wakers.iter().any(|waker| {
+            (input.grant_id)(mailbox.store, mailbox.allocation, waker.endpoint).is_none()
+        })
+    }) {
+        return SpaceWakePlan {
+            state: next,
+            actions,
+        };
+    }
+
     let settings = normalized_settings(&input.settings);
     let selected = if input.membership && settings.enabled {
         choose_wakers(input.wakers)
@@ -133,35 +151,60 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
     let selected_endpoints: Vec<IrohEndpointId> =
         selected.iter().map(|waker| waker.endpoint).collect();
 
-    // Retire every grant for a waker this plan no longer uses. A mailbox this
-    // device no longer configures is unreachable: its grant goes with it, no
-    // publish is possible or needed.
+    // Judge every grant this plan does not use now. A mailbox this device no
+    // longer configures is unreachable: its grant goes with it, no publish is
+    // possible or needed. A waker that lost its standing is revoked at once;
+    // one that is merely offline keeps its grant through the seven-day renewal
+    // window, so an app start with an empty presence book writes nothing to
+    // the ledger (S1).
+    let keep_absent = input.membership && settings.enabled;
+    let mut retained_endpoints: BTreeSet<IrohEndpointId> =
+        selected_endpoints.iter().copied().collect();
     for waker in state.wakers.iter() {
         let endpoint = IrohEndpointId::from_bytes(waker.endpoint);
-        if !selected_pairs.contains(&(endpoint, waker.allocation)) {
-            if input
-                .mailboxes
-                .iter()
-                .any(|mailbox| mailbox.allocation == waker.allocation)
-            {
-                actions.push(SpaceWakeAction::Grant {
-                    allocation: waker.allocation,
-                    endpoint,
-                    active: false,
-                    not_after_ms: waker.not_after_ms,
-                });
-            }
+        if selected_pairs.contains(&(endpoint, waker.allocation)) {
+            continue;
+        }
+        let configured = input
+            .mailboxes
+            .iter()
+            .any(|mailbox| mailbox.allocation == waker.allocation);
+        if !configured {
             next.wakers.retain(|row| {
                 !(row.endpoint == waker.endpoint && row.allocation == waker.allocation)
             });
+            continue;
+        }
+        let absent_too_long = waker.last_seen_ms != 0
+            && input.now_ms.saturating_sub(waker.last_seen_ms) >= SPACE_WAKE_REFRESH_MS;
+        if !keep_absent || input.lost_standing.contains(&endpoint) || absent_too_long {
+            actions.push(SpaceWakeAction::Grant {
+                allocation: waker.allocation,
+                endpoint,
+                active: false,
+                not_after_ms: waker.not_after_ms,
+            });
+            next.wakers.retain(|row| {
+                !(row.endpoint == waker.endpoint && row.allocation == waker.allocation)
+            });
+        } else {
+            retained_endpoints.insert(endpoint);
+            if waker.last_seen_ms == 0
+                && let Some(row) = next.wakers.iter_mut().find(|row| {
+                    row.endpoint == waker.endpoint && row.allocation == waker.allocation
+                })
+            {
+                row.last_seen_ms = input.now_ms;
+            }
         }
     }
 
     // Clear every registration of a waker this plan no longer uses, and every
-    // one when waking is off or membership ended.
+    // one when waking is off or membership ended. A kept-but-offline waker
+    // keeps its registration too.
     for registration in state.registrations.iter() {
         let endpoint = IrohEndpointId::from_bytes(registration.endpoint);
-        if !selected_endpoints.contains(&endpoint) {
+        if !retained_endpoints.contains(&endpoint) {
             let revision = next.revision.saturating_add(1);
             actions.push(SpaceWakeAction::Register {
                 endpoint,
@@ -189,7 +232,10 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
         let mut refreshed = false;
         let mut earliest_expiry = u64::MAX;
         for mailbox in input.mailboxes {
-            let id = (input.grant_id)(mailbox.store, mailbox.allocation, waker.endpoint);
+            let Some(id) = (input.grant_id)(mailbox.store, mailbox.allocation, waker.endpoint)
+            else {
+                continue;
+            };
             let existing = state.wakers.iter().find(|row| {
                 row.endpoint == waker.endpoint.into_bytes() && row.allocation == mailbox.allocation
             });
@@ -215,29 +261,52 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
                         allocation: mailbox.allocation,
                         grant_id: id,
                         not_after_ms: not_after,
+                        mailbox_endpoint: mailbox.mailbox.endpoint,
+                        relay_hint: mailbox.mailbox.relay_hint.as_slice().to_vec(),
+                        last_seen_ms: input.now_ms,
                     },
                 );
                 refreshed = true;
                 earliest_expiry = earliest_expiry.min(not_after);
-            } else if let Some(row) = existing {
-                earliest_expiry = earliest_expiry.min(row.not_after_ms);
+            } else {
+                if let Some(row) = next.wakers.iter_mut().find(|row| {
+                    row.endpoint == waker.endpoint.into_bytes()
+                        && row.allocation == mailbox.allocation
+                }) {
+                    row.mailbox_endpoint = mailbox.mailbox.endpoint;
+                    row.relay_hint = mailbox.mailbox.relay_hint.as_slice().to_vec();
+                    row.last_seen_ms = input.now_ms;
+                }
+                if let Some(row) = existing {
+                    earliest_expiry = earliest_expiry.min(row.not_after_ms);
+                }
             }
         }
 
         let settings_changed =
             next.level != level_code(settings.level) || next.channels != settings.channels;
+        // Compare the mailbox route too: a moved endpoint or relay must reach
+        // the waker even when the allocation and grant id stand.
         let mailboxes_changed = {
-            let before: std::collections::BTreeSet<AllocationId> = state
+            let mut before: Vec<(AllocationId, [u8; 32], Vec<u8>)> = state
                 .wakers
                 .iter()
                 .filter(|row| row.endpoint == waker.endpoint.into_bytes())
-                .map(|row| row.allocation)
+                .map(|row| (row.allocation, row.mailbox_endpoint, row.relay_hint.clone()))
                 .collect();
-            let now: std::collections::BTreeSet<AllocationId> = input
+            before.sort();
+            let mut now: Vec<(AllocationId, [u8; 32], Vec<u8>)> = input
                 .mailboxes
                 .iter()
-                .map(|mailbox| mailbox.allocation)
+                .map(|mailbox| {
+                    (
+                        mailbox.allocation,
+                        mailbox.mailbox.endpoint,
+                        mailbox.mailbox.relay_hint.as_slice().to_vec(),
+                    )
+                })
                 .collect();
+            now.sort();
             before != now
         };
         let last = state
@@ -251,11 +320,14 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
                 || input.now_ms >= row.issued_at_ms.saturating_add(SPACE_WAKE_REFRESH_MS)
         });
         if due {
+            let Some(stores) = registration_stores(input, waker.endpoint) else {
+                continue;
+            };
             let revision = next.revision.saturating_add(1);
             let registration = SpaceWakeRegistration {
                 version: hub_core::wire::WireVersion::new(),
                 room: input.room,
-                stores: registration_stores(input, waker.endpoint),
+                stores,
                 level: settings.level,
                 channels: registration_channels(&settings.channels),
                 revision,
@@ -295,12 +367,7 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
 
 fn choose_wakers(wakers: &[SpaceWakeWaker]) -> Vec<SpaceWakeWaker> {
     let mut ordered = wakers.to_vec();
-    ordered.sort_by(|left, right| {
-        right
-            .mirror
-            .cmp(&left.mirror)
-            .then_with(|| left.endpoint.as_bytes().cmp(right.endpoint.as_bytes()))
-    });
+    ordered.sort_by_key(|waker| waker_order_key(waker.device, waker.mirror));
     let mut seen = std::collections::BTreeSet::new();
     ordered.retain(|waker| seen.insert(waker.endpoint));
     ordered.truncate(SPACE_WAKE_MAX_WAKERS);
@@ -321,20 +388,20 @@ fn normalized_settings(settings: &SpaceWakeSettings) -> SpaceWakeSettings {
 fn registration_stores(
     input: &SpaceWakeInput<'_>,
     endpoint: IrohEndpointId,
-) -> BoundedVec<SpaceWakeStore, SPACE_WAKE_STORES> {
-    BoundedVec::new(
-        input
-            .mailboxes
-            .iter()
-            .take(SPACE_WAKE_STORES)
-            .map(|mailbox| SpaceWakeStore {
+) -> Option<BoundedVec<SpaceWakeStore, SPACE_WAKE_STORES>> {
+    let stores = input
+        .mailboxes
+        .iter()
+        .take(SPACE_WAKE_STORES)
+        .map(|mailbox| {
+            Some(SpaceWakeStore {
                 mailbox: mailbox.mailbox.clone(),
-                grant_id: (input.grant_id)(mailbox.store, mailbox.allocation, endpoint),
+                grant_id: (input.grant_id)(mailbox.store, mailbox.allocation, endpoint)?,
                 slot: mailbox.slot,
             })
-            .collect(),
-    )
-    .expect("two mailbox stores fit a registration")
+        })
+        .collect::<Option<Vec<_>>>()?;
+    BoundedVec::new(stores).ok()
 }
 
 fn registration_channels(

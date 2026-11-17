@@ -94,12 +94,16 @@ fn request(f: &Fixture, slots: &[SlotId]) -> SpaceWake {
 }
 
 fn register(f: &Fixture) {
+    register_slot(f, 0, 71);
+}
+
+fn register_slot(f: &Fixture, slot: usize, request: u8) {
     let _ = f
         .store
         .push_set(
             f.clock,
-            &f.actors[0],
-            &f.context(0, 71),
+            &f.actors[slot],
+            &f.context(slot, request),
             &PushSet {
                 decision_version: 1,
                 registration: Some(super::tests::registration(1)),
@@ -138,6 +142,29 @@ fn a_current_grant_wakes_only_the_named_registered_slot() {
         wakes[0].wake().class,
         hub_core::push::PushWakeClass::MESSAGE
     );
+}
+
+/// S4: a WAKE grant sealed under an old allocation roster epoch is refused;
+/// the epoch must match the current roster exactly.
+#[test]
+fn a_grant_from_an_old_roster_epoch_is_refused() {
+    let f = Fixture::new(1);
+    register(&f);
+    let id = wake_id(&f);
+    install(&f, id, 1, GrantState::ACTIVE, 30, f.clock.wall_ms + 60_000);
+    let _ = f
+        .store
+        .write(f.clock, false, |tx, _now| {
+            let key = schema::grant_key(GrantKind::WAKE, id);
+            let mut row: StoredGrant = tables::get(tx, schema::GRANTS, &key)?.unwrap();
+            row.epoch = row.epoch.saturating_sub(1);
+            tables::put(tx, schema::GRANTS, &key, &row)
+        })
+        .unwrap();
+    let denied = f
+        .store
+        .space_wake(f.clock, &context(WAKER, 73), &request(&f, &[f.slots[0]]));
+    assert!(matches!(denied, Err(StoreError::Denied)));
 }
 
 #[test]
@@ -205,32 +232,68 @@ fn a_grant_reports_rate_limited_once_its_own_hour_is_spent() {
     assert!(take(&f).is_empty());
 }
 
+/// S12: a revoked WAKE row retires from the store when it is applied, and a
+/// newer ACTIVE decision on the same id opens it again.
 #[test]
-fn a_revoked_wake_grant_stays_and_returns_active_at_a_higher_revision() {
+fn a_revoked_wake_grant_retires_and_a_newer_active_returns() {
     let mut f = Fixture::new(1);
     register(&f);
     let id = wake_id(&f);
     install(&f, id, 1, GrantState::ACTIVE, 30, f.clock.wall_ms + 60_000);
     install(&f, id, 2, GrantState::REVOKED, 30, f.clock.wall_ms + 60_000);
-    let row: StoredGrant = f
+    let row: Option<StoredGrant> = f
         .store
-        .read(|tx| {
-            Ok(tables::get(tx, schema::GRANTS, &schema::grant_key(GrantKind::WAKE, id))?.unwrap())
-        })
+        .read(|tx| tables::get(tx, schema::GRANTS, &schema::grant_key(GrantKind::WAKE, id)))
         .unwrap();
-    let (update, decision) = hub_core::mailbox::grants::inspect_decision(&row.update).unwrap();
-    assert_eq!(update.id, id);
-    assert_eq!(decision, Some((2, GrantState::REVOKED)));
+    assert!(
+        row.is_none(),
+        "the acknowledged revoke left the store table"
+    );
+    let denied = f
+        .store
+        .space_wake(f.clock, &context(WAKER, 79), &request(&f, &[f.slots[0]]));
+    assert!(matches!(denied, Err(StoreError::Denied)));
     install(&f, id, 3, GrantState::ACTIVE, 30, f.clock.wall_ms + 60_000);
     let reply = f
         .store
-        .space_wake(f.clock, &context(WAKER, 79), &request(&f, &[f.slots[0]]))
+        .space_wake(f.clock, &context(WAKER, 80), &request(&f, &[f.slots[0]]))
         .unwrap()
         .into_outcome();
     assert_eq!(reply.state, PushState::ACCEPTED);
     f.clock.wall_ms += 3_000;
     f.clock.monotonic_ms += 3_000;
     assert_eq!(take(&f).len(), 1);
+}
+
+/// Item 9: a slot the frame cannot use is checked before either counter, so
+/// the good entry still spends the grant's one wake.
+#[test]
+fn a_dormant_slot_skips_its_entry_and_spends_no_budget() {
+    let mut f = Fixture::new(2);
+    register_slot(&f, 0, 71);
+    register_slot(&f, 1, 72);
+    let id = wake_id(&f);
+    install(&f, id, 1, GrantState::ACTIVE, 1, f.clock.wall_ms + 60_000);
+    let mut slots = [f.slots[0], f.slots[1]];
+    slots.sort();
+    let key = schema::slot_key(f.allocation, slots[0]);
+    let _ = f
+        .store
+        .write(f.clock, false, |tx, _now| {
+            let mut row: SlotRecord = tables::get(tx, schema::SLOTS, &key)?.unwrap();
+            row.state = SlotState::DORMANT;
+            tables::put(tx, schema::SLOTS, &key, &row)
+        })
+        .unwrap();
+    let reply = f
+        .store
+        .space_wake(f.clock, &context(WAKER, 93), &request(&f, &slots))
+        .unwrap()
+        .into_outcome();
+    assert_eq!(reply.state, PushState::ACCEPTED);
+    f.clock.wall_ms += 3_000;
+    f.clock.monotonic_ms += 3_000;
+    assert_eq!(take(&f).len(), 1, "the good slot still wakes");
 }
 
 /// M7: a grant at its own limit spends no allocation token, so another waker

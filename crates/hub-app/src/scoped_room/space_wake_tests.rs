@@ -15,6 +15,10 @@ use hub_core::{
     channel_publication::decode_scoped_channel_publication,
     ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
     mailbox::ids::{GrantId, SlotId},
+    presence_state::{
+        PresenceFlags, PresenceIncarnation, PresenceStateExt, PresenceStateUnsigned,
+        SignedPresenceState,
+    },
     room_operation::RoomOperationKind,
     room_scope::RoomScopeIdBody,
     room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
@@ -22,7 +26,7 @@ use hub_core::{
         SpaceWakeLevel, SpaceWakeMailboxRoute, SpaceWakeRegistration, SpaceWakeRegistrationExt,
         SpaceWakeStore,
     },
-    wire::WireVersion,
+    wire::{Ed25519Signature, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_store::LocalIdentity;
@@ -329,6 +333,177 @@ async fn a_mention_wakes_an_asleep_member_once_and_ordinary_messages_do_not() {
         )
         .await;
     assert_eq!(records.lock().unwrap().len(), 1);
+}
+
+/// S10: an expired registration is not a target and is pruned from the store.
+#[tokio::test]
+async fn an_expired_registration_is_skipped_and_pruned() {
+    let owner = TestAccount::create("space-waker-expired-owner");
+    let member = TestAccount::create("space-waker-expired-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_waker_spaces(BTreeSet::from([room_id]));
+    let mut expired = registration(room_id);
+    expired.not_after_ms = 1_500;
+    owner
+        .app
+        .store()
+        .set_space_wake_registration(room_id, member.account_id(), member.device_id(), &expired)
+        .unwrap();
+    let (delivery, records) = SpaceWakeDelivery::recording();
+    let session = owner.unlocked.duplicate_vault_session().unwrap();
+    let (device, _endpoint) = session.into_parts();
+    let mut waker = SpaceWaker::new(Arc::clone(&owner.app), Arc::new(device), delivery);
+    let mention = send(
+        &owner,
+        room_id,
+        channel_id,
+        "@asleep hi",
+        Some(member.account_id()),
+        2_000,
+    );
+    waker
+        .wake_message(
+            (room_id, channel_id, mention),
+            2_001,
+            12_001,
+            tokio::time::Instant::now(),
+        )
+        .await;
+    assert!(records.lock().unwrap().is_empty());
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .space_wake_registration(room_id, member.account_id(), member.device_id())
+            .unwrap(),
+        None
+    );
+}
+
+/// Item 8: a registration level this build does not know acts as MENTIONS;
+/// an unknown channel override is ignored, so level ALL still applies.
+#[tokio::test]
+async fn unknown_levels_and_overrides_keep_their_safety_meaning() {
+    use hub_core::space_wake::{SpaceWakeChannel, SpaceWakeChannelState};
+
+    let owner = TestAccount::create("space-waker-unknown-owner");
+    let member = TestAccount::create("space-waker-unknown-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_waker_spaces(BTreeSet::from([room_id]));
+    let (delivery, records) = SpaceWakeDelivery::recording();
+    let session = owner.unlocked.duplicate_vault_session().unwrap();
+    let (device, _endpoint) = session.into_parts();
+    let mut waker = SpaceWaker::new(Arc::clone(&owner.app), Arc::new(device), delivery);
+
+    let mut all = registration(room_id);
+    all.level = SpaceWakeLevel::ALL;
+    all.channels = BoundedVec::new(vec![SpaceWakeChannel {
+        channel: channel_id,
+        state: SpaceWakeChannelState(9),
+    }])
+    .unwrap();
+    all.revision = 1;
+    owner
+        .app
+        .store()
+        .set_space_wake_registration(room_id, member.account_id(), member.device_id(), &all)
+        .unwrap();
+    let ordinary = send(&owner, room_id, channel_id, "all level", None, 1_100);
+    waker
+        .wake_message(
+            (room_id, channel_id, ordinary),
+            1_101,
+            11_101,
+            tokio::time::Instant::now(),
+        )
+        .await;
+    assert_eq!(records.lock().unwrap().len(), 1, "level ALL still wakes");
+
+    // An unknown level is mentions-only: an ordinary message no longer wakes.
+    let (other_room, other_channel) = room_with_members(&owner, &[&member], 2_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_waker_spaces(BTreeSet::from([other_room]));
+    let mut unknown = registration(other_room);
+    unknown.level = SpaceWakeLevel(9);
+    unknown.revision = 1;
+    owner
+        .app
+        .store()
+        .set_space_wake_registration(
+            other_room,
+            member.account_id(),
+            member.device_id(),
+            &unknown,
+        )
+        .unwrap();
+    let before = records.lock().unwrap().len();
+    let ordinary = send(&owner, other_room, other_channel, "nothing", None, 2_100);
+    waker
+        .wake_message(
+            (other_room, other_channel, ordinary),
+            2_101,
+            12_101,
+            tokio::time::Instant::now(),
+        )
+        .await;
+    assert_eq!(records.lock().unwrap().len(), before);
+}
+
+/// Item 1: a plain member's raw presence hint (fields 4 and 6) with the
+/// lowest device id never becomes a waker; only an account that passes
+/// `grants_mirror` with a manifest device does.
+#[tokio::test]
+async fn a_plain_member_announcing_mirror_and_waker_hints_with_a_low_device_id_is_ignored() {
+    let owner = TestAccount::create("space-waker-hint-owner");
+    let member = TestAccount::create("space-waker-hint-member");
+    let (room_id, _channel) = room_with_members(&owner, &[&member], 1_000);
+    let now = 2_000;
+    let hint = |account_id: AccountId, device_id: DeviceId| SignedPresenceState {
+        version: WireVersion::new(),
+        unsigned: PresenceStateUnsigned {
+            version: WireVersion::new(),
+            room_id,
+            account_id,
+            device_id,
+            device_generation: 1,
+            incarnation: PresenceIncarnation::from_bytes([7; 16]),
+            sequence: 1,
+            flags: PresenceFlags::NONE,
+            created_at_ms: now,
+            ext: PresenceStateExt {
+                mirror: Some(()),
+                waker: Some(()),
+                ..PresenceStateExt::default()
+            },
+        },
+        device_signature: Ed25519Signature::from_bytes([1; 64]),
+    };
+    owner
+        .app
+        .scoped_room_runtime
+        .space_presence()
+        .admit_validated(
+            room_id,
+            vec![
+                hint(member.account_id(), DeviceId::from_bytes([1; 32])),
+                hint(owner.account_id(), owner.device_id()),
+            ],
+            now,
+        );
+    let rooms = owner.app.scoped_rooms();
+    assert!(!rooms.space_wake_active_waker(room_id, DeviceId::from_bytes([1; 32]), now));
+    assert!(rooms.space_wake_active_waker(room_id, owner.device_id(), now));
+    // Only the local device is left standing, and a member never registers
+    // with itself.
+    assert!(rooms.space_wake_wakers(room_id, now).is_empty());
 }
 
 /// M2/M9: the waker's answer carries the revision it holds, so a stale

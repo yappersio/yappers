@@ -16,7 +16,7 @@ use crate::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, ValidateField,
         extensions, private,
     },
-    ids::{RoomChannelId, RoomId},
+    ids::{DeviceId, RoomChannelId, RoomId},
     limits::SMALL_EXTENSION_BYTES,
     mailbox::ids::{GrantId, SlotId, StoreId},
     wire::{Ed25519Signature, WireVersion},
@@ -44,17 +44,6 @@ macro_rules! open_u8_code {
 
         impl $name {
             $($(#[$item_meta])* pub const $item: Self = Self($code);)*
-        }
-        impl ValidateField for $name {
-            fn validate_field(&self) -> Result<(), CanonicalWireError> {
-                if self.is_known() {
-                    Ok(())
-                } else {
-                    Err(CanonicalWireError::Unknown(crate::codec::UnknownPart::Kind(
-                        u16::from(self.0),
-                    )))
-                }
-            }
         }
     };
 }
@@ -93,6 +82,14 @@ impl SpaceWakeChannelState {
     pub const fn is_known(self) -> bool {
         matches!(self.0, 1 | 2)
     }
+}
+
+/// The one Space-waker order (#170): a mirror before a non-mirror, then the
+/// lower device id. Members choose their wakers and every waker elects the
+/// active one by this same key, so both always name the same first device.
+#[must_use]
+pub const fn waker_order_key(device: DeviceId, mirror: bool) -> (bool, DeviceId) {
+    (!mirror, device)
 }
 
 crate::wire::open_u16_registry!(
@@ -158,7 +155,6 @@ pub struct SpaceWakeChannel {
 
 impl ValidateField for SpaceWakeChannel {
     fn validate_field(&self) -> Result<(), CanonicalWireError> {
-        self.state.validate_field()?;
         if self.channel.as_bytes().iter().all(|byte| *byte == 0) {
             return Err(CanonicalWireError::InvalidShape {
                 body_name: "space-wake-channel-v1",
@@ -204,9 +200,6 @@ fn validate_registration(value: &SpaceWakeRegistration) -> Result<(), CanonicalS
     if value.room.as_bytes().iter().all(|byte| *byte == 0) {
         return Err(CanonicalShapeError::new("zero registration room"));
     }
-    if !value.level.is_known() {
-        return Err(CanonicalShapeError::unknown(u16::from(value.level.0)));
-    }
     if value.revision == 0 || value.issued_at_ms == 0 {
         return Err(CanonicalShapeError::new(
             "registration needs a revision and an issue time",
@@ -216,10 +209,9 @@ fn validate_registration(value: &SpaceWakeRegistration) -> Result<(), CanonicalS
     if channels
         .windows(2)
         .any(|pair| pair[0].channel >= pair[1].channel)
-        || channels.iter().any(|choice| !choice.state.is_known())
     {
         return Err(CanonicalShapeError::new(
-            "channel overrides must be sorted, distinct and known",
+            "channel overrides must be sorted and distinct",
         ));
     }
     if value.is_clear() {
@@ -400,6 +392,16 @@ mod tests {
     }
 
     #[test]
+    fn wakers_order_by_mirror_then_the_lowest_device_id() {
+        let low = DeviceId::from_bytes([1; 32]);
+        let mid = DeviceId::from_bytes([2; 32]);
+        let high = DeviceId::from_bytes([3; 32]);
+        let mut wakers = [(high, false), (mid, true), (low, false)];
+        wakers.sort_by_key(|(device, mirror)| waker_order_key(*device, *mirror));
+        assert_eq!(wakers, [(mid, true), (low, false), (high, false)]);
+    }
+
+    #[test]
     fn a_registration_round_trips_and_a_clear_one_carries_nothing() {
         let value = registration();
         let bytes = crate::codec::encode_canonical_body(&value).unwrap();
@@ -513,14 +515,32 @@ mod tests {
         let mut value = registration();
         value.not_after_ms = value.issued_at_ms;
         assert!(crate::codec::encode_canonical_body(&value).is_err());
+    }
 
+    /// Item 8: a level or channel override this build does not know stays on
+    /// the wire; the reader treats the unknown level as MENTIONS and ignores
+    /// the unknown override.
+    #[test]
+    fn unknown_levels_and_overrides_are_kept() {
         let mut value = registration();
         value.level = SpaceWakeLevel(9);
-        assert!(matches!(
-            crate::codec::encode_canonical_body(&value),
-            Err(CanonicalWireError::Unknown(
-                crate::codec::UnknownPart::Kind(9)
-            ))
-        ));
+        value.channels = BoundedVec::new(vec![
+            SpaceWakeChannel {
+                channel: RoomChannelId::from_bytes([5; 32]),
+                state: SpaceWakeChannelState::MUTED,
+            },
+            SpaceWakeChannel {
+                channel: RoomChannelId::from_bytes([6; 32]),
+                state: SpaceWakeChannelState(9),
+            },
+        ])
+        .unwrap();
+        let bytes = crate::codec::encode_canonical_body(&value).unwrap();
+        let decoded = crate::codec::decode_canonical_body::<SpaceWakeRegistration>(&bytes).unwrap();
+        assert_eq!(decoded.level, SpaceWakeLevel(9));
+        assert_eq!(
+            decoded.channels.as_slice()[1].state,
+            SpaceWakeChannelState(9)
+        );
     }
 }

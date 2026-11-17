@@ -4,7 +4,8 @@ use super::*;
 use hub_core::mailbox::{
     grant_merge::{GrantMergeError, merge_grant_updates},
     grants::{
-        GrantKind, GrantState, GrantUpdate, MAX_ACTIVE_GRANTS, MAX_RETIRED_GRANTS, inspect_decision,
+        GrantKind, GrantState, GrantUpdate, MAX_ACTIVE_GRANTS, MAX_RETIRED_GRANTS, WakeGrant,
+        inspect_decision,
     },
     ids::GrantId,
     storage_types::client_control::ClientGrantCounts,
@@ -244,6 +245,66 @@ fn invalidate_ready(
         }
     }
     Ok(())
+}
+
+/// Drops one revoked WAKE decision after its store applied it at or above
+/// `revision`. The row is kept until then so the revoke can reach the store
+/// through the ledger replay; the store drops its own copy in the same apply.
+pub(in crate::mailbox::control) fn retire_space_wake_grant(
+    tx: &redb::WriteTransaction,
+    account: AccountId,
+    store: StoreId,
+    id: GrantId,
+    revision: u32,
+) -> MailboxResult<bool> {
+    let key = decision_key(account, store, GrantKind::WAKE, id);
+    let Some(bytes) = tx
+        .open_table(schema::MAILBOX_OWN_GRANTS)?
+        .get(key.as_slice())?
+        .map(|value| value.value().to_vec())
+    else {
+        return Ok(false);
+    };
+    let bytes = CanonicalBytes::<GrantUpdate, 219>::from_bytes_preserving_unknown(bytes)?;
+    let (update, _) = bytes.decode_preserving_unknown()?;
+    if update.kind != GrantKind::WAKE || update.id != id {
+        return Err(MailboxError::Integrity("retired wake decision identity"));
+    }
+    let grant: WakeGrant = decode_canonical_body(update.payload.as_slice())?;
+    if grant.state != GrantState::REVOKED || grant.revision > revision {
+        return Ok(false);
+    }
+    let count_key = [b"counts/".as_slice(), account.as_bytes(), store.as_bytes()].concat();
+    let mut counts = tx
+        .open_table(schema::MAILBOX_OWN_GRANTS)?
+        .get(count_key.as_slice())?
+        .map(|value| decode_canonical_body::<ClientGrantCounts>(value.value()))
+        .transpose()?
+        .unwrap_or(ClientGrantCounts {
+            account,
+            store,
+            active: 0,
+            retired: 0,
+            ext: Default::default(),
+        });
+    if counts.account != account || counts.store != store {
+        return Err(MailboxError::Integrity("retired wake count identity"));
+    }
+    counts.retired = counts
+        .retired
+        .checked_sub(1)
+        .ok_or(MailboxError::Integrity("retired wake count"))?;
+    tx.open_table(schema::MAILBOX_OWN_GRANTS)?
+        .remove(key.as_slice())?;
+    persistence::put(
+        tx,
+        schema::MAILBOX_OWN_GRANTS,
+        &count_key,
+        &encode_canonical_body(&counts)?,
+    )?;
+    super::super::revision::bump(tx, account)?;
+    invalidate_ready(tx, account, store)?;
+    Ok(true)
 }
 
 fn active(bytes: &CanonicalBytes<GrantUpdate, 219>) -> MailboxResult<bool> {

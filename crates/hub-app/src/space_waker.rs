@@ -6,10 +6,13 @@
 //! policy and a dialable route.
 
 mod mailbox;
+mod registrations;
 mod runtime;
 
 #[cfg(test)]
 pub(crate) use mailbox::SpaceWakeDelivery;
+pub(crate) use registrations::RoomRegistrationIndex;
+
 #[cfg(test)]
 pub(crate) use runtime::SpaceWaker;
 pub(crate) use runtime::SpaceWakerRuntime;

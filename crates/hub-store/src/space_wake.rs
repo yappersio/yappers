@@ -39,12 +39,18 @@ pub struct SpaceWakeChannelChoice {
 }
 
 /// One WAKE grant this device installed for one waker at one mailbox.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpaceWakeWakerRecord {
     pub endpoint: [u8; 32],
     pub allocation: AllocationId,
     pub grant_id: GrantId,
     pub not_after_ms: u64,
+    /// The mailbox endpoint last sent in the registration.
+    pub mailbox_endpoint: [u8; 32],
+    /// The mailbox relay hint last sent in the registration.
+    pub relay_hint: Vec<u8>,
+    /// When presence last showed this waker online; zero before the first.
+    pub last_seen_ms: u64,
 }
 
 /// The last registration revision this device sent to one waker, with what a
@@ -117,7 +123,11 @@ impl SpaceWakeMemberRecord {
         wakers.dedup();
         if wakers.len() != self.wakers.len()
             || self.wakers.iter().any(|waker| {
-                waker.endpoint == [0; 32] || waker.grant_id.is_zero() || waker.not_after_ms == 0
+                waker.endpoint == [0; 32]
+                    || waker.grant_id.is_zero()
+                    || waker.not_after_ms == 0
+                    || waker.mailbox_endpoint == [0; 32]
+                    || waker.relay_hint.len() > 256
             })
         {
             return Err(SpaceWakeStoreError::InvalidRecord);
@@ -309,23 +319,34 @@ impl Store {
         }
         let mut table = write.open_table(schema::SPACE_WAKE_REGISTRATIONS)?;
         let key = waker_key(room_id, account, device);
-        if table.get(key.as_slice())?.is_none() {
-            let prefix = room_id.as_bytes().as_slice();
-            let mut count = 0;
-            for row in table.range(prefix..)? {
-                let (key, _) = row?;
-                if !key.value().starts_with(prefix) {
-                    break;
-                }
-                count += 1;
-            }
+        let new = table.get(key.as_slice())?.is_none();
+        if new {
+            let counts = write.open_table(schema::SPACE_WAKE_REGISTRATION_COUNTS)?;
+            let count = counts
+                .get(room_id.as_bytes().as_slice())?
+                .map(|value| decode_count(value.value()))
+                .transpose()?
+                .unwrap_or(0);
             ensure_capacity(count, MAX_SPACE_WAKE_REGISTRATIONS_PER_ROOM)?;
+            drop(counts);
         }
         let mut value = Vec::with_capacity(2 + body.len());
         value.extend_from_slice(&VALUE_VERSION.to_be_bytes());
         value.extend_from_slice(&body);
         table.insert(key.as_slice(), value.as_slice())?;
         drop(table);
+        if new {
+            let mut counts = write.open_table(schema::SPACE_WAKE_REGISTRATION_COUNTS)?;
+            let count = counts
+                .get(room_id.as_bytes().as_slice())?
+                .map(|value| decode_count(value.value()))
+                .transpose()?
+                .unwrap_or(0);
+            counts.insert(
+                room_id.as_bytes().as_slice(),
+                count.saturating_add(1).to_be_bytes().as_slice(),
+            )?;
+        }
         write.commit()?;
         Ok(registration.revision)
     }
@@ -350,34 +371,46 @@ impl Store {
             .get(key.as_slice())?
             .map(|value| decode_registration(value.value()).map(|row| row.revision))
             .transpose()?;
-        if let Some(held) = held
-            && held >= revision
-        {
-            return Ok(held);
+        match held {
+            Some(held) if held >= revision => return Ok(held),
+            None => return Ok(revision),
+            Some(_) => {}
         }
         table.remove(key.as_slice())?;
         drop(table);
+        let mut counts = write.open_table(schema::SPACE_WAKE_REGISTRATION_COUNTS)?;
+        let count = counts
+            .get(room_id.as_bytes().as_slice())?
+            .map(|value| decode_count(value.value()))
+            .transpose()?
+            .unwrap_or(0)
+            .saturating_sub(1);
+        if count == 0 {
+            counts.remove(room_id.as_bytes().as_slice())?;
+        } else {
+            counts.insert(
+                room_id.as_bytes().as_slice(),
+                count.to_be_bytes().as_slice(),
+            )?;
+        }
+        drop(counts);
         write.commit()?;
         Ok(revision)
     }
 
-    /// Every room this waker holds a registration for, ascending.
+    /// Every room this waker holds a registration for, ascending. One row per
+    /// room in the counter table, never a scan of every registration.
     pub fn space_wake_registration_rooms(&self) -> Result<Vec<RoomId>, SpaceWakeStoreError> {
         let read = self.database().begin_read()?;
-        let table = read.open_table(schema::SPACE_WAKE_REGISTRATIONS)?;
+        let table = read.open_table(schema::SPACE_WAKE_REGISTRATION_COUNTS)?;
         let mut rooms = Vec::new();
-        let mut previous: Option<RoomId> = None;
         for row in table.iter()? {
             let (key, _) = row?;
-            let key = key.value();
-            let Some((room, _)) = key.split_first_chunk::<32>() else {
-                return Err(SpaceWakeStoreError::Corrupt);
-            };
-            let room = RoomId::from_bytes(*room);
-            if previous != Some(room) {
-                previous = Some(room);
-                rooms.push(room);
-            }
+            let room: &[u8; 32] = key
+                .value()
+                .try_into()
+                .map_err(|_| SpaceWakeStoreError::Corrupt)?;
+            rooms.push(RoomId::from_bytes(*room));
             if rooms.len() > MAX_ROUTE_ENTRIES {
                 return Err(SpaceWakeStoreError::Corrupt);
             }
@@ -406,6 +439,8 @@ impl Store {
             for key in keys {
                 table.remove(key.as_slice())?;
             }
+            let mut counts = write.open_table(schema::SPACE_WAKE_REGISTRATION_COUNTS)?;
+            counts.remove(room_id.as_bytes().as_slice())?;
         }
         write.commit()?;
         Ok(())
@@ -533,6 +568,13 @@ fn decode_value(encoded: &[u8]) -> Result<SpaceWakeMemberRecord, SpaceWakeStoreE
     Ok(record)
 }
 
+fn decode_count(encoded: &[u8]) -> Result<u64, SpaceWakeStoreError> {
+    let count: [u8; 8] = encoded
+        .try_into()
+        .map_err(|_| SpaceWakeStoreError::Corrupt)?;
+    Ok(u64::from_be_bytes(count))
+}
+
 fn decode_route(encoded: &[u8]) -> Result<[u8; 8], SpaceWakeStoreError> {
     let (version, route) = encoded
         .split_first_chunk::<2>()
@@ -591,6 +633,9 @@ mod tests {
                 allocation: AllocationId::from_bytes([4; 32]),
                 grant_id: GrantId::from_bytes([5; 16]),
                 not_after_ms: 1_900_000_000_000,
+                mailbox_endpoint: [6; 32],
+                relay_hint: vec![b'r'; 8],
+                last_seen_ms: 1_800_000_000_000,
             }],
             registrations: vec![SpaceWakeRegistrationRecord {
                 endpoint: [3; 32],

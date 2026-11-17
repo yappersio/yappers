@@ -5,7 +5,7 @@ use hub_core::{
     sibling_wake::{SiblingWakeState, WakeChannel},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Mutex, PoisonError},
     time::Duration,
 };
@@ -53,9 +53,12 @@ pub(crate) struct WakeState {
     /// Whether this device is an active Space waker with registrations: the
     /// cheap gate for the per-message admission hook (#170).
     space_wake_wanted: std::sync::atomic::AtomicBool,
-    /// Per newly admitted Space message: when it arrived (monotonic and wall
-    /// clock) and when it was written, until the waker's due pass takes it.
-    space_admitted: Mutex<BTreeMap<Message, (Instant, u64, u64)>>,
+    /// Per newly admitted Space message: when it arrived and when it was
+    /// written, until the waker's due pass takes it.
+    space_admitted: Mutex<BTreeMap<Message, (Instant, u64)>>,
+    /// Rooms whose stored registrations changed since the waker's last pass;
+    /// their in-memory indexes are dropped.
+    space_wake_registration_rooms: Mutex<BTreeSet<RoomId>>,
     /// Wakes the waker runtime on a registration, consent or admission change.
     pub(crate) space_wake_changed: Notify,
 }
@@ -87,22 +90,35 @@ impl WakeState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if queued.len() < MAX_PENDING {
-            queued.entry(message).or_insert_with(|| {
-                (
-                    Instant::now(),
-                    crate::push_registration::transport::wall_ms(),
-                    created_at_ms,
-                )
-            });
+            queued
+                .entry(message)
+                .or_insert_with(|| (Instant::now(), created_at_ms));
         }
         drop(queued);
         self.space_wake_changed.notify_one();
     }
     /// Takes every queued Space message, leaving the map empty.
-    pub(crate) fn take_space_admitted(&self) -> BTreeMap<Message, (Instant, u64, u64)> {
+    pub(crate) fn take_space_admitted(&self) -> BTreeMap<Message, (Instant, u64)> {
         std::mem::take(
             &mut *self
                 .space_admitted
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
+    }
+    /// A room's stored registrations changed: its in-memory index is stale.
+    pub(crate) fn space_wake_registrations_changed(&self, room_id: RoomId) {
+        self.space_wake_registration_rooms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(room_id);
+        self.space_wake_changed.notify_one();
+    }
+    /// Takes every room whose registration index must be dropped.
+    pub(crate) fn take_space_wake_registration_rooms(&self) -> BTreeSet<RoomId> {
+        std::mem::take(
+            &mut *self
+                .space_wake_registration_rooms
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner),
         )
