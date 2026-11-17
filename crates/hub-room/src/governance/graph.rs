@@ -116,11 +116,6 @@ pub(super) struct Node {
     /// other of them has in its own past. Fixed once present, from its
     /// parents' own; a pruned record's stub keeps them.
     pub(super) newest_losses: Vec<NodeId>,
-    /// The chains holding a frontier loss in this loss's causal past (P1):
-    /// what its reduced frontier keeps besides its subject's chains. Filled
-    /// when a whole loss is derived, and lazily walked for a seeded one; a
-    /// loss with a subject is never a base, so it keeps none.
-    pub(super) loss_chains: OnceLock<Vec<usize>>,
     /// Every self-leave in its causal past, itself included when it is one
     /// (ADR 0063 F1).
     pub(super) self_leaves_seen: Vec<NodeId>,
@@ -815,7 +810,6 @@ impl Graph {
             checkpoint_frontier: OnceLock::new(),
             restored_checkpoint_frontier: false,
             newest_losses: Vec::new(),
-            loss_chains: OnceLock::new(),
             self_leaves_seen: Vec::new(),
             self_denials_seen: Vec::new(),
             #[cfg(test)]
@@ -1127,7 +1121,6 @@ impl Graph {
         record.coverage = OnceLock::new();
         record.restored_checkpoint_frontier = false;
         record.newest_losses = Vec::new();
-        record.loss_chains = OnceLock::new();
         record.self_leaves_seen = Vec::new();
         record.self_denials_seen = Vec::new();
         #[cfg(test)]
@@ -1497,10 +1490,10 @@ impl Graph {
                 .and_then(|frontier| self.resolve_frontier(frontier));
             if self.is_frontier_loss(node) {
                 let subject = self.loss_subject(node);
-                let (mut frontier, loss_chains) = match seeded {
+                let mut frontier = match seeded {
                     // A stored frontier is whole or already reduced: either
                     // answers through `partial_of` exactly.
-                    Some(seeded) => (seeded, BTreeSet::new()),
+                    Some(seeded) => seeded,
                     None => {
                         #[cfg(test)]
                         let frontier_started = std::time::Instant::now();
@@ -1515,14 +1508,6 @@ impl Graph {
                 };
                 if subject.is_some() {
                     frontier.partial_of = Some(self.nodes[node].id());
-                } else {
-                    // Only a whole loss can serve as a base: remember the
-                    // chains holding a loss in its past for the losses above
-                    // it (P1). A seeded whole loss walks this once, on first
-                    // use.
-                    let _ = self.nodes[node]
-                        .loss_chains
-                        .set(loss_chains.into_iter().collect());
                 }
                 self.nodes[node].frontier = Some(frontier);
             } else if let Some(frontier) = seeded {
@@ -1564,11 +1549,7 @@ impl Graph {
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner())
                 .insert(node);
-            let (frontier, loss_chains) = self.derive_frontier_walk(node);
-            let _ = self.nodes[node]
-                .loss_chains
-                .set(loss_chains.into_iter().collect());
-            frontier
+            self.derive_frontier(node)
         });
         // Only a trim can drop a frontier, and it never runs while the count
         // is at the limit; recording uses until then would be unbounded.
@@ -1955,84 +1936,17 @@ impl Graph {
     /// kick in a large Space keeps a handful of chains instead of one per
     /// member. The kept chains come from the past alone, so every device and
     /// every arrival order derives the same frontier.
-    ///
-    /// The loss chains are kept per loss by the base path (P1), and the
-    /// subject's own, founding and denying chains from the member index: the
-    /// reduction no longer walks the whole past. Returns the kept chains too,
-    /// so a whole loss can keep them for the losses above it.
-    fn derive_reduced_frontier(
-        &self,
-        node: NodeId,
-        subject: Option<AccountId>,
-    ) -> (Derived, BTreeSet<usize>) {
-        let (mut derived, loss_chains) = self.derive_past_frontier(node);
+    fn derive_reduced_frontier(&self, node: NodeId, subject: Option<AccountId>) -> Derived {
+        let mut derived = self.derive_past_frontier(node);
         let Some(subject) = subject else {
-            return (derived, loss_chains);
+            return derived;
         };
         #[cfg(test)]
         if WHOLE_LOSS_FRONTIERS.with(std::cell::Cell::get) {
-            return (derived, loss_chains);
+            return derived;
         }
-        let mut kept: BTreeSet<usize> = loss_chains;
-        kept.retain(|chain| derived.maxima.contains_key(chain));
-        let scope = self.nodes[node].body().scope;
-        // The subject's own chains in this scope, and the chains that found
-        // or deny its incarnations: both are indexes, and the whole past
-        // frontier tells which of them hold a record there. A chain kept that
-        // holds no relevant record is still inside the past, so it answers
-        // exactly and costs only its maxima.
-        for (chain, record) in self.chains.iter().enumerate() {
-            if record.account == subject
-                && record.scope == scope
-                && derived.maxima.contains_key(&chain)
-            {
-                kept.insert(chain);
-            }
-        }
-        let founders: BTreeSet<usize> = self
-            .member_chains
-            .founders(subject)
-            .chain(self.member_chains.deniers(subject))
-            .filter(|chain| derived.maxima.contains_key(chain))
-            .collect();
-        kept.extend(founders.iter().copied());
-        #[cfg(test)]
-        if super::checkpoint::cross_check_incremental_frontiers() {
-            let oracle = self.reduced_chains_walk(node, subject);
-            assert!(
-                kept.is_superset(&oracle),
-                "the reduced frontier drops chains the old walk keeps at {node}"
-            );
-            assert!(
-                kept.iter().all(|chain| derived.maxima.contains_key(chain)),
-                "the reduced frontier keeps a chain outside the past at {node}"
-            );
-        }
-        derived.maxima.retain(|chain, _| kept.contains(chain));
-        derived.stubbed.retain(|chain, _| {
-            kept.contains(chain)
-                || founders.contains(chain)
-                || self.chains[*chain].account == subject
-        });
-        let refs: BTreeSet<ChainRef> = derived
-            .maxima
-            .keys()
-            .chain(derived.stubbed.keys())
-            .map(|chain| self.chains[*chain].chain_ref)
-            .collect();
-        derived
-            .public
-            .maxima
-            .retain(|chain_ref, _| refs.contains(chain_ref));
-        (derived, kept)
-    }
-
-    /// The reduction's kept chains as the old whole-past walk decided them:
-    /// the always-on oracle for [`Self::derive_reduced_frontier`] (P1).
-    #[cfg(test)]
-    fn reduced_chains_walk(&self, node: NodeId, subject: AccountId) -> BTreeSet<usize> {
         use DecodedRoomScopedControlAction as Action;
-        let mut kept = BTreeSet::new();
+        let mut kept: BTreeSet<usize> = BTreeSet::new();
         let mut visited = BTreeSet::new();
         let mut stack: Vec<NodeId> = self.walk_edges(node).collect();
         while let Some(current) = stack.pop() {
@@ -2053,7 +1967,30 @@ impl Graph {
             }
             stack.extend(self.walk_edges(current));
         }
-        kept
+        // Below a stub a chain's records are pruned: it is kept when it is
+        // the subject's or founds or denies the subject's incarnations.
+        let founders: BTreeSet<usize> = self
+            .member_chains
+            .founders(subject)
+            .chain(self.member_chains.deniers(subject))
+            .collect();
+        derived.maxima.retain(|chain, _| kept.contains(chain));
+        derived.stubbed.retain(|chain, _| {
+            kept.contains(chain)
+                || founders.contains(chain)
+                || self.chains[*chain].account == subject
+        });
+        let refs: BTreeSet<ChainRef> = derived
+            .maxima
+            .keys()
+            .chain(derived.stubbed.keys())
+            .map(|chain| self.chains[*chain].chain_ref)
+            .collect();
+        derived
+            .public
+            .maxima
+            .retain(|chain_ref, _| refs.contains(chain_ref));
+        derived
     }
 
     /// The buckets a present record writes into: its written subjects and
@@ -2111,25 +2048,14 @@ impl Graph {
     /// Walks a present record's causal past in its own scope once and keeps
     /// every chain's maximal operations there.
     pub(super) fn derive_frontier(&self, node: NodeId) -> Derived {
-        self.derive_frontier_walk(node).0
-    }
-
-    /// [`Self::derive_frontier`], and the chains holding a frontier loss in
-    /// that past: the oracle the incremental loss chains are checked against
-    /// (P1).
-    fn derive_frontier_walk(&self, node: NodeId) -> (Derived, BTreeSet<usize>) {
         let mut visited = BTreeSet::new();
         let mut stack: Vec<NodeId> = self.walk_edges(node).collect();
         let mut past = Vec::new();
-        let mut loss_chains = BTreeSet::new();
         while let Some(current) = stack.pop() {
             if !visited.insert(current) {
                 continue;
             }
             past.push(current);
-            if self.is_frontier_loss(current) {
-                loss_chains.insert(self.nodes[current].chain);
-            }
             stack.extend(self.walk_edges(current));
         }
         let shadowed: BTreeSet<RoomOperationId> = past
@@ -2171,37 +2097,30 @@ impl Graph {
             ids.push(*id);
             ids.sort_unstable();
         }
-        (
-            Derived {
-                public: Frontier { maxima: public },
-                maxima,
-                stubbed,
-                partial_of: None,
-            },
-            loss_chains,
-        )
+        Derived {
+            public: Frontier { maxima: public },
+            maxima,
+            stubbed,
+            partial_of: None,
+        }
     }
 
     /// A loss's past frontier: from the stored frontiers its causal past
-    /// reaches instead of walking it whole, and the chains holding a loss in
-    /// that past. Falls back to the full walk in a stub graph, which stays the
-    /// oracle for the test cross-check.
-    fn derive_past_frontier(&self, node: NodeId) -> (Derived, BTreeSet<usize>) {
+    /// reaches instead of walking it whole. Falls back to the full walk in a
+    /// stub graph, which stays the oracle for the test cross-check.
+    fn derive_past_frontier(&self, node: NodeId) -> Derived {
         #[cfg(test)]
         self.loss_frontier_builds
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let Some((derived, loss_chains)) = self.derive_frontier_from_bases(node) else {
+        let Some(derived) = self.derive_frontier_from_bases(node) else {
             #[cfg(test)]
             self.loss_frontier_full_walks
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            return (
-                self.derive_frontier(node),
-                self.derive_loss_chains_walk(node).into_iter().collect(),
-            );
+            return self.derive_frontier(node);
         };
         #[cfg(test)]
         if super::checkpoint::cross_check_incremental_frontiers() {
-            let (fresh, fresh_loss_chains) = self.derive_frontier_walk(node);
+            let fresh = self.derive_frontier(node);
             assert_eq!(
                 derived.public, fresh.public,
                 "a loss frontier differs from the full walk at {node}"
@@ -2211,50 +2130,25 @@ impl Graph {
                 self.frontier_tops(&fresh),
                 "a loss frontier's tops differ from the full walk at {node}"
             );
-            assert_eq!(
-                loss_chains, fresh_loss_chains,
-                "a loss's chains differ from the full walk at {node}"
-            );
         }
-        (derived, loss_chains)
-    }
-
-    /// Every chain holding a frontier loss in `node`'s causal past: the whole
-    /// walk a seeded base's loss chains are filled from once, on first use.
-    fn derive_loss_chains_walk(&self, node: NodeId) -> Vec<usize> {
-        let mut visited = BTreeSet::new();
-        let mut stack: Vec<NodeId> = self.walk_edges(node).collect();
-        let mut chains = BTreeSet::new();
-        while let Some(current) = stack.pop() {
-            if !visited.insert(current) {
-                continue;
-            }
-            if self.is_frontier_loss(current) {
-                chains.insert(self.nodes[current].chain);
-            }
-            stack.extend(self.walk_edges(current));
-        }
-        chains.into_iter().collect()
+        derived
     }
 
     /// The frontier of `node`'s causal past built from the stored frontiers
     /// of the records it reaches, walking only what lies above them: `None`
     /// when the graph holds a stub (the full walk handles its linear chains).
-    /// Also returns the chains holding a frontier loss in that past, from the
-    /// bases' own kept sets and the delta (P1).
     ///
     /// A stored frontier is its own record's past, so its maxima are maxima
     /// of `node`'s past too. The walk stops at such a record; the records it
     /// visits are the delta. A delta record another frontier holds is already
     /// in that base's past and drops out, and a maximum a delta record names
     /// as its previous operation no longer is one.
-    fn derive_frontier_from_bases(&self, node: NodeId) -> Option<(Derived, BTreeSet<usize>)> {
+    fn derive_frontier_from_bases(&self, node: NodeId) -> Option<Derived> {
         if !self.stubs.is_empty() {
             return None;
         }
         let mut visited = BTreeSet::new();
         let mut bases = Vec::new();
-        let mut loss_chains = BTreeSet::new();
         let mut stack: Vec<NodeId> = Vec::new();
         self.push_frontier_edges(&mut stack, node);
         while let Some(current) = stack.pop() {
@@ -2266,30 +2160,17 @@ impl Graph {
             if !visited.insert(current) {
                 continue;
             }
-            let usable = self.base_frontier(current).is_some();
+            let usable = self.nodes[current]
+                .frontier
+                .as_ref()
+                .is_some_and(|frontier| {
+                    frontier.partial_of.is_none() && frontier.stubbed.is_empty()
+                });
             if usable {
                 bases.push(current);
             } else {
-                if self.is_frontier_loss(current) {
-                    loss_chains.insert(self.nodes[current].chain);
-                }
                 self.push_frontier_edges(&mut stack, current);
             }
-        }
-        // Each base is a whole loss or a checkpoint in the past: its own chain
-        // holds a loss only when it is a loss itself, and the chains inside
-        // its past come from its kept set, walked once for a restored base.
-        for base in &bases {
-            if self.nodes[*base].frontier.is_some() {
-                loss_chains.insert(self.nodes[*base].chain);
-            }
-            loss_chains.extend(
-                self.nodes[*base]
-                    .loss_chains
-                    .get_or_init(|| self.derive_loss_chains_walk(*base))
-                    .iter()
-                    .copied(),
-            );
         }
         #[cfg(test)]
         {
@@ -2320,7 +2201,7 @@ impl Graph {
         let mut maxima: BTreeMap<usize, Vec<NodeId>> = BTreeMap::new();
         let mut kept = BTreeSet::new();
         for base in &bases {
-            let Some(frontier) = self.base_frontier(*base) else {
+            let Some(frontier) = self.nodes[*base].frontier.as_ref() else {
                 continue;
             };
             for member in frontier.maxima.values().flatten().copied() {
@@ -2360,15 +2241,12 @@ impl Graph {
                     .collect(),
             );
         }
-        Some((
-            Derived {
-                public: Frontier::from_chains(public),
-                maxima,
-                stubbed: BTreeMap::new(),
-                partial_of: None,
-            },
-            loss_chains,
-        ))
+        Some(Derived {
+            public: Frontier::from_chains(public),
+            maxima,
+            stubbed: BTreeMap::new(),
+            partial_of: None,
+        })
     }
 
     /// Pushes `node`'s walk edges so the previous operation pops first: a
@@ -2388,28 +2266,17 @@ impl Graph {
         stack.extend(edges);
     }
 
-    /// The whole frontier a record can serve as a base with: a loss's own
-    /// stored frontier, or a checkpoint's derived covered frontier (its past
-    /// in its scope, exact like a loss's). `None` for a record without one,
-    /// for a reduced frontier, and for one holding stubs.
-    fn base_frontier(&self, node: NodeId) -> Option<&Derived> {
-        let record = &self.nodes[node];
-        record
-            .frontier
-            .as_ref()
-            .or_else(|| record.checkpoint_frontier.get())
-            .filter(|frontier| frontier.partial_of.is_none() && frontier.stubbed.is_empty())
-    }
-
     /// Whether the stored frontier of `base` holds `node`.
     fn frontier_holds(&self, base: NodeId, node: NodeId) -> bool {
-        self.base_frontier(base)
+        self.nodes[base]
+            .frontier
+            .as_ref()
             .is_some_and(|frontier| self.contains(frontier, node))
     }
 
     /// Whether `node` is one of the maxima of `base`'s stored frontier.
     fn frontier_maximal(&self, base: NodeId, node: NodeId) -> bool {
-        self.base_frontier(base).is_some_and(|frontier| {
+        self.nodes[base].frontier.as_ref().is_some_and(|frontier| {
             frontier
                 .maxima
                 .get(&self.nodes[node].chain)
@@ -2709,10 +2576,6 @@ impl Graph {
             bytes += size_of::<Node>();
             bytes += record.up.capacity() * size_of::<NodeId>();
             bytes += record.newest_losses.capacity() * size_of::<NodeId>();
-            bytes += record
-                .loss_chains
-                .get()
-                .map_or(0, |chains| chains.capacity() * size_of::<usize>());
             bytes += record.self_leaves_seen.capacity() * size_of::<NodeId>();
             bytes += record.self_denials_seen.capacity() * size_of::<NodeId>();
             bytes += size_of_val(record.header.writes.as_slice());
