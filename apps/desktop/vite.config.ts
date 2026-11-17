@@ -1,10 +1,12 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
+import { emojiGraphicsPlugin } from "./scripts/build-emoji-graphics.mjs";
+
 export default defineConfig({
   // Generated caches belong to this checkout, never to a shared node_modules.
   cacheDir: ".ui-local/vite-cache",
-  plugins: [react()],
+  plugins: [react(), emojiGraphicsPlugin()],
   clearScreen: false,
   build: {
     assetsInlineLimit: 0,
