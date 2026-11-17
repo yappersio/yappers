@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { PushOutcome } from "../../bridge/screenShareBridge";
+import { MAX_PUSH_BATCH_RECORDS } from "../../bridge/screenShareFrame";
 
 import type { EncodedFrame } from "./encodeClient";
 import {
@@ -118,6 +119,46 @@ describe("a chain that breaks", () => {
     expect(sent(p.push).flat()).toHaveLength(MAX_PENDING_FRAMES + 1);
   });
 
+  it("splits six waiting frames into batches the bridge accepts, counting no refusal", async () => {
+    const p = pipeline();
+    let release: (outcomes: PushOutcome[]) => void = () => undefined;
+    p.push.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
+    p.pipeline.accept(frame(1, true));
+    for (let sequence = 2; sequence <= MAX_PENDING_FRAMES + 1; sequence += 1) {
+      p.pipeline.accept(frame(sequence));
+    }
+    release(["accepted"]);
+    await tick();
+    await tick();
+    const batches = p.push.mock.calls.map(([messages]) => (messages as ArrayBuffer[]).length);
+    expect(batches).toEqual([1, MAX_PUSH_BATCH_RECORDS, 2]);
+    expect(batches.every((count) => count <= MAX_PUSH_BATCH_RECORDS)).toBe(true);
+    expect(p.hooks.requestKeyframe).not.toHaveBeenCalled();
+    expect(p.hooks.onFailed).not.toHaveBeenCalled();
+    expect(p.hooks.onStale).not.toHaveBeenCalled();
+  });
+
+  it("keeps a batch inside the byte bound too", async () => {
+    const p = pipeline();
+    let release: (outcomes: PushOutcome[]) => void = () => undefined;
+    p.push.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
+    p.pipeline.accept(frame(1, true));
+    const big = (sequence: number): EncodedFrame => ({
+      message: new ArrayBuffer(5 * 1_024 * 1_024),
+      keyframe: true,
+      sequence,
+      encoding: 0,
+    });
+    p.pipeline.accept(big(2));
+    p.pipeline.accept(big(3));
+    release(["accepted"]);
+    await tick();
+    await tick();
+    const batches = p.push.mock.calls.map(([messages]) => (messages as ArrayBuffer[]).length);
+    expect(batches).toEqual([1, 1, 1]);
+    expect(p.hooks.onFailed).not.toHaveBeenCalled();
+  });
+
   it("asks the encoder for a keyframe when told the chain broke elsewhere", async () => {
     const p = pipeline();
     p.pipeline.accept(frame(1, true));
@@ -147,5 +188,20 @@ describe("a chain that breaks", () => {
     p.pipeline.accept(frame(2, true));
     await tick();
     expect(sent(p.push)).toEqual([[1]]);
+  });
+
+  it("stops at the first stale record and asks for no keyframe after it", async () => {
+    const p = pipeline();
+    let release: (outcomes: PushOutcome[]) => void = () => undefined;
+    p.push.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
+    p.pipeline.accept(frame(1, true, 0));
+    p.pipeline.accept(frame(2, true, 0));
+    p.pipeline.accept(frame(3, true, 1));
+    p.pipeline.accept(frame(4, true, 1));
+    release(["accepted"]);
+    p.push.mockResolvedValueOnce(["stale", "dropped", "dropped"]);
+    await tick();
+    expect(p.hooks.onStale).toHaveBeenCalledOnce();
+    expect(p.hooks.requestKeyframe).not.toHaveBeenCalled();
   });
 });
