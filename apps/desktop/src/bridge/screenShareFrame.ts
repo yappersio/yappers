@@ -167,11 +167,15 @@ export function readFrameMessage(
 
 /** The bytes before a batch's first record. */
 export const FRAME_BATCH_HEADER_BYTES = 8;
-/** How many records one batch may carry (a camera has two encodings; a little room over). */
-export const MAX_FRAME_BATCH_RECORDS = 4;
-/** The longest batch this build accepts, mirroring the host's own bound. */
-export const FRAME_BATCH_MAX_BYTES =
-  FRAME_BATCH_HEADER_BYTES + MAX_FRAME_BATCH_RECORDS * (8 + FRAME_HEADER_BYTES + 2 * 1_024 * 1_024);
+/** How many records one viewer batch may carry: the host mux closes at this bound. */
+export const MAX_FRAME_BATCH_RECORDS = 32;
+/** The longest viewer batch this build accepts: the host mux closes at this bound. */
+export const FRAME_BATCH_MAX_BYTES = FRAME_BATCH_HEADER_BYTES + 8 * 1_024 * 1_024;
+/** How many records one pushed batch may carry: the host's push parser accepts this bound. */
+export const MAX_PUSH_BATCH_RECORDS = 4;
+/** The longest pushed batch this build writes: mirrors the host's push parser. */
+export const PUSH_BATCH_MAX_BYTES =
+  FRAME_BATCH_HEADER_BYTES + MAX_PUSH_BATCH_RECORDS * (8 + FRAME_HEADER_BYTES + 2 * 1_024 * 1_024);
 
 const FRAME_BATCH_VERSION = 1;
 
@@ -216,6 +220,18 @@ export function readFrameBatch(message: ArrayBuffer): FrameBatch | null {
   return { number, records };
 }
 
+/**
+ * The number of a batch whose header is readable, even when its records are not: a page that
+ * cannot read a batch still acknowledges it and asks for keyframes.
+ */
+export function readFrameBatchNumber(message: ArrayBuffer): number | null {
+  if (message.byteLength < FRAME_BATCH_HEADER_BYTES) return null;
+  const view = new DataView(message);
+  if (view.getUint8(0) !== FRAME_BATCH_VERSION) return null;
+  if (view.getUint8(1) !== 0 || view.getUint8(2) !== 0 || view.getUint8(3) !== 0) return null;
+  return view.getUint32(4, true);
+}
+
 /** One record to write: a subscription and a whole frame message. */
 export interface FrameBatchInput {
   subscription: number;
@@ -224,7 +240,7 @@ export interface FrameBatchInput {
 
 /** The batch message for `records`, numbered `number`. */
 export function encodeFrameBatch(number: number, records: readonly FrameBatchInput[]): ArrayBuffer {
-  if (records.length > MAX_FRAME_BATCH_RECORDS) {
+  if (records.length > MAX_PUSH_BATCH_RECORDS) {
     throw new BridgeValidationRangeError("a batch carries too many records");
   }
   let bytes = FRAME_BATCH_HEADER_BYTES;
@@ -234,7 +250,7 @@ export function encodeFrameBatch(number: number, records: readonly FrameBatchInp
     }
     bytes += 8 + record.message.byteLength;
   }
-  if (bytes > FRAME_BATCH_MAX_BYTES) {
+  if (bytes > PUSH_BATCH_MAX_BYTES) {
     throw new BridgeValidationRangeError("a batch is too long");
   }
   const message = new ArrayBuffer(bytes);

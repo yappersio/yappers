@@ -57,7 +57,7 @@
 //! On macOS the system picker, if one is open, closes as cancelled and the
 //! native capture stops before hub-app hears of the lock.
 
-use hub_core::sync::LockExt;
+use hub_core::{limits::VIDEO_FRAME_MAX_BYTES, sync::LockExt};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -215,6 +215,69 @@ const fn settings_unavailable() -> DesktopStateError {
     DesktopStateError::ScreenShare(ScreenShareErrorKind::SettingsUnavailable)
 }
 
+/// What the push gate says to do with one frame before its payload is
+/// copied.
+enum FramePlan {
+    Stale,
+    Skip,
+    Take,
+}
+
+/// Runs `header`'s gate, without touching its payload.
+fn plan_frame(publish: &mut BTreeMap<TrackKind, PublishSlot>, header: &FrameHeader) -> FramePlan {
+    let Some(slot) = publish.get_mut(&header.track) else {
+        return FramePlan::Stale;
+    };
+    let Some(gate) = slot.gate_mut(header.encoding) else {
+        return FramePlan::Stale;
+    };
+    match gate.admit(header) {
+        Admission::Stale => FramePlan::Stale,
+        Admission::Skip => FramePlan::Skip,
+        Admission::Take => FramePlan::Take,
+    }
+}
+
+/// A frame the gate admitted did not reach the share: hold every later one
+/// of its encoding back to the next keyframe.
+fn refuse_frame(publish: &mut BTreeMap<TrackKind, PublishSlot>, header: &FrameHeader) {
+    if let Some(gate) = publish
+        .get_mut(&header.track)
+        .and_then(|slot| slot.gate_mut(header.encoding))
+    {
+        gate.refused();
+    }
+}
+
+/// Hands a frame the gate admitted to the share, with its payload.
+fn push_taken(
+    publish: &mut BTreeMap<TrackKind, PublishSlot>,
+    app: &Arc<HubApp>,
+    header: &FrameHeader,
+    payload: Vec<u8>,
+) -> Result<PushOutcomeDto, DesktopStateError> {
+    let frame = EncodedVideoFrame {
+        track: header.track,
+        encoding: header.encoding,
+        temporal: header.temporal,
+        keyframe: header.keyframe,
+        capture_timestamp_us: header.timestamp_us,
+        codec: header.codec,
+        payload,
+    };
+    match app.screen_share().push_frame(frame) {
+        Ok(PushOutcome::Accepted) => Ok(PushOutcomeDto::Accepted),
+        Ok(PushOutcome::Dropped) => {
+            refuse_frame(publish, header);
+            Ok(PushOutcomeDto::Dropped)
+        }
+        Err(error) => {
+            refuse_frame(publish, header);
+            Err(map_screen_share_error(error))
+        }
+    }
+}
+
 /// Hands the publication in `publish` for `header.track` one frame, through
 /// that encoding's push gate, and says what became of it: a frame the share
 /// refused holds back the frames up to the next keyframe. The webview's
@@ -225,37 +288,10 @@ fn push_into(
     header: &FrameHeader,
     payload: Vec<u8>,
 ) -> Result<PushOutcomeDto, DesktopStateError> {
-    let Some(slot) = publish.get_mut(&header.track) else {
-        return Ok(PushOutcomeDto::Stale);
-    };
-    let Some(gate) = slot.gate_mut(header.encoding) else {
-        return Ok(PushOutcomeDto::Stale);
-    };
-    match gate.admit(header) {
-        Admission::Stale => Ok(PushOutcomeDto::Stale),
-        Admission::Skip => Ok(PushOutcomeDto::Dropped),
-        Admission::Take => {
-            let frame = EncodedVideoFrame {
-                track: header.track,
-                encoding: header.encoding,
-                temporal: header.temporal,
-                keyframe: header.keyframe,
-                capture_timestamp_us: header.timestamp_us,
-                codec: header.codec,
-                payload,
-            };
-            match app.screen_share().push_frame(frame) {
-                Ok(PushOutcome::Accepted) => Ok(PushOutcomeDto::Accepted),
-                Ok(PushOutcome::Dropped) => {
-                    gate.refused();
-                    Ok(PushOutcomeDto::Dropped)
-                }
-                Err(error) => {
-                    gate.refused();
-                    Err(map_screen_share_error(error))
-                }
-            }
-        }
+    match plan_frame(publish, header) {
+        FramePlan::Stale => Ok(PushOutcomeDto::Stale),
+        FramePlan::Skip => Ok(PushOutcomeDto::Dropped),
+        FramePlan::Take => push_taken(publish, app, header, payload),
     }
 }
 
@@ -679,8 +715,9 @@ impl DesktopState {
     }
 
     /// Hands one batch of frames the encoder made (see `frame.rs`) and says
-    /// what became of each record, in order. A malformed batch, or a
-    /// malformed frame in it, is refused whole.
+    /// what became of each record, in order. A malformed batch, a malformed
+    /// frame in it, or a frame past [`VIDEO_FRAME_MAX_BYTES`] is refused
+    /// whole. A payload is copied only for a record the gate takes.
     pub fn screen_share_push_frames(
         &self,
         message: &[u8],
@@ -690,12 +727,20 @@ impl DesktopState {
         for record in &batch.records {
             let (header, payload) =
                 FrameHeader::parse(record.message).map_err(|_| invalid_frame())?;
-            frames.push((header, payload.to_vec()));
+            if payload.len() > VIDEO_FRAME_MAX_BYTES {
+                return Err(invalid_frame());
+            }
+            frames.push((header, payload));
         }
         let mut publish = lock(&self.screen_share.publish);
         let mut outcomes = Vec::with_capacity(frames.len());
         for (header, payload) in frames {
-            outcomes.push(push_into(&mut publish, &self.app, &header, payload)?);
+            let outcome = match plan_frame(&mut publish, &header) {
+                FramePlan::Stale => PushOutcomeDto::Stale,
+                FramePlan::Skip => PushOutcomeDto::Dropped,
+                FramePlan::Take => push_taken(&mut publish, &self.app, &header, payload.to_vec())?,
+            };
+            outcomes.push(outcome);
         }
         Ok(outcomes)
     }
@@ -765,10 +810,7 @@ impl DesktopState {
 
     /// Stops every live publication of this device, each by its track. Used
     /// where one call must end this device's media as a whole.
-    #[cfg_attr(
-        not(any(target_os = "android", target_os = "ios", test)),
-        allow(dead_code)
-    )]
+    #[cfg(any(target_os = "android", target_os = "ios", test))]
     pub(crate) async fn screen_share_stop_all(&self) -> Result<(), DesktopStateError> {
         let tracks: Vec<TrackKind> = lock(&self.screen_share.publish).keys().copied().collect();
         for track in tracks {
@@ -797,6 +839,7 @@ impl DesktopState {
     fn frames_mux(&self) -> Result<Arc<FramesMux>, DesktopStateError> {
         lock(&self.screen_share.frames)
             .clone()
+            .filter(|mux| !mux.is_closed())
             .ok_or(DesktopStateError::ScreenShare(
                 ScreenShareErrorKind::NoFramesChannel,
             ))

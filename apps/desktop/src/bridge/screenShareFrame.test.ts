@@ -7,7 +7,9 @@ import {
   FRAME_HEADER_BYTES,
   FRAME_BATCH_HEADER_BYTES,
   MAX_FRAME_BATCH_RECORDS,
+  MAX_PUSH_BATCH_RECORDS,
   readFrameBatch,
+  readFrameBatchNumber,
   readFrameMessage,
   type FrameHeader,
 } from "./screenShareFrame";
@@ -93,13 +95,33 @@ describe("the frame batch", () => {
     const torn = good.slice(0);
     torn[12] = 200;
     expect(readFrameBatch(torn.buffer)).toBeNull();
+    expect(readFrameBatchNumber(torn.buffer)).toBe(0);
     const tooLong = new Uint8Array(FRAME_BATCH_MAX_BYTES + 1);
     expect(readFrameBatch(tooLong.buffer)).toBeNull();
-    const many = Array.from({ length: MAX_FRAME_BATCH_RECORDS + 1 }, () => ({
+    const many = Array.from({ length: MAX_PUSH_BATCH_RECORDS + 1 }, () => ({
       subscription: 0,
       message: frame,
     }));
     expect(() => encodeFrameBatch(0, many)).toThrow();
     expect(readFrameBatch(encodeFrameBatch(0, []).slice(0))).toEqual({ number: 0, records: [] });
+  });
+
+  it("refuses a viewer batch past its record bound and still reads its number", () => {
+    const frame = encodeFrameMessage(header, new Uint8Array([1]));
+    const records = Array.from({ length: MAX_FRAME_BATCH_RECORDS + 1 }, () => frame);
+    const bytes = FRAME_BATCH_HEADER_BYTES + records.length * (8 + frame.byteLength);
+    const message = new ArrayBuffer(bytes);
+    const view = new DataView(message);
+    view.setUint8(0, 1);
+    view.setUint32(4, 42, true);
+    let at = FRAME_BATCH_HEADER_BYTES;
+    for (const record of records) {
+      view.setUint32(at, 1, true);
+      view.setUint32(at + 4, record.byteLength, true);
+      new Uint8Array(message, at + 8, record.byteLength).set(new Uint8Array(record));
+      at += 8 + record.byteLength;
+    }
+    expect(readFrameBatch(message)).toBeNull();
+    expect(readFrameBatchNumber(message)).toBe(42);
   });
 });

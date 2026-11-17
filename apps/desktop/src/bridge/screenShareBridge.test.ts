@@ -4,8 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { encodeFrameBatch, encodeFrameMessage, type FrameHeader } from "./screenShareFrame";
 import {
   DEFAULT_WATCH_WANT,
+  closeScreenShareFrames,
   getScreenShareSettings,
   getScreenShareState,
+  MAX_HELD_MESSAGES,
   parseScreenShareState,
   parseSharerEvent,
   parseViewerEvent,
@@ -358,5 +360,87 @@ describe("subscribing", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(a.onFrame).not.toHaveBeenCalled();
+  });
+
+  it("acknowledges a batch it cannot read and asks every subscription for a keyframe", async () => {
+    invokeMock
+      .mockResolvedValueOnce({ subscription: 3 })
+      .mockResolvedValueOnce({ subscription: 4 });
+    const handlers = () => ({
+      onInfo: vi.fn(),
+      onFrame: vi.fn(),
+      onNotice: vi.fn(),
+      onEnded: vi.fn(),
+    });
+    await subscribe(SHARER, "screen", DEFAULT_WATCH_WANT, ["h264_annexb"], handlers());
+    await subscribe(SHARER, "camera", DEFAULT_WATCH_WANT, ["h264_annexb"], handlers());
+    const frames = openFrames!;
+    const bad = new Uint8Array(
+      encodeFrameBatch(9, [
+        { subscription: 3, message: encodeFrameMessage(frameHeader(1), new Uint8Array([1])) },
+      ]),
+    );
+    // The record's length runs past the batch: no record of it can be read.
+    bad[12] = 255;
+    frames.send(bad.buffer);
+    await Promise.resolve();
+    await Promise.resolve();
+    const ack = invokeMock.mock.calls.find(([command]) => command === "screen_share_ack_frames");
+    expect(ack?.[1]).toEqual({ batch: 9, queues: [] });
+    const asked = invokeMock.mock.calls
+      .filter(([command]) => command === "screen_share_request_keyframe")
+      .map(([, args]) => (args as { subscription: number }).subscription);
+    expect(asked.sort()).toEqual([3, 4]);
+  });
+
+  it("caps the messages it holds for a subscription it has not registered", async () => {
+    closeScreenShareFrames();
+    invokeMock
+      .mockResolvedValueOnce(null) // screen_share_open_frames
+      .mockResolvedValueOnce({ subscription: 3 })
+      .mockResolvedValueOnce({ subscription: 12 });
+    await subscribe(SHARER, "screen", DEFAULT_WATCH_WANT, ["h264_annexb"], {
+      onInfo: vi.fn(),
+      onFrame: vi.fn(),
+      onNotice: vi.fn(),
+      onEnded: vi.fn(),
+    });
+    const frames = channel(0);
+    for (let sent = 0; sent < MAX_HELD_MESSAGES + 2; sent += 1) {
+      frames.send({
+        subscription: 12,
+        event: { type: "notice", notice: "catching_up" },
+      });
+    }
+    const late = {
+      onInfo: vi.fn(),
+      onFrame: vi.fn(),
+      onNotice: vi.fn(),
+      onEnded: vi.fn(),
+    };
+    await subscribe(SHARER, "camera", DEFAULT_WATCH_WANT, ["h264_annexb"], late);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(late.onNotice).toHaveBeenCalledTimes(MAX_HELD_MESSAGES);
+  });
+
+  it("opens the frames channel again once when the host's mux is gone", async () => {
+    closeScreenShareFrames();
+    invokeMock
+      .mockResolvedValueOnce(null) // screen_share_open_frames
+      .mockRejectedValueOnce({ code: "screen_share_no_frames_channel" }) // subscribe
+      .mockResolvedValueOnce(null) // screen_share_open_frames again
+      .mockResolvedValueOnce({ subscription: 5 }); // subscribe again
+    const handle = await subscribe(SHARER, "screen", DEFAULT_WATCH_WANT, ["h264_annexb"], {
+      onInfo: vi.fn(),
+      onFrame: vi.fn(),
+      onNotice: vi.fn(),
+      onEnded: vi.fn(),
+    });
+    expect(handle.subscription).toBe(5);
+    const calls = (command: string) =>
+      invokeMock.mock.calls.filter(([called]) => called === command);
+    expect(calls("screen_share_open_frames")).toHaveLength(2);
+    expect(calls("screen_share_subscribe")).toHaveLength(2);
   });
 });

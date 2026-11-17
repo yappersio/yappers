@@ -46,6 +46,7 @@ import {
   encodeFrameBatch,
   MEDIA_TRACKS,
   readFrameBatch,
+  readFrameBatchNumber,
   readFrameMessage,
   SCREEN_SHARE_CODECS,
   type FrameHeader,
@@ -1238,6 +1239,8 @@ let framesChannel: Channel<unknown> | null = null;
 let openingFrames: Promise<Channel<unknown>> | null = null;
 /** Messages for a subscription that was not registered yet: the host may answer before the id. */
 const heldMessages = new Map<number, unknown[]>();
+/** How many messages one unregistered subscription may hold; the oldest go first. */
+export const MAX_HELD_MESSAGES = 8;
 
 function parseSubscriptionEvent(value: unknown): { subscription: number; event: ViewerEvent } | null {
   try {
@@ -1282,9 +1285,25 @@ function acknowledge(batch: number, subscriptionsInBatch: readonly number[]): vo
   );
 }
 
+/** Asks the host for a keyframe of `subscription`: its decoder lost the chain. */
+function requestSubscriptionKeyframe(subscription: number): void {
+  void invoke<unknown>("screen_share_request_keyframe", { subscription }).catch(
+    () => undefined,
+  );
+}
+
 function receiveBatch(buffer: ArrayBuffer): void {
   const batch = readFrameBatch(buffer);
-  if (batch === null) return;
+  if (batch === null) {
+    // A batch this page cannot read may have carried any subscription's
+    // frames: acknowledge it so the host's flow control moves on, and start
+    // every decoder again at a keyframe.
+    const number = readFrameBatchNumber(buffer);
+    if (number === null) return;
+    acknowledge(number, []);
+    for (const id of subscriptions.keys()) requestSubscriptionKeyframe(id);
+    return;
+  }
   const inBatch: number[] = [];
   for (const record of batch.records) {
     const subscription = subscriptions.get(record.subscription);
@@ -1292,7 +1311,10 @@ function receiveBatch(buffer: ArrayBuffer): void {
     inBatch.push(record.subscription);
     const message = buffer.slice(record.messageOffset, record.messageOffset + record.messageLength);
     const frame = readFrameMessage(message);
-    if (frame === null) continue;
+    if (frame === null) {
+      requestSubscriptionKeyframe(record.subscription);
+      continue;
+    }
     deliverFrame(subscription, {
       ...frame.header,
       message,
@@ -1313,6 +1335,7 @@ function dispatchMessage(message: unknown): void {
   if (subscription === undefined) {
     const held = heldMessages.get(parsed.subscription) ?? [];
     held.push(message);
+    if (held.length > MAX_HELD_MESSAGES) held.shift();
     heldMessages.set(parsed.subscription, held);
     return;
   }
@@ -1444,11 +1467,29 @@ function parseStatus(value: unknown): SubscriptionStatus {
 /**
  * Subscribes to `sharer`'s `track` on the page's one frames channel, which it opens first if
  * needed. `decoders` lists the codecs this device decodes; a sharer whose codec is not among them
- * refuses the watch. Refused with `screen_share_not_in_call`, `screen_share_already_watching`,
- * `screen_share_sharer_unreachable`, `screen_share_blocked`, `screen_share_own_stream`,
- * `screen_share_no_frames_channel` or `app_locked`.
+ * refuses the watch. When the host's frames mux is gone (`screen_share_no_frames_channel`: it
+ * closed, or another account's page took it) the page forgets its dead channel and opens a new one
+ * once, which ends the old subscriptions on the host. Refused with `screen_share_not_in_call`,
+ * `screen_share_already_watching`, `screen_share_sharer_unreachable`, `screen_share_blocked`,
+ * `screen_share_own_stream`, `screen_share_no_frames_channel` or `app_locked`.
  */
 export async function subscribe(
+  sharer: StreamPeer,
+  track: MediaTrack,
+  want: WatchWant,
+  decoders: readonly ScreenShareCodec[],
+  handlers: WatchHandlers,
+): Promise<WatchHandle> {
+  try {
+    return await subscribeOnce(sharer, track, want, decoders, handlers);
+  } catch (error) {
+    if (commandErrorCode(error) !== "screen_share_no_frames_channel") throw error;
+    closeScreenShareFrames();
+    return subscribeOnce(sharer, track, want, decoders, handlers);
+  }
+}
+
+async function subscribeOnce(
   sharer: StreamPeer,
   track: MediaTrack,
   want: WatchWant,
@@ -1486,6 +1527,7 @@ export async function subscribe(
         case "ended":
           entry.over = true;
           subscriptions.delete(subscription);
+          heldMessages.delete(subscription);
           handlers.onEnded(event.reason);
       }
     }),
@@ -1524,6 +1566,7 @@ export async function subscribe(
       entry.over = true;
       entry.gate.discard();
       subscriptions.delete(subscription);
+      heldMessages.delete(subscription);
       await invoke<unknown>("screen_share_unsubscribe", { subscription }).catch(ifOver);
     },
   };

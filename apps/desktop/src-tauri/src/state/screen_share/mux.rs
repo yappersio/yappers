@@ -44,6 +44,14 @@ use super::{
 /// one more tick of a 60 fps stream at most, inside the playout delay.
 pub(crate) const BATCH_WINDOW: Duration = Duration::from_millis(8);
 
+/// How many records one viewer batch carries at most: the page refuses a
+/// longer one whole, so the frames behind go in the next batch.
+pub(crate) const MAX_BATCH_RECORDS: usize = 32;
+
+/// The longest viewer batch this mux sends, its header included. The page
+/// refuses a longer one whole.
+pub(crate) const MAX_BATCH_BYTES: usize = FRAME_BATCH_HEADER_BYTES + 8 * 1024 * 1024;
+
 /// Where one batch message goes: `false` once the webview takes no more.
 pub(crate) type ChannelSink = Arc<dyn Fn(InvokeResponseBody) -> bool + Send + Sync>;
 
@@ -117,7 +125,8 @@ impl FramesMux {
     }
 
     /// Acknowledges every batch up to `batch`, for each subscription its
-    /// frames were in.
+    /// frames were in. A subscription whose forwarder retired is not counted
+    /// again.
     pub(crate) fn ack(&self, batch: u32) {
         let mut state = lock(&self.inner.state);
         let due: Vec<u32> = state
@@ -130,16 +139,20 @@ impl FramesMux {
                 continue;
             };
             for (subscription, frames) in counts {
-                let total = {
-                    let total = state.acked.entry(subscription).or_default();
+                let MuxState { acks, acked, .. } = &mut *state;
+                if let Some(acks) = acks.get(&subscription) {
+                    let total = acked.entry(subscription).or_default();
                     *total = total.saturating_add(frames);
-                    *total
-                };
-                if let Some(acks) = state.acks.get(&subscription) {
-                    acks.ack(total);
+                    acks.ack(*total);
                 }
             }
         }
+    }
+
+    /// Whether the mux is closed: its channel takes no more, so nothing it
+    /// would forward reaches the page.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.inner.closed.load(Ordering::Acquire)
     }
 
     /// Ends the mux: no frame is queued after it, and its task stops.
@@ -178,20 +191,42 @@ impl Inner {
     }
 }
 
-/// Collects frames for as long as one waits, then sends them as one batch. No
-/// timer runs while nothing waits.
+/// Collects frames for as long as one waits, then sends them as one batch,
+/// closed at [`MAX_BATCH_RECORDS`] or [`MAX_BATCH_BYTES`]. No timer runs
+/// while nothing waits.
 async fn batch_frames(
     inner: Arc<Inner>,
     mut frames: mpsc::UnboundedReceiver<(u32, FrameHeader, Vec<u8>)>,
 ) {
-    while let Some(first) = frames.recv().await {
+    let mut carried: Option<(u32, FrameHeader, Vec<u8>)> = None;
+    loop {
+        let first = match carried.take() {
+            Some(frame) => frame,
+            None => match frames.recv().await {
+                Some(frame) => frame,
+                None => return,
+            },
+        };
+        let mut bytes = FRAME_BATCH_HEADER_BYTES + record_bytes(&first);
         let mut batch = vec![first];
         let deadline = tokio::time::Instant::now() + BATCH_WINDOW;
-        loop {
+        while batch.len() < MAX_BATCH_RECORDS && bytes < MAX_BATCH_BYTES {
             tokio::select! {
                 _ = tokio::time::sleep_until(deadline) => break,
                 next = frames.recv() => match next {
-                    Some(frame) => batch.push(frame),
+                    Some(frame) => {
+                        let size = record_bytes(&frame);
+                        if batch.len() >= MAX_BATCH_RECORDS
+                            || bytes.saturating_add(size) > MAX_BATCH_BYTES
+                        {
+                            // The page refuses a batch past its bound: this
+                            // frame opens the next one.
+                            carried = Some(frame);
+                            break;
+                        }
+                        bytes += size;
+                        batch.push(frame);
+                    }
                     None => break,
                 },
             }
@@ -212,6 +247,12 @@ async fn batch_frames(
             return;
         }
     }
+}
+
+/// The bytes one record adds to a batch: its record header, the frame header
+/// and the payload.
+fn record_bytes((_, _, payload): &(u32, FrameHeader, Vec<u8>)) -> usize {
+    8 + FRAME_HEADER_BYTES + payload.len()
 }
 
 /// The batch message for `records`, and the frames each subscription has in
@@ -351,5 +392,114 @@ mod tests {
         mux.ack(1);
         assert_eq!(*acked_a.borrow(), 1);
         assert_eq!(*acked_b.borrow(), 2);
+    }
+}
+
+#[cfg(test)]
+mod bound_tests {
+    use super::*;
+
+    fn frame(sequence: u64) -> FrameHeader {
+        FrameHeader {
+            keyframe: sequence == 0,
+            codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
+            track: hub_core::video_media::TrackKind::CAMERA,
+            encoding: 1,
+            temporal: 0,
+            generation: 7,
+            sequence,
+            timestamp_us: sequence * 33_000,
+            capture_unix_us: 0,
+        }
+    }
+
+    fn recording() -> (ChannelSink, Arc<Mutex<Vec<Vec<u8>>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&seen);
+        let sink: ChannelSink = Arc::new(move |body| {
+            if let InvokeResponseBody::Raw(bytes) = body {
+                lock(&kept).push(bytes);
+            }
+            true
+        });
+        (sink, seen)
+    }
+
+    fn push(sink: &ViewerSink, subscription: u32, sequence: u64) {
+        assert!(sink(
+            subscription,
+            ViewerMessage::Frame(frame(sequence), vec![1]),
+        ));
+    }
+
+    /// The records in a viewer batch, whose bound is larger than the push
+    /// parser's.
+    fn records_in(message: &[u8]) -> usize {
+        let mut at = FRAME_BATCH_HEADER_BYTES;
+        let mut count = 0;
+        while at < message.len() {
+            let length = u32::from_le_bytes(message[at + 4..at + 8].try_into().unwrap()) as usize;
+            at += 8 + length;
+            count += 1;
+        }
+        assert_eq!(at, message.len(), "a record ran past the batch");
+        count
+    }
+
+    /// A window that catches more frames than one batch may carry sends
+    /// several batches, each within both bounds.
+    #[tokio::test(start_paused = true)]
+    async fn more_frames_than_the_bound_become_several_batches_none_past_it() {
+        let (channel, seen) = recording();
+        let mux = FramesMux::open(channel);
+        let (acks, _acked) = FrameAcks::new();
+        mux.register(1, acks);
+        let sink = mux.sink();
+        let total = MAX_BATCH_RECORDS + 6;
+        for sequence in 0..total {
+            push(&sink, 1, sequence as u64);
+        }
+        tokio::time::sleep(BATCH_WINDOW * 2).await;
+        let seen = lock(&seen);
+        assert_eq!(seen.len(), 2, "the bound split the window");
+        let mut records = 0;
+        for message in seen.iter() {
+            assert!(message.len() <= MAX_BATCH_BYTES);
+            let count = records_in(message);
+            assert!(count <= MAX_BATCH_RECORDS);
+            records += count;
+        }
+        assert_eq!(records, total);
+    }
+
+    /// A failed channel send closes the mux, and the host refuses a
+    /// subscription on it as one with no frames channel.
+    #[tokio::test(start_paused = true)]
+    async fn a_channel_that_takes_no_more_closes_the_mux() {
+        let sink: ChannelSink = Arc::new(|_| false);
+        let mux = FramesMux::open(sink);
+        assert!(mux.sink()(1, ViewerMessage::Frame(frame(0), vec![1]),));
+        tokio::time::sleep(BATCH_WINDOW * 2).await;
+        assert!(mux.is_closed());
+    }
+
+    /// Acknowledging a batch of a subscription whose forwarder retired does
+    /// not count it again.
+    #[tokio::test(start_paused = true)]
+    async fn a_retired_subscription_is_not_counted_by_a_late_ack() {
+        let (channel, _seen) = recording();
+        let mux = FramesMux::open(channel);
+        let (acks, acked) = FrameAcks::new();
+        mux.register(1, acks);
+        let sink = mux.sink();
+        push(&sink, 1, 0);
+        tokio::time::sleep(BATCH_WINDOW * 2).await;
+        assert_eq!(*acked.borrow(), 0);
+        mux.retire(1);
+        mux.ack(0);
+        assert!(
+            lock(&mux.inner.state).acked.get(&1).is_none(),
+            "a retired subscription keeps no count"
+        );
     }
 }

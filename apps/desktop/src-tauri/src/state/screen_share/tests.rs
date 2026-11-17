@@ -962,3 +962,17 @@ async fn a_lock_ends_a_webview_share_and_its_frames_go_stale() {
         PushOutcomeDto::Stale
     );
 }
+
+/// A record past the video frame bound is refused before any gate or share
+/// sees it, whatever its position in the batch.
+#[test]
+fn a_pushed_frame_past_the_video_bound_is_refused_whole() {
+    let (_directory, state) = open_state();
+    hold_share(&state, 7);
+    let oversized = vec![1_u8; VIDEO_FRAME_MAX_BYTES + 1];
+    let message = frame_message(7, 1, true, &oversized);
+    assert_eq!(
+        kind_of(push_one(&state, &message)),
+        ScreenShareErrorKind::InvalidFrame
+    );
+}

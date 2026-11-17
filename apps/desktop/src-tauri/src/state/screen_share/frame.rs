@@ -150,8 +150,8 @@ fn read_u64(header: &[u8; FRAME_HEADER_BYTES], at: usize) -> u64 {
 /// The bytes before a batch's first record.
 pub(crate) const FRAME_BATCH_HEADER_BYTES: usize = 8;
 
-/// How many records one batch may carry: a camera publishes two encodings
-/// into one batch, and a batch keeps a little room over that.
+/// How many records one pushed batch may carry: the page splits its waiting
+/// frames at this bound, which also keeps an unreadable push small.
 pub(crate) const MAX_FRAME_BATCH_RECORDS: usize = 4;
 
 /// The longest batch message this build accepts.
