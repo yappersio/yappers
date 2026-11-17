@@ -43,7 +43,9 @@ private final class PushAppDelegate: NSObject, UIApplicationDelegate {
     fetchCompletionHandler completion: @escaping (UIBackgroundFetchResult) -> Void) {
     DispatchQueue.main.async {
       // The foreground MESSAGE path, including its ten-second reply deadline.
-      IOSPush.shared.send(["kind": "wake", "class": 1], seconds: 10) { value in
+      var wake: [String: Any] = ["kind": "wake", "class": 1]
+      if let tag = IOSPush.shared.routeTag(userInfo) { wake["tag"] = tag }
+      IOSPush.shared.send(wake, seconds: 10) { value in
         guard let timedOut = value["timedOut"] as? Bool, !timedOut else { completion(.failed); return }
         completion((value["fetchedItems"] as? Int ?? 0) > 0 ? .newData : .noData)
       }
@@ -191,6 +193,23 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
     }
     json.withCString { rustPushEvent($0, id) }
   }
+  /// The gateway's optional slot route: 16 lowercase hex characters.
+  private func routeTag(_ info: [AnyHashable: Any]) -> String? {
+    guard let tag = info["t"] as? String, tag.count == 16,
+      tag.allSatisfy({ $0.isHexDigit && !$0.isUppercase }) else { return nil }
+    return tag
+  }
+  /// A routed wake for an inactive account: never opens or unlocks it.
+  private func routedNotice(_ label: String, call: Bool, completion: @escaping () -> Void) {
+    let content = UNMutableNotificationContent()
+    content.title = call
+      ? String(format: NSLocalizedString("WAKE_CALL", comment: ""), label)
+      : String(format: NSLocalizedString("WAKE_ACTIVITY", comment: ""), label)
+    content.body = ""
+    UNUserNotificationCenter.current().add(
+      UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)) { _ in completion() }
+    completion()
+  }
   func deliver(_ id: UInt64, data: Data) {
     let value = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
     if id == 0 { install(); callChanged(value); return }
@@ -209,9 +228,16 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
       if error != nil { DispatchQueue.main.async { self?.remove(uuid) } }
     }
     calls[uuid] = ""
-    send(["kind": "wake", "class": 2], seconds: 25) { [weak self] value in
+    var wake: [String: Any] = ["kind": "wake", "class": 2]
+    if let tag = routeTag(payload.dictionaryPayload) { wake["tag"] = tag }
+    send(wake, seconds: 25) { [weak self] value in
       guard let self else { return }
       guard self.calls[uuid] != nil else { return }
+      if let label = value["label"] as? String, !label.isEmpty {
+        self.remove(uuid)
+        self.routedNotice(label, call: true) {}
+        return
+      }
       guard self.enabled, let call = value["incomingCall"] as? [String: Any], let id = call["callId"] as? String,
         !self.calls.contains(where: { $0.key != uuid && $0.value == id }) else {
         self.end(uuid, reason: .remoteEnded); return
@@ -228,7 +254,13 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
     withCompletionHandler completion: @escaping (UNNotificationPresentationOptions) -> Void) {
     if notification.request.trigger is UNPushNotificationTrigger {
       completion([])
-      DispatchQueue.main.async { self.send(["kind": "wake", "class": 1], seconds: 10) { _ in } }
+      var wake: [String: Any] = ["kind": "wake", "class": 1]
+      if let tag = self.routeTag(notification.request.content.userInfo) { wake["tag"] = tag }
+      DispatchQueue.main.async { self.send(wake, seconds: 10) { [weak self] value in
+        if let label = value["label"] as? String, !label.isEmpty {
+          self?.routedNotice(label, call: false) {}
+        }
+      } }
     } else if let delegate = previousNotifications,
       delegate.responds(to: #selector(userNotificationCenter(_:willPresent:withCompletionHandler:))) {
       delegate.userNotificationCenter?(center, willPresent: notification, withCompletionHandler: completion)

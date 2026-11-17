@@ -1,1 +1,3 @@
 "WAKE_MESSAGE" = "Yeni mesaj";
+"WAKE_ACTIVITY" = "Yeni hareket · %@";
+"WAKE_CALL" = "%@ hesabýnda arama";

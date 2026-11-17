@@ -567,6 +567,11 @@ impl AccountHost {
         if self.slots.lock_unpoisoned().is_none() {
             self.reopen_root(now_ms)?;
         }
+        // iOS: the accounts root holds every slot and the registry, so it is
+        // excluded from backup as a whole, not only the active slot's folder.
+        #[cfg(target_os = "ios")]
+        let _ =
+            crate::ios_backup::prepare_data_dir(&self.root, crate::ios_backup::exclude_from_backup);
         let (listed, unlisted) = {
             let slots = self.slots.lock_unpoisoned();
             let slots = slots.as_ref().ok_or(DesktopStartupFailure::StoreIo)?;
@@ -768,6 +773,7 @@ impl AccountHost {
             if !self.unregister_push(&state, deadline).await && !force {
                 return Err(CommandError::from_code("account_remove_unregister_failed"));
             }
+            let _ = self.set_push_enabled(target, false);
         }
         if is_active {
             let now = hub_core::time::unix_now_ms_saturating();
@@ -911,6 +917,96 @@ impl AccountHost {
         *self.slots.lock_unpoisoned() = None;
     }
 
+    /// Records an account's push choice and rewrites the native route list.
+    pub(crate) fn set_push_enabled(
+        &self,
+        slot: &SlotId,
+        enabled: bool,
+    ) -> Result<(), CommandError> {
+        let mut slots = self.slots.lock_unpoisoned();
+        let slots = slots
+            .as_mut()
+            .ok_or_else(|| CommandError::from_code("accounts_registry_write_failed"))?;
+        slots
+            .set_push_enabled(slot, enabled)
+            .map_err(|error| CommandError::from_code(slot_error_code(&error)))?;
+        slots
+            .write_push_routes()
+            .map_err(|error| CommandError::from_code(slot_error_code(&error)))
+    }
+
+    /// Whether any slot still has push on.
+    #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+    pub(crate) fn any_push_on(&self) -> bool {
+        self.slots
+            .lock_unpoisoned()
+            .as_ref()
+            .is_some_and(|slots| slots.accounts().iter().any(|entry| entry.push_enabled))
+    }
+
+    /// The active slot's push route, as the registration extension carries it.
+    #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+    pub(crate) fn active_push_route(&self) -> Option<[u8; 8]> {
+        let slot = self.current_runtime()?.slot().clone();
+        let route = self
+            .slots
+            .lock_unpoisoned()
+            .as_ref()
+            .and_then(|slots| slots.entry(&slot).cloned())?
+            .push_route;
+        route_bytes(&route)
+    }
+
+    /// Sends a wake to the account its tag names. The native bridge decides
+    /// what to show: handled, the ordinary cold notice, or the label of an
+    /// inactive account.
+    pub(crate) fn route_wake(&self, tag: Option<&str>, _class: u8) -> WakeRoute {
+        let Some(runtime) = self.current_runtime() else {
+            return WakeRoute::ColdNotice;
+        };
+        let active = runtime.slot();
+        let active_route = self
+            .slots
+            .lock_unpoisoned()
+            .as_ref()
+            .and_then(|slots| slots.entry(active).cloned())
+            .map(|entry| entry.push_route);
+        let Some(tag) = tag else {
+            return WakeRoute::Handled;
+        };
+        if active_route.as_deref() == Some(tag) {
+            return WakeRoute::Handled;
+        }
+        let routed = {
+            let mut slots = self.slots.lock_unpoisoned();
+            let Some(slots) = slots.as_mut() else {
+                return WakeRoute::ColdNotice;
+            };
+            let target = slots
+                .accounts()
+                .iter()
+                .find(|entry| entry.push_route == tag)
+                .map(|entry| (entry.slot.clone(), entry.shown_label().to_owned()));
+            let Some((slot, label)) = target else {
+                return WakeRoute::Dropped;
+            };
+            let Ok(slot) = SlotId::parse(&slot) else {
+                return WakeRoute::Dropped;
+            };
+            if slots.set_push_waiting(&slot, true).is_err() {
+                return WakeRoute::Dropped;
+            }
+            label
+        };
+        WakeRoute::Routed(routed)
+    }
+
+    /// Records a routed wake's label for the native notice without opening the slot.
+    #[cfg(test)]
+    pub(crate) fn route_wake_for_test(&self, tag: Option<&str>) -> WakeRoute {
+        self.route_wake(tag, 1)
+    }
+
     /// Whether any other slot still has push on.
     #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
     pub(crate) fn another_slot_has_push(&self, active: &SlotId) -> bool {
@@ -1043,7 +1139,8 @@ impl AccountHost {
             }
         }
         let now = hub_core::time::unix_now_ms_saturating();
-        // 2. Close the UI gate.
+        // 2. Close the UI gate, and keep an iOS process awake for the swap.
+        let background = crate::ios_background_task::begin();
         self.ui_session.store(0, Ordering::Release);
         *self.write() = Phase::Switching;
         platform.emit_switching();
@@ -1101,6 +1198,7 @@ impl AccountHost {
         let resource_dir = platform.resource_dir();
         self.open_target(&target, platform, resource_dir.as_deref())
             .await;
+        drop(background);
         self.step(SwapStep::TargetOpened);
         self.crash_point(8)?;
         // 9. Reload: the new page binds at step 10.
@@ -1426,6 +1524,38 @@ impl AccountHost {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+}
+
+/// Where a tagged wake belongs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum WakeRoute {
+    /// The active account: fetch it as today.
+    Handled,
+    /// No account is open, or no tag: the native cold notice stands in.
+    ColdNotice,
+    /// Another slot's tag: touch nothing, show its label.
+    Routed(String),
+    /// No listing holds this tag: drop it silently.
+    Dropped,
+}
+
+impl WakeRoute {
+    /// The native bridge's answer: null means handled; a string is a notice
+    /// label, and an empty string is the ordinary cold notice.
+    #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+    pub(crate) fn native_answer(&self) -> Option<String> {
+        match self {
+            Self::Handled | Self::Dropped => None,
+            Self::ColdNotice => Some(String::new()),
+            Self::Routed(label) => Some(label.clone()),
+        }
+    }
+}
+
+#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+fn route_bytes(route: &str) -> Option<[u8; 8]> {
+    let bytes = data_encoding::HEXLOWER.decode(route.as_bytes()).ok()?;
+    bytes.try_into().ok()
 }
 
 /// One swap's result, for the leak tests.
@@ -1886,6 +2016,79 @@ mod tests {
         let value = serde_json::to_value(status).unwrap();
         assert_eq!(value["passwordSet"], true);
         assert_eq!(value["keysSealed"], true);
+    }
+
+    /// H4.1: a suspension during `Switching` is recorded and applied to the new slot.
+    #[test]
+    fn a_suspension_during_switching_is_applied_to_the_new_slot() {
+        let (_root, host, _a, b) = two_slots();
+        let host = Arc::new(host);
+        let held = host.active().unwrap();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let platform = TestPlatform::new(Arc::clone(&log));
+        let swap_host = Arc::clone(&host);
+        let running = tauri::async_runtime::spawn(async move {
+            swap_host.swap_for_test(b, false, &platform).await
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while host.ui_session() != 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(host.current().is_none(), "no task may start for A");
+        host.foreground_changed(false);
+        drop(held);
+        tauri::async_runtime::block_on(running).unwrap().unwrap();
+        assert!(!host.foreground());
+        assert!(
+            log.lock()
+                .unwrap()
+                .iter()
+                .any(|line| line == "foreground-off"),
+            "the new slot did not receive the suspension: {log:?}"
+        );
+    }
+
+    /// P11: a routed wake marks the inactive slot and touches no file under it.
+    #[test]
+    fn a_routed_wake_marks_the_inactive_slot_without_touching_it() {
+        let (_root, host, _a, b) = two_slots();
+        let route = host.entry_for_test(&b).unwrap().push_route;
+        let before = directory_listing(&host.slot_dir(&b).unwrap());
+        let routed = host.route_wake_for_test(Some(&route));
+        let label = host.entry_for_test(&b).unwrap().shown_label().to_owned();
+        assert_eq!(routed, WakeRoute::Routed(label));
+        assert!(host.entry_for_test(&b).unwrap().push_waiting);
+        assert_eq!(directory_listing(&host.slot_dir(&b).unwrap()), before);
+        assert_eq!(
+            host.route_wake_for_test(Some(&"ff".repeat(8))),
+            WakeRoute::Dropped
+        );
+    }
+
+    /// H4.3: the route reaches a registration and the native route file, and the
+    /// device flag means "some slot has push on".
+    #[test]
+    fn the_push_route_reaches_the_registration_and_the_route_file() {
+        let (root, host, _a, b) = two_slots();
+        let route = host.entry_for_test(&b).unwrap().push_route.clone();
+        host.set_push_enabled(&b, true).unwrap();
+        assert!(host.any_push_on());
+        assert!(host.another_slot_has_push(&host.current_slot().unwrap()));
+        let file = std::fs::read_to_string(root.path().join("push-routes.json")).unwrap();
+        assert!(file.contains(&route));
+        assert!(file.contains("\"notify\":true"));
+        let active_route = host
+            .active_push_route()
+            .expect("the active slot has a route");
+        assert_eq!(
+            Some(active_route),
+            route_bytes(
+                &host
+                    .entry_for_test(&host.current_slot().unwrap())
+                    .unwrap()
+                    .push_route
+            )
+        );
     }
 
     #[test]

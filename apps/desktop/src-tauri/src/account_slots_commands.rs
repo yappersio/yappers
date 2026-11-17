@@ -149,10 +149,14 @@ pub async fn accounts_remove(
     app: AppHandle,
 ) -> Result<Option<AccountSlotsResponse>, CommandError> {
     let slot = parse_slot(&slot)?;
-    let removed_active = app
-        .state::<AccountHost>()
+    let host = app.state::<AccountHost>();
+    let removed_active = host
         .remove_account(&app, slot, force.unwrap_or(false))
         .await?;
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    if !host.any_push_on() {
+        crate::push_commands::disable_native_push(&app).await;
+    }
     if removed_active {
         Ok(None)
     } else {

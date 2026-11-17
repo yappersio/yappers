@@ -87,9 +87,10 @@ internal object AndroidPushBridge {
     fun enabled(context: Context) = context.getSharedPreferences("hub-fcm", Context.MODE_PRIVATE).getBoolean("enabled", false)
     fun setEnabled(context: Context, enabled: Boolean) { context.getSharedPreferences("hub-fcm", Context.MODE_PRIVATE).edit().putBoolean("enabled", enabled).commit() }
     private external fun nativeToken(token: String)
-    private external fun nativeWake(wakeClass: Int): Boolean
+    private external fun nativeWake(wakeClass: Int, tag: String): String?
     private external fun nativeEnabled(): Boolean
     fun allowedToEnable(): Boolean = try { nativeEnabled() } catch (_: UnsatisfiedLinkError) { false }
     fun token(token: String) { try { nativeToken(token) } catch (_: UnsatisfiedLinkError) { /* App start fetches the current token again. */ } }
-    fun wake(wakeClass: Int): Boolean = try { nativeWake(wakeClass) } catch (_: UnsatisfiedLinkError) { false }
+    /** null: handled; empty: the ordinary cold notice; a label: an inactive account's notice. */
+    fun wake(wakeClass: Int, tag: String): String? = try { nativeWake(wakeClass, tag) } catch (_: UnsatisfiedLinkError) { "" }
 }

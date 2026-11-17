@@ -103,6 +103,8 @@ enum Event {
     },
     Wake {
         class: u8,
+        #[serde(default)]
+        tag: Option<String>,
     },
     Call {
         action: String,
@@ -137,7 +139,7 @@ pub unsafe extern "C" fn hub_ios_push_event(payload: *const c_char, id: u64) {
     };
     crate::crash_capture::spawn_logged(async move {
         let class = match &event {
-            Event::Wake { class: 2 } => PushWakeClass::CALL,
+            Event::Wake { class: 2, .. } => PushWakeClass::CALL,
             _ => PushWakeClass::MESSAGE,
         };
         let budget = Duration::from_secs(if class == PushWakeClass::CALL { 25 } else { 10 });
@@ -160,11 +162,34 @@ pub unsafe extern "C" fn hub_ios_push_event(payload: *const c_char, id: u64) {
                     alert,
                     voip,
                 } => {
-                    let _ = state.push_token_updated(1, environment, alert, Some(voip));
+                    let route = app
+                        .try_state::<crate::account_host::AccountHost>()
+                        .and_then(|host| host.active_push_route());
+                    let _ = state.push_token_updated(1, environment, alert, Some(voip), route);
                     Some(serde_json::json!({"ok": true}))
                 }
-                Event::Wake { class: 1 | 2 } => {
-                    serde_json::to_value(state.handle_push_wake(class, budget).await).ok()
+                Event::Wake { class: 1 | 2, tag } => {
+                    let route = app
+                        .try_state::<crate::account_host::AccountHost>()
+                        .map_or(crate::account_host::WakeRoute::ColdNotice, |host| {
+                            host.route_wake(tag.as_deref(), class)
+                        });
+                    match route {
+                        crate::account_host::WakeRoute::Handled => {
+                            serde_json::to_value(state.handle_push_wake(class, budget).await).ok()
+                        }
+                        crate::account_host::WakeRoute::ColdNotice => {
+                            Some(serde_json::json!({"incomingCall": null, "timedOut": true}))
+                        }
+                        crate::account_host::WakeRoute::Routed(label) => Some(serde_json::json!({
+                            "incomingCall": null,
+                            "timedOut": true,
+                            "label": label
+                        })),
+                        crate::account_host::WakeRoute::Dropped => {
+                            Some(serde_json::json!({"incomingCall": null, "timedOut": false}))
+                        }
+                    }
                 }
                 Event::Call {
                     action,

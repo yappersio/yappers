@@ -49,10 +49,15 @@ internal object ColdPushNotifications {
         (Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(c, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) &&
         manager(c).areNotificationsEnabled()
 
-    @Synchronized fun show(c: Context, wakeClass: Int): Boolean {
+    @Synchronized fun show(c: Context, wakeClass: Int, label: String? = null): Boolean {
         if (!permitted(c) || wakeClass !in 1..2) return false
         val copy = strings(c)
         val calls = wakeClass == 2
+        val routed = label?.takeIf { it.isNotEmpty() }
+        val routedText = routed?.let {
+            if (calls) copy.getString(R.string.push_other_call, it)
+            else copy.getString(R.string.push_other_activity, it)
+        }
         // L11: a cold message notice follows the in-app sounds choice, as a warm one does.
         val sounds = prefs(c).getBoolean("pushSounds", true)
         val channel = if (calls) AndroidNotificationEngine.CALLS
@@ -63,14 +68,14 @@ internal object ColdPushNotifications {
                 if (calls) NotificationManager.IMPORTANCE_HIGH
                 else if (sounds) NotificationManager.IMPORTANCE_DEFAULT else NotificationManager.IMPORTANCE_LOW))
         if (manager(c).getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE) return false
-        val title = copy.getString(if (calls) R.string.locked_call_title else R.string.app_name)
+        val title = routedText ?: copy.getString(if (calls) R.string.locked_call_title else R.string.app_name)
         val builder = NotificationCompat.Builder(copy, channel).setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title).setVisibility(NotificationCompat.VISIBILITY_PUBLIC).setOnlyAlertOnce(true)
         if (!calls) {
             val open = PendingIntent.getActivity(c, ID, Intent(c, MainActivity::class.java).setAction(OPEN_NEWEST)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            val body = copy.getString(R.string.push_new_message)
+            val body = routedText ?: copy.getString(R.string.push_new_message)
             val notice = builder.setContentText(body).setContentIntent(open).setAutoCancel(true)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE).build()
             notice.publicVersion = NotificationCompat.Builder(copy, channel).setSmallIcon(R.drawable.ic_notification)
