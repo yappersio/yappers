@@ -2929,7 +2929,6 @@ impl ScopedRoomUseCases {
                     && let Ok(lane) = derive_room_scope_id(&body.scope)
                 {
                     let _ = book.target_chain(
-                        &self.app,
                         room_id,
                         channel,
                         lane,

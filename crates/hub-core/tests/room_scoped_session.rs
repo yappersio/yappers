@@ -4182,6 +4182,34 @@ fn every_frame_kind_keeps_its_pinned_bytes_and_round_trips() {
     }
 }
 
+/// W1: a history pull's `order` is any nonzero value in shape -- a later
+/// serving order is not malformed -- while zero and no order are refused.
+#[test]
+fn history_pull_order_requires_a_nonzero_value() {
+    let pull = |order| {
+        frame(RoomScopedFrameKind::HistoryPull(RoomScopedHistoryPull {
+            topic: channel_topic(),
+            since_ms: 1_700_000_000_000,
+            before: None,
+            max_ops: 32,
+            ext: RoomScopedHistoryExt {
+                request_nonce: Some([7; 16]),
+                order,
+                ..Default::default()
+            },
+        }))
+    };
+    for order in [1, 2, 3, 255] {
+        assert!(pull(Some(order)).kind.validate_shape().is_ok());
+    }
+    for order in [None, Some(0)] {
+        assert!(matches!(
+            pull(order).kind.validate_shape(),
+            Err(RoomScopedSessionShapeError::InvalidSelector)
+        ));
+    }
+}
+
 /// ADR 0062 R6, L5: frame 66 assembled field by field -- V1 byte, kind 66, one head of a 32-byte
 /// account and a 32-byte manifest, then the extension region, empty.
 #[test]

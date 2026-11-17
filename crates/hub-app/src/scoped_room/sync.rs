@@ -8067,7 +8067,6 @@ fn want_missing(
                     && let Ok(lane) = derive_room_scope_id(&gap.scope)
                 {
                     let _ = book.target_chain(
-                        app,
                         gap.scope.room_id,
                         channel,
                         lane,
@@ -9987,10 +9986,31 @@ fn read_history_segment_after(
     }
 }
 
+/// Whether a segment ending below `end_seq` may be served under `since`: only
+/// the tail (no next anchor), or a segment whose next recorded anchor was
+/// created after the window's start, the one segment that crosses it.
+fn history_segment_within_since(
+    store: &Store,
+    chain: &index::HistoryChainRef,
+    end_seq: u64,
+    since: u64,
+    work: &mut usize,
+) -> Result<bool, ScopedSyncError> {
+    if end_seq == u64::MAX {
+        return Ok(true);
+    }
+    let Some((seq, _, created_at_ms)) =
+        index::history_anchor_at_or_below(store, chain, end_seq, work)?
+    else {
+        return Ok(false);
+    };
+    Ok(seq == end_seq && created_at_ms > since)
+}
+
 /// Serves the rest of the segment `within` names, upward to its end (W2).
 /// A page that stops before the end carries `within` at its last position;
 /// either way its `next` is the segment's anchor, so the pass goes on
-/// strictly below it.
+/// strictly below it. A segment below the window is not served.
 fn serve_history_within(
     store: &Store,
     pull: &hub_core::room_scoped_session::RoomScopedHistoryPull,
@@ -9999,7 +10019,6 @@ fn serve_history_within(
     limit: usize,
     work: &mut usize,
 ) -> Result<Option<HistoryPageParts>, ScopedSyncError> {
-    let _ = since;
     let Some((within_seq, within_op)) = pull.ext.within else {
         return Ok(None);
     };
@@ -10033,6 +10052,9 @@ fn serve_history_within(
     }
     let end =
         index::history_next_anchor_after(store, &chain, anchor_seq, work)?.unwrap_or(u64::MAX);
+    if !history_segment_within_since(store, &chain, end, since, work)? {
+        return Ok(None);
+    }
     let (operations, complete, last) =
         read_history_segment_after(store, &chain, within_seq, within_op, end, limit, work)?;
     Ok(Some(HistoryPageParts {
@@ -10057,7 +10079,6 @@ fn serve_history_chain(
     limit: usize,
     work: &mut usize,
 ) -> Result<HistoryPageParts, ScopedSyncError> {
-    let _ = since;
     let Some((scope, device, generation)) = pull.ext.chain else {
         return Ok(HistoryPageParts::empty());
     };
@@ -10103,6 +10124,9 @@ fn serve_history_chain(
     }
     let end =
         index::history_next_anchor_after(store, &chain, anchor_seq, work)?.unwrap_or(u64::MAX);
+    if !history_segment_within_since(store, &chain, end, since, work)? {
+        return Ok(HistoryPageParts::empty());
+    }
     let (operations, complete) =
         read_history_segment(store, &chain, anchor_seq, anchor_op, end, limit, work)?;
     let older = if complete {
@@ -10445,6 +10469,11 @@ fn serve_history_pull(
     let order = pull.ext.order.ok_or(ScopedSyncError::Protocol(
         "history pull names no serving order",
     ))?;
+    if !matches!(order, 1 | 2) {
+        return Err(ScopedSyncError::Protocol(
+            "history pull names an unknown serving order",
+        ));
+    }
     let parts = if let Some((scope, _, _)) = pull.ext.chain {
         require_history_chain(store, room_id, channel, scope)?;
         if pull.ext.within.is_some() {
@@ -11119,6 +11148,7 @@ fn drive_ranged_history_store(
         // the chain pull fills any hole it leaves.
         let chain_job = request.job;
         let chain_next = held.page.next;
+        let chain_within = held.page.ext.within;
         let chain_ops = held.page.operations.len();
         let objects = held
             .page
@@ -11139,7 +11169,16 @@ fn drive_ranged_history_store(
         ) {
             Ok(_) => {
                 if let Some(job) = chain_job {
-                    book.chain_admitted(app, room, job, id, request.since, chain_next, chain_ops)?;
+                    book.chain_admitted(
+                        app,
+                        room,
+                        job,
+                        id,
+                        request.since,
+                        chain_next,
+                        chain_within,
+                        chain_ops,
+                    )?;
                     book.settled(room, id, request.nonce, false);
                 } else {
                     // The cursor as it landed: under `All` a finished pass

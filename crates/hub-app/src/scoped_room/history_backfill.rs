@@ -39,19 +39,17 @@
 //! A run below a floor this device cannot link -- a seed off the segment (a
 //! gap above its top, or a start below it), a run resting on nothing held,
 //! a run reaching the floor's position off the floor's own link -- is no
-//! peer's fault: it ends its page there, and the cursor moves back to the
-//! segment's top, so the next request asks upward from it. A page that
-//! would leave the cursor where it was gives its session up for ranged
-//! history, never closing the session. A pass to the start that finishes
-//! with a floor left goes round again, a bounded number of laps
-//! ([`Book::finished_pass`]).
+//! peer's fault: it is skipped, the cursor still falls, and the chain pull
+//! fills the hole. A page that would leave the cursor where it was is a
+//! protocol error, never closing the session; a tails pass is also capped
+//! per session ([`MAX_TAILS_PAGES`]) so a peer cannot cycle seeds forever.
 //!
 //! ## Sources run out
 //!
-//! A pass whose laps ran out with a floor still left found no source holding
+//! A pass that finished with a floor still left found no source holding
 //! more: its cursor stays done, so ordinary sync serves the channel as usual,
 //! but the channel is not complete. A session of a peer that served none of
-//! those laps opens one more round for it alone, a bounded number of rounds
+//! it opens one more round for it alone, a bounded number of rounds
 //! ([`Book::register`], [`Book::rearm`]); the peers that did serve one are
 //! not asked again. A walk from the start ([`Book::mirror_walk`]) finds such
 //! channels again from their floors, so a restart or a mirroring change
@@ -63,8 +61,8 @@
 //! can any peer that chooses to. The channel's backfill is then not
 //! complete: the peer that served it counts as tried, and a session of
 //! another peer gets a round from the window's start, within the same
-//! [`MAX_ROUNDS`] ([`Book::finished_pass`]). A window's pass goes no laps:
-//! the peer that served it would serve the same pages again.
+//! [`MAX_ROUNDS`] ([`Book::finished_pass`]). A window's pass never repeats
+//! itself: the peer that served it would serve the same pages again.
 //!
 //! ## Live traffic first, within a bound
 //!
@@ -165,9 +163,9 @@ const _: () =
     assert!(hub_core::limits::ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS <= u16::MAX as usize);
 const MAX_TOPICS: usize = 64;
 /// The index and floor rows the check after a pass reads at most.
-const LAP_CHECK_WORK: usize = 16_384;
-/// How many more rounds a channel whose laps ran out with a floor left gets,
-/// each for one peer that served none of them, until the window or mirroring
+const PASS_CHECK_WORK: usize = 16_384;
+/// How many more rounds a channel whose pass finished with a floor left gets,
+/// each for one peer that served none of it, until the window or mirroring
 /// changes.
 const MAX_ROUNDS: u8 = 2;
 /// How many channels whose pass is done one step of a walk from the start
@@ -204,6 +202,11 @@ const OPEN_HEAD_AHEAD: u64 = 1024 * 1024;
 /// many pages one chain may take in it.
 const HOLE_CHAINS: usize = 64;
 const HOLE_PAGES: u8 = 8;
+/// How many tails pages one session may be served for one channel's pass.
+/// Order 2 visits every writer chain, so an honest channel needs about one
+/// page per thirty-two chains; past this a peer is cycling seeds instead of
+/// serving the pass.
+const MAX_TAILS_PAGES: u16 = 1024;
 /// G7: how long a join exchange's seal target hint lives.
 const JOIN_HINT: Duration = Duration::from_secs(600);
 
@@ -233,6 +236,8 @@ pub(super) struct Outstanding {
     pub(super) chain: Option<(RoomScopeId, DeviceId, u32)>,
     /// The anchor a chain pull asks below; `None` asks its tail.
     pub(super) chain_before: Option<(u64, RoomOperationId)>,
+    /// The position inside that segment the page goes on from (W2).
+    pub(super) chain_within: Option<(u64, RoomOperationId)>,
     /// The queued chain job it serves, if any.
     pub(super) job: Option<u64>,
     /// Whether it is a target (G3/G7), which live quiet never holds back.
@@ -259,7 +264,7 @@ impl Outstanding {
     /// cursor names one for this pass and phase.
     pub(super) fn within(&self) -> Option<(u64, RoomOperationId)> {
         if self.chain.is_some() {
-            return None;
+            return self.chain_within;
         }
         self.cursor
             .filter(|cursor| cursor.full == self.full && cursor.phase == self.phase)
@@ -312,6 +317,8 @@ struct ChainJob {
     chain: index::HistoryChainRef,
     /// The anchor the segment below is asked for; `None` asks the tail.
     before: Option<(u64, RoomOperationId)>,
+    /// The position inside that segment the next page goes on from (W2).
+    within: Option<(u64, RoomOperationId)>,
     pages_left: u8,
     /// The one session a hole repair asks; `None` for any.
     session: Option<u64>,
@@ -362,7 +369,7 @@ struct Room {
     /// Since the last [`Book::cancel`], each channel whose pass finished
     /// with a floor left: who served it, and its rounds for new sources.
     sources: BTreeMap<RoomChannelId, Sources>,
-    /// The channels whose laps ran out with a floor left, each with the
+    /// The channels whose pass finished with a floor left, each with the
     /// session of a new source a round waits to be opened for
     /// ([`Book::rearm`]).
     rearm: BTreeMap<RoomChannelId, u64>,
@@ -385,6 +392,9 @@ struct Room {
     target_minute: (Instant, u64),
     /// The channel a live admission last touched since the join (G2).
     live_channel: Option<RoomChannelId>,
+    /// Tails pages served to one session for one channel in its current
+    /// pass, bounded by [`MAX_TAILS_PAGES`].
+    tails_pages: BTreeMap<(u64, RoomChannelId), u16>,
 }
 impl Room {
     fn new(now: Instant) -> Self {
@@ -419,6 +429,7 @@ impl Room {
             on_screen: None,
             target_minute: (now, 0),
             live_channel: None,
+            tails_pages: BTreeMap::new(),
         }
     }
     /// Whether the target byte allowance has room for another target page
@@ -481,8 +492,8 @@ impl Room {
         self.chains.insert(id, job);
         true
     }
-    /// Notes that `channel`'s laps ran out with a floor left, and asks a
-    /// round of the first session whose peer served none of them, while
+    /// Notes that `channel`'s pass finished with a floor left, and asks a
+    /// round of the first session whose peer served none of it, while
     /// rounds are left.
     fn ran_out(&mut self, channel: RoomChannelId) {
         let (rounds, tried) = self
@@ -561,6 +572,19 @@ impl Room {
                 .keys()
                 .all(|id| !self.serves_channel(*id, channel, now))
     }
+    /// Drops the selected page and settles its chain job: the job leaves
+    /// `running_chains` and its chain cools down, so it is not asked again at
+    /// once. Returns the job so a caller may queue it for another session.
+    fn settle_selected(&mut self, now: Instant) -> Option<(u64, ChainJob)> {
+        let selected = self.selected.take()?;
+        self.held = None;
+        self.waiting_source = None;
+        let job_id = selected.job?;
+        let job = self.running_chains.remove(&job_id)?;
+        self.chain_cool_down
+            .insert(job.chain, now + TARGET_COOL_DOWN);
+        Some((job_id, job))
+    }
     /// M8/S9: see [`Book::unsupported_channel`].
     fn give_up_channel(
         &mut self,
@@ -575,9 +599,7 @@ impl Room {
             .as_ref()
             .is_some_and(|selected| selected.session == id && selected.channel == channel)
         {
-            self.selected = None;
-            self.held = None;
-            self.waiting_source = None;
+            self.settle_selected(now);
         }
         if self.channel_unavailable(channel, now) {
             self.fallback.insert(topic);
@@ -685,9 +707,9 @@ impl Book {
             .or_insert_with(|| Arc::new(tokio::sync::Notify::new()))
             .clone()
     }
-    /// A new session of `peer` in `room`. A peer that served none of the
-    /// laps of a channel whose laps ran out with a floor left gets a round
-    /// of it ([`Self::rearm`]), while rounds are left.
+    /// A new session of `peer` in `room`. A peer that served none of a
+    /// channel whose pass finished with a floor left gets a round of it
+    /// ([`Self::rearm`]), while rounds are left.
     pub(super) fn register(&self, room: RoomId, peer: AccountId, now: Instant) -> u64 {
         let id = self
             .serial
@@ -722,6 +744,7 @@ impl Book {
             room.unavailable.retain(|(session, _), _| *session != id);
             room.blocked.remove(&id);
             room.index_wait.remove(&id);
+            room.tails_pages.retain(|(session, _), _| *session != id);
             // A round left by its session goes on with any.
             room.rearm.retain(|_, session| *session != id);
             for job in room.chains.values_mut() {
@@ -738,16 +761,10 @@ impl Book {
                 .selected
                 .as_ref()
                 .is_some_and(|selected| selected.session == id)
+                && let Some((job, mut chain)) = room.settle_selected(Instant::now())
             {
-                if let Some(job) = room.selected.as_ref().and_then(|selected| selected.job)
-                    && let Some(mut chain) = room.running_chains.remove(&job)
-                {
-                    chain.session = None;
-                    room.chains.insert(job, chain);
-                }
-                room.selected = None;
-                room.held = None;
-                room.waiting_source = None;
+                chain.session = None;
+                room.chains.insert(job, chain);
             }
             if room.all_unavailable() {
                 room.fallback.extend(room.topics.keys().copied());
@@ -881,16 +898,7 @@ impl Book {
         else {
             return;
         };
-        let _ = self.target_chain(
-            app,
-            room,
-            channel,
-            scope,
-            hint.1,
-            hint.2,
-            hint.0,
-            Instant::now(),
-        );
+        let _ = self.target_chain(room, channel, scope, hint.1, hint.2, hint.0, Instant::now());
     }
 
     /// Queues a chain target (G3, G7) within its bounds.
@@ -900,7 +908,6 @@ impl Book {
     )]
     pub(super) fn target_chain(
         &self,
-        app: &Arc<HubApp>,
         room: RoomId,
         channel: RoomChannelId,
         lane_scope: RoomScopeId,
@@ -919,6 +926,7 @@ impl Book {
                 device_generation: generation,
             },
             before: None,
+            within: None,
             pages_left: TARGET_PAGES,
             session: None,
             target: true,
@@ -937,7 +945,6 @@ impl Book {
         if queued {
             self.wake(room).notify_waiters();
         }
-        let _ = app;
         Ok(queued)
     }
 
@@ -956,7 +963,7 @@ impl Book {
     ) -> Result<usize, ScopedSyncError> {
         let store = app.store();
         let topic = derive_room_scope_id(&authoring::channel_scope(room, channel))?;
-        let mut work = LAP_CHECK_WORK;
+        let mut work = PASS_CHECK_WORK;
         let mut after = None;
         let mut jobs = Vec::new();
         while jobs.len() < HOLE_CHAINS {
@@ -990,6 +997,7 @@ impl Book {
                 topic,
                 chain: chain.reference(),
                 before: Some((anchor_time, anchor_op)),
+                within: None,
                 pages_left: HOLE_PAGES,
                 session: Some(session),
                 target: false,
@@ -1032,6 +1040,7 @@ impl Book {
         session: u64,
         since: u64,
         next: Option<(u64, RoomOperationId)>,
+        within: Option<(u64, RoomOperationId)>,
         landed: usize,
     ) -> Result<(), ScopedSyncError> {
         let store = app.store();
@@ -1070,6 +1079,7 @@ impl Book {
         {
             let mut next_job = job;
             next_job.before = Some(next);
+            next_job.within = within;
             next_job.pages_left -= 1;
             state.chain_serial = state
                 .chain_serial
@@ -1081,9 +1091,11 @@ impl Book {
             self.wake(room).notify_waiters();
             return Ok(());
         }
+        let now = Instant::now();
+        state.chain_cool_down.retain(|_, until| *until > now);
         state
             .chain_cool_down
-            .insert(job.chain, Instant::now() + TARGET_COOL_DOWN);
+            .insert(job.chain, now + TARGET_COOL_DOWN);
         if !filled && !job.target {
             state
                 .sources
@@ -1278,6 +1290,7 @@ impl Book {
             room.chains.clear();
             room.running_chains.clear();
             room.chain_cool_down.clear();
+            room.tails_pages.clear();
             room.seal_targeted.clear();
             room.recheck = true;
         }
@@ -1433,9 +1446,7 @@ impl Book {
                 || !history_readable(&state, local, selected.channel)
                 || from.is_none_or(|from| from > selected.since)
             {
-                room.selected = None;
-                room.held = None;
-                room.waiting_source = None;
+                room.settle_selected(now);
                 return Ok(false);
             }
             let frame = RoomScopedFrame {
@@ -1463,11 +1474,45 @@ impl Book {
             selected.retry_due = now + Duration::from_secs(15);
             return Ok(true);
         }
+        let topic_job = room
+            .topics
+            .iter()
+            .filter(|(_, job)| {
+                job.serves(id) && !room.channel_marked_unavailable(id, job.channel, Instant::now())
+            })
+            .min_by_key(|(_, job)| {
+                let quota = if Some(job.channel) == room.on_screen {
+                    8
+                } else {
+                    2
+                };
+                (u8::from(job.head_pages >= quota), job.priority, job.serial)
+            })
+            .map(|(topic, job)| (*topic, job.channel));
+        let topic_finished = match topic_job {
+            Some((_, channel)) => app
+                .store()
+                .room_scoped_backfill_cursor(room_id, channel)
+                .map_err(ScopedRoomError::from)?
+                .is_some_and(|cursor| finished(cursor, full)),
+            None => true,
+        };
+        let head_waiting = !topic_finished
+            && room.topics.values().any(|job| {
+                job.priority == 0
+                    && job.head_pages < 8
+                    && job.serves(id)
+                    && !room.channel_marked_unavailable(id, job.channel, Instant::now())
+            });
+        // G3/G7 targets keep their priority. A hole repair waits behind the
+        // open channel's head pages, then goes before every other page.
         let chain_job = room
             .chains
             .iter()
-            .filter(|(_, job)| job.session.is_none_or(|session| session == id))
-            .min_by_key(|(id, _)| **id)
+            .filter(|(_, job)| {
+                job.session.is_none_or(|session| session == id) && (job.target || !head_waiting)
+            })
+            .min_by_key(|(id, job)| (u8::from(!job.target), **id))
             .map(|(id, job)| (*id, job.clone()));
         if let Some((job_id, job)) = chain_job {
             if job.target && !room.target_allowance(now) {
@@ -1522,6 +1567,7 @@ impl Book {
                     job.chain.device_generation,
                 )),
                 chain_before: job.before,
+                chain_within: job.within,
                 job: Some(job_id),
                 target: job.target,
                 open_head: false,
@@ -1539,7 +1585,7 @@ impl Book {
                     ext: RoomScopedHistoryExt {
                         request_nonce: Some(nonce),
                         order: Some(1),
-                        within: None,
+                        within: selected.within(),
                         chain: selected.chain,
                         ..Default::default()
                     },
@@ -1554,24 +1600,9 @@ impl Book {
             room.selected = Some(selected);
             return Ok(true);
         }
-        let Some((topic, job)) = room
-            .topics
-            .iter()
-            .filter(|(_, job)| {
-                job.serves(id) && !room.channel_marked_unavailable(id, job.channel, Instant::now())
-            })
-            .min_by_key(|(_, job)| {
-                let quota = if Some(job.channel) == room.on_screen {
-                    8
-                } else {
-                    2
-                };
-                (u8::from(job.head_pages >= quota), job.priority, job.serial)
-            })
-        else {
+        let Some((topic, channel)) = topic_job else {
             return Ok(false);
         };
-        let (topic, channel) = (*topic, job.channel);
         let open_head = Some(channel) == room.on_screen;
         if let Err(error) =
             super::index::require_scope_permission_fresh(app.store(), room_id, channel)
@@ -1617,6 +1648,21 @@ impl Book {
         let phase = cursor
             .filter(|cursor| cursor.full == full)
             .map_or(RoomScopedBackfillPhase::Walk, |cursor| cursor.phase);
+        if phase == RoomScopedBackfillPhase::Tails {
+            let pages = room.tails_pages.entry((id, channel)).or_default();
+            *pages = pages.saturating_add(1);
+            if *pages > MAX_TAILS_PAGES {
+                // A peer cycling tails seeds ends its turn; another session
+                // gets the channel after the mark expires.
+                room.give_up_channel(id, channel, topic, now);
+                drop(rooms);
+                self.wake(room_id).notify_waiters();
+                return Ok(false);
+            }
+        } else {
+            room.tails_pages
+                .retain(|(_, tail_channel), _| *tail_channel != channel);
+        }
         let selected = Outstanding {
             session: id,
             peer,
@@ -1631,6 +1677,7 @@ impl Book {
             phase,
             chain: None,
             chain_before: None,
+            chain_within: None,
             job: None,
             target: false,
             open_head: open_head && phase == RoomScopedBackfillPhase::Walk,
@@ -1757,18 +1804,9 @@ impl Book {
         drop(rooms);
         self.wake(room_id).notify_waiters();
     }
-    /// Slice D: a pass to the start, whose last page session `id` served,
-    /// finished `channel`. When one of the channel's chains is still held
-    /// from a floor -- a segment the pass merged at a seed above the
-    /// chain's start, a chain no peer served -- the pass goes round again
-    /// from the channel's start, at most [`MAX_LAPS`] times until the window
-    /// or mirroring changes, each lap behind twice the byte debt of the one
-    /// before; a lap of a round for one session is that session's. Once the
-    /// laps ran out, a session of a peer that served none of them gets a
-    /// round ([`Self::rearm`]). Reads at most [`LAP_CHECK_WORK`] rows; a
-    /// channel too large to check is taken as floored. A window's pass from
-    /// `since` is [`Self::finished_window_pass`]'s.
     /// A channel's pass, whose last page session `id` served, finished.
+    /// Reads at most [`PASS_CHECK_WORK`] rows; a channel too large to check
+    /// is taken as floored.
     /// When a chain is still held from a floor created after the window's
     /// start (or any floor, for a pass to the start), the channel has holes:
     /// up to [`HOLE_CHAINS`] chain pulls are queued from the floor downward.
@@ -1803,14 +1841,14 @@ impl Book {
             return Ok(());
         }
         let above = if full { None } else { Some(since) };
-        let mut work = LAP_CHECK_WORK;
+        let mut work = PASS_CHECK_WORK;
         let holds_none = match index::history_next_chain(store, room_id, channel, None, &mut work) {
             Ok(chain) => chain.is_none(),
             Err(ScopedRoomError::ActionAdmissionUnavailable) => false,
             Err(error) => return Err(error.into()),
         };
         let floored =
-            index::channel_floored(store, room_id, channel, above, LAP_CHECK_WORK)? == Some(true);
+            index::channel_floored(store, room_id, channel, above, PASS_CHECK_WORK)? == Some(true);
         if !holds_none && !floored {
             return Ok(());
         }
@@ -1838,9 +1876,8 @@ impl Book {
     }
     /// Opens each round waiting in `room_id` ([`Room::rearm`]): a channel
     /// whose pass is still done goes again from its start (a window's pass
-    /// from the window's) for that session
-    /// alone, behind a lap's byte debt doubling with each round, with one
-    /// more lap after it. A session gone by then leaves the round to any.
+    /// from the window's) for that session alone. A session gone by then
+    /// leaves the round to any.
     pub(super) fn rearm(&self, app: &Arc<HubApp>, room_id: RoomId) -> Result<(), ScopedSyncError> {
         let (pending, generation) = {
             let rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2344,7 +2381,7 @@ fn mirror_channels_after(
         if done {
             if recheck && windowed {
                 checked += 1;
-                if index::channel_floored(store, room_id, channel, None, LAP_CHECK_WORK)?
+                if index::channel_floored(store, room_id, channel, None, PASS_CHECK_WORK)?
                     == Some(true)
                 {
                     step.floored.push(channel);
@@ -2448,15 +2485,16 @@ fn lower_link(
 /// A page is a sequence of runs, one per chain, each of whole links. Every
 /// run starts at its chain's seed, which carries an anchor or is the chain's
 /// first and is named in the page's floors, except a first run going on from
-/// the request's cursor. Of the runs, this device admits those it can link
-/// (see the module doc); the rest wait for ordinary repair. Below a floor a
+/// the request's cursor or `within`. Of the runs, this device admits those it
+/// can link (see the module doc); one it cannot link is skipped, and the
+/// cursor still falls, so a hole is left for the chain pull. Below a floor a
 /// run links to the chain's lower segment or starts it, and reaches the
-/// floor only by its own link ([`closes_exactly`], [`lower_link`]). One that
-/// cannot -- this device's segment on another branch, a fork's run -- ends
-/// the page there and moves the cursor back; a page that would not move it
-/// is `stalled`, and its session serves this Space no ranged history. When
-/// the page's read left out `not_understood`, operations unknown to this
-/// build (P-FORWARD-COMPAT), with what followed them on their chains, its
+/// floor only by its own link ([`closes_exactly`], [`lower_link`]). A walk
+/// page that stopped inside a segment carries `within` at its last position
+/// and its `next` names that segment's seed; an empty answer to a `within`
+/// request goes on below the anchor the request named. When the page's read
+/// left out `not_understood`, operations unknown to this build
+/// (P-FORWARD-COMPAT), with what followed them on their chains, its
 /// continuation may name what was left out, and the cursor goes on past it.
 pub(super) fn validate_page(
     app: &Arc<HubApp>,
@@ -2589,13 +2627,29 @@ pub(super) fn validate_page(
             ));
         }
     }
+    if request.phase == RoomScopedBackfillPhase::Walk {
+        for run in &runs {
+            if run.seed.is_some()
+                && operations[run.first].unsigned.id_body.created_at_ms <= request.since
+            {
+                return Err(ScopedSyncError::Protocol(
+                    "history walk seed is not after the window",
+                ));
+            }
+        }
+    }
     let cursor = request.before();
     let within = request.within();
     for (position, run) in runs.iter().enumerate() {
         let first = &operations[run.first].unsigned.id_body;
         let continues = if request.chain.is_some() {
-            // A chain page is one seeded run.
-            false
+            // A chain page's first run is seeded, or, with `within`, goes on
+            // from that exact position inside the segment.
+            position == 0
+                && within.is_some_and(|(seq, previous)| {
+                    first.author_seq == seq.saturating_add(1)
+                        && first.previous_operation_id == Some(previous)
+                })
         } else {
             match request.phase {
                 // A walk page continues no run: its first run either starts a
@@ -2645,15 +2699,31 @@ pub(super) fn validate_page(
                 ));
             }
         } else {
-            let _chain = index::HistoryChainRef {
+            let chain = index::HistoryChainRef {
                 lane_scope: scope,
                 device_id: device,
                 device_generation: generation,
             };
+            let run = &runs[0];
+            if (run.scope, run.device, run.generation)
+                != (chain.lane_scope, chain.device_id, chain.device_generation)
+            {
+                return Err(ScopedSyncError::Protocol(
+                    "history chain page carries another chain's run",
+                ));
+            }
             let first = &operations[runs[0].first];
-            let anchor_op = first.unsigned.operation_id;
-            let anchor_time = first.unsigned.id_body.created_at_ms;
-            if page.next.is_some() && page.next != Some((anchor_time, anchor_op)) {
+            // A page that goes on from `within` names the segment's anchor,
+            // the request's cursor; a first page names its seed operation.
+            let anchor = if within.is_some() {
+                cursor
+            } else {
+                Some((
+                    first.unsigned.id_body.created_at_ms,
+                    first.unsigned.operation_id,
+                ))
+            };
+            if page.next.is_some() && page.next != anchor {
                 return Err(ScopedSyncError::Protocol(
                     "history chain page does not name its segment anchor",
                 ));
@@ -2681,31 +2751,32 @@ pub(super) fn validate_page(
         match request.phase {
             RoomScopedBackfillPhase::Walk => match within {
                 Some((within_seq, _)) => {
-                    let chain = runs
-                        .first()
-                        .map(|run| index::HistoryChainRef {
-                            lane_scope: run.scope,
-                            device_id: run.device,
-                            device_generation: run.generation,
-                        })
-                        .ok_or(ScopedSyncError::Protocol(
-                            "history within page names no run",
-                        ))?;
-                    let mut work = 64;
-                    let Some((_, anchor_op, anchor_time)) =
-                        index::history_anchor_at_or_below(store, &chain, within_seq, &mut work)?
-                    else {
-                        return Err(ScopedSyncError::Protocol(
-                            "history within position has no anchor",
-                        ));
-                    };
+                    // A peer that holds nothing at `within` answers with no
+                    // operations; the pass goes on below the anchor it named.
                     if operations.is_empty() {
-                        if page.next != Some((anchor_time, anchor_op)) {
+                        if cursor.is_none() {
                             return Err(ScopedSyncError::Protocol(
-                                "history empty within page names no segment anchor",
+                                "history empty within page names no anchor",
                             ));
                         }
                     } else {
+                        let chain = runs
+                            .first()
+                            .map(|run| index::HistoryChainRef {
+                                lane_scope: run.scope,
+                                device_id: run.device,
+                                device_generation: run.generation,
+                            })
+                            .expect("a page with operations has a run");
+                        let mut work = 64;
+                        let Some((_, anchor_op, anchor_time)) = index::history_anchor_at_or_below(
+                            store, &chain, within_seq, &mut work,
+                        )?
+                        else {
+                            return Err(ScopedSyncError::Protocol(
+                                "history within position has no anchor",
+                            ));
+                        };
                         let last = operations.last().map(|operation| {
                             (
                                 operation.unsigned.id_body.author_seq,
@@ -2731,10 +2802,32 @@ pub(super) fn validate_page(
                     }
                 }
                 None => {
-                    if page.ext.within.is_some() {
-                        return Err(ScopedSyncError::Protocol(
-                            "history walk page carries within unasked",
-                        ));
+                    if let Some(within) = page.ext.within {
+                        let last = operations.last().map(|operation| {
+                            (
+                                operation.unsigned.id_body.author_seq,
+                                operation.unsigned.operation_id,
+                            )
+                        });
+                        let Some(run) = runs.last() else {
+                            return Err(ScopedSyncError::Protocol(
+                                "history walk within names no run",
+                            ));
+                        };
+                        let seed = operations
+                            .get(run.first)
+                            .filter(|_| run.seed.is_some())
+                            .map(|seed| {
+                                (
+                                    seed.unsigned.id_body.created_at_ms,
+                                    seed.unsigned.operation_id,
+                                )
+                            });
+                        if Some(within) != last || page.next != seed {
+                            return Err(ScopedSyncError::Protocol(
+                                "history walk within does not finish its run's segment",
+                            ));
+                        }
                     }
                     if let Some(next) = page.next {
                         if let Some(before) = cursor
@@ -2791,11 +2884,9 @@ pub(super) fn validate_page(
                         "history continuation does not name the page's last position",
                     ));
                 }
-                if let Some(before) = cursor
-                    && page.next.is_some_and(|next| next >= before)
-                {
+                if page.next.is_some() && operations.is_empty() && not_understood.is_empty() {
                     return Err(ScopedSyncError::Protocol(
-                        "history tail continuation does not fall",
+                        "history tail continuation carries no operations",
                     ));
                 }
             }
@@ -2846,36 +2937,52 @@ pub(super) fn validate_page(
             seeds.push(seed);
         }
     }
-    // The cursor falls strictly: under the walk it names the lowest anchor
-    // served, under the tails the last chain position served.
-    let done = request.chain.is_none()
-        && request.phase == RoomScopedBackfillPhase::Tails
-        && page.next.is_none()
-        && page.ext.within.is_none();
-    let phase = match request.phase {
-        RoomScopedBackfillPhase::Walk if page.next.is_none() && page.ext.within.is_none() => {
-            RoomScopedBackfillPhase::Tails
-        }
-        phase => phase,
-    };
-    let next = if request.chain.is_some() {
-        request.cursor.unwrap_or_default()
-    } else {
-        RoomScopedBackfillCursor {
-            before: page.next,
-            within: page.ext.within,
-            phase,
-            done,
-            full: request.full,
-        }
-    };
-    let mut entitlement = objects::ObjectEntitlement::new(local);
-    let mut allowed = BTreeMap::new();
-    let mut required = BTreeSet::new();
     let admitted_ids: BTreeSet<_> = admitted
         .iter()
         .map(|operation| operation.unsigned.operation_id)
         .collect();
+    // A partial run the page served but this device could not admit leaves
+    // no `within`: the pass goes on below the anchor, and the chain pull
+    // fills the segment. An empty answer to `within` does the same.
+    let last_admitted = operations
+        .last()
+        .is_some_and(|operation| admitted_ids.contains(&operation.unsigned.operation_id));
+    let empty_within = request.chain.is_none()
+        && request.phase == RoomScopedBackfillPhase::Walk
+        && request.within().is_some()
+        && operations.is_empty();
+    let page_within = page.ext.within.filter(|_| last_admitted);
+    let mut cursor = RoomScopedBackfillCursor {
+        before: page.next,
+        within: page_within,
+        phase: match request.phase {
+            RoomScopedBackfillPhase::Walk
+                if !empty_within && page.next.is_none() && page.ext.within.is_none() =>
+            {
+                RoomScopedBackfillPhase::Tails
+            }
+            phase => phase,
+        },
+        done: request.chain.is_none()
+            && request.phase == RoomScopedBackfillPhase::Tails
+            && page.next.is_none()
+            && page.ext.within.is_none(),
+        full: request.full,
+    };
+    if empty_within {
+        cursor.before = request.before();
+        cursor.within = None;
+        cursor.phase = RoomScopedBackfillPhase::Walk;
+        cursor.done = false;
+    }
+    let next = if request.chain.is_some() {
+        request.cursor.unwrap_or_default()
+    } else {
+        cursor
+    };
+    let mut entitlement = objects::ObjectEntitlement::new(local);
+    let mut allowed = BTreeMap::new();
+    let mut required = BTreeSet::new();
     for operation in operations {
         if operation.unsigned.id_body.operation_kind
             == hub_core::room_operation::RoomOperationKind::MESSAGE
@@ -3012,6 +3119,131 @@ mod tests {
         assert!(
             (start + step * 99).saturating_duration_since(last) <= window,
             "history is never held back longer than {window:?}"
+        );
+    }
+
+    /// T5 (S5): the chain targets are bounded -- 32 a Space, one per author
+    /// and chain, four pages each, a 60 s cool-down, and 512 KiB a minute
+    /// ahead of the rate -- and the open channel's targets stay when the
+    /// queue is full.
+    #[test]
+    fn targets_of_many_cold_authors_stay_within_their_bounds() {
+        let book = Book::default();
+        let room = RoomId::from_bytes([7; 32]);
+        let channel = RoomChannelId::from_bytes([8; 32]);
+        let start = Instant::now();
+        let target = |index: u8| {
+            (
+                RoomScopeId::from_bytes([index; 32]),
+                DeviceId::from_bytes([index; 32]),
+                AccountId::from_bytes([index; 32]),
+            )
+        };
+        for index in 0..TARGET_QUEUE as u8 {
+            let (lane, device, author) = target(index);
+            assert!(
+                book.target_chain(room, channel, lane, device, 1, author, start)
+                    .unwrap(),
+                "target {index} is queued"
+            );
+        }
+        {
+            let rooms = book.rooms.lock().unwrap();
+            let state = rooms.get(&room).unwrap();
+            assert_eq!(state.chains.len(), TARGET_QUEUE);
+            assert!(state.chains.values().all(|job| {
+                job.target && job.pages_left == TARGET_PAGES && job.author.is_some()
+            }));
+        }
+        let (lane, device, author) = target(0);
+        assert!(
+            !book
+                .target_chain(
+                    room,
+                    channel,
+                    lane,
+                    device,
+                    1,
+                    AccountId::from_bytes([0x51; 32]),
+                    start,
+                )
+                .unwrap(),
+            "a chain has one target at a time"
+        );
+        assert!(
+            !book
+                .target_chain(
+                    room,
+                    channel,
+                    RoomScopeId::from_bytes([0x52; 32]),
+                    DeviceId::from_bytes([0x52; 32]),
+                    1,
+                    author,
+                    start,
+                )
+                .unwrap(),
+            "an author has one target at a time"
+        );
+        let (lane, device, author) = target(0x40);
+        assert!(
+            book.target_chain(room, channel, lane, device, 1, author, start)
+                .unwrap(),
+            "the oldest non-open target leaves for a new one"
+        );
+        {
+            let rooms = book.rooms.lock().unwrap();
+            let state = rooms.get(&room).unwrap();
+            assert_eq!(state.chains.len(), TARGET_QUEUE);
+            assert!(
+                state
+                    .chains
+                    .values()
+                    .all(|job| job.chain.lane_scope != RoomScopeId::from_bytes([0; 32]))
+            );
+        }
+        {
+            let mut rooms = book.rooms.lock().unwrap();
+            let state = rooms.get_mut(&room).unwrap();
+            state.on_screen = Some(channel);
+        }
+        let (lane, device, author) = target(0x41);
+        assert!(
+            !book
+                .target_chain(room, channel, lane, device, 1, author, start)
+                .unwrap(),
+            "the open channel's targets stay when the queue is full"
+        );
+        {
+            let mut rooms = book.rooms.lock().unwrap();
+            let state = rooms.get_mut(&room).unwrap();
+            state.target_minute.1 = TARGET_AHEAD_BYTES;
+        }
+        let (lane, device, author) = target(0x42);
+        assert!(
+            !book
+                .target_chain(room, channel, lane, device, 1, author, start)
+                .unwrap(),
+            "the target byte allowance bounds a minute"
+        );
+        {
+            let mut rooms = book.rooms.lock().unwrap();
+            let state = rooms.get_mut(&room).unwrap();
+            state.target_minute.1 = 0;
+            state.chain_cool_down.insert(
+                index::HistoryChainRef {
+                    lane_scope: RoomScopeId::from_bytes([0x43; 32]),
+                    device_id: DeviceId::from_bytes([0x43; 32]),
+                    device_generation: 1,
+                },
+                start + TARGET_COOL_DOWN,
+            );
+        }
+        let (lane, device, author) = target(0x43);
+        assert!(
+            !book
+                .target_chain(room, channel, lane, device, 1, author, start)
+                .unwrap(),
+            "a settled chain cools down"
         );
     }
 }

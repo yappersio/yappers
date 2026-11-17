@@ -503,7 +503,9 @@ crate::codec::extensions! {
         2 => request_nonce: [u8;16],
         /// W1: `1` serves segments newest first (a `before`/`next` anchor
         /// time and operation); `2` serves chain tails in the fixed chain
-        /// order (a `before`/`next` chain position). Required on a pull.
+        /// order (a `before`/`next` chain position). Required on a pull and
+        /// nonzero; a responder refuses an order it does not serve rather
+        /// than reading the cursor under the wrong one.
         1 => order: u8,
         /// W2: a chain position `(seq, operation)` a run goes on upward
         /// from. On a pull, and echoed by a page whose last run stopped
@@ -554,7 +556,7 @@ impl RoomScopedFrameKind {
             Self::HistoryPull(pull) => {
                 validate_gossip_topic(&pull.topic)?;
                 if pull.ext.request_nonce.is_none_or(|nonce| nonce == [0; 16])
-                    || !matches!(pull.ext.order, Some(1 | 2))
+                    || !matches!(pull.ext.order, Some(order) if order != 0)
                     || pull.max_ops == 0
                     || usize::from(pull.max_ops) > ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS
                     || pull.before.is_some_and(|(_, id)| all_zero(id.as_bytes()))
