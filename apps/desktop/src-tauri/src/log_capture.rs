@@ -213,6 +213,23 @@ pub(crate) fn release() {
     *FILES.lock_unpoisoned() = None;
 }
 
+/// Forgets every line the ring still holds: a swap must not show the old account's log.
+pub(crate) fn clear_ring() {
+    *ring() = LogRing::new(LOG_CAPTURE_MAX_BYTES);
+}
+
+/// Adds one line to the memory ring, as the tracing layer does.
+#[cfg(test)]
+pub(crate) fn push_line_for_test(line: &str) {
+    ring().push(format!("{line}\n"));
+}
+
+/// Whether the memory ring still holds `marker`.
+#[cfg(test)]
+pub(crate) fn ring_holds_for_test(marker: &str) -> bool {
+    ring().lines.iter().any(|line| line.contains(marker))
+}
+
 /// Reading and rotation share a lock, so an export never races a rename.
 pub(crate) fn export_snapshot() -> io::Result<Vec<(String, String)>> {
     let mut files = FILES.lock_unpoisoned();

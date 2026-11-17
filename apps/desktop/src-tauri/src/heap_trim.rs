@@ -68,6 +68,15 @@ pub(crate) fn trim() -> windows::core::Result<()> {
     result
 }
 
+/// One trim now, at a swap: the old account's memory goes back to the OS before the next one
+/// starts. Other platforms have nothing to trim.
+pub(crate) fn trim_now() {
+    #[cfg(windows)]
+    if let Err(error) = trim() {
+        tracing::debug!(%error, "heap trim after a swap failed");
+    }
+}
+
 /// The trims done since the process started and the last one's duration in microseconds.
 #[cfg_attr(not(feature = "swarm-hooks"), allow(dead_code))]
 pub(crate) fn stats() -> (u64, u64) {

@@ -1,1 +1,4 @@
 "WAKE_MESSAGE" = "New message";
+"WAKE_ACTIVITY" = "New activity · %@";
+"WAKE_CALL" = "Call on %@";
+"WAKE_GENERIC_CALL" = "Incoming call";

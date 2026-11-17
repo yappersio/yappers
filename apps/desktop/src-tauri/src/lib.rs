@@ -5,6 +5,7 @@ mod account_backup_commands;
 mod account_events;
 mod account_host;
 pub mod account_slots;
+mod account_slots_commands;
 #[cfg(target_os = "android")]
 mod android_audio;
 #[cfg(target_os = "android")]
@@ -48,6 +49,7 @@ mod invalidation;
 mod ios_audio;
 #[cfg(any(target_os = "ios", test))]
 mod ios_background;
+mod ios_background_task;
 #[cfg(any(target_os = "ios", test))]
 mod ios_backup;
 #[cfg(target_os = "ios")]
@@ -452,9 +454,33 @@ pub fn run() {
                 webview_profile::install(profile);
             }
             let _ = startup_recovery::PHASE_APP.set(app.handle().clone());
+            let root = startup_data_dir.clone().unwrap_or_else(|| {
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                {
+                    single_instance::default_store_path()
+                        .or_else(|| {
+                            hub_store::DataDir::resolve(None)
+                                .ok()
+                                .map(|directory| directory.path().to_path_buf())
+                        })
+                        .unwrap_or_default()
+                }
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                {
+                    std::path::PathBuf::new()
+                }
+            });
             let startup = startup_recovery::DesktopStartup::new(startup_data_dir, resource_dir);
             app.manage(startup);
-            app.manage(account_host::AccountHost::new());
+            // A root-scope Start fresh moves the whole accounts root before the
+            // registry opens again; a slot's own marker is consumed by its open.
+            if let Err(error) = startup_recovery::finish_pending_fresh_start(&root) {
+                tracing::warn!(%error, "the accounts root fresh start did not finish");
+            }
+            app.manage(account_host::AccountHost::open(
+                &root,
+                hub_core::time::unix_now_ms_saturating(),
+            ));
             #[cfg(target_os = "ios")]
             {
                 install_ios_native_bridge(app);
@@ -497,6 +523,13 @@ pub fn run() {
             mobile_audio_commands::mobile_audio_set_speaker,
             startup_notice_commands::get_startup_store_notice,
             startup_notice_commands::acknowledge_startup_store_notice,
+            account_slots_commands::accounts_bind_ui,
+            account_slots_commands::accounts_list,
+            account_slots_commands::accounts_add,
+            account_slots_commands::accounts_switch,
+            account_slots_commands::accounts_remove,
+            account_slots_commands::accounts_rename,
+            account_slots_commands::accounts_avatar,
             startup_recovery::retry_startup_open,
             startup_recovery::get_startup_phase,
             startup_recovery::move_data_aside_and_restart,
@@ -976,28 +1009,34 @@ fn spawn_startup_open(app: tauri::AppHandle) {
     crash_capture::spawn_logged(async move {
         let startup = app.state::<startup_recovery::DesktopStartup>();
         let _busy = startup.busy.lock().await;
-        let opened = startup.open().await;
+        let host = app.state::<account_host::AccountHost>();
+        let _swap = host.swap.lock().await;
+        let now = hub_core::time::unix_now_ms_saturating();
+        match host.prepare_startup(now).await {
+            Ok(slot) => {
+                startup.begin_open(host.slot_dir(&slot));
+                match startup.open().await {
+                    Ok(state) => host.finish_startup_open(&startup, &slot, state, &app).await,
+                    Err(failure) => {
+                        let host = app.state::<account_host::AccountHost>();
+                        host.fail(Some(slot.clone()), failure);
+                        host.record_failure(&slot, failure);
+                    }
+                }
+            }
+            Err(failure) => {
+                // A root failure moves the root itself on Start fresh, which is the directory
+                // setup gave the startup record.
+                startup.set_failure(Some(failure));
+                app.state::<account_host::AccountHost>().fail(None, failure);
+            }
+        }
         #[cfg(target_os = "ios")]
         app.manage(startup_notice_commands::StartupStoreNoticeState::new(
             startup
                 .backup_exclusion_failed()
                 .then(startup_notice_commands::StartupStoreNotice::ios_backup_exclusion_failed),
         ));
-        if let Ok(state) = opened {
-            let runtime = app.state::<account_host::AccountHost>().install(state);
-            let state = std::sync::Arc::clone(runtime.state());
-            #[cfg(all(feature = "runtime-e2e", feature = "swarm-hooks"))]
-            runtime_e2e::install_synthetic_voice(&state);
-            // T2: the OS keystore check runs after the state is managed, with its own deadline;
-            // only a start whose vault is known good runs the services (Retry starts them later).
-            let checked = startup.check_device_vault(&state).await;
-            if checked.is_none() {
-                startup.start_app_services_once(&app);
-                runtime.start_services_once(&app);
-            }
-        } else {
-            app.state::<account_host::AccountHost>().fail();
-        }
         // Failure is retained too: the same Retry/Start-fresh screen handles it.
         startup.initial_open_done.send_replace(true);
     });

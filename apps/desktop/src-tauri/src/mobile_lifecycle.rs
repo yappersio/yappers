@@ -18,10 +18,17 @@ pub(crate) fn mark_main_window_shown(_app: &AppHandle) {}
 pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     if let RunEvent::WindowEvent { event, .. } = &event {
+        // Record the lifecycle even while a swap runs: the new account applies it at its open.
+        if let Some(host) = app.try_state::<crate::account_host::AccountHost>() {
+            match event {
+                tauri::WindowEvent::Suspended => host.foreground_changed(false),
+                tauri::WindowEvent::Resumed => host.foreground_changed(true),
+                _ => {}
+            }
+        }
         if let Some(state) = crate::account_host::current(app.app_handle()) {
             match event {
                 tauri::WindowEvent::Suspended => {
-                    state.foreground_changed(false);
                     // #173 D5: the app going to the background closes the Locked chats session.
                     state.chat_lock_close();
                     crate::chat_lock_commands::emit_current(app);
@@ -33,7 +40,6 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
                     });
                 }
                 tauri::WindowEvent::Resumed => {
-                    state.foreground_changed(true);
                     // FT-08: a transfer the system paused when the background window ran out
                     // is due again at once.
                     state.app().resume_attachment_transfers();

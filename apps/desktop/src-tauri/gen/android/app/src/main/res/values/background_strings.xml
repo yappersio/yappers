@@ -10,4 +10,6 @@
   <string name="locked_call_in_call">Call</string>
   <string name="locked_call_answer_failed">Couldn\'t answer the call</string>
   <string name="push_new_message">New message</string>
+  <string name="push_other_activity">New activity · %1$s</string>
+  <string name="push_other_call">Call on %1$s</string>
 </resources>

@@ -1453,6 +1453,12 @@ pub(crate) enum DesktopStartupFailure {
     StoreVersionUnreadable,
     /// A device pairing left a journal this start cannot finish.
     PairingJournal,
+    /// This slot opened with an account id another slot on the device already
+    /// holds; the two copies may not run together.
+    AccountDuplicateOnDevice,
+    /// A swap could not drain the old account within its bound; Retry runs the
+    /// drain again and then opens the slot.
+    AccountSwitchDrainTimeout,
     /// Anything else that stopped the open.
     StoreOpen,
 }
@@ -1508,6 +1514,8 @@ impl DesktopStartupFailure {
             Self::KeystoreUnavailablePersistent => "keystore_unavailable_persistent",
             Self::StoreVersionUnreadable => "store_version_unreadable",
             Self::PairingJournal => "pairing_journal_failed",
+            Self::AccountDuplicateOnDevice => "account_duplicate_on_device",
+            Self::AccountSwitchDrainTimeout => "account_switch_drain_timeout",
             Self::StoreOpen => "store_open_failed",
         }
     }
@@ -3756,11 +3764,50 @@ impl DesktopState {
             .await
     }
 
-    fn clear_approver_comparison(&self) {
+    pub(crate) fn clear_approver_comparison(&self) {
         *self
             .approver_comparison
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    /// Cancels a shown pairing code and clears the approver comparison: a swap
+    /// ends both before the old account's network goes.
+    pub(crate) fn cancel_shown_pairing_code(&self) {
+        if let Some(snapshot) = self.pairing_invitation_snapshot()
+            && let Ok(session_id) = parse_pairing_session_id(&snapshot.session_id)
+        {
+            let _ = self.cancel_pairing_invitation(session_id);
+        }
+        self.cancel_pairing_invitation_task();
+        self.clear_approver_comparison();
+    }
+
+    /// Whether a pairing, a restore or a salvage holds this account's data:
+    /// a swap asks first, because each of them writes into the account it
+    /// started on.
+    pub(crate) fn account_setup_running(&self) -> bool {
+        let restore = self
+            .restore_owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some();
+        let invitation = self
+            .pairing_invitation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some();
+        let joining = self
+            .joiner_pairing_task
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some();
+        let approval = self
+            .approver_comparison
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some();
+        restore || invitation || joining || approval || crate::state::salvage::salvage_running()
     }
 
     /// Publishes a finished approval attempt once, under `operations`, and never a stale one.
