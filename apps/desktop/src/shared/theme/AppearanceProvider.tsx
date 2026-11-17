@@ -12,6 +12,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { appearanceStore, currentDocument, saveFailureIsNews } from "../../state/appearance/appearanceStore";
+import { revalidateInstalledTheme } from "../../state/appearance/themeStore";
 import { utilityStore } from "../../state/utility/utilityStore";
 import { toast, type ToastId } from "../ui/overlay/toast";
 import { HubButton } from "../ui/primitive/HubButton";
@@ -106,6 +107,8 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     setAppearanceEnv(readAppearanceEnv(window));
     // Boot may seed classes before the assets arrive; children remain gated above.
     applyAppearanceToDocument(currentDocument(appearanceStore.getState()), getAppearanceEnv());
+    // A stored theme was shape-checked when the module loaded; confirm its contrast too.
+    void revalidateInstalledTheme();
 
     // Documents changed through the store's own actions (switches write theirs already applied).
     cleanups.push(

@@ -14,7 +14,6 @@ import type { ComponentType, ReactNode } from "react";
 import type { StoreApi } from "zustand/vanilla";
 
 import type { MessageCatalog } from "../../i18n/types";
-import type { TerminalColors } from "../../state/appearance/terminalColors";
 import type { PlaceRef } from "../../state/appearance/spaceArtStore";
 import type { DecorKit, EmptyArtKind } from "./decorSlots";
 import type { MobileKit } from "./mobileKit";
@@ -320,8 +319,6 @@ export interface ThemePack<L extends LookId = LookId> {
   profileBannerSource?: "shared-dark";
   /** Onboarding shows the look's own default place instead of a city. */
   onboardingPlace?: "own-default";
-  /** Optional device-colour surfaces used to keep role names readable. */
-  roleSurfaces?(colors: TerminalColors): readonly string[];
 }
 
 /** See `ThemePack.voiceContext`. */

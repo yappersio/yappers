@@ -8,6 +8,7 @@ import {
   type AppearanceEnv,
 } from "../../shared/theme/applyAppearance";
 import { LOOK_IDS } from "../../shared/theme/experiences";
+import { readStoredTheme, themeStateStore } from "../../shared/theme/themeState";
 import {
   APPEARANCE_STORAGE_KEY,
   DEFAULT_APPEARANCE,
@@ -87,6 +88,10 @@ function fakeRoot(): FakeRoot {
         root.colorScheme = value;
       },
       setProperty: (name: string, value: string) => props.set(name, value),
+      removeProperty: (name: string) => {
+        props.delete(name);
+        return "";
+      },
     },
     ownerDocument: { documentElement: null },
   };
@@ -112,6 +117,7 @@ function runBoot(storage: FakeStorage, env: AppearanceEnv): FakeRoot {
 
 function runApp(storage: FakeStorage, env: AppearanceEnv): FakeRoot {
   const root = fakeRoot();
+  themeStateStore.setState({ installed: readStoredTheme(storage), preview: null, saveFailed: false });
   const { document } = readAppearanceWithState(storage);
   const effective = applyAppearanceToDocument(document, env, root.element);
   expect(effective.look).toBe(resolveLook(document.selection, env.prefersDark));
@@ -124,8 +130,7 @@ function snapshot(root: FakeRoot) {
     dataset: root.dataset,
     colorScheme: root.colorScheme,
     background: root.element.style.backgroundColor,
-    dpr: root.props.get("--hub-dpr"),
-    colors: ["ink", "paper"].map(name => root.props.get(`--hub-terminal-${name}`)),
+    props: [...root.props.entries()].sort(([a], [b]) => a.localeCompare(b)),
   };
 }
 
@@ -136,13 +141,6 @@ const STORED: Array<[string, string | null]> = [
   ["absent", null],
   ["default", doc({})],
   ["fixed threshold", doc({ selection: { kind: "fixed", look: "terminal-dark" } })],
-  ["amber threshold", doc({ selection: { kind: "fixed", look: "terminal-dark" },
-    terminalColors: { ink: "#0B1020", paper: "#FFCC66" } })],
-  ["inverted threshold", doc({ selection: { kind: "fixed", look: "terminal-dark" },
-    terminalColors: { ink: "#ffffff", paper: "#000000" } })],
-  ["unreadable pair", doc({ terminalColors: { ink: "#333333", paper: "#444444" } })],
-  ["invalid pair keys", doc({ terminalColors: { ink: "#000000", paper: "#ffffff", extra: 1 } as never })],
-  ["invalid pair syntax", doc({ terminalColors: { ink: "red", paper: "#ffffff" } })],
   ["threshold at night", doc({ selection: { kind: "auto", day: "sky-light", night: "terminal-dark" } })],
   ["fixed relay", doc({ selection: { kind: "fixed", look: "relay-dark" } })],
   ["match windows sky", doc({ selection: { kind: "auto", day: "sky-light", night: "sky-dark" } })],
@@ -172,6 +170,7 @@ const STORED: Array<[string, string | null]> = [
   ["auto tuned not boolean", doc({ autoTuned: { material: 1, ambient: false } as never })],
   ["version 2", JSON.stringify({ ...DEFAULT_APPEARANCE, version: 2 })],
   ["version 3", JSON.stringify({ ...DEFAULT_APPEARANCE, version: 3 })],
+  ["version 4", JSON.stringify({ ...DEFAULT_APPEARANCE, version: 4 })],
   ["version 1", JSON.stringify({ ...DEFAULT_APPEARANCE, version: 1 })],
   ["array", "[]"],
   ["null", "null"],
@@ -201,6 +200,8 @@ describe("boot-appearance.js parity with the app", () => {
       .filter(([, attributes]) => !attributes.includes('type="module"'));
     expect(classic.map(([, attributes]) => attributes.trim()))
       .toEqual(['src="/boot-appearance.js"']);
+    // B1 adds the installed theme's colours; the optional structure choices
+    // apply at mount, so the script stays inside the design system's cap.
     expect(new TextEncoder().encode(BOOT_SOURCE).byteLength).toBeLessThanOrEqual(2_560);
   });
 
@@ -212,6 +213,34 @@ describe("boot-appearance.js parity with the app", () => {
         const app = snapshot(runApp(new FakeStorage(entries), env));
         expect(boot, `${name} ${JSON.stringify(env)}`).toEqual(app);
         expect(boot.classes).toContain("legacy-class");
+      }
+    });
+  }
+
+  const themeFile = (patch: Record<string, unknown> = {}): string => JSON.stringify({
+    format: 1,
+    name: "Parity",
+    author: "Tests",
+    base: "terminal",
+    scheme: "dark",
+    colours: { "--hub-bg-window": "#101010", "--hub-text-primary": "#f5f5f5" },
+    ...patch,
+  });
+  const activeThreshold = doc({ selection: { kind: "fixed", look: "terminal-dark" } });
+
+  // The optional structure choices are written at mount (themePaints.ts), not
+  // before paint: the pre-paint script's cap does not carry a second map.
+  for (const [name, storedTheme] of [
+    ["active", themeFile()],
+    ["for another look", themeFile({ base: "sky", scheme: "light" })],
+    ["with a forbidden value", themeFile({ colours: { "--hub-bg-window": "url(https://example.test/x)" } })],
+    ["with malformed JSON", "{\"format\":1,"],
+    ["oversized", themeFile().replace("{", `{${" ".repeat(16_400)}`)],
+  ] as const) {
+    it(`applies the theme "${name}" the same way before and after mount`, () => {
+      for (const env of [ENVS[0], ENVS[5], ENVS[12]]) {
+        const storage = new FakeStorage({ [APPEARANCE_STORAGE_KEY]: activeThreshold, "hub.theme.v1": storedTheme });
+        expect(snapshot(runBoot(storage, env)), name).toEqual(snapshot(runApp(storage, env)));
       }
     });
   }
