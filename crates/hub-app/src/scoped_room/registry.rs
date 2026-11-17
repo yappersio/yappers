@@ -2241,8 +2241,12 @@ impl ScopedRoomRuntime {
                 ScopedAdmissionPath::Broadcast | ScopedAdmissionPath::Pushed { .. }
             )
         }) {
+            let channel = admission
+                .operations
+                .iter()
+                .find_map(|live| live.operation.unsigned.id_body.scope.channel_id);
             self.history_backfill
-                .live(room_id, tokio::time::Instant::now());
+                .live(room_id, channel, tokio::time::Instant::now());
         }
         if admission.operations.iter().any(|live| {
             matches!(

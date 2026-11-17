@@ -4060,7 +4060,10 @@ fn every_frame_kind() -> Vec<RoomScopedFrameKind> {
             since_ms: 1_700_000_000_000,
             before: Some((42, id([0x38; 32]))),
             max_ops: 64,
-            ext: Default::default(),
+            ext: RoomScopedHistoryExt {
+                order: Some(1),
+                ..Default::default()
+            },
         }),
         RoomScopedFrameKind::HistoryPage(RoomScopedHistoryPage {
             topic: channel_topic(),
@@ -4136,7 +4139,7 @@ const FRAME_KIND_GOLDEN: &[(u16, usize, &str)] = &[
     (49, 36, "e75449f3ea18030ac344cbdcbf9dc7ccdc5f6c6981f41f0dc7dfade405ef60cb"),
     (50, 38, "9c8cb1f3d8d67dcb8097783b1113745af85a1924a60cb1a9e0fd74052fb67ab8"),
     (51, 34, "dbe69599a619ad5cf55a1c39e435b8864be20b5a4c2233ceead1a038b63ab395"),
-    (54, 75, "cb07d4dca9cfacc3c6f87121e2f7e849fe8d88f71dde74e8886f1a2633a3fb5f"),
+    (54, 78, "735735af7def33e02469111bf468e53a3bfeb22a4de1ffe006a285fa18a18593"),
     (55, 459, "2014a01771054d1a321d71f2d1e457d081e6f03974f7412deaf5e1d0277996ae"),
     (56, 35, "ddddbab807ba77f8bd41feb90c2a3e013a48fa27f1e6c99105bd618f5c10bbb7"),
     (57, 17, "1225c24e3ea3b9247bfc6d523db34183a91c6e92fefaa731cefc08dabdb5456c"),
@@ -4176,6 +4179,34 @@ fn every_frame_kind_keeps_its_pinned_bytes_and_round_trips() {
             postcard::from_bytes::<RoomScopedFrameKind>(&bytes).unwrap(),
             kind
         );
+    }
+}
+
+/// W1: a history pull's `order` is any nonzero value in shape -- a later
+/// serving order is not malformed -- while zero and no order are refused.
+#[test]
+fn history_pull_order_requires_a_nonzero_value() {
+    let pull = |order| {
+        frame(RoomScopedFrameKind::HistoryPull(RoomScopedHistoryPull {
+            topic: channel_topic(),
+            since_ms: 1_700_000_000_000,
+            before: None,
+            max_ops: 32,
+            ext: RoomScopedHistoryExt {
+                request_nonce: Some([7; 16]),
+                order,
+                ..Default::default()
+            },
+        }))
+    };
+    for order in [1, 2, 3, 255] {
+        assert!(pull(Some(order)).kind.validate_shape().is_ok());
+    }
+    for order in [None, Some(0)] {
+        assert!(matches!(
+            pull(order).kind.validate_shape(),
+            Err(RoomScopedSessionShapeError::InvalidSelector)
+        ));
     }
 }
 

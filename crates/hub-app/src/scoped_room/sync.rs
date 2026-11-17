@@ -582,9 +582,10 @@ use hub_core::{
     },
     limits::{
         ROOM_SCOPED_SESSION_AUTHORITY_REQUESTS_PER_SESSION, ROOM_SCOPED_SESSION_HEADS_PER_PAGE,
-        ROOM_SCOPED_SESSION_NOT_HELD_CHAINS, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
-        ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS, ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS,
-        ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW, ROOM_SCOPED_SESSION_WANT_OPERATIONS,
+        ROOM_SCOPED_SESSION_HISTORY_PAGE_FLOORS, ROOM_SCOPED_SESSION_NOT_HELD_CHAINS,
+        ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
+        ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS, ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW,
+        ROOM_SCOPED_SESSION_WANT_OPERATIONS,
     },
     message::MessageType,
     room_operation::RoomOperationKind,
@@ -8203,6 +8204,20 @@ fn want_missing(
                     gap.scope.channel_id,
                     "history_cold_snapshot",
                 );
+                if let (Some(channel), Some(author)) =
+                    (gap.scope.channel_id, gap.scope.subject_account_id)
+                    && let Ok(lane) = derive_room_scope_id(&gap.scope)
+                {
+                    let _ = book.target_chain(
+                        gap.scope.room_id,
+                        channel,
+                        lane,
+                        gap.device_id,
+                        gap.device_generation,
+                        author,
+                        tokio::time::Instant::now(),
+                    );
+                }
             }
         }
         if !held_cold {
@@ -9931,20 +9946,621 @@ fn answer_history_pull(
     Ok(())
 }
 
+/// One history page's operation runs as the responder built them, before
+/// objects and the frame: the page's operations in run order, the floors
+/// naming each run's first (seeded) operation, its `next`, and `within` when
+/// its last run stopped inside a segment.
+/// One order-2 step: the chain, the position, whether it starts a run and
+/// the run's cap (the next recorded anchor above its seed).
+type HistoryStep = (index::HistoryChain, u64, RoomOperationId, bool, u64);
+/// A segment read after `within`: its operations, whether it completed, and
+/// the last position served when it did not.
+type HistorySegmentAfter = (
+    Vec<SignedRoomScopedOperation>,
+    bool,
+    Option<(u64, RoomOperationId)>,
+);
+
+struct HistoryPageParts {
+    operations: Vec<SignedRoomScopedOperation>,
+    seeds: Vec<hub_core::room_scoped_session::RoomScopedHistoryFloor>,
+    next: Option<(u64, RoomOperationId)>,
+    within: Option<(u64, RoomOperationId)>,
+}
+
+impl HistoryPageParts {
+    fn empty() -> Self {
+        Self {
+            operations: Vec::new(),
+            seeds: Vec::new(),
+            next: None,
+            within: None,
+        }
+    }
+}
+
+/// The chain a stored writer-lane operation at `place` lies in.
+fn history_chain_of(place: &index::ContentPlace) -> index::HistoryChainRef {
+    index::HistoryChainRef {
+        lane_scope: place.lane_scope,
+        device_id: place.device_id,
+        device_generation: place.device_generation,
+    }
+}
+
+/// Checks that `scope` names a writer lane of `channel` (W3), so a chain
+/// pull can never make a responder serve another channel's history.
+fn require_history_chain(
+    store: &Store,
+    room_id: RoomId,
+    channel: RoomChannelId,
+    scope: RoomScopeId,
+) -> Result<(), ScopedSyncError> {
+    let lane = store
+        .room_scoped_known_scope(room_id, scope)
+        .map_err(ScopedRoomError::from)?
+        .filter(|lane| lane.kind == RoomScopeKind::WRITER_LANE && lane.channel_id == Some(channel))
+        .ok_or(ScopedSyncError::Protocol(
+            "history chain is not a writer lane of the channel",
+        ))?;
+    if derive_room_scope_id(&lane).map_err(ScopedRoomError::from)? != scope {
+        return Err(ScopedSyncError::Protocol(
+            "history chain scope does not derive itself",
+        ));
+    }
+    Ok(())
+}
+
+/// The ORIGINAL operation at `(seq, operation)` of `chain`, checked against
+/// this device's durable row and its own floor.
+fn history_operation(
+    store: &Store,
+    chain: &index::HistoryChainRef,
+    seq: u64,
+    operation_id: RoomOperationId,
+) -> Result<SignedRoomScopedOperation, ScopedSyncError> {
+    let operation = store
+        .room_scoped_durable_operation(chain.lane_scope, operation_id)
+        .map_err(ScopedRoomError::from)?
+        .ok_or(ScopedSyncError::Protocol(
+            "history position lacks ORIGINAL operation",
+        ))?;
+    if operation.unsigned.id_body.author_seq != seq
+        || !history_original_available(store, &operation)?
+    {
+        return Err(ScopedSyncError::Protocol(
+            "history ORIGINAL/floor changed during page",
+        ));
+    }
+    Ok(operation)
+}
+
+/// The floor a seeded run starting at `operation` names: its chain, signed
+/// position and operation id.
+fn history_floor(
+    operation: &SignedRoomScopedOperation,
+) -> Result<hub_core::room_scoped_session::RoomScopedHistoryFloor, ScopedSyncError> {
+    let body = &operation.unsigned.id_body;
+    Ok(hub_core::room_scoped_session::RoomScopedHistoryFloor {
+        chain: hub_core::room_scoped_governance::derive_room_scoped_chain_ref(
+            &hub_core::room_scoped_governance::RoomScopedChainRefIdBody {
+                version: WireVersion::new(),
+                scope: body.scope,
+                account_id: body.author_account_id,
+                device_id: body.author_device_id,
+                device_generation: body.author_device_generation,
+            },
+        )?,
+        seq: body.author_seq,
+        operation_id: operation.unsigned.operation_id,
+    })
+}
+
+/// The segment of `chain` starting at its anchor `(anchor_seq, anchor_op)`
+/// and ending right below `end_seq` (the next recorded anchor) or at its
+/// tip: up to `limit` operations, and whether it all fit.
+fn read_history_segment(
+    store: &Store,
+    chain: &index::HistoryChainRef,
+    anchor_seq: u64,
+    anchor_op: RoomOperationId,
+    end_seq: u64,
+    limit: usize,
+    work: &mut usize,
+) -> Result<(Vec<SignedRoomScopedOperation>, bool), ScopedSyncError> {
+    let mut operations = vec![history_operation(store, chain, anchor_seq, anchor_op)?];
+    let mut current = (anchor_seq, anchor_op);
+    loop {
+        if operations.len() >= limit {
+            return Ok(
+                match index::history_successor(store, chain, current.0, current.1, work)? {
+                    Some((seq, _)) if seq < end_seq => (operations, false),
+                    _ => (operations, true),
+                },
+            );
+        }
+        let Some((seq, operation_id)) =
+            index::history_successor(store, chain, current.0, current.1, work)?
+        else {
+            return Ok((operations, true));
+        };
+        if seq >= end_seq {
+            return Ok((operations, true));
+        }
+        operations.push(history_operation(store, chain, seq, operation_id)?);
+        current = (seq, operation_id);
+    }
+}
+
+/// The rest of a segment after `(from_seq, from_op)` up to `end_seq` or the
+/// tip: up to `limit` operations, whether the segment completed, and the
+/// last position served when it did not.
+fn read_history_segment_after(
+    store: &Store,
+    chain: &index::HistoryChainRef,
+    from_seq: u64,
+    from_op: RoomOperationId,
+    end_seq: u64,
+    limit: usize,
+    work: &mut usize,
+) -> Result<HistorySegmentAfter, ScopedSyncError> {
+    let mut operations = Vec::new();
+    let mut current = (from_seq, from_op);
+    loop {
+        if operations.len() >= limit {
+            return Ok(
+                match index::history_successor(store, chain, current.0, current.1, work)? {
+                    Some((seq, _)) if seq < end_seq => (operations, false, Some(current)),
+                    _ => (operations, true, None),
+                },
+            );
+        }
+        let Some((seq, operation_id)) =
+            index::history_successor(store, chain, current.0, current.1, work)?
+        else {
+            return Ok((operations, true, None));
+        };
+        if seq >= end_seq {
+            return Ok((operations, true, None));
+        }
+        operations.push(history_operation(store, chain, seq, operation_id)?);
+        current = (seq, operation_id);
+    }
+}
+
+/// Whether a segment ending below `end_seq` may be served under `since`: only
+/// the tail (no next anchor), or a segment whose next recorded anchor was
+/// created after the window's start, the one segment that crosses it.
+fn history_segment_within_since(
+    store: &Store,
+    chain: &index::HistoryChainRef,
+    end_seq: u64,
+    since: u64,
+    work: &mut usize,
+) -> Result<bool, ScopedSyncError> {
+    if end_seq == u64::MAX {
+        return Ok(true);
+    }
+    let Some((seq, _, created_at_ms)) =
+        index::history_anchor_at_or_below(store, chain, end_seq, work)?
+    else {
+        return Ok(false);
+    };
+    Ok(seq == end_seq && created_at_ms > since)
+}
+
+/// Serves the rest of the segment `within` names, upward to its end (W2).
+/// A page that stops before the end carries `within` at its last position;
+/// either way its `next` is the segment's anchor, so the pass goes on
+/// strictly below it. A segment below the window is not served.
+fn serve_history_within(
+    store: &Store,
+    pull: &hub_core::room_scoped_session::RoomScopedHistoryPull,
+    channel: RoomChannelId,
+    since: u64,
+    limit: usize,
+    work: &mut usize,
+) -> Result<Option<HistoryPageParts>, ScopedSyncError> {
+    let Some((within_seq, within_op)) = pull.ext.within else {
+        return Ok(None);
+    };
+    let Some(place) = index::content_place(store, within_op)? else {
+        return Ok(None);
+    };
+    if place.channel_id != channel || place.seq != within_seq {
+        return Ok(None);
+    }
+    let chain = history_chain_of(&place);
+    if let Some((scope, device, generation)) = pull.ext.chain
+        && (scope, device, generation)
+            != (chain.lane_scope, chain.device_id, chain.device_generation)
+    {
+        return Ok(None);
+    }
+    let floor = store
+        .room_scoped_lane_floor(chain.lane_scope, chain.device_id, chain.device_generation)
+        .map_err(ScopedRoomError::from)?;
+    let floor_seq = floor.map_or(0, |floor| floor.seq);
+    if within_seq < floor_seq {
+        return Ok(None);
+    }
+    let Some((anchor_seq, anchor_op, anchor_time)) =
+        index::history_anchor_at_or_below(store, &chain, within_seq, work)?
+    else {
+        return Ok(None);
+    };
+    if anchor_seq < floor_seq || anchor_seq > within_seq {
+        return Ok(None);
+    }
+    let end =
+        index::history_next_anchor_after(store, &chain, anchor_seq, work)?.unwrap_or(u64::MAX);
+    if !history_segment_within_since(store, &chain, end, since, work)? {
+        return Ok(None);
+    }
+    let (operations, complete, last) =
+        read_history_segment_after(store, &chain, within_seq, within_op, end, limit, work)?;
+    Ok(Some(HistoryPageParts {
+        operations,
+        seeds: Vec::new(),
+        next: Some((anchor_time, anchor_op)),
+        within: if complete { None } else { last },
+    }))
+}
+
+/// Serves one chain alone (W3, G3, G7): its tail segment when `before` is
+/// `None`, the segment below the anchor `before` names otherwise, or, with
+/// `within`, the rest of that segment. One run a page, seeded and named in
+/// `floors`. A chain this device holds nothing of, or knows no anchor of,
+/// yields an empty page; a scope that is no writer lane of the channel is
+/// refused by the caller.
+fn serve_history_chain(
+    store: &Store,
+    pull: &hub_core::room_scoped_session::RoomScopedHistoryPull,
+    channel: RoomChannelId,
+    since: u64,
+    limit: usize,
+    work: &mut usize,
+) -> Result<HistoryPageParts, ScopedSyncError> {
+    let Some((scope, device, generation)) = pull.ext.chain else {
+        return Ok(HistoryPageParts::empty());
+    };
+    let chain = index::HistoryChainRef {
+        lane_scope: scope,
+        device_id: device,
+        device_generation: generation,
+    };
+    let floor = store
+        .room_scoped_lane_floor(scope, device, generation)
+        .map_err(ScopedRoomError::from)?;
+    let floor_seq = floor.map_or(0, |floor| floor.seq);
+    let anchor = match pull.before {
+        Some((_, operation_id)) => {
+            let Some(place) = index::content_place(store, operation_id)? else {
+                return Ok(HistoryPageParts::empty());
+            };
+            if place.channel_id != channel
+                || place.lane_scope != scope
+                || place.device_id != device
+                || place.device_generation != generation
+            {
+                return Ok(HistoryPageParts::empty());
+            }
+            let Some(seq) = place.seq.checked_sub(1) else {
+                return Ok(HistoryPageParts::empty());
+            };
+            index::history_anchor_at_or_below(store, &chain, seq, work)?
+        }
+        None => {
+            let Some((tip_seq, _)) = index::lane_chain_tip(store, scope, device, generation)?
+            else {
+                return Ok(HistoryPageParts::empty());
+            };
+            index::history_anchor_at_or_below(store, &chain, tip_seq, work)?
+        }
+    };
+    let Some((anchor_seq, anchor_op, anchor_time)) = anchor else {
+        return Ok(HistoryPageParts::empty());
+    };
+    if anchor_seq < floor_seq {
+        return Ok(HistoryPageParts::empty());
+    }
+    let end =
+        index::history_next_anchor_after(store, &chain, anchor_seq, work)?.unwrap_or(u64::MAX);
+    if !history_segment_within_since(store, &chain, end, since, work)? {
+        return Ok(HistoryPageParts::empty());
+    }
+    let (operations, complete) =
+        read_history_segment(store, &chain, anchor_seq, anchor_op, end, limit, work)?;
+    let older = if complete {
+        index::history_anchor_at_or_below(store, &chain, anchor_seq.saturating_sub(1), work)?
+    } else {
+        None
+    };
+    let next = if !complete || older.is_some() {
+        Some((anchor_time, anchor_op))
+    } else {
+        None
+    };
+    let within = if complete {
+        None
+    } else {
+        operations.last().map(|operation| {
+            (
+                operation.unsigned.id_body.author_seq,
+                operation.unsigned.operation_id,
+            )
+        })
+    };
+    let seeds = if operations.is_empty() {
+        Vec::new()
+    } else {
+        vec![history_floor(&operations[0])?]
+    };
+    Ok(HistoryPageParts {
+        operations,
+        seeds,
+        next,
+        within,
+    })
+}
+
+/// One run as the newest-first walk builds it: its chain, its ascending
+/// operations and the anchor its seed names.
+struct HistoryRun {
+    operations: Vec<SignedRoomScopedOperation>,
+    seed: hub_core::room_scoped_session::RoomScopedHistoryFloor,
+}
+
+/// Serves order 1 (P-RANGED-HISTORY, 2026-11-16): every chain segment whose
+/// recorded anchor was created strictly after `since`, newest first. Segments
+/// of one chain that are adjacent merge into one run; a segment that does
+/// not fit ends the page before it unless the page is empty, which then
+/// serves as much as fits and carries `within`. `next` is the lowest anchor
+/// whose segment the page started, or `None` once none above `since` is
+/// left.
+fn serve_history_walk(
+    store: &Store,
+    pull: &hub_core::room_scoped_session::RoomScopedHistoryPull,
+    since: u64,
+    limit: usize,
+    work: &mut usize,
+) -> Result<HistoryPageParts, ScopedSyncError> {
+    let mut runs: Vec<HistoryRun> = Vec::new();
+    let mut run_of_chain: BTreeMap<index::HistoryChainRef, usize> = BTreeMap::new();
+    let mut below = pull.before;
+    let mut lowest_started = None;
+    let mut partial_next = None;
+    let mut partial_within = None;
+    let mut exhausted = false;
+    let mut buffer: std::collections::VecDeque<index::HistoryAnchorTime> =
+        std::collections::VecDeque::new();
+    let mut count = 0usize;
+    loop {
+        if count >= limit {
+            break;
+        }
+        let anchor = loop {
+            if let Some(anchor) = buffer.pop_front() {
+                break Some(anchor);
+            }
+            if exhausted {
+                break None;
+            }
+            let rows = index::history_anchor_times(store, pull.topic, since, below, 16, work)?;
+            if rows.is_empty() {
+                exhausted = true;
+                break None;
+            }
+            below = rows
+                .last()
+                .map(|anchor| (anchor.created_at_ms, anchor.operation_id));
+            buffer.extend(rows);
+        };
+        let Some(anchor) = anchor else {
+            exhausted = true;
+            break;
+        };
+        let floor = store
+            .room_scoped_lane_floor(
+                anchor.chain.lane_scope,
+                anchor.chain.device_id,
+                anchor.chain.device_generation,
+            )
+            .map_err(ScopedRoomError::from)?;
+        if anchor.seq < floor.map_or(0, |floor| floor.seq) {
+            continue;
+        }
+        let end = index::history_next_anchor_after(store, &anchor.chain, anchor.seq, work)?
+            .unwrap_or(u64::MAX);
+        let remaining = limit - count;
+        let (segment, complete) = read_history_segment(
+            store,
+            &anchor.chain,
+            anchor.seq,
+            anchor.operation_id,
+            end,
+            remaining,
+            work,
+        )?;
+        if !complete {
+            if runs.is_empty() {
+                let last = segment.last().map(|operation| {
+                    (
+                        operation.unsigned.id_body.author_seq,
+                        operation.unsigned.operation_id,
+                    )
+                });
+                let seed = history_floor(&segment[0])?;
+                runs.push(HistoryRun {
+                    operations: segment,
+                    seed,
+                });
+                partial_next = Some((anchor.created_at_ms, anchor.operation_id));
+                partial_within = last;
+            }
+            break;
+        }
+        let adjacent = end != u64::MAX
+            && run_of_chain.get(&anchor.chain).is_some_and(|index| {
+                runs[*index]
+                    .operations
+                    .first()
+                    .is_some_and(|operation| operation.unsigned.id_body.author_seq == end)
+            });
+        match run_of_chain.get(&anchor.chain).copied() {
+            Some(index) if adjacent => {
+                let added = segment.len();
+                let seed = history_floor(&segment[0])?;
+                let run = &mut runs[index];
+                let mut merged = segment;
+                merged.append(&mut run.operations);
+                run.operations = merged;
+                run.seed = seed;
+                count += added;
+            }
+            Some(_) => break,
+            None => {
+                if runs.len() >= ROOM_SCOPED_SESSION_HISTORY_PAGE_FLOORS {
+                    break;
+                }
+                let added = segment.len();
+                let seed = history_floor(&segment[0])?;
+                run_of_chain.insert(anchor.chain, runs.len());
+                runs.push(HistoryRun {
+                    operations: segment,
+                    seed,
+                });
+                count += added;
+            }
+        }
+        lowest_started = Some((anchor.created_at_ms, anchor.operation_id));
+    }
+    let mut operations = Vec::new();
+    let mut seeds = Vec::new();
+    for run in runs {
+        operations.extend(run.operations);
+        seeds.push(run.seed);
+    }
+    let next = if partial_next.is_some() {
+        partial_next
+    } else if exhausted {
+        None
+    } else {
+        lowest_started
+    };
+    Ok(HistoryPageParts {
+        operations,
+        seeds,
+        next,
+        within: partial_within,
+    })
+}
+
+/// Serves order 2 (P-RANGED-HISTORY, 2026-11-16): per chain in the fixed
+/// walk order, the one segment that starts at or before `since` and runs to
+/// the next recorded anchor above its seed (or its tip). `before` stays a
+/// chain position `(seq, operation)`.
+fn serve_history_tails(
+    store: &Store,
+    room_id: RoomId,
+    channel: RoomChannelId,
+    pull: &hub_core::room_scoped_session::RoomScopedHistoryPull,
+    since: u64,
+    limit: usize,
+    work: &mut usize,
+) -> Result<HistoryPageParts, ScopedSyncError> {
+    let mut current = None;
+    if let Some((seq, operation_id)) = pull.before
+        && let Some(place) = index::content_place(store, operation_id)?
+        && place.channel_id == channel
+        && place.seq == seq
+    {
+        let chain = index::HistoryChainRef::of(&place);
+        if let Some((seed_seq, _)) = index::history_seed_below(store, &chain, since, work)? {
+            let cap = index::history_next_anchor_after(store, &chain, seed_seq, work)?
+                .unwrap_or(u64::MAX);
+            if seq >= seed_seq && seq < cap {
+                current = Some((index::HistoryChain::of(&place), seq, operation_id, cap));
+            }
+        }
+    }
+    let mut operations = Vec::new();
+    let mut seeds = Vec::new();
+    let mut complete = false;
+    while operations.len() < limit {
+        let step = history_page_step(store, room_id, channel, since, current, work)?;
+        let Some((chain, seq, operation_id, seed, cap)) = step else {
+            complete = true;
+            break;
+        };
+        if seed && seeds.len() == ROOM_SCOPED_SESSION_HISTORY_PAGE_FLOORS {
+            break;
+        }
+        let operation = history_operation(store, &chain.reference(), seq, operation_id)?;
+        if seed {
+            seeds.push(history_floor(&operation)?);
+        }
+        operations.push(operation);
+        current = Some((chain, seq, operation_id, cap));
+    }
+    let next = if complete {
+        None
+    } else {
+        current.map(|(_, seq, operation_id, _)| (seq, operation_id))
+    };
+    Ok(HistoryPageParts {
+        operations,
+        seeds,
+        next,
+        within: None,
+    })
+}
+
+/// The position an order-2 page serves after `current`, the last one served:
+/// the next position on `current`'s chain while it stays below the run's cap
+/// (the next recorded anchor above its seed), else the seed of the next
+/// chain that has an anchor at or before `since`, marked `true`, else `None`
+/// once the channel's last chain is done.
+fn history_page_step(
+    store: &Store,
+    room_id: RoomId,
+    channel: RoomChannelId,
+    since: u64,
+    current: Option<(index::HistoryChain, u64, RoomOperationId, u64)>,
+    work: &mut usize,
+) -> Result<Option<HistoryStep>, ScopedRoomError> {
+    if let Some((chain, seq, operation_id, cap)) = current
+        && let Some((next_seq, next_op)) =
+            index::history_successor(store, &chain.reference(), seq, operation_id, work)?
+        && next_seq < cap
+    {
+        return Ok(Some((chain, next_seq, next_op, false, cap)));
+    }
+    let mut after = current.map(|(chain, ..)| chain);
+    while let Some(chain) = index::history_next_chain(store, room_id, channel, after, work)? {
+        if let Some((seq, operation_id)) =
+            index::history_seed_below(store, &chain.reference(), since, work)?
+        {
+            let cap = index::history_next_anchor_after(store, &chain.reference(), seq, work)?
+                .unwrap_or(u64::MAX);
+            return Ok(Some((chain, seq, operation_id, true, cap)));
+        }
+        after = Some(chain);
+    }
+    Ok(None)
+}
+
 /// One page of `pull`'s channel (P-RANGED-HISTORY, the join history window),
 /// read afresh from the store: no merge or page is kept between requests.
 ///
-/// The channel's chains are walked in a fixed order (lanes by account and
-/// incarnation, each lane's chains by device and generation), each from its
-/// seed -- its highest anchor created at or before the window's start, else
-/// its lowest held position ([`index::history_seed`]) -- up its link to its
-/// tip. A page carries at most `max_ops` operations, continues at most the
-/// one chain its request's cursor stopped in, and starts at most
-/// [`ROOM_SCOPED_SESSION_NOT_HELD_CHAINS`] more, each named in its `floors`
-/// by its seed; its `next` is its last operation's position while anything
-/// is left. So pages go on past any number of chains, each page's floors
-/// name only chains it reached, and reading one costs a bounded number of
-/// index rows ([`HISTORY_SERVE_WORK`]).
+/// Order 1 walks the channel's recorded anchors newest first by creation
+/// time (W1), each segment read up its chain to the position below the next
+/// anchor; order 2 serves each chain's one segment that crosses the window's
+/// start; a pull with `chain` serves that chain alone (W3), and `within`
+/// finishes a segment a page stopped inside (W2). A page carries at most
+/// `max_ops` operations, names every run's seed in `floors`, and continues
+/// at most one run. Reading one costs a bounded number of index rows
+/// ([`HISTORY_SERVE_WORK`]).
 fn serve_history_pull(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -9992,70 +10608,34 @@ fn serve_history_pull(
     let store = app.store();
     let limit = usize::from(pull.max_ops).min(ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH);
     let mut work = HISTORY_SERVE_WORK;
-    // The last position served: the request's cursor, then this page's.
-    // M8: a continuation this device does not hold -- another peer's
-    // position, or one of a fork no honest peer has -- is answered from the
-    // window's start, never refused: the requester's pass goes on, its seeds
-    // and runs again, rather than giving every session up.
-    let mut current = match pull.before {
-        None => None,
-        Some((seq, operation_id)) => index::content_place(store, operation_id)?
-            .filter(|place| place.channel_id == channel && place.seq == seq)
-            .map(|place| (index::HistoryChain::of(&place), seq, operation_id)),
-    };
-    let mut operations = Vec::new();
-    let mut seeds = Vec::new();
-    let mut complete = false;
-    while operations.len() < limit {
-        let step = match history_page_step(store, room_id, channel, since, current, &mut work) {
-            Ok(step) => step,
-            // A page the work bound ends early goes on from its cursor.
-            Err(ScopedRoomError::ActionAdmissionUnavailable) if !operations.is_empty() => break,
-            Err(error) => return Err(error.into()),
-        };
-        let Some((chain, seq, operation_id, seed)) = step else {
-            complete = true;
-            break;
-        };
-        if seed && seeds.len() == ROOM_SCOPED_SESSION_NOT_HELD_CHAINS {
-            break;
-        }
-        let operation = store
-            .room_scoped_durable_operation(chain.lane_scope, operation_id)
-            .map_err(ScopedRoomError::from)?
-            .ok_or(ScopedSyncError::Protocol(
-                "history position lacks ORIGINAL operation",
-            ))?;
-        if !history_original_available(store, &operation)? {
-            return Err(ScopedSyncError::Protocol(
-                "history ORIGINAL/floor changed during page",
-            ));
-        }
-        if seed {
-            let body = &operation.unsigned.id_body;
-            seeds.push(hub_core::room_scoped_session::RoomScopedHistoryFloor {
-                chain: hub_core::room_scoped_governance::derive_room_scoped_chain_ref(
-                    &hub_core::room_scoped_governance::RoomScopedChainRefIdBody {
-                        version: WireVersion::new(),
-                        scope: body.scope,
-                        account_id: body.author_account_id,
-                        device_id: body.author_device_id,
-                        device_generation: body.author_device_generation,
-                    },
-                )?,
-                seq,
-                operation_id,
-            });
-        }
-        operations.push(operation);
-        current = Some((chain, seq, operation_id));
+    let order = pull.ext.order.ok_or(ScopedSyncError::Protocol(
+        "history pull names no serving order",
+    ))?;
+    if !matches!(order, 1 | 2) {
+        return Err(ScopedSyncError::Protocol(
+            "history pull names an unknown serving order",
+        ));
     }
-    seeds.sort_unstable_by_key(|seed| seed.chain);
-    let next = if complete {
-        None
+    let parts = if let Some((scope, _, _)) = pull.ext.chain {
+        require_history_chain(store, room_id, channel, scope)?;
+        if pull.ext.within.is_some() {
+            serve_history_within(store, &pull, channel, since, limit, &mut work)?
+                .unwrap_or_else(HistoryPageParts::empty)
+        } else {
+            serve_history_chain(store, &pull, channel, since, limit, &mut work)?
+        }
+    } else if pull.ext.within.is_some() {
+        serve_history_within(store, &pull, channel, since, limit, &mut work)?
+            .unwrap_or_else(HistoryPageParts::empty)
+    } else if order == 1 {
+        serve_history_walk(store, &pull, since, limit, &mut work)?
     } else {
-        current.map(|(_, seq, operation_id)| (seq, operation_id))
+        serve_history_tails(store, room_id, channel, &pull, since, limit, &mut work)?
     };
+    let operations = parts.operations;
+    let mut seeds = parts.seeds;
+    // A page's floors are strictly ascending by chain (shape check).
+    seeds.sort_unstable_by_key(|seed| seed.chain);
     let mut entitlement = objects::ObjectEntitlement::new(peer_account);
     let mut objects = Vec::new();
     for operation in &operations {
@@ -10071,10 +10651,11 @@ fn serve_history_pull(
         topic: pull.topic,
         operations: RoomScopedOpsList::new(operations)?,
         objects: RoomScopedObjectBatch::new(objects)?,
-        next,
+        next: parts.next,
         floors: hub_core::bounded::BoundedVec::new(seeds)?,
         ext: hub_core::room_scoped_session::RoomScopedHistoryExt {
             request_nonce: pull.ext.request_nonce,
+            within: parts.within,
             ..Default::default()
         },
     };
@@ -10110,33 +10691,6 @@ fn serve_history_pull(
         );
     }
     Ok(())
-}
-
-/// The position a history page serves after `current`, the last one served:
-/// the next on `current`'s chain, else the seed of the next chain that has
-/// one -- marked `true` -- else `None` once the channel's last chain is done.
-fn history_page_step(
-    store: &Store,
-    room_id: RoomId,
-    channel: RoomChannelId,
-    since: u64,
-    current: Option<(index::HistoryChain, u64, RoomOperationId)>,
-    work: &mut usize,
-) -> Result<Option<(index::HistoryChain, u64, RoomOperationId, bool)>, ScopedRoomError> {
-    if let Some((chain, seq, operation_id)) = current
-        && let Some((seq, operation_id)) =
-            index::history_successor(store, &chain, seq, operation_id, work)?
-    {
-        return Ok(Some((chain, seq, operation_id, false)));
-    }
-    let mut after = current.map(|(chain, ..)| chain);
-    while let Some(chain) = index::history_next_chain(store, room_id, channel, after, work)? {
-        if let Some((seq, operation_id)) = index::history_seed(store, &chain, since, work)? {
-            return Ok(Some((chain, seq, operation_id, true)));
-        }
-        after = Some(chain);
-    }
-    Ok(None)
 }
 
 #[cfg(test)]
@@ -10718,10 +11272,10 @@ fn drive_ranged_history_store(
                     .room_scoped_backfill_cursor(room, request.channel)
                     .map_err(ScopedRoomError::from)?;
                 if current_window != request.window
-                    || current_cursor != request.cursor
+                    || (request.chain.is_none() && current_cursor != request.cursor)
                     || super::history_backfill::to_start(app, room, current_window) != request.full
                 {
-                    book.settled(room, id, request.nonce, false);
+                    book.settled(room, id, request.nonce, false, &[]);
                 } else {
                     // Reuse entitled objects-only transport. A missing object
                     // is availability, not an empty-page completion.
@@ -10732,12 +11286,12 @@ fn drive_ranged_history_store(
             }
             Err(error) => return Err(error),
         };
-        // A peer that keeps serving a run below a floor this device cannot
-        // link serves this channel no ranged history; the session goes on.
-        if admissible.stalled {
-            book.unsupported_channel(room, id, request.channel, request.topic);
-            return Ok(());
-        }
+        // A peer that cannot link a run now skips it and the cursor falls;
+        // the chain pull fills any hole it leaves.
+        let chain_job = request.job;
+        let chain_next = held.page.next;
+        let chain_within = held.page.ext.within;
+        let chain_ops = held.page.operations.len();
         let objects = held
             .page
             .objects
@@ -10756,17 +11310,30 @@ fn drive_ranged_history_store(
             admissible.context,
         ) {
             Ok(_) => {
-                // The cursor as it landed: a page moving it back to a lower
-                // segment's top leaves the pass open, whatever the page says
-                // of its end, and under `All` a finished pass leaves none.
-                let done = app
-                    .store()
-                    .room_scoped_backfill_cursor(room, request.channel)
-                    .map_err(ScopedRoomError::from)?
-                    .is_none_or(|cursor| cursor.done);
-                book.settled(room, id, request.nonce, done);
-                if done {
-                    book.finished_pass(app, room, request.channel, id, request.since)?;
+                if let Some(job) = chain_job {
+                    book.chain_admitted(
+                        app,
+                        room,
+                        job,
+                        id,
+                        request.since,
+                        chain_next,
+                        chain_within,
+                        chain_ops,
+                    )?;
+                    book.settled(room, id, request.nonce, false, &[]);
+                } else {
+                    // The cursor as it landed: under `All` a finished pass
+                    // leaves none.
+                    let done = app
+                        .store()
+                        .room_scoped_backfill_cursor(room, request.channel)
+                        .map_err(ScopedRoomError::from)?
+                        .is_none_or(|cursor| cursor.done);
+                    book.settled(room, id, request.nonce, done, held.page.floors.as_slice());
+                    if done {
+                        book.finished_pass(app, room, request.channel, id, request.since)?;
+                    }
                 }
                 #[cfg(feature = "swarm-hooks")]
                 book.trace_state(app, room, Some(request.channel), "history_admit_ok");
