@@ -757,12 +757,9 @@ mod watcher {
     use super::{
         ChannelMessage, PAGE_MESSAGES, call_notice, channel_level, channel_notice, channel_subject,
         chat_locked_notice, count_told, direct_message_open, direct_notice, direct_open,
-        first_tell, level_admits, news_from, policy, shown_caller, summarized,
+        direct_target, first_tell, level_admits, news_from, policy, shown_caller, summarized,
     };
-    use crate::{
-        android_background,
-        state::{DesktopState, encode_id},
-    };
+    use crate::{android_background, state::encode_id};
 
     /// Follows the events of the module doc for as long as the state lives.
     pub(crate) fn spawn(app: AppHandle) {
