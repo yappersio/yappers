@@ -63,6 +63,36 @@ export function appearanceSettingsPlacementFor(look: LookId): "group" | "renderi
   return packOfLook(look).appearanceSettingsPlacement ?? "group";
 }
 
+/** Every pack's Appearance preview, in pack order; only packs with such a setting have one. */
+const appearancePreviews = Object.values(PACKS).flatMap(
+  (pack) => (pack.appearancePreview === undefined ? [] : [pack.appearancePreview]),
+);
+
+/** The shared Appearance bar follows every pack's pending setting preview. */
+export function subscribeAppearancePreviews(listener: () => void): () => void {
+  const cleanups = appearancePreviews.map((preview) => preview.subscribe(listener));
+  return () => cleanups.forEach((cleanup) => cleanup());
+}
+
+export function appearancePreviewsPending(): boolean {
+  return appearancePreviews.some((preview) => preview.isPending());
+}
+
+/** Keep every pack setting the Appearance bar previewed. */
+export function commitAppearancePreviews(): void {
+  for (const preview of appearancePreviews) preview.commit();
+}
+
+/** Cancel every pack setting the Appearance bar previewed. */
+export function rollbackAppearancePreviews(): void {
+  for (const preview of appearancePreviews) preview.rollback();
+}
+
+/** Start every pack setting over at its default, as Reset Appearance does. */
+export function resetAppearancePreviews(): void {
+  for (const preview of appearancePreviews) preview.reset();
+}
+
 /** Packs without their own label setting always show names while they fit. */
 const ALWAYS_ON_NAV_LABELS = createStore<NavLabelsState>()(() => ({ value: "on" }));
 

@@ -228,6 +228,25 @@ export interface NavLabelsState {
   value: "on" | "off";
 }
 
+/**
+ * A pack-owned Appearance setting that uses the shared Keep/Cancel bar: its
+ * switch shows a preview, Keep persists it and Cancel restores the committed
+ * value. The settings page subscribes to every manifest's preview, so a
+ * pending pack change keeps the bar on screen even after a look switch.
+ */
+export interface AppearancePreview {
+  /** Notifies while `isPending` changes. */
+  subscribe(listener: () => void): () => void;
+  /** True while a value is shown but not yet persisted. */
+  isPending(): boolean;
+  /** Persists the previewed value; a no-op when nothing is pending. */
+  commit(): void;
+  /** Drops the previewed value and shows the committed one; a no-op when nothing is pending. */
+  rollback(): void;
+  /** Restores the setting's default and persists it, as Reset Appearance does. */
+  reset(): void;
+}
+
 // ---------------------------------------------------------------------------
 // The manifest.
 
@@ -261,6 +280,8 @@ export interface ThemePack<L extends LookId = LookId> {
   appearanceSettingsPlacement?: "group" | "rendering";
   /** A pack-owned header-label preference, read by the shared navigation. */
   navLabels?: StoreApi<NavLabelsState>;
+  /** A pack-owned Appearance setting that joins the shared Keep/Cancel preview. */
+  appearancePreview?: AppearancePreview;
   /** The phone's kit (shared/theme/mobileKit.ts): lazy, loaded only in the mobile runtime. */
   mobile?: () => Promise<MobileKit>;
   /**

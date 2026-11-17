@@ -3,7 +3,7 @@
 
 import { definePack } from "../../theme/themePack";
 import { RelayAppearanceSettings } from "./AppearanceSettings";
-import { relayLabelsStore } from "./labels";
+import { relayLabelsPreview, relayLabelsStore } from "./labels";
 import { relayMeta } from "./meta";
 import { RELAY_MOTION } from "./motionProfile";
 import { RELAY_DARK_PALETTE } from "./palettes";
@@ -58,6 +58,7 @@ export const relayPack = definePack({
   bubbleRadiusMax: 12,
   attachmentRowTools: true,
   navLabels: relayLabelsStore,
+  appearancePreview: relayLabelsPreview,
   appearanceSettings: RelayAppearanceSettings,
   appearanceSettingsPlacement: "rendering",
 });
