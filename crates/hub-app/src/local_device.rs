@@ -25,7 +25,7 @@ use hub_net::{
 };
 use hub_store::{DeviceRouteSelector, LocalIdentity, StoreError, VaultAccessError, VaultKey};
 
-use crate::{HubApp, LocalAccountActivationError, ManifestAuthorityError};
+use crate::{HubApp, LocalAccountActivationError, ManifestAuthorityError, deadhand};
 
 const DEVICE_ROUTE_LIFETIME_MS: u64 = 600_000;
 
@@ -456,7 +456,8 @@ impl HubApp {
     ///
     /// The root-derived recovery material is sealed into the device vault in
     /// the same action (SEC-2). A password-sealed device needs the app
-    /// password to be re-sealed under the same protector.
+    /// password, and the new root takes the same password protector so the
+    /// OS keystore never opens the words.
     pub async fn import_local_root_platform_user(
         &self,
         words: &str,
@@ -477,15 +478,30 @@ impl HubApp {
         let recovery = DeviceRecoveryMaterial::derive_from_mnemonic(&mnemonic)?;
         self.store_device_recovery_material(identity, &recovery, app_password, now_ms)
             .await?;
-        let pending = VaultRecord::seal_root_platform_user(&mnemonic, &mut OsEntropy).await?;
+        // A password-sealed device keeps the same protector on the root it
+        // gains, so the OS keystore never re-opens the words.
+        let device_key = VaultKey::new(identity.account_id(), VaultRecordKind::Device);
+        let password_sealed = self.store().vault().load(device_key)?.protector_kind()
+            == VaultProtectorKind::PasswordArgon2id;
+        let root_password = imported_root_password(password_sealed, app_password)?;
+        let imported_root = seal_imported_root(&mnemonic, root_password.as_ref()).await?;
         let result = self
             .store()
             .vault()
-            .create(pending.record(), UnlockThrottle::default());
+            .create(imported_root.record(), UnlockThrottle::default());
         match result {
             Ok(_) => {
-                let _record = pending.commit();
-                if let Ok(root) = self.unlock_local_root_platform_user().await {
+                imported_root.commit();
+                let root_key = VaultKey::new(identity.account_id(), VaultRecordKind::Root);
+                let root = match &root_password {
+                    Some(password) => self
+                        .store()
+                        .vault()
+                        .unlock_root_password(root_key, password, now_ms)
+                        .ok(),
+                    None => self.unlock_local_root_platform_user().await.ok(),
+                };
+                if let Some(root) = root {
                     self.issue_restore_rendezvous_grants(&root, now_ms).await;
                     root.lock();
                 }
@@ -495,12 +511,12 @@ impl HubApp {
                 let retained = self
                     .store()
                     .vault()
-                    .contains_exact(pending.record())
+                    .contains_exact(imported_root.record())
                     .unwrap_or(true);
                 if retained {
-                    let _record = pending.commit();
+                    imported_root.commit();
                 } else {
-                    let _ = pending.discard().await;
+                    imported_root.discard().await;
                 }
                 match error {
                     StoreError::VaultAlreadyExists => {
@@ -647,23 +663,35 @@ impl HubApp {
         {
             return self.unlock_local_root_platform_user().await;
         }
-        self.unlock_with_app_password(identity, password.clone(), now_ms)
-            .await?
-            .lock();
+        // The root's own password is what opens it, so a root whose password
+        // differs from the device's (a journal lost after the device swap)
+        // still recovers with the old one. The duress password opens nothing.
+        if deadhand::duress_matches(self.store().data_dir(), &password) {
+            return Err(LocalRootUnlockError::AppPassword(
+                self.password_unlock_error(
+                    key,
+                    VaultAccessError::Vault(VaultError::UnlockFailed),
+                    now_ms,
+                ),
+            ));
+        }
         let root = self
             .store()
             .vault()
-            .unlock_root_password(key, &password, now_ms)?;
+            .unlock_root_password(key, &password, now_ms)
+            .map_err(|error| self.password_unlock_error(key, error, now_ms))?;
         if root.root().account_id() != identity.account_id() {
             root.lock();
             return Err(LocalRootUnlockError::RootIdentityMismatch);
         }
+        // A root operation: the restore grants due go out with it.
+        self.issue_restore_rendezvous_grants(&root, now_ms).await;
         drop(_operation);
         Ok(root)
     }
 
-    /// Opens the root with the app password and keeps a copy for the rest of
-    /// the action ([`Self::close_app_password_root`] drops it).
+    /// Opens the root with the app password and adds one holder for the
+    /// action ([`Self::close_root_action`] releases it).
     pub async fn open_local_root_with_password(
         &self,
         password: VaultPassword,
@@ -673,7 +701,9 @@ impl HubApp {
             .unlock_local_root_with_password(password, now_ms)
             .await?;
         let stored = root.duplicate()?;
-        self.replace_app_password_open_root(Some(stored));
+        if let Some(previous) = self.hold_app_password_root(stored) {
+            previous.lock();
+        }
         Ok(root)
     }
 
@@ -845,6 +875,69 @@ fn unix_time_ms() -> Result<u64, LocalDeviceBindError> {
     unix_now_ms().map_err(|error| match error {
         ClockError::BeforeEpoch => LocalDeviceBindError::SystemClockBeforeEpoch,
         ClockError::Overflow => LocalDeviceBindError::SystemTimeOverflow,
+    })
+}
+
+/// The root one imported Enable admin action creates, under the device's own
+/// protector.
+enum ImportedRoot {
+    Password(VaultRecord),
+    Platform(hub_crypto::PendingPlatformVaultRecord),
+}
+
+impl ImportedRoot {
+    fn record(&self) -> &VaultRecord {
+        match self {
+            Self::Password(record) => record,
+            Self::Platform(pending) => pending.record(),
+        }
+    }
+
+    fn commit(self) {
+        if let Self::Platform(pending) = self {
+            let _record = pending.commit();
+        }
+    }
+
+    async fn discard(self) {
+        if let Self::Platform(pending) = self {
+            let _ = pending.discard().await;
+        }
+    }
+}
+
+/// The password the imported root takes: the device's app password when the
+/// device is password-sealed, none when it stays with the OS keystore.
+fn imported_root_password(
+    password_sealed: bool,
+    app_password: Option<&VaultPassword>,
+) -> Result<Option<VaultPassword>, LocalRootImportError> {
+    if password_sealed {
+        Ok(Some(
+            app_password
+                .cloned()
+                .ok_or(LocalRootImportError::AppPasswordRequired)?,
+        ))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Seals the imported root with the device's protector: the app password when
+/// the device has one, the OS keystore otherwise.
+async fn seal_imported_root(
+    mnemonic: &AccountMnemonic,
+    password: Option<&VaultPassword>,
+) -> Result<ImportedRoot, LocalRootImportError> {
+    Ok(match password {
+        Some(password) => ImportedRoot::Password(VaultRecord::seal_root_password(
+            mnemonic,
+            password,
+            &mut OsEntropy,
+        )?),
+        None => ImportedRoot::Platform(
+            VaultRecord::seal_root_platform_user(mnemonic, &mut OsEntropy).await?,
+        ),
     })
 }
 

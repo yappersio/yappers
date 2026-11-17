@@ -31,6 +31,28 @@ use super::linux_secret_service::{LinuxDekStore, SystemLinuxDekStore};
 #[cfg(test)]
 use super::payload::EncodedVaultPayload;
 
+#[cfg(feature = "internal-test-hooks")]
+static PLATFORM_DISCARDS: std::sync::Mutex<Vec<Vec<u8>>> = std::sync::Mutex::new(Vec::new());
+
+/// Test hook: the encoded records whose platform credential was discarded
+/// since the last reset.
+#[cfg(feature = "internal-test-hooks")]
+#[must_use]
+pub fn platform_discard_calls_for_test() -> Vec<Vec<u8>> {
+    PLATFORM_DISCARDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+#[cfg(feature = "internal-test-hooks")]
+pub fn reset_platform_discard_calls_for_test() {
+    PLATFORM_DISCARDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+}
+
 #[must_use = "a pending platform vault record must be committed or discarded"]
 pub struct PendingPlatformVaultRecord {
     record: VaultRecord,
@@ -919,6 +941,13 @@ impl VaultRecord {
 
     async fn discard_external_credential(&self) -> Result<(), VaultError> {
         self.validate()?;
+        #[cfg(feature = "internal-test-hooks")]
+        if let Ok(encoded) = self.encode() {
+            PLATFORM_DISCARDS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(encoded);
+        }
         #[cfg(target_os = "android")]
         if matches!(self.protector, ProtectorRecord::AndroidKeystore { .. }) {
             let record = self.clone();

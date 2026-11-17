@@ -92,12 +92,18 @@ pub enum AppPasswordEntry {
     Duress,
 }
 
+/// The root one or more actions hold open, and how many still need it.
+pub(crate) struct OpenRoot {
+    root: RootVaultSession,
+    holders: usize,
+}
+
 /// The device vault the app password opened, and the one-at-a-time gate of
 /// every password and deadhand operation.
 #[derive(Default)]
 pub(crate) struct AppPasswordState {
     open: Mutex<Option<UnlockedLocalDevice>>,
-    open_root: Mutex<Option<RootVaultSession>>,
+    open_root: Mutex<Option<OpenRoot>>,
     pub(crate) operations: tokio::sync::Mutex<()>,
     /// Serializes deadhand settings/activity writes and holds the latest authenticated
     /// activity until its independent durable record commits, including after relock.
@@ -219,6 +225,11 @@ impl HubApp {
     /// for the rest of the process (it stays open when it was). Nothing is
     /// re-sealed. A wrong entry backs the next one off. The duress password
     /// opens nothing and answers [`AppPasswordEntry::Duress`].
+    ///
+    /// A correct entry also opens a password-sealed root for this unlock: it
+    /// signs the restore rendezvous grants due now and stays held for the
+    /// mailbox resume the person's unlock makes possible. The desktop releases
+    /// it when that pass finishes ([`Self::release_unlock_root`]).
     pub async fn unlock_app_password(
         &self,
         password: VaultPassword,
@@ -235,16 +246,57 @@ impl HubApp {
             return Ok(AppPasswordEntry::Unlocked);
         }
         let identity = self.app_password_identity()?;
+        let root_password = password.clone();
         match self.check_app_password(identity, password, now_ms).await? {
             PasswordCheck::App { device } => {
                 self.record_deadhand_unlock(now_ms)?;
                 self.replace_app_password_open(Some(device));
-                self.replace_app_password_open_root(None);
+                self.hold_unlock_root(identity, &root_password, now_ms)
+                    .await;
                 self.biometric_password_entered();
                 Ok(AppPasswordEntry::Unlocked)
             }
             PasswordCheck::Duress { .. } => Ok(AppPasswordEntry::Duress),
         }
+    }
+
+    /// Opens the password-sealed root for this unlock, signs the restore
+    /// grants due now, and keeps one holder for the mailbox resume. Best
+    /// effort: a root sealed under another password (a lost journal) keeps
+    /// the device unlock valid without it.
+    async fn hold_unlock_root(
+        &self,
+        identity: LocalIdentity,
+        password: &VaultPassword,
+        now_ms: u64,
+    ) {
+        let account = identity.account_id();
+        let root = match self.app_password_open_root(account) {
+            Ok(Some(root)) => root,
+            _ => {
+                let key = VaultKey::new(account, VaultRecordKind::Root);
+                let Ok(sealed) = self.store().vault().load(key) else {
+                    return;
+                };
+                if sealed.protector_kind() != VaultProtectorKind::PasswordArgon2id {
+                    return;
+                }
+                let Ok(root) = self
+                    .store()
+                    .vault()
+                    .unlock_root_password(key, password, now_ms)
+                else {
+                    return;
+                };
+                root
+            }
+        };
+        self.issue_restore_rendezvous_grants(&root, now_ms).await;
+        if let Some(previous) = self.hold_app_password_root(root) {
+            previous.lock();
+        }
+        self.unlock_root_held
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 
     /// Confirms `password` before a root operation on an account whose app
@@ -312,7 +364,7 @@ impl HubApp {
                     let current = current.ok_or(AppPasswordError::CurrentRequired)?;
                     vault_store
                         .unlock_root_password(root_key, &current, now_ms)
-                        .map_err(vault_access_error)?
+                        .map_err(|error| self.password_unlock_error(root_key, error, now_ms))?
                 }
                 None => vault_store
                     .unlock_root_platform_user(root_key)
@@ -345,7 +397,7 @@ impl HubApp {
         // The open vault goes in before the swap: a device unlock racing it
         // gets the open copy rather than a refusal from the new sealing.
         let previous = self.replace_app_password_open(Some(unlocked));
-        if let Err(error) = swap_both_vaults(
+        let outcome = match swap_both_vaults(
             self.store(),
             account_id,
             &sealed,
@@ -353,33 +405,40 @@ impl HubApp {
             root_sealed.as_ref(),
             root_record.as_ref(),
         ) {
-            // A swap that failed after its rename left the new sealing in
-            // place, which the open vault then belongs to. The old sealing's
-            // cleanup waits for a swap known to be durable.
-            if !vault_store.contains_exact(&device_record).unwrap_or(true) {
-                self.replace_app_password_open(previous);
+            Ok(outcome) => outcome,
+            Err(error) => {
+                // A swap that failed after its rename left the new sealing in
+                // place, which the open vault then belongs to. The old sealing's
+                // cleanup waits for a swap known to be durable.
+                if !vault_store.contains_exact(&device_record).unwrap_or(true) {
+                    self.replace_app_password_open(previous);
+                }
+                return Err(error);
             }
-            return Err(error);
-        }
-        if matches!(
-            sealed.protector_kind(),
-            VaultProtectorKind::LinuxSecretService
-                | VaultProtectorKind::MacOsUserKeychain
-                | VaultProtectorKind::AndroidKeystore
-        ) {
-            // The old keystore credential opens nothing on disk any more; a
-            // failed deletion only leaves it orphaned.
-            let _ = sealed
-                .record()
-                .discard_device_platform_user_credential(
-                    account_id,
-                    identity.device_id(),
-                    identity.device_generation(),
-                )
-                .await;
-        }
-        if let Some(root_sealed) = &root_sealed {
-            let _ = root_sealed.record().discard_platform_credential().await;
+        };
+        // A journal that still names the old records owns their credentials:
+        // the next start discards them before it removes the journal.
+        if outcome == SwapOutcome::Complete {
+            if matches!(
+                sealed.protector_kind(),
+                VaultProtectorKind::LinuxSecretService
+                    | VaultProtectorKind::MacOsUserKeychain
+                    | VaultProtectorKind::AndroidKeystore
+            ) {
+                // The old keystore credential opens nothing on disk any more; a
+                // failed deletion only leaves it orphaned.
+                let _ = sealed
+                    .record()
+                    .discard_device_platform_user_credential(
+                        account_id,
+                        identity.device_id(),
+                        identity.device_generation(),
+                    )
+                    .await;
+            }
+            if let Some(root_sealed) = &root_sealed {
+                let _ = root_sealed.record().discard_platform_credential().await;
+            }
         }
         if let Some(root) = grant_root {
             self.issue_restore_rendezvous_grants(&root, now_ms).await;
@@ -426,7 +485,7 @@ impl HubApp {
                 None if root_sealed.protector_kind() == VaultProtectorKind::PasswordArgon2id => {
                     vault_store
                         .unlock_root_password(root_key, &current, now_ms)
-                        .map_err(vault_access_error)?
+                        .map_err(|error| self.password_unlock_error(root_key, error, now_ms))?
                 }
                 None => vault_store
                     .unlock_root_platform_user(root_key)
@@ -480,8 +539,10 @@ impl HubApp {
             root_sealed.as_ref(),
             root_replacement.as_ref(),
         ) {
-            // A journaled swap owns its new records; the next start finishes
-            // them. A failed un-journaled one keeps the old sealing.
+            // A failed device swap removed the journal: no journal names these
+            // records, so the unused keystore credentials can go. A crash
+            // injected after the device swap landed keeps them for the next
+            // start, which finishes the root record.
             let retained = vault_store
                 .contains_exact(&device_replacement)
                 .unwrap_or(true);
@@ -506,8 +567,12 @@ impl HubApp {
             self.issue_restore_rendezvous_grants(root, now_ms).await;
         }
         self.disable_biometric_unlock();
-        self.replace_app_password_open(None);
-        self.replace_app_password_open_root(None);
+        if let Some(previous) = self.replace_app_password_open(None) {
+            previous.lock();
+        }
+        if let Some(previous) = self.replace_app_password_open_root(None) {
+            previous.lock();
+        }
         unlocked.lock();
         if let Some(root) = root {
             root.lock();
@@ -537,6 +602,18 @@ impl HubApp {
             .map_err(|error| LocalDeviceUnlockError::Vault(VaultAccessError::Vault(error)))
     }
 
+    /// Whether the app password is holding `account_id`'s root open for an
+    /// action or the unlock's mailbox resume.
+    #[must_use]
+    pub fn app_password_root_is_open(&self, account_id: AccountId) -> bool {
+        self.app_password
+            .open_root
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|open| open.root.root().account_id() == account_id)
+    }
+
     pub(crate) fn app_password_open_root(
         &self,
         account_id: AccountId,
@@ -549,10 +626,13 @@ impl HubApp {
         let Some(open) = open.as_ref() else {
             return Ok(None);
         };
-        if open.root().account_id() != account_id {
+        if open.root.root().account_id() != account_id {
             return Err(AppPasswordError::AccountNotInitialized);
         }
-        open.duplicate().map(Some).map_err(AppPasswordError::Vault)
+        open.root
+            .duplicate()
+            .map(Some)
+            .map_err(AppPasswordError::Vault)
     }
 
     /// Opens the device vault an account was just created or imported with
@@ -581,7 +661,9 @@ impl HubApp {
                 .vault()
                 .unlock_root_password(root_key, password, 0)
                 .map_err(vault_access_error)?;
-            self.replace_app_password_open_root(Some(root));
+            if let Some(previous) = self.replace_app_password_open_root(Some(root)) {
+                previous.lock();
+            }
         }
         Ok(())
     }
@@ -637,11 +719,73 @@ impl HubApp {
             .open_root
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        std::mem::replace(&mut *open, next)
+        // A root stored here is an open cache, not an action's hold: only
+        // `hold_app_password_root` and `open_local_root_with_password` add one.
+        let previous =
+            std::mem::replace(&mut *open, next.map(|root| OpenRoot { root, holders: 0 }));
+        previous.map(|open| open.root)
+    }
+
+    /// Adds one holder to the open root, or sets it when none is open. A
+    /// different account's root replaces the slot and is returned to lock.
+    pub(crate) fn hold_app_password_root(
+        &self,
+        root: RootVaultSession,
+    ) -> Option<RootVaultSession> {
+        let mut open = self
+            .app_password
+            .open_root
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(current) = open.as_mut()
+            && current.root.root().account_id() == root.root().account_id()
+        {
+            current.holders = current.holders.saturating_add(1);
+            return None;
+        }
+        open.replace(OpenRoot { root, holders: 1 })
+            .map(|open| open.root)
+    }
+
+    /// Releases one action's hold on the open root. The root closes when its
+    /// last holder releases it, so a restore or approval ending keeps the
+    /// root a shown pairing code still holds.
+    pub fn close_root_action(&self) {
+        let closing = {
+            let mut open = self
+                .app_password
+                .open_root
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let Some(current) = open.as_mut() else {
+                return;
+            };
+            if current.holders > 1 {
+                current.holders -= 1;
+                return;
+            }
+            open.take()
+        };
+        if let Some(open) = closing {
+            open.root.lock();
+        }
+    }
+
+    /// Releases the root an app-password unlock opened for its grants and
+    /// mailbox resume; the desktop calls it when that pass finishes.
+    pub fn release_unlock_root(&self) {
+        if self
+            .unlock_root_held
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            self.close_root_action();
+        }
     }
 
     /// Drops the password-opened recovery root while the UI is locked.
     pub fn close_app_password_root(&self) {
+        self.unlock_root_held
+            .store(false, std::sync::atomic::Ordering::Release);
         if let Some(root) = self.replace_app_password_open_root(None) {
             root.lock();
         }
@@ -736,8 +880,8 @@ fn device_key(identity: LocalIdentity) -> VaultKey {
 }
 
 const SWAP_JOURNAL_VERSION: u16 = 1;
-const SWAP_JOURNAL_FILE: &str = "vault-reseal.journal";
-const SWAP_JOURNAL_TEMP: &str = "vault-reseal.journal.tmp";
+pub(crate) const SWAP_JOURNAL_FILE: &str = "vault-reseal.journal";
+pub(crate) const SWAP_JOURNAL_TEMP: &str = "vault-reseal.journal.tmp";
 const MAX_SWAP_JOURNAL_BYTES: usize = 96 * 1024;
 
 /// The exact old and new records of a two-file re-seal. It holds only sealed
@@ -779,12 +923,13 @@ fn swap_journal_path(data_dir: &Path, name: &str) -> PathBuf {
     data_dir.join(name)
 }
 
-fn write_swap_journal(data_dir: &Path, journal: &VaultSwapJournal) -> Result<(), AppPasswordError> {
+fn write_swap_journal(store: &Store, journal: &VaultSwapJournal) -> Result<(), AppPasswordError> {
     let encoded = postcard::to_allocvec(journal)
         .map_err(|_| AppPasswordError::Vault(VaultError::InvalidPayload))?;
     if encoded.len() > MAX_SWAP_JOURNAL_BYTES {
         return Err(AppPasswordError::Vault(VaultError::InvalidPayload));
     }
+    let data_dir = store.data_dir();
     let path = swap_journal_path(data_dir, SWAP_JOURNAL_FILE);
     let temporary = swap_journal_path(data_dir, SWAP_JOURNAL_TEMP);
     match std::fs::remove_file(&temporary) {
@@ -831,7 +976,10 @@ fn write_swap_journal(data_dir: &Path, journal: &VaultSwapJournal) -> Result<(),
             path,
             source,
         })
-    })
+    })?;
+    // The rename must be durable before the first vault file changes, or a
+    // power loss could leave the device swapped with no journal to finish it.
+    sync_swap_directory(data_dir)
 }
 
 fn read_swap_journal(data_dir: &Path) -> Result<Option<VaultSwapJournal>, AppPasswordError> {
@@ -869,17 +1017,47 @@ fn read_swap_journal(data_dir: &Path) -> Result<Option<VaultSwapJournal>, AppPas
     Ok(Some(journal))
 }
 
-fn remove_swap_journal(data_dir: &Path) -> Result<(), AppPasswordError> {
-    let path = swap_journal_path(data_dir, SWAP_JOURNAL_FILE);
-    match std::fs::remove_file(&path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(source) => Err(AppPasswordError::Store(StoreError::VaultIo {
-            operation: "remove a re-seal journal",
-            path,
-            source,
-        })),
+fn remove_swap_journal(store: &Store) -> Result<(), AppPasswordError> {
+    remove_swap_journal_files(store.data_dir())
+}
+
+/// Removes the journal and any unfinished temporary beside it, then makes the
+/// removal durable.
+fn remove_swap_journal_files(data_dir: &Path) -> Result<(), AppPasswordError> {
+    for name in [SWAP_JOURNAL_FILE, SWAP_JOURNAL_TEMP] {
+        let path = swap_journal_path(data_dir, name);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(AppPasswordError::Store(StoreError::VaultIo {
+                    operation: "remove a re-seal journal",
+                    path,
+                    source,
+                }));
+            }
+        }
     }
+    sync_swap_directory(data_dir)
+}
+
+fn sync_swap_directory(data_dir: &Path) -> Result<(), AppPasswordError> {
+    hub_store::sync_directory(data_dir).map_err(|source| {
+        AppPasswordError::Store(StoreError::VaultIo {
+            operation: "sync a re-seal journal directory",
+            path: data_dir.to_path_buf(),
+            source,
+        })
+    })
+}
+
+/// What a two-file swap left behind: `Complete` when neither a journal nor an
+/// old credential still matters, `Pending` when the new device sealing is in
+/// place and the journal will finish the root at the next start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SwapOutcome {
+    Complete,
+    Pending,
 }
 
 /// Swaps the device record, then the root record when both exist, with the
@@ -892,7 +1070,7 @@ fn swap_both_vaults(
     device_new: &VaultRecord,
     root_old: Option<&VaultSnapshot>,
     root_new: Option<&VaultRecord>,
-) -> Result<(), AppPasswordError> {
+) -> Result<SwapOutcome, AppPasswordError> {
     let journaled = match (root_old, root_new) {
         (Some(root_old), Some(root_new)) => {
             let journal = VaultSwapJournal::new(
@@ -902,27 +1080,79 @@ fn swap_both_vaults(
                 Some(root_old.record()),
                 Some(root_new),
             )?;
-            write_swap_journal(store.data_dir(), &journal)?;
+            write_swap_journal(store, &journal)?;
             true
         }
         (None, None) => false,
         _ => return Err(AppPasswordError::Conflict),
     };
-    if let Err(error) = store.vault().replace_exact(device_old, device_new) {
-        // A journaled swap finishes both records at the next start.
+    if let Err(error) = replace_vault_record(store, device_old, device_new) {
+        if store.vault().contains_exact(device_new).unwrap_or(false) {
+            // The new device sealing landed despite the error: a journaled
+            // swap finishes the root at the next start; an unjournaled one is
+            // already complete.
+            return Ok(if journaled {
+                SwapOutcome::Pending
+            } else {
+                SwapOutcome::Complete
+            });
+        }
+        // The device record did not change. Drop the journal so the next
+        // start cannot roll forward to records the user was not told about.
+        if journaled && remove_swap_journal(store).is_err() {
+            // The durable journal now owns the change: telling the user it
+            // failed while the next start applies it would be worse.
+            return Ok(SwapOutcome::Pending);
+        }
         return Err(swap_error(error));
     }
     reseal_fault(account_id, ResealStage::BetweenFiles)?;
     if let (Some(root_old), Some(root_new)) = (root_old, root_new)
-        && let Err(error) = store.vault().replace_exact(root_old, root_new)
+        && let Err(error) = replace_vault_record(store, root_old, root_new)
     {
-        return Err(swap_error(error));
+        let landed = store.vault().contains_exact(root_new).unwrap_or(false);
+        if !landed {
+            let still_old = store
+                .vault()
+                .contains_exact(root_old.record())
+                .unwrap_or(true);
+            if still_old {
+                // The device is new and the journal names the old root: this
+                // is a pending success, not a failure.
+                return Ok(SwapOutcome::Pending);
+            }
+            // Another seal replaced the root outright; this journal cannot
+            // finish it and must not be retried forever.
+            if remove_swap_journal(store).is_err() {
+                return Ok(SwapOutcome::Pending);
+            }
+            return Ok(SwapOutcome::Complete);
+        }
+        let _ = error;
     }
     reseal_fault(account_id, ResealStage::Replaced)?;
-    if journaled {
-        remove_swap_journal(store.data_dir())?;
+    if journaled && remove_swap_journal(store).is_err() {
+        // Both files are new; the journal only waits for the next start to
+        // discard the old credentials and remove it.
+        return Ok(SwapOutcome::Pending);
     }
-    Ok(())
+    Ok(SwapOutcome::Complete)
+}
+
+fn replace_vault_record(
+    store: &Store,
+    old: &VaultSnapshot,
+    new: &VaultRecord,
+) -> Result<(), StoreError> {
+    #[cfg(test)]
+    if let Some(fault) = take_swap_fault(new.account_id(), new.kind()) {
+        if fault == SwapFault::BeforeLanding {
+            return Err(injected_swap_error());
+        }
+        store.vault().replace_exact(old, new)?;
+        return Err(injected_swap_error());
+    }
+    store.vault().replace_exact(old, new).map(|_| ())
 }
 
 /// Finishes a two-file re-seal a crash cut short. Idempotent: a record that
@@ -966,11 +1196,100 @@ pub(crate) fn finish_pending_vault_reseal(store: &Store) -> Result<(), AppPasswo
     {
         return Err(AppPasswordError::Conflict);
     }
-    apply_swap_record(store, &device_old, &device_new)?;
-    if let (Some(root_old), Some(root_new)) = (root_old, root_new) {
-        apply_swap_record(store, &root_old, &root_new)?;
+    // A later re-seal can replace both files while a stale journal survives.
+    // Then the journal names neither side and must not be retried at every
+    // start: drop it and keep the files as they are.
+    let device_current = load_swap_record(store, &device_new)?;
+    let root_current = match (&root_new, &root_old) {
+        (Some(root_new), Some(_)) => load_swap_record(store, root_new)?,
+        _ => None,
+    };
+    let device_is_stale = device_current.as_ref().is_none_or(|current| {
+        !same_record(current, &device_old) && !same_record(current, &device_new)
+    });
+    let root_is_stale = match (root_current.as_ref(), root_old.as_ref(), root_new.as_ref()) {
+        (Some(current), Some(old), Some(new)) => {
+            !same_record(current, old) && !same_record(current, new)
+        }
+        (None, None, None) => true,
+        _ => false,
+    };
+    if device_is_stale && root_is_stale {
+        return remove_swap_journal(store);
     }
-    remove_swap_journal(store.data_dir())
+    apply_swap_record(store, &device_old, &device_new)?;
+    if let (Some(root_old), Some(root_new)) = (root_old.as_ref(), root_new.as_ref()) {
+        apply_swap_record(store, root_old, root_new)?;
+    }
+    // The old records' platform credentials open nothing on disk any more.
+    // Discard them before the journal that names them goes away; a failure
+    // keeps the journal for the next start to retry.
+    let mut old = vec![device_old];
+    if let Some(root_old) = root_old {
+        old.push(root_old);
+    }
+    discard_old_reseal_records(&old)?;
+    remove_swap_journal(store)
+}
+
+fn load_swap_record(
+    store: &Store,
+    record: &VaultRecord,
+) -> Result<Option<VaultRecord>, AppPasswordError> {
+    let key = VaultKey::new(record.account_id(), record.kind());
+    match store.vault().load(key) {
+        Ok(snapshot) => Ok(Some(snapshot.record().clone())),
+        Err(StoreError::VaultNotFound) => Ok(None),
+        Err(error) => Err(AppPasswordError::Store(error)),
+    }
+}
+
+fn same_record(left: &VaultRecord, right: &VaultRecord) -> bool {
+    left.encode().ok() == right.encode().ok()
+}
+
+/// Discards the old records' platform credentials off a thread with its own
+/// runtime, because the sync startup cannot await the OS keystore.
+fn discard_old_reseal_records(records: &[VaultRecord]) -> Result<(), AppPasswordError> {
+    std::thread::scope(|scope| {
+        let handle = scope.spawn(|| -> Result<(), AppPasswordError> {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|_| AppPasswordError::WorkerStopped)?;
+            runtime.block_on(async {
+                for record in records {
+                    record
+                        .discard_platform_credential()
+                        .await
+                        .map_err(AppPasswordError::Vault)?;
+                }
+                Ok(())
+            })
+        });
+        handle
+            .join()
+            .unwrap_or(Err(AppPasswordError::WorkerStopped))
+    })
+}
+
+/// Removes the journal (and its temporary) of a data directory being wiped,
+/// after discarding every platform credential the journal names.
+pub(crate) async fn discard_reseal_journal(data_dir: &Path) -> Result<(), AppPasswordError> {
+    if let Ok(Some(journal)) = read_swap_journal(data_dir) {
+        let encoded = [
+            Some(journal.device_old.as_slice()),
+            Some(journal.device_new.as_slice()),
+            journal.root_old.as_deref(),
+            journal.root_new.as_deref(),
+        ];
+        for encoded in encoded.into_iter().flatten() {
+            if let Ok(record) = VaultRecord::decode(encoded) {
+                let _ = record.discard_platform_credential().await;
+            }
+        }
+    }
+    remove_swap_journal_files(data_dir)
 }
 
 fn apply_swap_record(
@@ -1033,32 +1352,86 @@ fn swap_error(error: StoreError) -> AppPasswordError {
     }
 }
 
+// Test faults are thread-local: tests run in parallel, share an account id,
+// and must not consume one another's injected failure.
 #[cfg(test)]
-static RESEAL_FAULTS: Mutex<std::collections::BTreeMap<AccountId, ResealStage>> =
-    Mutex::new(std::collections::BTreeMap::new());
+thread_local! {
+    static RESEAL_FAULTS: std::cell::RefCell<std::collections::BTreeMap<AccountId, ResealStage>> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// Where a test makes `replace_exact` fail: before it changes the file, or
+/// after it changed it (a failed parent-directory sync).
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SwapFault {
+    BeforeLanding,
+    AfterLanding,
+}
+
+#[cfg(test)]
+thread_local! {
+    static SWAP_FAULTS: std::cell::RefCell<Vec<((AccountId, VaultRecordKind), SwapFault)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Makes the next `replace_exact` of `kind` for `account_id` fail at `fault`.
+#[cfg(test)]
+pub(crate) fn fail_next_vault_replace(
+    account_id: AccountId,
+    kind: VaultRecordKind,
+    fault: SwapFault,
+) {
+    SWAP_FAULTS.with(|faults| {
+        let mut faults = faults.borrow_mut();
+        faults.retain(|(key, _)| *key != (account_id, kind));
+        faults.push(((account_id, kind), fault));
+    });
+}
+
+#[cfg(test)]
+fn take_swap_fault(account_id: AccountId, kind: VaultRecordKind) -> Option<SwapFault> {
+    SWAP_FAULTS.with(|faults| {
+        let mut faults = faults.borrow_mut();
+        let index = faults
+            .iter()
+            .position(|(key, _)| *key == (account_id, kind))?;
+        Some(faults.remove(index).1)
+    })
+}
+
+#[cfg(test)]
+fn injected_swap_error() -> StoreError {
+    StoreError::VaultIo {
+        operation: "injected vault replace failure",
+        path: std::path::PathBuf::new(),
+        source: std::io::Error::other("injected vault replace failure"),
+    }
+}
 
 /// Cuts the next re-seal of `account_id`'s vault short at `stage`, as a crash
 /// there would (the test then reopens the store).
 #[cfg(test)]
 pub(crate) fn interrupt_app_password_reseal_at(account_id: AccountId, stage: ResealStage) {
-    RESEAL_FAULTS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(account_id, stage);
+    RESEAL_FAULTS.with(|faults| {
+        faults.borrow_mut().insert(account_id, stage);
+    });
 }
 
 #[cfg(test)]
 fn reseal_fault(account_id: AccountId, stage: ResealStage) -> Result<(), AppPasswordError> {
-    let mut faults = RESEAL_FAULTS.lock().unwrap_or_else(PoisonError::into_inner);
-    if faults.get(&account_id) != Some(&stage) {
-        return Ok(());
-    }
-    faults.remove(&account_id);
-    Err(AppPasswordError::Store(StoreError::VaultIo {
-        operation: "injected re-seal interruption",
-        path: std::path::PathBuf::new(),
-        source: std::io::Error::other("injected re-seal interruption"),
-    }))
+    RESEAL_FAULTS.with(|faults| {
+        let mut faults = faults.borrow_mut();
+        if faults.get(&account_id) != Some(&stage) {
+            return Ok(());
+        }
+        faults.remove(&account_id);
+        Err(AppPasswordError::Store(StoreError::VaultIo {
+            operation: "injected re-seal interruption",
+            path: std::path::PathBuf::new(),
+            source: std::io::Error::other("injected re-seal interruption"),
+        }))
+    })
 }
 
 #[cfg(not(test))]

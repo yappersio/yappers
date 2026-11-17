@@ -3465,9 +3465,10 @@ impl DesktopState {
         DesktopStateError::PairingUnavailable
     }
 
-    /// Closes a root [`Self::open_root_for_action`] opened.
+    /// Releases the root [`Self::open_root_for_action`] opened. Another
+    /// action, such as a shown pairing code, may still hold it.
     pub(crate) fn close_root_action(&self) {
-        self.app.close_app_password_root();
+        self.app.close_root_action();
     }
 
     /// Opens the root for a person's action with the app password the UI
@@ -4570,7 +4571,7 @@ struct CloseRootOnDrop<'a>(&'a hub_app::HubApp);
 
 impl Drop for CloseRootOnDrop<'_> {
     fn drop(&mut self) {
-        self.0.close_app_password_root();
+        self.0.close_root_action();
     }
 }
 

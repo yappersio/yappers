@@ -884,6 +884,9 @@ pub struct HubApp {
     short_codes: short_codes::ShortCodeState,
     /// Test round 1, T30: the device vault the app password opened.
     app_password: app_password::AppPasswordState,
+    /// A password unlock holds the root open for its restore grants and the
+    /// mailbox resume, until the desktop releases it.
+    unlock_root_held: std::sync::atomic::AtomicBool,
     /// R-STORE-3: the store checks that run after the open, on their own
     /// thread; stopped and joined when the app is dropped.
     store_audits: store_audits::DeferredStoreAudits,
@@ -1090,6 +1093,7 @@ impl HubApp {
             mailbox_request_sender: mailbox::requests::RequestSendCoordinator::default(),
             short_codes: short_codes::ShortCodeState::default(),
             app_password: app_password::AppPasswordState::default(),
+            unlock_root_held: std::sync::atomic::AtomicBool::new(false),
             store_audits: store_audits::DeferredStoreAudits::default(),
             message_clock: message_clock::MessageClock::default(),
             #[cfg(test)]

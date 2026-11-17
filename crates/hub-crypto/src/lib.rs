@@ -216,7 +216,10 @@ pub use vault::{
     vault_capabilities,
 };
 #[cfg(feature = "internal-test-hooks")]
-pub use vault::{reset_vault_open_counts_for_test, vault_open_counts_for_test};
+pub use vault::{
+    platform_discard_calls_for_test, reset_platform_discard_calls_for_test,
+    reset_vault_open_counts_for_test, vault_open_counts_for_test,
+};
 pub use voice_link::{
     VOICE_LINK_EXPORTER_LABEL, VoiceLinkExporterSecret, sign_voice_link_proof,
     verify_voice_link_proof, voice_link_exporter_context,

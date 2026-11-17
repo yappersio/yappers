@@ -35,6 +35,12 @@ macro_rules! store_error_from_redb {
     };
 }
 
+/// Makes a just-renamed or removed entry in `path` durable. A no-op on
+/// Windows, whose file replacement already writes through.
+pub fn sync_directory(path: &std::path::Path) -> std::io::Result<()> {
+    durable_fs::sync_parent(path)
+}
+
 mod accepted_contact_manifest_adoption;
 mod accepted_contact_route;
 mod account_backup;

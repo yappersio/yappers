@@ -1472,6 +1472,12 @@ async fn destroy_keys(data_dir: &Path) -> Result<(), DeadhandError> {
             tracing::warn!("the deadhand wipe left an OS keystore credential behind");
         }
     }
+    // A re-seal journal holds frozen copies of vault records, and its records
+    // name OS keystore credentials too; both go with the keys, before the
+    // files.
+    if let Err(error) = crate::app_password::discard_reseal_journal(data_dir).await {
+        tracing::warn!(%error, "the deadhand wipe left a re-seal journal for the next start");
+    }
     remove_vault_directory(data_dir).map_err(DeadhandError::Store)
 }
 

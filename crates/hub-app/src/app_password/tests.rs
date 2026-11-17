@@ -1,7 +1,8 @@
 use std::{path::Path, sync::Arc};
 
 use hub_crypto::{
-    AccountMnemonic, DeviceRecoveryMaterial, VaultPassword, VaultProtectorKind, VaultRecordKind,
+    AccountMnemonic, DeviceRecoveryMaterial, VaultPassword, VaultProtectorKind, VaultRecord,
+    VaultRecordKind,
 };
 use hub_net::EndpointMode;
 
@@ -264,17 +265,176 @@ async fn a_start_with_a_password_reads_the_recovery_material_from_the_device_vau
     app.unlock_app_password(password("recovery password"), 2_000)
         .await
         .unwrap();
+    let (root_opens, device_opens) = hub_crypto::vault_open_counts_for_test();
+    assert_eq!(
+        root_opens, 1,
+        "the unlock opens the root once for its grants"
+    );
+    assert_eq!(device_opens, 1, "the app password opens the device once");
+    // The start itself opens neither: it reads the recovery material from the
+    // device vault the unlock opened.
+    hub_crypto::reset_vault_open_counts_for_test();
     let server = AccountProtocolServer::start(Arc::new(app), EndpointMode::LocalOnly)
         .await
         .unwrap();
-    let (root_opens, device_opens) = hub_crypto::vault_open_counts_for_test();
-    assert_eq!(root_opens, 0, "a start never opens the root");
-    assert_eq!(device_opens, 1, "the app password opens the device once");
+    assert_eq!(
+        hub_crypto::vault_open_counts_for_test(),
+        (0, 0),
+        "a start never opens a vault"
+    );
     assert_eq!(
         server.recovery_context().unwrap().material(),
         derived.recovery_material()
     );
     server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_password_unlock_issues_grants_and_holds_the_root_for_the_mailbox_resume() {
+    let directory = tempfile::tempdir().unwrap();
+    let (app, identity) = password_account(directory.path(), "unlock password");
+    hub_crypto::reset_vault_open_counts_for_test();
+    crate::account_restore::friends::reset_grant_issue_count_for_test();
+    app.unlock_app_password(password("unlock password"), 1_000)
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::account_restore::friends::grant_issue_count_for_test(),
+        1,
+        "the unlock signs the restore grants due now"
+    );
+    let (root_opens, _) = hub_crypto::vault_open_counts_for_test();
+    assert_eq!(root_opens, 1, "the unlock opens the root once");
+    assert!(
+        app.app_password_open_root(identity.account_id())
+            .unwrap()
+            .is_some(),
+        "the root stays held for the mailbox resume"
+    );
+    app.release_unlock_root();
+    assert!(
+        app.app_password_open_root(identity.account_id())
+            .unwrap()
+            .is_none(),
+        "the unlock's hold closes the root when the resume ends"
+    );
+}
+
+/// Finding 8: two actions hold the root at once; the first to finish keeps
+/// the other's copy, and the last closes it.
+#[tokio::test]
+async fn a_closing_restore_keeps_the_root_a_shown_code_holds() {
+    let directory = tempfile::tempdir().unwrap();
+    let (app, identity) = password_account(directory.path(), "shared root password");
+    // The shown pairing code opens the root and holds it.
+    app.open_local_root_with_password(password("shared root password"), 1_000)
+        .await
+        .unwrap()
+        .lock();
+    // A restore/approval opens the same root and ends while the code waits.
+    app.open_local_root_with_password(password("shared root password"), 1_000)
+        .await
+        .unwrap()
+        .lock();
+    app.close_root_action();
+    assert!(
+        app.app_password_open_root(identity.account_id())
+            .unwrap()
+            .is_some(),
+        "the restore's close keeps the shown code's root"
+    );
+    app.close_root_action();
+    assert!(
+        app.app_password_open_root(identity.account_id())
+            .unwrap()
+            .is_none(),
+        "the last holder closes it"
+    );
+}
+
+/// Finding 5: if the journal rename is lost with the power while the device
+/// swap is durable, the next start neither bricks the device nor pretends the
+/// new password opens the old root; the old root password still works and a
+/// re-seal with only the new device password refuses cleanly.
+#[tokio::test]
+async fn a_lost_journal_with_the_device_swapped_recovers_with_the_old_root_password() {
+    let directory = tempfile::tempdir().unwrap();
+    let (app, identity) = password_account(directory.path(), "old password");
+    interrupt_app_password_reseal_at(identity.account_id(), ResealStage::BetweenFiles);
+    assert!(
+        app.set_app_password(
+            Some(password("old password")),
+            password("new password"),
+            1_000,
+        )
+        .await
+        .is_err()
+    );
+    let journal = app.store().data_dir().join(SWAP_JOURNAL_FILE);
+    assert!(journal.is_file(), "the crash point left the journal");
+    // A power loss that drops the journal rename but keeps the device swap.
+    std::fs::remove_file(&journal).unwrap();
+    drop(app);
+
+    let app = reopen(directory.path());
+    assert!(!journal.exists());
+    app.unlock_app_password(password("new password"), 2_000)
+        .await
+        .unwrap();
+    assert_device_opens(&app, identity);
+    app.close_app_password_root();
+    assert!(
+        matches!(
+            app.unlock_local_root_with_password(password("new password"), 3_000)
+                .await,
+            Err(crate::LocalRootUnlockError::AppPassword(
+                AppPasswordError::Wrong { .. }
+            ))
+        ),
+        "the new password does not open the old root"
+    );
+    app.open_local_root_with_password(password("old password"), 4_500)
+        .await
+        .unwrap()
+        .lock();
+    app.close_app_password_root();
+    assert!(
+        matches!(
+            app.set_app_password(
+                Some(password("new password")),
+                password("newer password"),
+                5_000,
+            )
+            .await,
+            Err(AppPasswordError::Wrong { .. })
+        ),
+        "a re-seal refuses cleanly until the old root password opens the root"
+    );
+    // Opening the root with the old password lets the re-seal take the newer
+    // one over both vaults, so the state is recoverable.
+    app.open_local_root_with_password(password("old password"), 5_400)
+        .await
+        .unwrap()
+        .lock();
+    app.set_app_password(
+        Some(password("new password")),
+        password("newer password"),
+        5_500,
+    )
+    .await
+    .unwrap();
+    app.close_app_password_root();
+    drop(app);
+    let app = reopen(directory.path());
+    app.unlock_app_password(password("newer password"), 6_000)
+        .await
+        .unwrap();
+    assert_device_opens(&app, identity);
+    app.close_app_password_root();
+    app.unlock_local_root_with_password(password("newer password"), 6_100)
+        .await
+        .unwrap()
+        .lock();
 }
 
 #[test]
@@ -393,6 +553,9 @@ mod windows {
             .await
             .unwrap()
             .lock();
+        // The unlock above holds the root open; a wrong entry must reach the
+        // sealed record rather than the open copy.
+        app.close_app_password_root();
         assert!(matches!(
             app.unlock_local_root_with_password(password("first"), 4_100)
                 .await,
@@ -559,6 +722,201 @@ mod windows {
                 .unwrap();
             assert_device_opens(&app, identity);
         }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum ResealOperation {
+        Set,
+        Change,
+        Remove,
+    }
+
+    /// What the user is told, and what the next open must show.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Effect {
+        /// The error left the old sealing in effect.
+        OldOnError,
+        /// The new device sealing is in effect; the journal finishes the root.
+        NewPending,
+        /// Both new sealings are in effect and no journal remains.
+        NewComplete,
+    }
+
+    async fn assert_opens_with(app: &HubApp, identity: LocalIdentity, open_with: Option<&str>) {
+        app.close_app_password_root();
+        match open_with {
+            Some(value) => {
+                app.unlock_app_password(password(value), 5_000)
+                    .await
+                    .unwrap();
+                app.close_app_password_root();
+                let device = app.unlock_local_device_platform_user().await.unwrap();
+                assert_eq!(device.identity(), identity);
+                device.lock();
+                app.unlock_local_root_with_password(password(value), 5_000)
+                    .await
+                    .unwrap()
+                    .lock();
+            }
+            None => {
+                assert!(!app.app_password_status().unwrap().password_set());
+                let device = app.unlock_local_device_platform_user().await.unwrap();
+                assert_eq!(device.identity(), identity);
+                device.lock();
+                app.unlock_local_root_platform_user().await.unwrap().lock();
+            }
+        }
+        app.close_app_password_root();
+    }
+
+    /// Findings 1-2: a failed device swap returns an error and keeps the old
+    /// password; a device swap that landed (or a failed root swap) is a
+    /// pending success and the next open finishes the new password. A journal
+    /// always keeps naming credentials that are not discarded.
+    #[tokio::test]
+    async fn a_failed_replace_leaves_the_password_the_user_was_told_in_effect() {
+        for operation in [
+            ResealOperation::Set,
+            ResealOperation::Change,
+            ResealOperation::Remove,
+        ] {
+            for (target, fault, effect) in [
+                (
+                    VaultRecordKind::Device,
+                    SwapFault::BeforeLanding,
+                    Effect::OldOnError,
+                ),
+                (
+                    VaultRecordKind::Device,
+                    SwapFault::AfterLanding,
+                    Effect::NewPending,
+                ),
+                (
+                    VaultRecordKind::Root,
+                    SwapFault::BeforeLanding,
+                    Effect::NewPending,
+                ),
+                (
+                    VaultRecordKind::Root,
+                    SwapFault::AfterLanding,
+                    Effect::NewComplete,
+                ),
+            ] {
+                let directory = tempfile::tempdir().unwrap();
+                let (app, identity) = match operation {
+                    ResealOperation::Set => platform_account(directory.path()),
+                    ResealOperation::Change | ResealOperation::Remove => {
+                        password_account(directory.path(), "old password")
+                    }
+                };
+                assert!(
+                    app.has_local_root(identity.account_id()).unwrap(),
+                    "{operation:?} has a root"
+                );
+                hub_crypto::reset_platform_discard_calls_for_test();
+                fail_next_vault_replace(identity.account_id(), target, fault);
+                let result = match operation {
+                    ResealOperation::Set => {
+                        app.set_app_password(None, password("new password"), 1_000)
+                            .await
+                    }
+                    ResealOperation::Change => {
+                        app.set_app_password(
+                            Some(password("old password")),
+                            password("new password"),
+                            1_000,
+                        )
+                        .await
+                    }
+                    ResealOperation::Remove => {
+                        app.remove_app_password(password("old password"), 1_000)
+                            .await
+                    }
+                };
+                assert_eq!(
+                    result.is_ok(),
+                    effect != Effect::OldOnError,
+                    "{operation:?} {target:?} {fault:?}: {result:?}"
+                );
+                let journal = app.store().data_dir().join(SWAP_JOURNAL_FILE);
+                match effect {
+                    Effect::OldOnError => {
+                        assert!(!journal.exists(), "a failed device swap drops the journal");
+                    }
+                    Effect::NewPending => {
+                        assert!(journal.is_file(), "{operation:?} {target:?}");
+                        if matches!(operation, ResealOperation::Remove) {
+                            let swap = read_swap_journal(app.store().data_dir()).unwrap().unwrap();
+                            let device_new = VaultRecord::decode(&swap.device_new)
+                                .unwrap()
+                                .encode()
+                                .unwrap();
+                            let root_new = VaultRecord::decode(swap.root_new.as_ref().unwrap())
+                                .unwrap()
+                                .encode()
+                                .unwrap();
+                            let discarded = hub_crypto::platform_discard_calls_for_test();
+                            assert!(
+                                !discarded.contains(&device_new) && !discarded.contains(&root_new),
+                                "a journal names these new credentials; they must not be discarded"
+                            );
+                        }
+                    }
+                    Effect::NewComplete => {
+                        assert!(
+                            !journal.exists(),
+                            "a root swap that landed removes the journal"
+                        );
+                    }
+                }
+                drop(app);
+                let app = reopen(directory.path());
+                assert!(!journal.exists(), "the next open finishes or clears it");
+                let open_with = match (operation, effect) {
+                    (ResealOperation::Set, Effect::OldOnError) => None,
+                    (ResealOperation::Change, Effect::OldOnError)
+                    | (ResealOperation::Remove, Effect::OldOnError) => Some("old password"),
+                    (ResealOperation::Remove, _) => None,
+                    (_, Effect::NewPending | Effect::NewComplete) => Some("new password"),
+                };
+                assert_opens_with(&app, identity, open_with).await;
+            }
+        }
+    }
+
+    /// Finding 7: the old platform records a finished journal names lose their
+    /// credentials before the journal goes away.
+    #[tokio::test]
+    async fn finishing_a_pending_reseal_discards_the_old_platform_credentials() {
+        let directory = tempfile::tempdir().unwrap();
+        let (app, identity) = platform_account(directory.path());
+        interrupt_app_password_reseal_at(identity.account_id(), ResealStage::BetweenFiles);
+        assert!(
+            app.set_app_password(None, password("new password"), 1_000)
+                .await
+                .is_err()
+        );
+        let swap = read_swap_journal(app.store().data_dir()).unwrap().unwrap();
+        let old_device = VaultRecord::decode(&swap.device_old)
+            .unwrap()
+            .encode()
+            .unwrap();
+        let old_root = VaultRecord::decode(swap.root_old.as_ref().unwrap())
+            .unwrap()
+            .encode()
+            .unwrap();
+        let journal = app.store().data_dir().join(SWAP_JOURNAL_FILE);
+        hub_crypto::reset_platform_discard_calls_for_test();
+        drop(app);
+
+        let app = reopen(directory.path());
+        assert!(!journal.exists(), "the finished journal is removed");
+        let discarded = hub_crypto::platform_discard_calls_for_test();
+        assert!(
+            discarded.contains(&old_device) && discarded.contains(&old_root),
+            "the old records' credentials are discarded before the journal"
+        );
+        assert_opens_with(&app, identity, Some("new password")).await;
     }
 }
 
