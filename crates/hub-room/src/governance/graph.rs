@@ -1572,15 +1572,10 @@ impl Graph {
         });
         // Only a trim can drop a frontier, and it never runs while the count
         // is at the limit; recording uses until then would be unbounded.
-        let pinned_scopes = self
-            .kept_coverage
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .len();
         if self
             .checkpoint_frontiers_derived
             .load(std::sync::atomic::Ordering::Relaxed)
-            > KEPT_CHECKPOINT_FRONTIERS.max(pinned_scopes)
+            > KEPT_CHECKPOINT_FRONTIERS
         {
             let clock = self
                 .checkpoint_frontier_clock
