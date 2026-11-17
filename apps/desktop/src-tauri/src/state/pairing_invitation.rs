@@ -200,7 +200,7 @@ impl DesktopState {
             handle: handle.clone(),
         });
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        let snapshot = self.build_snapshot(StartupAccount::Ready(context.identity), revision)?;
+        let snapshot = self.snapshot_for(StartupAccount::Ready(context.identity), revision)?;
         root_guard.armed = false;
         Ok((snapshot, handle, session_id, root_opened))
     }
@@ -264,7 +264,7 @@ impl DesktopState {
         drop(shown);
         let account = *self.account.lock_unpoisoned();
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        self.build_snapshot(account, revision)
+        self.snapshot_for(account, revision)
     }
 
     /// App lock and shutdown end a shown code and any approval using it.

@@ -647,7 +647,7 @@ impl DesktopState {
             .lock()
             .map(|account| *account)
             .map_err(|_| DesktopStateError::StateUnavailable)
-            .and_then(|account| self.build_snapshot(account, revision));
+            .and_then(|account| self.snapshot_for(account, revision));
         packet_delivery_response_from(revision, account_id, delivery, snapshot)
     }
 

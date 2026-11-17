@@ -550,13 +550,18 @@ impl HubApp {
         *pending = Some(activity);
         next.last_unlocked_ms = activity;
         let data_dir = self.store().data_dir();
-        if next.inactivity_days.is_some() || settings_for_edit(data_dir)?.inactivity_days.is_some()
-        {
-            store_activity(data_dir, activity)?;
+        // F3: file writes and their retry sleeps belong off the runtime worker.
+        crate::run_store_work(|| {
+            if next.inactivity_days.is_some()
+                || settings_for_edit(data_dir)?.inactivity_days.is_some()
+            {
+                store_activity(data_dir, activity)?;
+                *pending = None;
+            }
+            store_settings(data_dir, &next)?;
             *pending = None;
-        }
-        store_settings(data_dir, &next)?;
-        *pending = None;
+            Ok::<(), DeadhandError>(())
+        })?;
         Ok(next.view())
     }
 

@@ -1,7 +1,12 @@
 //! Optional optimization while the startup generation is still exclusively owned: when
 //! pages redb no longer uses are at least [`MIN_FREE_PERCENT`]% of the file and at least
 //! [`MIN_FREE_BYTES`], compaction gives them back to the disk.
-use redb::{ReadableDatabase, ReadableTable};
+//!
+//! The unused-space measure walks every table tree, and redb exposes no cheaper way to
+//! count allocated pages at the pinned version. The weekly check therefore runs on the
+//! open's background audit thread ([`check_after_open`]) and only asks for the next
+//! start to compact; the open path itself reads the request and nothing else.
+use redb::ReadableDatabase;
 use std::{path::Path, time::Instant};
 
 use crate::{StoreResult, schema::META};
@@ -9,7 +14,7 @@ use crate::{StoreResult, schema::META};
 const DAY: u64 = 24 * 60 * 60;
 /// The wait after a compaction: at most one a day, however the file grows meanwhile.
 const AFTER_SUCCESS: u64 = DAY;
-/// The wait after an attempt that failed, was interrupted, was skipped as too large or
+/// The wait after a check that failed, was interrupted, was skipped as too large or
 /// found too little unused space.
 const AFTER_FAILURE: u64 = 7 * DAY;
 /// Compaction runs only when unused pages are at least this share of the file... Below
@@ -51,98 +56,124 @@ fn worth_compacting(bytes: u64, free: u64, min_free: u64) -> bool {
     free >= min_free && u128::from(free) * 100 >= u128::from(bytes) * u128::from(MIN_FREE_PERCENT)
 }
 
+/// Runs the compaction the user asked for. The open path reads the request and stops
+/// otherwise; the weekly automatic check runs on the background audit thread.
 pub(crate) fn run(
     database: &mut redb::Database,
     path: &Path,
-    progress: &dyn Fn(bool),
-) -> StoreResult<()> {
-    let now = hub_core::time::unix_now_ms().unwrap_or(0) / 1_000;
-    let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    attempt(database, now, bytes, MIN_FREE_BYTES, progress)
-}
-
-fn attempt(
-    database: &mut redb::Database,
-    now: u64,
-    bytes: u64,
-    min_free: u64,
     progress: &dyn Fn(bool),
 ) -> StoreResult<()> {
     let requested = {
         let read = database.begin_read()?;
         read.open_table(META)?.get(REQUESTED)?.is_some()
     };
-    // A smaller file cannot hold enough unused pages: no walk over every table.
-    if !requested && bytes < min_free {
+    if !requested {
         return Ok(());
     }
-    let write = crate::durable_write(database)?;
-    if !requested {
-        let meta = write.open_table(META)?;
-        // A time more than a day ahead is stale: a clock that was set ahead must not switch
-        // compaction off until that date.
-        let stored = |time: u64| {
-            if time > now.saturating_add(DAY) {
-                0
-            } else {
-                time
-            }
-        };
-        let attempted = stored(meta.get(ATTEMPT)?.map(|v| v.value()).unwrap_or(0));
-        let succeeded = stored(meta.get(SUCCESS)?.map(|v| v.value()).unwrap_or(0));
-        let wait = if attempted > succeeded {
-            AFTER_FAILURE
+    let now = hub_core::time::unix_now_ms().unwrap_or(0) / 1_000;
+    let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    compact_requested(database, now, bytes, progress)
+}
+
+/// The weekly automatic check, on the open's background audit thread. It measures the
+/// unused space off the open path and asks the next start to compact, because compaction
+/// cannot run beside a live database.
+pub(crate) fn check_after_open(database: &redb::Database, path: &Path) -> StoreResult<()> {
+    let now = hub_core::time::unix_now_ms().unwrap_or(0) / 1_000;
+    let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    check(database, now, bytes, MIN_FREE_BYTES)
+}
+
+fn check(database: &redb::Database, now: u64, bytes: u64, min_free: u64) -> StoreResult<()> {
+    // A smaller file cannot hold enough unused pages: no walk over every table.
+    if bytes < min_free {
+        return Ok(());
+    }
+    let (requested, attempted, succeeded) = {
+        let read = database.begin_read()?;
+        let meta = read.open_table(META)?;
+        (
+            meta.get(REQUESTED)?.is_some(),
+            meta.get(ATTEMPT)?.map(|v| v.value()).unwrap_or(0),
+            meta.get(SUCCESS)?.map(|v| v.value()).unwrap_or(0),
+        )
+    };
+    // A requested pass owns the next start; this check only measures for a later one.
+    if requested {
+        return Ok(());
+    }
+    // A time more than a day ahead is stale: a clock that was set ahead must not switch
+    // compaction off until that date.
+    let stored = |time: u64| {
+        if time > now.saturating_add(DAY) {
+            0
         } else {
-            AFTER_SUCCESS
-        };
-        if now.saturating_sub(attempted.max(succeeded)) < wait {
-            return Ok(());
+            time
         }
+    };
+    let attempted = stored(attempted);
+    let succeeded = stored(succeeded);
+    let wait = if attempted > succeeded {
+        AFTER_FAILURE
+    } else {
+        AFTER_SUCCESS
+    };
+    if now.saturating_sub(attempted.max(succeeded)) < wait {
+        return Ok(());
     }
     // The file length alone rules a file over the cap out: no walk over every table for it.
-    let skipped = !requested && bytes > AUTO_MAX_BYTES;
-    // The stats walk every table's tree. A file not worth compacting records its check too,
-    // so the next start waits like after a failure instead of walking them again. A
-    // requested run needs neither the walk nor the threshold.
-    let free = if skipped || requested {
+    let skipped = bytes > AUTO_MAX_BYTES;
+    // The stats walk reads every table's tree. A file not worth compacting records its
+    // check too, so the next start waits like after a failure instead of walking them
+    // again.
+    let write = crate::durable_write(database)?;
+    let free = if skipped {
         0
     } else {
         free_bytes(bytes, &write.stats()?)
     };
-    let worth = requested || (!skipped && worth_compacting(bytes, free, min_free));
+    let worth = !skipped && worth_compacting(bytes, free, min_free);
     {
         let mut meta = write.open_table(META)?;
         meta.insert(ATTEMPT, now)?;
-        if requested {
-            meta.remove(REQUESTED)?;
-        }
-        let outcome = if skipped {
-            OUTCOME_TOO_LARGE
-        } else if worth {
-            OUTCOME_STARTED
+        if worth {
+            meta.insert(REQUESTED, 1)?;
+        } else if skipped {
+            meta.insert(OUTCOME, OUTCOME_TOO_LARGE)?;
         } else {
-            OUTCOME_NOT_WORTH
-        };
-        meta.insert(OUTCOME, outcome)?;
+            meta.insert(OUTCOME, OUTCOME_NOT_WORTH)?;
+        }
     }
-    write.commit()?; // An interrupted/failed attempt also waits a week.
+    write.commit()?;
     if skipped {
         tracing::info!(
             bytes,
             "startup compaction skipped: database exceeds the automatic cap"
         );
-        return Ok(());
     }
-    if !worth {
-        return Ok(());
+    Ok(())
+}
+
+fn compact_requested(
+    database: &mut redb::Database,
+    now: u64,
+    bytes: u64,
+    progress: &dyn Fn(bool),
+) -> StoreResult<()> {
+    let write = crate::durable_write(database)?;
+    {
+        let mut meta = write.open_table(META)?;
+        meta.insert(ATTEMPT, now)?;
+        meta.remove(REQUESTED)?;
+        meta.insert(OUTCOME, OUTCOME_STARTED)?;
     }
+    write.commit()?; // An interrupted/failed attempt also waits a week.
     progress(true);
     let started = Instant::now();
     let result = database.compact();
     progress(false); // compact has no cancel API: never detach or interrupt its writer.
     tracing::info!(
         bytes,
-        free,
         elapsed_ms = started.elapsed().as_millis(),
         success = result.is_ok(),
         "startup compaction finished"

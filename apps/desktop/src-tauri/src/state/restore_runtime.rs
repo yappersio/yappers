@@ -908,7 +908,7 @@ impl DesktopState {
             .account
             .lock()
             .map_err(|_| DesktopStateError::StateUnavailable)?;
-        self.build_snapshot(account, revision)
+        self.snapshot_for(account, revision)
     }
 
     /// Drops a staged restore that installed nothing and returns this device
@@ -958,6 +958,6 @@ impl DesktopState {
             *account
         };
         let revision = self.announce_restore_progress();
-        self.build_snapshot(account, revision)
+        self.snapshot_for(account, revision)
     }
 }

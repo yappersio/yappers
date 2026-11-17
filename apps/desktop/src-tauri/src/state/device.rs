@@ -175,7 +175,7 @@ impl DesktopState {
         }
         let account = self.ready_account()?;
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        self.build_snapshot(account, revision)
+        self.snapshot_for(account, revision)
     }
 
     /// Revokes a device. Root unlock (a platform prompt) and the network
@@ -264,7 +264,7 @@ impl DesktopState {
         let revision = refresh_revision.unwrap_or(mutation_revision);
         let network_refresh_failed =
             matches!(self.network_condition().status, super::NetworkStatus::Error);
-        let snapshot = self.build_snapshot(StartupAccount::Ready(context.identity), revision);
+        let snapshot = self.snapshot_for(StartupAccount::Ready(context.identity), revision);
         let snapshot_refresh_failed = snapshot.is_err();
         Ok(DeviceRevokeResponse {
             revision,
@@ -347,7 +347,7 @@ impl DesktopState {
                 .set_removal(&targets, Some(DeviceRemoval::Publishing));
             let _operation = self.operations.write().await;
             let snapshot = self
-                .build_snapshot(StartupAccount::Ready(context.identity), revision)
+                .snapshot_for(StartupAccount::Ready(context.identity), revision)
                 .ok();
             return Ok((
                 DevicesRemoveResponse {
@@ -371,7 +371,7 @@ impl DesktopState {
         let _operation = self.operations.write().await;
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         let snapshot = self
-            .build_snapshot(StartupAccount::Ready(context.identity), revision)
+            .snapshot_for(StartupAccount::Ready(context.identity), revision)
             .ok();
         Ok((
             DevicesRemoveResponse {
