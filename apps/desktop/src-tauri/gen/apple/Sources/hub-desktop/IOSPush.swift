@@ -208,7 +208,6 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
     content.body = ""
     UNUserNotificationCenter.current().add(
       UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)) { _ in completion() }
-    completion()
   }
   func deliver(_ id: UInt64, data: Data) {
     let value = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
@@ -234,7 +233,7 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
       guard let self else { return }
       guard self.calls[uuid] != nil else { return }
       if let label = value["label"] as? String, !label.isEmpty {
-        self.remove(uuid)
+        self.end(uuid, reason: .remoteEnded)
         self.routedNotice(label, call: true) {}
         return
       }
