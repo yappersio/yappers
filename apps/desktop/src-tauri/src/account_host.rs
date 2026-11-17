@@ -195,6 +195,16 @@ impl InFlight {
     }
 }
 
+/// The WebView profile a slot's start sweep takes: only a slot with a pending wipe may delete
+/// the profile, because every account shares it.
+fn webview_profile_for_sweep<'a>(
+    directory: &Path,
+    now_ms: u64,
+    profile: Option<&'a Path>,
+) -> Option<&'a Path> {
+    profile.filter(|_| hub_app::deadhand_wipe_pending(directory, now_ms))
+}
+
 /// Tries to take the only reference until `deadline`; a holder that drops within the bound is
 /// not a drain failure.
 async fn unwrap_within<T>(mut value: Arc<T>, deadline: tokio::time::Instant) -> Result<T, Arc<T>> {
@@ -614,8 +624,10 @@ impl AccountHost {
             (listed, unlisted)
         };
         let mut wiped = Vec::new();
+        let webview_profile = crate::webview_profile::current();
         for (slot, directory) in listed {
-            match hub_app::deadhand_start(&directory, now_ms, &[], None).await {
+            let profile = webview_profile_for_sweep(&directory, now_ms, webview_profile.as_deref());
+            match hub_app::deadhand_start(&directory, now_ms, &[], profile).await {
                 Ok(hub_app::DeadhandStart::Continue) => {}
                 Ok(_) => {
                     tracing::info!(slot = %slot.as_str(), "a start sweep finished this slot");
@@ -2729,6 +2741,24 @@ mod tests {
                 .path()
                 .join(crate::account_slots::ACCOUNTS_FILE)
                 .exists()
+        );
+    }
+
+    /// Finding 13: the start sweep hands the shared WebView profile to a slot wipe only when
+    /// that slot really has a pending marker.
+    #[test]
+    fn a_slot_wipe_takes_the_webview_profile_only_while_a_marker_is_pending() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = directory.path().join("profile");
+        std::fs::create_dir(&profile).unwrap();
+        assert_eq!(
+            webview_profile_for_sweep(directory.path(), 0, Some(&profile)),
+            None
+        );
+        std::fs::write(directory.path().join("deadhand.wipe"), b"HUBWIPE1").unwrap();
+        assert_eq!(
+            webview_profile_for_sweep(directory.path(), 0, Some(&profile)),
+            Some(profile.as_path())
         );
     }
 
