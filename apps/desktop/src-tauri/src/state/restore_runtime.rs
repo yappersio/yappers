@@ -908,7 +908,8 @@ impl DesktopState {
             .account
             .lock()
             .map_err(|_| DesktopStateError::StateUnavailable)?;
-        self.build_snapshot(account, revision)
+        // R-DESK-1: the account projection may rebuild the account view.
+        hub_app::run_store_work(|| self.build_snapshot(account, revision))
     }
 
     /// Drops a staged restore that installed nothing and returns this device

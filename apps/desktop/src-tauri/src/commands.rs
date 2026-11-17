@@ -1006,7 +1006,7 @@ pub fn abandon_account_restore(
 /// #179 "Start empty": enter the restored account as soon as its device is authorized on a
 /// verified history, with empty local data; a device or a trusted friend's copy syncs in later.
 #[tauri::command]
-pub fn start_account_restore_empty(
+pub async fn start_account_restore_empty(
     app: AppHandle,
     state: Active,
 ) -> Result<AppSnapshot, CommandError> {
@@ -1409,7 +1409,7 @@ pub async fn start_device_pairing_from_code(
 }
 
 #[tauri::command]
-pub fn answer_pairing_words(
+pub async fn answer_pairing_words(
     session_id: String,
     matches: bool,
     app: AppHandle,
@@ -2248,6 +2248,18 @@ mod tests {
         delivery_retry_diagnostic, get_desktop_build_provenance, json_body_bytes,
         network_route_diagnostic,
     };
+
+    /// F1: a command that builds a snapshot must not run on the UI main thread.
+    #[test]
+    fn the_snapshot_commands_are_async() {
+        let source = include_str!("commands.rs");
+        for command in ["answer_pairing_words", "start_account_restore_empty"] {
+            assert!(
+                source.contains(&format!("pub async fn {command}(")),
+                "{command} must be async so its snapshot leaves the main thread"
+            );
+        }
+    }
 
     #[test]
     fn desktop_build_provenance_is_canonical_and_bounded() {
