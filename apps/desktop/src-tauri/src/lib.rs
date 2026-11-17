@@ -861,7 +861,7 @@ pub fn run() {
             screen_share_commands::screen_share_disarm_capture,
             // Phones send their camera through the same share.
             screen_share_commands::screen_share_start,
-            screen_share_commands::screen_share_push_frame,
+            screen_share_commands::screen_share_push_frames,
             screen_share_commands::screen_share_update,
             screen_share_commands::screen_share_stop,
             screen_share_commands::screen_share_watch,

@@ -94,7 +94,8 @@ pub use dto::{
 };
 use forward::{ForwardEnd, FrameAcks, forward_sharer_events, forward_viewer_events};
 pub(crate) use forward::{SharerSink, ViewerMessage, ViewerSink};
-use frame::{Admission, FrameHeader, PushGate};
+pub(crate) use frame::FRAME_BATCH_MAX_BYTES;
+use frame::{Admission, FrameBatch, FrameHeader, PushGate};
 #[cfg(target_os = "macos")]
 pub use native::{NativeShareInput, NativeUpdateInput};
 use sound::{SoundCapture, SoundSupport};
@@ -623,18 +624,30 @@ impl DesktopState {
         Ok(ScreenShareStartedResponse::of(generation))
     }
 
-    /// Hands the share one frame the encoder made (see `frame.rs`) and says
-    /// what became of it, at once.
-    pub fn screen_share_push_frame(
+    /// Hands the share one batch of frames the encoder made (see `frame.rs`)
+    /// and says what became of each record, in order. A malformed batch, or a
+    /// malformed frame in it, is refused whole.
+    pub fn screen_share_push_frames(
         &self,
         message: &[u8],
-    ) -> Result<PushOutcomeDto, DesktopStateError> {
-        let (header, payload) = FrameHeader::parse(message).map_err(|_| invalid_frame())?;
+    ) -> Result<Vec<PushOutcomeDto>, DesktopStateError> {
+        let batch = FrameBatch::parse(message).map_err(|_| invalid_frame())?;
+        let mut frames = Vec::with_capacity(batch.records.len());
+        for record in &batch.records {
+            let (header, payload) =
+                FrameHeader::parse(record.message).map_err(|_| invalid_frame())?;
+            frames.push((header, payload.to_vec()));
+        }
         let mut share = lock(&self.screen_share.share);
-        let Some(slot) = share.as_mut() else {
-            return Ok(PushOutcomeDto::Stale);
-        };
-        push_into(slot, &self.app, &header, payload.to_vec())
+        let mut outcomes = Vec::with_capacity(frames.len());
+        for (header, payload) in frames {
+            let Some(slot) = share.as_mut() else {
+                outcomes.push(PushOutcomeDto::Stale);
+                continue;
+            };
+            outcomes.push(push_into(slot, &self.app, &header, payload)?);
+        }
+        Ok(outcomes)
     }
 
     /// The sharer changed its quality, or what the encoder produces, or

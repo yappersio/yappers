@@ -402,6 +402,7 @@ pub use scoped_word_filter::{
     ScopedWordFilterPresetInput, ScopedWordFilterResponse,
 };
 use screen_share::DesktopScreenShare;
+pub(crate) use screen_share::FRAME_BATCH_MAX_BYTES;
 pub(crate) use screen_share::{CaptureGate, SharerSink, ViewerMessage, ViewerSink};
 pub use screen_share::{
     CodecDto, EncoderReportInput, MediaErrorInput, PushOutcomeDto, ScreenShareSettingsResponse,

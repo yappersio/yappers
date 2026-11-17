@@ -926,7 +926,7 @@ pub(crate) const FREE: &[&str] = &[
     "screen_share_change_source_native",
     "screen_share_disarm_capture",
     "screen_share_open_capture_settings",
-    "screen_share_push_frame",
+    "screen_share_push_frames",
     "screen_share_report_decoder",
     "screen_share_report_media_error",
     "screen_share_request_keyframe",

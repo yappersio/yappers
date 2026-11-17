@@ -141,6 +141,117 @@ fn read_u64(header: &[u8; FRAME_HEADER_BYTES], at: usize) -> u64 {
     u64::from_le_bytes(bytes)
 }
 
+/// The bytes before a batch's first record.
+pub(crate) const FRAME_BATCH_HEADER_BYTES: usize = 8;
+
+/// How many records one batch may carry: a camera publishes two encodings
+/// into one batch, and a batch keeps a little room over that.
+pub(crate) const MAX_FRAME_BATCH_RECORDS: usize = 4;
+
+/// The longest batch message this build accepts.
+pub(crate) const FRAME_BATCH_MAX_BYTES: usize = FRAME_BATCH_HEADER_BYTES
+    + MAX_FRAME_BATCH_RECORDS * (8 + FRAME_HEADER_BYTES + hub_core::limits::VIDEO_FRAME_MAX_BYTES);
+
+/// The bytes before one record's frame message: its subscription and length.
+const FRAME_BATCH_RECORD_HEADER_BYTES: usize = 8;
+
+const FRAME_BATCH_VERSION: u8 = 1;
+
+/// One batch of frame messages: a header, then records of a subscription, a
+/// length and a frame message (`[u32 subscription][u32 length][frames]`).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct FrameBatch<'a> {
+    pub(crate) number: u32,
+    pub(crate) records: Vec<FrameBatchRecord<'a>>,
+}
+
+/// One frame of a batch and the subscription it belongs to.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct FrameBatchRecord<'a> {
+    pub(crate) subscription: u32,
+    pub(crate) message: &'a [u8],
+}
+
+/// Why a batch message is no batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FrameBatchError {
+    Short,
+    Version,
+    Reserved,
+    /// Longer than [`FRAME_BATCH_MAX_BYTES`], or more records than allowed.
+    TooLong,
+    /// A record's header or length runs past the batch.
+    Record,
+}
+
+impl<'a> FrameBatch<'a> {
+    /// The batch in `message`, whole; a malformed record refuses the batch.
+    pub(crate) fn parse(message: &'a [u8]) -> Result<Self, FrameBatchError> {
+        if message.len() < FRAME_BATCH_HEADER_BYTES {
+            return Err(FrameBatchError::Short);
+        }
+        if message.len() > FRAME_BATCH_MAX_BYTES {
+            return Err(FrameBatchError::TooLong);
+        }
+        if message[0] != FRAME_BATCH_VERSION {
+            return Err(FrameBatchError::Version);
+        }
+        if message[1] != 0 || message[2] != 0 || message[3] != 0 {
+            return Err(FrameBatchError::Reserved);
+        }
+        let number = u32::from_le_bytes([message[4], message[5], message[6], message[7]]);
+        let mut records = Vec::new();
+        let mut rest = &message[FRAME_BATCH_HEADER_BYTES..];
+        while !rest.is_empty() {
+            if records.len() >= MAX_FRAME_BATCH_RECORDS {
+                return Err(FrameBatchError::TooLong);
+            }
+            let (header, behind) = rest
+                .split_first_chunk::<FRAME_BATCH_RECORD_HEADER_BYTES>()
+                .ok_or(FrameBatchError::Record)?;
+            let subscription = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+            let length = usize::try_from(u32::from_le_bytes([
+                header[4], header[5], header[6], header[7],
+            ]))
+            .map_err(|_| FrameBatchError::Record)?;
+            let (record, behind) = behind
+                .split_at_checked(length)
+                .ok_or(FrameBatchError::Record)?;
+            if record.len() < FRAME_HEADER_BYTES {
+                return Err(FrameBatchError::Record);
+            }
+            records.push(FrameBatchRecord {
+                subscription,
+                message: record,
+            });
+            rest = behind;
+        }
+        Ok(Self { number, records })
+    }
+}
+
+/// The batch message for `records`, numbered `number`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn encode_frame_batch(number: u32, records: &[(u32, &[u8])]) -> Vec<u8> {
+    let mut message = Vec::with_capacity(
+        FRAME_BATCH_HEADER_BYTES
+            + records
+                .iter()
+                .map(|(_, frame)| FRAME_BATCH_RECORD_HEADER_BYTES + frame.len())
+                .sum::<usize>(),
+    );
+    message.push(FRAME_BATCH_VERSION);
+    message.extend_from_slice(&[0, 0, 0]);
+    message.extend_from_slice(&number.to_le_bytes());
+    for (subscription, frame) in records {
+        message.extend_from_slice(&subscription.to_le_bytes());
+        // A frame message is far below 4 GiB; the wire bound keeps it so.
+        message.extend_from_slice(&u32::try_from(frame.len()).unwrap_or(u32::MAX).to_le_bytes());
+        message.extend_from_slice(frame);
+    }
+    message
+}
+
 /// What the gate says of one pushed frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Admission {
@@ -336,5 +447,62 @@ mod tests {
         assert_eq!(gate.admit(&header(7, 4, false)), Admission::Skip);
         assert_eq!(gate.admit(&header(7, 5, true)), Admission::Take);
         assert_eq!(gate.admit(&header(7, 6, false)), Admission::Take);
+    }
+
+    #[test]
+    fn a_batch_reads_back_as_written() {
+        let first = header(7, 1, true).message(&[1, 2, 3]);
+        let second = header(7, 2, false).message(&[4]);
+        let message = encode_frame_batch(9, &[(0, &first), (4, &second)]);
+        let batch = FrameBatch::parse(&message).unwrap();
+        assert_eq!(batch.number, 9);
+        assert_eq!(batch.records.len(), 2);
+        assert_eq!(batch.records[0].subscription, 0);
+        assert_eq!(batch.records[0].message, first.as_slice());
+        assert_eq!(batch.records[1].subscription, 4);
+        assert_eq!(batch.records[1].message, second.as_slice());
+        // The layout: version, three reserved bytes, the number, then records.
+        assert_eq!(&message[..8], &[1, 0, 0, 0, 9, 0, 0, 0]);
+        assert_eq!(
+            &message[8..16],
+            &[0, 0, 0, 0, 43, 0, 0, 0],
+            "subscription 0, and the first frame's length"
+        );
+    }
+
+    #[test]
+    fn a_batch_that_is_longer_or_malformed_is_refused_whole() {
+        let frame = header(1, 1, true).message(&[1, 2, 3]);
+        let good = encode_frame_batch(0, &[(0, &frame)]);
+        assert_eq!(
+            FrameBatch::parse(&good[..FRAME_BATCH_HEADER_BYTES - 1]),
+            Err(FrameBatchError::Short)
+        );
+        let mut bad = good.clone();
+        bad[0] = 2;
+        assert_eq!(FrameBatch::parse(&bad), Err(FrameBatchError::Version));
+        let mut bad = good.clone();
+        bad[2] = 1;
+        assert_eq!(FrameBatch::parse(&bad), Err(FrameBatchError::Reserved));
+        // A record whose length runs past the batch, or a frame too short to
+        // be one, refuses the batch.
+        let mut torn = good.clone();
+        torn[12] = 200;
+        assert_eq!(FrameBatch::parse(&torn), Err(FrameBatchError::Record));
+        let short = encode_frame_batch(0, &[(0, &[1, 2, 3])]);
+        assert_eq!(FrameBatch::parse(&short), Err(FrameBatchError::Record));
+        // A batch longer than the bound.
+        let big = vec![0_u8; FRAME_BATCH_MAX_BYTES + 1];
+        assert_eq!(FrameBatch::parse(&big), Err(FrameBatchError::TooLong));
+        // More records than one batch may carry.
+        let records: Vec<(u32, &[u8])> = (0..=MAX_FRAME_BATCH_RECORDS as u32)
+            .map(|subscription| (subscription, frame.as_slice()))
+            .collect();
+        let many = encode_frame_batch(0, &records);
+        assert_eq!(FrameBatch::parse(&many), Err(FrameBatchError::TooLong));
+        // An empty batch is a batch with no records.
+        let none = encode_frame_batch(0, &[]);
+        let empty = FrameBatch::parse(&none).unwrap();
+        assert!(empty.records.is_empty());
     }
 }

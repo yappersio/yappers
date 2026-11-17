@@ -139,31 +139,27 @@ pub async fn screen_share_start(
         .map_err(Into::into)
 }
 
-/// Takes one frame as the raw body of the invoke: a frame message
-/// (`state/screen_share/frame.rs`), and answers at once. It runs off the main
-/// thread (test 0.0.1 #47: a frame never waits on the window, nor the window
-/// on a frame); the page pushes one frame at a time, so frames still reach
-/// the share in the order they were pushed.
+/// Takes one batch as the raw body of the invoke: a batch message
+/// (`state/screen_share/frame.rs`), and answers with one outcome per record,
+/// in order. It runs off the main thread (test 0.0.1 #47: a frame never waits
+/// on the window, nor the window on a frame); the page pushes one batch at a
+/// time, so frames still reach the share in the order they were pushed.
 #[tauri::command(async)]
-pub fn screen_share_push_frame(
+pub fn screen_share_push_frames(
     request: Request<'_>,
     state: Active,
-) -> Result<PushOutcomeDto, CommandError> {
+) -> Result<Vec<PushOutcomeDto>, CommandError> {
     let bytes;
     let message: &[u8] = match request.body() {
         InvokeBody::Raw(bytes) => bytes,
         // Android's webview has no raw invoke body: the page's bytes arrive as one base64 string.
         InvokeBody::Json(value) => {
-            bytes = json_body_bytes(
-                value,
-                "frame",
-                hub_core::limits::VIDEO_FRAME_MAX_BYTES + 1024,
-            )
-            .unwrap_or_default();
+            bytes = json_body_bytes(value, "frames", crate::state::FRAME_BATCH_MAX_BYTES)
+                .unwrap_or_default();
             &bytes
         }
     };
-    state.screen_share_push_frame(message).map_err(Into::into)
+    state.screen_share_push_frames(message).map_err(Into::into)
 }
 
 #[tauri::command]

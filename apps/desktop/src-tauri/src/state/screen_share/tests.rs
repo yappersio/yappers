@@ -5,6 +5,7 @@ use hub_core::wire::AudioCodecProfile;
 use serde_json::json;
 use tokio::{sync::mpsc, time::timeout};
 
+use super::frame::encode_frame_batch;
 use super::*;
 use crate::commands::CommandError;
 use crate::state::AppLockErrorKind;
@@ -65,6 +66,13 @@ fn frame_message(generation: u64, sequence: u64, keyframe: bool, payload: &[u8])
         capture_unix_us: 0,
     }
     .message(payload)
+}
+
+/// Pushes one frame message as a one-record batch and answers its outcome.
+fn push_one(state: &DesktopState, message: &[u8]) -> Result<PushOutcomeDto, DesktopStateError> {
+    state
+        .screen_share_push_frames(&encode_frame_batch(0, &[(0, message)]))
+        .map(|outcomes| outcomes[0])
 }
 
 fn hold_share(state: &DesktopState, generation: u64) {
@@ -518,6 +526,40 @@ async fn a_start_or_watch_with_a_malformed_request_is_refused_before_hub_app_hea
 }
 
 #[test]
+fn a_batch_answers_one_outcome_per_record_in_order() {
+    let (_directory, state) = open_state();
+    hold_share(&state, 5);
+    let stale = frame_message(4, 1, true, &[1]);
+    let delta = frame_message(5, 1, false, &[2]);
+    let outcomes = state
+        .screen_share_push_frames(&encode_frame_batch(0, &[(0, &stale), (0, &delta)]))
+        .unwrap();
+    assert_eq!(
+        outcomes,
+        [PushOutcomeDto::Stale, PushOutcomeDto::Dropped],
+        "a frame of another share is stale; the gate turns the delta back"
+    );
+}
+
+#[test]
+fn a_batch_with_a_bad_record_is_refused_whole() {
+    let (_directory, state) = open_state();
+    hold_share(&state, 5);
+    let good = frame_message(5, 1, true, &[1]);
+    let mut torn = frame_message(5, 2, false, &[2]);
+    torn.truncate(10);
+    assert_eq!(
+        kind_of(state.screen_share_push_frames(&encode_frame_batch(0, &[(0, &good), (0, &torn)],))),
+        ScreenShareErrorKind::InvalidFrame
+    );
+    // Nothing of the batch was admitted: the good frame did not move the gate.
+    assert_eq!(
+        kind_of(push_one(&state, &frame_message(5, 1, true, &[1]))),
+        ScreenShareErrorKind::NotInCall
+    );
+}
+
+#[test]
 fn a_message_that_is_no_frame_is_refused() {
     let (_directory, state) = open_state();
     hold_share(&state, 5);
@@ -525,13 +567,13 @@ fn a_message_that_is_no_frame_is_refused() {
     torn.truncate(20);
     for message in [Vec::new(), vec![1, 2, 3], torn] {
         assert_eq!(
-            kind_of(state.screen_share_push_frame(&message)),
+            kind_of(push_one(&state, &message)),
             ScreenShareErrorKind::InvalidFrame
         );
     }
     // A header with an empty payload is a frame message; the share refuses it.
     assert_eq!(
-        kind_of(state.screen_share_push_frame(&frame_message(5, 1, true, &[]))),
+        kind_of(push_one(&state, &frame_message(5, 1, true, &[]))),
         ScreenShareErrorKind::InvalidFrame
     );
 }
@@ -540,16 +582,10 @@ fn a_message_that_is_no_frame_is_refused() {
 fn frames_of_no_share_or_another_share_are_stale() {
     let (_directory, state) = open_state();
     let message = frame_message(5, 1, true, &[1, 2, 3]);
-    assert_eq!(
-        state.screen_share_push_frame(&message).unwrap(),
-        PushOutcomeDto::Stale
-    );
+    assert_eq!(push_one(&state, &message).unwrap(), PushOutcomeDto::Stale);
 
     hold_share(&state, 6);
-    assert_eq!(
-        state.screen_share_push_frame(&message).unwrap(),
-        PushOutcomeDto::Stale
-    );
+    assert_eq!(push_one(&state, &message).unwrap(), PushOutcomeDto::Stale);
 }
 
 #[test]
@@ -558,32 +594,26 @@ fn a_frame_the_share_cannot_take_holds_back_the_frames_up_to_a_keyframe() {
     hold_share(&state, 5);
     // A delta before any keyframe is turned back at the gate.
     assert_eq!(
-        state
-            .screen_share_push_frame(&frame_message(5, 1, false, &[1]))
-            .unwrap(),
+        push_one(&state, &frame_message(5, 1, false, &[1])).unwrap(),
         PushOutcomeDto::Dropped
     );
     // A keyframe passes the gate; this device is in no call, so hub-app says so.
     assert_eq!(
-        kind_of(state.screen_share_push_frame(&frame_message(5, 2, true, &[1]))),
+        kind_of(push_one(&state, &frame_message(5, 2, true, &[1]))),
         ScreenShareErrorKind::NotInCall
     );
     // The gate turned to the next keyframe, so the deltas after it wait.
     assert_eq!(
-        state
-            .screen_share_push_frame(&frame_message(5, 3, false, &[1]))
-            .unwrap(),
+        push_one(&state, &frame_message(5, 3, false, &[1])).unwrap(),
         PushOutcomeDto::Dropped
     );
     // A frame that is not newer is turned back too.
     assert_eq!(
-        state
-            .screen_share_push_frame(&frame_message(5, 3, true, &[1]))
-            .unwrap(),
+        push_one(&state, &frame_message(5, 3, true, &[1])).unwrap(),
         PushOutcomeDto::Dropped
     );
     assert_eq!(
-        kind_of(state.screen_share_push_frame(&frame_message(5, 4, true, &[1]))),
+        kind_of(push_one(&state, &frame_message(5, 4, true, &[1]))),
         ScreenShareErrorKind::NotInCall
     );
 }
@@ -825,9 +855,7 @@ async fn a_lock_ends_a_webview_share_and_its_frames_go_stale() {
     state.screen_share_lock_stop().await;
     assert!(lock(&state.screen_share.share).is_none());
     assert_eq!(
-        state
-            .screen_share_push_frame(&frame_message(5, 1, true, b"frame"))
-            .unwrap(),
+        push_one(&state, &frame_message(5, 1, true, b"frame")).unwrap(),
         PushOutcomeDto::Stale
     );
 }
