@@ -6,10 +6,10 @@
     0 0 / var(--hub-space-1) var(--hub-space-1);
 }
 .hub-exp-terminal {
-  --terminal-checker: repeating-conic-gradient(var(--hub-terminal-line) 0 25%,
+  --terminal-checker: repeating-conic-gradient(var(--hub-line-subtle) 0 25%,
     transparent 0 50%);
   --terminal-stipple: conic-gradient(at var(--hub-line-width) var(--hub-line-width),
-    transparent 0 270deg, var(--hub-terminal-line) 0);
+    transparent 0 270deg, var(--hub-line-subtle) 0);
 
   --terminal-checker-fill: var(--hub-bg-window) var(--terminal-checker)
     0 0 / var(--hub-space-1) var(--hub-space-1);
@@ -76,7 +76,7 @@
   /* The caption buttons invert on hover, the close one too (the mockup's .window-controls). */
   .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize, .hub-part-close):is(
       :hover, :active) {
-    color: var(--hub-terminal-ink); background: var(--hub-terminal-paper); }
+    color: var(--hub-bg-window); background: var(--hub-text-primary); }
 
   .hub-scope-space-nav.hub-part-header { display: block; }
   .hub-scope-space-header.hub-part-root {
@@ -106,15 +106,19 @@
     background: var(--terminal-checker-fill); }
   .hub-scope-channel-row.hub-part-link[aria-current="page"],
   .hub-scope-voice-channel.hub-part-row[data-active] {
-    background: var(--hub-terminal-paper); color: var(--hub-terminal-ink);
-    --hub-text-secondary: var(--hub-terminal-ink); --hub-text-disabled: var(--hub-terminal-ink);
-    --hub-text-tertiary: var(--hub-terminal-ink); --hub-text-on-accent: var(--hub-terminal-paper);
-    --hub-badge-bg: var(--hub-terminal-ink); --hub-badge-fg: var(--hub-terminal-paper);
-    --hub-badge-attention-bg: var(--hub-terminal-ink);
-    --hub-badge-attention-fg: var(--hub-terminal-paper);
-    --hub-line-default: var(--hub-terminal-ink); --hub-text-primary: var(--hub-terminal-ink);
-    --hub-text-body: var(--hub-terminal-ink); --hub-accent: var(--hub-terminal-ink);
-    --hub-focus-ring: var(--hub-terminal-ink); --hub-voice-live: var(--hub-terminal-ink); }
+    /* One palette swap for the selected row; local aliases keep the paper
+       background stable while the inner tokens are remapped to ink. */
+    --selected-paper: var(--hub-text-primary);
+    --selected-ink: var(--hub-bg-window);
+    background: var(--selected-paper); color: var(--selected-ink);
+    --hub-text-secondary: var(--selected-ink); --hub-text-disabled: var(--selected-ink);
+    --hub-text-tertiary: var(--selected-ink); --hub-text-on-accent: var(--selected-paper);
+    --hub-badge-bg: var(--selected-ink); --hub-badge-fg: var(--selected-paper);
+    --hub-badge-attention-bg: var(--selected-ink);
+    --hub-badge-attention-fg: var(--selected-paper);
+    --hub-line-default: var(--selected-ink); --hub-text-primary: var(--selected-ink);
+    --hub-text-body: var(--selected-ink); --hub-accent: var(--selected-ink);
+    --hub-focus-ring: var(--selected-ink); --hub-voice-live: var(--selected-ink); }
   .hub-scope-voice-participant.hub-part-root {
     padding-inline: var(--hub-space-2) var(--hub-space-1); }
   .hub-scope-voice-participant.hub-part-branch { display: none; }
@@ -197,10 +201,10 @@
       .hub-scope-voice-channel.hub-part-icon, .hub-scope-channel-header.hub-part-icon) {
     color: var(--hub-text-primary); }
   .hub-scope-space-members.hub-part-presence {
-    border-radius: var(--hub-radius-badge); background: var(--hub-terminal-paper); }
+    border-radius: var(--hub-radius-badge); background: var(--hub-text-primary); }
   .hub-scope-space-members.hub-part-presence[data-presence="offline"] {
-    background: var(--hub-terminal-ink);
-    border: var(--hub-line-width) solid var(--hub-terminal-muted); }
+    background: var(--hub-bg-window);
+    border: var(--hub-line-width) solid var(--hub-text-secondary); }
   .hub-scope-voice-stage.hub-part-root { background: var(--hub-bg-window); }
   /* A speaker in the call strip wears the stage's frame (0.0.1 test #132 follow-up): an ink
      gap, then a 2 px paper square, the inverted edge every Threshold speaker wears. */
@@ -231,7 +235,7 @@
   .hub-scope-voice-stage.hub-part-tiles { gap: var(--hub-space-4); align-items: stretch; }
   .hub-scope-voice-tile.hub-part-root { box-shadow: none; }
   .hub-scope-avatar[data-source="generated"] {
-    color: var(--hub-terminal-paper); background: var(--hub-terminal-ink); }
+    color: var(--hub-text-primary); background: var(--hub-bg-window); }
   /* The existing seed mask clips each moving dither to its own portrait or planet. */
   .terminal-seed-art,
   .hub-scope-avatar[data-source="generated"] .hub-part-image {
@@ -252,9 +256,9 @@
     transition: none;
   }
   .hub-scope-button.hub-part-root[data-variant="secondary"]::before {
-    border-color: var(--hub-terminal-muted); box-shadow: none; }
+    border-color: var(--hub-text-secondary); box-shadow: none; }
   .hub-scope-button.hub-part-root[data-variant="danger"]::before {
-    border-color: var(--hub-terminal-paper); box-shadow: none; }
+    border-color: var(--hub-text-primary); box-shadow: none; }
   .hub-scope-button.hub-part-root:is([data-variant="secondary"], [data-variant="ghost"]):hover:not(
       [aria-disabled="true"])::before {
     background: var(--terminal-checker-fill); }
@@ -287,7 +291,7 @@
       content: ""; position: absolute; pointer-events: none;
       inset: 0; clip-path: var(--terminal-art-mask, none);
       background: conic-gradient(at var(--hub-px) var(--hub-px),
-        transparent 0 270deg, var(--hub-terminal-ink) 0)
+        transparent 0 270deg, var(--hub-bg-window) 0)
         0 0 / var(--hub-space-1) var(--hub-space-1);
       animation: terminal-art-shimmer calc(4 * var(--hub-motion-fixed-125)) steps(4) infinite;
     }

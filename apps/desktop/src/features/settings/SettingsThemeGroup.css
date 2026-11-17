@@ -1,0 +1,21 @@
+@layer hub.components {
+  /* A scroll to the group (a capture or a future deep link) keeps the page's title in view. */
+  .settings-theme-group { scroll-margin-block-start: var(--hub-space-20); }
+  @media (max-width: 719px) {
+    .settings-theme-group { scroll-margin-block-start: calc(var(--hub-space-20) * 2.5); }
+  }
+  .settings-theme-installed { display: grid; gap: var(--hub-space-2); min-width: 0; }
+  .settings-theme-detail { display: grid; gap: var(--hub-space-1); min-width: 0; }
+  .settings-theme-name { font: var(--hub-type-row-title); color: var(--hub-text-primary);
+    overflow-wrap: anywhere; }
+  .settings-theme-meta { color: var(--hub-text-secondary); font: var(--hub-type-caption);
+    overflow-wrap: anywhere; }
+  .settings-theme-actions { display: flex; flex-wrap: wrap; align-items: center;
+    gap: var(--hub-space-2); }
+  .settings-theme-import { display: grid; gap: var(--hub-space-2); min-width: 0; }
+  .settings-theme-presets { display: flex; flex-wrap: wrap; gap: var(--hub-space-2); }
+  .settings-theme-swatch { display: inline-block; flex: none; margin-inline-end: var(--hub-space-2);
+    width: var(--hub-icon-lg); height: var(--hub-icon-md);
+    border: var(--hub-line-width) solid var(--hub-line-strong);
+    background: linear-gradient(90deg, var(--theme-ink) 50%, var(--theme-paper) 50%); }
+}

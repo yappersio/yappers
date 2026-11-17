@@ -123,7 +123,7 @@ function installDom(): void {
       [Symbol.iterator]: () => classes.values(),
     },
     dataset: {},
-    style: { setProperty: () => undefined },
+    style: { setProperty: () => undefined, removeProperty: () => "" },
     ownerDocument: null as unknown,
     animate(keyframes: Record<string, unknown>, options: { pseudoElement: string; duration: number }) {
       const props = Object.keys(keyframes);

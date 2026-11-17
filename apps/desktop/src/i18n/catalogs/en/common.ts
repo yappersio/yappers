@@ -90,6 +90,10 @@ export const commonMessages = {
       label: "What is the account ID?",
       text: "Your account's permanent ID. Share it to add friends, to set up your own servers or when you ask for support. It never changes.",
     },
+    theme: {
+      label: "What is a theme?",
+      text: "A theme file recolours one built-in layout. It can change colours and a few structure choices, never layout, behaviour or the app's security surfaces.",
+    },
   },
   units: {
     byte: "B",

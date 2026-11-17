@@ -1,5 +1,3 @@
-import { lazy } from "react";
-import { terminalPaints } from "../../../state/appearance/terminalColors";
 import { definePack } from "../../theme/themePack";
 import { BrandMark } from "./BrandMark";
 import { terminalMeta } from "./meta";
@@ -12,11 +10,9 @@ export const terminalPack = definePack({
   portalFallback: true,
   headerDockPriority: "names",
   voiceSharePlacement: "controls",
-  roleSurfaces: colors => { const p = terminalPaints(colors); return [p.ink, p.line]; },
   palettes: { "terminal-dark": TERMINAL_PALETTE },
   motion: TERMINAL_MOTION,
   brandMark: BrandMark,
-  appearanceSettings: lazy(() => import("./ColorSettings")),
   art: () => import("./art"),
   decor: () => import("./decor"),
   mobile: () => import("./mobile").then(module => module.terminalMobileKit),
