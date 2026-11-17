@@ -10,7 +10,7 @@ use super::{DesktopState, DesktopStateError, NetworkStatus, encode_id};
 use hub_app::{DeviceAuthorityStatus, DmCallPhase, StateInvalidation};
 use serde::Serialize;
 use std::{future::Future, time::Duration};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 pub(crate) const SYNC_STATUS_CHANGED_EVENT: &str = "sync-status-changed";
 /// How fresh a completed account sync must be to read as "syncing with".
@@ -305,26 +305,23 @@ impl DesktopState {
 /// Sends `sync-status-changed` when the status changes, at most once a second.
 /// While nothing is active it waits for an invalidation or a network change;
 /// while work runs it also samples once a second for byte progress.
-pub(crate) fn spawn_sync_status_forwarder(app: AppHandle) {
-    crate::crash_capture::spawn_logged(async move {
-        let (invalidations, generations) = {
-            let state = crate::account_host::required(app.app_handle());
-            (
-                state.subscribe_state_invalidations(),
-                state.network_generation.subscribe(),
-            )
-        };
-        let read_app = app.clone();
+pub(crate) fn spawn_sync_status_forwarder(
+    app: AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) {
+    let state = std::sync::Arc::clone(runtime.state());
+    let (invalidations, generations) = (
+        state.subscribe_state_invalidations(),
+        state.network_generation.subscribe(),
+    );
+    runtime.spawn("sync-status", async move {
+        let read_state = std::sync::Arc::clone(&state);
         run_sync_status_forwarder(
             invalidations,
             generations,
             move || {
-                let app = read_app.clone();
-                async move {
-                    crate::account_host::required(app.app_handle())
-                        .sync_status()
-                        .await
-                }
+                let state = std::sync::Arc::clone(&read_state);
+                async move { state.sync_status().await }
             },
             move |status| app.emit(SYNC_STATUS_CHANGED_EVENT, status).is_ok(),
         )

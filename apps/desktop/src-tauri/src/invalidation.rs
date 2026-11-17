@@ -141,15 +141,15 @@ pub(crate) struct AppInvalidatedEvent {
     pub scopes: Vec<InvalidationScope>,
 }
 
-pub(crate) fn spawn(app: AppHandle) {
+pub(crate) fn spawn(app: AppHandle, runtime: &std::sync::Arc<crate::account_host::AccountRuntime>) {
+    let state = std::sync::Arc::clone(runtime.state());
     crate::state::spawn_status_forwarder(app.clone());
     crate::state::spawn_typing_forwarder(app.clone());
-    crate::state::spawn_sync_status_forwarder(app.clone());
-    spawn_device_revocations(app.clone());
-    let mut invalidations =
-        crate::account_host::required(app.app_handle()).subscribe_state_invalidations();
-    let network_refresh = spawn_network_refresh(app.clone());
-    crate::crash_capture::spawn_logged(async move {
+    crate::state::spawn_sync_status_forwarder(app.clone(), runtime);
+    spawn_device_revocations(app.clone(), runtime);
+    let mut invalidations = state.subscribe_state_invalidations();
+    let network_refresh = spawn_network_refresh(app.clone(), runtime);
+    runtime.spawn("invalidation", async move {
         let mut last_sequence = None;
         let mut pending_full = false;
         loop {
@@ -182,9 +182,7 @@ pub(crate) fn spawn(app: AppHandle) {
                 }
             }
 
-            let Some(account_id) =
-                crate::account_host::required(app.app_handle()).event_account_id()
-            else {
+            let Some(account_id) = state.event_account_id() else {
                 continue;
             };
             let trace = received_at.map(|received| BatchTrace::new(received, &batch));
@@ -193,8 +191,7 @@ pub(crate) fn spawn(app: AppHandle) {
             };
             // MC3 F1-b: a refresh runs apart, and this batch goes out now.
             if prepared.refresh_network
-                && let Some(binding) = crate::account_host::required(app.app_handle())
-                    .network_refresh_binding(account_id)
+                && let Some(binding) = state.network_refresh_binding(account_id)
             {
                 network_refresh.send_replace(Some(binding));
             }
@@ -204,7 +201,7 @@ pub(crate) fn spawn(app: AppHandle) {
                 continue;
             }
             let applying = trace.as_ref().map(|_| Instant::now());
-            let Some(revision) = crate::account_host::required(app.app_handle())
+            let Some(revision) = state
                 .apply_state_invalidation(account_id, prepared.serialize)
                 .await
             else {
@@ -218,7 +215,7 @@ pub(crate) fn spawn(app: AppHandle) {
                 AppInvalidatedEvent {
                     revision,
                     account_id: Some(encode_id(account_id.as_bytes())),
-                    session_id: crate::account_host::required(app.app_handle()).event_session_id(),
+                    session_id: state.event_session_id(),
                     full: prepared.full_cause.is_some(),
                     full_cause: prepared.full_cause,
                     scopes: prepared.scopes,
@@ -236,23 +233,26 @@ pub(crate) fn spawn(app: AppHandle) {
 /// A refresh that ran for the account still in place is told to the
 /// frontend as that account's own scope, so it reads the refreshed network
 /// condition. The task ends with the loop, which owns the returned sender.
-fn spawn_network_refresh(app: AppHandle) -> watch::Sender<Option<NetworkRefreshBinding>> {
+fn spawn_network_refresh(
+    app: AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) -> watch::Sender<Option<NetworkRefreshBinding>> {
     let (sender, receiver) = watch::channel::<Option<NetworkRefreshBinding>>(None);
-    crate::crash_capture::spawn_logged(async move {
+    let state = std::sync::Arc::clone(runtime.state());
+    runtime.spawn("network-refresh", async move {
         run_network_refresh(receiver, |binding| {
             let app = app.clone();
+            let state = std::sync::Arc::clone(&state);
             async move {
                 let account_id = binding.account_id();
                 let started = latency_trace::enabled().then(Instant::now);
-                let Some(revision) = crate::account_host::required(app.app_handle())
+                let Some(revision) = state
                     .refresh_network_after_invalidation_for_binding(binding)
                     .await
                 else {
                     return;
                 };
-                if !crate::account_host::required(app.app_handle())
-                    .network_refresh_binding_is_current(binding)
-                {
+                if !state.network_refresh_binding_is_current(binding) {
                     return;
                 }
                 if let Some(started) = started {
@@ -654,16 +654,18 @@ fn map_scope(scope: StateInvalidationScope) -> Option<InvalidationScope> {
 }
 
 /// Separate transient cause event; the fresh readonly query repairs missed events.
-fn spawn_device_revocations(app: AppHandle) {
-    let mut events = crate::account_host::required(app.app_handle()).subscribe_device_revocation();
-    crate::crash_capture::spawn_logged(async move {
+fn spawn_device_revocations(
+    app: AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) {
+    let state = std::sync::Arc::clone(runtime.state());
+    let mut events = state.subscribe_device_revocation();
+    runtime.spawn("device-revocations", async move {
         loop {
             match events.recv().await {
                 Ok(event) => {
                     // An event queued before a device/account transition is never attributed to the new one.
-                    if let Ok(current) = crate::account_host::required(app.app_handle())
-                        .current_device_revocation()
-                        .await
+                    if let Ok(current) = state.current_device_revocation().await
                         && current == event
                         && current.revoked
                     {

@@ -1087,7 +1087,7 @@ fn start_services(app: &AppHandle) {
     runtime
         .state()
         .start_push_registration(app.clone());
-    invalidation::spawn(app.clone());
+    invalidation::spawn(app.clone(), &runtime);
     scoped_voice_commands::spawn_events(app.clone());
     dm_call_commands::spawn_events(app.clone());
     #[cfg(target_os = "android")]
