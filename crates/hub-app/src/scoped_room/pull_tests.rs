@@ -7753,3 +7753,49 @@ async fn the_open_channel_is_served_first_and_follows_the_screen() {
         "the open channel is asked for first"
     );
 }
+
+/// S9 (A1): a writer anchors again at least every 24 operations, so the
+/// segment from its last anchor to its tip fits one history page.
+#[tokio::test(start_paused = true)]
+async fn an_author_anchors_every_twenty_four_operations() {
+    let owner = TestAccount::create("a1-owner").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[], 1_000);
+    for index in 0..80 {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(
+                &owner.device,
+                room_id,
+                channel_id,
+                &format!("burst {index}"),
+                3_000 + index,
+            )
+            .unwrap();
+    }
+    let lane_body = lane_scope(&owner, room_id, channel_id, owner.account_id());
+    let mut chain = authoring::fetch_scope_operations(owner.app.store(), lane_body).unwrap();
+    chain.sort_by_key(|operation| operation.unsigned.id_body.author_seq);
+    let anchors: Vec<u64> = chain
+        .iter()
+        .filter(|operation| index::carries_anchor(operation))
+        .map(|operation| operation.unsigned.id_body.author_seq)
+        .collect();
+    assert!(
+        anchors.len() >= 4,
+        "the lane anchors as it writes: {anchors:?}"
+    );
+    let mut last = 0;
+    for anchor in anchors {
+        assert!(
+            anchor - last <= 25,
+            "anchor {anchor} lies more than 24 operations after {last}"
+        );
+        last = anchor;
+    }
+    let tip = chain.last().unwrap().unsigned.id_body.author_seq;
+    assert!(
+        tip - last <= 24,
+        "the tip lies {tip} above its last anchor {last}"
+    );
+}
