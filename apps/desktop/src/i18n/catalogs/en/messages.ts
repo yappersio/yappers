@@ -142,7 +142,6 @@ export const messagesMessages = {
   pinTimeline: (name: string) => `${name} pinned a message`,
   pinFailed: "Couldn't pin the message",
   unpinFailed: "Couldn't unpin the message",
-  reactionQueued: "Reaction queued",
   reactionError: (code: string) => commandErrorMessage("en", code, "messages.reactionError"),
 
   // Composer.

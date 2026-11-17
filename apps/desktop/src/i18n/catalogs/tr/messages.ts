@@ -139,7 +139,6 @@ export const messagesMessages: MessageCatalog["messages"] = {
   pinTimeline: (name: string) => `${name} bir mesajı sabitledi`,
   pinFailed: "Mesaj sabitlenemedi",
   unpinFailed: "Sabitleme kaldırılamadı",
-  reactionQueued: "Tepki sıraya alındı",
   reactionError: (code: string) => commandErrorMessage("tr", code, "messages.reactionError"),
 
   // Composer.
