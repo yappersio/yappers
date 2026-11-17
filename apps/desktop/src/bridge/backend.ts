@@ -27,6 +27,7 @@ export {
 import { encodeBase64 } from "./base64";
 import { BridgeValidationError } from "./commandErrors";
 import { invoke } from "@tauri-apps/api/core";
+import { whenAccountsBound } from "../app/bootstrap/accountBoot";
 
 export function recoveryWordsAvailable(): Promise<boolean> {
   return invoke<boolean>("recovery_words_available");
@@ -622,7 +623,8 @@ export interface RemoveSpaceAttachmentSelectionFileResponse {
   selection: SpaceAttachmentSelection | null;
 }
 
-export function getAppSnapshot(): Promise<AppSnapshot> {
+export async function getAppSnapshot(): Promise<AppSnapshot> {
+  await whenAccountsBound();
   return invoke<unknown>("get_app_snapshot").then(parseAppSnapshot);
 }
 

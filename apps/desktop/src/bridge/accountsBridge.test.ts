@@ -95,13 +95,13 @@ describe("an account slot row", () => {
 });
 
 describe("the account list", () => {
-  it("reads distinct slots with one open account", () => {
+  it("reads distinct slots with one open account, or none when the root failed to open", () => {
     expect(parseAccountSlots(two).map((row) => row.slot)).toEqual([SLOT_A, SLOT_B]);
+    expect(parseAccountSlots({ accounts: [entry({ active: false })] })).toHaveLength(1);
   });
 
-  it("refuses a repeated slot, no open account, two open accounts or an unknown field", () => {
+  it("refuses a repeated slot, two open accounts or an unknown field", () => {
     expect(() => parseAccountSlots({ accounts: [entry(), entry({ active: false })] })).toThrow(BridgeValidationError);
-    expect(() => parseAccountSlots({ accounts: [entry({ active: false })] })).toThrow(BridgeValidationError);
     expect(() => parseAccountSlots({ accounts: [entry(), entry({ slot: SLOT_B })] })).toThrow(BridgeValidationError);
     expect(() => parseAccountSlots({ accounts: [entry()], extra: true })).toThrow(BridgeValidationError);
   });
@@ -113,7 +113,12 @@ describe("the page's bind", () => {
     expect(parseAccountBinding({ slot: SLOT_A, sessionId: "0" }).sessionId).toBe("0");
   });
 
-  it.each(BAD_SLOTS)("refuses the slot %j", (slot) => {
+  it("reads a root-scope failure's empty slot, and only with session 0", () => {
+    expect(parseAccountBinding({ slot: "", sessionId: "0" })).toEqual({ slot: "", sessionId: "0" });
+    expect(() => parseAccountBinding({ slot: "", sessionId: "1" })).toThrow(BridgeValidationError);
+  });
+
+  it.each(BAD_SLOTS.filter((slot) => slot !== ""))("refuses the slot %j", (slot) => {
     expect(() => parseAccountBinding({ slot, sessionId: "1" })).toThrow(BridgeValidationError);
   });
 

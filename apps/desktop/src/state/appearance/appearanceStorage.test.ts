@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import { APPEARANCE_STORAGE_KEY, DEFAULT_APPEARANCE, type AppearanceDocument } from "./appearanceSchema";
 import { readAppearanceWithState, writeAppearance } from "./appearanceStorage";
+import { LOOK_SEED_KEY } from "../../shared/storage/scopedStorage";
 
 class MemoryStorage implements Storage {
   readonly items = new Map<string, string>();
@@ -29,6 +30,16 @@ class MemoryStorage implements Storage {
 
 const relay: AppearanceDocument = { ...DEFAULT_APPEARANCE, selection: { kind: "fixed", look: "relay-dark" } };
 
+const originalLocalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+afterEach(() => {
+  if (originalLocalStorage === undefined) delete (globalThis as { localStorage?: Storage }).localStorage;
+  else Object.defineProperty(globalThis, "localStorage", originalLocalStorage);
+});
+
+function withDeviceStorage(device: MemoryStorage): void {
+  Object.defineProperty(globalThis, "localStorage", { value: device, configurable: true, writable: true });
+}
+
 describe("appearance storage", () => {
   it("a first run gets the defaults, written back", () => {
     const storage = new MemoryStorage();
@@ -42,6 +53,25 @@ describe("appearance storage", () => {
     const storage = new MemoryStorage();
     writeAppearance(relay, storage);
     expect(readAppearanceWithState(storage)).toEqual({ document: relay, fresh: false });
+  });
+
+  it("adopts a new account's look seed once, then deletes it", () => {
+    const device = new MemoryStorage();
+    device.setItem(LOOK_SEED_KEY, JSON.stringify(relay));
+    withDeviceStorage(device);
+    const storage = new MemoryStorage();
+    expect(readAppearanceWithState(storage)).toEqual({ document: relay, fresh: false });
+    expect(device.getItem(LOOK_SEED_KEY)).toBeNull();
+    expect(readAppearanceWithState(storage)).toEqual({ document: relay, fresh: false });
+  });
+
+  it("deletes an unusable look seed too", () => {
+    const device = new MemoryStorage();
+    device.setItem(LOOK_SEED_KEY, "{not json");
+    withDeviceStorage(device);
+    const storage = new MemoryStorage();
+    expect(readAppearanceWithState(storage)).toEqual({ document: DEFAULT_APPEARANCE, fresh: true });
+    expect(device.getItem(LOOK_SEED_KEY)).toBeNull();
   });
 
   it("replaces an invalid or oversized document with the defaults and writes them back", () => {

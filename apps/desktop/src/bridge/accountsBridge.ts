@@ -135,7 +135,7 @@ export function parseAccountSlotEntry(value: unknown): AccountSlotEntry {
   };
 }
 
-/** Parses `AccountSlotsResponse`: distinct slots, exactly one of them open. */
+/** Parses `AccountSlotsResponse`: distinct slots, at most one of them open. */
 export function parseAccountSlots(value: unknown): AccountSlotEntry[] {
   const response = record(value, "Account slots");
   exactKeys(response, ["accounts"], "Account slots");
@@ -143,16 +143,20 @@ export function parseAccountSlots(value: unknown): AccountSlotEntry[] {
   if (new Set(accounts.map((entry) => entry.slot)).size !== accounts.length) {
     throw new BridgeValidationError("Account slots accounts is invalid");
   }
-  if (accounts.filter((entry) => entry.active).length !== 1) {
+  if (accounts.filter((entry) => entry.active).length > 1) {
     throw new BridgeValidationError("Account slots active is invalid");
   }
   return accounts;
 }
 
-/** Parses `AccountBinding`. */
+/** Parses `AccountBinding`; a root-scope failure answers no slot and session `"0"`. */
 export function parseAccountBinding(value: unknown): AccountBinding {
   const binding = record(value, "Account binding");
   exactKeys(binding, ["slot", "sessionId"], "Account binding");
+  if (binding.slot === "") {
+    if (binding.sessionId !== "0") throw new BridgeValidationError("Account binding slot is invalid");
+    return { slot: "", sessionId: "0" };
+  }
   assertSlot(binding.slot, "Account binding slot");
   if (typeof binding.sessionId !== "string" || !SESSION_ID_PATTERN.test(binding.sessionId)) {
     throw new BridgeValidationError("Account binding sessionId is invalid");

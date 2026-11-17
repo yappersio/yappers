@@ -22,6 +22,12 @@ export const MOBILE_HAPTICS_KEY = "hub.mobile.haptics.v1";
 /** The device's push-to-talk key: it names this machine's keyboard. */
 export const VOICE_SHORTCUT_KEY = "hub.voice.pushToTalkShortcut.v1";
 
+/** The switch in progress, kept in session storage across the host's reload. */
+export const ACCOUNT_SWITCHING_KEY = "yappers.account-switching.v1";
+
+/** The one-shot guard against reloading forever on a slot mirror that will not stick. */
+export const MIRROR_RELOAD_KEY = "yappers.account-mirror-reload.v1";
+
 /** The keys that belong to the device rather than to an account. */
 export const DEVICE_KEYS = [
   LOCALE_KEY, MOBILE_HAPTICS_KEY, VOICE_SHORTCUT_KEY, ACTIVE_SLOT_KEY, LOOK_SEED_KEY,
@@ -29,6 +35,12 @@ export const DEVICE_KEYS = [
 
 /** One of the device keys. */
 export type DeviceKey = (typeof DEVICE_KEYS)[number];
+
+/** The device's session keys: one page load's own state, kept across a reload. */
+export const DEVICE_SESSION_KEYS = [ACCOUNT_SWITCHING_KEY, MIRROR_RELOAD_KEY] as const;
+
+/** One of the device session keys. */
+export type DeviceSessionKey = (typeof DEVICE_SESSION_KEYS)[number];
 
 /** The device inbox database (app/notifications/deviceInboxDatabase.ts). */
 export const DEVICE_INBOX_DATABASE = "yappers-device-inbox";
@@ -210,6 +222,19 @@ export const deviceStorage = {
 
 /** The device storage's shape, for stores that take their storage as a parameter. */
 export type DeviceStorage = typeof deviceStorage;
+
+/** The device's own keys in `sessionStorage`: the allowlist in `DEVICE_SESSION_KEYS`. */
+export const deviceSessionStorage = {
+  getItem(key: DeviceSessionKey): string | null {
+    return globalThis.sessionStorage?.getItem(key) ?? null;
+  },
+  setItem(key: DeviceSessionKey, value: string): void {
+    globalThis.sessionStorage?.setItem(key, value);
+  },
+  removeItem(key: DeviceSessionKey): void {
+    globalThis.sessionStorage?.removeItem(key);
+  },
+};
 
 /** The open account's IndexedDB database called `name`: `<name>@<slot>`. Throws before the first bind. */
 export function accountDatabaseName(name: string): string {

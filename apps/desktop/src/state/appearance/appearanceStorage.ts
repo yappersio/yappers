@@ -9,7 +9,11 @@ import {
   parseAppearance,
   type AppearanceDocument,
 } from "./appearanceSchema";
-import { accountStorage } from "../../shared/storage/scopedStorage";
+import {
+  accountStorage,
+  deviceStorage,
+  LOOK_SEED_KEY,
+} from "../../shared/storage/scopedStorage";
 
 export interface AppearanceRead {
   document: AppearanceDocument;
@@ -21,6 +25,41 @@ function byteLength(value: string): number {
   return new TextEncoder().encode(value).byteLength;
 }
 
+/**
+ * The look handed to a newly added account: its document, or `null` when
+ * there is none, it is oversized or it is not a valid document. The seed is
+ * deleted whether or not it can be used.
+ */
+function takeLookSeed(): AppearanceDocument | null {
+  let seeded: string | null;
+  try {
+    seeded = deviceStorage.getItem(LOOK_SEED_KEY);
+  } catch {
+    return null;
+  }
+  if (seeded === null) return null;
+  try {
+    deviceStorage.removeItem(LOOK_SEED_KEY);
+  } catch {
+    // An unwritable store keeps it; the account still opens on the defaults.
+  }
+  if (byteLength(seeded) > APPEARANCE_MAX_BYTES) return null;
+  try {
+    return parseAppearance(JSON.parse(seeded));
+  } catch {
+    return null;
+  }
+}
+
+/** Writes the open account's look for the account about to be added. */
+export function writeLookSeed(document: AppearanceDocument): void {
+  try {
+    deviceStorage.setItem(LOOK_SEED_KEY, JSON.stringify(document));
+  } catch {
+    // The added account opens on the defaults.
+  }
+}
+
 export function readAppearanceWithState(storage: Storage | null = accountStorage): AppearanceRead {
   if (storage === null) return { document: DEFAULT_APPEARANCE, fresh: true };
   let serialized: string | null;
@@ -30,6 +69,11 @@ export function readAppearanceWithState(storage: Storage | null = accountStorage
     return { document: DEFAULT_APPEARANCE, fresh: true };
   }
   if (serialized === null) {
+    const seeded = takeLookSeed();
+    if (seeded !== null) {
+      writeAppearance(seeded, storage);
+      return { document: seeded, fresh: false };
+    }
     writeAppearance(DEFAULT_APPEARANCE, storage);
     return { document: DEFAULT_APPEARANCE, fresh: true };
   }
