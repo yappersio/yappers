@@ -23,6 +23,14 @@ public func iosPushDeliver(_ id: UInt64, _ raw: UnsafePointer<CChar>) {
   let data = Data(String(cString: raw).utf8)
   DispatchQueue.main.async { IOSPush.shared.deliver(id, data: data) }
 }
+@_cdecl("hub_ios_clear_notifications")
+public func iosClearNotifications() {
+  DispatchQueue.main.async {
+    let center = UNUserNotificationCenter.current()
+    center.removeAllDeliveredNotifications()
+    center.removeAllPendingNotificationRequests()
+  }
+}
 
 private final class PushAppDelegate: NSObject, UIApplicationDelegate {
   let original: UIApplicationDelegate

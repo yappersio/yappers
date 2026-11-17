@@ -1327,6 +1327,7 @@ impl AccountHost {
         self.crash_point(2)?;
         // 3. Stop the edges outside the state.
         platform.uninstall_global_shortcuts();
+        platform.clear_notifications();
         runtime.state().chat_lock_close();
         runtime.state().disarm_chat_lock_idle_close();
         runtime.state().flush_deadhand_activity();
@@ -1440,6 +1441,7 @@ impl AccountHost {
         self.step(SwapStep::UiGateClosed);
         self.crash_point(2)?;
         platform.uninstall_global_shortcuts();
+        platform.clear_notifications();
         crate::recovery_clipboard::clear_now();
         platform.end_mobile_services();
         platform.privacy_cover_off();
@@ -1871,6 +1873,7 @@ pub(crate) trait SwapPlatform: Send + Sync {
     fn start_services(&self, runtime: &Arc<AccountRuntime>);
     fn install_panic_shortcut(&self, runtime: &Arc<AccountRuntime>);
     fn uninstall_global_shortcuts(&self);
+    fn clear_notifications(&self);
     fn privacy_cover_off(&self);
     fn privacy_cover(&self, state: &DesktopState);
     fn apply_foreground(&self, state: &DesktopState, foreground: bool);
@@ -1920,6 +1923,13 @@ impl SwapPlatform for AppPlatform<'_> {
             use tauri_plugin_global_shortcut::GlobalShortcutExt;
             let _ = self.0.global_shortcut().unregister_all();
         }
+    }
+
+    fn clear_notifications(&self) {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        crate::system_notification::clear_all_delivered(self.0);
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        crate::push_commands::clear_delivered_notifications();
     }
 
     fn privacy_cover_off(&self) {
@@ -2027,6 +2037,10 @@ mod tests {
 
         fn uninstall_global_shortcuts(&self) {
             self.record("shortcuts-off");
+        }
+
+        fn clear_notifications(&self) {
+            self.record("notifications-cleared");
         }
 
         fn privacy_cover_off(&self) {
@@ -2153,6 +2167,7 @@ mod tests {
         };
         assert!(position("ShutdownReturned") < position("RegistryWritten"));
         assert!(position("RegistryWritten") < position("TargetOpenStarted"));
+        assert!(position("notifications-cleared") < position("ShutdownReturned"));
         assert!(log.iter().any(|line| line.starts_with("reload:")));
     }
 

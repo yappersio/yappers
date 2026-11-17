@@ -60,6 +60,13 @@ class AndroidPushPlugin(private val activity: Activity) : Plugin(activity) {
         answer(invoke)
     }
 
+    /** A swap drops the old account's delivered notifications before the page reloads. */
+    @Command fun clearDelivered(invoke: Invoke) {
+        (activity as? MainActivity)?.notifications()?.handle("notifications.clear", JSONObject()) { }
+        ColdPushNotifications.clear(activity)
+        answer(invoke)
+    }
+
     @Command fun consumeColdCall(invoke: Invoke) {
         val token = invoke.getArgs().optString("token")
         invoke.resolve(JSObject().apply { put("remainingMs", ColdPushNotifications.consume(activity, token)) })

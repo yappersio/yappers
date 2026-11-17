@@ -66,6 +66,15 @@ pub(crate) async fn disable_native_push(app: &AppHandle) {
     #[cfg(target_os = "android")]
     crate::android_push::forget_native().await;
 }
+/// Drops the delivered OS notifications of the account that is being left.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(crate) fn clear_delivered_notifications() {
+    #[cfg(target_os = "android")]
+    crate::android_push::clear_delivered();
+    #[cfg(target_os = "ios")]
+    crate::ios_push::clear_delivered();
+}
+
 struct Host {
     app: AppHandle,
     state: Arc<crate::state::DesktopState>,

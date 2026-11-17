@@ -79,6 +79,16 @@ pub(crate) fn init() -> TauriPlugin<Wry> {
         .build()
 }
 
+/// Drops every delivered notification before the page reloads under another account.
+pub(crate) fn clear_delivered() {
+    let Some(native) = NATIVE.get().cloned() else {
+        return;
+    };
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        native.run_mobile_plugin::<Answer>("clearDelivered", serde_json::json!({}))
+    });
+}
+
 /// M9: after a deadhand wipe's disable, drops the cold notices and the `hub-fcm` prefs, so
 /// nothing of the wiped account's push setup survives the restart.
 pub(crate) async fn forget_native() {

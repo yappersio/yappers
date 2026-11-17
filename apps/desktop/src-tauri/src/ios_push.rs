@@ -40,6 +40,14 @@ pub(crate) fn install(app: &AppHandle) {
     let _ = APP.set(app.clone());
     app.manage(NativePushAdapter(Arc::new(Provider)));
 }
+
+/// Drops every delivered notification before the page reloads under another account.
+pub(crate) fn clear_delivered() {
+    unsafe extern "C" {
+        fn hub_ios_clear_notifications();
+    }
+    unsafe { hub_ios_clear_notifications() };
+}
 pub(crate) fn ready() {
     READY.notify_waiters();
 }

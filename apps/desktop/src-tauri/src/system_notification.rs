@@ -214,6 +214,34 @@ pub fn clear_system_notifications(app: AppHandle, history: NotificationHistory) 
     let _ = (app, key);
 }
 
+/// Removes every delivered notification of this app: a swap must not leave the old
+/// account's notices in the tray or Action Center.
+pub(crate) fn clear_all_delivered(app: &AppHandle) {
+    #[cfg(windows)]
+    {
+        let exe_directory = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf));
+        let app_id = toast_app_id(&app.config().identifier, exe_directory.as_deref());
+        if app
+            .run_on_main_thread(move || {
+                use windows::UI::Notifications::ToastNotificationManager;
+                use windows::core::HSTRING;
+                if let Ok(history) = ToastNotificationManager::History()
+                    && let Err(error) = history.ClearWithId(&HSTRING::from(app_id))
+                {
+                    tracing::warn!(%error, "delivered notifications could not be cleared");
+                }
+            })
+            .is_err()
+        {
+            tracing::warn!("delivered notification cleanup could not be queued");
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = app;
+}
+
 /// `text` cut at [`MAX_TEXT_CHARS`] characters.
 fn clip(text: &str) -> String {
     text.chars().take(MAX_TEXT_CHARS).collect()
