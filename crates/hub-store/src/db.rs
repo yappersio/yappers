@@ -44,6 +44,8 @@ pub struct Store {
         Mutex<Option<std::sync::Weak<crate::mirror_source_changes::MirrorSourceObserver>>>,
     pub(crate) account_view_publications:
         Mutex<crate::account_view::publication_receipt::PublicationRegistry>,
+    /// H8: each peer's validated governance context while its evidence is unchanged.
+    pub(crate) peer_context_cache: crate::PeerContextCache,
     pub(crate) pairing_publications:
         Mutex<std::collections::BTreeSet<hub_core::ids::PairingSessionId>>,
     /// ADR 0055 plan slice PB-B: which relayed admissions have not reached
@@ -145,6 +147,7 @@ impl Store {
             restored_history_audits: AtomicU64::new(0),
             mirror_source_observer: Mutex::new(None),
             account_view_publications: Mutex::new(Default::default()),
+            peer_context_cache: crate::PeerContextCache::default(),
             pairing_publications: Mutex::new(std::collections::BTreeSet::new()),
             relayed_durability: RelayedDurability::default(),
             room_scoped_delivery_buffer: Default::default(),
@@ -490,14 +493,14 @@ impl Drop for Store {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static DURABLE_WRITES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// How many durable writes began since the last call, for tests that bound commits.
-#[cfg(test)]
-pub(crate) fn take_durable_writes_for_test() -> u64 {
+#[cfg(any(test, feature = "test-support"))]
+pub fn take_durable_writes_for_test() -> u64 {
     DURABLE_WRITES.with(|count| count.replace(0))
 }
 
@@ -506,7 +509,7 @@ pub(crate) fn take_durable_writes_for_test() -> u64 {
 /// write churn (`swarm_hooks`) counts it at its caller.
 #[cfg_attr(feature = "swarm-hooks", track_caller)]
 pub(crate) fn durable_write(database: &redb::Database) -> StoreResult<redb::WriteTransaction> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     DURABLE_WRITES.with(|count| count.set(count.get() + 1));
     #[cfg(feature = "swarm-hooks")]
     let site = std::panic::Location::caller();

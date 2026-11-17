@@ -444,6 +444,7 @@ pub use account_restore::{
     AccountRestoreJournalStatus, AccountRestoreSnapshot, FinalizedAccountRestore,
     PendingAccountRestore, VerifiedAccountRestoreHistory,
 };
+pub use account_view::PeerContextCache;
 #[cfg(any(test, feature = "test-support"))]
 pub use account_view::take_account_checkpoint_decodes_for_test;
 pub use account_view::{
@@ -452,12 +453,19 @@ pub use account_view::{
     AccountViewSourceChainEvidence, CurrentAccountProjectionSource,
     PreparedAcceptedArtifactIngress, PreparedAcceptedArtifactIngressError,
     PreparedRevokeAccountEvidence, PublishedAccountViewReceipt, UntrustedAccountViewEvidence,
+    ValidatedPeerContext,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use account_view::{
-    install_account_checkpoint_for_test, reserve_relationship_peers_for_test,
+    checkpoint_row_bytes, install_account_checkpoint_for_test, reserve_relationship_peers_for_test,
     touch_account_evidence_for_test,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use account_view::{
+    record_peer_context_validation_for_test, take_peer_context_validations_for_test,
+};
+#[cfg(any(test, feature = "test-support"))]
+pub use db::take_durable_writes_for_test;
 
 pub use audio_session::{
     AudioControl, AudioSessionAcceptance, AudioSessionRecord, AudioSessionRejection,

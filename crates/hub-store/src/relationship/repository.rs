@@ -176,15 +176,38 @@ pub(super) fn append_verified_lane_in_write(
     verified: &RelationshipLaneReduction,
     admission: Option<&super::admission::CheckedRelationshipGrowthAdmission>,
 ) -> Result<RelationshipAppendOutcome, RelationshipStoreError> {
+    append_verified_lane_in_write_inner(write, local_account, verified, admission, true)
+}
+
+/// Test-support fixture building: the same verified append without the growth-rate gate, so a
+/// store can hold thousands of real signed relationship records without one growth proof each.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn append_verified_lane_in_write_for_fixture(
+    write: &redb::WriteTransaction,
+    local_account: AccountId,
+    verified: &RelationshipLaneReduction,
+) -> Result<RelationshipAppendOutcome, RelationshipStoreError> {
+    append_verified_lane_in_write_inner(write, local_account, verified, None, false)
+}
+
+fn append_verified_lane_in_write_inner(
+    write: &redb::WriteTransaction,
+    local_account: AccountId,
+    verified: &RelationshipLaneReduction,
+    admission: Option<&super::admission::CheckedRelationshipGrowthAdmission>,
+    enforce_growth: bool,
+) -> Result<RelationshipAppendOutcome, RelationshipStoreError> {
     let selector = verified.selector();
     let (descriptor, document_id) = relationship_document(local_account, selector)?;
-    super::admission::require_growth_in_write(
-        write,
-        local_account,
-        descriptor.peer_account,
-        Some(selector),
-        admission,
-    )?;
+    if enforce_growth {
+        super::admission::require_growth_in_write(
+            write,
+            local_account,
+            descriptor.peer_account,
+            Some(selector),
+            admission,
+        )?;
+    }
     let provided = prepare_verified_events(selector, verified.verified_events())?;
     let structural = reduction::reduce(selector, &provided.events)?;
     let persisted = structural.persisted(local_account, selector, &provided.events)?;
