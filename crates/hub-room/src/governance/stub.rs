@@ -62,6 +62,16 @@ pub struct GovernanceStub {
 }
 
 impl GovernanceStub {
+    /// Test-only: the entry count of the widest write clock this stub kept.
+    #[cfg(test)]
+    pub(crate) fn widest_write_clock(&self) -> usize {
+        self.writes
+            .iter()
+            .map(|(_, clock)| clock.len())
+            .max()
+            .unwrap_or(0)
+    }
+
     /// The stub's stored form: the scope's canonical encoding behind its
     /// length (2 bytes, big-endian), the account and device (32 each), the
     /// generation (4), the sequence (8), the depth (4), the original body

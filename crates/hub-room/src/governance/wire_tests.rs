@@ -764,6 +764,12 @@ fn a_pruned_head_costs_later_writes_no_more_than_a_live_one() {
 
     let mut full = super::evaluate(&initial);
     let stub = full.stub(pruned_id).expect("the last writer is present");
+    assert!(
+        stub.widest_write_clock() > 16,
+        "the fixture must prune a wide clock, not an inline one"
+    );
+    let stub = crate::GovernanceStub::from_bytes(&stub.to_bytes())
+        .expect("a stub with a wide clock round-trips");
     let mut pruned = GovernanceEvaluator::new(story.room(), NOW_MS);
     pruned.seed_stubs(std::collections::BTreeMap::from([(pruned_id, stub)]));
     pruned.insert(
