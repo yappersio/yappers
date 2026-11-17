@@ -34,6 +34,27 @@
   --hub-surface-overlay: var(--hub-surface-overlay-solid);
 }
 
+/*
+ * More contrast (prefers-contrast: more): raise every look's border and muted-text tokens.
+ * Token aliases only, so each look keeps its own palette and components read the tokens they
+ * already read. The values step muted text up one role and build a solid, graduated border.
+ */
+@media (prefers-contrast: more) {
+  :root,
+  :root :is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark, .hub-look-lens-light, .hub-look-lens-dark, .hub-look-horizon-dark, .hub-look-pixel-light, .hub-look-pixel-dark, .hub-look-relay-dark, .hub-look-terminal-dark) {
+    --hub-line-subtle: color-mix(in srgb, var(--hub-text-secondary) 55%, transparent);
+    --hub-line-default: color-mix(in srgb, var(--hub-text-secondary) 80%, transparent);
+    --hub-line-strong: var(--hub-text-secondary);
+    --hub-field-border: color-mix(in srgb, var(--hub-text-secondary) 80%, transparent);
+    --hub-field-border-hover: var(--hub-text-secondary);
+    --hub-text-tertiary: var(--hub-text-secondary);
+    --hub-text-disabled: var(--hub-text-tertiary);
+    --hub-text-placeholder: var(--hub-text-tertiary);
+    --hub-text-on-chrome-muted: var(--hub-text-on-chrome);
+    --hub-voice-panel-fg-muted: var(--hub-voice-panel-fg);
+  }
+}
+
 @media (forced-colors: active) {
   :root,
   :root :is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark, .hub-look-lens-light, .hub-look-lens-dark, .hub-look-horizon-dark, .hub-look-pixel-light, .hub-look-pixel-dark, .hub-look-relay-dark, .hub-look-terminal-dark) {

@@ -110,8 +110,7 @@ export const messagesMessages = {
       : count === 1
         ? "1 new message"
         : `${count} new messages`,
-  newMessagesFrom: (name: string, count: number) =>
-    count === 1 ? `1 new message from ${name}` : `${count} new messages from ${name}`,
+  newMessageAnnouncement: (name: string, text: string) => `${name}: ${text}`,
   authorYou: "You",
   messageActions: "Message actions",
   copyText: "Copy text",

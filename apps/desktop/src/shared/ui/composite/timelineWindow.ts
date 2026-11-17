@@ -21,8 +21,8 @@ export const HEIGHT_CACHE_LIMIT = 6_000;
 export const SMOOTH_JUMP_VIEWPORTS = 3;
 /** A jump-to-message highlight lasts this long. */
 export const HIGHLIGHT_MS = 2_000;
-/** New-message announcements are sent at most once per this interval. */
-export const ANNOUNCE_INTERVAL_MS = 2_500;
+/** A new-message announcement is sent at most once per this interval; later ones are dropped. */
+export const ANNOUNCE_INTERVAL_MS = 3_000;
 
 export function shouldWindow(totalMessages: number): boolean {
   return totalMessages > WINDOW_THRESHOLD_MESSAGES;
@@ -286,41 +286,26 @@ export function pruneSettled(settled: ReadonlySet<string>, token: number): Set<s
 }
 
 // ---------------------------------------------------------------------------
-// Throttled announcements: the first new-message count is spoken at once,
-// later ones are summed and spoken at most once per interval. No timer runs
-// while nothing is pending.
-
-export interface AnnouncerHost {
-  schedule(callback: () => void, ms: number): () => void;
-  emit(count: number): void;
-}
+// Rate-limited announcements: the first new row from another person is spoken
+// at once; rows that arrive inside the interval are dropped, never queued.
+// No timer runs between announcements.
 
 export interface Announcer {
-  push(count: number): void;
-  dispose(): void;
+  push(text: string): void;
 }
 
-export function createAnnouncer(host: AnnouncerHost, intervalMs = ANNOUNCE_INTERVAL_MS): Announcer {
-  let pending = 0;
-  let cancel: (() => void) | null = null;
-  const tick = () => {
-    cancel = null;
-    if (pending === 0) return;
-    const count = pending;
-    pending = 0;
-    host.emit(count);
-    cancel = host.schedule(tick, intervalMs);
-  };
+export function createAnnouncer(
+  emit: (text: string) => void,
+  intervalMs = ANNOUNCE_INTERVAL_MS,
+  now: () => number = () => performance.now(),
+): Announcer {
+  let last = Number.NEGATIVE_INFINITY;
   return {
-    push(count) {
-      if (count <= 0) return;
-      pending += count;
-      if (cancel === null) tick();
-    },
-    dispose() {
-      cancel?.();
-      cancel = null;
-      pending = 0;
+    push(text) {
+      const at = now();
+      if (at - last < intervalMs) return;
+      last = at;
+      emit(text);
     },
   };
 }

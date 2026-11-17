@@ -442,7 +442,12 @@ export function MessageTimeline({
   );
 
   const announce = useCallback(
-    (count: number) => text.newMessagesFrom(peer.name, count),
+    (group: DirectTimelineGroup) => {
+      if (isLineGroup(group)) return undefined;
+      const message = group.messages[group.messages.length - 1];
+      const body = message?.text.trim() ?? "";
+      return body === "" ? undefined : text.newMessageAnnouncement(peer.name, body);
+    },
     [peer.name, text],
   );
 
