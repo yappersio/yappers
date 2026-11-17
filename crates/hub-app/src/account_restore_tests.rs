@@ -2221,6 +2221,63 @@ async fn start_empty_enters_at_once_and_the_old_devices_data_syncs_in_later() {
     .expect("start empty must enter at once and take the old device's data later");
 }
 
+/// The restore service owns its credentials for its whole run. An early backup install (or a
+/// skipped or declined search) closes the App-held copy before Ready; the service still retries
+/// the mailbox, so the status must keep saying so.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_live_restore_service_keeps_reporting_retrying_after_the_app_closes_its_credentials() {
+    use hub_net::EndpointMode;
+    use std::sync::Arc;
+    use tokio::time::{Duration, timeout};
+    timeout(Duration::from_secs(180), async {
+        let fixture = joined_friend_restore_fixture().await;
+        let handoff = fixture.runtime.shutdown_into_local_handoff().await.unwrap();
+        fixture
+            .restored
+            .consume_account_restore_local_handoff(handoff)
+            .unwrap();
+        let network = crate::AccountNetworkRuntime::start(
+            Arc::clone(&fixture.restored),
+            EndpointMode::LocalOnly,
+        )
+        .await
+        .unwrap();
+        let pending = fixture
+            .restored
+            .store()
+            .pending_restore_material()
+            .unwrap()
+            .unwrap();
+        assert!(
+            fixture
+                .restored
+                .account_restore
+                .credentials(pending.nonce())
+                .is_some()
+        );
+        fixture.restored.account_restore.clear_credentials();
+        assert!(
+            fixture
+                .restored
+                .account_restore
+                .credentials(pending.nonce())
+                .is_none()
+        );
+        let status = fixture.restored.account_restore_status().unwrap().unwrap();
+        assert!(
+            status.retrying,
+            "the live service keeps retrying: {status:?}"
+        );
+        assert_ne!(status.phase, AccountRestorePhase::Ready);
+        network.shutdown().await.unwrap();
+        fixture.holder_router.shutdown().await.unwrap();
+        fixture.holder_node.shutdown().await;
+    })
+    .await
+    .unwrap();
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn normal_restore_service_lock_cancels_and_shutdown_joins_without_ready() {
