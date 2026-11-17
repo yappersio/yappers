@@ -121,6 +121,11 @@ pub(super) struct Node {
     pub(super) self_leaves_seen: Vec<NodeId>,
     /// Every denial of its own author in its causal past, itself included.
     pub(super) self_denials_seen: Vec<NodeId>,
+    /// Test-only: every author's denials in its causal past, the list the
+    /// author index replaces, kept to check the index against the old
+    /// derivation.
+    #[cfg(test)]
+    pub(super) self_denials_seen_all: Vec<NodeId>,
     pub(super) verdict: GovernanceVerdict,
     /// Whether the record was removed ([`Graph::remove`]): its slot stays,
     /// reached by no index, until the next compaction drops it.
@@ -278,6 +283,114 @@ thread_local! {
     /// can show the reduced one judges every record the same.
     pub(super) static WHOLE_LOSS_FRONTIERS: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
+    /// Test-only: every self-denial list read from the author index is also
+    /// derived by the parent union and compared. On by default; the scale
+    /// measurement turns it off.
+    static CROSS_CHECK_SELF_DENIALS: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(true) };
+    /// Test-only: read self-denial lists from the author index. Off, the old
+    /// parent union runs, so the measurement can take its before numbers from
+    /// the same build.
+    static SELF_DENIAL_INDEX: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(true) };
+    /// Test-only: the trim visits its frontier index instead of every stored
+    /// record. Off, the old full scan runs, so the measurement can take its
+    /// before numbers from the same build.
+    static FRONTIER_INDEX: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(true) };
+    /// Test-only: every trim's index is also collected by the old full scan
+    /// and compared. On by default; the scale measurement turns it off.
+    static CROSS_CHECK_FRONTIER_INDEX: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(true) };
+}
+
+#[cfg(test)]
+fn frontier_index() -> bool {
+    FRONTIER_INDEX.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn cross_check_frontier_index() -> bool {
+    CROSS_CHECK_FRONTIER_INDEX.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn self_denial_index() -> bool {
+    SELF_DENIAL_INDEX.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn cross_check_self_denials() -> bool {
+    CROSS_CHECK_SELF_DENIALS.with(std::cell::Cell::get)
+}
+
+/// Test-only guard that restores the self-denial cross-check on drop.
+#[cfg(test)]
+pub(crate) struct SelfDenialCrossCheckGuard(bool);
+
+#[cfg(test)]
+impl Drop for SelfDenialCrossCheckGuard {
+    fn drop(&mut self) {
+        CROSS_CHECK_SELF_DENIALS.with(|flag| flag.set(self.0));
+    }
+}
+
+/// Test-only: turns the self-denial cross-check off while the guard lives.
+#[cfg(test)]
+pub(crate) fn without_self_denial_cross_check() -> SelfDenialCrossCheckGuard {
+    CROSS_CHECK_SELF_DENIALS.with(|flag| SelfDenialCrossCheckGuard(flag.replace(false)))
+}
+
+/// Test-only guard that restores the self-denial index on drop.
+#[cfg(test)]
+pub(crate) struct SelfDenialIndexGuard(bool);
+
+#[cfg(test)]
+impl Drop for SelfDenialIndexGuard {
+    fn drop(&mut self) {
+        SELF_DENIAL_INDEX.with(|flag| flag.set(self.0));
+    }
+}
+
+/// Test-only: runs the old parent-union derivation while the guard lives, so
+/// the measurement can take its before numbers from the same build.
+#[cfg(test)]
+pub(crate) fn without_self_denial_index() -> SelfDenialIndexGuard {
+    SELF_DENIAL_INDEX.with(|flag| SelfDenialIndexGuard(flag.replace(false)))
+}
+
+/// Test-only guard that restores the frontier index on drop.
+#[cfg(test)]
+pub(crate) struct FrontierIndexGuard(bool);
+
+#[cfg(test)]
+impl Drop for FrontierIndexGuard {
+    fn drop(&mut self) {
+        FRONTIER_INDEX.with(|flag| flag.set(self.0));
+    }
+}
+
+/// Test-only: runs the old full-scan trim while the guard lives.
+#[cfg(test)]
+pub(crate) fn without_frontier_index() -> FrontierIndexGuard {
+    FRONTIER_INDEX.with(|flag| FrontierIndexGuard(flag.replace(false)))
+}
+
+/// Test-only guard that restores the frontier-index cross-check on drop.
+#[cfg(test)]
+pub(crate) struct FrontierIndexCrossCheckGuard(bool);
+
+#[cfg(test)]
+impl Drop for FrontierIndexCrossCheckGuard {
+    fn drop(&mut self) {
+        CROSS_CHECK_FRONTIER_INDEX.with(|flag| flag.set(self.0));
+    }
+}
+
+/// Test-only: turns the frontier-index cross-check off while the guard lives.
+#[cfg(test)]
+pub(crate) fn without_frontier_index_cross_check() -> FrontierIndexCrossCheckGuard {
+    CROSS_CHECK_FRONTIER_INDEX.with(|flag| FrontierIndexCrossCheckGuard(flag.replace(false)))
 }
 
 /// How many non-restored checkpoint frontiers a finished insert keeps. The
@@ -300,6 +413,17 @@ pub(super) struct Graph {
     /// [`Graph::remove`] and when it goes 60 s without a digest. Keyed by
     /// operation id, so a compaction does not matter.
     pub(super) last_digest: Mutex<Option<Box<super::checkpoint::KeptDigest>>>,
+    /// The live evaluator's state, when it is current for the whole graph:
+    /// what a checkpoint covering every present record of its scope commits
+    /// to, without a nested replay (B6/B7). `live_state_ready` is false while
+    /// a record is future-dated or deferred, a member is removed, or the
+    /// clock moves. `present_revision` counts every record that became
+    /// present or left; a live digest must add exactly the checkpoint it is
+    /// for to the revision its snapshot was taken at.
+    pub(super) live_state: Option<Arc<super::GovernanceState>>,
+    pub(super) live_state_ready: bool,
+    pub(super) live_state_revision: u64,
+    pub(super) present_revision: u64,
     /// Each scope's last measured checkpoint coverage: its covered set as one
     /// bit per record number, with its per-chain tops, counts and checkpoint
     /// list. Dropped by [`Graph::remove`] and [`Graph::compact`], whose record
@@ -308,6 +432,17 @@ pub(super) struct Graph {
     /// Every non-restored checkpoint frontier derived lazily, so a trim skips
     /// its scan while no more than [`KEPT_CHECKPOINT_FRONTIERS`] exist.
     pub(super) checkpoint_frontiers_derived: std::sync::atomic::AtomicUsize,
+    /// The nodes holding a non-restored derived frontier, so a trim visits
+    /// only them instead of every stored record (A4).
+    pub(super) checkpoint_frontier_index: Mutex<BTreeSet<NodeId>>,
+    /// Each node's last read of its derived frontier, so a trim keeps what
+    /// this batch is still reading (A5).
+    pub(super) checkpoint_frontier_uses: Mutex<BTreeMap<NodeId, u64>>,
+    pub(super) checkpoint_frontier_clock: std::sync::atomic::AtomicU64,
+    /// Nodes a trim visited (the index, or every record for the scan), for
+    /// the A4 measurement.
+    #[cfg(test)]
+    pub(super) trim_visited: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     pub(super) ancestry_walk_visits: std::sync::atomic::AtomicU64,
     /// Every judgment of a record, for tests that bound the work a batch
@@ -442,6 +577,13 @@ pub(super) struct Graph {
     /// measurements.
     #[cfg(test)]
     pub(super) digest_fresh_builds: std::sync::atomic::AtomicU64,
+    /// Every digest taken from the live state instead of a nested evaluator,
+    /// and the nanoseconds those took, for the scale measurements.
+    #[cfg(test)]
+    pub(super) live_digest_uses: std::sync::atomic::AtomicU64,
+    /// Every authoring digest replayed from scratch, for the B6 measurement.
+    #[cfg(test)]
+    pub(super) authoring_fresh_builds: std::sync::atomic::AtomicU64,
     /// Every digest that extended the kept evaluator instead of replaying,
     /// and the records those extensions inserted, for the scale measurements.
     #[cfg(test)]
@@ -469,6 +611,10 @@ pub(super) struct Graph {
         BTreeMap<(u8, AccountId, RoomOperationId, RoomScopeId), Vec<NodeId>>,
     /// Each subject's denials authored by another account (ADR 0063 F1).
     pub(super) foreign_denials: BTreeMap<AccountId, Vec<NodeId>>,
+    /// Each account to its own denials: what a record's self-denial list is
+    /// filtered from by its author, instead of carrying every author's list
+    /// (A3).
+    pub(super) self_denials_by_author: BTreeMap<AccountId, Vec<NodeId>>,
     /// Each bucket to its present records, in arrival order.
     buckets: BTreeMap<Watch, Vec<NodeId>>,
     /// Whether this graph is a checkpoint's recomputation: the checkpoints it
@@ -666,6 +812,8 @@ impl Graph {
             newest_losses: Vec::new(),
             self_leaves_seen: Vec::new(),
             self_denials_seen: Vec::new(),
+            #[cfg(test)]
+            self_denials_seen_all: Vec::new(),
             verdict: GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new())),
             removed: false,
             digest: seeded_digest.map_or_else(OnceLock::new, OnceLock::from),
@@ -694,13 +842,18 @@ impl Graph {
         if let Some(key) = self_loss {
             self.self_losses_by_key.entry(key).or_default().push(node);
         }
-        if let DecodedRoomScopedControlAction::Denial(denial) = &self.nodes[node].action
-            && denial.subject_account_id != self.nodes[node].author()
-        {
-            self.foreign_denials
-                .entry(denial.subject_account_id)
-                .or_default()
-                .push(node);
+        if let DecodedRoomScopedControlAction::Denial(denial) = &self.nodes[node].action {
+            if denial.subject_account_id != self.nodes[node].author() {
+                self.foreign_denials
+                    .entry(denial.subject_account_id)
+                    .or_default()
+                    .push(node);
+            } else {
+                self.self_denials_by_author
+                    .entry(self.nodes[node].author())
+                    .or_default()
+                    .push(node);
+            }
         }
         if let Some(link) = offered_link {
             self.offers_by_link.entry(link).or_default().push(node);
@@ -819,6 +972,7 @@ impl Graph {
     /// ([`Graph::namer_closure`]): no frontier, jump table or presence of a
     /// record staying reads it.
     pub(super) fn remove(&mut self, nodes: &[NodeId]) {
+        self.live_state_ready = false;
         let mut removed = BTreeSet::new();
         let mut operation_ids = Vec::with_capacity(nodes.len());
         for node in nodes {
@@ -868,6 +1022,14 @@ impl Graph {
             }
             _ => None,
         };
+        let self_denial = match &self.nodes[node].action {
+            DecodedRoomScopedControlAction::Denial(denial)
+                if denial.subject_account_id == self.nodes[node].author() =>
+            {
+                Some(self.nodes[node].author())
+            }
+            _ => None,
+        };
         let drop_node = |index: &mut BTreeMap<RoomOperationId, Vec<NodeId>>,
                          key: RoomOperationId,
                          node: NodeId| {
@@ -903,10 +1065,19 @@ impl Graph {
                 self.foreign_denials.remove(&subject);
             }
         }
+        if let Some(author) = self_denial
+            && let Some(nodes) = self.self_denials_by_author.get_mut(&author)
+        {
+            nodes.retain(|other| *other != node);
+            if nodes.is_empty() {
+                self.self_denials_by_author.remove(&author);
+            }
+        }
         self.by_id.remove(&operation_id);
         self.stub_reach.remove(&operation_id);
         if self.nodes[node].is_present() {
             self.count(node, false);
+            self.present_revision = self.present_revision.wrapping_add(1);
             let chain = self.nodes[node].chain;
             self.chains[chain].nodes.retain(|other| *other != node);
             for watch in self.touched(node) {
@@ -927,11 +1098,21 @@ impl Graph {
             }
         }
         self.namers.remove(&operation_id);
-        let record = &mut self.nodes[node];
-        if record.checkpoint_frontier.get().is_some() && !record.restored_checkpoint_frontier {
+        if self.nodes[node].checkpoint_frontier.get().is_some()
+            && !self.nodes[node].restored_checkpoint_frontier
+        {
             self.checkpoint_frontiers_derived
                 .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            self.checkpoint_frontier_index
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .remove(&node);
+            self.checkpoint_frontier_uses
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .remove(&node);
         }
+        let record = &mut self.nodes[node];
         record.removed = true;
         record.presence = Presence::Waiting(Vec::new());
         record.up = Vec::new();
@@ -942,6 +1123,10 @@ impl Graph {
         record.newest_losses = Vec::new();
         record.self_leaves_seen = Vec::new();
         record.self_denials_seen = Vec::new();
+        #[cfg(test)]
+        {
+            record.self_denials_seen_all = Vec::new();
+        }
         record.verdict = GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new()));
         operation_id
     }
@@ -991,6 +1176,7 @@ impl Graph {
     /// number's new one, `None` for a slot dropped: what every index outside
     /// the graph renumbers by.
     pub(super) fn compact(&mut self) -> Vec<Option<NodeId>> {
+        self.live_state_ready = false;
         self.release_kept_coverage();
         let mut map = Vec::with_capacity(self.nodes.len());
         let mut next = 0;
@@ -1017,6 +1203,8 @@ impl Graph {
             renumber(&mut record.newest_losses);
             renumber(&mut record.self_leaves_seen);
             renumber(&mut record.self_denials_seen);
+            #[cfg(test)]
+            renumber(&mut record.self_denials_seen_all);
             if let Some(frontier) = &mut record.frontier {
                 for maxima in frontier.maxima.values_mut() {
                     renumber(maxima);
@@ -1056,10 +1244,28 @@ impl Graph {
             .chain(self.closes_by_offer.values_mut())
             .chain(self.self_losses_by_key.values_mut())
             .chain(self.foreign_denials.values_mut())
+            .chain(self.self_denials_by_author.values_mut())
             .chain(self.buckets.values_mut())
         {
             renumber(nodes);
         }
+        let index: BTreeSet<NodeId> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| {
+                !record.restored_checkpoint_frontier && record.checkpoint_frontier.get().is_some()
+            })
+            .map(|(node, _)| node)
+            .collect();
+        *self
+            .checkpoint_frontier_index
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = index;
+        self.checkpoint_frontier_uses
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clear();
         map
     }
 
@@ -1265,6 +1471,7 @@ impl Graph {
             self.stub_reach.insert(operation_id, stub);
         }
         self.nodes[node].presence = Presence::Present;
+        self.present_revision = self.present_revision.wrapping_add(1);
         self.chains[chain].nodes.push(node);
         self.index_member(node);
         self.count(node, true);
@@ -1309,6 +1516,11 @@ impl Graph {
             }
         }
         self.nodes[node].newest_losses = self.derive_newest_losses(node);
+        #[cfg(test)]
+        if cross_check_self_denials() {
+            let all = self.derive_self_denials_seen_all(node);
+            self.nodes[node].self_denials_seen_all = all;
+        }
         let denials = self.derive_self_denials_seen(node);
         self.nodes[node].self_leaves_seen = denials
             .iter()
@@ -1330,25 +1542,140 @@ impl Graph {
     /// Lazily derives a checkpoint's covered frontier. Loading an old stored digest must not
     /// invoke this; the fresh digest computation or the member-count consumer asks on first need.
     pub(super) fn checkpoint_frontier(&self, node: NodeId) -> &Derived {
-        self.nodes[node].checkpoint_frontier.get_or_init(|| {
+        let frontier = self.nodes[node].checkpoint_frontier.get_or_init(|| {
             self.checkpoint_frontiers_derived
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.checkpoint_frontier_index
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .insert(node);
             self.derive_frontier(node)
-        })
+        });
+        // Only a trim can drop a frontier, and it never runs while the count
+        // is at the limit; recording uses until then would be unbounded.
+        if self
+            .checkpoint_frontiers_derived
+            .load(std::sync::atomic::Ordering::Relaxed)
+            > KEPT_CHECKPOINT_FRONTIERS
+        {
+            let clock = self
+                .checkpoint_frontier_clock
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.checkpoint_frontier_uses
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .insert(node, clock);
+        }
+        frontier
     }
 
-    /// Drops every non-restored checkpoint frontier beyond the deepest
-    /// [`KEPT_CHECKPOINT_FRONTIERS`]; readers derive a dropped one again on
-    /// demand. A restored frontier was loaded from the store and is never
-    /// dropped, and neither is the frontier of a checkpoint a scope's kept
-    /// coverage extends from: trimming it would make the next checkpoint walk
-    /// its whole past again. Called once after a batch judges, never inside a
-    /// judgment.
+    /// Drops every non-restored checkpoint frontier beyond the
+    /// [`KEPT_CHECKPOINT_FRONTIERS`] read most recently; readers derive a
+    /// dropped one again on demand. A restored frontier was loaded from the
+    /// store and is never dropped, and neither is the frontier of a checkpoint
+    /// a scope's kept coverage extends from: trimming it would make the next
+    /// checkpoint walk its whole past again. Called once after a batch judges,
+    /// never inside a judgment.
     pub(super) fn trim_checkpoint_frontiers(&mut self) {
+        #[cfg(test)]
+        if !frontier_index() {
+            return self.trim_checkpoint_frontiers_scan();
+        }
         use std::sync::atomic::Ordering::Relaxed;
         if self.checkpoint_frontiers_derived.load(Relaxed) <= KEPT_CHECKPOINT_FRONTIERS {
             return;
         }
+        let kept: BTreeSet<RoomOperationId> = self
+            .kept_coverage
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .values()
+            .map(|coverage| coverage.checkpoint)
+            .collect();
+        let mut index = self
+            .checkpoint_frontier_index
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        #[cfg(test)]
+        self.trim_visited.fetch_add(index.len() as u64, Relaxed);
+        index.retain(|node| {
+            let record = &self.nodes[*node];
+            !record.removed
+                && !record.restored_checkpoint_frontier
+                && record.checkpoint_frontier.get().is_some()
+        });
+        #[cfg(test)]
+        {
+            if cross_check_frontier_index() {
+                let scanned: BTreeSet<NodeId> = self
+                    .nodes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, record)| {
+                        !record.restored_checkpoint_frontier
+                            && record.checkpoint_frontier.get().is_some()
+                    })
+                    .map(|(node, _)| node)
+                    .collect();
+                assert_eq!(
+                    *index, scanned,
+                    "the frontier index differs from a scan of every record"
+                );
+            }
+        }
+        let pinned: BTreeSet<NodeId> = index
+            .iter()
+            .copied()
+            .filter(|node| kept.contains(&self.nodes[*node].id()))
+            .collect();
+        let limit = KEPT_CHECKPOINT_FRONTIERS.max(pinned.len());
+        let mut keep = pinned;
+        // Keep what this batch read last: a channel record's past frontier is
+        // derived by a walk, so evicting a frontier still in use repeats it
+        // (A5). The index is the only set scanned (A4).
+        let uses = self
+            .checkpoint_frontier_uses
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let mut recent: Vec<(u64, NodeId)> = index
+            .iter()
+            .copied()
+            .filter(|node| !keep.contains(node))
+            .map(|node| (uses.get(&node).copied().unwrap_or(0), node))
+            .collect();
+        recent.sort_unstable_by(|left, right| right.cmp(left));
+        for (_, node) in recent {
+            if keep.len() >= limit {
+                break;
+            }
+            keep.insert(node);
+        }
+        for node in index.iter().copied().collect::<Vec<_>>() {
+            if !keep.contains(&node) {
+                let _ = self.nodes[node].checkpoint_frontier.take();
+                index.remove(&node);
+            }
+        }
+        drop(uses);
+        drop(index);
+        self.checkpoint_frontier_uses
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clear();
+        self.checkpoint_frontiers_derived.store(keep.len(), Relaxed);
+    }
+
+    /// The full-scan trim the index replaces, for the A4 before measurement
+    /// and as the candidate-set oracle. Keeps the deepest frontiers.
+    #[cfg(test)]
+    fn trim_checkpoint_frontiers_scan(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.checkpoint_frontiers_derived.load(Relaxed) <= KEPT_CHECKPOINT_FRONTIERS {
+            return;
+        }
+        #[cfg(test)]
+        self.trim_visited
+            .fetch_add(self.nodes.len() as u64, Relaxed);
         let kept: BTreeSet<RoomOperationId> = self
             .kept_coverage
             .lock()
@@ -1385,6 +1712,23 @@ impl Graph {
             }
         }
         self.checkpoint_frontiers_derived.store(keep.len(), Relaxed);
+        let index: BTreeSet<NodeId> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| {
+                !record.restored_checkpoint_frontier && record.checkpoint_frontier.get().is_some()
+            })
+            .map(|(node, _)| node)
+            .collect();
+        *self
+            .checkpoint_frontier_index
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = index;
+        self.checkpoint_frontier_uses
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clear();
     }
 
     fn index_member(&mut self, node: NodeId) {
@@ -1930,9 +2274,77 @@ impl Graph {
     }
 
     /// Every denial of `node`'s own author in its causal past, itself
-    /// included when it is one.
+    /// included when it is one. Reads the author's own index and keeps the
+    /// denials `node` reaches, instead of carrying every author's list (A3).
     fn derive_self_denials_seen(&self, node: NodeId) -> Vec<NodeId> {
+        #[cfg(test)]
+        if !self_denial_index() {
+            return self.derive_self_denials_seen_walk(node);
+        }
+        // A stub graph keeps the parent-union answer: a stub can stand in for
+        // a chain below a denial, and the old list did not reach through it.
+        if !self.stubs.is_empty() {
+            return self.derive_self_denials_seen_walk(node);
+        }
+        let record = &self.nodes[node];
+        let author = record.author();
+        let scope = record.body().scope;
+        let mut seen: Vec<NodeId> = self
+            .self_denials_by_author
+            .get(&author)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|denial| {
+                let earlier = &self.nodes[*denial];
+                earlier.is_present()
+                    && earlier.body().scope == scope
+                    && (*denial == node
+                        || (earlier.depth < record.depth && self.reaches(node, *denial)))
+            })
+            .collect();
+        seen.sort_unstable();
+        seen.dedup();
+        #[cfg(test)]
+        if cross_check_self_denials() {
+            let mut oracle: Vec<NodeId> = self.nodes[node]
+                .self_denials_seen_all
+                .iter()
+                .copied()
+                .filter(|denial| self.nodes[*denial].author() == author)
+                .collect();
+            oracle.sort_unstable();
+            oracle.dedup();
+            assert_eq!(seen, oracle, "the self-denial index differs at {node}");
+        }
+        seen
+    }
+
+    /// The test-only parent union the author index is checked against: every
+    /// author's denials in the node's causal past, itself included.
+    #[cfg(test)]
+    fn derive_self_denials_seen_all(&self, node: NodeId) -> Vec<NodeId> {
         let author = self.nodes[node].author();
+        let mut seen: Vec<NodeId> = self
+            .walk_edges(node)
+            .flat_map(|parent| self.nodes[parent].self_denials_seen_all.iter().copied())
+            .collect();
+        if matches!(
+            self.nodes[node].action,
+            DecodedRoomScopedControlAction::Denial(ref denial)
+                if denial.subject_account_id == author
+        ) {
+            seen.push(node);
+        }
+        seen.sort_unstable();
+        seen.dedup();
+        seen
+    }
+
+    /// The parent-union derivation the index replaces: every author's
+    /// denials, before the author filter. The answer in a stub graph, whose
+    /// stubs the index's walk must not reach through.
+    fn derive_self_denials_seen_walk(&self, node: NodeId) -> Vec<NodeId> {
         let mut seen: Vec<NodeId> = self
             .walk_edges(node)
             .flat_map(|parent| self.nodes[parent].self_denials_seen.iter().copied())
@@ -1940,7 +2352,7 @@ impl Graph {
         if matches!(
             self.nodes[node].action,
             DecodedRoomScopedControlAction::Denial(ref denial)
-                if denial.subject_account_id == author
+                if denial.subject_account_id == self.nodes[node].author()
         ) {
             seen.push(node);
         }
@@ -2187,6 +2599,7 @@ impl Graph {
             + index_bytes(&self.closes_by_offer)
             + index_bytes(&self.self_losses_by_key)
             + index_bytes(&self.foreign_denials)
+            + index_bytes(&self.self_denials_by_author)
             + index_bytes(&self.buckets);
         for stub in self.stubs.values() {
             bytes += size_of::<Stub>() + stub.newest_losses.capacity() * size_of::<NodeId>();

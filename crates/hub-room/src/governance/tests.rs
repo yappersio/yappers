@@ -7317,6 +7317,7 @@ fn an_acceptance_past_the_member_cap_has_effect() {
 /// frontier memory. Every record is signed under the production-derived header,
 /// so subject clocks truncate exactly as they do in a client.
 fn measure_member_space(members: usize, channel_updates: usize, losses: usize) {
+    let _no_self_denial_cross_check = crate::governance::without_self_denial_cross_check();
     let started = std::time::Instant::now();
     let mut cast = cast();
     for index in 0..members - 2 {
@@ -10480,6 +10481,11 @@ fn the_heads_found_through_namers_are_the_pairwise_heads() {
     let fork = same_chain_fork_fixture();
     assert_subject_heads_agree(&fork);
 }
+
+mod growth_tests;
+
+#[path = "stub_order_tests.rs"]
+mod stub_order_tests;
 
 #[path = "join_link_tests.rs"]
 mod join_link_tests;

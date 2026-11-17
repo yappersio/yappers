@@ -275,7 +275,8 @@ mod graph;
 #[cfg(test)]
 pub(crate) use checkpoint::{
     without_coverage_cross_check, without_digest_cross_check, without_frontier_cross_check,
-    without_stub_cross_check, without_stub_eligibility_cross_check,
+    without_live_digest_cross_check, without_live_digest_fast_path, without_stub_cross_check,
+    without_stub_eligibility_cross_check,
 };
 
 /// Test-only: runs `run` with every loss keeping its whole frontier (see
@@ -287,6 +288,11 @@ pub(crate) fn with_whole_loss_frontiers<T>(run: impl FnOnce() -> T) -> T {
     graph::WHOLE_LOSS_FRONTIERS.with(|whole| whole.set(false));
     result
 }
+#[cfg(test)]
+pub(crate) use graph::{
+    without_frontier_index, without_frontier_index_cross_check, without_self_denial_cross_check,
+    without_self_denial_index,
+};
 mod input;
 mod member_chains;
 mod rules;
@@ -525,6 +531,7 @@ pub(crate) struct GovernanceMeasurement {
     pub(crate) loss_frontier_bases: u64,
     pub(crate) loss_frontier_full_walks: u64,
     pub(crate) trim_nanos: u64,
+    pub(crate) trim_visited: u64,
     pub(crate) checkpoint_reaches_visits: u64,
     pub(crate) digest_replays: u64,
     pub(crate) digest_replay_nanos: u64,
@@ -538,6 +545,8 @@ pub(crate) struct GovernanceMeasurement {
     pub(crate) digest_stubs_nanos: u64,
     pub(crate) digest_stub_commit_nanos: u64,
     pub(crate) digest_fresh_builds: u64,
+    pub(crate) live_digest_uses: u64,
+    pub(crate) authoring_fresh_builds: u64,
     pub(crate) digest_extensions: u64,
     pub(crate) digest_extended_records: u64,
 }
@@ -704,6 +713,7 @@ impl GovernanceEvaluator {
             loss_frontier_bases: self.graph.loss_frontier_bases.load(Relaxed),
             loss_frontier_full_walks: self.graph.loss_frontier_full_walks.load(Relaxed),
             trim_nanos: self.graph.trim_nanos.load(Relaxed),
+            trim_visited: self.graph.trim_visited.load(Relaxed),
             checkpoint_reaches_visits: self.graph.checkpoint_reaches_visits.load(Relaxed),
             digest_replays: self.graph.digest_replays.load(Relaxed),
             digest_replay_nanos: self.graph.digest_replay_nanos.load(Relaxed),
@@ -717,6 +727,8 @@ impl GovernanceEvaluator {
             digest_stubs_nanos: self.graph.digest_stubs_nanos.load(Relaxed),
             digest_stub_commit_nanos: self.graph.digest_stub_commit_nanos.load(Relaxed),
             digest_fresh_builds: self.graph.digest_fresh_builds.load(Relaxed),
+            live_digest_uses: self.graph.live_digest_uses.load(Relaxed),
+            authoring_fresh_builds: self.graph.authoring_fresh_builds.load(Relaxed),
             digest_extensions: self.graph.digest_extensions.load(Relaxed),
             digest_extended_records: self.graph.digest_extended_records.load(Relaxed),
         }
@@ -798,6 +810,16 @@ impl GovernanceEvaluator {
             .count()
     }
 
+    /// How many derived frontiers the trim's index holds, for A4.
+    #[cfg(test)]
+    pub(crate) fn checkpoint_frontier_index_len(&self) -> usize {
+        self.graph
+            .checkpoint_frontier_index
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .len()
+    }
+
     /// Whether a record's kept checkpoint frontier was restored from the
     /// store rather than derived.
     #[cfg(test)]
@@ -869,6 +891,9 @@ impl GovernanceEvaluator {
     /// documentation).
     pub fn insert(&mut self, records: Vec<GovernanceInput>) -> InsertReport {
         let mut report = InsertReport::default();
+        // Any stored record can change the state; only a snapshot taken after
+        // the batch is current again.
+        self.graph.live_state_ready = false;
         let mut added = Vec::new();
         for record in records {
             let operation_id = record.operation.unsigned.operation_id;
@@ -879,6 +904,20 @@ impl GovernanceEvaluator {
         }
         if added.is_empty() {
             return report;
+        }
+        let checkpoint_added = added.iter().any(|node| {
+            matches!(
+                self.graph.nodes[*node].action,
+                hub_core::room_scoped_control::DecodedRoomScopedControlAction::GovernanceCheckpoint(
+                    _
+                )
+            )
+        });
+        // Take the live state while the new records still wait: a checkpoint
+        // covering the graph before this batch has it for free (B7). The
+        // state is refreshed again once the batch has judged.
+        if checkpoint_added && self.tracker.is_some() {
+            let _ = self.current_state();
         }
         self.reads.resize(self.graph.nodes.len(), Vec::new());
         #[cfg(test)]
@@ -912,6 +951,9 @@ impl GovernanceEvaluator {
             started.elapsed().as_nanos() as u64,
             std::sync::atomic::Ordering::Relaxed,
         );
+        if checkpoint_added && self.tracker.is_some() {
+            let _ = self.current_state();
+        }
         self.graph.release_stale_digest_scratch(self.now_ms);
         report
     }
@@ -921,6 +963,9 @@ impl GovernanceEvaluator {
     /// that read them (see the module documentation). For records a device
     /// does not store; an id not stored here is ignored.
     pub fn remove(&mut self, records: &[RoomOperationId]) -> RemoveReport {
+        // A removal changes the state; a checkpoint re-judged here falls back
+        // to the replay until a later read rebuilds the live state.
+        self.graph.live_state_ready = false;
         let roots: Vec<NodeId> = records
             .iter()
             .filter_map(|operation_id| self.graph.get(*operation_id))
@@ -984,6 +1029,7 @@ impl GovernanceEvaluator {
     /// stored ones, and numbers every index by record again: amortized over
     /// the removals that left them, O(1) each.
     fn compact(&mut self) {
+        self.graph.live_state_ready = false;
         let map = self.graph.compact();
         let new = |node: &NodeId| map.get(*node).copied().flatten();
         let reads = std::mem::take(&mut self.reads);
@@ -1008,6 +1054,7 @@ impl GovernanceEvaluator {
     /// changed.
     pub fn set_now(&mut self, now_ms: u64) -> BTreeSet<RoomOperationId> {
         self.now_ms = now_ms;
+        self.graph.live_state_ready = false;
         let mut dirty = BTreeSet::new();
         for node in &self.future_dated {
             self.mark(&mut dirty, *node);
@@ -1181,7 +1228,15 @@ impl GovernanceEvaluator {
             .tracker
             .get_or_insert_with(|| StateTracker::new(self.room_id, &self.graph));
         tracker.apply(&self.graph, &self.cuts, self.now_ms);
-        tracker.state()
+        let state = tracker.state();
+        // A checkpoint covering every present record of its scope may take
+        // its digest from this state instead of replaying history (B6/B7).
+        // The nested evaluator judges with `now = u64::MAX`, so a future-dated
+        // or deferred record makes the live state a different judgement.
+        self.graph.live_state_ready = self.deferred.is_empty() && self.future_dated.is_empty();
+        self.graph.live_state_revision = self.graph.present_revision;
+        self.graph.live_state = Some(Arc::clone(&state));
+        state
     }
 
     /// A judging context whose reads nobody keeps.
