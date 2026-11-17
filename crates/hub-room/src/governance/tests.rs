@@ -11270,6 +11270,11 @@ mod ownership_loop_tests;
 #[path = "self_leave_tests.rs"]
 mod self_leave_tests;
 
+/// Growth fixtures for the rules lane (the 24-governance-growth-audit,
+/// G0/R1/R2): ignored measurements of one write at H, 2H and 4H.
+#[path = "growth_tests.rs"]
+mod growth_tests;
+
 /// R5-D-02: the word filter's records are ranked again only when one of them
 /// came, went or changed: a record of anything else leaves their ranking
 /// alone, and the next filter record ranks them once.

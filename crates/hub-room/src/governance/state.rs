@@ -464,6 +464,13 @@ impl GovernanceState {
         }
     }
 
+    /// Test-only: turns the rules memo cross-check off while the returned
+    /// guard lives, for the growth measurements.
+    #[cfg(test)]
+    pub fn without_rule_memo_cross_check_for_test() -> impl Drop {
+        super::rules::without_rule_memo_cross_check()
+    }
+
     #[cfg(test)]
     pub(crate) fn permission_storage_counts(&self) -> (usize, usize) {
         (

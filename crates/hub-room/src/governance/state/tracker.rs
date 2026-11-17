@@ -1688,16 +1688,13 @@ fn channel_exists(ctx: &Ctx<'_>, channel: RoomChannelId) -> bool {
 /// another's -- and its mask now. `None` once deleted.
 fn role_of(ctx: &Ctx<'_>, role_id: RoomOperationId) -> Option<ScopedSpaceRole> {
     let graph = ctx.graph();
-    let subject = SubjectId::Role(role_id);
-    let deleted = effective_of(ctx, subject)
-        .into_iter()
-        .any(|write| matches!(graph.nodes[write].action, Action::RoleDeleted(_)));
-    if deleted {
+    if ctx.role_deleted(role_id) {
         return None;
     }
-    let namer = current(ctx, subject, |action| {
-        matches!(action, Action::RoleDefined(_) | Action::RoleUpdated(_))
-    })?;
+    let namer = ctx
+        .role_maxima(role_id)
+        .into_iter()
+        .max_by_key(|node| conflict_key(ctx, *node))?;
     let (name, color, badge, hoist) = match &graph.nodes[namer].action {
         Action::RoleDefined(definition) => (
             definition.name.clone(),
