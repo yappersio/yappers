@@ -84,6 +84,9 @@ export function classifyScopedSpaceLink(value: string): ScopedSpaceLinkKind | nu
  * case. Null when `text` is no `https://yapp.contact/#` link.
  */
 export function openIntentFromShareLink(text: string): string | null {
+  // A larger input cannot be this link with a fragment this app opens; refuse
+  // it before trimming or matching the whole string.
+  if (text.length > SHARE_LINK_MAX_CODE_CHARS + 64) return null;
   const trimmed = text.trim();
   if (!SHARE_LINK_HTTPS.test(trimmed)) return null;
   const raw = shareCodeFromLink(trimmed)?.trim() ?? null;
