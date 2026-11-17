@@ -330,3 +330,91 @@ async fn a_mention_wakes_an_asleep_member_once_and_ordinary_messages_do_not() {
         .await;
     assert_eq!(records.lock().unwrap().len(), 1);
 }
+
+/// M2/M9: the waker's answer carries the revision it holds, so a stale
+/// registration re-bases above it instead of being counted as stored, and a
+/// clear at a newer revision removes the row.
+#[tokio::test]
+async fn a_stale_registration_answers_the_held_revision_and_a_newer_clear_removes_it() {
+    use hub_core::space_wake::SpaceWakeRegisteredState;
+    use hub_crypto::OsEntropy;
+
+    let owner = TestAccount::create("space-waker-stale-owner");
+    let member = TestAccount::create("space-waker-stale-member");
+    let (room_id, _channel) = room_with_members(&owner, &[&member], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_waker_spaces(BTreeSet::from([room_id]));
+    let deliver_answer = |registration: &SpaceWakeRegistration, sealed| {
+        owner.app.scoped_rooms().answer_space_wake_register(
+            owner.device(),
+            room_id,
+            member.account_id(),
+            (member.device_id(), member.device().generation()),
+            registration.revision,
+            &sealed,
+            2_000,
+        )
+    };
+
+    let mut current = registration(room_id);
+    current.revision = 2;
+    let sealed = hub_crypto::space_wake::seal_space_wake_registration(
+        owner.device().encryption_key().public_key(),
+        room_id,
+        member.device_id(),
+        owner.device_id(),
+        &current,
+        member.device(),
+        &mut OsEntropy,
+    )
+    .unwrap();
+    let stored = deliver_answer(&current, sealed);
+    assert_eq!(stored.state, SpaceWakeRegisteredState::STORED);
+    assert_eq!(stored.current, 2);
+
+    let mut stale = registration(room_id);
+    stale.revision = 1;
+    let sealed = hub_crypto::space_wake::seal_space_wake_registration(
+        owner.device().encryption_key().public_key(),
+        room_id,
+        member.device_id(),
+        owner.device_id(),
+        &stale,
+        member.device(),
+        &mut OsEntropy,
+    )
+    .unwrap();
+    let answer = deliver_answer(&stale, sealed);
+    assert_eq!(answer.state, SpaceWakeRegisteredState::STALE);
+    assert_eq!(answer.current, 2);
+
+    let mut clear = registration(room_id);
+    clear.revision = 3;
+    clear.stores = BoundedVec::new(Vec::new()).unwrap();
+    clear.channels = BoundedVec::new(Vec::new()).unwrap();
+    clear.not_after_ms = 0;
+    let sealed = hub_crypto::space_wake::seal_space_wake_registration(
+        owner.device().encryption_key().public_key(),
+        room_id,
+        member.device_id(),
+        owner.device_id(),
+        &clear,
+        member.device(),
+        &mut OsEntropy,
+    )
+    .unwrap();
+    assert_eq!(
+        deliver_answer(&clear, sealed).state,
+        SpaceWakeRegisteredState::STORED
+    );
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .space_wake_registration(room_id, member.account_id(), member.device_id())
+            .unwrap(),
+        None
+    );
+}
