@@ -238,8 +238,37 @@ pub(crate) fn clear_all_delivered(app: &AppHandle) {
             tracing::warn!("delivered notification cleanup could not be queued");
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        // The plugin shows through NSUserNotificationCenter on this platform: its centre
+        // owns this app's delivered notices and can remove them all.
+        if app
+            .run_on_main_thread(clear_macos_delivered_notifications)
+            .is_err()
+        {
+            tracing::warn!("delivered notification cleanup could not be queued");
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // `tauri-plugin-notification` shows through notify-rust, which only closes a
+        // notification through the id/handle its `show` returned; the plugin drops that
+        // handle, and the freedesktop notification API has no "clear this app's
+        // notifications" call. Nothing can be cleared here without taking over the show
+        // path with a direct notify-rust dependency.
+        let _ = app;
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     let _ = app;
+}
+
+/// Removes every delivered notification this app put in Notification Center.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+fn clear_macos_delivered_notifications() {
+    use objc2_foundation::NSUserNotificationCenter;
+
+    NSUserNotificationCenter::defaultUserNotificationCenter().removeAllDeliveredNotifications();
 }
 
 /// `text` cut at [`MAX_TEXT_CHARS`] characters.
