@@ -32,7 +32,7 @@ import type { HubMenuEntry } from "../../shared/ui/primitive/HubMenu";
 import { presenceSettingsStore, usePresenceSettings } from "../../features/settings/presenceSettingsStore";
 import type { PresenceSettings } from "../../bridge/scopedPresenceBridge";
 import { identityPresence, identityPresenceMenu } from "./identityPresence";
-import { buildSettingsRoute, productLocationState, productRoutePaths } from "../router/routeDescriptors";
+import { buildSettingsRoute, productLocationState } from "../router/routeDescriptors";
 import { copyIdentityFriendCode } from "./identityFriendCodeActions";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
@@ -187,7 +187,7 @@ export function IdentityStrip({ accountId, profile, online }: IdentityStripProps
       id: "manage-accounts",
       label: accountText.menu.manage,
       icon: <Settings size={15} aria-hidden="true" />,
-      onSelect: () => navigate(`${productRoutePaths.settings}/accounts`, {
+      onSelect: () => navigate(buildSettingsRoute("accounts"), {
         state: productLocationState(accountId),
       }),
     },

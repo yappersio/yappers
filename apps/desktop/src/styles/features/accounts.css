@@ -48,6 +48,13 @@
   align-items: center;
 }
 
+.hub-scope-settings-accounts.hub-part-meta {
+  display: grid;
+  min-width: 0;
+  gap: var(--hub-space-0-5);
+  color: var(--hub-text-tertiary);
+}
+
 .hub-scope-settings-accounts.hub-part-name {
   display: grid;
   min-width: 0;
