@@ -102,7 +102,7 @@ fn linear_history(
     let mut updates = 0_usize;
     while story.story.history().len() < records {
         story.parents = Some(vec![last]);
-        last = if story.story.history().len() % 256 == 0 {
+        last = if story.story.history().len().is_multiple_of(256) {
             let mut heads = vec![last];
             heads.extend(previous);
             let _ = story.evaluator.current_state();
@@ -117,8 +117,8 @@ fn linear_history(
             checkpoint
         } else if updates < role_updates {
             updates += 1;
-            if updates % 4 == 0 {
-                story.everyone(if updates % 8 == 0 {
+            if updates.is_multiple_of(4) {
+                story.everyone(if updates.is_multiple_of(8) {
                     member_bits()
                 } else {
                     member_bits().union(RoomPermissions::PIN_MESSAGES)
@@ -140,7 +140,7 @@ fn linear_history(
                     .unwrap(),
                 )
             }
-        } else if story.story.history().len() % 64 == 0 {
+        } else if story.story.history().len().is_multiple_of(64) {
             let action = RoomJoinLinkCreatedAction {
                 version: WireVersion::new(),
                 link_key: Ed25519PublicKey::from_bytes(story.story.builder.nonce()),
