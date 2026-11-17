@@ -199,12 +199,19 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
       tag.allSatisfy({ $0.isHexDigit && !$0.isUppercase }) else { return nil }
     return tag
   }
-  /// A routed wake for an inactive account: never opens or unlocks it.
+  /// A routed wake for an inactive account: never opens or unlocks it. Only the local
+  /// label is shown; an unnamed slot gets generic text.
   private func routedNotice(_ label: String, call: Bool, completion: @escaping () -> Void) {
     let content = UNMutableNotificationContent()
-    content.title = call
-      ? String(format: NSLocalizedString("WAKE_CALL", comment: ""), label)
-      : String(format: NSLocalizedString("WAKE_ACTIVITY", comment: ""), label)
+    if call {
+      content.title = label.isEmpty
+        ? NSLocalizedString("WAKE_GENERIC_CALL", comment: "")
+        : String(format: NSLocalizedString("WAKE_CALL", comment: ""), label)
+    } else {
+      content.title = label.isEmpty
+        ? NSLocalizedString("WAKE_MESSAGE", comment: "")
+        : String(format: NSLocalizedString("WAKE_ACTIVITY", comment: ""), label)
+    }
     content.body = ""
     UNUserNotificationCenter.current().add(
       UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)) { _ in completion() }
@@ -232,9 +239,9 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
     send(wake, seconds: 25) { [weak self] value in
       guard let self else { return }
       guard self.calls[uuid] != nil else { return }
-      if let label = value["label"] as? String, !label.isEmpty {
+      if value["routed"] as? Bool == true {
         self.end(uuid, reason: .remoteEnded)
-        self.routedNotice(label, call: true) {}
+        self.routedNotice(value["label"] as? String ?? "", call: true) {}
         return
       }
       guard self.enabled, let call = value["incomingCall"] as? [String: Any], let id = call["callId"] as? String,
@@ -256,8 +263,8 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
       var wake: [String: Any] = ["kind": "wake", "class": 1]
       if let tag = self.routeTag(notification.request.content.userInfo) { wake["tag"] = tag }
       DispatchQueue.main.async { self.send(wake, seconds: 10) { [weak self] value in
-        if let label = value["label"] as? String, !label.isEmpty {
-          self?.routedNotice(label, call: false) {}
+        if value["routed"] as? Bool == true {
+          self?.routedNotice(value["label"] as? String ?? "", call: false) {}
         }
       } }
     } else if let delegate = previousNotifications,

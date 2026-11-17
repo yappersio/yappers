@@ -184,6 +184,7 @@ pub unsafe extern "C" fn hub_ios_push_event(payload: *const c_char, id: u64) {
                         crate::account_host::WakeRoute::Routed(label) => Some(serde_json::json!({
                             "incomingCall": null,
                             "timedOut": true,
+                            "routed": true,
                             "label": label
                         })),
                         crate::account_host::WakeRoute::Dropped => {

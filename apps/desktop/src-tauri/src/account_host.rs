@@ -1141,7 +1141,7 @@ impl AccountHost {
                 .accounts()
                 .iter()
                 .find(|entry| entry.push_route == tag)
-                .map(|entry| (entry.slot.clone(), entry.shown_label().to_owned()));
+                .map(|entry| (entry.slot.clone(), entry.label.clone()));
             let Some((slot, label)) = target else {
                 return WakeRoute::Dropped;
             };
@@ -1818,6 +1818,9 @@ impl AccountHost {
     }
 }
 
+/// Prefixes a native routed answer with a byte labels cannot contain.
+pub(crate) const ROUTED_WAKE_PREFIX: char = '\u{1}';
+
 /// Where a tagged wake belongs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum WakeRoute {
@@ -1832,14 +1835,15 @@ pub(crate) enum WakeRoute {
 }
 
 impl WakeRoute {
-    /// The native bridge's answer: null means handled; a string is a notice
-    /// label, and an empty string is the ordinary cold notice.
+    /// The native bridge's answer: null means handled; an empty string is the ordinary cold
+    /// notice; anything else is a routed notice, prefixed so an unnamed slot's empty label
+    /// stays distinct from the cold notice.
     #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
     pub(crate) fn native_answer(&self) -> Option<String> {
         match self {
             Self::Handled | Self::Dropped => None,
             Self::ColdNotice => Some(String::new()),
-            Self::Routed(label) => Some(label.clone()),
+            Self::Routed(label) => Some(format!("{ROUTED_WAKE_PREFIX}{label}")),
         }
     }
 }
@@ -2361,10 +2365,11 @@ mod tests {
     #[test]
     fn a_routed_wake_marks_the_inactive_slot_without_touching_it() {
         let (_root, host, _a, b) = two_slots();
+        host.rename(&b, "Bea").unwrap();
         let route = host.entry_for_test(&b).unwrap().push_route;
         let before = directory_listing(&host.slot_dir(&b).unwrap());
         let routed = host.route_wake_for_test(Some(&route));
-        let label = host.entry_for_test(&b).unwrap().shown_label().to_owned();
+        let label = host.entry_for_test(&b).unwrap().label.clone();
         assert_eq!(routed, WakeRoute::Routed(label));
         assert!(host.entry_for_test(&b).unwrap().push_waiting);
         assert_eq!(directory_listing(&host.slot_dir(&b).unwrap()), before);
@@ -2372,6 +2377,33 @@ mod tests {
             host.route_wake_for_test(Some(&"ff".repeat(8))),
             WakeRoute::Dropped
         );
+    }
+
+    /// Finding 14: a display name stays out of the route file and the routed notice; an
+    /// unnamed slot answers an empty label, which native code shows as generic text.
+    #[test]
+    fn a_display_name_never_reaches_the_native_route_list_or_a_routed_notice() {
+        let (root, host, _a, b) = two_slots();
+        host.record_for_test(&b, Some(&"22".repeat(32)), Some("Bea Display"), None);
+        host.rename(&b, "").unwrap();
+        let route = host.entry_for_test(&b).unwrap().push_route;
+        let file = std::fs::read_to_string(root.path().join("push-routes.json")).unwrap();
+        assert!(!file.contains("Bea Display"));
+        assert!(file.contains("\"label\":\"\""));
+        assert_eq!(
+            host.route_wake_for_test(Some(&route)),
+            WakeRoute::Routed(String::new())
+        );
+        assert_eq!(
+            WakeRoute::Routed(String::new()).native_answer(),
+            Some(ROUTED_WAKE_PREFIX.to_string())
+        );
+        assert_eq!(
+            WakeRoute::Routed("Bea".to_owned()).native_answer(),
+            Some(format!("{ROUTED_WAKE_PREFIX}Bea"))
+        );
+        assert_eq!(WakeRoute::ColdNotice.native_answer(), Some(String::new()));
+        assert_eq!(WakeRoute::Handled.native_answer(), None);
     }
 
     /// H4.3: the route reaches a registration and the native route file, and the

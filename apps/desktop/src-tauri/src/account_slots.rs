@@ -504,7 +504,9 @@ impl AccountSlots {
             .map(|entry| PushRouteEntry {
                 route: entry.push_route.clone(),
                 slot: entry.slot.clone(),
-                label: entry.shown_label().to_owned(),
+                // Native notices may appear on a locked screen: the local label only, never
+                // the account's display name.
+                label: entry.label.clone(),
                 notify: entry.push_enabled,
             })
             .collect()
@@ -519,18 +521,6 @@ impl AccountSlots {
 
     fn write(&self) -> Result<(), AccountSlotsError> {
         write_registry(&self.root, &self.registry)
-    }
-}
-
-impl AccountEntry {
-    /// The name the switcher and a routed notice show.
-    #[must_use]
-    pub fn shown_label(&self) -> &str {
-        if self.label.is_empty() {
-            self.display_name.as_deref().unwrap_or("")
-        } else {
-            &self.label
-        }
     }
 }
 
@@ -1423,9 +1413,14 @@ mod tests {
         slots
             .record_open(&id, Some(&"11".repeat(32)), Some("Ada"), Some("store_busy"))
             .unwrap();
-        assert_eq!(slots.entry(&id).unwrap().shown_label(), "Home");
+        assert_eq!(slots.push_routes()[0].label, "Home");
         slots.rename(&id, "").unwrap();
-        assert_eq!(slots.entry(&id).unwrap().shown_label(), "Ada");
+        // The display name stays in the registry; the native route list is local-label only.
+        assert_eq!(slots.push_routes()[0].label, "");
+        assert_eq!(
+            slots.entry(&id).unwrap().display_name.as_deref(),
+            Some("Ada")
+        );
         assert!(matches!(
             slots.record_open(&id, Some("xyz"), None, None),
             Err(AccountSlotsError::Registry(RegistryError::AccountId))
