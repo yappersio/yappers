@@ -677,13 +677,28 @@ fn handle_event(
         }
         Some(protocol::EVENT_READY) => {
             let info = value.get("info").cloned().unwrap_or(Value::Null);
-            match protocol::api_verdict(info.get("apiVersion").and_then(Value::as_u64)) {
+            let reported = match info.get("apiVersion") {
+                None => Ok(None),
+                Some(value) => value.as_u64().map(Some).ok_or_else(|| {
+                    format!(
+                        "bot command API version {value} is not a number; rebuild the bot from a compatible commit"
+                    )
+                }),
+            };
+            let verdict = reported.and_then(protocol::api_verdict);
+            match verdict {
                 Ok(version) => {
                     slot.api_version.store(version, Ordering::Release);
                     if slot.generation.load(Ordering::Acquire) == generation {
                         slot.fatal_starts.store(0, Ordering::Release);
                         slot.status.send_replace(Status::Online);
                     }
+                    let _ = events.send(FleetEvent::Ready {
+                        device: slot.id.clone(),
+                        generation,
+                        at: now_ms(),
+                        info,
+                    });
                 }
                 Err(error) => {
                     slot.api_refused.store(true, Ordering::Release);
@@ -695,12 +710,6 @@ fn handle_event(
                     });
                 }
             }
-            let _ = events.send(FleetEvent::Ready {
-                device: slot.id.clone(),
-                generation,
-                at: now_ms(),
-                info,
-            });
         }
         Some(protocol::EVENT_FATAL) => {
             slot.fatal_starts.fetch_add(1, Ordering::AcqRel);

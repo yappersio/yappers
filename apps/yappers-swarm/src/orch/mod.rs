@@ -910,7 +910,17 @@ async fn run(args: SwarmArgs) -> ExitCode {
             poll_ms: 15_000,
             relay_only: std::collections::BTreeSet::new(),
         };
-        return cross_version::run(&run_dir, &config, launch, which).await;
+        let code = cross_version::run(&run_dir, &config, launch, which).await;
+        if let Some(service) = local_mailbox {
+            let _ = tokio::time::timeout(Duration::from_secs(10), service.shutdown()).await;
+        }
+        if let Some(relay) = &local_pkarr {
+            println!(
+                "pkarr: the local relay held {} records",
+                relay.record_count()
+            );
+        }
+        return code;
     }
     let (events_sender, events) = tokio::sync::mpsc::unbounded_channel();
     let devices = plan

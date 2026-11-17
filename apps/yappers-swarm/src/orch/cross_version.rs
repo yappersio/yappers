@@ -699,6 +699,17 @@ async fn scenario_b_body(
     );
     check_handshake(exec, recorder, &[owner, new, peer]);
 
+    for friend in [&new_id, &peer_id] {
+        recorder.result(
+            owner,
+            "the owner lists the invited member as an accepted friend",
+            poll(exec, owner, "contacts", json!({}), PROPAGATE, |value| {
+                has_contact(value, friend, "accepted")
+            })
+            .await,
+        );
+    }
+
     exec.spaces_setup().await;
     let space_id = exec
         .space_id("xv-b-space")
@@ -975,15 +986,18 @@ async fn scenario_c_body(exec: &Arc<Exec>, recorder: &mut Recorder) -> Result<()
     let new_generation = new_info["deviceGeneration"]
         .as_u64()
         .ok_or("paired device generation missing")?;
-    let old_info = call(exec, old, "info", json!({})).await?;
-    if !old_info["devices"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|entry| entry["deviceId"].as_str() == Some(new_id.as_str()))
-    {
-        return Err("the paired device is not in the account's device list".to_owned());
-    }
+    recorder.result(
+        old,
+        "the old side lists the paired device",
+        poll(exec, old, "info", json!({}), PROPAGATE, |value| {
+            value["devices"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|entry| entry["deviceId"].as_str() == Some(new_id.as_str()))
+        })
+        .await,
+    );
     for device in [old, new] {
         recorder.result(
             device,
@@ -1295,5 +1309,46 @@ fn write_report(root: &Path, report: &Report) {
             "yappers-swarm: {}: {error}",
             root.join("report.md").display()
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{plan_a, plan_b, plan_c, trim_main_plan};
+    use crate::config::Config;
+
+    #[test]
+    fn the_scenarios_use_the_devices_the_bot_map_names() {
+        let a = plan_a(7);
+        assert_eq!(
+            a.devices.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
+            ["xv-a-old-d1", "xv-a-new-d1"]
+        );
+        assert_eq!(a.friendships.len(), 1);
+        let b = plan_b(7);
+        assert_eq!(
+            b.devices.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
+            ["xv-b-old-d1", "xv-b-new-d1", "xv-b-old2-d1"]
+        );
+        assert_eq!(b.friendships.len(), 2);
+        assert_eq!(b.spaces.len(), 1);
+        assert_eq!(b.spaces[0].members.len(), 2);
+        let c = plan_c(7);
+        assert_eq!(c.accounts.len(), 1);
+        assert_eq!(c.accounts[0].devices.len(), 2);
+        assert_eq!(c.devices.len(), 2);
+    }
+
+    #[test]
+    fn the_main_plan_is_empty_in_cross_version_mode() {
+        let mut config = Config::smoke();
+        trim_main_plan(&mut config);
+        let plan = crate::orch::plan::generate(&config);
+        assert!(plan.persons.is_empty());
+        assert!(plan.accounts.is_empty());
+        assert!(plan.devices.is_empty());
+        assert!(plan.spaces.is_empty());
+        assert!(plan.dms.is_empty());
+        assert!(plan.space_msgs.is_empty());
     }
 }
