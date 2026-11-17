@@ -74,6 +74,16 @@ describe("appearance storage", () => {
     expect(device.getItem(LOOK_SEED_KEY)).toBeNull();
   });
 
+  it("deletes a stale seed when the account already has a look", () => {
+    const device = new MemoryStorage();
+    device.setItem(LOOK_SEED_KEY, JSON.stringify(relay));
+    withDeviceStorage(device);
+    const storage = new MemoryStorage();
+    writeAppearance(DEFAULT_APPEARANCE, storage);
+    expect(readAppearanceWithState(storage).document).toEqual(DEFAULT_APPEARANCE);
+    expect(device.getItem(LOOK_SEED_KEY)).toBeNull();
+  });
+
   it("replaces an invalid or oversized document with the defaults and writes them back", () => {
     for (const stored of ["{not json", JSON.stringify({ ...relay, extra: true }), `${" ".repeat(2_050)}{}`]) {
       const storage = new MemoryStorage();

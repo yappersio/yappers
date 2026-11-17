@@ -61,6 +61,8 @@ export function writeLookSeed(document: AppearanceDocument): void {
 }
 
 export function readAppearanceWithState(storage: Storage | null = accountStorage): AppearanceRead {
+  // A look handed to an account that is being added lives for one boot only.
+  const seeded = takeLookSeed();
   if (storage === null) return { document: DEFAULT_APPEARANCE, fresh: true };
   let serialized: string | null;
   try {
@@ -69,7 +71,6 @@ export function readAppearanceWithState(storage: Storage | null = accountStorage
     return { document: DEFAULT_APPEARANCE, fresh: true };
   }
   if (serialized === null) {
-    const seeded = takeLookSeed();
     if (seeded !== null) {
       writeAppearance(seeded, storage);
       return { document: seeded, fresh: false };
