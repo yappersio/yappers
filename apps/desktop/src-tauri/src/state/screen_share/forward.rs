@@ -31,16 +31,17 @@ pub(crate) const MAX_FRAMES_IN_FLIGHT: u64 = 24;
 /// Where a share's messages go: `false` once the webview takes no more.
 pub(crate) type SharerSink = Arc<dyn Fn(SharerEventDto) -> bool + Send + Sync>;
 
-/// A message to a watch's viewer: an event as JSON, or a frame as bytes
-/// (`frame.rs`).
+/// A message to one subscription's viewer: an event as JSON, or a frame's
+/// header and payload for the next batch (`frame.rs`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ViewerMessage {
     Event(ViewerEventDto),
-    Frame(Vec<u8>),
+    Frame(FrameHeader, Vec<u8>),
 }
 
-/// Where a watch's messages go: `false` once the webview takes no more.
-pub(crate) type ViewerSink = Arc<dyn Fn(ViewerMessage) -> bool + Send + Sync>;
+/// Where a subscription's messages go, with its host-made number: `false`
+/// once the webview takes no more.
+pub(crate) type ViewerSink = Arc<dyn Fn(u32, ViewerMessage) -> bool + Send + Sync>;
 
 /// Why a forwarder stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,8 +76,8 @@ pub(super) async fn forward_sharer_events(
 }
 
 /// The webview's running count of the frames of one watch it received.
-#[derive(Debug)]
-pub(super) struct FrameAcks {
+#[derive(Clone, Debug)]
+pub(crate) struct FrameAcks {
     received: watch::Sender<u64>,
 }
 
@@ -118,6 +119,7 @@ const CAMERA_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5
 /// wait: a camera's frames stop waiting after [`CAMERA_ACK_TIMEOUT`], a
 /// screen's wait has no limit (rule 13).
 pub(super) async fn forward_viewer_events(
+    subscription: u32,
     mut events: mpsc::Receiver<ViewerEvent>,
     sink: &ViewerSink,
     mut acked: watch::Receiver<u64>,
@@ -139,11 +141,14 @@ pub(super) async fn forward_viewer_events(
         let message = match event {
             ViewerEvent::Info(info) => {
                 generation = Some(info.generation);
-                ViewerMessage::Event(ViewerEventDto::info(info, track))
+                ViewerMessage::Event(ViewerEventDto::info(info))
             }
             ViewerEvent::Notice(notice) => ViewerMessage::Event(ViewerEventDto::notice(notice)),
             ViewerEvent::Ended(end) => {
-                let delivered = sink(ViewerMessage::Event(ViewerEventDto::ended(end)));
+                let delivered = sink(
+                    subscription,
+                    ViewerMessage::Event(ViewerEventDto::ended(end)),
+                );
                 return if delivered {
                     ForwardEnd::Ended
                 } else {
@@ -171,7 +176,7 @@ pub(super) async fn forward_viewer_events(
                     () = cancel.notified() => return ForwardEnd::Cancelled,
                     stalled = stalled => if stalled {
                         let ended = ViewerEventDto::ended(WatchEnd::Unavailable);
-                        sink(ViewerMessage::Event(ended));
+                        sink(subscription, ViewerMessage::Event(ended));
                         return ForwardEnd::Stalled;
                     },
                 }
@@ -187,12 +192,12 @@ pub(super) async fn forward_viewer_events(
                         sequence: frame.sequence,
                         timestamp_us: frame.capture_timestamp_us,
                         capture_unix_us: frame.capture_unix_us,
-                    }
-                    .message(&frame.payload),
+                    },
+                    frame.payload,
                 )
             }
         };
-        if !sink(message) {
+        if !sink(subscription, message) {
             return ForwardEnd::SinkClosed;
         }
     }
@@ -245,29 +250,32 @@ pub(super) mod tests {
         })
     }
 
+    /// What a recording sink kept: each message and its subscription.
+    pub(in crate::state::screen_share) type Seen = Arc<Mutex<Vec<(u32, ViewerMessage)>>>;
+
     /// A sink that keeps what it is given, and takes `room` messages before it
     /// says the webview is gone.
-    pub(in crate::state::screen_share) fn recording_sink(
-        room: usize,
-    ) -> (ViewerSink, Arc<Mutex<Vec<ViewerMessage>>>) {
+    pub(in crate::state::screen_share) fn recording_sink(room: usize) -> (ViewerSink, Seen) {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&seen);
-        let sink: ViewerSink = Arc::new(move |message| {
+        let sink: ViewerSink = Arc::new(move |subscription, message| {
             let mut seen = kept.lock().unwrap();
             if seen.len() >= room {
                 return false;
             }
-            seen.push(message);
+            seen.push((subscription, message));
             true
         });
         (sink, seen)
     }
 
-    pub(in crate::state::screen_share) fn frames_seen(seen: &Mutex<Vec<ViewerMessage>>) -> usize {
+    pub(in crate::state::screen_share) fn frames_seen(
+        seen: &Mutex<Vec<(u32, ViewerMessage)>>,
+    ) -> usize {
         seen.lock()
             .unwrap()
             .iter()
-            .filter(|message| matches!(message, ViewerMessage::Frame(_)))
+            .filter(|(_, message)| matches!(message, ViewerMessage::Frame(..)))
             .count()
     }
 
@@ -282,18 +290,25 @@ pub(super) mod tests {
         });
         events
             .send(SharerEvent::Targets(EncoderTargets {
+                encoding: 0,
                 bitrate_bps: 2_500_000,
                 fps: 30,
                 resolution: ShareResolution::P1080,
             }))
             .await
             .unwrap();
-        events.send(SharerEvent::KeyframeWanted).await.unwrap();
+        events
+            .send(SharerEvent::KeyframeWanted { encoding: 0 })
+            .await
+            .unwrap();
         events
             .send(SharerEvent::Ended(ShareEnd::AppLocked))
             .await
             .unwrap();
-        events.send(SharerEvent::KeyframeWanted).await.unwrap();
+        events
+            .send(SharerEvent::KeyframeWanted { encoding: 0 })
+            .await
+            .unwrap();
 
         assert_eq!(
             forward_sharer_events(receiver, &sink).await,
@@ -302,7 +317,7 @@ pub(super) mod tests {
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 3, "nothing after the end");
         assert!(matches!(seen[0], SharerEventDto::Targets { .. }));
-        assert_eq!(seen[1], SharerEventDto::KeyframeWanted);
+        assert_eq!(seen[1], SharerEventDto::KeyframeWanted { encoding: 0 });
         assert!(matches!(seen[2], SharerEventDto::Ended { .. }));
     }
 
@@ -318,7 +333,10 @@ pub(super) mod tests {
 
         let (events, receiver) = mpsc::channel(8);
         let gone: SharerSink = Arc::new(|_| false);
-        events.send(SharerEvent::KeyframeWanted).await.unwrap();
+        events
+            .send(SharerEvent::KeyframeWanted { encoding: 0 })
+            .await
+            .unwrap();
         assert_eq!(
             forward_sharer_events(receiver, &gone).await,
             ForwardEnd::SinkClosed
@@ -348,6 +366,7 @@ pub(super) mod tests {
         events.send(frame(9, false)).await.unwrap();
 
         let end = forward_viewer_events(
+            0,
             receiver,
             &sink,
             acked,
@@ -360,12 +379,11 @@ pub(super) mod tests {
         assert_eq!(seen.len(), 5, "nothing after the end");
         assert!(matches!(
             seen[0],
-            ViewerMessage::Event(ViewerEventDto::Info { .. })
+            (0, ViewerMessage::Event(ViewerEventDto::Info { .. }))
         ));
-        let ViewerMessage::Frame(first) = &seen[1] else {
+        let (_, ViewerMessage::Frame(header, payload)) = &seen[1] else {
             panic!("a frame comes second");
         };
-        let (header, payload) = FrameHeader::parse(first).unwrap();
         assert!(header.keyframe);
         assert_eq!(
             header.generation,
@@ -377,15 +395,21 @@ pub(super) mod tests {
         assert_eq!(payload, &[7, 7, 7, 7]);
         assert_eq!(
             seen[2],
-            ViewerMessage::Event(ViewerEventDto::notice(ViewerNotice::CatchingUp))
+            (
+                0,
+                ViewerMessage::Event(ViewerEventDto::notice(ViewerNotice::CatchingUp))
+            )
         );
-        let ViewerMessage::Frame(second) = &seen[3] else {
+        let (_, ViewerMessage::Frame(second, _)) = &seen[3] else {
             panic!("the next frame follows");
         };
-        assert!(!FrameHeader::parse(second).unwrap().0.keyframe);
+        assert!(!second.keyframe);
         assert_eq!(
             seen[4],
-            ViewerMessage::Event(ViewerEventDto::ended(WatchEnd::StreamEnded))
+            (
+                0,
+                ViewerMessage::Event(ViewerEventDto::ended(WatchEnd::StreamEnded))
+            )
         );
     }
 
@@ -401,6 +425,7 @@ pub(super) mod tests {
         drop(events);
 
         let end = forward_viewer_events(
+            0,
             receiver,
             &sink,
             acked,
@@ -427,6 +452,7 @@ pub(super) mod tests {
                 sender.send(event).await.unwrap();
             }
             let end = forward_viewer_events(
+                0,
                 receiver,
                 &sink,
                 acked,
@@ -453,6 +479,7 @@ pub(super) mod tests {
             let cancel = Arc::clone(&cancel);
             async move {
                 forward_viewer_events(
+                    0,
                     receiver,
                     &sink,
                     acked,
@@ -509,6 +536,7 @@ pub(super) mod tests {
             let cancel = Arc::clone(&cancel);
             async move {
                 forward_viewer_events(
+                    0,
                     receiver,
                     &sink,
                     acked,
@@ -552,6 +580,7 @@ pub(super) mod tests {
         let end = timeout(
             Duration::from_secs(2),
             forward_viewer_events(
+                0,
                 receiver,
                 &sink,
                 acked,
@@ -564,9 +593,10 @@ pub(super) mod tests {
         assert_eq!(end, ForwardEnd::Ended);
         assert_eq!(
             seen.lock().unwrap().last(),
-            Some(&ViewerMessage::Event(ViewerEventDto::ended(
-                WatchEnd::Stopped
-            )))
+            Some(&(
+                0,
+                ViewerMessage::Event(ViewerEventDto::ended(WatchEnd::Stopped))
+            ))
         );
     }
 
@@ -584,6 +614,7 @@ pub(super) mod tests {
             let cancel = Arc::clone(&cancel);
             async move {
                 forward_viewer_events(
+                    0,
                     receiver,
                     &sink,
                     acked,
@@ -622,6 +653,7 @@ pub(super) mod tests {
         }
         let task = tokio::spawn(async move {
             forward_viewer_events(
+                0,
                 receiver,
                 &sink,
                 acked,
@@ -634,9 +666,10 @@ pub(super) mod tests {
         assert_eq!(frames_seen(&seen), MAX_FRAMES_IN_FLIGHT as usize);
         assert_eq!(
             seen.lock().unwrap().last(),
-            Some(&ViewerMessage::Event(ViewerEventDto::ended(
-                WatchEnd::Unavailable
-            )))
+            Some(&(
+                0,
+                ViewerMessage::Event(ViewerEventDto::ended(WatchEnd::Unavailable))
+            ))
         );
         assert!(events.is_closed());
     }

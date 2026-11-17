@@ -50,10 +50,11 @@ use tauri::{
 use crate::account_host::Active;
 use crate::commands::{CommandError, json_body_bytes};
 use crate::state::{
-    CaptureGate, CodecDto, EncoderReportInput, MediaErrorInput, PushOutcomeDto,
-    ScreenShareSettingsResponse, ScreenShareStartedResponse, ScreenShareStateResponse,
-    ScreenShareStreamersResponse, ShareSettingsInput, SharerEventDto, SharerSink, StreamPeerDto,
-    TrackDto, ViewerMessage, ViewerSink,
+    CaptureGate, CodecDto, DecoderQueueInput, EncoderReportInput, MediaErrorInput, MediaStatsInput,
+    PushOutcomeDto, ScreenShareSettingsResponse, ScreenShareStartedResponse,
+    ScreenShareStateResponse, ScreenShareStreamersResponse, ScreenShareSubscribedResponse,
+    ShareSettingsInput, SharerEventDto, SharerSink, StreamPeerDto, SubscriptionStatusDto, TrackDto,
+    WatchWantInput,
 };
 
 pub(crate) const SCREEN_SHARE_CHANGED_EVENT: &str = "screen-share-changed";
@@ -180,81 +181,100 @@ pub async fn screen_share_stop(track: TrackDto, state: Active) -> Result<(), Com
     state.screen_share_stop(track).await.map_err(Into::into)
 }
 
-/// Watches a stream. `frames` carries the watch from here on: JSON events
-/// (the stream's info, notices, the end) and binary frames, in order.
+/// The page opens its one frames channel: every subscription's events and
+/// frames ride it, as `{ subscription, event }` JSON and raw batches.
 #[tauri::command]
-pub async fn screen_share_watch(
+pub async fn screen_share_open_frames(frames: Channel<InvokeResponseBody>, state: Active) {
+    let sink = Arc::new(move |body: InvokeResponseBody| frames.send(body).is_ok());
+    state.screen_share_open_frames(sink).await;
+}
+
+/// Subscribes to `sharer`'s `track`; `want` is the encoding and limits the
+/// stage asks for. The answer carries the host-made subscription number.
+#[tauri::command]
+pub async fn screen_share_subscribe(
     sharer: StreamPeerDto,
+    track: TrackDto,
+    want: WatchWantInput,
     decoders: Vec<CodecDto>,
-    camera: bool,
-    frames: Channel<InvokeResponseBody>,
+    h264_level: u8,
     state: Active,
-) -> Result<(), CommandError> {
-    let channel = frames.id();
-    let sink: ViewerSink = Arc::new(move |message| {
-        let body = match message {
-            ViewerMessage::Frame(bytes) => InvokeResponseBody::Raw(bytes),
-            ViewerMessage::Event(event) => match serde_json::to_string(&event) {
-                Ok(json) => InvokeResponseBody::Json(json),
-                // An event that does not serialize is lost, not the watch.
-                Err(_) => return true,
-            },
-        };
-        frames.send(body).is_ok()
-    });
+) -> Result<ScreenShareSubscribedResponse, CommandError> {
     state
-        .screen_share_watch(sharer, &decoders, channel, sink, camera)
+        .screen_share_subscribe(sharer, track, want, &decoders, h264_level)
         .await
         .map_err(Into::into)
 }
 
 #[tauri::command]
-pub async fn screen_share_watch_video(
-    video: bool,
-    channel: u32,
+pub async fn screen_share_set_subscription(
+    subscription: u32,
+    want: WatchWantInput,
     state: Active,
 ) -> Result<(), CommandError> {
     state
-        .screen_share_watch_video(channel, video)
+        .screen_share_set_subscription(subscription, want)
         .await
         .map_err(Into::into)
 }
 
 #[tauri::command]
 pub async fn screen_share_request_keyframe(
-    channel: u32,
+    subscription: u32,
     state: Active,
 ) -> Result<(), CommandError> {
     state
-        .screen_share_request_keyframe(channel)
+        .screen_share_request_keyframe(subscription)
         .await
         .map_err(Into::into)
 }
 
-/// Answers at once on the main thread.
 #[tauri::command]
-pub fn screen_share_report_decoder(frames: u16, channel: u32, state: Active) {
-    state.screen_share_report_decoder(channel, frames);
-}
-
-/// The webview received `received` frames of the watch on `channel` in all:
-/// `channel` is the `id` of the JS `Channel` the watch was opened with.
-#[tauri::command]
-pub fn screen_share_ack_frames(channel: u32, received: u64, state: Active) {
-    state.screen_share_ack_frames(channel, received);
-}
-
-#[tauri::command]
-pub async fn screen_share_unwatch(channel: u32, state: Active) -> Result<(), CommandError> {
+pub async fn screen_share_subscription_status(
+    subscription: u32,
+    state: Active,
+) -> Result<SubscriptionStatusDto, CommandError> {
     state
-        .screen_share_unwatch(channel)
+        .screen_share_subscription_status(subscription)
+        .await
+        .map_err(Into::into)
+}
+
+/// Acknowledges every batch up to `batch`; `queues` carries each
+/// subscription's decoder numbers.
+#[tauri::command]
+pub fn screen_share_ack_frames(batch: u32, queues: Vec<DecoderQueueInput>, state: Active) {
+    state.screen_share_ack_frames(batch, &queues);
+}
+
+#[tauri::command]
+pub async fn screen_share_unsubscribe(
+    subscription: u32,
+    state: Active,
+) -> Result<(), CommandError> {
+    state
+        .screen_share_unsubscribe(subscription)
         .await
         .map_err(Into::into)
 }
 
 #[tauri::command]
-pub async fn screen_share_stop_watches(state: Active) -> Result<(), CommandError> {
-    state.screen_share_stop_watches().await.map_err(Into::into)
+pub async fn screen_share_unsubscribe_all(state: Active) -> Result<(), CommandError> {
+    state
+        .screen_share_unsubscribe_all()
+        .await
+        .map_err(Into::into)
+}
+
+/// Writes one 10 s lifecycle line of numbers and closed words.
+#[tauri::command]
+pub fn screen_share_report_stats(
+    stats: MediaStatsInput,
+    _state: Active,
+) -> Result<(), CommandError> {
+    stats.validate()?;
+    stats.log();
+    Ok(())
 }
 
 /// Starts the task that turns screen share changes into the desktop's

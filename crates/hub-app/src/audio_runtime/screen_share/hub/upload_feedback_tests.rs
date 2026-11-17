@@ -200,8 +200,15 @@ fn stream_info() -> StreamInfo {
 }
 fn watch(hub: &mut ShareHub, root: &Arc<ControlsOnly>) -> mpsc::Receiver<ViewerEvent> {
     let (events, receiver) = mpsc::channel(32);
-    hub.start_watch(1, root.peer.peer, TRACK, VideoDecoders::H264_ANNEXB, events)
-        .expect("watch");
+    hub.start_watch(
+        1,
+        root.peer.peer,
+        TRACK,
+        VideoDecoders::H264_ANNEXB,
+        WatchAsk::MAIN,
+        events,
+    )
+    .expect("watch");
     hub.focus_on((root.peer.peer, TRACK), |hub| {
         hub.viewer_info(TRACK, stream_info());
         Ok(())
@@ -588,7 +595,14 @@ async fn stream_permission_refuses_modified_sharer_and_revocation_ends_viewer_an
     assert!(hub.announced.is_empty());
     let (events, _) = mpsc::channel(8);
     assert!(matches!(
-        hub.start_watch(1, root.peer.peer, TRACK, VideoDecoders::H264_ANNEXB, events),
+        hub.start_watch(
+            1,
+            root.peer.peer,
+            TRACK,
+            VideoDecoders::H264_ANNEXB,
+            WatchAsk::MAIN,
+            events
+        ),
         Err(ScreenShareError::SharerUnreachable)
     ));
     hub.handle_input(HubInput::StreamPermissions(BTreeSet::from([root
@@ -652,8 +666,15 @@ async fn stream_permission_refuses_modified_sharer_and_revocation_ends_viewer_an
     };
     let (events, _) = mpsc::channel(8);
     assert!(
-        hub.start_watch(1, root.peer.peer, TRACK, VideoDecoders::H264_ANNEXB, events)
-            .is_ok()
+        hub.start_watch(
+            1,
+            root.peer.peer,
+            TRACK,
+            VideoDecoders::H264_ANNEXB,
+            WatchAsk::MAIN,
+            events
+        )
+        .is_ok()
     );
 }
 
@@ -699,6 +720,7 @@ async fn steady_frames_do_not_rebuild_the_call_metadata() {
         root.peer.peer,
         hub_core::video_media::TrackKind::CAMERA,
         VideoDecoders::H264_ANNEXB,
+        WatchAsk::MAIN,
         sender,
     )
     .unwrap();
@@ -756,7 +778,11 @@ async fn steady_frames_do_not_rebuild_the_call_metadata() {
         std::iter::from_fn(|| events.try_recv().ok())
             .any(|event| matches!(event, ViewerEvent::Frame(frame) if frame.sequence == 0))
     );
-    hub.handle_input(HubInput::DecoderQueue(0, 3));
+    hub.handle_input(HubInput::DecoderQueue {
+        id: 0,
+        queued: 3,
+        decoded: 0,
+    });
     let (reply, _status) = oneshot::channel();
     hub.handle_input(HubInput::Command(HubCommand::WatchStatus { id: 0, reply }));
     assert!(
@@ -788,6 +814,7 @@ async fn camera_intent_ignores_a_parent_before_info_and_refuses_a_relay_parent_w
         root.peer.peer,
         camera,
         VideoDecoders::H264_ANNEXB,
+        WatchAsk::MAIN,
         events,
     )
     .unwrap();
@@ -950,6 +977,7 @@ async fn an_undecodable_watched_encoding_moves_the_watch_to_one_it_decodes() {
         root.peer.peer,
         camera,
         VideoDecoders::H264_ANNEXB,
+        WatchAsk::MAIN,
         events,
     )
     .unwrap();
@@ -1001,6 +1029,52 @@ async fn an_undecodable_watched_encoding_moves_the_watch_to_one_it_decodes() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_watched_encoding_the_new_info_does_not_name_moves_the_watch_to_one_it_decodes() {
+    let mut hub = hub();
+    let root = ControlsOnly::new(2);
+    hub.link_up(2, root.clone(), false);
+    let camera = hub_core::video_media::TrackKind::CAMERA;
+    let (events, mut received) = mpsc::channel(8);
+    hub.start_watch(
+        1,
+        root.peer.peer,
+        camera,
+        VideoDecoders::H264_ANNEXB,
+        WatchAsk {
+            encoding: Some(1),
+            ..WatchAsk::MAIN
+        },
+        events,
+    )
+    .unwrap();
+    let info = stream_info();
+    hub.handle_stream_control(2, info_control(camera, info));
+    settle().await;
+
+    let subscribe = root
+        .received
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find_map(|control| match control {
+            StreamControl::Subscribe { request, .. } => Some(request.clone()),
+            _ => None,
+        })
+        .expect("the viewer asks again");
+    assert_eq!(subscribe.encoding, Some(0));
+    let viewer = hub
+        .subscriptions
+        .get(&(root.peer.peer, camera))
+        .expect("the watch lives");
+    assert_eq!((viewer.encoding, viewer.wish), (0, 0));
+    assert!(
+        !matches!(received.try_recv(), Ok(ViewerEvent::Ended(_))),
+        "a named encoding keeps the watch alive"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn refused_camera_watch_tells_the_sharer_it_stopped() {
     let mut hub = hub();
     let root = ControlsOnly::new(2);
@@ -1016,6 +1090,7 @@ async fn refused_camera_watch_tells_the_sharer_it_stopped() {
         root.peer.peer,
         hub_core::video_media::TrackKind::CAMERA,
         VideoDecoders::H264_ANNEXB,
+        WatchAsk::MAIN,
         events,
     )
     .unwrap();
@@ -1290,7 +1365,7 @@ async fn a_joining_viewer_of_a_large_audience_waits_for_the_next_keyframe() {
     }
     while let Ok(event) = wanted.try_recv() {
         assert!(
-            !matches!(event, SharerEvent::KeyframeWanted),
+            !matches!(event, SharerEvent::KeyframeWanted { .. }),
             "a large audience is not asked for a keyframe per joiner"
         );
     }
@@ -1305,7 +1380,7 @@ async fn a_joining_viewer_of_a_large_audience_waits_for_the_next_keyframe() {
     small.sharer_watch(peer.peer.peer, TrackKind::CAMERA, watching);
     let mut asked = false;
     while let Ok(event) = wanted.try_recv() {
-        asked |= matches!(event, SharerEvent::KeyframeWanted);
+        asked |= matches!(event, SharerEvent::KeyframeWanted { .. });
     }
     assert!(
         asked,

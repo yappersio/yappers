@@ -1,9 +1,8 @@
 use std::time::Duration;
 
-use hub_app::ViewerEvent;
 use hub_core::wire::AudioCodecProfile;
 use serde_json::json;
-use tokio::{sync::mpsc, time::timeout};
+use tokio::time::timeout;
 
 use super::frame::encode_frame_batch;
 use super::*;
@@ -97,19 +96,29 @@ fn stream_volume_of(settings: &ScreenShareSettingsResponse) -> serde_json::Value
     serde_json::to_value(settings).unwrap()["streamVolume"].clone()
 }
 
-fn hold_watch(state: &DesktopState, channel: u32) -> (watch::Receiver<u64>, Arc<Notify>) {
-    let (acks, view) = FrameAcks::new();
+fn hold_subscription(
+    state: &DesktopState,
+    subscription: u32,
+) -> (Arc<Mutex<Vec<u32>>>, Arc<Notify>) {
+    let ended = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&ended);
+    let sink: ViewerSink = Arc::new(move |subscription, message| {
+        if matches!(message, ViewerMessage::Event(ViewerEventDto::Ended { .. })) {
+            lock(&kept).push(subscription);
+        }
+        true
+    });
     let cancel = Arc::new(Notify::new());
     lock(&state.screen_share.watch).insert(
-        channel,
+        subscription,
         WatchSlot {
-            id: u64::from(channel),
-            sink: Arc::new(|_| true),
-            acks,
+            id: u64::from(subscription),
+            sink,
             cancel: Arc::clone(&cancel),
+            ask: hub_app::WatchAsk::MAIN,
         },
     );
-    (view, cancel)
+    (ended, cancel)
 }
 
 #[test]
@@ -424,11 +433,21 @@ async fn without_a_call_commands_are_refused_as_not_in_a_call_or_not_watching() 
         kind_of(state.screen_share_stop(TrackDto::Screen).await),
         ScreenShareErrorKind::NotInCall
     );
-    let viewer_sink: ViewerSink = Arc::new(|_| true);
+    state.screen_share_open_frames(Arc::new(|_| true)).await;
     assert_eq!(
         kind_of(
             state
-                .screen_share_watch(peer(), &[CodecDto::H264Annexb], 3, viewer_sink, false)
+                .screen_share_subscribe(
+                    peer(),
+                    TrackDto::Screen,
+                    WatchWantInput {
+                        encoding: Some(0),
+                        max_temporal: 0,
+                        max_height: 0,
+                    },
+                    &[CodecDto::H264Annexb],
+                    0,
+                )
                 .await
         ),
         ScreenShareErrorKind::NotInCall
@@ -442,7 +461,18 @@ async fn without_a_call_commands_are_refused_as_not_in_a_call_or_not_watching() 
         "no share is held"
     );
     assert_eq!(
-        kind_of(state.screen_share_watch_video(7, false).await),
+        kind_of(
+            state
+                .screen_share_set_subscription(
+                    7,
+                    WatchWantInput {
+                        encoding: None,
+                        max_temporal: 0,
+                        max_height: 0,
+                    },
+                )
+                .await
+        ),
         ScreenShareErrorKind::NotWatching
     );
     assert_eq!(
@@ -450,7 +480,7 @@ async fn without_a_call_commands_are_refused_as_not_in_a_call_or_not_watching() 
         ScreenShareErrorKind::NotWatching
     );
     assert_eq!(
-        kind_of(state.screen_share_unwatch(7).await),
+        kind_of(state.screen_share_unsubscribe(7).await),
         ScreenShareErrorKind::NotWatching
     );
     assert_eq!(state.screen_share_lock_stop().await, LockStopped::default());
@@ -473,10 +503,20 @@ async fn a_locked_app_starts_neither_a_share_nor_a_watch_nor_a_capture() {
             .screen_share_start(TrackDto::Screen, settings_input(), sink)
             .await,
     );
-    let viewer_sink: ViewerSink = Arc::new(|_| true);
+    state.screen_share_open_frames(Arc::new(|_| true)).await;
     assert_app_locked(
         state
-            .screen_share_watch(peer(), &[CodecDto::H264Annexb], 3, viewer_sink, false)
+            .screen_share_subscribe(
+                peer(),
+                TrackDto::Screen,
+                WatchWantInput {
+                    encoding: Some(0),
+                    max_temporal: 0,
+                    max_height: 0,
+                },
+                &[CodecDto::H264Annexb],
+                0,
+            )
             .await,
     );
     assert_app_locked(state.screen_share_arm_capture());
@@ -539,10 +579,19 @@ async fn a_start_or_watch_with_a_malformed_request_is_refused_before_hub_app_hea
 
     let bad_peer: StreamPeerDto =
         serde_json::from_value(json!({ "accountId": "xyz", "deviceId": "cd".repeat(32) })).unwrap();
-    let viewer_sink: ViewerSink = Arc::new(|_| true);
     assert!(matches!(
         state
-            .screen_share_watch(bad_peer, &[CodecDto::Vp8], 1, viewer_sink, false)
+            .screen_share_subscribe(
+                bad_peer,
+                TrackDto::Screen,
+                WatchWantInput {
+                    encoding: Some(0),
+                    max_temporal: 0,
+                    max_height: 0,
+                },
+                &[CodecDto::Vp8],
+                0,
+            )
             .await,
         Err(DesktopStateError::InvalidAccountId)
     ));
@@ -715,7 +764,7 @@ fn a_share_and_a_watch_are_emptied_only_by_their_own_number() {
     );
     assert!(lock(&state.screen_share.publish).is_empty());
 
-    let _held = hold_watch(&state, 7);
+    let (_ended, _cancel) = hold_subscription(&state, 7);
     assert!(
         !state.screen_share.finish_watch(8, 8),
         "a replaced watch's end"
@@ -724,34 +773,14 @@ fn a_share_and_a_watch_are_emptied_only_by_their_own_number() {
     assert!(lock(&state.screen_share.watch).is_empty());
 }
 
-#[test]
-fn the_webviews_frame_count_reaches_the_watch_it_names_only() {
-    let (_directory, state) = open_state();
-    let (view, _cancel) = hold_watch(&state, 7);
-    let (other, _other_cancel) = hold_watch(&state, 8);
-    state.screen_share_ack_frames(7, 10);
-    assert_eq!(*view.borrow(), 10);
-    state.screen_share_ack_frames(8, 99);
-    assert_eq!(*other.borrow(), 99);
-    state.screen_share_ack_frames(7, 3);
-    assert_eq!(*view.borrow(), 10);
-    state.screen_share_ack_frames(7, 11);
-    assert_eq!(*view.borrow(), 11);
-    assert_eq!(*other.borrow(), 99);
-
-    assert!(state.screen_share.finish_watch(7, 7));
-    state.screen_share_ack_frames(7, 50);
-    assert_eq!(*view.borrow(), 11, "a watch that is over hears nothing");
-}
-
 #[tokio::test]
-async fn stopping_a_watch_empties_its_slot_and_stops_its_forwarder() {
+async fn unsubscribing_empties_its_slot_and_stops_its_forwarder() {
     let (_directory, state) = open_state();
-    let (_view, cancel) = hold_watch(&state, 7);
+    let (_ended, cancel) = hold_subscription(&state, 7);
     // This device watches nothing in hub-app, so it says so; the slot is gone
     // all the same and the forwarder was told to stop.
     assert_eq!(
-        kind_of(state.screen_share_unwatch(7).await),
+        kind_of(state.screen_share_unsubscribe(7).await),
         ScreenShareErrorKind::NotInCall
     );
     assert!(lock(&state.screen_share.watch).is_empty());
@@ -785,7 +814,7 @@ fn the_state_of_an_idle_device_is_empty() {
     let (_directory, state) = open_state();
     assert_eq!(
         serde_json::to_value(state.screen_share_state()).unwrap(),
-        json!({ "live": null, "watching": null, "streams": [] })
+        json!({ "live": [], "watching": [], "streams": [] })
     );
 }
 
@@ -808,130 +837,116 @@ fn arming_the_capture_lets_one_capture_through() {
 }
 
 #[tokio::test]
-async fn camera_slots_isolate_stale_completion_and_lock_cancellation() {
+async fn a_lock_ends_every_subscription_of_every_track() {
     let (_directory, state) = open_state();
-    let (_first, cancel_first) = hold_watch(&state, 7);
-    let (_second, cancel_second) = hold_watch(&state, 8);
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let kept = Arc::clone(&seen);
-    let screen = Arc::clone(&state.screen_share);
-    lock(&state.screen_share.watch).get_mut(&7).unwrap().sink = Arc::new(move |event| {
-        assert!(lock(&screen.watch).is_empty());
-        lock(&kept).push(event);
-        true
-    });
-    assert!(!state.screen_share.finish_watch(7, 6));
-    assert_eq!(state.screen_share.watch_id(7).unwrap(), 7);
+    let (ended, cancel_screen) = hold_subscription(&state, 7);
+    let (ended_camera, cancel_camera) = hold_subscription(&state, 8);
+    lock(&state.screen_share.watch).get_mut(&7).unwrap().ask = hub_app::WatchAsk::MAIN;
     state.screen_share_lock_stop().await;
     assert!(lock(&state.screen_share.watch).is_empty());
-    assert_eq!(
-        *lock(&seen),
-        [ViewerMessage::Event(ViewerEventDto::ended(
-            WatchEnd::AppLocked
-        ),)]
-    );
-    for cancel in [cancel_first, cancel_second] {
+    assert_eq!(*lock(&ended), [7]);
+    assert_eq!(*lock(&ended_camera), [8]);
+    for cancel in [cancel_screen, cancel_camera] {
         timeout(Duration::from_secs(1), cancel.notified())
             .await
             .unwrap();
     }
 }
 
-fn accepted_watch(id: u64, _camera: bool) -> (WatchSession, mpsc::Sender<ViewerEvent>) {
-    let (events, receiver) = mpsc::channel(64);
-    let info = forward::tests::info(7);
-    events.try_send(ViewerEvent::Info(info)).unwrap();
-    let sharer = hub_app::StreamPeer {
-        account_id: hub_core::ids::AccountId::from_bytes([id as u8; 32]),
-        device_id: hub_core::ids::DeviceId::from_bytes([id as u8; 32]),
-    };
-    (
-        WatchSession {
-            id,
-            sharer,
-            events: receiver,
-        },
-        events,
-    )
-}
-
-async fn send_frames(events: &mpsc::Sender<ViewerEvent>, count: u64) {
-    for sequence in 0..count {
-        events
-            .send(forward::tests::frame(sequence, sequence == 0))
-            .await
-            .unwrap();
-    }
-}
-
-async fn frames_reach(seen: &Mutex<Vec<ViewerMessage>>, count: usize) {
-    timeout(Duration::from_secs(1), async {
-        while forward::tests::frames_seen(seen) < count {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-}
-
 #[tokio::test]
-async fn stale_completions_and_retired_cancellation_preserve_newer_frames_and_acks() {
-    use forward::MAX_FRAMES_IN_FLIGHT;
-    // An ended screen/camera can publish late; a retired forwarder can still be cancelling.
-    for (old_camera, retired) in [(false, false), (true, false), (false, true)] {
-        let (_directory, state) = open_state();
-        let (old, old_events) = accepted_watch(1, old_camera);
-        let (new, new_events) = accepted_watch(2, false);
-        let (sink, seen) = forward::tests::recording_sink(100);
-        let old_cancel;
-        if retired {
-            state
-                .attach_watch(old, 11, Arc::new(|_| true), false)
-                .unwrap();
-            old_cancel = Arc::clone(&lock(&state.screen_share.watch)[&11].cancel);
-            state.screen_share.finish_watch(11, 1);
-            state.attach_watch(new, 22, sink, false).unwrap();
-            old_cancel.notify_one();
-        } else {
-            old_events
-                .try_send(ViewerEvent::Ended(WatchEnd::Stopped))
-                .unwrap();
-            state.attach_watch(new, 22, sink, false).unwrap();
-            state
-                .attach_watch(old, 11, Arc::new(|_| true), false)
-                .unwrap();
-            old_cancel = Arc::clone(&lock(&state.screen_share.watch)[&11].cancel);
-        }
-        timeout(Duration::from_secs(1), old_events.closed())
-            .await
-            .unwrap();
-        assert_eq!(state.screen_share.watch_id(22).unwrap(), 2);
-        assert!(!new_events.is_closed());
-        for result in [
-            state.screen_share_watch_video(11, false).await,
-            state.screen_share_request_keyframe(11).await,
-            state.screen_share_unwatch(11).await,
-        ] {
-            assert_eq!(kind_of(result), ScreenShareErrorKind::NotWatching);
-        }
-        assert!(
-            timeout(Duration::from_millis(10), old_cancel.notified())
-                .await
-                .is_err()
-        );
-        send_frames(&new_events, MAX_FRAMES_IN_FLIGHT + 2).await;
-        frames_reach(&seen, MAX_FRAMES_IN_FLIGHT as usize).await;
-        state.screen_share_ack_frames(11, 99);
-        state.screen_share_ack_frames(22, MAX_FRAMES_IN_FLIGHT);
-        frames_reach(&seen, MAX_FRAMES_IN_FLIGHT as usize + 2).await;
-        new_events
-            .try_send(ViewerEvent::Ended(WatchEnd::Stopped))
-            .unwrap();
-        timeout(Duration::from_secs(1), new_events.closed())
-            .await
-            .unwrap();
-        assert!(lock(&state.screen_share.watch).is_empty());
+async fn opening_the_frames_channel_again_ends_the_old_subscriptions() {
+    let (_directory, state) = open_state();
+    let (_ended, cancel) = hold_subscription(&state, 3);
+    state.screen_share_open_frames(Arc::new(|_| true)).await;
+    assert!(lock(&state.screen_share.watch).is_empty());
+    timeout(Duration::from_secs(1), cancel.notified())
+        .await
+        .expect("the old subscription's forwarder was told to stop");
+    assert!(
+        lock(&state.screen_share.frames).is_some(),
+        "the new channel is open"
+    );
+}
+
+#[test]
+fn a_want_outside_its_bounds_is_refused() {
+    let want = |encoding: Option<u8>, max_temporal: u8, max_height: u16| {
+        serde_json::from_value::<WatchWantInput>(json!({
+            "encoding": encoding, "maxTemporal": max_temporal, "maxHeight": max_height
+        }))
+        .unwrap()
+    };
+    assert!(want(Some(0), 0, 720).into_hub(0).is_ok());
+    assert!(want(None, 2, 4_096).into_hub(0).is_ok());
+    for bad in [
+        want(Some(2), 0, 720),
+        want(Some(0), 3, 720),
+        want(Some(0), 0, 4_097),
+    ] {
+        assert!(matches!(
+            bad.into_hub(0),
+            Err(DesktopStateError::ScreenShare(
+                ScreenShareErrorKind::InvalidSettings
+            ))
+        ));
     }
+    assert!(
+        serde_json::from_value::<WatchWantInput>(json!({
+            "encoding": 0, "maxTemporal": 0, "maxHeight": 0, "extra": 1
+        }))
+        .is_err(),
+        "a want has exactly its keys"
+    );
+}
+
+#[test]
+fn a_stats_line_is_numbers_and_closed_words_only() {
+    let stats = |key: &str, value: serde_json::Value| {
+        let mut json = json!({
+            "track": "screen", "encoding": 0, "captureFps": 30, "encodeFps": 30,
+            "encodeMs": 8, "bitrateBps": 2_500_000, "keyframes": 12, "droppedFrames": 3,
+            "receivedFps": 30, "decodedFps": 30, "delayMs": 120, "frozenMs": 0,
+            "frozenCount": 0, "path": "direct"
+        });
+        json[key] = value;
+        serde_json::from_value::<MediaStatsInput>(json).unwrap()
+    };
+    stats("track", json!("screen")).validate().unwrap();
+    stats("track", json!("camera")).validate().unwrap();
+    for (key, value) in [
+        ("encoding", json!(2)),
+        ("captureFps", json!(241)),
+        ("encodeFps", json!(241)),
+        ("encodeMs", json!(60_001)),
+        ("bitrateBps", json!(100_000_001)),
+        ("keyframes", json!(1_000_001)),
+        ("droppedFrames", json!(1_000_001)),
+        ("receivedFps", json!(241)),
+        ("decodedFps", json!(241)),
+        ("delayMs", json!(3_600_001)),
+        ("frozenMs", json!(3_600_001)),
+    ] {
+        assert!(matches!(
+            stats(key, value).validate(),
+            Err(DesktopStateError::ScreenShare(
+                ScreenShareErrorKind::InvalidStats
+            ))
+        ));
+    }
+    let mut bad_path = json!({
+        "track": "screen", "encoding": null, "captureFps": 0, "encodeFps": 0, "encodeMs": 0,
+        "bitrateBps": 0, "keyframes": 0, "droppedFrames": 0, "receivedFps": 0, "decodedFps": 0,
+        "delayMs": 0, "frozenMs": 0, "frozenCount": 0, "path": "somewhere"
+    });
+    assert!(serde_json::from_value::<MediaStatsInput>(bad_path.take()).is_err());
+    let mut with_text = json!({
+        "track": "screen", "encoding": null, "captureFps": 0, "encodeFps": 0, "encodeMs": 0,
+        "bitrateBps": 0, "keyframes": 0, "droppedFrames": 0, "receivedFps": 0, "decodedFps": 0,
+        "delayMs": 0, "frozenMs": 0, "frozenCount": 0, "path": null, "note": "hello"
+    });
+    assert!(serde_json::from_value::<MediaStatsInput>(with_text.clone()).is_err());
+    with_text.as_object_mut().unwrap().remove("note");
+    assert!(serde_json::from_value::<MediaStatsInput>(with_text).is_ok());
 }
 
 /// An app lock never keeps showing the user's screen: the webview's share

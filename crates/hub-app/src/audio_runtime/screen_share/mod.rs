@@ -100,7 +100,7 @@ pub(crate) use carrier::{
     CarrierPeer, DirectCarrier, StreamCarrier, StreamInbox, VoiceLinkCarrier,
 };
 use hub::{HubCommand, HubHandle, HubInput};
-pub use rate::{ShareFrameRate, ShareQuality, ShareResolution};
+pub use rate::{CameraEncoding, ShareFrameRate, ShareQuality, ShareResolution, camera_encodings};
 
 use crate::HubApp;
 
@@ -182,6 +182,8 @@ pub enum PushOutcome {
 /// What the encoder aims for (see the module doc).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EncoderTargets {
+    /// The encoding these targets are for: `0` main, `1` a camera's low one.
+    pub encoding: u8,
     pub bitrate_bps: u32,
     pub fps: u8,
     /// The size preset to encode at, the quality's own or one below it.
@@ -215,8 +217,10 @@ pub enum ShareEnd {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SharerEvent {
     Targets(EncoderTargets),
-    /// Encode the next frame as a keyframe.
-    KeyframeWanted,
+    /// Encode the next frame of `encoding` as a keyframe.
+    KeyframeWanted {
+        encoding: u8,
+    },
     Notice(SharerNotice),
     /// Everyone who watches now, relayed viewers included.
     Viewers(Vec<StreamPeer>),
@@ -290,6 +294,31 @@ pub enum ViewerEvent {
 pub struct ShareSession {
     pub generation: u64,
     pub events: mpsc::Receiver<SharerEvent>,
+}
+
+/// What a viewer asks of one subscription: at the start and when its stage
+/// changes. The wish is kept apart from what the publisher serves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WatchAsk {
+    /// `Some(0)` main, `Some(1)` a camera's low encoding; `None` keeps the
+    /// place and sends no video.
+    pub encoding: Option<u8>,
+    /// How many temporal layers the viewer decodes.
+    pub max_temporal: u8,
+    /// The pixel height of the viewer's tile, a hint for the publisher.
+    pub max_height: u16,
+    /// The highest H.264 `level_idc` the viewer decodes; 0 means no limit.
+    pub h264_level: u8,
+}
+
+impl WatchAsk {
+    /// The main encoding, no temporal limit, no size or level hint.
+    pub const MAIN: Self = Self {
+        encoding: Some(0),
+        max_temporal: 0,
+        max_height: 0,
+        h264_level: 0,
+    };
 }
 
 /// A stream this device watches.
@@ -768,6 +797,7 @@ impl ScreenShareRuntime {
         sharer: StreamPeer,
         track: TrackKind,
         decoders: VideoDecoders,
+        ask: WatchAsk,
     ) -> Result<WatchSession, ScreenShareError> {
         static NEXT_WATCH: AtomicU64 = AtomicU64::new(1);
         let id = NEXT_WATCH.fetch_add(1, Ordering::Relaxed);
@@ -777,6 +807,7 @@ impl ScreenShareRuntime {
             sharer,
             track,
             decoders,
+            ask,
             events,
             reply,
         })
@@ -788,8 +819,8 @@ impl ScreenShareRuntime {
         })
     }
 
-    async fn set_watch_video(&self, id: u64, video: bool) -> Result<(), ScreenShareError> {
-        self.ask(|reply| HubCommand::WatchVideo { id, video, reply })
+    async fn set_watch_ask(&self, id: u64, ask: WatchAsk) -> Result<(), ScreenShareError> {
+        self.ask(|reply| HubCommand::WatchAsk { id, ask, reply })
             .await
     }
 
@@ -798,10 +829,14 @@ impl ScreenShareRuntime {
             .await
     }
 
-    fn report_decoder_queue(&self, id: u64, frames: u16) {
+    fn report_decoder_queue(&self, id: u64, queued: u16, decoded: u16) {
         let current = lock(&self.current);
         if let Some(hub) = current.as_ref() {
-            hub.input(HubInput::DecoderQueue(id, frames));
+            hub.input(HubInput::DecoderQueue {
+                id,
+                queued,
+                decoded,
+            });
         }
     }
 
@@ -911,15 +946,15 @@ impl ScreenShareUseCases {
         sharer: StreamPeer,
         track: TrackKind,
         decoders: VideoDecoders,
+        ask: WatchAsk,
     ) -> Result<WatchSession, ScreenShareError> {
-        self.runtime().watch(sharer, track, decoders).await
+        self.runtime().watch(sharer, track, decoders, ask).await
     }
 
-    /// Pauses (`false`) or resumes the video of the stream this device
-    /// watches: its stage is hidden or shown again. Resuming starts at a
-    /// keyframe.
-    pub async fn set_watch_video(&self, id: u64, video: bool) -> Result<(), ScreenShareError> {
-        self.runtime().set_watch_video(id, video).await
+    /// Asks another encoding, temporal limit or size of the subscription
+    /// `id`; `encoding: None` pauses its video. Resuming starts at a keyframe.
+    pub async fn set_watch_ask(&self, id: u64, ask: WatchAsk) -> Result<(), ScreenShareError> {
+        self.runtime().set_watch_ask(id, ask).await
     }
 
     /// The decoder needs a keyframe.
@@ -927,9 +962,10 @@ impl ScreenShareUseCases {
         self.runtime().request_keyframe(id).await
     }
 
-    /// How many frames wait in the decoder now, for the viewer's reports.
-    pub fn report_decoder_queue(&self, id: u64, frames: u16) {
-        self.runtime().report_decoder_queue(id, frames);
+    /// How many frames wait in the decoder now, and how many it decoded in
+    /// the interval, for the viewer's reports.
+    pub fn report_decoder_queue(&self, id: u64, queued: u16, decoded: u16) {
+        self.runtime().report_decoder_queue(id, queued, decoded);
     }
 
     /// Stops watching.

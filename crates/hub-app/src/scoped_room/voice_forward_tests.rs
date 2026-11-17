@@ -42,8 +42,8 @@ use crate::{
     AudioCaptureFrame, EncodedVideoFrame, HubApp, InitialVaultProtector, LiveAudioMediaHandle,
     PushOutcome, RelaySettings, ScopedRoomError, ScopedVoiceCallFull, ScopedVoiceLinkState,
     ShareEnd, ShareFrameRate, ShareQuality, ShareResolution, ShareSettings, SharerEvent,
-    StreamPeer, StreamSettings, VideoDecoders, ViewerEvent, ViewerFrame, WatchEnd, WatchSession,
-    live_audio_media_channel,
+    StreamPeer, StreamSettings, VideoDecoders, ViewerEvent, ViewerFrame, WatchAsk, WatchEnd,
+    WatchSession, live_audio_media_channel,
 };
 
 use super::{
@@ -436,7 +436,7 @@ fn encode(
         loop {
             tokio::select! {
                 event = events.recv() => match event {
-                    Some(SharerEvent::KeyframeWanted) => keyframe = true,
+                    Some(SharerEvent::KeyframeWanted { .. }) => keyframe = true,
                     Some(SharerEvent::Ended(end)) => return Some(end),
                     Some(_) => {}
                     None => return None,
@@ -891,6 +891,7 @@ async fn a_listener_watches_another_listeners_share_over_a_share_only_link() {
             sharer.stream_peer(),
             TrackKind::SCREEN,
             VideoDecoders::H264_ANNEXB,
+            WatchAsk::MAIN,
         )
         .await
         .expect("the viewer watches");

@@ -115,23 +115,29 @@ impl FrameHeader {
     }
 
     /// The message that carries `payload` behind this header.
+    #[cfg(test)]
     pub(crate) fn message(&self, payload: &[u8]) -> Vec<u8> {
         let mut message = Vec::with_capacity(FRAME_HEADER_BYTES + payload.len());
-        message.push(FRAME_HEADER_VERSION);
-        message.push(if self.keyframe { FLAG_KEYFRAME } else { 0 });
-        // A video codec's code is 2 or 3 (checked by `parse`, and by the share
-        // for every frame it hands out).
-        message.push(u8::try_from(self.codec.code()).unwrap_or(0));
-        message.push(self.track.code());
-        message.push(self.encoding);
-        message.push(self.temporal);
-        message.extend_from_slice(&[0, 0]);
-        message.extend_from_slice(&self.generation.to_le_bytes());
-        message.extend_from_slice(&self.sequence.to_le_bytes());
-        message.extend_from_slice(&self.timestamp_us.to_le_bytes());
-        message.extend_from_slice(&self.capture_unix_us.to_le_bytes());
+        self.write(&mut message);
         message.extend_from_slice(payload);
         message
+    }
+
+    /// Writes this header's [`FRAME_HEADER_BYTES`] at the end of `out`.
+    pub(crate) fn write(&self, out: &mut Vec<u8>) {
+        // A video codec's code is 2 or 3 (checked by `parse`, and by the share
+        // for every frame it hands out).
+        out.push(FRAME_HEADER_VERSION);
+        out.push(if self.keyframe { FLAG_KEYFRAME } else { 0 });
+        out.push(u8::try_from(self.codec.code()).unwrap_or(0));
+        out.push(self.track.code());
+        out.push(self.encoding);
+        out.push(self.temporal);
+        out.extend_from_slice(&[0, 0]);
+        out.extend_from_slice(&self.generation.to_le_bytes());
+        out.extend_from_slice(&self.sequence.to_le_bytes());
+        out.extend_from_slice(&self.timestamp_us.to_le_bytes());
+        out.extend_from_slice(&self.capture_unix_us.to_le_bytes());
     }
 }
 
@@ -155,7 +161,7 @@ pub(crate) const FRAME_BATCH_MAX_BYTES: usize = FRAME_BATCH_HEADER_BYTES
 /// The bytes before one record's frame message: its subscription and length.
 const FRAME_BATCH_RECORD_HEADER_BYTES: usize = 8;
 
-const FRAME_BATCH_VERSION: u8 = 1;
+pub(crate) const FRAME_BATCH_VERSION: u8 = 1;
 
 /// One batch of frame messages: a header, then records of a subscription, a
 /// length and a frame message (`[u32 subscription][u32 length][frames]`).
@@ -230,8 +236,9 @@ impl<'a> FrameBatch<'a> {
     }
 }
 
-/// The batch message for `records`, numbered `number`.
-#[cfg_attr(not(test), allow(dead_code))]
+/// The batch message for `records`, numbered `number`. The page writes one
+/// for a push; the viewer mux writes its own batches with each frame's header.
+#[cfg(test)]
 pub(crate) fn encode_frame_batch(number: u32, records: &[(u32, &[u8])]) -> Vec<u8> {
     let mut message = Vec::with_capacity(
         FRAME_BATCH_HEADER_BYTES

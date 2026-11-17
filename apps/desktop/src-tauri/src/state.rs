@@ -403,11 +403,13 @@ pub use scoped_word_filter::{
 };
 use screen_share::DesktopScreenShare;
 pub(crate) use screen_share::FRAME_BATCH_MAX_BYTES;
-pub(crate) use screen_share::{CaptureGate, SharerSink, ViewerMessage, ViewerSink};
+pub(crate) use screen_share::{CaptureGate, SharerSink};
 pub use screen_share::{
-    CodecDto, EncoderReportInput, MediaErrorInput, PushOutcomeDto, ScreenShareSettingsResponse,
-    ScreenShareStartedResponse, ScreenShareStateResponse, ScreenShareStreamersResponse,
-    ShareSettingsInput, SharerEventDto, StreamPeerDto, TrackDto,
+    CodecDto, DecoderQueueInput, EncoderReportInput, MediaErrorInput, MediaStatsInput,
+    PushOutcomeDto, ScreenShareSettingsResponse, ScreenShareStartedResponse,
+    ScreenShareStateResponse, ScreenShareStreamersResponse, ScreenShareSubscribedResponse,
+    ShareSettingsInput, SharerEventDto, StreamPeerDto, SubscriptionStatusDto, TrackDto,
+    WatchWantInput,
 };
 #[cfg(target_os = "macos")]
 pub use screen_share::{NativeShareInput, NativeUpdateInput};

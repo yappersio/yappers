@@ -52,7 +52,7 @@ use crate::{
     AudioCaptureFrame, EncodedVideoFrame, HubApp, InitialVaultProtector, LiveAudioMediaHandle,
     PushOutcome, ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScreenShareError, ShareEnd,
     ShareFrameRate, ShareQuality, ShareResolution, ShareSettings, SharerEvent, StreamPeer,
-    StreamSettings, VideoDecoders, ViewerEvent, ViewerFrame, WatchEnd, WatchSession,
+    StreamSettings, VideoDecoders, ViewerEvent, ViewerFrame, WatchAsk, WatchEnd, WatchSession,
     live_audio_media_channel,
 };
 
@@ -1492,7 +1492,7 @@ fn encode(
         loop {
             tokio::select! {
                 event = events.recv() => match event {
-                    Some(SharerEvent::KeyframeWanted) => keyframe = true,
+                    Some(SharerEvent::KeyframeWanted { .. }) => keyframe = true,
                     Some(SharerEvent::Ended(end)) => return Some(end),
                     Some(_) => {}
                     None => return None,
@@ -1609,6 +1609,7 @@ async fn a_space_share_reaches_a_viewer_over_its_voice_link_and_shows_live() {
             stream_peer(&owner),
             TrackKind::SCREEN,
             VideoDecoders::H264_ANNEXB,
+            WatchAsk::MAIN,
         )
         .await
         .expect("the member watches");
@@ -1697,6 +1698,7 @@ async fn a_kick_ends_the_kicked_viewers_watch() {
             stream_peer(&owner),
             TrackKind::SCREEN,
             VideoDecoders::H264_ANNEXB,
+            WatchAsk::MAIN,
         )
         .await
         .expect("the member watches");
@@ -1822,6 +1824,7 @@ async fn a_listen_standing_ends_the_share_and_a_blocked_viewer_is_refused() {
             stream_peer(&owner),
             TrackKind::SCREEN,
             VideoDecoders::H264_ANNEXB,
+            WatchAsk::MAIN,
         )
         .await
         .expect("the watch starts");
@@ -1918,6 +1921,7 @@ async fn voice_stays_clear_under_video_with_loss_and_a_throttle() {
             stream_peer(&owner),
             TrackKind::SCREEN,
             VideoDecoders::H264_ANNEXB,
+            WatchAsk::MAIN,
         )
         .await
         .expect("the member watches");

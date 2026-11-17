@@ -400,7 +400,10 @@ impl Recorder {
                 break;
             };
             let decoders = decoders_for(stream.2.codec().unwrap_or(AudioCodecProfile::H264_ANNEXB));
-            let session = match screen.watch(stream.0, stream.1, decoders).await {
+            let session = match screen
+                .watch(stream.0, stream.1, decoders, hub_app::WatchAsk::MAIN)
+                .await
+            {
                 Ok(session) => session,
                 Err(error) => {
                     eprintln!("g4: the watch did not start ({error})");

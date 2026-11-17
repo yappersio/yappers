@@ -315,12 +315,12 @@ pub use audio_runtime::{
     prepare_audio_session, run_live_audio_session, start_voice_session,
 };
 pub use audio_runtime::{
-    EncodedVideoFrame, EncoderTargets, LiveShare, LiveViewer, LockStopped, PushOutcome,
-    RelaySettings, ScreenShareError, ScreenShareState, ScreenShareUseCases, ShareEnd,
+    CameraEncoding, EncodedVideoFrame, EncoderTargets, LiveShare, LiveViewer, LockStopped,
+    PushOutcome, RelaySettings, ScreenShareError, ScreenShareState, ScreenShareUseCases, ShareEnd,
     ShareFrameRate, ShareQuality, ShareResolution, ShareSession, ShareSettings, SharerEvent,
     SharerNotice, StreamAudioFrame, StreamInfo, StreamPeer, StreamSettings, TrackKind,
-    VideoDecoders, ViewerEvent, ViewerFrame, ViewerNotice, WatchEnd, WatchParent, WatchSession,
-    WatchStatus, WatchTotals,
+    VideoDecoders, ViewerEvent, ViewerFrame, ViewerNotice, WatchAsk, WatchEnd, WatchParent,
+    WatchSession, WatchStatus, WatchTotals, camera_encodings,
 };
 pub use biometric_unlock::{
     BiometricMaterial, BiometricOffer, BiometricWrap, MAX_BIOMETRIC_FAILURES,

@@ -23,8 +23,8 @@ use hub_core::{
 use tokio::{sync::mpsc, time::Instant};
 
 use super::{
-    ScreenShareError, ViewerEvent, ViewerFrame, ViewerNotice, WatchEnd, WatchParent, WatchStatus,
-    WatchTotals,
+    ScreenShareError, ViewerEvent, ViewerFrame, ViewerNotice, WatchAsk, WatchEnd, WatchParent,
+    WatchStatus, WatchTotals,
     frame::ShareFrame,
     hub::ShareHub,
     receiver::{InboundFrame, OriginWindow, ReorderBuffer, Reordered},
@@ -77,9 +77,18 @@ pub(super) struct Viewer {
     pub(super) track: TrackKind,
     /// The encoding served now.
     pub(super) encoding: u8,
+    /// The encoding this viewer asks for; the publisher may serve another
+    /// (a camera's low one under a relay) without changing the wish.
+    pub(super) wish: u8,
     /// The most temporal layers this viewer decodes.
     pub(super) max_temporal: u8,
+    /// The pixel height of this viewer's tile, a hint for the publisher.
+    max_height: u16,
+    /// The highest H.264 level this viewer decodes; 0 means no limit.
+    h264_level: u8,
     pub(super) decoder_queue: u16,
+    /// Frames the decoder finished in the last report interval.
+    pub(super) decoded_frames: u16,
     pub(super) sharer: StreamPeer,
     decoders: VideoDecoders,
     video: bool,
@@ -134,14 +143,20 @@ impl Viewer {
         sharer: StreamPeer,
         track: TrackKind,
         decoders: VideoDecoders,
+        ask: WatchAsk,
         events: mpsc::Sender<ViewerEvent>,
     ) -> Self {
+        let wish = ask.encoding.unwrap_or(0);
         Self {
             id: 0,
             track,
-            encoding: 0,
-            max_temporal: 0,
+            encoding: wish,
+            wish,
+            max_temporal: ask.max_temporal.min(MAX_TEMPORAL),
+            max_height: ask.max_height,
+            h264_level: ask.h264_level,
             decoder_queue: 0,
+            decoded_frames: 0,
             sharer,
             decoders,
             video: true,
@@ -195,12 +210,14 @@ impl Viewer {
         StreamControl::Subscribe {
             track: self.track,
             request: StreamSubscribe {
-                encoding: self.video.then_some(self.encoding),
+                encoding: self.video.then_some(self.wish),
                 max_temporal: self.max_temporal.min(MAX_TEMPORAL),
                 decoders: self.decoders,
-                // The page's probe reports the tile size and H.264 level.
-                max_height: 0,
-                ext: StreamSubscribeExtensions::default(),
+                max_height: self.max_height,
+                ext: StreamSubscribeExtensions {
+                    h264_level: (self.h264_level != 0).then_some(self.h264_level),
+                    ..Default::default()
+                },
             },
         }
     }
@@ -262,6 +279,7 @@ impl ShareHub {
         sharer: StreamPeer,
         track: TrackKind,
         decoders: VideoDecoders,
+        ask: WatchAsk,
         events: mpsc::Sender<ViewerEvent>,
     ) -> Result<(), ScreenShareError> {
         if sharer == self.scope.local {
@@ -280,7 +298,7 @@ impl ShareHub {
         if self.subscriptions.contains_key(&key) {
             return Err(ScreenShareError::AlreadyWatching);
         }
-        let mut viewer = Viewer::new(sharer, track, decoders, events);
+        let mut viewer = Viewer::new(sharer, track, decoders, ask, events);
         viewer.id = id;
         super::log::subscribe(
             super::log::track_label(track.is_camera()),
@@ -363,13 +381,19 @@ impl ShareHub {
             .ok_or(ScreenShareError::NotWatching)?
     }
 
-    pub(super) fn set_watch_video(&mut self, video: bool) -> Result<(), ScreenShareError> {
+    pub(super) fn set_watch_ask(&mut self, ask: WatchAsk) -> Result<(), ScreenShareError> {
         let viewer = self.focus.as_mut().ok_or(ScreenShareError::NotWatching)?;
-        if viewer.video == video {
-            return Ok(());
+        let video = ask.encoding.is_some();
+        if let Some(encoding) = ask.encoding {
+            viewer.wish = encoding;
         }
-        viewer.video = video;
-        if video {
+        viewer.max_temporal = ask.max_temporal.min(MAX_TEMPORAL);
+        viewer.max_height = ask.max_height;
+        viewer.h264_level = ask.h264_level;
+        if viewer.video && !video {
+            viewer.video = false;
+        } else if !viewer.video && video {
+            viewer.video = true;
             // Decoding resumes at the keyframe the publisher sends.
             let mut step = Reordered::default();
             viewer.reorder.skip_to_keyframe(&mut step);
@@ -847,6 +871,9 @@ impl ShareHub {
         }
         let resend = other.map(|encoding| {
             viewer.change_encoding(encoding);
+            // The watched encoding went away: this is the viewer's new wish,
+            // not a publisher's lowering that leaves it asking for main.
+            viewer.wish = encoding;
             viewer.watch()
         });
         viewer.info = Some(info.clone());
