@@ -63,6 +63,8 @@ const ROOT_FILES: &[&str] = &[
     ".hub.startup.lock",
     ".yappers-last-install",
     ".start-fresh-confirmed",
+    // A whole-device wipe committed but not finished; the start sweep consumes it.
+    "accounts.wipe",
 ];
 
 /// What an accounts root holds before any store opens.

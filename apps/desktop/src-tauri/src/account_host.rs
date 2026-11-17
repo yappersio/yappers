@@ -23,6 +23,11 @@ use crate::state::{DesktopStartupFailure, DesktopState};
 /// process-state reset must all finish within it.
 pub(crate) const SWAP_DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The root marker a whole-device wipe writes before anything is destroyed: a start that finds
+/// it wipes every slot and opens a fresh one instead of opening a survivor.
+pub(crate) const WHOLE_DEVICE_WIPE_FILE: &str = "accounts.wipe";
+const WHOLE_DEVICE_WIPE_MARKER: &[u8; 8] = b"HUBWIPE1";
+
 /// Managed once, in setup. The only thing that knows which account is open.
 pub(crate) struct AccountHost {
     root: PathBuf,
@@ -567,6 +572,11 @@ impl AccountHost {
         if self.slots.lock_unpoisoned().is_none() {
             self.reopen_root(now_ms)?;
         }
+        // A panic or duress wipe that a kill interrupted before its slow part: every
+        // remaining slot goes now, before any store opens.
+        if self.whole_device_wipe_pending() {
+            self.finish_whole_device_wipe(now_ms).await?;
+        }
         // iOS: the accounts root holds every slot and the registry, so it is
         // excluded from backup as a whole, not only the active slot's folder.
         #[cfg(target_os = "ios")]
@@ -918,6 +928,72 @@ impl AccountHost {
             }
         }
         *self.slots.lock_unpoisoned() = None;
+    }
+
+    /// Writes the whole-device wipe marker durably before the active slot's own wipe begins.
+    /// A start that finds it wipes every remaining slot, so a kill in the slow part of the
+    /// panic or duress wipe can never reopen another account.
+    pub(crate) fn mark_whole_device_wipe(&self) -> Result<(), CommandError> {
+        let path = self.root.join(WHOLE_DEVICE_WIPE_FILE);
+        let write = || -> std::io::Result<()> {
+            use std::io::Write as _;
+            let mut file = std::fs::File::create(&path)?;
+            file.write_all(WHOLE_DEVICE_WIPE_MARKER)?;
+            file.sync_all()?;
+            #[cfg(unix)]
+            if let Some(parent) = path.parent() {
+                std::fs::File::open(parent)?.sync_all()?;
+            }
+            Ok(())
+        };
+        if let Err(error) = write() {
+            tracing::warn!(%error, path = %path.display(), "the whole-device wipe marker could not be written");
+            return Err(CommandError::from_code("accounts_registry_write_failed"));
+        }
+        Ok(())
+    }
+
+    /// Removes the whole-device wipe marker once every slot is gone.
+    pub(crate) fn clear_whole_device_wipe(&self) {
+        let path = self.root.join(WHOLE_DEVICE_WIPE_FILE);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::warn!(%error, path = %path.display(), "the whole-device wipe marker could not be removed")
+            }
+        }
+    }
+
+    fn whole_device_wipe_pending(&self) -> bool {
+        std::fs::symlink_metadata(self.root.join(WHOLE_DEVICE_WIPE_FILE)).is_ok()
+    }
+
+    /// Wipes every listed and unlisted slot named by a whole-device marker, drops the registry
+    /// and opens a fresh layout. The normal start sweep then handles anything a failed wipe left.
+    async fn finish_whole_device_wipe(&self, now_ms: u64) -> Result<(), DesktopStartupFailure> {
+        let (listed, unlisted) = {
+            let slots = self.slots.lock_unpoisoned();
+            let slots = slots.as_ref().ok_or(DesktopStartupFailure::StoreIo)?;
+            let listed = slots
+                .accounts()
+                .iter()
+                .filter_map(|entry| SlotId::parse(&entry.slot).ok())
+                .map(|slot| slots.slot_dir(&slot))
+                .collect::<Vec<_>>();
+            let unlisted = slots
+                .unlisted_slot_dirs()
+                .map_err(|_| DesktopStartupFailure::StoreIo)?;
+            (listed, unlisted)
+        };
+        for directory in listed.into_iter().chain(unlisted) {
+            if let Err(error) = hub_app::wipe_closed_data_dir(&directory).await {
+                tracing::warn!(%error, directory = %directory.display(), "a whole-device wipe will finish at the next start");
+            }
+        }
+        self.delete_registry_files();
+        self.clear_whole_device_wipe();
+        self.reopen_root(now_ms)
     }
 
     /// Records an account's push choice and rewrites the native route list.
@@ -2382,6 +2458,35 @@ mod tests {
         assert_eq!(fresh.entries().unwrap().len(), 1);
         assert_eq!(fresh.entries().unwrap()[0].slot, opened.as_str());
         assert!(root.path().join("accounts.json").is_file());
+    }
+
+    /// Finding 1: a kill after the active slot's wipe marker and before the slow shutdown
+    /// leaves the root marker, and the next start wipes every slot.
+    #[test]
+    fn a_kill_after_the_active_marker_wipes_every_slot_at_the_next_start() {
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::open(root.path(), 0);
+        let a = slot(&host, 0);
+        let b = host.create_slot_for_test(0);
+        let c = host.create_slot_for_test(0);
+        host.set_active_for_test(&a, 0);
+        let a_dir = host.slot_dir(&a).unwrap();
+        let b_dir = host.slot_dir(&b).unwrap();
+        let c_dir = host.slot_dir(&c).unwrap();
+        // The active marker `begin_deadhand_wipe` writes; then the process dies.
+        std::fs::write(a_dir.join("deadhand.wipe"), b"HUBWIPE1").unwrap();
+        host.mark_whole_device_wipe().unwrap();
+        drop(host);
+
+        let fresh = AccountHost::open(root.path(), 0);
+        fresh.use_sync_open();
+        let opened = tauri::async_runtime::block_on(fresh.prepare_startup_for_test(0)).unwrap();
+        assert!(!a_dir.exists());
+        assert!(!b_dir.exists());
+        assert!(!c_dir.exists());
+        assert!(!root.path().join(WHOLE_DEVICE_WIPE_FILE).exists());
+        assert_eq!(fresh.entries().unwrap().len(), 1);
+        assert_eq!(fresh.entries().unwrap()[0].slot, opened.as_str());
     }
 
     /// The inactivity timer takes only its own slot; the other accounts open.

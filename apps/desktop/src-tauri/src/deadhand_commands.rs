@@ -102,6 +102,14 @@ pub(crate) async fn wipe_and_restart(
     state: &DesktopState,
     scope: WipeScope,
 ) -> Result<(), CommandError> {
+    // The root marker is durable before anything is destroyed: if the process dies anywhere
+    // after the active slot's marker, the next start wipes every remaining slot.
+    if scope == WipeScope::WholeDevice
+        && let Some(host) = app.try_state::<crate::account_host::AccountHost>()
+        && let Err(error) = host.mark_whole_device_wipe()
+    {
+        return Err(error);
+    }
     #[cfg(target_os = "ios")]
     let biometric_alias = crate::ios_biometric::alias(state).ok();
     let window = app.get_webview_window(MAIN_WINDOW_LABEL);
@@ -115,6 +123,11 @@ pub(crate) async fn wipe_and_restart(
         .try_state::<crate::account_host::AccountHost>()
         .and_then(|host| host.current_slot());
     if let Err(error) = state.deadhand_wipe().await {
+        if scope == WipeScope::WholeDevice
+            && let Some(host) = app.try_state::<crate::account_host::AccountHost>()
+        {
+            host.clear_whole_device_wipe();
+        }
         restore_wipe_window(was_visible, state.deadhand_wiping(), || {
             if let Some(window) = &window {
                 crate::window_lifecycle::mark_main_window_shown(app);
@@ -122,6 +135,15 @@ pub(crate) async fn wipe_and_restart(
             }
         });
         return Err(error.into());
+    }
+    // The active slot's marker and keys are gone: take every other slot now, before the
+    // browsing-data clear and the native push teardown add seconds to the window.
+    if scope == WipeScope::WholeDevice
+        && let Some(active) = active_slot.as_ref()
+        && let Some(host) = app.try_state::<crate::account_host::AccountHost>()
+    {
+        let _ = host.wipe_whole_device_slots(active).await;
+        host.clear_whole_device_wipe();
     }
     if let Some(window) = &window {
         let _ = window.clear_all_browsing_data();
@@ -170,12 +192,6 @@ pub(crate) async fn wipe_and_restart(
         });
         let _ = swap.await;
         return Ok(());
-    }
-    if scope == WipeScope::WholeDevice
-        && let Some(active) = active_slot.as_ref()
-        && let Some(host) = app.try_state::<crate::account_host::AccountHost>()
-    {
-        let _ = host.wipe_whole_device_slots(active).await;
     }
     crate::restart_app(app).await;
     std::future::pending().await
