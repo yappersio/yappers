@@ -958,7 +958,7 @@ impl DesktopState {
             *task_slot = Some(JoinerPairingTaskSlot::Pending(task_rx));
         }
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        let snapshot = self.build_snapshot(account, revision)?;
+        let snapshot = self.snapshot_for(account, revision)?;
         Ok((cancel_rx, task_tx, snapshot))
     }
 

@@ -4,6 +4,34 @@ use std::path::PathBuf;
 #[cfg(windows)]
 mod reverse_pairing;
 
+/// F2: every snapshot a command returns runs through `snapshot_for`, which
+/// leaves the runtime worker; only the helper names `build_snapshot`.
+#[test]
+fn no_command_path_builds_the_snapshot_inline() {
+    let state = include_str!("../state.rs");
+    assert_eq!(
+        state.matches("self.build_snapshot(").count(),
+        1,
+        "only snapshot_for may call build_snapshot"
+    );
+    for source in [
+        include_str!("device.rs"),
+        include_str!("friendship.rs"),
+        include_str!("joiner_pairing.rs"),
+        include_str!("joiner_pairing/completion.rs"),
+        include_str!("joiner_pairing/discard.rs"),
+        include_str!("packet.rs"),
+        include_str!("pairing_invitation.rs"),
+        include_str!("profile.rs"),
+        include_str!("restore_runtime.rs"),
+    ] {
+        assert!(
+            !source.contains("build_snapshot("),
+            "a command path builds the snapshot inline"
+        );
+    }
+}
+
 /// #180: a removal that answered `pending` before the quit is still there after the restart,
 /// and it reports failed, never a normal active device.
 #[test]
