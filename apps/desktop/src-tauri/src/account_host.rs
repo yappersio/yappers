@@ -53,6 +53,8 @@ pub(crate) struct AccountHost {
     crash_after: std::sync::atomic::AtomicU8,
     #[cfg(test)]
     step_hook: Mutex<Option<StepHook>>,
+    #[cfg(test)]
+    unregister_times_out: AtomicBool,
 }
 
 enum Phase {
@@ -275,7 +277,14 @@ impl AccountHost {
             crash_after: std::sync::atomic::AtomicU8::new(0),
             #[cfg(test)]
             step_hook: Mutex::new(None),
+            #[cfg(test)]
+            unregister_times_out: AtomicBool::new(false),
         };
+        // A whole-device wipe that a kill interrupted owns every slot: open and adopt
+        // nothing until prepare_startup finishes it.
+        if host.whole_device_wipe_pending() {
+            return host;
+        }
         let opened = AccountSlots::open(root, now_ms);
         match opened {
             Ok(slots) => *host.slots.lock_unpoisoned() = Some(slots),
@@ -576,13 +585,13 @@ impl AccountHost {
         &self,
         now_ms: u64,
     ) -> Result<SlotId, DesktopStartupFailure> {
-        if self.slots.lock_unpoisoned().is_none() {
-            self.reopen_root(now_ms)?;
-        }
         // A panic or duress wipe that a kill interrupted before its slow part: every
-        // remaining slot goes now, before any store opens.
+        // remaining slot goes now, before any store opens. The root marker is checked
+        // before a reopen, so no survivor is ever adopted while it exists.
         if self.whole_device_wipe_pending() {
             self.finish_whole_device_wipe(now_ms).await?;
+        } else if self.slots.lock_unpoisoned().is_none() {
+            self.reopen_root(now_ms)?;
         }
         // iOS: the accounts root holds every slot and the registry, so it is
         // excluded from backup as a whole, not only the active slot's folder.
@@ -802,9 +811,17 @@ impl AccountHost {
                 .current()
                 .ok_or_else(|| CommandError::from_code("account_switching"))?;
             let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-            if !self.unregister_push(&state, deadline).await && !force {
+            let acknowledged = self.unregister_push(&state, deadline).await;
+            if !acknowledged && !force {
+                // The local unregister turned push off before the mailbox refused. Put the
+                // local choice back on so it matches the registry, and the next attempt waits
+                // for the mailbox acknowledgement again instead of skipping it.
+                if let Ok(registration) = state.push_registration() {
+                    let _ = registration.set_choice(true);
+                }
                 return Err(CommandError::from_code("account_remove_unregister_failed"));
             }
+            // The removal goes on (or was forced): record the local off in the registry too.
             let _ = self.set_push_enabled(target, false);
         }
         if is_active {
@@ -873,7 +890,7 @@ impl AccountHost {
         if let Err(error) = hub_app::wipe_closed_data_dir(&directory).await {
             if !hub_app::wipe_pending(&directory) {
                 tracing::warn!(slot = %slot.as_str(), %error, "the removed slot could not be wiped");
-                return Err(CommandError::from_code("accounts_registry_write_failed"));
+                return Err(CommandError::from_code("account_remove_wipe_failed"));
             }
             tracing::warn!(slot = %slot.as_str(), %error, "the removed slot's wipe will finish at the next start");
         }
@@ -892,8 +909,11 @@ impl AccountHost {
 
     /// The whole-device wipe after the active slot's keys are gone: every other
     /// listed slot and every unlisted directory, concurrently, then the
-    /// registry and route files. The active directory carries its wipe marker
-    /// and is finished by the next start's sweep.
+    /// registry and route files and the root marker, but only once every slot
+    /// directory is gone or carries a pending wipe marker. The active directory
+    /// carries its wipe marker and is finished by the next start's sweep.
+    /// Otherwise the marker and the registry stay, so a restart finishes the
+    /// wipe and nothing adopts a survivor in this process.
     pub(crate) async fn wipe_whole_device_slots(
         &self,
         active: &SlotId,
@@ -916,12 +936,15 @@ impl AccountHost {
             });
             (listed, unlisted)
         };
+        let moved_aside = match self.root_moved_aside_dirs() {
+            Ok(dirs) => dirs,
+            Err(error) => {
+                tracing::warn!(%error, "the folders beside the accounts root could not be read; the wipe goes on");
+                Vec::new()
+            }
+        };
         let mut handles = Vec::new();
-        for directory in listed
-            .into_iter()
-            .chain(unlisted)
-            .chain(self.root_moved_aside_dirs())
-        {
+        for directory in listed.into_iter().chain(unlisted).chain(moved_aside) {
             handles.push(tauri::async_runtime::spawn(async move {
                 hub_app::wipe_closed_data_dir(&directory).await
             }));
@@ -935,13 +958,23 @@ impl AccountHost {
                 Err(error) => tracing::warn!(%error, "a whole-device wipe task did not finish"),
             }
         }
-        self.delete_registry_files();
+        self.remove_staged_webview_profiles().await;
+        if !self.whole_device_wipe_finished() {
+            tracing::warn!(
+                "the whole-device wipe left a slot with no wipe marker; the root marker stays"
+            );
+            return Err(CommandError::from_code("deadhand_wipe_unfinished"));
+        }
+        if !self.delete_registry_files() || !self.clear_whole_device_wipe() {
+            return Err(CommandError::from_code("deadhand_wipe_unfinished"));
+        }
         Ok(())
     }
 
-    /// Deletes `accounts.json` and `push-routes.json`: the next start rebuilds
-    /// a new registry from the directories that survived.
-    pub(crate) fn delete_registry_files(&self) {
+    /// Deletes `accounts.json` and `push-routes.json`, answering whether both are gone. The
+    /// next start rebuilds a new registry from the directories that survived.
+    pub(crate) fn delete_registry_files(&self) -> bool {
+        let mut deleted = true;
         for name in [
             crate::account_slots::ACCOUNTS_FILE,
             crate::account_slots::PUSH_ROUTES_FILE,
@@ -951,11 +984,13 @@ impl AccountHost {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => {
-                    tracing::warn!(%error, path = %path.display(), "a wipe could not delete a registry file")
+                    tracing::warn!(%error, path = %path.display(), "a wipe could not delete a registry file");
+                    deleted = false;
                 }
             }
         }
         *self.slots.lock_unpoisoned() = None;
+        deleted
     }
 
     /// Writes the whole-device wipe marker durably before the active slot's own wipe begins.
@@ -981,14 +1016,15 @@ impl AccountHost {
         Ok(())
     }
 
-    /// Removes the whole-device wipe marker once every slot is gone.
-    pub(crate) fn clear_whole_device_wipe(&self) {
+    /// Removes the whole-device wipe marker once every slot is gone, answering whether it is.
+    pub(crate) fn clear_whole_device_wipe(&self) -> bool {
         let path = self.root.join(WHOLE_DEVICE_WIPE_FILE);
         match std::fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
             Err(error) => {
-                tracing::warn!(%error, path = %path.display(), "the whole-device wipe marker could not be removed")
+                tracing::warn!(%error, path = %path.display(), "the whole-device wipe marker could not be removed");
+                false
             }
         }
     }
@@ -997,48 +1033,58 @@ impl AccountHost {
         std::fs::symlink_metadata(self.root.join(WHOLE_DEVICE_WIPE_FILE)).is_ok()
     }
 
-    /// Wipes every listed and unlisted slot named by a whole-device marker, drops the registry
-    /// and opens a fresh layout. The normal start sweep then handles anything a failed wipe left.
+    /// Wipes every slot directory named by a whole-device marker and opens a fresh layout, but
+    /// only once no slot without a wipe marker survives. A survivor keeps the marker, answers
+    /// `WipeUnfinished` and is retried at the next start; no slot is adopted meanwhile.
     async fn finish_whole_device_wipe(&self, now_ms: u64) -> Result<(), DesktopStartupFailure> {
-        let (listed, unlisted) = {
-            let slots = self.slots.lock_unpoisoned();
-            let slots = slots.as_ref().ok_or(DesktopStartupFailure::StoreIo)?;
-            let listed = slots
-                .accounts()
-                .iter()
-                .filter_map(|entry| SlotId::parse(&entry.slot).ok())
-                .map(|slot| slots.slot_dir(&slot))
-                .collect::<Vec<_>>();
-            let unlisted = slots.unlisted_slot_dirs().unwrap_or_else(|error| {
-                tracing::warn!(%error, "the unlisted slots could not be read; the wipe goes on");
-                Vec::new()
-            });
-            (listed, unlisted)
-        };
-        for directory in listed
-            .into_iter()
-            .chain(unlisted)
-            .chain(self.root_moved_aside_dirs())
-        {
-            if let Err(error) = hub_app::wipe_closed_data_dir(&directory).await {
-                tracing::warn!(%error, directory = %directory.display(), "a whole-device wipe will finish at the next start");
+        let mut handles = Vec::new();
+        for directory in self.slot_directories() {
+            handles.push(tauri::async_runtime::spawn(async move {
+                hub_app::wipe_closed_data_dir(&directory).await
+            }));
+        }
+        match self.root_moved_aside_dirs() {
+            Ok(dirs) => {
+                for directory in dirs {
+                    handles.push(tauri::async_runtime::spawn(async move {
+                        hub_app::wipe_closed_data_dir(&directory).await
+                    }));
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "the folders beside the accounts root could not be read; the wipe goes on")
             }
         }
-        self.delete_registry_files();
-        self.clear_whole_device_wipe();
+        for handle in handles {
+            match handle.await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "a whole-device wipe will finish at the next start")
+                }
+                Err(error) => tracing::warn!(%error, "a whole-device wipe task did not finish"),
+            }
+        }
+        self.remove_staged_webview_profiles().await;
+        if !self.whole_device_wipe_finished() {
+            tracing::warn!(
+                "the whole-device wipe left a slot with no wipe marker; the next start retries"
+            );
+            return Err(DesktopStartupFailure::WipeUnfinished);
+        }
+        if !self.delete_registry_files() || !self.clear_whole_device_wipe() {
+            return Err(DesktopStartupFailure::WipeUnfinished);
+        }
         self.reopen_root(now_ms)
     }
 
-    /// The folders a root-scope Start fresh moved aside beside the accounts root. They hold a
-    /// complete old account, so a whole-device wipe destroys their keys and data too.
-    fn root_moved_aside_dirs(&self) -> Vec<PathBuf> {
-        let (Some(parent), Some(name)) = (self.root.parent(), self.root.file_name()) else {
-            return Vec::new();
-        };
-        let entries = match std::fs::read_dir(parent) {
+    /// Every real, slot-named directory under the accounts root, listed or not.
+    fn slot_directories(&self) -> Vec<PathBuf> {
+        let accounts = self.root.join(crate::account_slots::ACCOUNTS_DIRECTORY);
+        let entries = match std::fs::read_dir(&accounts) {
             Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
             Err(error) => {
-                tracing::warn!(%error, "the folders beside the accounts root could not be read");
+                tracing::warn!(%error, "the account slot directories could not be read");
                 return Vec::new();
             }
         };
@@ -1047,10 +1093,138 @@ impl AccountHost {
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) => {
-                    tracing::warn!(%error, "a folder beside the accounts root could not be read");
+                    tracing::warn!(%error, "an account slot directory could not be read");
                     continue;
                 }
             };
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if !crate::account_slots::is_slot_id(&name) {
+                continue;
+            }
+            let path = entry.path();
+            match std::fs::symlink_metadata(&path) {
+                Ok(metadata) if crate::account_slots::is_real_directory(&metadata) => {
+                    dirs.push(path);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(%error, path = %path.display(), "an account slot could not be read")
+                }
+            }
+        }
+        dirs.sort();
+        dirs
+    }
+
+    /// The staged WebView profile folders a pre-window wipe step moved into the root.
+    fn staged_webview_profile_dirs(&self) -> std::io::Result<Vec<PathBuf>> {
+        let mut dirs = Vec::new();
+        for entry in std::fs::read_dir(&self.root)? {
+            let entry = entry?;
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if !name.starts_with(hub_app::STAGED_WEBVIEW_PROFILE) {
+                continue;
+            }
+            let path = entry.path();
+            let metadata = std::fs::symlink_metadata(&path)?;
+            if crate::account_slots::is_real_directory(&metadata) {
+                dirs.push(path);
+            }
+        }
+        Ok(dirs)
+    }
+
+    /// Deletes the staged profile folders; a failure leaves the root marker for the retry.
+    async fn remove_staged_webview_profiles(&self) {
+        let dirs = match self.staged_webview_profile_dirs() {
+            Ok(dirs) => dirs,
+            Err(error) => {
+                tracing::warn!(%error, "the staged WebView profiles could not be read");
+                return;
+            }
+        };
+        for directory in dirs {
+            if let Err(error) = hub_app::wipe_closed_data_dir(&directory).await {
+                tracing::warn!(
+                    %error,
+                    path = %directory.display(),
+                    "a staged WebView profile could not be deleted"
+                );
+            }
+        }
+    }
+
+    /// Whether every slot directory is gone or carries a pending wipe marker, no moved-aside
+    /// folder is left beside the root, and no staged WebView profile remains in it.
+    fn whole_device_wipe_finished(&self) -> bool {
+        match self.every_slot_wiped_or_pending() {
+            Ok(true) => {}
+            Ok(false) => return false,
+            Err(error) => {
+                tracing::warn!(%error, "the slot directories could not be read; the wipe keeps its marker");
+                return false;
+            }
+        }
+        match self.root_moved_aside_dirs() {
+            Ok(dirs) if dirs.is_empty() => {}
+            Ok(_) => return false,
+            Err(error) => {
+                tracing::warn!(%error, "the folders beside the accounts root could not be read; the wipe keeps its marker");
+                return false;
+            }
+        }
+        if std::fs::symlink_metadata(self.root.join(hub_app::WEBVIEW_PROFILE_PENDING_FILE)).is_ok()
+        {
+            return false;
+        }
+        match self.staged_webview_profile_dirs() {
+            Ok(dirs) => dirs.is_empty(),
+            Err(error) => {
+                tracing::warn!(%error, "the staged WebView profiles could not be read; the wipe keeps its marker");
+                false
+            }
+        }
+    }
+
+    /// Whether every real slot-named directory is gone or carries a wipe marker the next
+    /// start's sweep finishes.
+    fn every_slot_wiped_or_pending(&self) -> std::io::Result<bool> {
+        let accounts = self.root.join(crate::account_slots::ACCOUNTS_DIRECTORY);
+        let entries = match std::fs::read_dir(&accounts) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(error) => return Err(error),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if !crate::account_slots::is_slot_id(&name) {
+                continue;
+            }
+            let path = entry.path();
+            let metadata = std::fs::symlink_metadata(&path)?;
+            if crate::account_slots::is_real_directory(&metadata) && !hub_app::wipe_pending(&path) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The folders a root-scope Start fresh moved aside beside the accounts root. They hold a
+    /// complete old account, so a whole-device wipe destroys their keys and data too.
+    fn root_moved_aside_dirs(&self) -> std::io::Result<Vec<PathBuf>> {
+        let (Some(parent), Some(name)) = (self.root.parent(), self.root.file_name()) else {
+            return Ok(Vec::new());
+        };
+        let mut dirs = Vec::new();
+        for entry in std::fs::read_dir(parent)? {
+            let entry = entry?;
             if !hub_app::is_moved_aside_name(name, &entry.file_name()) {
                 continue;
             }
@@ -1066,7 +1240,7 @@ impl AccountHost {
                 }
             }
         }
-        dirs
+        Ok(dirs)
     }
 
     /// Records an account's push choice and rewrites the native route list.
@@ -1174,6 +1348,12 @@ impl AccountHost {
         let Ok(registration) = state.push_registration() else {
             return true;
         };
+        #[cfg(test)]
+        if self.unregister_times_out.load(Ordering::Acquire) {
+            // The local choice goes off as the real path does, and the mailbox never answers.
+            let _ = registration.set_choice(false);
+            return false;
+        }
         if !registration.snapshot().enabled {
             return true;
         }
@@ -1750,6 +1930,13 @@ impl AccountHost {
             .store(timeout.as_millis() as u64, Ordering::Release);
     }
 
+    /// Makes the next push unregistration turn the local choice off and never hear an
+    /// acknowledgement, for a refused removal.
+    #[cfg(test)]
+    pub(crate) fn time_out_push_unregister_for_test(&self) {
+        self.unregister_times_out.store(true, Ordering::Release);
+    }
+
     #[cfg(test)]
     pub(crate) fn stop_after_step(&self, step: u8) {
         self.crash_after.store(step, Ordering::Release);
@@ -2280,6 +2467,29 @@ mod tests {
             .unwrap_or_default();
         names.sort();
         names
+    }
+
+    /// Whether any WebView profile storage is left below `directory`.
+    fn has_webview_storage(directory: &Path) -> bool {
+        let Ok(entries) = std::fs::read_dir(directory) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if metadata.file_type().is_symlink() {
+                continue;
+            }
+            if metadata.is_dir()
+                && (path.file_name().is_some_and(|name| name == "IndexedDB")
+                    || has_webview_storage(&path))
+            {
+                return true;
+            }
+        }
+        false
     }
 
     /// P4: after a swap nothing of A stays; A, B, A twenty times keeps one task per runtime.
@@ -2826,6 +3036,9 @@ mod tests {
         let host = AccountHost::open(&root, 0);
         let a = slot(&host, 0);
         host.set_active_for_test(&a, 0);
+        let a_dir = host.slot_dir(&a).unwrap();
+        // The active slot's own marker is what makes the finished wipe clear the root marker.
+        std::fs::write(a_dir.join("deadhand.wipe"), b"HUBWIPE1").unwrap();
         let moved = outer.path().join("store.moved-20261006-141320");
         std::fs::create_dir(&moved).unwrap();
         std::fs::write(moved.join("kept"), b"old account").unwrap();
@@ -2860,6 +3073,108 @@ mod tests {
         assert!(!root.path().join(WHOLE_DEVICE_WIPE_FILE).exists());
         assert_eq!(fresh.entries().unwrap().len(), 1);
         assert_eq!(fresh.entries().unwrap()[0].slot, opened.as_str());
+    }
+
+    /// Finding 1: a kill after the root marker and before the active slot's marker leaves
+    /// the shared WebView profile behind. The next start stages it before any window, and
+    /// the finished wipe takes it.
+    #[test]
+    fn a_kill_after_the_root_marker_stages_the_webview_profile_at_the_next_start() {
+        let outer = tempfile::tempdir().unwrap();
+        let root = outer.path().join("store");
+        let profile = outer.path().join("profile-live");
+        std::fs::create_dir_all(profile.join("IndexedDB")).unwrap();
+        std::fs::write(profile.join("IndexedDB").join("inbox"), b"secret").unwrap();
+        let host = AccountHost::open(&root, 0);
+        let a = slot(&host, 0);
+        let b = host.create_slot_for_test(0);
+        host.set_active_for_test(&a, 0);
+        // The root marker `wipe_and_restart` writes first; then the process dies.
+        host.mark_whole_device_wipe().unwrap();
+        drop(host);
+
+        // The next start, before any window exists, stages the shared profile for the wipe.
+        crate::startup_recovery::prepare_webview_before_windows(&root, Some(&profile));
+        assert!(!profile.exists(), "the live profile was staged");
+
+        let fresh = AccountHost::open(&root, 0);
+        fresh.use_sync_open();
+        tauri::async_runtime::block_on(fresh.prepare_startup_for_test(0)).unwrap();
+        assert!(!has_webview_storage(&root));
+        assert!(!root.join(WHOLE_DEVICE_WIPE_FILE).exists());
+        assert!(!fresh.slot_dir(&a).unwrap().exists());
+        assert!(!fresh.slot_dir(&b).unwrap().exists());
+        assert_eq!(fresh.entries().unwrap().len(), 1);
+    }
+
+    /// Finding 2: a survivor with no wipe marker keeps the root marker and the registry;
+    /// no start adopts anything, and the next start after it closes finishes the wipe.
+    #[test]
+    fn a_whole_device_wipe_keeps_its_marker_and_adopts_nothing_until_the_last_slot_is_gone() {
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::open(root.path(), 0);
+        let a = slot(&host, 0);
+        let b = host.create_slot_for_test(0);
+        host.set_active_for_test(&a, 0);
+        std::fs::write(
+            host.slot_dir(&a).unwrap().join("deadhand.wipe"),
+            b"HUBWIPE1",
+        )
+        .unwrap();
+        host.mark_whole_device_wipe().unwrap();
+        // B's store is still open: its closed wipe refuses and leaves no wipe marker.
+        let held = DesktopState::open(Some(host.slot_dir(&b).unwrap().as_path())).unwrap();
+
+        let error = tauri::async_runtime::block_on(host.wipe_whole_device_slots(&a)).unwrap_err();
+        assert_eq!(error.code(), "deadhand_wipe_unfinished");
+        assert!(root.path().join(WHOLE_DEVICE_WIPE_FILE).exists());
+        assert!(
+            root.path()
+                .join(crate::account_slots::ACCOUNTS_FILE)
+                .exists()
+        );
+        assert!(host.slot_dir(&b).unwrap().exists());
+
+        let fresh = AccountHost::open(root.path(), 0);
+        assert!(fresh.entries().is_none(), "a survivor was adopted");
+        let failure =
+            tauri::async_runtime::block_on(fresh.prepare_startup_for_test(0)).unwrap_err();
+        assert_eq!(failure, DesktopStartupFailure::WipeUnfinished);
+        assert!(root.path().join(WHOLE_DEVICE_WIPE_FILE).exists());
+
+        drop(held);
+        let opened = tauri::async_runtime::block_on(fresh.prepare_startup_for_test(0)).unwrap();
+        assert!(!root.path().join(WHOLE_DEVICE_WIPE_FILE).exists());
+        assert!(!fresh.slot_dir(&b).unwrap().exists());
+        assert_eq!(fresh.entries().unwrap().len(), 1);
+        assert_eq!(fresh.entries().unwrap()[0].slot, opened.as_str());
+    }
+
+    /// A whole-device marker on a root with no slot yet stages the profile into the root
+    /// itself; the finished wipe deletes that staged folder before it opens a fresh slot.
+    #[test]
+    fn a_root_marker_with_no_slot_takes_a_profile_staged_in_the_root() {
+        let outer = tempfile::tempdir().unwrap();
+        let root = outer.path().join("store");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join(WHOLE_DEVICE_WIPE_FILE), b"HUBWIPE1").unwrap();
+        let profile = outer.path().join("profile-live");
+        std::fs::create_dir_all(profile.join("IndexedDB")).unwrap();
+        std::fs::write(profile.join("IndexedDB").join("inbox"), b"secret").unwrap();
+
+        crate::startup_recovery::prepare_webview_before_windows(&root, Some(&profile));
+        assert!(!profile.exists());
+        assert!(
+            has_webview_storage(&root),
+            "the profile was staged in the root"
+        );
+
+        let fresh = AccountHost::open(&root, 0);
+        fresh.use_sync_open();
+        tauri::async_runtime::block_on(fresh.prepare_startup_for_test(0)).unwrap();
+        assert!(!has_webview_storage(&root));
+        assert!(!root.join(WHOLE_DEVICE_WIPE_FILE).exists());
+        assert_eq!(fresh.entries().unwrap().len(), 1);
     }
 
     /// The inactivity timer takes only its own slot; the other accounts open.
@@ -3021,6 +3336,58 @@ mod tests {
         drop(held);
         tauri::async_runtime::block_on(hub_app::wipe_closed_data_dir(&directory)).unwrap();
         assert!(!directory.exists());
+    }
+
+    /// The wipe refused before its marker lands answers its own code, not a registry failure.
+    #[test]
+    fn a_slot_wipe_that_cannot_start_answers_account_remove_wipe_failed() {
+        let (_root, host, _a, b) = two_slots();
+        let directory = host.slot_dir(&b).unwrap();
+        let held = DesktopState::open(Some(directory.as_path())).unwrap();
+        let error = tauri::async_runtime::block_on(host.remove_inactive_slot(&b)).unwrap_err();
+        assert_eq!(error.code(), "account_remove_wipe_failed");
+        assert!(host.entry_for_test(&b).is_some());
+        drop(held);
+    }
+
+    /// A refused removal answers before the swap, but the local unregister already turned
+    /// push off: restore it so the registry's on still matches the device.
+    #[test]
+    fn a_refused_remove_restores_the_push_the_local_unregister_turned_off() {
+        let (root, host, a, _b) = two_slots();
+        tauri::async_runtime::block_on(async {
+            host.current()
+                .unwrap()
+                .create_account_with_password(None)
+                .await
+                .expect("the test account is created");
+        });
+        host.set_push_enabled(&a, true).unwrap();
+        host.time_out_push_unregister_for_test();
+        // The active slot is a ready account, so the removal takes the push refusal path.
+        host.record_for_test(&a, Some(&"11".repeat(32)), Some("Ada"), None);
+        let platform = TestPlatform::new(Arc::new(Mutex::new(Vec::new())));
+        let error = tauri::async_runtime::block_on(host.remove_account_for_test(
+            a.clone(),
+            false,
+            &platform,
+        ))
+        .unwrap_err();
+        assert_eq!(error.code(), "account_remove_unregister_failed");
+        assert!(host.entry_for_test(&a).unwrap().push_enabled);
+        let routes =
+            std::fs::read_to_string(root.path().join(crate::account_slots::PUSH_ROUTES_FILE))
+                .unwrap();
+        assert!(routes.contains("\"notify\":true"));
+        let explicit = host
+            .current()
+            .unwrap()
+            .push_registration()
+            .unwrap()
+            .snapshot()
+            .explicit;
+        assert_eq!(explicit, Some(true), "the local push choice stayed off");
+        assert!(host.slot_dir(&a).unwrap().exists());
     }
 
     /// P9: removing an active ready account turns its push off first, then swaps

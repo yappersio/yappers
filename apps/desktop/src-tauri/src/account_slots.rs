@@ -65,6 +65,9 @@ const ROOT_FILES: &[&str] = &[
     ".start-fresh-confirmed",
     // A whole-device wipe committed but not finished; the start sweep consumes it.
     "accounts.wipe",
+    // A wipe could not move the WebView profile before its window opened; the
+    // next pre-window step retries it.
+    "webview-profile.pending",
 ];
 
 /// What an accounts root holds before any store opens.
@@ -842,7 +845,7 @@ fn validate_failure_code(failure: Option<&str>) -> Result<(), AccountSlotsError>
     Ok(())
 }
 
-fn is_real_directory(metadata: &fs::Metadata) -> bool {
+pub(crate) fn is_real_directory(metadata: &fs::Metadata) -> bool {
     let file_type = metadata.file_type();
     #[cfg(windows)]
     {

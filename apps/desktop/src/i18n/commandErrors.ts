@@ -15,6 +15,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["account_label_invalid", "Use a name of up to 32 characters with no control characters.", "En fazla 32 karakterlik, kontrol karakteri olmayan bir ad kullan."],
   ["account_remove_inactive", "Switch to this account to remove it.", "Kaldırmak için önce bu hesaba geç."],
   ["account_remove_unregister_failed", "Couldn't turn off its notifications. Try again, or remove it anyway.", "Bildirimleri kapatılamadı. Tekrar dene ya da yine de kaldır."],
+  ["account_remove_wipe_failed", "The account's data could not be wiped. Restart Yappers and try again.", "Hesabın verileri silinemedi. Yappers'ı yeniden başlatıp tekrar dene."],
   ["accounts_registry_write_failed", "The account list could not be saved. Check disk space and try again.", "Hesap listesi kaydedilemedi. Disk alanını kontrol edip tekrar dene."],
   ["account_duplicate_on_device", "This account is already on this device.", "Bu hesap bu cihazda zaten var."],
   ["state_unavailable", "Local state is unavailable. Restart Yappers and try again.", "Yerel veriler okunamıyor. Yappers'ı yeniden başlatıp tekrar dene."],

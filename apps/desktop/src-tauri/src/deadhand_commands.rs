@@ -18,7 +18,7 @@
 
 use tauri::{AppHandle, Manager};
 
-use crate::account_host::Active;
+use crate::account_host::{AccountHost, Active};
 use crate::commands::CommandError;
 use crate::state::{DeadhandProofInput, DeadhandStatusResponse, DeadhandTick, DesktopState};
 
@@ -103,12 +103,13 @@ pub(crate) async fn wipe_and_restart(
     scope: WipeScope,
 ) -> Result<(), CommandError> {
     // The root marker is durable before anything is destroyed: if the process dies anywhere
-    // after the active slot's marker, the next start wipes every remaining slot.
+    // after the active slot's marker, the next start wipes every remaining slot. A marker that
+    // cannot be written is logged and the wipe goes on: it is a second safety net, never a
+    // reason to refuse a panic or duress wipe.
     if scope == WipeScope::WholeDevice
-        && let Some(host) = app.try_state::<crate::account_host::AccountHost>()
-        && let Err(error) = host.mark_whole_device_wipe()
+        && let Some(host) = app.try_state::<AccountHost>()
     {
-        return Err(error);
+        mark_whole_device_wipe_best_effort(&host);
     }
     #[cfg(target_os = "ios")]
     let biometric_alias = crate::ios_biometric::alias(state).ok();
@@ -134,10 +135,9 @@ pub(crate) async fn wipe_and_restart(
         let _ = window.hide();
     }
     if let Err(error) = state.deadhand_wipe().await {
-        if scope == WipeScope::WholeDevice
-            && let Some(host) = app.try_state::<crate::account_host::AccountHost>()
-        {
-            host.clear_whole_device_wipe();
+        if scope == WipeScope::WholeDevice {
+            let host = app.try_state::<AccountHost>();
+            clear_wipe_marker_after_failure(host.as_deref(), state.deadhand_wiping());
         }
         restore_wipe_window(was_visible, state.deadhand_wiping(), || {
             if let Some(window) = &window {
@@ -148,13 +148,14 @@ pub(crate) async fn wipe_and_restart(
         return Err(error.into());
     }
     // The active slot's marker and keys are gone: take every other slot now, before the
-    // browsing-data clear and the native push teardown add seconds to the window.
+    // browsing-data clear and the native push teardown add seconds to the window. The wipe
+    // clears the root marker only once nothing unmarked survives; otherwise it stays for the
+    // next start.
     if scope == WipeScope::WholeDevice
         && let Some(active) = active_slot.as_ref()
-        && let Some(host) = app.try_state::<crate::account_host::AccountHost>()
+        && let Some(host) = app.try_state::<AccountHost>()
     {
         let _ = host.wipe_whole_device_slots(active).await;
-        host.clear_whole_device_wipe();
     }
     if restarts && let Some(window) = &window {
         let _ = window.clear_all_browsing_data();
@@ -207,6 +208,27 @@ pub(crate) async fn wipe_and_restart(
 /// with another slot swaps in place and keeps the window and the shared WebView profile.
 const fn wipe_restarts(scope: WipeScope, has_next_slot: bool) -> bool {
     !matches!(scope, WipeScope::ActiveSlot) || !has_next_slot
+}
+
+/// Writes the whole-device wipe's root marker; a failure is logged and never refuses the wipe.
+fn mark_whole_device_wipe_best_effort(host: &AccountHost) {
+    if let Err(error) = host.mark_whole_device_wipe() {
+        tracing::warn!(
+            ?error,
+            "the whole-device wipe marker could not be written; the wipe goes on"
+        );
+    }
+}
+
+/// Clears the root marker after a failed wipe only when no other wipe owns this process: the
+/// other wipe wrote the marker, and removing it would undo that wipe's crash safety.
+fn clear_wipe_marker_after_failure(host: Option<&AccountHost>, wiping: bool) {
+    if wiping {
+        return;
+    }
+    if let Some(host) = host {
+        let _ = host.clear_whole_device_wipe();
+    }
 }
 
 // A failed retry must preserve a tray-hidden window, and another wipe owns hiding it.
@@ -307,8 +329,17 @@ fn emit(app: &AppHandle, state: &crate::state::DesktopState, status: &DeadhandSt
 
 #[cfg(test)]
 mod visibility_tests {
-    use super::{WipeScope, restore_wipe_window, wipe_restarts};
+    use super::{
+        WipeScope, clear_wipe_marker_after_failure, mark_whole_device_wipe_best_effort,
+        restore_wipe_window, wipe_restarts,
+    };
+    use crate::account_host::{AccountHost, WHOLE_DEVICE_WIPE_FILE};
+    use crate::account_slots::SlotId;
     use std::cell::Cell;
+
+    fn slot(host: &AccountHost, index: usize) -> SlotId {
+        SlotId::parse(&host.entries().unwrap()[index].slot).unwrap()
+    }
 
     #[test]
     fn an_inactivity_wipe_swaps_in_place_while_a_last_slot_restarts() {
@@ -316,6 +347,44 @@ mod visibility_tests {
         assert!(wipe_restarts(WipeScope::ActiveSlot, false));
         assert!(wipe_restarts(WipeScope::WholeDevice, true));
         assert!(wipe_restarts(WipeScope::WholeDevice, false));
+    }
+
+    #[test]
+    fn a_root_marker_that_cannot_be_written_does_not_stop_the_wipe() {
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::open(root.path(), 0);
+        let active = slot(&host, 0);
+        let other = host.create_slot_for_test(0);
+        host.set_active_for_test(&active, 0);
+        let other_dir = host.slot_dir(&other).unwrap();
+        std::fs::write(
+            host.slot_dir(&active).unwrap().join("deadhand.wipe"),
+            b"HUBWIPE1",
+        )
+        .unwrap();
+        std::fs::write(other_dir.join("kept"), b"other").unwrap();
+        // A directory where the marker file belongs makes `mark_whole_device_wipe` fail.
+        std::fs::create_dir(root.path().join(WHOLE_DEVICE_WIPE_FILE)).unwrap();
+
+        mark_whole_device_wipe_best_effort(&host);
+
+        // The wipe still runs; remove the broken marker path first so a finished wipe can clear it.
+        std::fs::remove_dir(root.path().join(WHOLE_DEVICE_WIPE_FILE)).unwrap();
+        tauri::async_runtime::block_on(host.wipe_whole_device_slots(&active)).unwrap();
+        assert!(!other_dir.exists());
+    }
+
+    #[test]
+    fn a_failed_wipe_keeps_the_marker_another_wipe_wrote() {
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::open(root.path(), 0);
+        host.mark_whole_device_wipe().unwrap();
+
+        clear_wipe_marker_after_failure(Some(&host), true);
+        assert!(root.path().join(WHOLE_DEVICE_WIPE_FILE).exists());
+
+        clear_wipe_marker_after_failure(Some(&host), false);
+        assert!(!root.path().join(WHOLE_DEVICE_WIPE_FILE).exists());
     }
 
     #[test]
