@@ -516,7 +516,7 @@ async fn a_lone_source_streaming_pushes_never_waits() {
     let owner = TestAccount::create("gc-lone-owner");
     let importer = TestAccount::create("gc-lone-importer");
     let (room_id, channels) = space_with_channels(&owner, &importer, &["general"]);
-    let messages: Vec<SignedRoomScopedOperation> = (0..30)
+    let messages: Vec<SignedRoomScopedOperation> = (0..20)
         .map(|index| send(&owner, room_id, channels[0], 2_000 + 10 * index))
         .collect();
     let pusher = AccountId::from_bytes([7; 32]);

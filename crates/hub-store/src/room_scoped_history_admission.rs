@@ -27,6 +27,9 @@ pub struct RoomScopedHistoryAdmissionContext {
     pub expected_cursor: Option<RoomScopedBackfillCursor>,
     pub next: RoomScopedBackfillCursor,
     pub expected_room_revision: u64,
+    /// A chain pull lands beside the channel's window pass and leaves its
+    /// cursor exactly as it was.
+    pub keep_cursor: bool,
     pub required_operations: Vec<RoomOperationId>,
     pub required_scopes: BTreeMap<RoomOperationId, RoomScopeId>,
     /// The page's seeds: each the lowest required operation of a chain this
@@ -92,14 +95,16 @@ impl Store {
         if revision != context.expected_room_revision {
             return Err(RoomScopedAdmissionError::StaleHistoryContext);
         }
-        if !crate::room_scoped_history_window::compare_cursor_in_write(
-            &write,
-            context.room,
-            context.channel,
-            context.window,
-            context.expected_cursor,
-            context.next,
-        )? {
+        if !context.keep_cursor
+            && !crate::room_scoped_history_window::compare_cursor_in_write(
+                &write,
+                context.room,
+                context.channel,
+                context.window,
+                context.expected_cursor,
+                context.next,
+            )?
+        {
             return Err(RoomScopedAdmissionError::StaleHistoryContext);
         }
         let mut minimum: BTreeMap<ChainKey, &VerifiedRoomScopedOperation> = BTreeMap::new();

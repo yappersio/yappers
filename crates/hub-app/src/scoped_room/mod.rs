@@ -3146,6 +3146,22 @@ impl ScopedRoomUseCases {
         let local_authority = self.local_account_authority(ticket.room_id)?;
         let account_id = local_authority.account_id();
         self.require_new_member_capacity(&state, account_id)?;
+        // G4: every join path stores the 30-day default before it starts,
+        // unless the device already chose a window (the link dialog does).
+        if self
+            .app
+            .store()
+            .room_scoped_history_window_row(ticket.room_id)?
+            .is_none()
+        {
+            self.app.store().put_room_scoped_history_window(
+                ticket.room_id,
+                hub_store::RoomScopedHistoryWindow::at(
+                    hub_store::RoomScopedHistoryChoice::Last30Days,
+                    now_ms,
+                ),
+            )?;
+        }
         let manifest_id = local_authority.current_manifest().manifest_id;
 
         let mut entropy = OsEntropy;

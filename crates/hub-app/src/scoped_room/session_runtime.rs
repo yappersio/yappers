@@ -1615,6 +1615,22 @@ impl ScopedRoomSessionClient {
         // nothing, whose second dial of the pair the double-dial rule could
         // close; its sessions bring the Space as they do for any member.
         let room_id = join_link.room_id();
+        // G4: a link join stores the 30-day default unless the device
+        // already chose a window (the link dialog writes its choice first).
+        if app
+            .store()
+            .room_scoped_history_window_row(room_id)
+            .is_ok_and(|row| row.is_none())
+            && let Some(now_ms) = presence_now_ms()
+        {
+            let _ = app.store().put_room_scoped_history_window(
+                room_id,
+                hub_store::RoomScopedHistoryWindow::at(
+                    hub_store::RoomScopedHistoryChoice::Last30Days,
+                    now_ms,
+                ),
+            );
+        }
         if let Ok(local_account_id) = app.scoped_rooms().local_account_id()
             && governance::state(&app, room_id).is_ok_and(|state| state.is_member(local_account_id))
         {

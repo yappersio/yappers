@@ -620,14 +620,18 @@ fn below_floor_landing(
         let top = landed
             .or(lower.map(|lower| (lower.top_seq, lower.top)))
             .ok_or(ScopedRoomError::Pending { missing: 1 })?;
-        if landing.expected_cursor.and_then(|cursor| cursor.before) == Some(top) {
-            return Err(ScopedRoomError::Pending { missing: 1 });
+        if landing.next.phase == hub_store::RoomScopedBackfillPhase::Tails {
+            if landing.expected_cursor.and_then(|cursor| cursor.before) == Some(top) {
+                return Err(ScopedRoomError::Pending { missing: 1 });
+            }
+            landing.next = hub_store::RoomScopedBackfillCursor {
+                before: Some(top),
+                within: None,
+                phase: hub_store::RoomScopedBackfillPhase::Tails,
+                done: false,
+                full: landing.next.full,
+            };
         }
-        landing.next = hub_store::RoomScopedBackfillCursor {
-            before: Some(top),
-            done: false,
-            full: landing.next.full,
-        };
         break;
     }
     Ok(landing)
@@ -1523,11 +1527,12 @@ impl ScopedRoomUseCases {
             }
             if context.room != room_id
                 || self.app.store().room_scoped_history_window(room_id)? != context.window
-                || self
-                    .app
-                    .store()
-                    .room_scoped_backfill_cursor(room_id, context.channel)?
-                    != context.expected_cursor
+                || (!context.keep_cursor
+                    && self
+                        .app
+                        .store()
+                        .room_scoped_backfill_cursor(room_id, context.channel)?
+                        != context.expected_cursor)
                 || self.app.store().room_scoped_revision(room_id)? != context.expected_room_revision
             {
                 return Err(ScopedRoomError::Pending { missing: 1 });
@@ -2907,6 +2912,34 @@ impl ScopedRoomUseCases {
         // drops waits for its seed rather than a repair from its start.
         let book = runtime.history_backfill();
         for (origin, operations) in dropped_by_origin {
+            // A cold chain's dropped operation asks for its tail segment at
+            // once (G3), instead of waiting for the pass.
+            for (_, operation) in &operations {
+                let body = &operation.unsigned.id_body;
+                if book
+                    .holds_cold(
+                        &self.app,
+                        room_id,
+                        &body.scope,
+                        body.author_device_id,
+                        body.author_device_generation,
+                    )
+                    .unwrap_or(false)
+                    && let Some(channel) = body.scope.channel_id
+                    && let Ok(lane) = derive_room_scope_id(&body.scope)
+                {
+                    let _ = book.target_chain(
+                        &self.app,
+                        room_id,
+                        channel,
+                        lane,
+                        body.author_device_id,
+                        body.author_device_generation,
+                        body.author_account_id,
+                        tokio::time::Instant::now(),
+                    );
+                }
+            }
             let (far, overflowed): (Vec<_>, Vec<_>) = operations
                 .into_iter()
                 .filter(|(_, operation)| {

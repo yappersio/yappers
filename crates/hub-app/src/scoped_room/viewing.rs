@@ -885,6 +885,13 @@ impl ScopedRoomUseCases {
                 tracing::debug!(?error, "scoped viewing: a frame did not encode");
             }
         }
+        let backfill = self.app.scoped_room_runtime.history_backfill();
+        if let Some(before) = before {
+            backfill.show(before, None)?;
+        }
+        if let Some(room_id) = room_id {
+            backfill.show(room_id, channel_id)?;
+        }
         Ok(())
     }
 }

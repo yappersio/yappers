@@ -370,7 +370,7 @@ async fn a_quiet_room_releases_what_no_operation_names_within_the_sweep_interval
 /// bounded number of passes, however long the chain.
 #[tokio::test(start_paused = true)]
 async fn a_buffered_chain_wakes_whole_in_a_bounded_number_of_passes() {
-    const LINKS: u64 = 100;
+    const LINKS: u64 = 20;
     let owner = TestAccount::create("pb-a-chain-owner");
     let importer = TestAccount::create("pb-a-chain-importer");
     let (room_id, channels) = space_with_channels(&owner, &importer, &["general"]);

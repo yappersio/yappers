@@ -188,7 +188,8 @@ mod room_scoped_history_admission;
 pub use room_scoped_history_admission::RoomScopedHistoryAdmissionContext;
 mod room_scoped_history_window;
 pub use room_scoped_history_window::{
-    RoomScopedBackfillCursor, RoomScopedHistoryChoice, RoomScopedHistoryWindow,
+    RoomScopedBackfillCursor, RoomScopedBackfillPhase, RoomScopedHistoryChoice,
+    RoomScopedHistoryWindow,
 };
 mod room_scoped_lane_floor;
 pub use room_scoped_lane_floor::{RoomScopedLaneFloor, RoomScopedLowerSegment};
