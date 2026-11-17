@@ -294,6 +294,65 @@ async fn a_wake_skips_a_long_backoff_but_spaces_dials_to_a_failing_sibling() {
     assert!(take(&mut pending, &routes, &active).is_empty());
 }
 
+/// M1: one own device offline for ten simulated minutes. Each failed pass asks for an authority
+/// re-read, but the wake's 5 s spacing bounds it: at most one forced publication per failed
+/// pass and at most 12 a minute. The failure backoff allows only 8..=9 passes in ten minutes
+/// (2, 4, 8, 16, 32, 64, 128 and 256 s, capped at 300 s), and the first two gaps may fall
+/// inside the spacing, so at most nine publications and at least seven are the bound.
+#[tokio::test(start_paused = true)]
+async fn an_offline_sibling_wakes_the_authority_at_most_once_per_bounded_pass() {
+    let routes = initial_route_map(vec![route(1)]).unwrap();
+    let key = route(1).key();
+    let mut pending = PendingRoutes::default();
+    pending.queue([key]);
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(600);
+    let mut dials = 0_u32;
+    let mut authority_wakes = 0_u32;
+    let mut last_authority_wake = None;
+
+    loop {
+        // A queued route with no delay starts now; after a failure, `ready_at` holds the
+        // backoff's deadline.
+        let at = pending.ready_at(key).unwrap_or_else(Instant::now);
+        if at > deadline {
+            break;
+        }
+        let now = Instant::now();
+        if at > now {
+            tokio::time::advance(at - now).await;
+        }
+        if take(&mut pending, &routes, &BTreeSet::new()).is_empty() {
+            break;
+        }
+        dials += 1;
+        let now = Instant::now();
+        if crate::wake_spacing_elapsed(
+            last_authority_wake,
+            now,
+            crate::AUTHORITY_REFRESH_WAKE_SPACING,
+        ) {
+            authority_wakes += 1;
+            last_authority_wake = Some(now);
+        }
+        pending.failed(key);
+        pending.queue([key]);
+    }
+
+    assert!(
+        (8..=9).contains(&dials),
+        "ten minutes of one offline sibling took {dials} dials, outside the backoff's 8..=9"
+    );
+    assert!(
+        authority_wakes <= dials,
+        "an offline sibling caused {authority_wakes} publications for {dials} failed passes"
+    );
+    assert!(
+        authority_wakes + 2 >= dials,
+        "the 5 s spacing suppressed more than the two short backoff gaps: {authority_wakes} wakes for {dials} passes"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_burst_of_changes_takes_one_pass_and_at_most_one_rerun_per_route() {
     let routes = initial_route_map((1..=4).map(route).collect()).unwrap();

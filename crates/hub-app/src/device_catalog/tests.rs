@@ -411,10 +411,12 @@ async fn catalog_requests_are_authorized_first_and_only_a_signed_ahead_sibling_w
     assert_eq!(
         *authority_wakes.borrow(),
         1,
-        "an unverified sibling ahead re-reads the account authority once a minute"
+        "unverified ingress requests re-read the account authority at most once a minute"
     );
 
-    // Unknown manifest signed by a current device: a sibling ahead, woken for every request.
+    // Unknown manifest signed by a current device: a sibling ahead, so account sync wakes for
+    // every request while the forced authority re-read stays inside its spacing from the
+    // unverified wake above.
     for nonce in [4, 5] {
         assert!(matches!(
             send(endpoint, request(&device, unknown, nonce)).await,
@@ -424,8 +426,93 @@ async fn catalog_requests_are_authorized_first_and_only_a_signed_ahead_sibling_w
     assert_eq!(*wakes.borrow(), 3);
     assert_eq!(
         *authority_wakes.borrow(),
-        3,
-        "a verified sibling ahead re-reads the account authority every time"
+        1,
+        "the unverified re-read covers the burst; a verified wake inside the spacing is coalesced"
+    );
+}
+
+/// M2: the unverified ingress path keeps its own minute between authority re-reads, so a
+/// stranger repeating a request cannot publish more often than the review accepted.
+#[tokio::test(start_paused = true)]
+async fn unverified_ingress_requests_re_read_the_authority_once_a_minute() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    let password = hub_crypto::VaultPassword::new("unverified-authority-wake-test");
+    let AccountInitializationOutcome::Ready(initialized) = app
+        .create_seeded_account_fixture(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            InitialVaultProtector::Password(&password),
+        )
+        .unwrap()
+    else {
+        panic!("fresh store must create account");
+    };
+    let account_id = initialized.identity().account_id();
+    let wakes = app.subscribe_authority_refresh_wakes();
+    for _ in 0..20 {
+        app.wake_authority_refresh_for_unverified_copy(account_id);
+    }
+    assert_eq!(*wakes.borrow(), 1, "a burst re-reads the authority once");
+    tokio::time::advance(std::time::Duration::from_secs(59)).await;
+    app.wake_authority_refresh_for_unverified_copy(account_id);
+    assert_eq!(
+        *wakes.borrow(),
+        1,
+        "the minute still holds at fifty-nine seconds"
+    );
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    app.wake_authority_refresh_for_unverified_copy(account_id);
+    assert_eq!(
+        *wakes.borrow(),
+        2,
+        "a request a minute later re-reads again"
+    );
+}
+
+/// M2: a sibling that repeats the verified request cannot keep this device publishing back to
+/// back; the re-read re-arms only after the one spacing.
+#[tokio::test(start_paused = true)]
+async fn repeated_verified_sibling_requests_re_read_the_authority_once_per_spacing() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    let password = hub_crypto::VaultPassword::new("authority-wake-spacing-test");
+    let AccountInitializationOutcome::Ready(initialized) = app
+        .create_seeded_account_fixture(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            InitialVaultProtector::Password(&password),
+        )
+        .unwrap()
+    else {
+        panic!("fresh store must create account");
+    };
+    let account_id = initialized.identity().account_id();
+    let wakes = app.subscribe_authority_refresh_wakes();
+    for _ in 0..20 {
+        app.wake_authority_refresh(account_id);
+    }
+    assert_eq!(*wakes.borrow(), 1, "a burst re-reads the authority once");
+    tokio::time::advance(
+        crate::AUTHORITY_REFRESH_WAKE_SPACING - std::time::Duration::from_millis(1),
+    )
+    .await;
+    app.wake_authority_refresh(account_id);
+    assert_eq!(
+        *wakes.borrow(),
+        1,
+        "the spacing still holds one millisecond early"
+    );
+    tokio::time::advance(std::time::Duration::from_millis(1)).await;
+    app.wake_authority_refresh(account_id);
+    assert_eq!(
+        *wakes.borrow(),
+        2,
+        "a request after the spacing re-reads again"
+    );
+    app.wake_authority_refresh(AccountId::from_bytes([9; 32]));
+    assert_eq!(
+        *wakes.borrow(),
+        2,
+        "a claim for another account wakes nothing"
     );
 }
 

@@ -201,6 +201,7 @@ pub(crate) async fn publish(
         control_progress: false,
         authority_changed: false,
         owner_sync_needed: false,
+        union_pending: false,
         stopped: Vec::new(),
     };
     let missing_slots = targets.len() < stores;
@@ -262,6 +263,7 @@ pub(crate) async fn publish(
             }
             Err(error) => {
                 tracing::debug!(?error, "authority union remains pending");
+                report.union_pending = true;
                 app.wake_account_sync_for_unverified_copy(account);
             }
         }

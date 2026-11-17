@@ -662,6 +662,21 @@ type FriendRequestLockKey = (
 );
 type FriendRequestLocks = Mutex<BTreeMap<FriendRequestLockKey, Weak<Mutex<()>>>>;
 
+/// The least time between two forced account-authority re-reads, whichever callers ask: the
+/// account-sync sibling wake spacing, so a repeating sibling cannot make this device publish
+/// back to back.
+pub(crate) const AUTHORITY_REFRESH_WAKE_SPACING: std::time::Duration =
+    std::time::Duration::from_secs(5);
+
+/// Whether `spacing` elapsed since `last`, or nothing has woken yet.
+pub(crate) fn wake_spacing_elapsed(
+    last: Option<tokio::time::Instant>,
+    now: tokio::time::Instant,
+    spacing: std::time::Duration,
+) -> bool {
+    last.is_none_or(|last| now.saturating_duration_since(last) >= spacing)
+}
+
 pub struct HubApp {
     store: Arc<Store>,
     /// Explicit installed/user-approved service trust, replaced by the settings owner.
@@ -716,6 +731,12 @@ pub struct HubApp {
     /// revision then (code review app-sync-dm #6).
     /// When an unverifiable mailbox copy last woke account sync (code review app-sync-dm #13).
     unverified_copy_wake: Mutex<Option<tokio::time::Instant>>,
+    /// When this device last re-read the account authority because a sibling named one it did
+    /// not hold ([`Self::wake_authority_refresh`]).
+    authority_refresh_wake: Mutex<Option<tokio::time::Instant>>,
+    /// When an unverified ingress request last forced an authority re-read
+    /// ([`Self::wake_authority_refresh_for_unverified_copy`]).
+    unverified_authority_wake: Mutex<Option<tokio::time::Instant>>,
     #[expect(
         clippy::type_complexity,
         reason = "Each account/device generation owns an exact adopted catalog and local revision."
@@ -823,12 +844,9 @@ pub struct HubApp {
     /// coalesces.
     account_sync_wakes: tokio::sync::watch::Sender<u64>,
     /// Bumped when a sibling named account authority this device does not hold
-    /// (`HubApp::wake_authority_refresh_from_sibling`); route publication re-reads the account
-    /// authority record at once instead of waiting for its refresh horizon.
+    /// (`HubApp::wake_authority_refresh`); route publication re-reads the account authority
+    /// record instead of waiting for its refresh horizon.
     authority_refresh_wakes: tokio::sync::watch::Sender<u64>,
-    /// Accounts whose account sync needs a fresh route plan: a sibling route was just admitted
-    /// from the account authority record, which the running plan does not hold yet.
-    full_route_reconcile: Mutex<std::collections::BTreeSet<hub_core::ids::AccountId>>,
     /// T13: screen sharing in the call this device is in
     /// (`docs/design/screen-share.md`).
     screen_share_runtime: audio_runtime::ScreenShareRuntime,
@@ -994,6 +1012,8 @@ impl HubApp {
             catalog_adoptions: Mutex::new(BTreeMap::new()),
             catalog_memos: Mutex::new(BTreeMap::new()),
             unverified_copy_wake: Mutex::new(None),
+            authority_refresh_wake: Mutex::new(None),
+            unverified_authority_wake: Mutex::new(None),
             friend_resync: Default::default(),
             responder_work: Default::default(),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
@@ -1043,7 +1063,6 @@ impl HubApp {
             dm_sibling_confirmations: dm_history::SiblingConfirmations::default(),
             account_sync_wakes: tokio::sync::watch::Sender::new(0),
             authority_refresh_wakes: tokio::sync::watch::Sender::new(0),
-            full_route_reconcile: Mutex::new(std::collections::BTreeSet::new()),
             screen_share_runtime: audio_runtime::ScreenShareRuntime::default(),
             account_view_refreshes: Mutex::new(BTreeMap::new()),
             account_maintenance_idle: Mutex::new(BTreeMap::new()),
@@ -1289,7 +1308,8 @@ impl HubApp {
     }
 
     /// [`Self::wake_account_sync_from_sibling`] for a mailbox copy naming an own manifest this
-    /// device does not hold, so nothing about it is verified: at most once a minute.
+    /// device does not hold, so nothing about it is verified: at most once a minute. Its callers
+    /// ask for a sync pull, not a publication, so it never forces the account authority re-read.
     pub(crate) fn wake_account_sync_for_unverified_copy(
         &self,
         claimed_account: hub_core::ids::AccountId,
@@ -1301,30 +1321,70 @@ impl HubApp {
                 .unverified_copy_wake
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if last.is_some_and(|last| now.saturating_duration_since(last) < SPACING) {
+            if !wake_spacing_elapsed(*last, now, SPACING) {
                 return;
             }
             *last = Some(now);
         }
         self.wake_account_sync_from_sibling(claimed_account);
-        self.wake_authority_refresh_from_sibling(claimed_account);
+    }
+
+    /// [`Self::wake_authority_refresh`] for a request naming an own manifest this device does
+    /// not hold, so nothing about it is verified: at most once a minute process-wide. Only the
+    /// two authority ingress sites call it; the other unverified copies pull sync only.
+    pub(crate) fn wake_authority_refresh_for_unverified_copy(
+        &self,
+        claimed_account: hub_core::ids::AccountId,
+    ) {
+        if !matches!(
+            self.store.local_identity(),
+            Ok(Some(identity)) if identity.account_id() == claimed_account
+        ) {
+            return;
+        }
+        const SPACING: std::time::Duration = std::time::Duration::from_secs(60);
+        let now = tokio::time::Instant::now();
+        {
+            let mut last = self
+                .unverified_authority_wake
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !wake_spacing_elapsed(*last, now, SPACING) {
+                return;
+            }
+            *last = Some(now);
+        }
+        self.wake_authority_refresh(claimed_account);
     }
 
     /// A sibling named account authority this device does not hold. Its account authority record
     /// in the mailbox carries the device that published it, so route publication reads that
-    /// record now instead of waiting for its refresh horizon. A claim for another account wakes
+    /// record instead of waiting for its refresh horizon. A claim for another account wakes
     /// nothing.
-    pub(crate) fn wake_authority_refresh_from_sibling(
-        &self,
-        claimed_account: hub_core::ids::AccountId,
-    ) {
-        if matches!(
+    ///
+    /// One spacing for every caller: a sibling that repeats the request, a route whose pass just
+    /// failed, or an unverified copy can make this device re-read and publish at most once every
+    /// [`AUTHORITY_REFRESH_WAKE_SPACING`] (twelve times a minute), whatever the request rate.
+    pub(crate) fn wake_authority_refresh(&self, claimed_account: hub_core::ids::AccountId) {
+        if !matches!(
             self.store.local_identity(),
             Ok(Some(identity)) if identity.account_id() == claimed_account
         ) {
-            self.authority_refresh_wakes
-                .send_modify(|generation| *generation = generation.wrapping_add(1));
+            return;
         }
+        let now = tokio::time::Instant::now();
+        {
+            let mut last = self
+                .authority_refresh_wake
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !wake_spacing_elapsed(*last, now, AUTHORITY_REFRESH_WAKE_SPACING) {
+                return;
+            }
+            *last = Some(now);
+        }
+        self.authority_refresh_wakes
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
     }
 
     pub(crate) fn subscribe_account_sync_wakes(&self) -> tokio::sync::watch::Receiver<u64> {
@@ -1336,22 +1396,12 @@ impl HubApp {
     }
 
     /// A sibling route was just admitted from the account authority record. The running route
-    /// plan predates it, so the host's next refresh rebuilds the whole plan instead of running
-    /// the incremental pass that never learns a new sibling route.
+    /// plan predates it, so the next refresh rebuilds the whole plan instead of running the
+    /// incremental pass that never learns a new sibling route. Kept in the pending-route store
+    /// so the full plan clears it only after it succeeded.
     pub(crate) fn request_full_route_reconcile(&self, account: hub_core::ids::AccountId) {
-        self.full_route_reconcile
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(account);
+        self.network_route_changes.request_full_reconcile(account);
         let _ = self.publish_state_invalidation(account, [StateInvalidationScope::NetworkRoutes]);
-    }
-
-    /// Takes the rebuild request for `account`, if one is pending.
-    pub(crate) fn take_full_route_reconcile(&self, account: hub_core::ids::AccountId) -> bool {
-        self.full_route_reconcile
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&account)
     }
 
     pub(crate) fn notify_dm_history_peer_ready(
