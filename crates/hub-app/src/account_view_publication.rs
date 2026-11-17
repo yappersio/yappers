@@ -646,6 +646,9 @@ impl HubApp {
 }
 
 #[cfg(test)]
+#[path = "account_view_publication/peer_context_cache_tests.rs"]
+mod peer_context_cache_tests;
+#[cfg(test)]
 mod test_hooks;
 #[cfg(test)]
 pub(crate) use test_hooks::*;
@@ -873,7 +876,7 @@ fn prepare_account_view_from_evidence(
         .iter()
         .flat_map(SourceReduction::accepted)
         .collect::<Vec<_>>();
-    let peer_contexts = build_peer_contexts(evidence.peer_governance())?;
+    let peer_contexts = build_peer_contexts(store, account_id, evidence.peer_governance())?;
     let (relationships, unrelated_blocks, unrelated_intervals) = reduce_relationships(
         store,
         account_id,
@@ -1042,41 +1045,90 @@ fn reduce_local_account_evidence(
     Ok((applied, reductions, descriptors, rotation_diagnostics))
 }
 
-struct PeerContext {
-    governance: CompleteGovernance,
-    manifests: ManifestCatalog,
-}
+/// A peer's validated context as the account view reduces it (H8).
+type PeerContext = hub_store::ValidatedPeerContext;
 mod request_nodes;
 mod request_parents;
 pub(crate) use request_parents::{PairRequestEvidence, accepted_pair_events, requested_parents};
 #[cfg(test)]
 pub(crate) use request_parents::{evidence_loads_for_test, reset_evidence_loads_for_test};
 
-fn build_peer_contexts(
-    peers: &[AccountViewPeerGovernanceEvidence],
-) -> Result<BTreeMap<AccountId, PeerContext>, AccountViewPublicationError> {
-    let mut contexts = BTreeMap::new();
-    for peer in peers.iter().filter(|peer| peer.frontier.is_some()) {
-        // VB-3: a peer whose governance or manifests do not validate -- its manifests' closures
-        // past the validation budget, say -- is buffered alone: its relationship reduces as with
-        // no authority, and every other peer's view still builds.
-        match peer_context(peer) {
-            Ok(context) => {
-                contexts.insert(peer.peer_account, context);
-            }
-            Err(AccountViewPublicationError::EvidenceMismatch) => {
-                return Err(AccountViewPublicationError::EvidenceMismatch);
-            }
-            Err(error) => tracing::warn!(
-                peer = ?peer.peer_account,
-                %error,
-                "account view: a peer's governance does not validate; its authority is buffered"
-            ),
-        }
+/// H8: the identity of everything `peer_context` reads for one peer: the governance evidence
+/// set's hash (which covers every operation id and envelope digest) with its frontier revision,
+/// and the ids of the historical manifests it carries. A rebuild keys its cache by this.
+fn peer_context_key(peer: &AccountViewPeerGovernanceEvidence) -> [u8; 32] {
+    let frontier = peer
+        .frontier
+        .as_ref()
+        .expect("a cached peer has a frontier");
+    let mut hasher = blake3::Hasher::new_derive_key("hub.account-view-peer-context.v1");
+    hasher.update(frontier.evidence_set_hash.as_bytes());
+    hasher.update(&frontier.revision.to_le_bytes());
+    hasher.update(&(peer.manifests.len() as u64).to_le_bytes());
+    for manifest in &peer.manifests {
+        hasher.update(manifest.manifest_id.as_bytes());
     }
+    *hasher.finalize().as_bytes()
+}
+
+/// H8: the peer contexts of `peers`, reusing the one validated for an unchanged evidence
+/// identity and validating only a peer whose governance moved.
+fn build_peer_contexts(
+    store: &Store,
+    local_account: AccountId,
+    peers: &[AccountViewPeerGovernanceEvidence],
+) -> Result<BTreeMap<AccountId, std::sync::Arc<PeerContext>>, AccountViewPublicationError> {
+    let mut contexts = BTreeMap::new();
+    let mut present = BTreeSet::new();
+    for peer in peers.iter().filter(|peer| peer.frontier.is_some()) {
+        present.insert(peer.peer_account);
+        let key = peer_context_key(peer);
+        let context = match store.account_views().cached_peer_context(
+            local_account,
+            peer.peer_account,
+            &key,
+        ) {
+            Some(context) => context,
+            None => {
+                #[cfg(test)]
+                hub_store::record_peer_context_validation_for_test();
+                // VB-3: a peer whose governance or manifests do not validate -- its manifests'
+                // closures past the validation budget, say -- is buffered alone: its
+                // relationship reduces as with no authority, and every other peer's view still
+                // builds.
+                let context = match peer_context(peer) {
+                    Ok(context) => context,
+                    Err(AccountViewPublicationError::EvidenceMismatch) => {
+                        return Err(AccountViewPublicationError::EvidenceMismatch);
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            peer = ?peer.peer_account,
+                            %error,
+                            "account view: a peer's governance does not validate; its authority is buffered"
+                        );
+                        continue;
+                    }
+                };
+                let context = std::sync::Arc::new(context);
+                store.account_views().remember_peer_context(
+                    local_account,
+                    peer.peer_account,
+                    key,
+                    std::sync::Arc::clone(&context),
+                );
+                context
+            }
+        };
+        contexts.insert(peer.peer_account, context);
+    }
+    store
+        .account_views()
+        .retain_peer_contexts(local_account, &present);
     Ok(contexts)
 }
 
+/// The uncached computation: H8's test-only oracle and the cache's miss path.
 fn peer_context(
     peer: &AccountViewPeerGovernanceEvidence,
 ) -> Result<PeerContext, AccountViewPublicationError> {
@@ -1162,6 +1214,7 @@ fn extend_manifest_catalog(
 }
 
 pub(crate) fn validate_synced_relationship_records(
+    store: &Store,
     local_account: AccountId,
     descriptor: &RelationshipDocumentIdBody,
     records: &[RelationshipDocumentRecord],
@@ -1180,7 +1233,7 @@ pub(crate) fn validate_synced_relationship_records(
         evidence.governance(),
         evidence.manifests(),
     )?;
-    let peers = build_peer_contexts(evidence.peer_governance())?;
+    let peers = build_peer_contexts(store, local_account, evidence.peer_governance())?;
     let grouped = group_relationship_records(descriptor, records)?;
     reduce_relationship_lanes(
         local_account,
@@ -1270,7 +1323,7 @@ fn reduce_relationship_lanes(
     peer_account: AccountId,
     local_governance: &CompleteGovernance,
     local_manifests: &ManifestCatalog,
-    peers: &BTreeMap<AccountId, PeerContext>,
+    peers: &BTreeMap<AccountId, std::sync::Arc<PeerContext>>,
     grouped: GroupedRelationshipRecords,
     missing_peer_authority: MissingPeerAuthority,
 ) -> Result<Vec<RelationshipLaneReduction>, AccountViewPublicationError> {
@@ -1359,7 +1412,7 @@ fn reduce_relationships(
     evidence: &UntrustedAccountViewEvidence,
     local_governance: &CompleteGovernance,
     local_manifests: &ManifestCatalog,
-    peers: &BTreeMap<AccountId, PeerContext>,
+    peers: &BTreeMap<AccountId, std::sync::Arc<PeerContext>>,
     source_operations: &[&hub_viewbase::AcceptedSourceOperation],
 ) -> Result<
     (
