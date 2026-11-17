@@ -78,7 +78,9 @@ pub(crate) struct NoticeCopy {
     notice_many: String,
 }
 
-/// #173: the localized words a locked chat's content-free notice uses.
+/// #173: the localized words a locked chat's content-free notice uses. Desktop only:
+/// the mobile background notice is built by the native code.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ChatLockNoticeCopy {

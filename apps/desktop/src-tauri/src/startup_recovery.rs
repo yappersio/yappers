@@ -18,7 +18,7 @@
 
 use hub_core::sync::LockExt;
 use std::{
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -26,6 +26,8 @@ use std::{
 };
 
 use serde::Serialize;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use std::ffi::OsStr;
 use std::sync::{
     OnceLock,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -491,6 +493,7 @@ pub(crate) fn startup_now_ms() -> Option<u64> {
     (now != 0).then_some(now)
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn record_startup_now_ms(now: u64) {
     if now != 0 {
         STARTUP_NOW_MS.store(now, Ordering::Release);
@@ -503,6 +506,7 @@ pub(crate) fn record_startup_now_ms(now: u64) {
 /// take the profile left the profile-only marker; it is retried here alone and never
 /// touches the store. A profile that cannot move is logged: the owning start fails or
 /// retries rather than opening the old storage.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn prepare_webview_before_windows(data_dir: &Path, profile: Option<&Path>) {
     let Some(profile) = profile else {
         return;
@@ -528,6 +532,7 @@ pub(crate) fn prepare_webview_before_windows(data_dir: &Path, profile: Option<&P
 /// Moves the WebView profile into the folder a Start fresh moved aside for it: the
 /// marker beside the data folder names that folder, and only a real sibling directory
 /// with the moved-aside name is accepted.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn finish_webview_pending_move(data_dir: &Path, profile: &Path) -> io::Result<()> {
     let Some(marker) = webview_pending_path(data_dir) else {
         return Ok(());
@@ -598,6 +603,7 @@ fn remove_webview_pending(data_dir: &Path) -> io::Result<()> {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn is_real_directory(path: &Path) -> bool {
     let Ok(metadata) = fs::symlink_metadata(path) else {
         return false;

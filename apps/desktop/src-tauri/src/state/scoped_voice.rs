@@ -232,6 +232,7 @@ impl DesktopState {
     }
 
     /// B3/B10: the host's rebuildable caches go while the window sits dormant in the tray.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub(crate) fn release_idle_caches(&self) {
         self.app.release_idle_caches();
     }
@@ -1269,6 +1270,7 @@ impl DesktopState {
     }
 
     /// P3: follows every group call's ringing/live change for the tray window's dormancy.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub(crate) fn subscribe_group_calls(&self) -> watch::Receiver<u64> {
         self.app.scoped_rooms().subscribe_group_calls()
     }

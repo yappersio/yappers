@@ -17,22 +17,28 @@ pub(crate) const STATE_CHANGED_EVENT: &str = "app-state-changed";
 pub(crate) const INVALIDATION_BATCH_WINDOW: Duration = Duration::from_millis(16);
 /// B5: the batch window while the main window is not in the foreground: nobody watches a frame,
 /// so a burst of changes reaches the webview as one event instead of many.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) const BACKGROUND_INVALIDATION_BATCH_WINDOW: Duration = Duration::from_millis(150);
 /// Whether the main window is focused, as its focus events say.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 static FOREGROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// Follows the main window's focus (`window_lifecycle`).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn set_foreground(foreground: bool) {
     FOREGROUND.store(foreground, Ordering::Relaxed);
 }
 
 /// The batch window for the next batch.
 fn batch_window() -> Duration {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if FOREGROUND.load(Ordering::Relaxed) {
-        INVALIDATION_BATCH_WINDOW
-    } else {
-        BACKGROUND_INVALIDATION_BATCH_WINDOW
+        return INVALIDATION_BATCH_WINDOW;
     }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    return BACKGROUND_INVALIDATION_BATCH_WINDOW;
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    INVALIDATION_BATCH_WINDOW
 }
 pub(crate) const MAX_INVALIDATION_BATCH_EVENTS: usize = 64;
 const MAX_TAURI_INVALIDATION_SCOPES: usize = 64;
