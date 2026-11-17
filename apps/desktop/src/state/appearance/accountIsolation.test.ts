@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useSlot } from "../../test/scopedStorage";
+import { APPEARANCE_STORAGE_KEY } from "./appearanceSchema";
 
 const SLOT_A = "0123456789abcdef";
 const SLOT_B = "fedcba9876543210";
@@ -19,7 +20,7 @@ describe("appearance storage per account", () => {
     artA.setSpaceArt("space-1", artA.lookDefaultPlace("terminal-dark"));
     expect(artA.spaceArtStore.getState().entries["space-1"]).toBeDefined();
     expect(a.appearanceStore.getState().committed.selection).toEqual({ kind: "fixed", look: "terminal-dark" });
-    expect(local.getItem(`a.${SLOT_A}.hub.appearance.v3`)).not.toBeNull();
+    expect(local.getItem(`a.${SLOT_A}.${APPEARANCE_STORAGE_KEY}`)).not.toBeNull();
 
     useSlot(SLOT_B, local);
     vi.resetModules();

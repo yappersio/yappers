@@ -166,6 +166,7 @@ export function IdentityStrip({ accountId, profile, online }: IdentityStripProps
           id: `account-${row.slot}`,
           label: accountLabel(row, accountText),
           description: row.state === "attention" ? accountText.row.attention
+            : row.state === "setup" ? accountText.row.setup
             : row.pushWaiting ? accountText.row.pushWaiting : undefined,
           icon: <AccountAvatar entry={row} name={accountLabel(row, accountText)} />,
           checked: row.active,

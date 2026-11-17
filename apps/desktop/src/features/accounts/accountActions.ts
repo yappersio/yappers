@@ -31,7 +31,7 @@ type Locale = "en" | "tr";
 export function accountLabel(entry: AccountSlotEntry, text: AccountText): string {
   if (entry.label !== "") return entry.label;
   if (entry.displayName !== null && entry.displayName !== "") return entry.displayName;
-  return entry.state === "setup" ? text.row.setup : text.row.unnamed;
+  return text.row.unnamed;
 }
 
 function failureToast(locale: Locale, code: string): void {
@@ -133,6 +133,7 @@ export async function removeAccount(
   const name = accountLabel(entry, text);
   const first = await confirm({
     title: text.remove.title(name),
+    titleWrap: true,
     description: text.remove.body,
     confirmLabel: text.remove.ok,
     tone: "danger",
@@ -152,6 +153,7 @@ export async function removeAccount(
     if (code === "account_remove_unregister_failed") {
       const again = await confirm({
         title: text.remove.offline,
+        titleWrap: true,
         description: text.remove.body,
         confirmLabel: text.remove.ok,
         tone: "danger",

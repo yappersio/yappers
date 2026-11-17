@@ -62,41 +62,47 @@ function AccountRow({ entry }: { entry: AccountSlotEntry }) {
     >
       <div
         data-scope="settings-accounts"
-        data-part="identity"
-        className="hub-has-scope hub-scope-settings-accounts hub-has-part hub-part-identity"
+        data-part="main"
+        className="hub-has-scope hub-scope-settings-accounts hub-has-part hub-part-main"
       >
-        <AccountAvatar entry={entry} name={name} />
         <div
           data-scope="settings-accounts"
-          data-part="meta"
-          className="hub-has-scope hub-scope-settings-accounts hub-has-part hub-part-meta"
+          data-part="identity"
+          className="hub-has-scope hub-scope-settings-accounts hub-has-part hub-part-identity"
         >
-          {entry.lastActiveAtMs !== null && (
-            <span data-type="caption">{text.row.lastUsed(lastUsed(entry.lastActiveAtMs, localeTag))}</span>
-          )}
-          {state !== null && <span data-type="caption">{state}</span>}
+          <AccountAvatar entry={entry} name={name} />
+          <div
+            data-scope="settings-accounts"
+            data-part="meta"
+            className="hub-has-scope hub-scope-settings-accounts hub-has-part hub-part-meta"
+          >
+            {entry.lastActiveAtMs !== null && (
+              <span data-type="caption">{text.row.lastUsed(lastUsed(entry.lastActiveAtMs, localeTag))}</span>
+            )}
+            {state !== null && <span data-type="caption">{state}</span>}
+          </div>
         </div>
+        <HubField
+          layout="row"
+          label={text.rename.label}
+          description={text.rename.tip}
+          counter={saving ? undefined : `${[...draft].length}/${ACCOUNT_LABEL_MAX_CHARS}`}
+        >
+          <HubTextField
+            value={draft}
+            maxLength={ACCOUNT_LABEL_MAX_CHARS}
+            placeholder={entry.label === "" ? entry.displayName ?? undefined : undefined}
+            onChange={(event) => setDraft(event.target.value)}
+            onBlur={() => void save()}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter") return;
+              event.preventDefault();
+              void save();
+              event.currentTarget.blur();
+            }}
+          />
+        </HubField>
       </div>
-      <HubField
-        layout="row"
-        label={text.rename.label}
-        description={text.rename.tip}
-        counter={saving ? undefined : `${[...draft].length}/${ACCOUNT_LABEL_MAX_CHARS}`}
-      >
-        <HubTextField
-          value={draft}
-          maxLength={ACCOUNT_LABEL_MAX_CHARS}
-          placeholder={entry.label === "" ? entry.displayName ?? undefined : undefined}
-          onChange={(event) => setDraft(event.target.value)}
-          onBlur={() => void save()}
-          onKeyDown={(event) => {
-            if (event.key !== "Enter") return;
-            event.preventDefault();
-            void save();
-            event.currentTarget.blur();
-          }}
-        />
-      </HubField>
       {entry.active ? (
         <div
           data-scope="settings-accounts"

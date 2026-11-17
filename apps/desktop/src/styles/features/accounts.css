@@ -31,7 +31,7 @@
 
 .hub-scope-settings-accounts.hub-part-row {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
   gap: var(--hub-space-3);
   padding-block: var(--hub-space-3);
@@ -41,34 +41,35 @@
   border-block-start: 1px solid var(--hub-border-subtle);
 }
 
-.hub-scope-settings-accounts.hub-part-identity {
+.hub-scope-settings-accounts.hub-part-main {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  min-width: 0;
+  gap: var(--hub-space-2);
+}
+
+.hub-scope-settings-accounts.hub-part-identity {
+  display: flex;
   gap: var(--hub-space-2);
   align-items: center;
 }
 
 .hub-scope-settings-accounts.hub-part-meta {
-  display: grid;
+  display: flex;
+  flex-wrap: wrap;
   min-width: 0;
-  gap: var(--hub-space-0-5);
+  gap: var(--hub-space-1) var(--hub-space-2);
   color: var(--hub-text-tertiary);
 }
 
-.hub-scope-settings-accounts.hub-part-name {
-  display: grid;
-  min-width: 0;
-}
-
 .hub-scope-settings-accounts.hub-part-remove {
-  align-self: center;
+  align-self: start;
 }
 
 .hub-scope-settings-accounts.hub-part-inactive {
   color: var(--hub-text-tertiary);
   font: var(--hub-type-caption);
   align-self: center;
-  max-width: 24ch;
+  max-width: 18ch;
   text-align: end;
 }
 

@@ -22,7 +22,7 @@ import { resolveLook } from "./resolveLook";
 /**
  * The open account's slot, mirrored before the app's modules load, as the host
  * mirrors it before it loads the page: the app reads its appearance through
- * `accountStorage` (`a.<slot>.hub.appearance.v3`) and the boot script must read
+ * `accountStorage` (`a.<slot>.hub.appearance.v5`) and the boot script must read
  * the same key.
  */
 const SLOT = vi.hoisted(() => {

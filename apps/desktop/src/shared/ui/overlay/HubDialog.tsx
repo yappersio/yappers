@@ -58,6 +58,8 @@ export interface HubDialogProps {
   feedback?: ReactNode;
   /** Show the header's close button (default true); a status with nothing to cancel turns it off. */
   closeButton?: boolean;
+  /** Let a long title wrap instead of cutting it at a narrow width. */
+  titleWrap?: boolean;
   /** Grow out of an on-screen object (an avatar into a profile), M2. */
   morphFrom?: HTMLElement | DOMRect | null;
   /** The close button's accessible name ("Close", common catalog). */
@@ -224,6 +226,7 @@ function DialogSurface({
   busy = false,
   headerActions,
   closeButton = true,
+  titleWrap = false,
   draggable = false,
   contentProps,
   children,
@@ -332,7 +335,7 @@ function DialogSurface({
 })}
         >
           <div data-scope="dialog" data-part="heading" className="hub-has-scope hub-scope-dialog hub-has-part hub-part-heading">
-            <h2 id={headingId} data-scope="dialog" data-part="title" className="hub-has-scope hub-scope-dialog hub-has-part hub-part-title">
+            <h2 id={headingId} data-scope="dialog" data-part="title" data-wrap={titleWrap ? "" : undefined} className="hub-has-scope hub-scope-dialog hub-has-part hub-part-title">
               {title}
             </h2>
             {description !== undefined && (
