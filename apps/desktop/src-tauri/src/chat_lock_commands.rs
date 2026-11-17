@@ -183,7 +183,7 @@ fn emit(app: &AppHandle, status: &ChatLockStatus) {
 /// (the app lock, the window going away) that the UI must hear.
 pub(crate) fn emit_current(app: &AppHandle) {
     let app = app.clone();
-    tauri::async_runtime::spawn(async move {
+    crate::crash_capture::spawn_logged(async move {
         let Some(state) = crate::account_host::current(app.app_handle()) else {
             return;
         };
