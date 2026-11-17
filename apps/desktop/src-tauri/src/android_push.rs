@@ -146,6 +146,7 @@ pub extern "system" fn Java_io_yappers_app_AndroidPushBridge_nativeWake(
     class: jint,
     tag: JString<'_>,
 ) -> jstring {
+    let class_code = class as u8;
     let class = match class {
         1 => PushWakeClass::MESSAGE,
         2 => PushWakeClass::CALL,
@@ -162,7 +163,7 @@ pub extern "system" fn Java_io_yappers_app_AndroidPushBridge_nativeWake(
     let route = app
         .try_state::<crate::account_host::AccountHost>()
         .map_or(crate::account_host::WakeRoute::ColdNotice, |host| {
-            host.route_wake(tag.as_deref(), class as u8)
+            host.route_wake(tag.as_deref(), class_code)
         });
     if route != crate::account_host::WakeRoute::Handled {
         return wake_answer(&mut env, route.native_answer());

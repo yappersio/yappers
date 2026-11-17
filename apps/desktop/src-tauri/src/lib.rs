@@ -454,17 +454,29 @@ pub fn run() {
                 webview_profile::install(profile);
             }
             let _ = startup_recovery::PHASE_APP.set(app.handle().clone());
-            let root = startup_data_dir
-                .clone()
-                .or_else(single_instance::default_store_path)
-                .or_else(|| {
-                    hub_store::DataDir::resolve(None)
-                        .ok()
-                        .map(|directory| directory.path().to_path_buf())
-                })
-                .unwrap_or_default();
+            let root = startup_data_dir.clone().unwrap_or_else(|| {
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                {
+                    single_instance::default_store_path()
+                        .or_else(|| {
+                            hub_store::DataDir::resolve(None)
+                                .ok()
+                                .map(|directory| directory.path().to_path_buf())
+                        })
+                        .unwrap_or_default()
+                }
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                {
+                    std::path::PathBuf::new()
+                }
+            });
             let startup = startup_recovery::DesktopStartup::new(startup_data_dir, resource_dir);
             app.manage(startup);
+            // A root-scope Start fresh moves the whole accounts root before the
+            // registry opens again; a slot's own marker is consumed by its open.
+            if let Err(error) = startup_recovery::finish_pending_fresh_start(&root) {
+                tracing::warn!(%error, "the accounts root fresh start did not finish");
+            }
             app.manage(account_host::AccountHost::open(
                 &root,
                 hub_core::time::unix_now_ms_saturating(),

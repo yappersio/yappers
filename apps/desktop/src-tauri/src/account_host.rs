@@ -714,6 +714,11 @@ impl AccountHost {
 
     /// Creates one empty slot and swaps into it.
     pub(crate) async fn add_account(&self, app: &AppHandle) -> Result<(), CommandError> {
+        let _swap = self.swap.lock().await;
+        self.add_account_locked(&AppPlatform(app)).await
+    }
+
+    async fn add_account_locked(&self, platform: &dyn SwapPlatform) -> Result<(), CommandError> {
         let now = hub_core::time::unix_now_ms_saturating();
         let target = {
             let mut slots = self.slots.lock_unpoisoned();
@@ -726,9 +731,7 @@ impl AccountHost {
             SlotId::parse(&created.slot)
                 .map_err(|error| CommandError::from_code(slot_error_code(&error)))?
         };
-        self.swap_impl(target, false, &AppPlatform(app))
-            .await
-            .map(|_| ())
+        self.swap_locked(target, false, platform).await.map(|_| ())
     }
 
     /// Removes one slot. An inactive ready account is refused; an active one
@@ -1114,9 +1117,24 @@ impl AccountHost {
         platform: &dyn SwapPlatform,
     ) -> Result<SwapReport, CommandError> {
         // 1. Refuse or confirm.
-        let runtime = self
-            .current_runtime()
-            .ok_or_else(|| CommandError::from_code("account_switching"))?;
+        let Some(runtime) = self.current_runtime() else {
+            // A slot that failed to open has nothing to tear down; its error
+            // screen can still switch to another account.
+            let failed = match &*self.read() {
+                Phase::Failed {
+                    slot: Some(slot), ..
+                } => Some(slot.clone()),
+                _ => None,
+            };
+            return match failed {
+                Some(old_slot) if old_slot != target => {
+                    self.swap_from_failed(&old_slot, target, force, platform)
+                        .await
+                }
+                Some(_) => Err(CommandError::from_code("account_slot_active")),
+                None => Err(CommandError::from_code("account_switching")),
+            };
+        };
         let old_slot = runtime.slot().clone();
         {
             let mut slots = self.slots.lock_unpoisoned();
@@ -1202,6 +1220,69 @@ impl AccountHost {
         self.step(SwapStep::TargetOpened);
         self.crash_point(8)?;
         // 9. Reload: the new page binds at step 10.
+        platform.reload_page(&target);
+        Ok(SwapReport {
+            drained: true,
+            restarted: false,
+            timed_out: false,
+        })
+    }
+
+    /// A swap away from a slot whose open failed: no runtime means no shutdown
+    /// or drain, but the registry commit, the new open and the reload are the same.
+    async fn swap_from_failed(
+        &self,
+        old_slot: &SlotId,
+        target: SlotId,
+        _force: bool,
+        platform: &dyn SwapPlatform,
+    ) -> Result<SwapReport, CommandError> {
+        {
+            let slots = self.slots.lock_unpoisoned();
+            let slots = slots
+                .as_ref()
+                .ok_or_else(|| CommandError::from_code("accounts_registry_write_failed"))?;
+            if slots.entry(&target).is_none() {
+                return Err(CommandError::from_code("account_slot_unknown"));
+            }
+            if slots.active().slot == target.as_str() {
+                return Err(CommandError::from_code("account_slot_active"));
+            }
+        }
+        let now = hub_core::time::unix_now_ms_saturating();
+        let background = crate::ios_background_task::begin();
+        self.ui_session.store(0, Ordering::Release);
+        *self.write() = Phase::Switching;
+        platform.emit_switching();
+        self.step(SwapStep::UiGateClosed);
+        self.crash_point(2)?;
+        platform.uninstall_global_shortcuts();
+        crate::recovery_clipboard::clear_now();
+        platform.end_mobile_services();
+        platform.privacy_cover_off();
+        self.step(SwapStep::EdgesEnded);
+        self.crash_point(3)?;
+        self.step(SwapStep::ShutdownReturned);
+        self.crash_point(4)?;
+        self.step(SwapStep::DrainDone);
+        self.crash_point(5)?;
+        let _ = self.forget_account_process_state().await;
+        self.step(SwapStep::StateForgotten);
+        self.crash_point(6)?;
+        if let Err(error) = self.set_active(&target, now) {
+            tracing::warn!(slot = %target.as_str(), %error, "the active account could not be written");
+            self.reopen_after_registry_failure(old_slot, platform).await;
+            return Err(CommandError::from_code("accounts_registry_write_failed"));
+        }
+        self.step(SwapStep::RegistryWritten);
+        self.crash_point(7)?;
+        self.step(SwapStep::TargetOpenStarted);
+        let resource_dir = platform.resource_dir();
+        self.open_target(&target, platform, resource_dir.as_deref())
+            .await;
+        drop(background);
+        self.step(SwapStep::TargetOpened);
+        self.crash_point(8)?;
         platform.reload_page(&target);
         Ok(SwapReport {
             drained: true,
@@ -2257,6 +2338,18 @@ mod tests {
         assert_eq!(host.entries().unwrap()[0].slot, a.as_str());
     }
 
+    #[test]
+    fn adding_an_account_creates_a_slot_and_swaps_into_it() {
+        let (_root, host, _a, _b) = two_slots();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let platform = TestPlatform::new(log);
+        tauri::async_runtime::block_on(host.add_account_locked(&platform)).unwrap();
+        let current = host.current_slot().unwrap();
+        assert_eq!(host.entries().unwrap().len(), 3);
+        assert!(host.entry_for_test(&current).is_some());
+        assert!(host.current().is_some());
+    }
+
     /// P10: a whole-device wipe takes every other slot and leaves a new
     /// registry; the next start finishes the active slot's marker and creates
     /// one fresh slot.
@@ -2467,6 +2560,25 @@ mod tests {
             Some("account_duplicate_on_device")
         );
         assert!(!DesktopStartupFailure::AccountDuplicateOnDevice.allows_fresh_start());
+    }
+
+    /// H2.2: the startup error screen's "Use another account" switches away
+    /// from a slot that could not open.
+    #[test]
+    fn a_failed_slot_can_switch_to_another_account() {
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::open(root.path(), 0);
+        host.use_sync_open();
+        let a = slot(&host, 0);
+        let b = host.create_slot_for_test(0);
+        host.set_active_for_test(&a, 0);
+        host.fail(Some(a.clone()), DesktopStartupFailure::StoreCorrupt);
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let platform = TestPlatform::new(log);
+        let report = swap(&host, &b, &platform);
+        assert!(report.drained);
+        assert_eq!(host.current_slot().unwrap(), b);
+        assert!(host.entry_for_test(&b).is_some());
     }
 
     #[test]
