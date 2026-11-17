@@ -2,17 +2,14 @@ import { Check, Play, RotateCcw } from "lucide-react";
 import { Suspense, useEffect, useRef, useState, type CSSProperties } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
-import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { ExperiencePicker, type ExperiencePickerHandle } from "../../shared/theme/ExperiencePicker";
-import { LOOKS } from "../../shared/theme/experiences";
 import { useAppearance } from "../../shared/theme/useAppearance";
-import { appearanceSettingsFor } from "../../shared/theme/packRegistry";
+import { appearanceSettingsFor, appearanceSettingsPlacementFor } from "../../shared/theme/packRegistry";
 import { BackdropPicker } from "../../shared/ui/art/BackdropPicker";
 import { isCatalogImageId } from "../../shared/ui/art/catalogModel";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubSegmented } from "../../shared/ui/primitive/HubSegmented";
-import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import {
   appearanceStore,
   currentDocument,
@@ -90,8 +87,7 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
   const homePlace = useHomePlace();
   const {effective:{look}}=useAppearance();
   const LookSettings = appearanceSettingsFor(look);
-  // Relay's header row, a desktop setting shown while Relay is the look on screen.
-  const relayLabelsShown = !isMobileRuntime() && LOOKS[look].experience === "relay";
+  const lookSettingsPlacement = appearanceSettingsPlacementFor(look);
   const [homeIntent,setHomeIntent]=useState<{accountId:string;look:string;key:string}|null>(null);
   const homeIntentRef=useRef<{accountId:string;look:string;key:string}|null>(null);
   const scope=`${accountId}:${look}`;const homeScope=useRef(scope);homeScope.current=scope;
@@ -138,7 +134,7 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
         <ExperiencePicker variant="settings" labelledBy={titleId} ref={pickerRef} />
       </SettingsGroup>
 
-      {LookSettings && (
+      {LookSettings && lookSettingsPlacement === "group" && (
         <SettingsGroup><Suspense fallback={null}><LookSettings /></Suspense></SettingsGroup>
       )}
       {/* The picker legend names this group. */}
@@ -230,14 +226,8 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
             ]}
           />
         </SettingsRow>
-        {relayLabelsShown && (
-          <HubSwitch
-            checked={document.relayLabels === "on"}
-            label={text.relayLabels}
-            onCheckedChange={(on) =>
-              appearanceStore.getState().previewPatch({ relayLabels: on ? "on" : "off" })
-            }
-          />
+        {LookSettings && lookSettingsPlacement === "rendering" && (
+          <Suspense fallback={null}><LookSettings /></Suspense>
         )}
       </SettingsGroup>
 

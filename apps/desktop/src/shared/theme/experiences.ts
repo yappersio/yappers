@@ -1,25 +1,28 @@
-// A look is one experience in one scheme (design-system 2.2).
+// A look is one experience in one scheme (design-system 2.2). The tables here
+// are derived from each pack's `meta.ts`, so a pack folder plus one entry in
+// `PACK_CATALOGS` is all a new look touches.
 
-export const EXPERIENCE_IDS = [
-  "sky", "night", "lens", "horizon", "pixel", "relay", "terminal",
+import { horizonMeta } from "../experiences/horizon/meta";
+import { lensMeta } from "../experiences/lens/meta";
+import { nightMeta } from "../experiences/night/meta";
+import { pixelMeta } from "../experiences/pixel/meta";
+import { relayMeta } from "../experiences/relay/meta";
+import { skyMeta } from "../experiences/sky/meta";
+import { terminalMeta } from "../experiences/terminal/meta";
+import type { Scheme } from "./packMeta";
+
+/** Every pack, in picker order; the one table a new pack adds itself to. */
+const PACK_CATALOGS = [
+  skyMeta, nightMeta, lensMeta, horizonMeta, pixelMeta, relayMeta, terminalMeta,
 ] as const;
-export type ExperienceId = (typeof EXPERIENCE_IDS)[number];
 
-export const LOOK_IDS = [
-  "sky-light",
-  "sky-dark",
-  "night-dark",
-  "lens-light",
-  "lens-dark",
-  "horizon-dark",
-  "pixel-light",
-  "pixel-dark",
-  "relay-dark",
-  "terminal-dark",
-] as const;
-export type LookId = (typeof LOOK_IDS)[number];
+export type ExperienceId = (typeof PACK_CATALOGS)[number]["id"];
+export type LookId = (typeof PACK_CATALOGS)[number]["looks"][number]["id"];
+export type { Scheme };
 
-export type Scheme = "light" | "dark";
+export const EXPERIENCE_IDS = PACK_CATALOGS.map((pack) => pack.id) as readonly ExperienceId[];
+
+export const LOOK_IDS = PACK_CATALOGS.flatMap((pack) => pack.looks.map((look) => look.id)) as readonly LookId[];
 
 export interface LookInfo {
   id: LookId;
@@ -29,28 +32,16 @@ export interface LookInfo {
   native: boolean;
 }
 
-export const LOOKS: Record<LookId, LookInfo> = {
-  "sky-light": { id: "sky-light", experience: "sky", scheme: "light", native: true },
-  "sky-dark": { id: "sky-dark", experience: "sky", scheme: "dark", native: false },
-  "night-dark": { id: "night-dark", experience: "night", scheme: "dark", native: true },
-  "lens-light": { id: "lens-light", experience: "lens", scheme: "light", native: true },
-  "lens-dark": { id: "lens-dark", experience: "lens", scheme: "dark", native: false },
-  "horizon-dark": { id: "horizon-dark", experience: "horizon", scheme: "dark", native: true },
-  "pixel-light": { id: "pixel-light", experience: "pixel", scheme: "light", native: true },
-  "pixel-dark": { id: "pixel-dark", experience: "pixel", scheme: "dark", native: false },
-  "relay-dark": { id: "relay-dark", experience: "relay", scheme: "dark", native: true },
-  "terminal-dark": { id: "terminal-dark", experience: "terminal", scheme: "dark", native: true },
-};
+export const LOOKS = Object.fromEntries(
+  PACK_CATALOGS.flatMap((pack) => pack.looks.map((look) => [
+    look.id,
+    { id: look.id, experience: pack.id, scheme: look.scheme, native: look.native },
+  ])),
+) as Record<LookId, LookInfo>;
 
-const SCHEMES: Record<ExperienceId, readonly Scheme[]> = {
-  sky: ["light", "dark"],
-  night: ["dark"],
-  lens: ["light", "dark"],
-  horizon: ["dark"],
-  pixel: ["light", "dark"],
-  relay: ["dark"],
-  terminal: ["dark"],
-};
+const SCHEMES = Object.fromEntries(
+  PACK_CATALOGS.map((pack) => [pack.id, pack.looks.map((look) => look.scheme)]),
+) as unknown as Record<ExperienceId, readonly Scheme[]>;
 
 /** The look of `experience` in `scheme`; a dark-only experience falls back to its dark look. */
 export function lookFor(experience: ExperienceId, scheme: Scheme): LookId {

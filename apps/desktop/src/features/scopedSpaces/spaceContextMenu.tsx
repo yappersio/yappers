@@ -6,15 +6,15 @@
 // "Mark all as read" calls the Space-wide command (#217); it shows only while a loaded channel
 // list or dashboard says the Space has unread messages.
 
-import { ArrowDown, ArrowUp, Building2, CheckCheck, FolderInput, FolderMinus, FolderPlus, LogOut, Pin, PinOff, Settings, UserPlus } from "lucide-react";
-import { Suspense, lazy, useRef, useState, type ReactNode } from "react";
+import { ArrowDown, ArrowUp, CheckCheck, FolderInput, FolderMinus, FolderPlus, LogOut, Pin, PinOff, Settings, UserPlus } from "lucide-react";
+import { useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 import { useStore } from "zustand";
 
 import type { ScopedSpaceSummary, ScopedSyncingSpace } from "../../bridge/scopedSpacesBridge";
 import { createDockFolderAndMove } from "../dock/dockCommitWorkflow";
-import { loadPixelBuildingPicker } from "../../shared/experiences/pixel/decor/loadBuildingPicker";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
+import { getThemePack } from "../../shared/theme/packRegistry";
 import { HubContextMenu, HubContextMenuLayer, type ContextMenuPosition, type HubContextMenuTargetProps, type HubMenuEntry } from "../../shared/ui/primitive/HubMenu";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
@@ -37,10 +37,6 @@ import { entityRefKey, type PersistedEntityRef } from "../../shared/entities/Ent
 import { nextDockFolderId } from "../../state/layout/dockMutations";
 import { uiLayoutStore, useUiLayoutStore, type UiLayoutCommitResult } from "../../state/layout/uiLayoutStore";
 import type { DockLayout } from "../../state/layout/schema";
-
-const LazyBuildingPicker = lazy(() => loadPixelBuildingPicker().then((module) => ({
-  default: module.BuildingPicker,
-})));
 
 interface SpaceMenu {
   label: string;
@@ -82,7 +78,7 @@ function useSpaceMenu(accountId: string, spaceId: string, fallbackName: string):
   const layout = useUiLayoutStore((state) => state.accountId === accountId ? state.document : null);
   const placement = dockPlacement(layout?.dock ?? null, spaceId);
   const folders = layout?.dock.folders ?? {};
-  const pixel = useStore(appliedAppearanceStore, (state) => state.effective.experience === "pixel");
+  const spaceMenu = getThemePack(useStore(appliedAppearanceStore, (state) => state.effective.experience)).spaceMenu;
   const mirrors = useMirrorControls(accountId);
   const syncingActions = useSyncingSpaceActions();
   // The notification entries read these stores; subscribing keeps an open menu's mute state fresh.
@@ -91,28 +87,18 @@ function useSpaceMenu(accountId: string, spaceId: string, fallbackName: string):
   // #217: the loaded unread counts decide whether "Mark all as read" has anything to do.
   const dashboardEntry = useScopedSpaceQuery(accountId, SCOPED_SPACES_DASHBOARD_KEY);
   const channelsEntry = useScopedSpaceQuery(accountId, scopedChannelsKey(spaceId));
-  const [buildingTarget, setBuildingTarget] = useState<{ spaceId: string; name: string } | null>(null);
-  const buildingRequest = useRef(0);
+  const [activePackItem, setActivePackItem] = useState<string | null>(null);
   const name = summary?.name ?? fallbackName;
   const label = text.itemMenu(name);
+  const packMenuContext = {
+    accountId, spaceId, spaceName: name, activeItem: activePackItem,
+    openItem: setActivePackItem, closeItem: () => setActivePackItem(null),
+  };
 
   async function commit(action: Promise<UiLayoutCommitResult>): Promise<void> {
     const result = await action;
     if (result.status === "failed") {
       toast.show({ tone: "warning", title: text.layoutFailed, dedupeKey: "shell:switcher-layout" });
-    }
-  }
-
-  async function openBuildingPicker(): Promise<void> {
-    const request = ++buildingRequest.current;
-    try {
-      await loadPixelBuildingPicker();
-      if (request === buildingRequest.current) setBuildingTarget({ spaceId, name });
-    } catch {
-      if (request === buildingRequest.current) {
-        toast.show({ tone: "warning", title: messages.experiencePixel.building.loadFailed,
-          dedupeKey: "pixel:building-picker-load" });
-      }
     }
   }
 
@@ -213,13 +199,15 @@ function useSpaceMenu(accountId: string, spaceId: string, fallbackName: string):
     });
   }
 
-  if (pixel) {
-    entries.push({
-      id: "building",
-      label: messages.experiencePixel.building.choose,
-      icon: <Building2 size={14} aria-hidden="true" />,
-      onSelect: () => void openBuildingPicker(),
-    });
+  if (spaceMenu !== undefined) {
+    for (const item of spaceMenu.items(packMenuContext, messages)) {
+      entries.push({
+        id: item.id,
+        label: item.label,
+        icon: item.icon,
+        onSelect: item.onSelect,
+      });
+    }
   }
 
   entries.push(spaceNotificationsMenuEntry(spaceId, messages.notifications));
@@ -288,13 +276,7 @@ function useSpaceMenu(accountId: string, spaceId: string, fallbackName: string):
   return {
     label,
     entries,
-    dialogs: pixel && buildingTarget !== null && buildingTarget.spaceId === spaceId
-      ? <Suspense fallback={null}>
-          <LazyBuildingPicker key={`${accountId}:${spaceId}`} accountId={accountId}
-            spaceId={spaceId} spaceName={buildingTarget.name}
-            onClose={() => setBuildingTarget(null)} />
-        </Suspense>
-      : null,
+    dialogs: spaceMenu?.overlay(packMenuContext, messages) ?? null,
   };
 }
 

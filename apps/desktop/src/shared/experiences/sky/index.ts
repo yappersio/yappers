@@ -4,6 +4,7 @@
 
 import type { DecorKit } from "../../theme/decorSlots";
 import { definePack, type ArtKit, type PortalKit } from "../../theme/themePack";
+import { skyMeta } from "./meta";
 import { SKY_MOTION } from "./motionProfile";
 import { SKY_PALETTES } from "./palettes";
 import { PreviewArt } from "./PreviewArt";
@@ -38,8 +39,7 @@ async function loadPortals(): Promise<PortalKit> {
 }
 
 export const skyPack = definePack({
-  id: "sky",
-  looks: ["sky-light", "sky-dark"] as const,
+  ...skyMeta,
   palettes: SKY_PALETTES,
   motion: SKY_MOTION,
   art: loadArt,
@@ -50,4 +50,9 @@ export const skyPack = definePack({
   mobile: () => import("./mobile").then((module) => module.skyMobileKit),
   // The concept's voice stage takes the context sheet's room: no column beside it.
   voiceContext: "none",
+  memberPanel: {
+    kind: "members", grouping: "presence", collapsible: true, action: "invite", foot: "offline",
+    metrics: { row: 46, head: 24, gap: 14, avatar: 38 }, count: "online-of",
+  },
+  onboardingPlace: "own-default",
 });

@@ -8,17 +8,10 @@
 import type { ComponentType } from "react";
 import { createStore } from "zustand/vanilla";
 
-import { horizonPack } from "../experiences/horizon";
-import { lensPack } from "../experiences/lens";
-import { nightPack } from "../experiences/night";
-import { pixelPack } from "../experiences/pixel";
-import { relayPack } from "../experiences/relay";
-import { skyPack } from "../experiences/sky";
-import { terminalPack } from "../experiences/terminal";
 import { isMobileRuntime } from "../platform/mobileRuntime";
 import type { DecorKit } from "./decorSlots";
-import { LOOKS, type ExperienceId, type LookId } from "./experiences";
-import type { ArtKit, PackPalette, PortalKit, ThemePack } from "./themePack";
+import { EXPERIENCE_IDS, LOOKS, type ExperienceId, type LookId } from "./experiences";
+import type { ArtKit, NavLabelsState, PackPalette, PortalKit, ThemePack } from "./themePack";
 import { isExperienceStyleReady, loadExperienceStyles } from "./experienceStyles";
 import { EMPTY_MOBILE_KIT, mobileKitStore } from "./mobileKit";
 import { PhonePreviewArt } from "./decor-defaults/PhonePreviewArt";
@@ -27,15 +20,20 @@ import { createResourceLoader } from "./resourceLoader";
 /** The looks one experience has (`"sky-light" | "sky-dark"` for `"sky"`). */
 export type LooksOf<E extends ExperienceId> = Extract<LookId, `${E}-${string}`>;
 
-const PACKS: { [E in ExperienceId]: ThemePack<LooksOf<E>> } = {
-  sky: skyPack,
-  night: nightPack,
-  lens: lensPack,
-  horizon: horizonPack,
-  pixel: pixelPack,
-  relay: relayPack,
-  terminal: terminalPack,
-};
+/** Every pack index, found by folder; each exports one `definePack` manifest. */
+const packModules = import.meta.glob<Record<string, unknown>>("../experiences/*/index.ts", { eager: true });
+
+function packFrom(module: Record<string, unknown> | undefined): ThemePack {
+  const pack = Object.values(module ?? {}).find((value): value is ThemePack =>
+    typeof value === "object" && value !== null && "looks" in value && "palettes" in value);
+  if (pack === undefined) throw new Error("A pack folder's index.ts exports no theme pack");
+  return pack;
+}
+
+const PACKS = Object.fromEntries(EXPERIENCE_IDS.map((id) => [
+  id,
+  packFrom(packModules[`../experiences/${id}/index.ts`]),
+])) as unknown as { [E in ExperienceId]: ThemePack<LooksOf<E>> };
 
 export function getThemePack<E extends ExperienceId>(id: E): ThemePack<LooksOf<E>> {
   return PACKS[id];
@@ -61,29 +59,23 @@ export function appearanceSettingsFor(look: LookId): ComponentType | undefined {
   return packOfLook(look).appearanceSettings;
 }
 
-const BAHNSCHRIFT = '600 16px "Hub Bahnschrift"';
+export function appearanceSettingsPlacementFor(look: LookId): "group" | "rendering" {
+  return packOfLook(look).appearanceSettingsPlacement ?? "group";
+}
 
-/**
- * The faces an experience's display, label, brand and mono roles use
- * (design-system 3.6), awaited before its first render and during a switch
- * so no title reflows: the bundled Monda and Fira Code, and the local
- * "Hub Bahnschrift" face (shared/fonts/fonts.css). Segoe UI never swaps.
- */
-const PACK_FONTS: Record<ExperienceId, readonly string[]> = {
-  sky: [BAHNSCHRIFT, '700 16px "Monda"', '400 16px "Fira Code"'],
-  night: [BAHNSCHRIFT, '700 16px "Monda"', '400 16px "Fira Code"'],
-  lens: [BAHNSCHRIFT, '400 16px "Fira Code"'],
-  horizon: [BAHNSCHRIFT, '700 16px "Monda"', '400 16px "Fira Code"'],
-  pixel: [BAHNSCHRIFT, '700 16px "Monda"', '400 16px "Fira Code"'],
-  relay: [BAHNSCHRIFT, '400 16px "Fira Code"', '500 16px "Fira Code"'],
-  terminal: ['400 24px "Threshold Grid"'],
-};
+/** Packs without their own label setting always show names while they fit. */
+const ALWAYS_ON_NAV_LABELS = createStore<NavLabelsState>()(() => ({ value: "on" }));
+
+export function navLabelsStoreFor(experience: ExperienceId) {
+  return PACKS[experience].navLabels ?? ALWAYS_ON_NAV_LABELS;
+}
 
 /** Latin and Latin Extended text, so both subsets of a face load (dotted capital I, s-cedilla). */
 export const FONT_SAMPLE = "Hub \u0130\u015f\u011f";
 
 export function packFonts(id: ExperienceId): readonly string[] {
-  return isMobileRuntime() ? [...PACK_FONTS[id], '400 16px "Inter"', '600 16px "Inter"'] : PACK_FONTS[id];
+  const fonts = PACKS[id].fonts;
+  return isMobileRuntime() ? [...fonts, '400 16px "Inter"', '600 16px "Inter"'] : fonts;
 }
 
 export interface PackKitsState {

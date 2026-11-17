@@ -9,12 +9,14 @@ import { DeliveryTickArt } from "./DeliveryTickArt";
 import { EmptyArt } from "./EmptyArt";
 import { HomeHero } from "./HomeHero";
 import { LinkMap } from "./LinkMap";
+import { LoaderArt } from "./LoaderArt";
 import { OnboardingStage } from "./OnboardingStage";
 import { ShellLayout } from "./ShellLayout";
 import { SpaceHeader } from "./SpaceHeader";
 import { SpacePeek } from "./SpacePeek";
 import { SpaceSwitcher } from "./SpaceSwitcher";
 import { SpeakingRing } from "./SpeakingRing";
+import { TrafficArt } from "./TrafficArt";
 import { VoiceStageDecor } from "./VoiceStageDecor";
 import { Wordmark } from "./Wordmark";
 import { WorldBackdrop } from "./WorldBackdrop";
@@ -35,4 +37,6 @@ export const lensDecor: DecorKit = {
   OnboardingStage,
   HomeHero,
   WorldBackdrop,
+  TrafficArt,
+  LoaderArt,
 };

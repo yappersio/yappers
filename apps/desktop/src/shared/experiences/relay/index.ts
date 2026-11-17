@@ -2,14 +2,16 @@
 // profile are eager; the art, decor and portal kits are lazy chunks.
 
 import { definePack } from "../../theme/themePack";
+import { RelayAppearanceSettings } from "./AppearanceSettings";
+import { relayLabelsStore } from "./labels";
+import { relayMeta } from "./meta";
 import { RELAY_MOTION } from "./motionProfile";
 import { RELAY_DARK_PALETTE } from "./palettes";
 import { PreviewArt } from "./PreviewArt";
 import { PhonePreviewArt } from "./PhonePreviewArt";
 
 export const relayPack = definePack({
-  id: "relay",
-  looks: ["relay-dark"] as const,
+  ...relayMeta,
   palettes: { "relay-dark": RELAY_DARK_PALETTE },
   motion: RELAY_MOTION,
   art: async () => {
@@ -47,4 +49,15 @@ export const relayPack = definePack({
   mobile: () => import("./mobile").then((module) => module.relayMobileKit),
   // The concept's #voice keeps the session's context column (link map, peers).
   voiceContext: "session",
+  memberPanel: {
+    kind: "peers", grouping: "presence", collapsible: false, action: "none", foot: "none",
+    metrics: { row: 46, head: 32, gap: 0, avatar: 38 }, count: "padded-caps",
+    kicker: true, waitingNote: true, paddedCounts: true,
+  },
+  activityTrafficSlots: 8,
+  bubbleRadiusMax: 12,
+  attachmentRowTools: true,
+  navLabels: relayLabelsStore,
+  appearanceSettings: RelayAppearanceSettings,
+  appearanceSettingsPlacement: "rendering",
 });

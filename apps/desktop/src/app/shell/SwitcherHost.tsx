@@ -42,6 +42,7 @@ import { useScopedPendingJoins } from "../../features/scopedSpaces/scopedJoins";
 import { useScopedVoiceStore } from "../../features/scopedSpaces/scopedVoiceStore";
 import { useI18n } from "../../i18n/I18nProvider";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
+import { getThemePack } from "../../shared/theme/packRegistry";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { spaceCodes } from "../../shared/ui/art/spaceCode";
 import { toast } from "../../shared/ui/overlay/toast";
@@ -204,7 +205,7 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
   const { switcherOrientation: orientation, width } = useShellMetrics();
   const experience = useStore(appliedAppearanceStore, (state) => state.effective.experience);
   const hasSpaces = data.items.some(item => item.kind === "space" || item.kind === "group");
-  const horizontalMenu = experience !== "horizon" && orientation === "horizontal";
+  const horizontalMenu = getThemePack(experience).navOrientation !== "vertical" && orientation === "horizontal";
   const compactSwitcher = horizontalMenu && width === "compact" && hasSpaces;
   const { messages, locale } = useI18n();
   const text = messages.shell.switcher;
