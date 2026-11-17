@@ -1692,7 +1692,7 @@ impl DesktopState {
             .lock()
             .map_err(|_| DesktopStateError::StateUnavailable)? = StartupAccount::Ready(identity);
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        self.build_snapshot(StartupAccount::Ready(identity), revision)
+        self.snapshot_for(StartupAccount::Ready(identity), revision)
     }
     pub async fn network_route_report(&self) -> Option<hub_app::AccountNetworkRouteReport> {
         self.network.lock().await.route_report()
@@ -2149,10 +2149,17 @@ impl DesktopState {
             .account
             .lock()
             .map_err(|_| DesktopStateError::StateUnavailable)?;
-        // R-DESK-1: the account projection may rebuild the account view.
-        hub_app::run_store_work(|| {
-            self.build_snapshot(account, self.revision.load(Ordering::Acquire))
-        })
+        self.snapshot_for(account, self.revision.load(Ordering::Acquire))
+    }
+
+    /// Builds `account`'s snapshot off the runtime worker (R-DESK-1): the account
+    /// projection may rebuild the account view.
+    fn snapshot_for(
+        &self,
+        account: StartupAccount,
+        revision: u64,
+    ) -> Result<AppSnapshot, DesktopStateError> {
+        hub_app::run_store_work(|| self.build_snapshot(account, revision))
     }
 
     pub(crate) async fn initialize_content_storage(
@@ -2727,7 +2734,7 @@ impl DesktopState {
         }
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         Ok(AccountBackupResponse {
-            snapshot: self.build_snapshot(account, revision)?,
+            snapshot: self.snapshot_for(account, revision)?,
             verification_positions: BACKUP_VERIFICATION_POSITIONS,
             backup_words,
         })
@@ -2761,7 +2768,7 @@ impl DesktopState {
         }
         let backup_words = result.map_err(map_backup_resume_error)?;
         Ok(AccountBackupResponse {
-            snapshot: self.build_snapshot(account, self.revision())?,
+            snapshot: self.snapshot_for(account, self.revision())?,
             verification_positions: BACKUP_VERIFICATION_POSITIONS,
             backup_words,
         })
@@ -2807,7 +2814,7 @@ impl DesktopState {
             .lock()
             .map_err(|_| DesktopStateError::StateUnavailable)?;
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        self.build_snapshot(account, revision)
+        self.snapshot_for(account, revision)
     }
 
     /// Imports an account without an app password.
@@ -2860,7 +2867,7 @@ impl DesktopState {
             self.app_password_created();
         }
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        self.build_snapshot(account, revision)
+        self.snapshot_for(account, revision)
     }
 
     async fn drive_relationship_recovery(
@@ -3840,7 +3847,7 @@ impl DesktopState {
         }
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         Ok(ApprovedPairingResponse {
-            snapshot: self.build_snapshot(StartupAccount::Ready(context.identity), revision)?,
+            snapshot: self.snapshot_for(StartupAccount::Ready(context.identity), revision)?,
             paired_device_id: encode_id(report.bootstrap.device_id.as_bytes()),
             paired_device_generation: report.bootstrap.device_generation,
         })
@@ -3882,7 +3889,7 @@ impl DesktopState {
             Err(error) => Err(map_friend_decision_error(error)),
             Ok(()) => {
                 let revision = refresh_revision.unwrap_or(mutation_revision);
-                self.build_snapshot(StartupAccount::Ready(context.identity), revision)
+                self.snapshot_for(StartupAccount::Ready(context.identity), revision)
             }
         }
     }

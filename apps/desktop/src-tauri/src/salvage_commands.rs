@@ -9,7 +9,7 @@ use crate::state::salvage::{OldDataDto, SalvageCommandError, SalvageStatusDto};
 /// The journal, or the source the move left behind. Reads without an account
 /// too: the startup error screen shows it before any store opens.
 #[tauri::command]
-pub fn salvage_status(app: AppHandle) -> SalvageStatusDto {
+pub async fn salvage_status(app: AppHandle) -> SalvageStatusDto {
     if let Some(state) = crate::account_host::current(&app) {
         return state.salvage_status();
     }
@@ -58,7 +58,7 @@ pub fn salvage_skip(state: Active) -> Result<SalvageStatusDto, SalvageCommandErr
 
 /// Every moved-aside folder beside this data folder.
 #[tauri::command]
-pub fn list_old_data(state: Active) -> Vec<OldDataDto> {
+pub async fn list_old_data(state: Active) -> Vec<OldDataDto> {
     state.list_old_data()
 }
 

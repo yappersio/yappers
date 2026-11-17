@@ -85,7 +85,7 @@ impl DesktopState {
             .account
             .lock()
             .map_err(|_| DesktopStateError::StateUnavailable)?;
-        self.build_snapshot(account, revision)
+        self.snapshot_for(account, revision)
     }
 
     /// Test round 1, T9: the small profile photo this device holds of

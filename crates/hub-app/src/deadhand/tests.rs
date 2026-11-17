@@ -2023,6 +2023,21 @@ async fn an_incomplete_wipe_retries_a_locked_store_at_the_next_start_and_starts_
     assert!(app.store().local_identity().unwrap().is_none());
 }
 
+/// F3: a settings change writes and retries its files as store work, never on
+/// the runtime worker that ran the change's only await.
+#[test]
+fn a_deadhand_change_writes_as_store_work() {
+    let source = include_str!("../deadhand.rs");
+    let start = source
+        .find("async fn store_deadhand_change")
+        .expect("the change function");
+    let end = source[start..]
+        .find("async fn verify_recovery_proof")
+        .map(|offset| start + offset)
+        .expect("the next function");
+    assert!(source[start..end].contains("run_store_work("));
+}
+
 /// S7: the incomplete marker clears once the leftovers delete.
 #[tokio::test]
 async fn an_incomplete_wipe_marker_clears_once_the_leftover_is_gone() {
