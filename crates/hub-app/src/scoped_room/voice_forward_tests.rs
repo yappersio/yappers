@@ -43,9 +43,9 @@ use tokio::{sync::mpsc, time::Instant};
 use crate::{
     AudioCaptureFrame, EncodedVideoFrame, HubApp, InitialVaultProtector, LiveAudioMediaHandle,
     PushOutcome, RelaySettings, ScopedRoomError, ScopedVoiceCallFull, ScopedVoiceLinkState,
-    ShareEnd, ShareFrameRate, ShareQuality, ShareResolution, ShareSettings, SharerEvent,
-    StreamPeer, StreamSettings, VideoDecoders, ViewerEvent, ViewerFrame, WatchAsk, WatchEnd,
-    WatchSession, live_audio_media_channel,
+    ScreenShareError, ShareEnd, ShareFrameRate, ShareQuality, ShareResolution, ShareSettings,
+    SharerEvent, StreamPeer, StreamSettings, VideoDecoders, ViewerEvent, ViewerFrame, WatchAsk,
+    WatchEnd, WatchSession, live_audio_media_channel,
 };
 
 use super::{
@@ -72,6 +72,9 @@ const HEAR_ATTEMPTS: usize = 5;
 const QUIET: Duration = Duration::from_secs(2);
 /// Frames one device speaks at a time: half a second.
 const SPOKEN_FRAMES: usize = 25;
+/// The hub's wait for the link a watch needs (the screen share's
+/// `LINK_WAIT`).
+const LINK_WAIT: Duration = Duration::from_secs(5);
 
 type Key = (AccountId, DeviceId);
 
@@ -516,6 +519,16 @@ struct Call {
 
 impl Call {
     async fn new(label: &str, count: usize) -> Self {
+        Self::build(label, count, None).await
+    }
+
+    /// Like [`Self::new`], but the account at `missing` listens for and
+    /// dials no voice link: it is in the channel and cannot be reached.
+    async fn new_without_transport(label: &str, count: usize, missing: usize) -> Self {
+        Self::build(label, count, Some(missing)).await
+    }
+
+    async fn build(label: &str, count: usize, missing: Option<usize>) -> Self {
         assert!((2..=120).contains(&count), "seeds run out past 120");
         let mut accounts = Vec::with_capacity(count);
         for index in 0..count {
@@ -555,8 +568,10 @@ impl Call {
         }
         settle().await;
         let voice_network = MemoryVoiceNetwork::new();
-        for account in &accounts {
-            attach_transport(&voice_network, account);
+        for (index, account) in accounts.iter().enumerate() {
+            if missing != Some(index) {
+                attach_transport(&voice_network, account);
+            }
         }
         Self {
             accounts,
@@ -1030,6 +1045,59 @@ async fn a_listener_watches_a_camera_over_a_link_opened_on_demand() {
     assert_eq!(
         encoder.await.expect("the encoder ran"),
         Some(ShareEnd::Stopped)
+    );
+    call.stop().await;
+}
+
+/// A camera's publisher the call can never link to is refused
+/// `SharerUnreachable` only when [`LINK_WAIT`] is over, never at once.
+#[tokio::test(start_paused = true)]
+async fn a_camera_whose_link_never_stands_is_unreachable_only_after_the_link_wait() {
+    let _clock = TestClock::start();
+    let call = Call::new_without_transport("vf-unreachable", 3, 2).await;
+    let _handles = call.join([0, 1, 2]);
+    settle().await;
+    let publisher = &call.accounts[2];
+    let viewer = &call.accounts[1];
+    let _share = publisher
+        .app
+        .screen_share()
+        .start(camera_settings())
+        .await
+        .expect("the unreachable camera goes live");
+
+    // The viewer's link manager knows the channel, and has no link to the
+    // publisher (it never listens).
+    let knows_publisher = || {
+        viewer
+            .app
+            .scoped_rooms()
+            .voice_links()
+            .iter()
+            .any(|status| (status.account_id, status.device_id) == publisher.key())
+    };
+    assert!(
+        eventually(LIVE_BOUND, &call.sessions, knows_publisher).await,
+        "the viewer never learned of the unreachable publisher"
+    );
+    assert!(!connected(viewer).contains(&publisher.key()));
+
+    let started = Instant::now();
+    let result = viewer
+        .app
+        .screen_share()
+        .watch(
+            publisher.stream_peer(),
+            TrackKind::CAMERA,
+            VideoDecoders::H264_ANNEXB,
+            WatchAsk::MAIN,
+        )
+        .await;
+    assert_eq!(result.err(), Some(ScreenShareError::SharerUnreachable));
+    assert!(
+        started.elapsed() >= LINK_WAIT,
+        "the watch was refused before the wait: {:?}",
+        started.elapsed()
     );
     call.stop().await;
 }
