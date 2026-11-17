@@ -49,12 +49,17 @@ describe("pack manifests", () => {
   });
 
   it("gives every pack its own traffic, loader and member panel art", async () => {
-    for (const experience of EXPERIENCE_IDS) {
+    // Seven lazy decor kits, loaded together: one after another exceeds the
+    // default timeout when the full suite is running on a busy machine, so
+    // this test gets a longer allowance than the default 5 s.
+    const packs = await Promise.all(EXPERIENCE_IDS.map(async (experience) => {
       const pack = getThemePack(experience);
-      const decor = await pack.decor();
+      return { experience, pack, decor: await pack.decor() };
+    }));
+    for (const { experience, pack, decor } of packs) {
       expect(decor.TrafficArt, `${experience} TrafficArt`).toBeTypeOf("function");
       expect(decor.LoaderArt, `${experience} LoaderArt`).toBeTypeOf("function");
       expect(pack.memberPanel.metrics.row).toBeGreaterThan(0);
     }
-  });
+  }, 15_000);
 });
