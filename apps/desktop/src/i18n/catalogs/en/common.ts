@@ -74,6 +74,10 @@ export const commonMessages = {
       label: "What is a mirror?",
       text: "A mirror device keeps the Space's messages and files and serves them to members, so the Space stays available when others are offline.",
     },
+    spaceWaker: {
+      label: "What does waking sleeping members do?",
+      text: "This device watches new activity in the Space and asks each sleeping member's own mailbox for a content-free wake. Their phones fetch and show the notice themselves. Only a Space's owner, an admin or a mirror may do this.",
+    },
     cache: {
       label: "What is the cache?",
       text: "Other people's files you opened in Spaces, kept on this device so they open at once next time. Your chats' files are kept apart.",

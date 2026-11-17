@@ -102,6 +102,12 @@ impl<T: ValidateField, const N: usize> ValidateField for BoundedVec<T, N> {
         Ok(())
     }
 }
+impl<A: ValidateField, B: ValidateField> ValidateField for (A, B) {
+    fn validate_field(&self) -> Result<(), CanonicalWireError> {
+        self.0.validate_field()?;
+        self.1.validate_field()
+    }
+}
 impl<const N: usize> ValidateField for BoundedBytes<N> {}
 impl<const N: usize> ValidateField for [u8; N] {}
 macro_rules! primitive {

@@ -819,6 +819,17 @@ pub(crate) fn recover_process_leases(
     database: &redb::Database,
     now_ms: u64,
 ) -> Result<usize, ContentPinStoreError> {
+    // With no lease row and no lease side row there is nothing to drop or arm: an
+    // unchanged store opens without a write transaction.
+    {
+        let read = database.begin_read()?;
+        if read.open_table(schema::CONTENT_LEASES)?.len()? == 0
+            && read.open_table(schema::CONTENT_LEASE_CONTENTS)?.len()? == 0
+            && read.open_table(schema::CONTENT_LEASE_EXPIRIES)?.len()? == 0
+        {
+            return Ok(0);
+        }
+    }
     let write = crate::durable_write(database)?;
     let table = write.open_table(schema::CONTENT_LEASES)?;
     let mut rows = Vec::new();

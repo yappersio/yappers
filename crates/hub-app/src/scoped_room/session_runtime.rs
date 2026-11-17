@@ -1287,6 +1287,16 @@ enum RuntimeCommand {
         room_id: Option<RoomId>,
         reply: oneshot::Sender<Vec<DeviceId>>,
     },
+    /// #170: send one sealed Space wake registration through the live session
+    /// with that exact endpoint; answers the waker's ack, or none when no
+    /// live session or no answer arrived.
+    SendSpaceWake {
+        room_id: RoomId,
+        endpoint_id: IrohEndpointId,
+        revision: u32,
+        registration: hub_core::space_wake::SealedSpaceWakeRegistration,
+        reply: oneshot::Sender<Option<super::space_wake::SpaceWakeAck>>,
+    },
 }
 
 /// One account's scheduler for scoped-room sessions (see the module doc).
@@ -1893,6 +1903,40 @@ impl ScopedRoomSessionClient {
             return false;
         }
         reply_rx.await.unwrap_or(false)
+    }
+
+    /// #170: sends one sealed Space wake registration through the live session
+    /// with `endpoint_id` in `room_id`, if one exists, and waits for the
+    /// waker's `WakeRegistered` answer. No dial is made here; the caller may
+    /// [`Self::ensure_session_with_device`] first.
+    pub(crate) async fn send_space_wake(
+        &self,
+        room_id: RoomId,
+        endpoint_id: IrohEndpointId,
+        revision: u32,
+        registration: hub_core::space_wake::SealedSpaceWakeRegistration,
+    ) -> Option<super::space_wake::SpaceWakeAck> {
+        let (reply, reply_rx) = oneshot::channel();
+        if self
+            .commands
+            .send(RuntimeCommand::SendSpaceWake {
+                room_id,
+                endpoint_id,
+                revision,
+                registration,
+                reply,
+            })
+            .await
+            .is_err()
+        {
+            return None;
+        }
+        // A waker's answer is small and local; a missing one is a lost wake,
+        // not something to hold the member's pass on.
+        tokio::time::timeout(std::time::Duration::from_secs(5), reply_rx)
+            .await
+            .ok()?
+            .ok()?
     }
 
     /// Test-only (ADR 0055 plan slice S27): the number of sessions this
@@ -4198,6 +4242,35 @@ async fn run(
                             })
                             .collect();
                         let _ = reply.send(providers);
+                    }
+                    // #170: one sealed member registration to the live session
+                    // with that very endpoint. No session means no send; the
+                    // caller keeps the old state for its next pass.
+                    Some(RuntimeCommand::SendSpaceWake {
+                        room_id,
+                        endpoint_id,
+                        revision,
+                        registration,
+                        reply,
+                    }) => {
+                        let (first, last) = room_session_bounds(room_id);
+                        let sender = sessions
+                            .range(first..=last)
+                            .find(|(_, entry)| {
+                                !entry.handle.is_finished()
+                                    && entry.handle.peer_endpoint_id() == endpoint_id
+                            })
+                            .map(|(_, entry)| entry.handle.space_wake_sender());
+                        match sender {
+                            Some(sender) => {
+                                permit_request_tasks.spawn(async move {
+                                    let _ = reply.send(sender.send(revision, registration).await);
+                                });
+                            }
+                            None => {
+                                let _ = reply.send(None);
+                            }
+                        }
                     }
                     // ADR 0055 plan slice S27: see
                     // `ScopedRoomSessionRuntime::ensure_session_with`'s own

@@ -292,6 +292,7 @@ pub(crate) mod mirror_spaces;
 mod presence_settings;
 mod space_relay_status;
 mod space_relay_trust;
+pub(crate) mod space_wake;
 pub use space_relay_status::ScopedSpaceRelayStatusResponse;
 mod sync_status;
 mod syncing_spaces;
@@ -304,6 +305,7 @@ pub use presence_settings::{
     ContactPresenceResponse, PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse,
 };
 use space_relay_trust::DesktopSpaceRelayTrust;
+use space_wake::DesktopSpaceWakers;
 use sync_uploads::SyncUploads;
 use syncing_spaces::DesktopSyncingSpaces;
 mod profile;
@@ -620,6 +622,8 @@ pub struct DesktopState {
     /// Backups to trusted friends (P-ACCOUNT-BACKUP; see `state/backup_production.rs`).
     backup_production: backup_production::BackupProduction,
     mirror_spaces: DesktopMirrorSpaces,
+    /// #170: the Spaces this device chose to wake, beside the mirrors.
+    space_wake_wakers: DesktopSpaceWakers,
     /// 0.0.1 test #75: the Spaces this device is still fetching (see
     /// `state/syncing_spaces.rs`).
     syncing_spaces: DesktopSyncingSpaces,
@@ -1687,7 +1691,7 @@ impl DesktopState {
             .lock()
             .map_err(|_| DesktopStateError::StateUnavailable)? = StartupAccount::Ready(identity);
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        self.build_snapshot(StartupAccount::Ready(identity), revision)
+        self.snapshot_for(StartupAccount::Ready(identity), revision)
     }
     pub async fn network_route_report(&self) -> Option<hub_app::AccountNetworkRouteReport> {
         self.network.lock().await.route_report()
@@ -2010,6 +2014,7 @@ impl DesktopState {
         let push_settings =
             DesktopPushSettings::open(app.store().data_dir(), connection_privacy.is_private());
         let mirror_spaces = DesktopMirrorSpaces::open(app.store().data_dir());
+        let space_wake_wakers = DesktopSpaceWakers::open(app.store().data_dir());
         let syncing_spaces = DesktopSyncingSpaces::open(app.store().data_dir());
         let space_relay_trust = DesktopSpaceRelayTrust::open(app.store().data_dir());
         let device_book = DeviceBook::open(
@@ -2124,6 +2129,7 @@ impl DesktopState {
             push_settings,
             backup_production: backup_production::BackupProduction::default(),
             mirror_spaces,
+            space_wake_wakers,
             syncing_spaces,
             sync_uploads: Arc::new(SyncUploads::default()),
             space_relay_trust,
@@ -2135,6 +2141,7 @@ impl DesktopState {
         };
         state.apply_presence_settings();
         state.apply_mirror_spaces();
+        state.apply_space_wake_wakers();
         state.apply_space_relay_trust();
         Ok(state)
     }
@@ -2144,10 +2151,17 @@ impl DesktopState {
             .account
             .lock()
             .map_err(|_| DesktopStateError::StateUnavailable)?;
-        // R-DESK-1: the account projection may rebuild the account view.
-        hub_app::run_store_work(|| {
-            self.build_snapshot(account, self.revision.load(Ordering::Acquire))
-        })
+        self.snapshot_for(account, self.revision.load(Ordering::Acquire))
+    }
+
+    /// Builds `account`'s snapshot off the runtime worker (R-DESK-1): the account
+    /// projection may rebuild the account view.
+    fn snapshot_for(
+        &self,
+        account: StartupAccount,
+        revision: u64,
+    ) -> Result<AppSnapshot, DesktopStateError> {
+        hub_app::run_store_work(|| self.build_snapshot(account, revision))
     }
 
     pub(crate) async fn initialize_content_storage(
@@ -2722,7 +2736,7 @@ impl DesktopState {
         }
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         Ok(AccountBackupResponse {
-            snapshot: self.build_snapshot(account, revision)?,
+            snapshot: self.snapshot_for(account, revision)?,
             verification_positions: BACKUP_VERIFICATION_POSITIONS,
             backup_words,
         })
@@ -2756,7 +2770,7 @@ impl DesktopState {
         }
         let backup_words = result.map_err(map_backup_resume_error)?;
         Ok(AccountBackupResponse {
-            snapshot: self.build_snapshot(account, self.revision())?,
+            snapshot: self.snapshot_for(account, self.revision())?,
             verification_positions: BACKUP_VERIFICATION_POSITIONS,
             backup_words,
         })
@@ -2802,7 +2816,7 @@ impl DesktopState {
             .lock()
             .map_err(|_| DesktopStateError::StateUnavailable)?;
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        self.build_snapshot(account, revision)
+        self.snapshot_for(account, revision)
     }
 
     /// Imports an account without an app password.
@@ -2855,7 +2869,7 @@ impl DesktopState {
             self.app_password_created();
         }
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        self.build_snapshot(account, revision)
+        self.snapshot_for(account, revision)
     }
 
     async fn drive_relationship_recovery(
@@ -3796,7 +3810,7 @@ impl DesktopState {
         }
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         Ok(ApprovedPairingResponse {
-            snapshot: self.build_snapshot(StartupAccount::Ready(context.identity), revision)?,
+            snapshot: self.snapshot_for(StartupAccount::Ready(context.identity), revision)?,
             paired_device_id: encode_id(report.bootstrap.device_id.as_bytes()),
             paired_device_generation: report.bootstrap.device_generation,
         })
@@ -3838,7 +3852,7 @@ impl DesktopState {
             Err(error) => Err(map_friend_decision_error(error)),
             Ok(()) => {
                 let revision = refresh_revision.unwrap_or(mutation_revision);
-                self.build_snapshot(StartupAccount::Ready(context.identity), revision)
+                self.snapshot_for(StartupAccount::Ready(context.identity), revision)
             }
         }
     }

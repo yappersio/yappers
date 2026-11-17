@@ -58,7 +58,7 @@ pub fn link_previews_get(state: Active) -> LinkPreviewsResponse {
 }
 
 #[tauri::command]
-pub fn link_previews_set(
+pub async fn link_previews_set(
     enabled: bool,
     state: Active,
 ) -> Result<LinkPreviewsResponse, CommandError> {

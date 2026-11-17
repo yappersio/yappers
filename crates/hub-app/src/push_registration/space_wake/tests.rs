@@ -1,0 +1,480 @@
+//! The member planner keeps two wakers, a stable grant per member device and
+//! a revocation for every waker or Space it stops using. The account ledger
+//! owns the revisions; the planner only names the decision.
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use super::*;
+use hub_core::ids::RoomChannelId;
+
+const NOW: u64 = 1_800_000_000_000;
+
+fn account(byte: u8) -> AccountId {
+    AccountId::from_bytes([byte; 32])
+}
+
+fn room() -> RoomId {
+    RoomId::from_bytes([9; 32])
+}
+
+fn mailbox(allocation: u8, route: u8) -> SpaceWakeMailbox {
+    SpaceWakeMailbox {
+        store: StoreId::from_bytes([allocation; 16]),
+        allocation: AllocationId::from_bytes([allocation; 32]),
+        mailbox: SpaceWakeMailboxRoute {
+            store: StoreId::from_bytes([allocation; 16]),
+            endpoint: [allocation; 32],
+            relay_hint: hub_core::bounded::BoundedBytes::new(vec![route; 8]).unwrap(),
+        },
+        slot: SlotId::from_bytes([route; 16]),
+    }
+}
+
+fn waker(endpoint: u8, mirror: bool) -> SpaceWakeWaker {
+    SpaceWakeWaker {
+        endpoint: IrohEndpointId::from_bytes([endpoint; 32]),
+        account: account(endpoint + 10),
+        device: DeviceId::from_bytes([endpoint + 20; 32]),
+        encryption_key: X25519PublicKey::from_bytes([endpoint + 30; 32]),
+        mirror,
+    }
+}
+
+fn settings(all: bool) -> SpaceWakeSettings {
+    SpaceWakeSettings {
+        enabled: true,
+        level: if all {
+            SpaceWakeLevel::ALL
+        } else {
+            SpaceWakeLevel::MENTIONS
+        },
+        channels: vec![
+            SpaceWakeChannelChoice {
+                channel: RoomChannelId::from_bytes([4; 32]),
+                all: true,
+            },
+            SpaceWakeChannelChoice {
+                channel: RoomChannelId::from_bytes([3; 32]),
+                all: false,
+            },
+        ],
+    }
+}
+
+fn state() -> SpaceWakeMemberRecord {
+    SpaceWakeMemberRecord {
+        route: [7; 8],
+        ..Default::default()
+    }
+}
+
+/// The test's stand-in for the secret-keyed id: deterministic and device-blind.
+fn grant_id_for(
+    store: StoreId,
+    allocation: AllocationId,
+    endpoint: IrohEndpointId,
+) -> Option<GrantId> {
+    let tag = blake3::derive_key(
+        "hub.test-space-wake-grant-id.v1",
+        &[
+            store.as_bytes().as_slice(),
+            allocation.as_bytes().as_slice(),
+            endpoint.as_bytes().as_slice(),
+        ]
+        .concat(),
+    );
+    hub_core::mailbox::allocation_binding::grant_id(allocation, &tag).ok()
+}
+
+fn input<'a>(
+    mailboxes: &'a [SpaceWakeMailbox],
+    wakers: &'a [SpaceWakeWaker],
+    settings: &'a SpaceWakeSettings,
+    now_ms: u64,
+) -> SpaceWakeInput<'a> {
+    SpaceWakeInput {
+        room: room(),
+        membership: true,
+        mailboxes,
+        settings: settings.clone(),
+        wakers,
+        lost_standing: &[],
+        grant_id: &grant_id_for,
+        now_ms,
+    }
+}
+
+fn grants(plan: &SpaceWakePlan) -> Vec<(AllocationId, IrohEndpointId, bool, u64, u32)> {
+    plan.actions
+        .iter()
+        .filter_map(|action| match action {
+            SpaceWakeAction::Grant {
+                allocation,
+                endpoint,
+                active,
+                not_after_ms,
+                revision,
+            } => Some((*allocation, *endpoint, *active, *not_after_ms, *revision)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn registrations(plan: &SpaceWakePlan) -> Vec<(IrohEndpointId, SpaceWakeRegistration)> {
+    plan.actions
+        .iter()
+        .filter_map(|action| match action {
+            SpaceWakeAction::Register {
+                endpoint,
+                registration,
+                ..
+            } => Some((*endpoint, registration.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_first_plan_uses_two_mirrors_first_and_names_both_mailboxes() {
+    let mailboxes = [mailbox(1, 21), mailbox(2, 22)];
+    let wakers = [waker(1, false), waker(2, true), waker(3, true)];
+    let settings = settings(true);
+    let plan = plan(&state(), &input(&mailboxes, &wakers, &settings, NOW));
+
+    let endpoints: Vec<_> = registrations(&plan)
+        .into_iter()
+        .map(|(endpoint, _)| endpoint.into_bytes()[0])
+        .collect();
+    assert_eq!(endpoints, [2, 3]);
+    assert_eq!(plan.state.wakers.len(), 4);
+    assert_eq!(plan.state.registrations.len(), 2);
+    let grants = grants(&plan);
+    assert_eq!(grants.len(), 4);
+    for (_, endpoint, active, not_after, _) in &grants {
+        assert!(*active);
+        assert_eq!(*not_after, NOW + SPACE_WAKE_GRANT_LIFETIME_MS);
+        assert!(
+            plan.state
+                .wakers
+                .iter()
+                .any(|row| row.endpoint == endpoint.into_bytes())
+        );
+    }
+    for (endpoint, registration) in registrations(&plan) {
+        assert_eq!(registration.room, room());
+        assert_eq!(registration.stores.len(), 2);
+        assert_eq!(registration.level, SpaceWakeLevel::ALL);
+        assert_eq!(
+            registration
+                .channels
+                .as_slice()
+                .iter()
+                .map(|choice| (choice.channel, choice.state))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    RoomChannelId::from_bytes([3; 32]),
+                    SpaceWakeChannelState::MUTED
+                ),
+                (
+                    RoomChannelId::from_bytes([4; 32]),
+                    SpaceWakeChannelState::ALL
+                ),
+            ]
+        );
+        assert_eq!(
+            registration.not_after_ms,
+            NOW + SPACE_WAKE_GRANT_LIFETIME_MS
+        );
+        for store in registration.stores.as_slice() {
+            let mailbox = mailboxes
+                .iter()
+                .find(|mailbox| mailbox.mailbox.store == store.mailbox.store)
+                .unwrap();
+            assert_eq!(
+                store.grant_id,
+                grant_id_for(mailbox.store, mailbox.allocation, endpoint).unwrap()
+            );
+            assert_eq!(store.slot, mailbox.slot);
+        }
+    }
+}
+
+/// Item 2: the member side and the waker election use one order, mirror
+/// first and then the device id (never the endpoint).
+#[test]
+fn three_wakers_rank_by_mirror_then_device_id_not_endpoint() {
+    let mailboxes = [mailbox(1, 21)];
+    let mut first = waker(1, true);
+    first.device = DeviceId::from_bytes([60; 32]);
+    let mut second = waker(2, true);
+    second.device = DeviceId::from_bytes([20; 32]);
+    let mut third = waker(3, true);
+    third.device = DeviceId::from_bytes([40; 32]);
+    let wakers = [first, second, third];
+    let plan = plan(&state(), &input(&mailboxes, &wakers, &settings(false), NOW));
+    let selected: Vec<u8> = registrations(&plan)
+        .into_iter()
+        .map(|(endpoint, _)| endpoint.into_bytes()[0])
+        .collect();
+    assert_eq!(selected, [2, 3]);
+}
+
+#[test]
+fn seven_days_renews_the_same_grant_at_the_same_id() {
+    let mailboxes = [mailbox(1, 21), mailbox(2, 22)];
+    let wakers = [waker(2, true), waker(3, true)];
+    let settings = settings(false);
+    let first = plan(&state(), &input(&mailboxes, &wakers, &settings, NOW));
+    let first_ids: Vec<_> = first.state.wakers.iter().map(|row| row.grant_id).collect();
+    let later = plan(
+        &first.state,
+        &input(
+            &mailboxes,
+            &wakers,
+            &settings,
+            NOW + SPACE_WAKE_REFRESH_MS + 1,
+        ),
+    );
+    let grants = grants(&later);
+    assert_eq!(grants.len(), 4);
+    assert!(grants.iter().all(|(_, _, active, not_after, _)| {
+        *active && *not_after == NOW + SPACE_WAKE_REFRESH_MS + 1 + SPACE_WAKE_GRANT_LIFETIME_MS
+    }));
+    let later_ids: Vec<_> = later.state.wakers.iter().map(|row| row.grant_id).collect();
+    assert_eq!(first_ids, later_ids);
+    let mut revisions: Vec<u32> = registrations(&later)
+        .iter()
+        .map(|(_, registration)| registration.revision)
+        .collect();
+    revisions.sort_unstable();
+    assert_eq!(revisions, [3, 4]);
+
+    let six_days = plan(
+        &first.state,
+        &input(
+            &mailboxes,
+            &wakers,
+            &settings,
+            NOW + SPACE_WAKE_REFRESH_MS - 1,
+        ),
+    );
+    assert!(six_days.actions.is_empty());
+}
+
+/// S1: the first tick after an app start has an empty presence book; it
+/// writes no grant decision to the ledger.
+#[test]
+fn an_empty_presence_book_on_startup_writes_nothing_to_the_ledger() {
+    let mailboxes = [mailbox(1, 21), mailbox(2, 22)];
+    let all = [waker(2, true), waker(3, true)];
+    let settings = settings(false);
+    let first = plan(&state(), &input(&mailboxes, &all, &settings, NOW));
+    let startup = plan(&first.state, &input(&mailboxes, &[], &settings, NOW + 1));
+    assert!(grants(&startup).is_empty());
+    assert_eq!(startup.state.wakers.len(), 4);
+    assert_eq!(startup.state.level, 0);
+}
+
+/// S1: a waker that merely leaves presence keeps its grant and registration.
+/// Only lost standing revokes at once; seven days of absence (the renewal
+/// window) revokes the rest.
+#[test]
+fn an_offline_waker_keeps_its_grant_until_standing_is_lost_or_seven_days_pass() {
+    let mailboxes = [mailbox(1, 21), mailbox(2, 22)];
+    let all = [waker(2, true), waker(3, true)];
+    let settings = settings(false);
+    let first = plan(&state(), &input(&mailboxes, &all, &settings, NOW));
+
+    let offline = plan(&first.state, &input(&mailboxes, &[], &settings, NOW + 1));
+    assert!(grants(&offline).is_empty());
+    assert!(registrations(&offline).is_empty());
+    assert_eq!(offline.state.wakers.len(), 4);
+    assert_eq!(offline.state.registrations.len(), 2);
+
+    let lost = [IrohEndpointId::from_bytes([2; 32])];
+    let mut losing = input(&mailboxes, &[], &settings, NOW + 2);
+    losing.lost_standing = &lost;
+    let losing = plan(&first.state, &losing);
+    let revoked: Vec<_> = grants(&losing)
+        .into_iter()
+        .filter(|(_, _, active, _, _)| !*active)
+        .collect();
+    assert_eq!(revoked.len(), 2);
+    assert!(
+        revoked
+            .iter()
+            .all(|(_, endpoint, _, _, _)| endpoint.as_bytes()[0] == 2)
+    );
+    let cleared = registrations(&losing);
+    assert_eq!(cleared.len(), 1);
+    assert_eq!(cleared[0].0.into_bytes()[0], 2);
+    assert!(cleared[0].1.is_clear());
+    assert_eq!(losing.state.wakers.len(), 4);
+    assert_eq!(
+        losing.state.wakers.iter().filter(|row| !row.active).count(),
+        2,
+        "the revoked waker keeps its high-water rows"
+    );
+    assert_eq!(losing.state.registrations.len(), 1);
+
+    let gone = plan(
+        &first.state,
+        &input(&mailboxes, &[], &settings, NOW + SPACE_WAKE_REFRESH_MS + 1),
+    );
+    assert_eq!(grants(&gone).len(), 4);
+    assert!(grants(&gone).iter().all(|(_, _, active, _, _)| !*active));
+    assert_eq!(gone.state.wakers.len(), 4);
+    assert!(gone.state.wakers.iter().all(|row| !row.active));
+    assert_eq!(gone.state.registrations.len(), 0);
+}
+
+#[test]
+fn a_reactivation_uses_the_waker_rows_high_water_revision() {
+    let mailboxes = [mailbox(1, 21)];
+    let all = [waker(2, true)];
+    let settings = settings(false);
+    let first = plan(&state(), &input(&mailboxes, &all, &settings, NOW));
+    assert_eq!(first.state.wakers.len(), 1);
+    assert_eq!(first.state.wakers[0].revision, 1);
+
+    // The runtime stored the composed revoke at revision 2; the ledger row
+    // then retired. The local row keeps the high-water and the account.
+    let mut revoked_state = first.state.clone();
+    revoked_state.wakers[0].active = false;
+    revoked_state.wakers[0].revision = 2;
+    revoked_state.registrations.clear();
+
+    let again = plan(&revoked_state, &input(&mailboxes, &all, &settings, NOW + 1));
+    let grants = grants(&again);
+    assert_eq!(grants.len(), 1);
+    assert!(grants[0].2, "the grant is active again");
+    assert_eq!(
+        grants[0].4, 3,
+        "the re-activation continues above the revoked revision"
+    );
+    assert_eq!(again.state.wakers[0].revision, 3);
+    assert!(again.state.wakers[0].active);
+}
+
+#[test]
+fn disabled_or_removed_membership_revokes_and_clears_everything() {
+    let mailboxes = [mailbox(1, 21)];
+    let all = [waker(2, true)];
+    let settings = settings(false);
+    let first = plan(&state(), &input(&mailboxes, &all, &settings, NOW));
+    for (enabled, membership) in [(false, true), (true, false)] {
+        let mut input = input(&mailboxes, &all, &settings, NOW + 1);
+        input.membership = membership;
+        if !enabled {
+            input.settings.enabled = false;
+        }
+        let later = plan(&first.state, &input);
+        let grants = grants(&later);
+        assert_eq!(grants.len(), 1);
+        assert!(!grants[0].2);
+        assert!(registrations(&later)[0].1.is_clear());
+        assert_eq!(later.state.wakers.len(), 1);
+        assert!(!later.state.wakers[0].active);
+        assert!(later.state.registrations.is_empty());
+        assert_eq!(later.state.level, 0);
+    }
+}
+
+#[test]
+fn a_channel_override_change_only_raises_the_registration_revision() {
+    let mailboxes = [mailbox(1, 21)];
+    let all = [waker(2, true)];
+    let first = plan(&state(), &input(&mailboxes, &all, &settings(false), NOW));
+    let mut changed = settings(false);
+    changed.channels[0].all = false;
+    let later = plan(&first.state, &input(&mailboxes, &all, &changed, NOW + 1));
+    assert!(grants(&later).is_empty());
+    let registrations = registrations(&later);
+    assert_eq!(registrations.len(), 1);
+    assert_eq!(registrations[0].1.revision, 2);
+    assert_eq!(
+        registrations[0].1.channels.as_slice()[1].state,
+        SpaceWakeChannelState::MUTED
+    );
+}
+
+#[test]
+fn adding_or_removing_a_mailbox_re_registers_the_same_waker() {
+    let all = [waker(2, true)];
+    let settings = settings(false);
+    let one = [mailbox(1, 21)];
+    let two = [mailbox(1, 21), mailbox(2, 22)];
+    let first = plan(&state(), &input(&one, &all, &settings, NOW));
+    let added = plan(&first.state, &input(&two, &all, &settings, NOW + 1));
+    assert_eq!(grants(&added).len(), 1);
+    assert_eq!(grants(&added)[0].0, two[1].allocation);
+    assert_eq!(registrations(&added).len(), 1);
+    assert_eq!(registrations(&added)[0].1.stores.len(), 2);
+    let removed = plan(&added.state, &input(&one, &all, &settings, NOW + 2));
+    assert!(grants(&removed).is_empty());
+    assert_eq!(registrations(&removed).len(), 1);
+    assert_eq!(registrations(&removed)[0].1.stores.len(), 1);
+}
+
+/// Item 11: the same allocation with a moved mailbox endpoint or relay hint
+/// re-registers the waker; it is not mistaken for an unchanged route.
+#[test]
+fn a_moved_mailbox_endpoint_or_relay_re_registers_the_same_waker() {
+    let mailboxes = [mailbox(1, 21)];
+    let all = [waker(2, true)];
+    let settings = settings(false);
+    let first = plan(&state(), &input(&mailboxes, &all, &settings, NOW));
+
+    let mut moved = mailboxes[0].clone();
+    moved.mailbox.endpoint = [99; 32];
+    let endpoint = plan(
+        &first.state,
+        &input(&[moved.clone()], &all, &settings, NOW + 1),
+    );
+    assert!(grants(&endpoint).is_empty());
+    let sent = registrations(&endpoint);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].1.revision, 2);
+    assert_eq!(sent[0].1.stores.as_slice()[0].mailbox.endpoint, [99; 32]);
+
+    let mut relayed = moved;
+    relayed.mailbox.relay_hint =
+        hub_core::bounded::BoundedBytes::new(b"https://relay.example".to_vec()).unwrap();
+    let relay = plan(
+        &endpoint.state,
+        &input(&[relayed], &all, &settings, NOW + 2),
+    );
+    assert!(grants(&relay).is_empty());
+    let sent = registrations(&relay);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].1.revision, 3);
+}
+
+#[test]
+fn a_mailbox_no_longer_configured_drops_its_grant_without_publishing() {
+    let mailboxes = [mailbox(1, 21)];
+    let all = [waker(2, true)];
+    let settings = settings(false);
+    let first = plan(&state(), &input(&mailboxes, &all, &settings, NOW));
+    let other = [mailbox(2, 22)];
+    let later = plan(&first.state, &input(&other, &[], &settings, NOW + 1));
+    assert!(grants(&later).is_empty());
+    assert!(later.state.wakers.is_empty());
+    assert_eq!(registrations(&later).len(), 1);
+    assert!(registrations(&later)[0].1.is_clear());
+}
+
+#[test]
+fn no_route_or_no_mailbox_never_changes_anything() {
+    let mailboxes = [mailbox(1, 21)];
+    let all = [waker(2, true)];
+    let settings = settings(false);
+    let plan_without_route = plan(
+        &SpaceWakeMemberRecord::default(),
+        &input(&mailboxes, &all, &settings, NOW),
+    );
+    assert!(plan_without_route.actions.is_empty());
+    let plan_without_mailbox = plan(&state(), &input(&[], &all, &settings, NOW));
+    assert!(plan_without_mailbox.actions.is_empty());
+}

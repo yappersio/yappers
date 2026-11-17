@@ -216,6 +216,8 @@ pub enum SignatureDomain {
     PushWakeBatch,
     /// T8: a link device's endpoint-key signature over a Space-name hint.
     ScopedLinkDisplayHint,
+    /// #170: a member device's signature over one sealed Space wake registration.
+    SpaceWakeRegistration,
     SpaceReport,
     SpaceReportStatus,
 }
@@ -294,6 +296,7 @@ impl SignatureDomain {
             Self::RoomJoinLinkRequest => b"hub.room-join-link-request-signature.v1",
             Self::PushWakeBatch => b"hub.push-wake-batch-signature.v1",
             Self::ScopedLinkDisplayHint => b"hub.scoped-link-display-hint-signature.v1",
+            Self::SpaceWakeRegistration => b"hub.space-wake-registration-signature.v1",
             Self::SpaceReport => b"hub.space-report-signature.v1",
             Self::SpaceReportStatus => b"hub.space-report-status-signature.v1",
         }
@@ -343,6 +346,7 @@ impl SignatureDomain {
             | Self::RoomJoinLinkPossession
             | Self::RoomJoinLinkRequest
             | Self::ScopedLinkDisplayHint
+            | Self::SpaceWakeRegistration
             | Self::SpaceReport
             | Self::SpaceReportStatus => MessageType::RoomScoped,
             Self::PushWakeBatch => MessageType::MailboxFrame,

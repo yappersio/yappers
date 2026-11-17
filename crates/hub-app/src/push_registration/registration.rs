@@ -151,6 +151,16 @@ pub(super) async fn register(
                         .ok_or(PushAttemptError::Unsupported(PushUnsupported::NoGateway))?;
                     let mut plain = tokens.clone();
                     plain.created_at_ms = issued_at_ms;
+                    let mut candidate = [0; 8];
+                    OsEntropy
+                        .fill(&mut candidate)
+                        .map_err(|_| PushAttemptError::Retry)?;
+                    let route = network
+                        .app
+                        .store()
+                        .ensure_space_wake_route(network.account_id, candidate)
+                        .map_err(|_| PushAttemptError::Retry)?;
+                    plain.ext.route = Some(route);
                     let hash = postcard::to_allocvec(&(
                         plain.platform,
                         plain.environment,

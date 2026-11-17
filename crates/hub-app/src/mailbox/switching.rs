@@ -1312,9 +1312,10 @@ fn prepare_all_friend_grants(
                 ),
             })?);
         }
-        let merged =
-            hub_core::mailbox::grant_merge::merge_grant_updates(&current, *provider, &additions)
-                .map_err(|_| InitialSetupError::Binding)?;
+        let merged = hub_core::mailbox::grant_merge::merge_pending_grant_updates(
+            &current, *provider, &additions,
+        )
+        .map_err(|_| InitialSetupError::Binding)?;
         ledgers.retain(|ledger| {
             ledger
                 .decode()

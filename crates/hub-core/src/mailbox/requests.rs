@@ -182,6 +182,18 @@ mailbox_body! {
         wake: Wake,
     }; validate = validate_wake
 }
+/// Maximum grant/slot targets one SPACE_WAKE frame may name.
+pub const MAX_SPACE_WAKE_TARGETS: usize = 256;
+/// Fixed frame maximum: its length prefix, every target at full width, and the region.
+const SPACE_WAKE_MAX_BYTES: usize = 2 + MAX_SPACE_WAKE_TARGETS * (16 + 16) + 32;
+
+mailbox_body! {
+    /// Authorized content-free Space wake addressed to registered slots.
+    SpaceWake, max=SPACE_WAKE_MAX_BYTES, ext=32, {
+        /// Nonempty ascending distinct (wake grant, slot) targets.
+        entries: BoundedVec<(GrantId, SlotId), MAX_SPACE_WAKE_TARGETS>,
+    }; validate = validate_space_wake
+}
 mailbox_body! {
     /// Requests purpose-bound admission work; ordinary contact Put never needs it.
     WorkChallenge, max=115, ext=32, {
@@ -296,6 +308,14 @@ fn validate_push(value: &PushSet) -> Result<(), CanonicalShapeError> {
     }
     if let Some(bytes) = &value.registration {
         decode_canonical_body::<SealedPushRegistration>(bytes.as_slice()).map_err(child_error)?;
+    }
+    Ok(())
+}
+fn validate_space_wake(value: &SpaceWake) -> Result<(), CanonicalShapeError> {
+    if value.entries.is_empty() || !strictly_ordered(value.entries.as_slice().iter().copied()) {
+        return Err(CanonicalShapeError::new(
+            "space wake targets must be nonempty, sorted and distinct",
+        ));
     }
     Ok(())
 }

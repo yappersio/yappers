@@ -67,6 +67,9 @@ export function createScopedContext(world, host) {
     mirrorHeld: new Map(),
     // Whether a nearly full disk pauses mirror fetching, and how often it did.
     mirrorDisk: { paused: false, pauses: 0 },
+    // #170: Spaces where this admin device chose to wake sleeping members
+    // without mirroring them.
+    spaceWakers: new Set(),
   };
 
   const context = {

@@ -11,7 +11,9 @@ use tokio::{sync::watch, time::Instant};
 
 mod registration;
 mod sibling;
+mod space_wake;
 mod state;
+pub use space_wake::*;
 pub use state::*;
 pub(crate) mod transport;
 pub use transport::{PushNetwork, PushWakeOutcome};

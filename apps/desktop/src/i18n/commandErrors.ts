@@ -175,6 +175,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["scoped_newcomer_probation", "New members can't send links, files or 3+ mentions on day one. Remove them or wait.", "İlk gün yeni üyeler bağlantı, dosya ya da çok bahsetme gönderemez. Kaldır ya da bekle."],
   ["scoped_report_target_staff", "Admins and moderators can't be reported.", "Yöneticiler ve moderatörler şikayet edilemez."],
   ["scoped_mirror_not_permitted", "Your role doesn't allow mirroring this Space. Ask the owner or an admin.", "Rolün bu Space'i aynalamaya izin vermiyor. Sahipten ya da bir yöneticiden iste."],
+  ["scoped_wake_not_permitted", "Your role doesn't allow waking this Space's members. Ask the owner or an admin.", "Rolün bu Space'in üyelerini uyandırmaya izin vermiyor. Sahipten ya da bir yöneticiden iste."],
   ["scoped_voice_call_full", "This call has 75 people. Wait for someone to leave.", "Burada 75 kişi var. Birinin çıkmasını bekle."],
   ["scoped_voice_call_full_capacity", "The call's connections cannot carry more people. Try again after someone leaves.", "Bağlantılar daha fazla kişiyi kaldırmıyor. Biri çıkınca tekrar dene."],
   ["scoped_voice_call_needs_update", "Someone in this call needs a newer app. Ask them to update before joining.", "Buradaki birinin Yappers'ı güncellemesi gerekiyor. Ondan güncellemesini iste."],

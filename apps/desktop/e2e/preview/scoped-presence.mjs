@@ -45,6 +45,9 @@ function mirrorSpaces(context) {
     }),
     diskPauses: disk.pauses };
 }
+function spaceWakers(context) {
+  return { binding: mirrorBinding(context), spaceIds: [...context.state.spaceWakers].sort(), saved: true };
+}
 function refuseStaleMirrorBinding(request, binding) {
   if (request === null || typeof request !== "object" ||
     request.binding === null || typeof request.binding !== "object" || Object.keys(request.binding).length !== 5 ||
@@ -143,6 +146,19 @@ export function presenceHandlers(context) {
       state.mirrorLimits.set(request.spaceId, limit);
       context.invalidate({ kind: "mirror" });
       return mirrorSpaces(context);
+    },
+    scoped_space_wake_wakers() {
+      return spaceWakers(context);
+    },
+    scoped_set_space_wake_waker(args) {
+      const request = args.request;
+      refuseStaleMirrorBinding(request, mirrorBinding(context));
+      if (typeof request.enabled !== "boolean") refuse("scoped_invalid_input");
+      if (request.enabled && !mayMirror(context.memberSpace(request.spaceId), context.localAccountId())) refuse("scoped_wake_not_permitted");
+      if (request.enabled && state.spaceWakers.size >= 256 && !state.spaceWakers.has(request.spaceId)) refuse("scoped_invalid_input");
+      if (request.enabled) state.spaceWakers.add(request.spaceId);
+      else state.spaceWakers.delete(request.spaceId);
+      return spaceWakers(context);
     },
     // Exact contactPresenceBridge DTO, with no chosen-status or physical-link fallback.
     contact_presence() {

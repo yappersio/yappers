@@ -537,6 +537,11 @@ pub(crate) fn recover_process_leases(
     database: &redb::Database,
     now: u64,
 ) -> Result<usize, PhysicalBlobStoreError> {
+    // With no lease row there is nothing to drop or arm: an unchanged store opens
+    // without a write transaction.
+    if database.begin_read()?.open_table(LEASES)?.len()? == 0 {
+        return Ok(0);
+    }
     let write = crate::durable_write(database)?;
     let undecodable = recover_process_leases_in_write(&write, now)?;
     write.commit()?;
