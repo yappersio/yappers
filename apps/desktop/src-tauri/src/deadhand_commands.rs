@@ -166,8 +166,11 @@ pub(crate) fn emit_deadhand_status(app: &AppHandle) {
 /// After the desktop state is managed: clears the webview's own storage (and on mobile the
 /// file caches outside the data folder) once more when this start finished a wipe (a clear the
 /// wiped process asked for may not have landed), and starts the running inactivity timer.
-pub(crate) fn install(app: &AppHandle) {
-    let state = crate::account_host::required(app.app_handle());
+pub(crate) fn install(
+    app: &AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) {
+    let state = std::sync::Arc::clone(runtime.state());
     if state.deadhand_wiped_at_start()
         && let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL)
     {
@@ -178,11 +181,10 @@ pub(crate) fn install(app: &AppHandle) {
         crate::received_file_safety::wipe_mobile_caches(app);
     }
     let app = app.clone();
-    crate::crash_capture::spawn_logged(async move {
+    runtime.spawn("deadhand-timer", async move {
         // Code review P5 #7: it sleeps until its next deadline, or until its settings, the
         // password or the lock change; with the timer off it only waits for a change.
         loop {
-            let state = crate::account_host::required(app.app_handle());
             if inactivity_timer_step(
                 &state,
                 state.deadhand_tick_now(),

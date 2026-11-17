@@ -1086,7 +1086,7 @@ fn start_services(app: &AppHandle) {
         .expect("services start only with an open account");
     runtime
         .state()
-        .start_push_registration(app.clone());
+        .start_push_registration(app.clone(), &runtime);
     invalidation::spawn(app.clone(), &runtime);
     scoped_voice_commands::spawn_events(app.clone(), &runtime);
     dm_call_commands::spawn_events(app.clone(), &runtime);
@@ -1099,7 +1099,7 @@ fn start_services(app: &AppHandle) {
     screen_share_commands::spawn_events(app.clone(), &runtime);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     screen_share_commands::install_capture_guard(app);
-    deadhand_commands::install(app);
+    deadhand_commands::install(app, &runtime);
     spawn_restore_progress(app.clone(), &runtime);
     spawn_network_start(app.clone(), &runtime);
     spawn_content_storage_start(app.clone(), &runtime);
