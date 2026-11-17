@@ -47,6 +47,11 @@ fn live_checkpoint_times_on(
         let report = evaluator.insert(vec![input]);
         times.push(started.elapsed());
         assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+        // Hold the just-written checkpoint's frontier for the next coverage
+        // step: the trim keeps a pin for it, and a test that measured a
+        // trimmed one would otherwise re-derive it under the kept-coverage
+        // lock.
+        let _ = evaluator.derive_checkpoint_frontier(operation_id);
         // Live use: the next checkpoint is minutes later, so the kept nested
         // evaluator is released; B7 must not depend on it.
         now += 61_000;
