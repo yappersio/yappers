@@ -42,7 +42,8 @@
 //! peer's fault: it is skipped, the cursor still falls, and the chain pull
 //! fills the hole. A page that would leave the cursor where it was is a
 //! protocol error, never closing the session; a tails pass is also capped
-//! per session ([`MAX_TAILS_PAGES`]) so a peer cannot cycle seeds forever.
+//! per session by the pages its channel's chains can need, so a peer cannot
+//! cycle seeds forever.
 //!
 //! ## Sources run out
 //!
@@ -105,12 +106,12 @@ use crate::HubApp;
 use hub_core::{
     channel_publication::ChannelPublicationKind,
     codec::encode_canonical_body,
-    ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
+    ids::{AccountId, ChainRef, DeviceId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{
-        RoomScopedFrame, RoomScopedFrameKind, RoomScopedHistoryExt, RoomScopedHistoryPage,
-        RoomScopedHistoryPull,
+        RoomScopedFrame, RoomScopedFrameKind, RoomScopedHistoryExt, RoomScopedHistoryFloor,
+        RoomScopedHistoryPage, RoomScopedHistoryPull,
     },
     wire::WireVersion,
 };
@@ -202,11 +203,27 @@ const OPEN_HEAD_AHEAD: u64 = 1024 * 1024;
 /// many pages one chain may take in it.
 const HOLE_CHAINS: usize = 64;
 const HOLE_PAGES: u8 = 8;
-/// How many tails pages one session may be served for one channel's pass.
-/// Order 2 visits every writer chain, so an honest channel needs about one
-/// page per thirty-two chains; past this a peer is cycling seeds instead of
+/// The least tails pages one session may be served for one channel's pass,
+/// whatever its chain count: past this a peer is cycling seeds instead of
 /// serving the pass.
-const MAX_TAILS_PAGES: u16 = 1024;
+const TAILS_PAGE_BASE: u32 = 1024;
+/// How many tails pages each of the channel's writer chains may need: its
+/// crossing segment fills at most a page, and one more covers a segment split
+/// across a page boundary.
+const TAILS_PAGES_PER_CHAIN: u32 = 2;
+/// Tails pages allowed beyond the per-chain count, for retries and the page
+/// that ends the pass.
+const TAILS_PAGE_MARGIN: u32 = 32;
+
+/// The tails pages one session's pass of a channel whose chains so far are
+/// `chains` may need, never below [`TAILS_PAGE_BASE`].
+fn tails_page_limit(chains: usize) -> u32 {
+    let chains = u32::try_from(chains).unwrap_or(u32::MAX);
+    chains
+        .saturating_mul(TAILS_PAGES_PER_CHAIN)
+        .saturating_add(TAILS_PAGE_MARGIN)
+        .max(TAILS_PAGE_BASE)
+}
 /// G7: how long a join exchange's seal target hint lives.
 const JOIN_HINT: Duration = Duration::from_secs(600);
 
@@ -334,6 +351,13 @@ pub(super) struct HeldPage {
     pub(super) page: RoomScopedHistoryPage,
     pub(super) not_understood: Vec<RoomOperationId>,
 }
+/// One session's tails pages for one channel: how many it has been served
+/// and the chains whose seeds those pages named.
+#[derive(Default)]
+struct TailsPages {
+    pages: u32,
+    chains: BTreeSet<ChainRef>,
+}
 struct Room {
     sessions: BTreeMap<u64, (AccountId, Capability)>,
     topics: BTreeMap<RoomScopeId, Topic>,
@@ -393,8 +417,9 @@ struct Room {
     /// The channel a live admission last touched since the join (G2).
     live_channel: Option<RoomChannelId>,
     /// Tails pages served to one session for one channel in its current
-    /// pass, bounded by [`MAX_TAILS_PAGES`].
-    tails_pages: BTreeMap<(u64, RoomChannelId), u16>,
+    /// pass, bounded by what the channel's chains can need
+    /// ([`Room::tails_page`]).
+    tails_pages: BTreeMap<(u64, RoomChannelId), TailsPages>,
 }
 impl Room {
     fn new(now: Instant) -> Self {
@@ -523,6 +548,19 @@ impl Room {
             .min(u128::from(u64::MAX)) as u64;
         self.debt = self.debt.saturating_sub(credit);
         self.debt_at = now;
+        // S9: an expired mark lets the session serve the channel again, with
+        // a fresh tails budget rather than one the mark covered.
+        let mut expired = Vec::new();
+        self.unavailable.retain(|key, given_up| {
+            let live = now.saturating_duration_since(*given_up) < CHANNEL_UNAVAILABLE_FOR;
+            if !live {
+                expired.push(*key);
+            }
+            live
+        });
+        for key in expired {
+            self.tails_pages.remove(&key);
+        }
     }
     fn debt_due(&self, now: Instant) -> Instant {
         let nanos = u128::from(self.debt)
@@ -571,6 +609,21 @@ impl Room {
                 .sessions
                 .keys()
                 .all(|id| !self.serves_channel(*id, channel, now))
+    }
+    /// Counts one tails page served to `id` for `channel`; `false` once the
+    /// pass had the pages the chains it named so far can need. The floor of
+    /// each new chain the page lands extends the bound ([`Self::landed_tails`]).
+    fn tails_page(&mut self, id: u64, channel: RoomChannelId) -> bool {
+        let progress = self.tails_pages.entry((id, channel)).or_default();
+        progress.pages = progress.pages.saturating_add(1);
+        progress.pages <= tails_page_limit(progress.chains.len())
+    }
+    /// Notes the chains whose seeds a landed tails page named, so the pass's
+    /// bound grows with the channel instead of stalling at a fixed count.
+    fn landed_tails(&mut self, id: u64, channel: RoomChannelId, chains: &[ChainRef]) {
+        if let Some(progress) = self.tails_pages.get_mut(&(id, channel)) {
+            progress.chains.extend(chains.iter().copied());
+        }
     }
     /// Drops the selected page and settles its chain job: the job leaves
     /// `running_chains` and its chain cools down, so it is not asked again at
@@ -1649,9 +1702,7 @@ impl Book {
             .filter(|cursor| cursor.full == full)
             .map_or(RoomScopedBackfillPhase::Walk, |cursor| cursor.phase);
         if phase == RoomScopedBackfillPhase::Tails {
-            let pages = room.tails_pages.entry((id, channel)).or_default();
-            *pages = pages.saturating_add(1);
-            if *pages > MAX_TAILS_PAGES {
+            if !room.tails_page(id, channel) {
                 // A peer cycling tails seeds ends its turn; another session
                 // gets the channel after the mark expires.
                 room.give_up_channel(id, channel, topic, now);
@@ -1780,7 +1831,14 @@ impl Book {
         }
         Some((selected.clone(), room.held.take()?))
     }
-    pub(super) fn settled(&self, room_id: RoomId, id: u64, nonce: [u8; 16], complete: bool) {
+    pub(super) fn settled(
+        &self,
+        room_id: RoomId,
+        id: u64,
+        nonce: [u8; 16],
+        complete: bool,
+        seeds: &[RoomScopedHistoryFloor],
+    ) {
         let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(room) = rooms.get_mut(&room_id)
             && room
@@ -1791,6 +1849,10 @@ impl Book {
             let selected = room.selected.take().expect("matched request");
             room.held = None;
             room.waiting_source = None;
+            if selected.chain.is_none() && selected.phase == RoomScopedBackfillPhase::Tails {
+                let chains: Vec<_> = seeds.iter().map(|seed| seed.chain).collect();
+                room.landed_tails(selected.session, selected.channel, &chains);
+            }
             if selected.chain.is_none()
                 && selected.phase == RoomScopedBackfillPhase::Walk
                 && let Some(topic) = room.topics.get_mut(&selected.topic)
@@ -3245,5 +3307,179 @@ mod tests {
                 .unwrap(),
             "a settled chain cools down"
         );
+    }
+
+    /// S1: a channel whose chains need more than the old 1,024 tails pages
+    /// is not given up at 1,024; the bound follows what its chains can need.
+    #[test]
+    fn a_large_channels_tails_pass_is_not_cut_at_the_old_bound() {
+        let book = Book::default();
+        let room = RoomId::from_bytes([0x31; 32]);
+        let channel = RoomChannelId::from_bytes([0x32; 32]);
+        let start = Instant::now();
+        let id = book.register(room, AccountId::from_bytes([0x33; 32]), start);
+        let chains = 600;
+        let limit = tails_page_limit(chains);
+        assert!(
+            limit > 1_024,
+            "six hundred chains may need {limit} tails pages"
+        );
+        assert_eq!(
+            tails_page_limit(10),
+            TAILS_PAGE_BASE,
+            "a small channel keeps the base"
+        );
+        let known: BTreeSet<ChainRef> = (0..chains)
+            .map(|index| {
+                let mut bytes = [0; 32];
+                bytes[..8].copy_from_slice(&(index as u64).to_be_bytes());
+                ChainRef::from_bytes(bytes)
+            })
+            .collect();
+        let mut rooms = book.rooms.lock().unwrap();
+        let state = rooms.get_mut(&room).unwrap();
+        state.tails_pages.insert(
+            (id, channel),
+            TailsPages {
+                pages: 0,
+                chains: known,
+            },
+        );
+        for page in 1..=1_025 {
+            assert!(state.tails_page(id, channel), "page {page} is served");
+        }
+        for _ in 1_026..=limit {
+            assert!(state.tails_page(id, channel), "the bound is not 1,024");
+        }
+        assert!(
+            !state.tails_page(id, channel),
+            "the pass ends after {limit} pages"
+        );
+    }
+
+    /// S1: a pass that lands a new chain's seed page after page keeps going:
+    /// each seed extends the bound, so no honest channel is stalled at a
+    /// fixed count.
+    #[test]
+    fn a_tails_pass_grows_with_each_chains_seed_it_lands() {
+        let start = Instant::now();
+        let mut room = Room::new(start);
+        let channel = RoomChannelId::from_bytes([0x37; 32]);
+        room.sessions
+            .insert(1, (AccountId::from_bytes([0x38; 32]), Capability::Unknown));
+        for page in 1..=2_000u64 {
+            assert!(room.tails_page(1, channel), "page {page} is served");
+            let mut bytes = [0; 32];
+            bytes[..8].copy_from_slice(&page.to_be_bytes());
+            room.landed_tails(1, channel, &[ChainRef::from_bytes(bytes)]);
+        }
+    }
+
+    /// S9/S1: when a channel's unavailability mark expires, the session's
+    /// tails counter for it starts afresh instead of giving up again.
+    #[test]
+    fn a_tails_counter_resets_when_the_unavailability_mark_expires() {
+        let start = Instant::now();
+        let mut room = Room::new(start);
+        let channel = RoomChannelId::from_bytes([0x34; 32]);
+        let topic = RoomScopeId::from_bytes([0x35; 32]);
+        room.sessions
+            .insert(1, (AccountId::from_bytes([0x36; 32]), Capability::Unknown));
+        for _ in 0..TAILS_PAGE_BASE {
+            assert!(room.tails_page(1, channel));
+        }
+        assert!(!room.tails_page(1, channel), "the base bound holds");
+        room.give_up_channel(1, channel, topic, start);
+        assert!(!room.serves_channel(1, channel, start));
+        let later = start + CHANNEL_UNAVAILABLE_FOR;
+        room.replenish(later);
+        assert!(room.serves_channel(1, channel, later), "the mark expired");
+        assert!(
+            !room.tails_pages.contains_key(&(1, channel)),
+            "the tails counter started afresh"
+        );
+    }
+
+    /// S9: giving up a channel with a chain job selected settles the job, so
+    /// neither its chain nor its author stays busy past the cool-down.
+    #[test]
+    fn giving_up_a_channel_settles_its_selected_chain_job() {
+        let book = Book::default();
+        let room = RoomId::from_bytes([0x41; 32]);
+        let channel = RoomChannelId::from_bytes([0x42; 32]);
+        let topic = derive_room_scope_id(&authoring::channel_scope(room, channel)).unwrap();
+        let start = Instant::now();
+        let author = AccountId::from_bytes([0x43; 32]);
+        let lane = RoomScopeId::from_bytes([0x44; 32]);
+        let device = DeviceId::from_bytes([0x45; 32]);
+        let id = book.register(room, author, start);
+        assert!(
+            book.target_chain(room, channel, lane, device, 1, author, start)
+                .unwrap()
+        );
+        let chain = index::HistoryChainRef {
+            lane_scope: lane,
+            device_id: device,
+            device_generation: 1,
+        };
+        {
+            let mut rooms = book.rooms.lock().unwrap();
+            let state = rooms.get_mut(&room).unwrap();
+            let (job_id, job) = state
+                .chains
+                .iter()
+                .next()
+                .map(|(id, job)| (*id, job.clone()))
+                .expect("the target is queued");
+            state.chains.remove(&job_id);
+            state.running_chains.insert(job_id, job);
+            state.selected = Some(Outstanding {
+                session: id,
+                peer: author,
+                topic,
+                channel,
+                window: RoomScopedHistoryWindow::at(
+                    hub_store::RoomScopedHistoryChoice::Last7Days,
+                    0,
+                ),
+                cursor: None,
+                since: 0,
+                nonce: [7; 16],
+                max_ops: PAGE_OPS,
+                full: false,
+                phase: RoomScopedBackfillPhase::Walk,
+                chain: Some((lane, device, 1)),
+                chain_before: None,
+                chain_within: None,
+                job: Some(job_id),
+                target: true,
+                open_head: false,
+                retry_due: start,
+                attempts: 1,
+                parked_since: None,
+            });
+            assert!(state.target_chain_busy(&chain, start));
+            assert!(state.target_author_busy(author));
+        }
+        book.unsupported_channel(room, id, channel, topic);
+        {
+            let rooms = book.rooms.lock().unwrap();
+            let state = rooms.get(&room).unwrap();
+            assert!(state.running_chains.is_empty(), "the selected job left");
+            assert!(state.selected.is_none());
+            assert!(!state.target_author_busy(author), "the author is free");
+            assert!(
+                state.target_chain_busy(&chain, start),
+                "the chain cools down first"
+            );
+        }
+        let cooled = Instant::now() + TARGET_COOL_DOWN + Duration::from_millis(1);
+        let rooms = book.rooms.lock().unwrap();
+        let state = rooms.get(&room).unwrap();
+        assert!(
+            !state.target_chain_busy(&chain, cooled),
+            "the chain is free after the cool-down"
+        );
+        assert!(!state.target_author_busy(author));
     }
 }

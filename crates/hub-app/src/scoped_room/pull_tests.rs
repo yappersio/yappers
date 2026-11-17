@@ -5562,6 +5562,220 @@ async fn forged_history_seeds_and_pages_are_refused_whole() {
     assert!(has_message_text(&member, room_id, channel_id, "day nine"));
 }
 
+/// Item 6: a chain page must carry the chain it was asked for. Another
+/// chain's genuine seeded run is refused whole: no operation, floor or cursor
+/// of either chain lands.
+#[tokio::test(start_paused = true)]
+async fn a_chain_page_carrying_another_chains_seeded_run_is_refused_whole() {
+    let owner = TestAccount::create("item6-owner").await;
+    let author = TestAccount::create("item6-author").await;
+    let reader = TestAccount::create("item6-reader").await;
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(&owner.device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    register_all(&[&owner, &author, &reader], room_id);
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(&owner.device, room_id, "general", 1_010)
+        .expect("create channel");
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(&owner.device, room_id, channel_id, 1_020)
+        .expect("open owner's writer lane");
+    let owner_lane = lane_scope(&owner, room_id, channel_id, owner.account_id());
+    let owner_lane_id = derive_room_scope_id(&owner_lane).unwrap();
+    let author_membership = invite_and_join(&owner, &author, room_id, 1_100);
+    owner
+        .app
+        .scoped_rooms()
+        .grant_channel_access(
+            &owner.device,
+            room_id,
+            channel_id,
+            RoomChannelAccessGrantee::Member {
+                account_id: author.account_id(),
+                membership_operation_id: author_membership,
+            },
+            RoomChannelAccessMode::READ_WRITE,
+            1_140,
+        )
+        .expect("grant author channel access");
+    import_scope(
+        &owner,
+        &author,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    import_scope(&owner, &author, room_id, owner_lane);
+    author
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(&author.device, room_id, channel_id, 2 * DAY_MS + 1_000)
+        .expect("open the author's writer lane");
+    for (at_ms, text) in [
+        (2 * DAY_MS + 5_000, "other day two"),
+        (9 * DAY_MS + 5_000, "other day nine"),
+    ] {
+        author
+            .app
+            .scoped_rooms()
+            .send_text(&author.device, room_id, channel_id, text, at_ms)
+            .expect("the author writes");
+    }
+    let author_lane = lane_scope(&owner, room_id, channel_id, author.account_id());
+    let author_lane_id = derive_room_scope_id(&author_lane).unwrap();
+    import_scope(&author, &owner, room_id, author_lane);
+    let reader_membership = invite_and_join(&owner, &reader, room_id, 9 * DAY_MS + DAY_MS / 2);
+    owner
+        .app
+        .scoped_rooms()
+        .grant_channel_access(
+            &owner.device,
+            room_id,
+            channel_id,
+            RoomChannelAccessGrantee::Member {
+                account_id: reader.account_id(),
+                membership_operation_id: reader_membership,
+            },
+            RoomChannelAccessMode::READ_WRITE,
+            9 * DAY_MS + DAY_MS / 2 + 40,
+        )
+        .expect("grant reader channel access");
+    import_scope(
+        &owner,
+        &reader,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    reader
+        .app
+        .scoped_rooms()
+        .set_device_history_window(
+            room_id,
+            hub_store::RoomScopedHistoryChoice::Last7Days,
+            10 * DAY_MS,
+        )
+        .unwrap();
+    let since = 3 * DAY_MS;
+    let author_chain = {
+        let mut chain = authoring::fetch_scope_operations(owner.app.store(), author_lane).unwrap();
+        chain.sort_by_key(|operation| operation.unsigned.id_body.author_seq);
+        chain
+    };
+    let owner_chain = {
+        let mut chain = authoring::fetch_scope_operations(owner.app.store(), owner_lane).unwrap();
+        chain.sort_by_key(|operation| operation.unsigned.id_body.author_seq);
+        chain
+    };
+    // The author's chain has an anchor at or below the window's start, so its
+    // genuine chain page carries a seeded run.
+    let author_page = served_page(
+        &owner,
+        &reader,
+        room_id,
+        RoomScopedHistoryPull {
+            topic: channel_topic(room_id, channel_id),
+            since_ms: since,
+            before: None,
+            max_ops: 32,
+            ext: RoomScopedHistoryExt {
+                request_nonce: Some([9; 16]),
+                order: Some(1),
+                chain: Some((
+                    author_lane_id,
+                    author.device.device_id(),
+                    author.device.generation(),
+                )),
+                ..Default::default()
+            },
+        },
+    );
+    assert!(
+        !author_page.operations.is_empty(),
+        "the author's page is seeded"
+    );
+    assert_eq!(author_page.floors.len(), 1);
+
+    // Ask the reader for the owner's chain, then hand it the author's page.
+    let book = reader.app.scoped_room_runtime.history_backfill();
+    assert!(
+        book.target_chain(
+            room_id,
+            channel_id,
+            owner_lane_id,
+            owner.device.device_id(),
+            owner.device.generation(),
+            owner.account_id(),
+            tokio::time::Instant::now(),
+        )
+        .unwrap()
+    );
+    let (queue, mut requests) = sync::WriterQueue::new_for_test();
+    let mut reader_probe = sync::HistoryReadProbe::new(&reader.app, room_id, owner.account_id());
+    reader_probe
+        .select(&reader.app, room_id, channel_id, &queue)
+        .unwrap();
+    let owner_pull =
+        next_history_pull(&mut reader_probe, &reader, room_id, &queue, &mut requests).await;
+    assert_eq!(
+        owner_pull.ext.chain,
+        Some((
+            owner_lane_id,
+            owner.device.device_id(),
+            owner.device.generation()
+        )),
+        "the request is the owner's chain"
+    );
+    let store = reader.app.store();
+    let cursor_before = store
+        .room_scoped_backfill_cursor(room_id, channel_id)
+        .unwrap();
+    let mut forged = author_page;
+    forged.ext.request_nonce = owner_pull.ext.request_nonce;
+    match reader_probe.receive(&reader.app, room_id, &queue, forged) {
+        Err(sync::ScopedSyncError::Protocol(refused)) => assert_eq!(
+            refused, "history chain page carries another chain's run",
+            "the page is refused for carrying another chain"
+        ),
+        other => panic!("the cross-chain page is refused, not {other:?}"),
+    }
+    for operation in &author_chain {
+        assert!(
+            !holds(&reader, author_lane_id, operation.unsigned.operation_id),
+            "the author's operation did not land"
+        );
+    }
+    for operation in &owner_chain {
+        assert!(
+            !holds(&reader, owner_lane_id, operation.unsigned.operation_id),
+            "the owner's operation did not land"
+        );
+    }
+    assert_eq!(
+        store
+            .room_scoped_backfill_cursor(room_id, channel_id)
+            .unwrap(),
+        cursor_before,
+        "the forged page moves no cursor"
+    );
+    assert_eq!(
+        store
+            .room_scoped_lane_floor(
+                author_lane_id,
+                author.device.device_id(),
+                author.device.generation()
+            )
+            .unwrap(),
+        None,
+        "the forged page makes no floor"
+    );
+}
+
 /// Two windowed joiners converge whatever order a live operation and their
 /// backfill arrive in: one admits its page, then the owner's live message;
 /// the other holds the live message first, waiting for the seed its chain

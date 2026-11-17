@@ -11133,7 +11133,7 @@ fn drive_ranged_history_store(
                     || (request.chain.is_none() && current_cursor != request.cursor)
                     || super::history_backfill::to_start(app, room, current_window) != request.full
                 {
-                    book.settled(room, id, request.nonce, false);
+                    book.settled(room, id, request.nonce, false, &[]);
                 } else {
                     // Reuse entitled objects-only transport. A missing object
                     // is availability, not an empty-page completion.
@@ -11179,7 +11179,7 @@ fn drive_ranged_history_store(
                         chain_within,
                         chain_ops,
                     )?;
-                    book.settled(room, id, request.nonce, false);
+                    book.settled(room, id, request.nonce, false, &[]);
                 } else {
                     // The cursor as it landed: under `All` a finished pass
                     // leaves none.
@@ -11188,7 +11188,7 @@ fn drive_ranged_history_store(
                         .room_scoped_backfill_cursor(room, request.channel)
                         .map_err(ScopedRoomError::from)?
                         .is_none_or(|cursor| cursor.done);
-                    book.settled(room, id, request.nonce, done);
+                    book.settled(room, id, request.nonce, done, held.page.floors.as_slice());
                     if done {
                         book.finished_pass(app, room, request.channel, id, request.since)?;
                     }
