@@ -68,7 +68,7 @@ pub(super) fn without_rule_memo_cross_check() -> RuleMemoCrossCheckGuard {
 }
 
 #[cfg(test)]
-fn rule_memo_cross_check() -> bool {
+pub(super) fn rule_memo_cross_check() -> bool {
     RULE_MEMO_CROSS_CHECK.with(std::cell::Cell::get)
 }
 
@@ -2249,7 +2249,7 @@ impl<'a> Ctx<'a> {
         snapshot
     }
 
-    fn deletions(&self, role: RoomOperationId) -> Vec<NodeId> {
+    pub(super) fn deletions(&self, role: RoomOperationId) -> Vec<NodeId> {
         self.role_snapshot(role).deletions.clone()
     }
 
@@ -2558,7 +2558,7 @@ impl<'a> Ctx<'a> {
 
     /// Whether the loss `loss` had seen a denial taking `incarnation` of
     /// `account`, which ended the grants it would take.
-    fn saw_ending(&self, loss: NodeId, account: AccountId, incarnation: NodeId) -> bool {
+    pub(super) fn saw_ending(&self, loss: NodeId, account: AccountId, incarnation: NodeId) -> bool {
         self.takers(account, incarnation)
             .into_iter()
             .any(|denial| self.frontier_contains(loss, denial))

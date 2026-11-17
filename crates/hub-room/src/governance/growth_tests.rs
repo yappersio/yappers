@@ -347,3 +347,143 @@ fn measure_role_edits_with_many_holders() {
         .collect();
     report_scaling("role edits with many holders", &sizes, &timings);
 }
+
+/// R2: a role reduction and an access revocation keep one shared descriptor
+/// each, take no per-member row, and still answer every holder's incarnation.
+#[test]
+fn shared_loss_descriptors_take_no_per_member_rows() {
+    let members = 12;
+    let cast = growth_cast(members);
+    let mut story = SignedPermissionStory::new(&cast, 7105, member_bits());
+    let channel = story.channel();
+    story.join(1);
+    let first_membership = story
+        .evaluator
+        .current_state()
+        .membership(cast[1].account)
+        .expect("first member joined");
+    let grant = story.control(
+        0,
+        Some(channel),
+        RoomScopedControlAction::channel_access_granted(&RoomChannelAccessGrantedAction {
+            version: WireVersion::new(),
+            grantee: RoomChannelAccessGrantee::Member {
+                account_id: cast[1].account,
+                membership_operation_id: first_membership,
+            },
+            mode: RoomChannelAccessMode::READ_WRITE,
+            history: hub_core::room_permissions::RoomHistoryEntitlement::ALL_RETAINED,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    for index in 2..=members {
+        story.join(index);
+    }
+    let role = story.control(
+        0,
+        None,
+        RoomScopedControlAction::role_defined(&RoomRoleDefinedAction {
+            version: WireVersion::new(),
+            name: RoomChannelName::new("descriptor holders".into()).unwrap(),
+            permissions: RoomPermissions::VIEW_CHANNEL
+                .union(RoomPermissions::SEND_MESSAGE)
+                .union(RoomPermissions::ATTACH_FILES),
+            color: None,
+            badge: None,
+            hoist: false,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    let mut holders = Vec::new();
+    for author in cast.iter().skip(1).take(10) {
+        let membership = story
+            .evaluator
+            .current_state()
+            .membership(author.account)
+            .expect("member joined");
+        story.control(
+            0,
+            None,
+            RoomScopedControlAction::role_assigned(&RoomRoleAssignedAction {
+                version: WireVersion::new(),
+                role_id: role,
+                subject_account_id: author.account,
+                subject_membership_operation_id: membership,
+                ext: Default::default(),
+            })
+            .unwrap(),
+        );
+        holders.push((author.account, membership));
+    }
+    let before = story.evaluator.current_state();
+    let (_, _, takes_before) = before.shared_loss_counts();
+    let reduction = story.control(
+        0,
+        None,
+        RoomScopedControlAction::role_updated(&RoomRoleUpdatedAction {
+            version: WireVersion::new(),
+            role_id: role,
+            name: RoomChannelName::new("descriptor holders".into()).unwrap(),
+            permissions: RoomPermissions::VIEW_CHANNEL.union(RoomPermissions::SEND_MESSAGE),
+            color: None,
+            badge: None,
+            hoist: false,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    let revocation = story.control(
+        0,
+        Some(channel),
+        RoomScopedControlAction::channel_access_revoked(&RoomChannelAccessRevokedAction {
+            version: WireVersion::new(),
+            grant_operation_id: grant,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    assert_eq!(
+        story.evaluator.verdict(grant),
+        Some(&GovernanceVerdict::Effective),
+        "grant"
+    );
+    assert_eq!(
+        story.evaluator.verdict(revocation),
+        Some(&GovernanceVerdict::Effective),
+        "revocation"
+    );
+    let state = story.evaluator.current_state();
+    let (revocations, role_losses, takes_after) = state.shared_loss_counts();
+    assert_eq!(revocations, 1, "one access-revocation descriptor");
+    assert_eq!(role_losses, 1, "one role-reduction descriptor");
+    assert_eq!(
+        takes_after, takes_before,
+        "neither loss adds a per-member take"
+    );
+    for (account, membership) in &holders {
+        assert!(
+            state.loss_subjects(reduction).contains(account),
+            "the role reduction reaches {account:?}"
+        );
+        assert!(
+            state
+                .loss_incarnations(reduction, *account)
+                .contains(membership),
+            "the role reduction takes {membership:?}"
+        );
+    }
+    assert_eq!(
+        state.loss_incarnations(revocation, holders[0].0),
+        BTreeSet::from([holders[0].1]),
+        "the revocation takes the member's current incarnation"
+    );
+    assert!(
+        !state
+            .channel_permissions(holders[0].0, channel)
+            .expect("member")
+            .contains(RoomPermissions::ATTACH_FILES),
+        "the reduction still takes the dropped bit"
+    );
+}
