@@ -620,6 +620,48 @@ impl<'app> FriendPacketAuthoring<'app> {
         delivery_id: DeliveryId,
         entropy: &mut E,
     ) -> Result<Option<OutboxDelivery>, FriendPacketAuthoringError> {
+        self.reseal_pending_packet(
+            device,
+            local_manifest_authority.into(),
+            delivery_id,
+            PendingReseal::StaleManifest,
+            entropy,
+        )
+        .await
+    }
+
+    /// Authors a deliberately new carrier for a still-pending generic packet whose
+    /// mailbox copy expired without a receipt (MBX-3). The new packet revision has a
+    /// fresh transport identity, while the semantic message and payload source stay
+    /// the same; its fresh mailbox Inner fixes a new `not_after`. Returns nothing
+    /// unless the current revision's copy deadline has passed and its message has
+    /// not expired.
+    pub async fn renew_expired_carrier<E: EntropySource>(
+        &self,
+        device: Arc<DeviceKeyBundle>,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
+        delivery_id: DeliveryId,
+        now_ms: u64,
+        entropy: &mut E,
+    ) -> Result<Option<OutboxDelivery>, FriendPacketAuthoringError> {
+        self.reseal_pending_packet(
+            device,
+            local_manifest_authority.into(),
+            delivery_id,
+            PendingReseal::ExpiredCarrier { now_ms },
+            entropy,
+        )
+        .await
+    }
+
+    async fn reseal_pending_packet<E: EntropySource>(
+        &self,
+        device: Arc<DeviceKeyBundle>,
+        local_manifest_authority: LocalManifestAuthority,
+        delivery_id: DeliveryId,
+        reseal: PendingReseal,
+        entropy: &mut E,
+    ) -> Result<Option<OutboxDelivery>, FriendPacketAuthoringError> {
         let lock = self
             .app
             .delivery_lock(delivery_id)
@@ -646,7 +688,7 @@ impl<'app> FriendPacketAuthoring<'app> {
                 envelope.payload_class,
             )?;
         }
-        let local = validate_local_manifest_authority(local_manifest_authority.into())?;
+        let local = validate_local_manifest_authority(local_manifest_authority)?;
         let local_account = local.manifest.id_body.account_id;
         validate_local_device(self.app, &local.manifest, &device)?;
         if envelope.from_account != local_account
@@ -674,8 +716,14 @@ impl<'app> FriendPacketAuthoring<'app> {
                 envelope.to_account,
             )?
         };
-        if envelope.recipient_manifest_id == peer_manifest.manifest_id
+        if reseal == PendingReseal::StaleManifest
+            && envelope.recipient_manifest_id == peer_manifest.manifest_id
             && envelope.sender_manifest_id == local.manifest.manifest_id
+        {
+            return Ok(None);
+        }
+        if let PendingReseal::ExpiredCarrier { now_ms } = reseal
+            && (control || !self.expired_carrier_copy(envelope, now_ms)?)
         {
             return Ok(None);
         }
@@ -698,43 +746,90 @@ impl<'app> FriendPacketAuthoring<'app> {
         if control {
             validate_friend_control_payload(&old, &plaintext)?;
         }
-        let refreshed = self
-            .app
-            .store()
-            .outbox()
-            .refresh_revision_at_governance_frontier(
+        let build = |allocation: hub_store::OutboxAllocation, entropy: &mut E| {
+            encrypt_packet_for_devices(
+                &device,
+                &local.manifest,
+                &peer_manifest,
+                &recipients,
+                PacketMetadata {
+                    delivery_id: allocation.delivery_id,
+                    delivery_revision: allocation.delivery_revision,
+                    packet_seq: allocation.packet_seq,
+                    created_at_ms: old.created_at_ms,
+                    expires_at_ms: old.expires_at_ms,
+                    kind: old.kind,
+                    content_type: old.content_type.clone(),
+                    schema_version: old.schema_version,
+                    payload_class: old.payload_class,
+                },
+                allocation.nonce,
+                &plaintext,
+                entropy,
+            )
+        };
+        let outbox = self.app.store().outbox();
+        let refreshed = match reseal {
+            PendingReseal::StaleManifest => outbox.refresh_revision_at_governance_frontier(
                 delivery_id,
                 local.manifest.id_body.governance_heads.as_slice(),
                 entropy,
-                |allocation, entropy| {
-                    encrypt_packet_for_devices(
-                        &device,
-                        &local.manifest,
-                        &peer_manifest,
-                        &recipients,
-                        PacketMetadata {
-                            delivery_id: allocation.delivery_id,
-                            delivery_revision: allocation.delivery_revision,
-                            packet_seq: allocation.packet_seq,
-                            created_at_ms: old.created_at_ms,
-                            expires_at_ms: old.expires_at_ms,
-                            kind: old.kind,
-                            content_type: old.content_type.clone(),
-                            schema_version: old.schema_version,
-                            payload_class: old.payload_class,
-                        },
-                        allocation.nonce,
-                        &plaintext,
-                        entropy,
-                    )
-                },
-            )?;
+                build,
+            )?,
+            PendingReseal::ExpiredCarrier { now_ms } => outbox
+                .renew_revision_at_governance_frontier(
+                    delivery_id,
+                    local.manifest.id_body.governance_heads.as_slice(),
+                    now_ms,
+                    entropy,
+                    build,
+                )?,
+        };
         let _ = self.app.publish_state_invalidation(
             refreshed.envelope.from_account,
             [crate::StateInvalidationScope::Activity],
         );
         Ok(Some(refreshed))
     }
+
+    /// Whether the current packet revision has a frozen mailbox copy past its deadline
+    /// with no remaining message lifetime to carry it.
+    fn expired_carrier_copy(
+        &self,
+        envelope: &hub_core::packet::PacketEnvelope,
+        now_ms: u64,
+    ) -> Result<bool, FriendPacketAuthoringError> {
+        let key = hub_store::mailbox::send_intent::SendKey {
+            account: envelope.from_account,
+            logical_id: envelope.delivery_id,
+            revision: envelope.delivery_revision,
+            kind: hub_core::mailbox::copy::InnerKind::PACKET,
+        };
+        let Some(intent) =
+            self.app.store().mailbox().load_send(key).map_err(|error| {
+                FriendPacketAuthoringError::Outbox(mailbox_authoring_error(error))
+            })?
+        else {
+            return Ok(false);
+        };
+        let deadline = hub_store::mailbox::send_intent::send_deadline(&intent.row);
+        Ok(intent.row.inner_hash.is_some()
+            && now_ms >= deadline
+            && intent
+                .row
+                .intrinsic_expiry_ms
+                .is_none_or(|expiry| now_ms < expiry)
+            && envelope.expires_at_ms.is_none_or(|expiry| now_ms < expiry))
+    }
+}
+
+/// Why an already-pending generic packet or friend control is sealed again.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PendingReseal {
+    /// The recipient or this account's current manifest is newer than the packet's.
+    StaleManifest,
+    /// The mailbox copy reached its deadline while the outbox delivery is still pending.
+    ExpiredCarrier { now_ms: u64 },
 }
 
 pub(crate) fn validate_local_device(
