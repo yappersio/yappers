@@ -85,14 +85,14 @@ impl DesktopState {
 }
 pub(crate) fn spawn_typing_forwarder(app: AppHandle) {
     crate::crash_capture::spawn_logged(async move {
-        let state = app.state::<DesktopState>();
+        let state = crate::account_host::required(app.app_handle());
         let mut lifecycle = state.network.lock().await.subscribe_dm_history_lifecycle();
         let mut generations = state.network_generation.subscribe();
         let mut receiver = None::<broadcast::Receiver<DmTypingEvent>>;
         let mut binding = None;
         loop {
             {
-                let state = app.state::<DesktopState>();
+                let state = crate::account_host::required(app.app_handle());
                 // `network` first and on its own (code review P5 #3).
                 let running = state
                     .network
@@ -154,7 +154,7 @@ pub(crate) fn spawn_typing_forwarder(app: AppHandle) {
                     binding = None;
                 }
                 Change::Notice(notice) => {
-                    let state = app.state::<DesktopState>();
+                    let state = crate::account_host::required(app.app_handle());
                     let _operation = state.operations.write().await;
                     let Some((account, session, generation, epoch)) = binding else {
                         continue;

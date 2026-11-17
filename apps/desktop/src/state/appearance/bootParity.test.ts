@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 
+import { BOOT_APPEARANCE_TEMPLATE, renderBootAppearance } from "../../../scripts/boot-appearance.mjs";
 import {
   applyAppearanceToDocument,
   MEDIA_QUERIES,
   readAppearanceEnv,
   type AppearanceEnv,
 } from "../../shared/theme/applyAppearance";
+import { LOOK_IDS } from "../../shared/theme/experiences";
 import {
   APPEARANCE_STORAGE_KEY,
   DEFAULT_APPEARANCE,
@@ -21,10 +23,7 @@ const { readFileSync } = (await import(/* @vite-ignore */ nodeFs)) as {
   readFileSync(path: URL, encoding: "utf8"): string;
 };
 
-const BOOT_SOURCE = readFileSync(
-  new URL("../../../public/boot-appearance.js", import.meta.url),
-  "utf8",
-);
+const BOOT_SOURCE = renderBootAppearance(BOOT_APPEARANCE_TEMPLATE, LOOK_IDS);
 
 /** A Storage whose stored items are its own enumerable properties, like the real one. */
 class FakeStorage implements Storage {
@@ -146,8 +145,6 @@ const STORED: Array<[string, string | null]> = [
   ["invalid pair syntax", doc({ terminalColors: { ink: "red", paper: "#ffffff" } })],
   ["threshold at night", doc({ selection: { kind: "auto", day: "sky-light", night: "terminal-dark" } })],
   ["fixed relay", doc({ selection: { kind: "fixed", look: "relay-dark" } })],
-  ["relay without labels",
-    doc({ selection: { kind: "fixed", look: "relay-dark" }, relayLabels: "off" })],
   ["match windows sky", doc({ selection: { kind: "auto", day: "sky-light", night: "sky-dark" } })],
   ["day and night lens and pixel", doc({ selection: { kind: "auto", day: "lens-light", night: "pixel-dark" } })],
   [
@@ -160,7 +157,6 @@ const STORED: Array<[string, string | null]> = [
       portals: "quick",
       ambient: "low",
       density: "compact",
-      relayLabels: "off",
       autoTuned: { material: true, ambient: false },
       pickedAt: 1_758_800_000_000,
     }),
@@ -175,8 +171,8 @@ const STORED: Array<[string, string | null]> = [
   ["auto tuned with an extra key", doc({ autoTuned: { material: true, ambient: true, motion: true } as never })],
   ["auto tuned not boolean", doc({ autoTuned: { material: 1, ambient: false } as never })],
   ["version 2", JSON.stringify({ ...DEFAULT_APPEARANCE, version: 2 })],
+  ["version 3", JSON.stringify({ ...DEFAULT_APPEARANCE, version: 3 })],
   ["version 1", JSON.stringify({ ...DEFAULT_APPEARANCE, version: 1 })],
-  ["unknown relay labels", doc({ relayLabels: "icons" as "on" })],
   ["array", "[]"],
   ["null", "null"],
   ["not JSON", "{\"version\":1,"],
@@ -240,7 +236,7 @@ describe("boot-appearance.js parity with the app", () => {
   });
 
   it("does not read a version 1 document under its old key", () => {
-    const v1 = { ...DEFAULT_APPEARANCE, version: 1, relayLabels: undefined,
+    const v1 = { ...DEFAULT_APPEARANCE, version: 1,
       selection: { kind: "fixed", look: "relay-dark" } };
     const storage = new FakeStorage({ "hub.appearance.v1": JSON.stringify(v1) });
     const defaults = snapshot(runApp(new FakeStorage({}), ENVS[0]));

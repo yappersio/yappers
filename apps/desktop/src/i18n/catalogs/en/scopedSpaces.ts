@@ -752,7 +752,7 @@ export const scopedSpacesMessages = {
   jumpToNewest: (count: number) =>
     count === 0 ? "Jump to newest" : count === 1 ? "1 new message" : `${count} new messages`,
   newMessagesDivider: "New messages",
-  newMessagesAnnouncement: (count: number) => (count === 1 ? "1 new message" : `${count} new messages`),
+  newMessageAnnouncement: (name: string, text: string) => `${name}: ${text}`,
   olderFailed: "Couldn't load older messages.",
   newerFailed: "Couldn't load newer messages.",
   messageActions: "Message actions",

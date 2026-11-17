@@ -3,6 +3,8 @@
 // the art, decor and portal kits load lazily as chunks of their own.
 
 import { definePack, type ArtKit, type PortalKit } from "../../theme/themePack";
+import { BrandMark } from "./BrandMark";
+import { nightMeta } from "./meta";
 import { NIGHT_MOTION } from "./motionProfile";
 import { NIGHT_PALETTE } from "./palettes";
 import { PreviewArt } from "./PreviewArt";
@@ -28,8 +30,7 @@ async function portals(): Promise<PortalKit> {
 }
 
 export const nightPack = definePack({
-  id: "night",
-  looks: ["night-dark"] as const,
+  ...nightMeta,
   palettes: { "night-dark": NIGHT_PALETTE },
   motion: NIGHT_MOTION,
   art,
@@ -37,7 +38,12 @@ export const nightPack = definePack({
   portals,
   previewArt: PreviewArt,
   phonePreviewArt: PhonePreviewArt,
+  brandMark: BrandMark,
   mobile: () => import("./mobile").then((module) => module.nightMobileKit),
   // The mockup keeps the Space's own column (the Peers panel) beside a voice channel's stage.
   voiceContext: "space",
+  memberPanel: {
+    kind: "peers", grouping: "path", collapsible: false, action: "close", foot: "service",
+    metrics: { row: 46, head: 32, gap: 0, avatar: 38 }, count: "members",
+  },
 });

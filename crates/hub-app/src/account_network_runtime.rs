@@ -857,7 +857,18 @@ impl AccountNetworkRuntime {
         };
         if let Some(mut route_publication) = publication {
             match route_publication.wait_startup().await {
-                Ok(_) => backgrounds.route_publication = Some(route_publication),
+                Ok(_) => {
+                    // A restored device knows its siblings only by what the account authority
+                    // record names. The publication runtime is listening now, so re-read that
+                    // record once: the sibling's signed route is admitted and account sync can
+                    // fill the restored account (and its Spaces) from it. This local one-shot
+                    // bypasses the sibling wake spacing, which may hold a wake sent before the
+                    // runtime existed.
+                    if identity.kind() == hub_store::LocalIdentityKind::Restored {
+                        let _ = route_publication.reread_authority();
+                    }
+                    backgrounds.route_publication = Some(route_publication);
+                }
                 Err(error) if restoring => {
                     let _ = route_publication.shutdown().await;
                     degradations.note(AccountNetworkChildRuntime::RoutePublication, error, true);
@@ -1235,6 +1246,15 @@ impl AccountNetworkRuntime {
             self.route_publication = Some(publication);
             self.degradations
                 .clear(AccountNetworkChildRuntime::RoutePublication);
+        }
+        // The mailbox is usable now: a restored device reads the account authority record once
+        // more, so the sibling card it names is admitted and the account (and its Spaces) can
+        // fill from that sibling. A publication started before this point may have read a
+        // record that did not answer yet.
+        if self.identity().kind() == hub_store::LocalIdentityKind::Restored
+            && let Some(publication) = self.route_publication.as_ref()
+        {
+            let _ = publication.reread_authority();
         }
         if let Some(service) = self.restore_service.take() {
             let _ = service.shutdown().await;

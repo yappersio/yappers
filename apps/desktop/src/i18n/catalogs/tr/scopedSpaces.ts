@@ -723,7 +723,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   yesterday: "Dün",
   jumpToNewest: (count: number) => (count === 0 ? "En yeni mesaja git" : `${count} yeni mesaj`),
   newMessagesDivider: "Yeni mesajlar",
-  newMessagesAnnouncement: (count: number) => `${count} yeni mesaj`,
+  newMessageAnnouncement: (name: string, text: string) => `${name}: ${text}`,
   olderFailed: "Eski mesajlar yüklenemedi.",
   newerFailed: "Yeni mesajlar yüklenemedi.",
   messageActions: "Mesaj işlemleri",

@@ -29,7 +29,7 @@ export interface Permission {
 const MICROPHONE: Permission = {
   read: () => microphonePermission().then(permissionGrant),
   request: () => requestMicrophonePermission().then(permissionGrant),
-  openSettings: openAppSettings,
+  openSettings: () => openAppSettings("microphone"),
 };
 const NOTIFICATIONS: Permission = {
   read: () => refreshNativeNotificationStatus().then(permissionGrant),

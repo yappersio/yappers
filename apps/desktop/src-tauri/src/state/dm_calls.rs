@@ -159,8 +159,21 @@ struct CallMedia {
     owner: DmCallOwner,
     handle: Arc<LiveAudioMediaHandle>,
     camera_on_accept: bool,
+    /// The webview's OS permission step after an answer on a native surface.
+    permission: CallPermission,
     /// `None` only before its devices were opened.
     devices: Option<KeptDevices>,
+}
+
+/// How a call answered on a native surface stands with the webview's permission step (#187).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CallPermission {
+    /// The app's own Answer already asked, or the native answer needs no step: devices may open.
+    Ready,
+    /// The lock screen or CallKit answered: the devices wait for the app's permission step.
+    Pending,
+    /// The app refused the microphone: the call stays connected and muted without devices.
+    Denied,
 }
 
 impl DesktopState {
@@ -409,6 +422,10 @@ pub struct DmCallStateResponse {
     owner: Option<DmCallOwnerDto>,
     call: Option<DmCallDto>,
     camera_on_accept: bool,
+    /// A native answer still waits for the webview's OS permission step (#187).
+    permission_pending: bool,
+    /// The webview refused the microphone: the connected call stays muted without devices.
+    permission_denied: bool,
     media_active: bool,
     media_error: Option<&'static str>,
     device_state: Option<&'static str>,
@@ -782,21 +799,29 @@ impl DesktopState {
         owner: DmCallOwnerDto,
         video: bool,
     ) -> Result<DmCallStateResponse, DesktopStateError> {
-        self.dm_call_accept_guarded(call_id, owner, video, || Ok(()))
+        self.dm_call_accept_guarded(call_id, owner, video, false, || Ok(()))
             .await
     }
 
+    /// Accepts call `call_id`; `native` says a lock screen or CallKit answered, so the selected
+    /// devices wait for the webview's permission step (`dm_call_accept_permission`) instead of
+    /// opening here.
     async fn dm_call_accept_guarded(
         &self,
         call_id: String,
         owner: DmCallOwnerDto,
         video: bool,
+        native: bool,
         allowed: impl Fn() -> Result<(), DesktopStateError>,
     ) -> Result<DmCallStateResponse, DesktopStateError> {
         allowed()?;
         let call_id = parse_call_id(&call_id)?;
         let (owner, context) = self.dm_call_context(&owner).await?;
-        let devices = self.selected_dm_devices().await;
+        let devices = if native {
+            None
+        } else {
+            Some(self.selected_dm_devices().await)
+        };
         self.dm_call_context_current(context, owner)?;
         allowed()?;
         let mut media = self.dm_calls.media.lock().await;
@@ -812,15 +837,74 @@ impl DesktopState {
                 .accept_for_owner(owner, call_id, io)
                 .map_err(map_dm_call_target_error)?
         };
-        self.dm_call_open_media(
-            &mut media,
-            view,
-            Arc::new(handle),
-            &devices,
-            video && view.video,
-        )
-        .await;
+        if native {
+            self.dm_call_hold_native_media(&mut media, view, Arc::new(handle), video && view.video)
+                .await;
+        } else {
+            self.dm_call_open_media(
+                &mut media,
+                view,
+                Arc::new(handle),
+                devices.as_ref().expect("selected for the app's own accept"),
+                video && view.video,
+            )
+            .await;
+        }
         self.dm_call_complete_owned(&mut media, view, context).await
+    }
+
+    /// Answers the webview's permission step after a call was accepted on a native surface
+    /// (#187): `granted` opens the selected devices on the call's media, and `camera` arms the
+    /// camera of a video answer; a refusal keeps the connected call muted, with
+    /// `permissionDenied` for its card and no dead capture. Refused `dm_call_state_changed` when
+    /// this call does not wait for the step.
+    pub async fn dm_call_accept_permission(
+        &self,
+        call_id: String,
+        owner: DmCallOwnerDto,
+        granted: bool,
+        camera: bool,
+    ) -> Result<DmCallStateResponse, DesktopStateError> {
+        let call_id = parse_call_id(&call_id)?;
+        let (owner, context) = self.dm_call_context(&owner).await?;
+        let devices = if granted {
+            Some(self.selected_dm_devices().await)
+        } else {
+            None
+        };
+        self.dm_call_context_current(context, owner)?;
+        let mut media = self.dm_calls.media.lock().await;
+        let changed = || DesktopStateError::DmCall(DmCallErrorKind::StateChanged);
+        let Some(call) = media.as_mut().filter(|call| {
+            call.call_id == call_id
+                && call.owner == owner
+                && call.permission == CallPermission::Pending
+        }) else {
+            return Err(changed());
+        };
+        if call.handle.is_stopped() {
+            return Err(changed());
+        }
+        call.camera_on_accept = granted && camera;
+        call.permission = if granted {
+            CallPermission::Ready
+        } else {
+            CallPermission::Denied
+        };
+        if granted {
+            let handle = Arc::clone(&call.handle);
+            call.devices = Some(
+                self.dm_call_keep_devices(
+                    devices.as_ref().expect("selected for a granted permission"),
+                    handle,
+                )
+                .await,
+            );
+        } else {
+            call.handle.set_muted(true);
+        }
+        self.dm_calls.changed();
+        Ok(self.dm_call_state_response(media.as_ref()))
     }
 
     /// The cold notification only authorizes a lookup after unlock, not a call identity.
@@ -847,9 +931,15 @@ impl DesktopState {
         }) else {
             return Ok(());
         };
-        self.dm_call_accept_guarded(call_id.to_owned(), owner_dto(view.owner), false, allowed)
-            .await
-            .map(|_| ())
+        self.dm_call_accept_guarded(
+            call_id.to_owned(),
+            owner_dto(view.owner),
+            false,
+            true,
+            allowed,
+        )
+        .await
+        .map(|_| ())
     }
 
     /// Declines call `call_id`, which rings here.
@@ -920,9 +1010,15 @@ impl DesktopState {
             self.scoped_voice_leave().await?;
             view = ringing()?;
         }
-        self.dm_call_accept(call_id.to_owned(), owner_dto(view.owner), video)
-            .await
-            .map(|_| ())
+        self.dm_call_accept_guarded(
+            call_id.to_owned(),
+            owner_dto(view.owner),
+            video,
+            true,
+            || Ok(()),
+        )
+        .await
+        .map(|_| ())
     }
 
     /// The current call when it is `call_id`, with its owner: the lock-screen call screen acts
@@ -1091,7 +1187,7 @@ impl DesktopState {
         let Some(call_media) = media.as_mut() else {
             return;
         };
-        if call_media.handle.is_stopped() {
+        if call_media.handle.is_stopped() || call_media.permission != CallPermission::Ready {
             return;
         }
         match call_media.devices.as_ref() {
@@ -1221,6 +1317,48 @@ impl DesktopState {
         devices: &VoiceDeviceSelection,
         camera_on_accept: bool,
     ) {
+        self.dm_call_take_media(media).await;
+        if handle.is_stopped() {
+            return;
+        }
+        let devices = self
+            .dm_call_keep_devices(devices, Arc::clone(&handle))
+            .await;
+        self.dm_call_attach_media(
+            media,
+            view,
+            handle,
+            camera_on_accept,
+            CallPermission::Ready,
+            Some(devices),
+        );
+    }
+
+    /// Keeps call `view`'s media channel without opening its devices: a native answer waits for
+    /// the webview's permission step, which opens them (`dm_call_accept_permission`).
+    async fn dm_call_hold_native_media(
+        &self,
+        media: &mut Option<CallMedia>,
+        view: DmCallView,
+        handle: Arc<LiveAudioMediaHandle>,
+        camera_on_accept: bool,
+    ) {
+        self.dm_call_take_media(media).await;
+        if handle.is_stopped() {
+            return;
+        }
+        self.dm_call_attach_media(
+            media,
+            view,
+            handle,
+            camera_on_accept,
+            CallPermission::Pending,
+            None,
+        );
+    }
+
+    /// Takes any earlier call's media off the slot, stopping it and its devices.
+    async fn dm_call_take_media(&self, media: &mut Option<CallMedia>) {
         if let Some(previous) = media.take() {
             previous.handle.stop();
             if let Some(devices) = previous.devices {
@@ -1228,12 +1366,18 @@ impl DesktopState {
                 devices.shutdown().await;
             }
         }
-        if handle.is_stopped() {
-            return;
-        }
-        let devices = self
-            .dm_call_keep_devices(devices, Arc::clone(&handle))
-            .await;
+    }
+
+    /// Puts `view`'s media on the slot and follows who speaks in it until it stops.
+    fn dm_call_attach_media(
+        &self,
+        media: &mut Option<CallMedia>,
+        view: DmCallView,
+        handle: Arc<LiveAudioMediaHandle>,
+        camera_on_accept: bool,
+        permission: CallPermission,
+        devices: Option<KeptDevices>,
+    ) {
         let id = self.dm_calls.attachments.fetch_add(1, Ordering::AcqRel) + 1;
         *media = Some(CallMedia {
             id,
@@ -1241,7 +1385,8 @@ impl DesktopState {
             owner: view.owner,
             handle: Arc::clone(&handle),
             camera_on_accept,
-            devices: Some(devices),
+            permission,
+            devices,
         });
         let calls = Arc::clone(&self.dm_calls);
         let call_id = view.call_id;
@@ -1289,6 +1434,10 @@ impl DesktopState {
                 .map(owner_dto),
             call: view.map(dm_call_dto),
             camera_on_accept: media.is_some_and(|media| media.camera_on_accept),
+            permission_pending: media
+                .is_some_and(|media| media.permission == CallPermission::Pending),
+            permission_denied: media
+                .is_some_and(|media| media.permission == CallPermission::Denied),
             media_active: devices.is_some_and(|state| !matches!(state, DeviceState::Lost(_))),
             media_error: match devices {
                 Some(DeviceState::Lost(error)) => Some(error.code()),
@@ -1859,6 +2008,8 @@ mod tests {
                 "owner":null,
                 "call": null,
                 "cameraOnAccept": false,
+                "permissionPending": false,
+                "permissionDenied": false,
                 "mediaActive": false,
                 "mediaError": null,
                 "deviceState": null,
@@ -1953,6 +2104,7 @@ mod tests {
             owner,
             handle: Arc::clone(&handle),
             camera_on_accept: false,
+            permission: CallPermission::Ready,
             devices: None,
         });
         let operation = state.operations.write().await;
@@ -1982,6 +2134,7 @@ mod tests {
             },
             handle: Arc::clone(&replacement),
             camera_on_accept: false,
+            permission: CallPermission::Ready,
             devices: None,
         });
         assert!(

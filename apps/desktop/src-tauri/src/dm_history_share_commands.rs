@@ -1,17 +1,14 @@
 //! #182: DM-history share commands. Each forwards to `DesktopState`; the state file owns the
 //! rows, the grant signature and the local policy.
 
-use tauri::State;
-
+use crate::account_host::Active;
 use crate::commands::CommandError;
-use crate::state::{
-    DesktopState, DmHistoryShareIncoming, DmHistoryShareOutgoing, DmHistoryShareStateResponse,
-};
+use crate::state::{DmHistoryShareIncoming, DmHistoryShareOutgoing, DmHistoryShareStateResponse};
 
 #[tauri::command]
 pub async fn dm_history_share_state(
     peer_account_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DmHistoryShareStateResponse, CommandError> {
     state
         .dm_history_share_state(peer_account_id)
@@ -23,7 +20,7 @@ pub async fn dm_history_share_state(
 pub async fn dm_history_share_ask(
     peer_account_id: String,
     days: u32,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DmHistoryShareOutgoing, CommandError> {
     state
         .dm_history_share_ask(peer_account_id, days)
@@ -34,7 +31,7 @@ pub async fn dm_history_share_ask(
 #[tauri::command]
 pub async fn dm_history_share_cancel(
     peer_account_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<(), CommandError> {
     state
         .dm_history_share_cancel(peer_account_id)
@@ -44,7 +41,7 @@ pub async fn dm_history_share_cancel(
 
 #[tauri::command]
 pub async fn dm_history_share_pending(
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<Vec<DmHistoryShareIncoming>, CommandError> {
     state.dm_history_share_pending().await.map_err(Into::into)
 }
@@ -53,7 +50,7 @@ pub async fn dm_history_share_pending(
 pub async fn dm_history_share_approve(
     peer_account_id: String,
     request_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DmHistoryShareIncoming, CommandError> {
     state
         .dm_history_share_approve(peer_account_id, request_id)
@@ -65,7 +62,7 @@ pub async fn dm_history_share_approve(
 pub async fn dm_history_share_decline(
     peer_account_id: String,
     request_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<(), CommandError> {
     state
         .dm_history_share_decline(peer_account_id, request_id)
@@ -76,7 +73,7 @@ pub async fn dm_history_share_decline(
 #[tauri::command]
 pub async fn dm_history_share_stop(
     peer_account_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DmHistoryShareIncoming, CommandError> {
     state
         .dm_history_share_stop(peer_account_id)

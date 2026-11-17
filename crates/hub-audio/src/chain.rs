@@ -131,10 +131,8 @@ impl CaptureChain {
         }
         let level = frame_level(sum_of_squares / FRAME_SAMPLES_PER_CHANNEL as f32);
         let open = self.gate.admit(level, voice_probability);
-        let pcm = match frame {
-            Some(frame) if open => frame,
-            _ => [0; FRAME_SAMPLES_PER_CHANNEL],
-        };
+        let mut pcm = frame.unwrap_or([0; FRAME_SAMPLES_PER_CHANNEL]);
+        self.gate.envelope(&mut pcm, open);
         let speech = capture_speech(level, open, voice_probability);
         Ok(ProcessedCapture {
             pcm,

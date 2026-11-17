@@ -491,7 +491,7 @@ pub async fn export_account_backup(
     input: crate::state::account_state_export::AccountExportInput,
     root_password: Option<String>,
     app: AppHandle,
-    state: tauri::State<'_, crate::state::DesktopState>,
+    state: crate::account_host::Active,
 ) -> Result<Option<SavedAccountBackup>, crate::state::account_state_export::AccountExportCommandError>
 {
     use crate::state::account_state_export::AccountExportCommandError as E;
@@ -552,7 +552,7 @@ pub async fn import_account_backup(
     account_id: String,
     root_password: Option<String>,
     app: AppHandle,
-    state: tauri::State<'_, crate::state::DesktopState>,
+    state: crate::account_host::Active,
 ) -> Result<
     Option<crate::state::account_state_import::BackupImportResponse>,
     crate::state::account_state_export::AccountExportCommandError,
@@ -605,7 +605,7 @@ pub async fn import_account_backup(
 #[tauri::command]
 pub async fn stage_restore_account_backup(
     app: AppHandle,
-    state: tauri::State<'_, crate::state::DesktopState>,
+    state: crate::account_host::Active,
     account_id: String,
 ) -> Result<
     Option<crate::state::restore_backup_selection::RestoreBackupStageResponse>,
@@ -644,7 +644,7 @@ pub async fn stage_restore_account_backup(
 
 #[tauri::command]
 pub async fn resolve_restore_account_backup_selection(
-    state: tauri::State<'_, crate::state::DesktopState>,
+    state: crate::account_host::Active,
     selection_id: String,
     use_older: bool,
 ) -> Result<Option<String>, crate::state::account_state_export::AccountExportCommandError> {

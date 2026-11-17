@@ -30,7 +30,8 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { useDecor } from "../../shared/theme/decorSlots";
-import type { ExperienceId } from "../../shared/theme/experiences";
+import { getThemePack } from "../../shared/theme/packRegistry";
+import type { MemberPanelTrait } from "../../shared/theme/themePack";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
@@ -50,13 +51,11 @@ import { useMemberRelation, type MemberRelation } from "./memberRelation";
 import {
   createMemberViewCache,
   mergeMemberSearch,
-  MEMBER_METRICS,
   memberListItems,
   memberSections,
   memberTally,
-  MEMBER_DIALECTS,
   type MemberHeadItem,
-  type MembersDialect,
+  type MemberMetrics,
   type MemberTally,
   type MemberView,
 } from "./memberSections";
@@ -94,7 +93,7 @@ function pad2(count: number): string {
 /**
  * A Space's members in the context column beside a text channel
  * (design-system 10.4, plan 7.10), drawn as the applied experience's
- * concept draws it (`MEMBER_DIALECTS`). Names are friends' display names, "You"
+ * concept's `memberPanel` trait draws it. Names are friends' display names, "You"
  * (or the reader's own name) and otherwise the account id's 12-character
  * prefix; presence (online, last seen, the reader's own opt-out) comes from
  * `useSpacePresence`, and a path or a round trip shows only for a member
@@ -151,8 +150,8 @@ export function ScopedMemberPanel({
   const effective = useStore(appliedAppearanceStore, (state) => state.effective);
   const experience = effective.experience;
   const mobile = isMobileRuntime();
-  const dialect = MEMBER_DIALECTS[experience];
-  const metrics = MEMBER_METRICS[experience];
+  const dialect = getThemePack(experience).memberPanel;
+  const metrics = dialect.metrics;
   const accountId = useCanonicalStore((state) =>
     state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
       ? state.loadState.snapshot.account.accountId
@@ -384,11 +383,11 @@ export function ScopedMemberPanel({
     >
       <header data-scope="space-members" data-part="header" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-header">
         <div data-scope="space-members" data-part="heading" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-heading">
-          {experience === "relay" && spaceName !== "" && <SpaceKicker name={spaceName} />}
+          {dialect.kicker === true && spaceName !== "" && <SpaceKicker name={spaceName} />}
           <h2 data-scope="space-members" data-part="title" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-title">
             {title}
           </h2>
-          {normalPhase === "ready" && <MembersCount experience={experience} tally={tally} />}
+          {normalPhase === "ready" && <MembersCount panel={dialect} tally={tally} />}
         </div>
         {trailing === null && actionControl}
       </header>
@@ -411,7 +410,7 @@ export function ScopedMemberPanel({
         <PeersMap views={fullViews} tally={tally} />
       )}
 
-      {experience === "relay" && phase === "ready" && showPeersNote && (
+      {dialect.waitingNote === true && phase === "ready" && showPeersNote && (
         <p data-scope="space-members" data-part="note" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-note">
           <b>{admin.waitingForPeers}</b> {admin.waitingForPeersDetail(spaceName)}
         </p>
@@ -480,7 +479,7 @@ export function ScopedMemberPanel({
           experience={experience}
           reducedMotion={effective.motion === "reduced"}
           label={title}
-          headLabel={(head) => <SectionHead experience={experience} head={head} />}
+          headLabel={(head) => <SectionHead panel={dialect} head={head} />}
           context={context}
           onShown={onShown}
           after={
@@ -533,19 +532,19 @@ function SpaceKicker({ name }: { name: string }) {
 }
 
 /** The header's count as each concept prints it; online only once presence answered. */
-function MembersCount({ experience, tally }: { experience: ExperienceId; tally: MemberTally }) {
+function MembersCount({ panel, tally }: { panel: MemberPanelTrait; tally: MemberTally }) {
   const { messages } = useI18n();
   const admin = messages.spaceAdmin;
   const { online, total } = tally;
   let content: ReactNode;
-  switch (experience) {
-    case "sky":
+  switch (panel.count) {
+    case "online-of":
       content = online === null ? String(total) : admin.onlineOf(online, total);
       break;
-    case "horizon":
+    case "online-of-total":
       content = online === null ? admin.totalCount(total) : admin.onlineAndTotal(online, total);
       break;
-    case "night":
+    case "members":
       content =
         online === null ? (
           admin.membersCount(total)
@@ -555,7 +554,7 @@ function MembersCount({ experience, tally }: { experience: ExperienceId; tally: 
           </>
         );
       break;
-    case "relay":
+    case "padded-caps":
       content =
         online === null ? (
           <>
@@ -592,18 +591,18 @@ function MembersCount({ experience, tally }: { experience: ExperienceId; tally: 
  * numbered style); a hoisted role's group (test round 1, T10) is headed by the role's own name,
  * with its badge.
  */
-export function SectionHead({ experience, head }: { experience: ExperienceId; head: MemberHeadItem }) {
+export function SectionHead({ panel, head }: { panel: MemberPanelTrait; head: MemberHeadItem }) {
   const { messages } = useI18n();
   const words = messages.spaceAdmin.sections;
   const { section, role, count } = head;
   const roleColor = useRoleColor(role?.color ?? null);
-  const hereNow = experience === "lens" || experience === "pixel";
+  const hereNow = panel.onlineHead === "here-now";
   const word =
     role !== null
       ? role.name
       : section === "online" && hereNow
         ? words.hereNow
-        : section === "offline" && experience === "lens"
+        : section === "offline" && panel.offlineHead === "away"
           ? words.away
           : words[section];
   return (
@@ -630,7 +629,7 @@ export function SectionHead({ experience, head }: { experience: ExperienceId; he
       </span>
       <span data-scope="space-members" data-part="head-rule" aria-hidden="true" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-head-rule" />
       <span data-scope="space-members" data-part="head-count" data-numeric="" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-head-count">
-        {experience === "relay" ? pad2(count) : count}
+        {panel.paddedCounts === true ? pad2(count) : count}
       </span>
     </>
   );
@@ -657,7 +656,7 @@ function PeersMap({ views, tally }: { views: readonly MemberView[]; tally: Membe
   );
 }
 
-/** The foot each concept ends the panel with (`MembersDialect.foot`). */
+/** The foot each concept ends the panel with (`MemberPanelTrait.foot`). */
 function MembersFoot({
   dialect,
   spaceId,
@@ -668,7 +667,7 @@ function MembersFoot({
   meshOpen,
   onMeshToggle,
 }: {
-  dialect: MembersDialect;
+  dialect: MemberPanelTrait;
   spaceId: string;
   views: readonly MemberView[];
   tally: MemberTally;

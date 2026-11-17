@@ -3,16 +3,15 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, parseMarkup, textContent, type MarkupNode } from "../../test/markup";
-import { buildEmojiGraphics } from "../../shared/emoji/emojiGraphicsData";
+import { buildEmojiGraphics } from "../../../scripts/build-emoji-graphics.mjs";
 import { normalizedEmojiHex } from "../../shared/emoji/emojiUnicode";
 import { useEmojiCatalog } from "./emojiCatalog";
 import { buildEmojiCatalog } from "./emojiCatalogData";
 import { EmojiPicker, handleEmojiSearchKey, shownEmojiCategory, type EmojiPickerProps } from "./EmojiPicker";
 
 const stored = vi.hoisted(() => ({ recents: [] as string[], phase: "ready" as "ready" | "loading" | "failed",
-  graphicsPhase: "ready" as "ready" | "loading" | "failed",
   catalog: null as import("./emojiCatalog").EmojiCatalog | null,
-  graphics: null as ReadonlyMap<string, import("../../shared/emoji/emojiGraphics").EmojiGraphic> | null }));
+  graphics: null as ReadonlyMap<string, { body: string; width: number; height: number }> | null }));
 vi.mock("./emojiModel", async (original) => ({
   ...(await original<typeof import("./emojiModel")>()), readRecentEmoji: () => stored.recents,
 }));
@@ -22,11 +21,11 @@ vi.mock("./emojiCatalog", async (original) => ({
 }));
 vi.mock("../../shared/emoji/emojiGraphics", async (original) => ({
   ...(await original<typeof import("../../shared/emoji/emojiGraphics")>()),
-  useEmojiGraphic: (char: string) => ({ phase: stored.graphicsPhase,
-    graphic: stored.graphicsPhase === "ready" ? stored.graphics?.get(normalizedEmojiHex(char)) ?? null : null }),
+  emojiGraphicUrl: (char: string) => stored.graphics?.has(normalizedEmojiHex(char)) === true
+    ? `/emoji/${normalizedEmojiHex(char)}.svg` : null,
 }));
 beforeAll(() => { [stored.catalog, stored.graphics] = [buildEmojiCatalog(), buildEmojiGraphics()]; });
-beforeEach(() => { stored.recents = []; stored.phase = "ready"; stored.graphicsPhase = "ready"; vi.mocked(useEmojiCatalog).mockClear(); });
+beforeEach(() => { stored.recents = []; stored.phase = "ready"; vi.mocked(useEmojiCatalog).mockClear(); });
 afterEach(() => { vi.unstubAllGlobals(); });
 
 function render(props: Partial<EmojiPickerProps> = {}, locale: "en" | "tr" = "en"): string {
@@ -93,16 +92,14 @@ describe("the full emoji picker", () => {
     expect(offered[0]).toBe(stored.catalog!.entries[0].char);
     expect(byRole(html, "radio", "Dark skin tone")).not.toBeNull();
   });
-  it("waits for both full metadata and artwork and offers Retry without a limited fallback", () => {
-    for (const field of ["phase", "graphicsPhase"] as const) {
-      stored[field] = "loading";
-      expect(cells(render())).toHaveLength(0);
-      expect(render()).toContain("Loading emoji");
-      stored[field] = "failed";
-      expect(cells(render())).toHaveLength(0);
-      expect(byRole(render(), "button", "Retry emoji")).not.toBeNull();
-      stored[field] = "ready";
-    }
+  it("waits for the full metadata and offers Retry without a limited fallback", () => {
+    stored.phase = "loading";
+    expect(cells(render())).toHaveLength(0);
+    expect(render()).toContain("Loading emoji");
+    stored.phase = "failed";
+    expect(cells(render())).toHaveLength(0);
+    expect(byRole(render(), "button", "Retry emoji")).not.toBeNull();
+    stored.phase = "ready";
   });
   it("uses Turkish labels for categories, tones and maintained emoji names", () => {
     const html = render({}, "tr");

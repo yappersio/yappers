@@ -197,7 +197,7 @@ static TOLD_COUNTS: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None);
 /// is only logged and never leaves the device without one.
 #[tauri::command]
 pub fn set_background_notify_policy(
-    state: tauri::State<'_, crate::state::DesktopState>,
+    state: crate::account_host::Active,
     policy: Option<Policy>,
 ) -> Result<(), String> {
     let policy = match policy {
@@ -757,16 +757,13 @@ mod watcher {
     use super::{
         ChannelMessage, PAGE_MESSAGES, call_notice, channel_level, channel_notice, channel_subject,
         chat_locked_notice, count_told, direct_message_open, direct_notice, direct_open,
-        first_tell, level_admits, news_from, policy, shown_caller, summarized,
+        direct_target, first_tell, level_admits, news_from, policy, shown_caller, summarized,
     };
-    use crate::{
-        android_background,
-        state::{DesktopState, encode_id},
-    };
+    use crate::{android_background, state::encode_id};
 
     /// Follows the events of the module doc for as long as the state lives.
     pub(crate) fn spawn(app: AppHandle) {
-        let state = app.state::<DesktopState>();
+        let state = crate::account_host::required(app.app_handle());
         let mut invalidations = state.subscribe_state_invalidations();
         let mut calls = state.subscribe_dm_call();
         // The Lock setting the lock-screen call screen reads; Rust holds the truth.
@@ -835,7 +832,7 @@ mod watcher {
 
     /// Whether the app is locked; a failed read counts as locked.
     fn locked(app: &AppHandle) -> bool {
-        app.state::<DesktopState>()
+        crate::account_host::required(app.app_handle())
             .app_lock_status()
             .map_or(true, |status| status.locked())
     }
@@ -850,7 +847,7 @@ mod watcher {
             tracing::info!("background notice: suppressed by notification settings");
             return;
         }
-        let state = app.state::<DesktopState>();
+        let state = crate::account_host::required(app.app_handle());
         let Ok(page) = state.conversation_page(peer.to_owned(), None).await else {
             return;
         };
@@ -897,7 +894,7 @@ mod watcher {
         let Some(level) = channel_level(&policy, space, channel) else {
             return;
         };
-        let state = app.state::<DesktopState>();
+        let state = crate::account_host::required(app.app_handle());
         let chat_locked = crate::state::parse_chat_key(&format!("group:{space}"))
             .is_some_and(|target| state.chat_lock_is_locked(target));
         let Ok(page) = state

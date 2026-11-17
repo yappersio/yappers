@@ -3,7 +3,7 @@
 //! tells each burst of callbacks to the endpoints once (`crate::state::network_change`).
 
 use hub_core::sync::LockExt;
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use tauri::{
     AppHandle, Manager,
@@ -11,7 +11,7 @@ use tauri::{
 };
 use tokio::{sync::Notify, time::Instant};
 
-use crate::state::{DesktopState, network_change::NetworkChangeBurst};
+use crate::state::network_change::NetworkChangeBurst;
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static BURST: Mutex<NetworkChangeBurst> = Mutex::new(NetworkChangeBurst::new());
@@ -39,7 +39,10 @@ async fn tell_bursts() {
             continue;
         };
         // A failed startup has no state yet; its retry binds on the network that runs then.
-        let Some(state) = APP.get().and_then(|app| app.try_state::<DesktopState>()) else {
+        let Some(state) = APP
+            .get()
+            .and_then(|app| crate::account_host::current(app.app_handle()))
+        else {
             continue;
         };
         let told = state.notify_network_change(generation).await;
@@ -57,7 +60,10 @@ pub extern "system" fn Java_io_yappers_app_MainActivity_nativeNetworkChanged(
     _env: JNIEnv<'_>,
     _this: JObject<'_>,
 ) {
-    let Some(state) = APP.get().and_then(|app| app.try_state::<DesktopState>()) else {
+    let Some(state) = APP
+        .get()
+        .and_then(|app| crate::account_host::current(app.app_handle()))
+    else {
         return;
     };
     let generation = state.network_change_generation();

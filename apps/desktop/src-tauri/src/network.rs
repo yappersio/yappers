@@ -1684,10 +1684,9 @@ mod tests {
             (
                 "command_prepare_friend_invite",
                 argument_future_bytes(
-                    |(app, state): (
-                        tauri::AppHandle,
-                        tauri::State<'static, crate::state::DesktopState>,
-                    )| crate::commands::prepare_friend_invite(app, state),
+                    |(app, state): (tauri::AppHandle, crate::account_host::Active)| {
+                        crate::commands::prepare_friend_invite(app, state)
+                    },
                 ),
                 DESKTOP_BUDGET,
             ),

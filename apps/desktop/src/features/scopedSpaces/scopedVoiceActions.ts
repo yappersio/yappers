@@ -32,6 +32,10 @@ import {
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { callMediaRuntime } from "../calls/callMediaRuntime";
 import { callRequestKey } from "../calls/activeCallOwner";
+import {
+  requestCallPermissions,
+  type CallPermissionProbe,
+} from "../calls/callPermissions";
 import { uiSound } from "../../app/sounds/uiSounds";
 import type { CallArbiter, VoiceSide } from "../calls/callArbiter";
 import { callArbiter } from "../calls/callArbiterRuntime";
@@ -88,7 +92,9 @@ async function runScopedVoiceCommand(
 /**
  * Joins a voice channel, moving there from the one the device is in; nothing when it is already
  * there. A DM call in the way is ended first, after the shared confirm names it (the call arbiter,
- * `features/calls/callArbiter.ts`); the person declining leaves everything as it was.
+ * `features/calls/callArbiter.ts`); the person declining leaves everything as it was. A join from
+ * no voice channel asks for the microphone first, and for the camera too when joining with video
+ * (#187): a refused microphone joins nothing, a refused camera joins a voice call and says so.
  */
 export async function joinScopedVoiceChannel(
   store: ScopedVoiceStore,
@@ -96,14 +102,17 @@ export async function joinScopedVoiceChannel(
   spaceId: string,
   channelId: string,
   arbiter: CallArbiter = callArbiter,
-  join: () => Promise<ScopedVoiceState> = () => scopedVoiceJoin(spaceId, channelId, video),
+  join: (video: boolean) => Promise<ScopedVoiceState> =
+    (joinVideo) => scopedVoiceJoin(spaceId, channelId, joinVideo),
   video = false,
+  permissions: CallPermissionProbe = requestCallPermissions,
 ): Promise<void> {
   const previous = store.getState().voice?.channel ?? null;
   if (previous?.spaceId === spaceId && previous.channelId === channelId) {
     if (video && !previous.video) callMediaRuntime.cameraOn();
     return;
   }
+  let joinedVideo = video;
   const joined = await runScopedVoiceCommand(
     store,
     "join",
@@ -111,7 +120,22 @@ export async function joinScopedVoiceChannel(
       const result = await arbiter.run(
         { kind: "joinVoice", spaceId, channelId },
         voiceSideOf(store, queryStore),
-        () => (current() ? join() : Promise.resolve(null)),
+        async () => {
+          if (!current()) return null;
+          // A move between channels keeps the open devices: the grant already stands.
+          if (previous === null) {
+            const permission = await permissions({
+              video,
+              onStep: (step) => { if (current()) store.getState().setAllow(step); },
+              current,
+            });
+            if (!current()) return null;
+            store.getState().setAllow(null);
+            if (!permission.microphone) return null;
+            joinedVideo = video && permission.camera;
+          }
+          return current() ? join(joinedVideo) : null;
+        },
         current,
       );
       return result.status === "done" ? result.value : null;
@@ -120,7 +144,7 @@ export async function joinScopedVoiceChannel(
   );
   if (!joined) return;
   const channel = store.getState().voice?.channel;
-  if (video && channel?.spaceId === spaceId && channel.channelId === channelId) {
+  if (joinedVideo && channel?.spaceId === spaceId && channel.channelId === channelId) {
     store.setState({ cameraJoinId: channel.joinId });
     callMediaRuntime.requestCamera(callRequestKey(store.getState().accountId, channel));
   }

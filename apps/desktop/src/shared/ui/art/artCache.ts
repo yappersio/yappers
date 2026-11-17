@@ -7,6 +7,7 @@
 // timeline therefore never regenerates an avatar.
 
 import { LOOKS, type LookId } from "../../theme/experiences";
+import { getThemePack } from "../../theme/packRegistry";
 
 /** Avatars kept (design-system 11.7). */
 export const AVATAR_CACHE_LIMIT = 2_048;
@@ -65,7 +66,7 @@ export function integerScale(dpr: number): number {
  */
 export function avatarKey(look: LookId, seed: string, initials: string, dpr: number): string {
   const key = `${look}|${seed}|${initials}`;
-  return LOOKS[look].experience === "pixel" ? `${key}|x${integerScale(dpr)}` : key;
+  return getThemePack(LOOKS[look].experience).integerScaleArt === true ? `${key}|x${integerScale(dpr)}` : key;
 }
 
 /** The key of a place picture (`thumb`, `porthole`) or an empty-state picture. */

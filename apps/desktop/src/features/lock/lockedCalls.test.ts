@@ -28,7 +28,8 @@ function call(overrides: Partial<DmCall> = {}): DmCall {
 }
 
 function dm(overrides: Partial<DmCallState> = {}): DmCallState {
-  return { cameraOnAccept: false, owner: null, call: null, mediaActive: false, mediaError: null,
+  return { cameraOnAccept: false, owner: null, call: null, permissionPending: false,
+    permissionDenied: false, mediaActive: false, mediaError: null,
     deviceState: null, muted: false, deafened: false, ...overrides };
 }
 

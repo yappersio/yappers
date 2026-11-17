@@ -6,7 +6,7 @@
 // `seedPreviewDock`, `seedPreviewPushToTalkKey`, near the end of this file).
 //
 // `seedPreviewLook` runs before the app mounts and writes straight to
-// `appearanceStore`. Seeding `localStorage["hub.appearance.v3"]` alone is
+// `appearanceStore`. Seeding `localStorage["hub.appearance.v4"]` alone is
 // not enough: `main.tsx`'s static `import { mountDesktopApp }` (and so
 // `appearanceStore`'s whole transitive import graph, `HubMotionProvider`
 // among it) fully evaluates before this module's *dynamic* import even
@@ -35,6 +35,7 @@ import {
   DEFAULT_SCOPED_VOICE_KEY_BINDING,
   writeScopedVoiceShortcutPreference,
 } from "../features/scopedSpaces/scopedVoiceKeyBinding";
+import { setRelayLabels } from "../shared/experiences/relay/labels";
 import { applyAppearanceToDocument, readAppearanceEnv } from "../shared/theme/applyAppearance";
 import { switchLook } from "../shared/theme/experienceSwitch";
 import { isLookId, LOOKS, type LookId } from "../shared/theme/experiences";
@@ -91,9 +92,7 @@ export function seedPreviewFullQuality(enabled: boolean): void {
 /** Before mount: commits Relay's icon-only header row, as its Settings switch does. */
 export function seedPreviewRelayLabelsOff(enabled: boolean): void {
   if (!enabled) return;
-  appearanceStore.getState().previewPatch({ relayLabels: "off" });
-  appearanceStore.getState().commitPreview();
-  applyAppearanceToDocument(currentDocument(appearanceStore.getState()), readAppearanceEnv(window));
+  setRelayLabels("off");
 }
 
 /** After mount: a real, committed switch to `look` (the same path the experience picker uses). */

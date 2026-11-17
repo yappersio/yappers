@@ -7,13 +7,24 @@
 //! A frame passes when it is at least as loud as the user's sensitivity says
 //! and, while the AI noise suppression runs, when its voice probability says
 //! it is a voice. Speech has gaps, so once a frame passed the gate stays open
-//! for [`GATE_HOLD_FRAMES`] more, and a word's tail is never cut.
+//! for [`GATE_HOLD_FRAMES`] more, and a word's tail is never cut. Both edges
+//! are ramped ([`GATE_ATTACK_SAMPLES`], [`GATE_RELEASE_SAMPLES`]): a frame
+//! replaced by silence while the waveform still moves clicks at the receiver.
+
+use crate::FRAME_SAMPLES_PER_CHANNEL;
 
 /// The quietest level the meter and the gate tell apart, in dB below full
 /// scale: anything softer reads as `0.0`.
 const LEVEL_FLOOR_DB: f32 = -60.0;
 /// Frames the gate stays open after the last one that passed: 240 ms.
 pub const GATE_HOLD_FRAMES: u32 = 12;
+/// Samples over which an opening gate reaches full gain, 5 ms at 48 kHz:
+/// short enough to keep a word's onset, long enough that the rise is no click.
+pub const GATE_ATTACK_SAMPLES: usize = 240;
+/// Samples over which a closing gate fades out, 100 ms at 48 kHz: the tail
+/// still leaves after the hold ends, and the waveform reaches silence in steps
+/// too small to hear.
+pub const GATE_RELEASE_SAMPLES: usize = 4_800;
 /// Lowest voice probability of the AI noise suppression that still counts as
 /// a voice. RNNoise answers close to `1.0` for speech and close to `0.0` for
 /// noise; the bar is low because a fricative or a whisper scores low too and
@@ -37,6 +48,8 @@ pub fn frame_level(mean_square: f32) -> f32 {
 pub struct VoiceGate {
     threshold: f32,
     hold: u32,
+    /// The gain the last frame left off at, from 0 (silence) to 1 (open).
+    gain: f32,
 }
 
 impl VoiceGate {
@@ -46,6 +59,7 @@ impl VoiceGate {
         Self {
             threshold: threshold_of(sensitivity),
             hold: 0,
+            gain: 0.0,
         }
     }
 
@@ -69,6 +83,33 @@ impl VoiceGate {
             return true;
         }
         false
+    }
+
+    /// Applies the gate's gain envelope to one frame: an opening gate rises
+    /// over [`GATE_ATTACK_SAMPLES`], an open one passes the frame unchanged,
+    /// and a gate that just closed falls over [`GATE_RELEASE_SAMPLES`], so the
+    /// frame's edge never steps the waveform.
+    pub fn envelope(&mut self, pcm: &mut [i16; FRAME_SAMPLES_PER_CHANNEL], open: bool) {
+        let target = if open { 1.0 } else { 0.0 };
+        if self.gain == target {
+            if target == 0.0 {
+                pcm.fill(0);
+            }
+            return;
+        }
+        let step = if target > self.gain {
+            1.0 / GATE_ATTACK_SAMPLES as f32
+        } else {
+            1.0 / GATE_RELEASE_SAMPLES as f32
+        };
+        for sample in pcm.iter_mut() {
+            if target > self.gain {
+                self.gain = (self.gain + step).min(target);
+            } else {
+                self.gain = (self.gain - step).max(target);
+            }
+            *sample = (f32::from(*sample) * self.gain).round() as i16;
+        }
     }
 }
 

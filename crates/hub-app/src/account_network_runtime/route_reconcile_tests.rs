@@ -1417,6 +1417,48 @@ async fn ended_peers_that_cannot_retire_are_never_handed_to_retirement() {
     mailbox.close().await;
 }
 
+/// S2: a full-plan request survives a failed full plan. The next pass must rebuild again
+/// instead of falling back to the incremental book, which never learns a sibling route admitted
+/// from the account authority record.
+#[tokio::test]
+async fn a_failed_full_plan_keeps_the_rebuild_request_for_the_next_pass() {
+    let mut fixture = Fixture::new();
+    fixture.grow(1);
+    let local = fixture.identity.account_id();
+    let (mut runtime, mailbox) = start_fixture(&fixture).await;
+    fixture.app.request_full_route_reconcile(local);
+    assert!(
+        fixture
+            .app
+            .network_route_changes
+            .full_reconcile_pending(local)
+    );
+    {
+        let _forced =
+            crate::account_network_runtime::force_candidate_changed_through_route_rebuild_limit(
+                local,
+            );
+        runtime.reconcile_routes().await.unwrap_err();
+    }
+    assert!(
+        fixture
+            .app
+            .network_route_changes
+            .full_reconcile_pending(local),
+        "a failed full plan dropped the rebuild request"
+    );
+    runtime.reconcile_routes().await.unwrap();
+    assert!(
+        !fixture
+            .app
+            .network_route_changes
+            .full_reconcile_pending(local),
+        "a successful full plan did not clear the rebuild request"
+    );
+    runtime.shutdown().await.unwrap();
+    mailbox.close().await;
+}
+
 /// SW-26 (seed 3): a failed route pass leaves its pending peers in place for
 /// the supervisor's failure backoff. It must not wake the next pass at once:
 /// with an account view that could not be rebuilt, that wake retried the

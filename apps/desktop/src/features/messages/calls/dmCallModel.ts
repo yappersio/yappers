@@ -19,6 +19,8 @@ export const IDLE_DM_CALL_STATE: DmCallState = {
   owner: null,
   call: null,
   cameraOnAccept: false,
+  permissionPending: false,
+  permissionDenied: false,
   mediaActive: false,
   mediaError: null,
   deviceState: null,
@@ -58,6 +60,15 @@ export function dmCallWith(state: DmCallState, peerAccountId: string): DmCall | 
 /** The ring that shows here (the incoming call card), else `null`. */
 export function dmCallRing(state: DmCallState): DmCall | null {
   return state.call !== null && dmCallStage(state.call) === "incoming" ? state.call : null;
+}
+
+/**
+ * Whether a call answered on a native surface (the lock screen, CallKit) still needs this
+ * webview's OS permission step (#187). Once the step answers, the host clears the flag.
+ */
+export function dmCallNeedsPermission(state: Pick<DmCallState, "call" | "permissionPending">): boolean {
+  return state.permissionPending && state.call !== null &&
+    dmCallHeldStage(state.call) !== null;
 }
 
 /** Whether the state has media to mute or deafen: every call but an unanswered ring has. */

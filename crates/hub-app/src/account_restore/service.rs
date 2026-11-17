@@ -68,6 +68,7 @@ impl AccountRestoreServiceRuntime {
             generation: owner,
             identity,
             nonce: pending.nonce(),
+            keys: Arc::clone(&keys),
             cancel: cancel.clone(),
         });
         let initial = app.store().update_account_restore(

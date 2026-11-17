@@ -123,7 +123,11 @@ fn export_from_copy(
             AccountStateExportError::Store(error) => SalvageAccountError::Store(error),
             _ => SalvageAccountError::Unreadable,
         })?;
-    Ok(pending.bytes().to_vec())
+    // The exporter returns its sealed backup file; adoption seals the plaintext body itself, so
+    // take that exact body back out of the file the exporter just signed.
+    root.open_account_backup(pending.bytes())
+        .map(|body| body.to_vec())
+        .map_err(|_| SalvageAccountError::Unreadable)
 }
 
 fn fallback_body(database_path: PathBuf) -> Result<SalvageAccountBody, SalvageAccountError> {
@@ -233,5 +237,73 @@ impl HubApp {
             self.finish_account_backup_adoption(adoption.ciphertext_hash)?;
         }
         Ok(adoption)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hub_core::account_state_export::AccountStateExport;
+    use hub_core::codec::decode_canonical_body;
+    use hub_crypto::{VaultPassword, VaultRecordKind};
+    use hub_store::VaultKey;
+
+    const WORDS: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+    /// The exporter returns a sealed backup file. The adoption seals its own file, so the builder
+    /// must hand it the canonical plaintext body, never that file: a nested envelope is Malformed.
+    #[test]
+    fn the_built_body_is_the_plaintext_account_state_its_adoption_accepts() {
+        let old_dir = tempfile::tempdir().unwrap();
+        let old_password = VaultPassword::new("salvage-body-test");
+        let old = HubApp::open(Some(old_dir.path())).unwrap();
+        let crate::AccountInitializationOutcome::Ready(initialized) = old
+            .create_seeded_account_fixture(
+                WORDS,
+                crate::InitialVaultProtector::Password(&old_password),
+            )
+            .unwrap()
+        else {
+            panic!("a fresh store must create an account");
+        };
+        let identity = initialized.identity();
+        let root = old
+            .store()
+            .vault()
+            .unlock_root_password(
+                VaultKey::new(identity.account_id(), VaultRecordKind::Root),
+                &old_password,
+                1,
+            )
+            .unwrap();
+        drop(old);
+        let body = build_account_body(
+            old_dir.path(),
+            &old_dir.path().join("work").join("old-account"),
+            &root,
+        )
+        .unwrap();
+        assert!(!body.fallback, "the readable copy must export its view");
+        assert_eq!(body.owner, identity.account_id());
+        let decoded = decode_canonical_body::<AccountStateExport>(&body.bytes).unwrap();
+        assert_eq!(decoded.owner, identity.account_id());
+
+        // The same words opened a fresh device of the same account; the old body adopts into it.
+        let new_dir = tempfile::tempdir().unwrap();
+        let new = HubApp::open(Some(new_dir.path())).unwrap();
+        let crate::AccountInitializationOutcome::Ready(new_identity) = new
+            .create_seeded_account_fixture(
+                WORDS,
+                crate::InitialVaultProtector::Password(&VaultPassword::new("salvage-new-device")),
+            )
+            .unwrap()
+        else {
+            panic!("a fresh store must create an account");
+        };
+        assert_eq!(new_identity.identity().account_id(), identity.account_id());
+        let adoption = new
+            .salvage_adopt_account_body(&root, &body.bytes, true)
+            .expect("the built body adopts");
+        assert_eq!(adoption.owner, identity.account_id());
     }
 }

@@ -145,7 +145,7 @@ pub fn show_system_notification(
     let mut target = bounded_target(target);
     // #173: a notification for a locked chat is rewritten here whatever the webview sent; with
     // the entry hidden it also loses its click target.
-    if let Some(state) = app.try_state::<DesktopState>()
+    if let Some(state) = crate::account_host::current(app.app_handle())
         && let Some((locked_title, locked_body, locked_target)) =
             locked_rewrite(&state, history.as_ref(), target.clone(), &copy)
     {

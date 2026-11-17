@@ -6,14 +6,15 @@
 //! native folder picker as `scoped_export_attachment` does; and
 //! `dm_preview_attachment` answers with raw bytes rather than JSON.
 
-use tauri::{AppHandle, State};
+use tauri::AppHandle;
 
+use crate::account_host::Active;
 use crate::commands::{CommandError, RemoveSpaceAttachmentSelectionFileResponse, emit_dm_result};
 use crate::state::{
-    AttachmentDownloadProgress, DesktopState, DesktopStateError,
-    DiscardSpaceAttachmentSelectionResponse, DmAttachmentSelectionRef, DmExportAttachmentResponse,
-    DmFetchAttachmentResponse, DmSharedContentResponse, PacketDeliveryResponse,
-    PickSpaceAttachmentsResponse, ScopedSharedContentResponse,
+    AttachmentDownloadProgress, DesktopStateError, DiscardSpaceAttachmentSelectionResponse,
+    DmAttachmentSelectionRef, DmExportAttachmentResponse, DmFetchAttachmentResponse,
+    DmSharedContentResponse, PacketDeliveryResponse, PickSpaceAttachmentsResponse,
+    ScopedSharedContentResponse,
 };
 
 /// Opens the native file picker and holds the picked files as a selection
@@ -23,7 +24,7 @@ use crate::state::{
 pub async fn pick_dm_attachments(
     peer_account_id: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<Option<PickSpaceAttachmentsResponse>, CommandError> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
@@ -63,7 +64,7 @@ pub async fn pick_dm_attachments(
 pub fn discard_dm_attachment_selection(
     peer_account_id: String,
     selection_token: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DiscardSpaceAttachmentSelectionResponse, CommandError> {
     state
         .discard_dm_attachment_selection(peer_account_id, selection_token)
@@ -76,7 +77,7 @@ pub fn remove_dm_attachment_selection_file(
     selection_token: String,
     attachment_index: u32,
     expected_selection_generation: u32,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<RemoveSpaceAttachmentSelectionFileResponse, CommandError> {
     state
         .remove_dm_attachment_selection_file(
@@ -99,7 +100,7 @@ pub async fn dm_send_attachments(
     reply_to: Option<String>,
     attachment_selection: DmAttachmentSelectionRef,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<PacketDeliveryResponse, CommandError> {
     let result = state
         .dm_send_attachments(peer_account_id, text, reply_to, attachment_selection)
@@ -114,7 +115,7 @@ pub async fn dm_fetch_attachment(
     content_id: String,
     purpose: crate::state::attachment_safety::ReceivedAttachmentFetchPurpose,
     expected_metadata: crate::state::attachment_safety::ReceivedAttachmentExpectedMetadata,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DmFetchAttachmentResponse, CommandError> {
     state
         .dm_fetch_attachment(
@@ -137,7 +138,7 @@ pub async fn dm_export_attachment(
     content_id: String,
     expected_metadata: crate::state::attachment_safety::ReceivedAttachmentExpectedMetadata,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<Option<DmExportAttachmentResponse>, CommandError> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
@@ -212,7 +213,7 @@ pub async fn dm_preview_attachment(
     peer_account_id: String,
     delivery_id: String,
     content_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<tauri::ipc::Response, CommandError> {
     let bytes = state
         .dm_preview_attachment(peer_account_id, delivery_id, content_id)
@@ -228,7 +229,7 @@ pub async fn dm_shared_content(
     kind: String,
     before_seq: Option<String>,
     limit: u32,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DmSharedContentResponse, CommandError> {
     state
         .dm_shared_content(peer_account_id, kind, before_seq, limit)
@@ -244,7 +245,7 @@ pub async fn scoped_shared_content(
     kind: String,
     before: Option<String>,
     limit: u32,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedSharedContentResponse, CommandError> {
     state
         .scoped_shared_content(space_id, channel_id, kind, before, limit)
@@ -255,7 +256,7 @@ pub async fn scoped_shared_content(
 /// The attachment downloads running now and how far each got (test 0.0.1 #10).
 #[tauri::command]
 pub async fn attachment_download_progress(
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<Vec<AttachmentDownloadProgress>, CommandError> {
     Ok(state.attachment_download_progress().await)
 }
@@ -267,7 +268,7 @@ pub async fn dm_cancel_attachment_fetch(
     delivery_id: String,
     content_id: String,
     fetch_cancel_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<bool, CommandError> {
     state
         .dm_cancel_attachment_fetch(peer_account_id, delivery_id, content_id, fetch_cancel_id)

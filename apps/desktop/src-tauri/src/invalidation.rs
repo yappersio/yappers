@@ -11,7 +11,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{broadcast::error::RecvError, watch};
 
 use crate::latency_trace;
-use crate::state::{DesktopState, NetworkRefreshBinding, encode_id};
+use crate::state::{NetworkRefreshBinding, encode_id};
 
 pub(crate) const STATE_CHANGED_EVENT: &str = "app-state-changed";
 pub(crate) const INVALIDATION_BATCH_WINDOW: Duration = Duration::from_millis(16);
@@ -146,7 +146,8 @@ pub(crate) fn spawn(app: AppHandle) {
     crate::state::spawn_typing_forwarder(app.clone());
     crate::state::spawn_sync_status_forwarder(app.clone());
     spawn_device_revocations(app.clone());
-    let mut invalidations = app.state::<DesktopState>().subscribe_state_invalidations();
+    let mut invalidations =
+        crate::account_host::required(app.app_handle()).subscribe_state_invalidations();
     let network_refresh = spawn_network_refresh(app.clone());
     crate::crash_capture::spawn_logged(async move {
         let mut last_sequence = None;
@@ -181,7 +182,9 @@ pub(crate) fn spawn(app: AppHandle) {
                 }
             }
 
-            let Some(account_id) = app.state::<DesktopState>().event_account_id() else {
+            let Some(account_id) =
+                crate::account_host::required(app.app_handle()).event_account_id()
+            else {
                 continue;
             };
             let trace = received_at.map(|received| BatchTrace::new(received, &batch));
@@ -190,8 +193,7 @@ pub(crate) fn spawn(app: AppHandle) {
             };
             // MC3 F1-b: a refresh runs apart, and this batch goes out now.
             if prepared.refresh_network
-                && let Some(binding) = app
-                    .state::<DesktopState>()
+                && let Some(binding) = crate::account_host::required(app.app_handle())
                     .network_refresh_binding(account_id)
             {
                 network_refresh.send_replace(Some(binding));
@@ -202,8 +204,7 @@ pub(crate) fn spawn(app: AppHandle) {
                 continue;
             }
             let applying = trace.as_ref().map(|_| Instant::now());
-            let Some(revision) = app
-                .state::<DesktopState>()
+            let Some(revision) = crate::account_host::required(app.app_handle())
                 .apply_state_invalidation(account_id, prepared.serialize)
                 .await
             else {
@@ -217,7 +218,7 @@ pub(crate) fn spawn(app: AppHandle) {
                 AppInvalidatedEvent {
                     revision,
                     account_id: Some(encode_id(account_id.as_bytes())),
-                    session_id: app.state::<DesktopState>().event_session_id(),
+                    session_id: crate::account_host::required(app.app_handle()).event_session_id(),
                     full: prepared.full_cause.is_some(),
                     full_cause: prepared.full_cause,
                     scopes: prepared.scopes,
@@ -243,15 +244,13 @@ fn spawn_network_refresh(app: AppHandle) -> watch::Sender<Option<NetworkRefreshB
             async move {
                 let account_id = binding.account_id();
                 let started = latency_trace::enabled().then(Instant::now);
-                let Some(revision) = app
-                    .state::<DesktopState>()
+                let Some(revision) = crate::account_host::required(app.app_handle())
                     .refresh_network_after_invalidation_for_binding(binding)
                     .await
                 else {
                     return;
                 };
-                if !app
-                    .state::<DesktopState>()
+                if !crate::account_host::required(app.app_handle())
                     .network_refresh_binding_is_current(binding)
                 {
                     return;
@@ -361,7 +360,7 @@ static LAST_EMITTED_REVISION: AtomicU64 = AtomicU64::new(0);
 
 /// A full event for a local command's result or state change ([`FullCause::Command`]).
 pub(crate) fn emit_full(app: &AppHandle, revision: u64) {
-    let state = app.state::<DesktopState>();
+    let state = crate::account_host::required(app.app_handle());
     emit(
         app,
         AppInvalidatedEvent {
@@ -388,7 +387,7 @@ pub(crate) fn emit_full_if_moved(app: &AppHandle, revision: u64) {
 /// A local command's own change, named by the scopes it changed: a DM command's conversation and
 /// delivery. Nothing is told without a signed-in account (such a command fails before changing).
 pub(crate) fn emit_command_scopes(app: &AppHandle, revision: u64, scopes: Vec<InvalidationScope>) {
-    let state = app.state::<DesktopState>();
+    let state = crate::account_host::required(app.app_handle());
     let Some(account_id) = state.event_account_id() else {
         return;
     };
@@ -656,14 +655,13 @@ fn map_scope(scope: StateInvalidationScope) -> Option<InvalidationScope> {
 
 /// Separate transient cause event; the fresh readonly query repairs missed events.
 fn spawn_device_revocations(app: AppHandle) {
-    let mut events = app.state::<DesktopState>().subscribe_device_revocation();
+    let mut events = crate::account_host::required(app.app_handle()).subscribe_device_revocation();
     crate::crash_capture::spawn_logged(async move {
         loop {
             match events.recv().await {
                 Ok(event) => {
                     // An event queued before a device/account transition is never attributed to the new one.
-                    if let Ok(current) = app
-                        .state::<DesktopState>()
+                    if let Ok(current) = crate::account_host::required(app.app_handle())
                         .current_device_revocation()
                         .await
                         && current == event
@@ -683,6 +681,8 @@ fn spawn_device_revocations(app: AppHandle) {
 mod tests {
     use hub_app::BoundedInvalidationScopes;
     use hub_core::ids::{DeliveryId, RoomChannelId, RoomId};
+
+    use crate::state::DesktopState;
 
     use super::*;
 

@@ -4,11 +4,10 @@
 //! `DesktopState` method; see `state/scoped_word_filter.rs` for the guards,
 //! DTOs, wire names and error mapping.
 
-use tauri::State;
-
+use crate::account_host::Active;
 use crate::commands::CommandError;
 use crate::state::{
-    DesktopState, ScopedHeldMessagesResponse, ScopedOperationResponse, ScopedOperationsResponse,
+    ScopedHeldMessagesResponse, ScopedOperationResponse, ScopedOperationsResponse,
     ScopedOutgoingTextCheckResponse, ScopedWordFilterEntryInput, ScopedWordFilterPresetInput,
     ScopedWordFilterResponse,
 };
@@ -16,7 +15,7 @@ use crate::state::{
 #[tauri::command]
 pub async fn scoped_word_filter(
     space_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedWordFilterResponse, CommandError> {
     state.scoped_word_filter(space_id).await.map_err(Into::into)
 }
@@ -27,7 +26,7 @@ pub async fn scoped_set_word_filter(
     entries: Vec<ScopedWordFilterEntryInput>,
     presets: Vec<ScopedWordFilterPresetInput>,
     hold_days: u8,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationsResponse, CommandError> {
     state
         .scoped_set_word_filter(space_id, entries, presets, hold_days)
@@ -38,7 +37,7 @@ pub async fn scoped_set_word_filter(
 #[tauri::command]
 pub async fn scoped_held_messages(
     space_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedHeldMessagesResponse, CommandError> {
     state
         .scoped_held_messages(space_id)
@@ -52,7 +51,7 @@ pub async fn scoped_approve_message(
     channel_id: String,
     create_operation_id: String,
     revision_operation_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_approve_message(
@@ -69,7 +68,7 @@ pub async fn scoped_approve_message(
 pub async fn scoped_check_outgoing_text(
     space_id: String,
     text: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOutgoingTextCheckResponse, CommandError> {
     state
         .scoped_check_outgoing_text(space_id, text)

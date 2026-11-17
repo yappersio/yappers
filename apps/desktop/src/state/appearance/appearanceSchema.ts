@@ -1,12 +1,13 @@
-// Device appearance v3 adds Threshold colours with a clean reset; no older key is read.
+// Device appearance v4 drops Relay's header-label setting, which its pack now
+// owns, and keeps the Threshold colours; no older key is read.
 // `bootParity.test.ts` keeps the pre-paint parser in step with this boundary.
 
 import { isLookId, type LookId } from "../../shared/theme/experiences";
 import { DEFAULT_TERMINAL_COLORS, parseTerminalColors,
   type TerminalColors } from "./terminalColors";
 
-export const APPEARANCE_VERSION = 3;
-export const APPEARANCE_STORAGE_KEY = "hub.appearance.v3";
+export const APPEARANCE_VERSION = 4;
+export const APPEARANCE_STORAGE_KEY = "hub.appearance.v4";
 export const APPEARANCE_MAX_BYTES = 2_048;
 
 export type LookSelection =
@@ -18,10 +19,9 @@ export type AppearanceMotion = "system" | "full" | "reduced";
 export type AppearancePortals = "full" | "quick" | "off";
 export type AppearanceAmbient = "on" | "low" | "off";
 export type AppearanceDensity = "comfortable" | "compact";
-export type AppearanceRelayLabels = "on" | "off";
 
 export interface AppearanceDocument {
-  version: 3;
+  version: 4;
   selection: LookSelection;
   /** The last Light / Dark / Match Windows choice (design-system 10.12.3.1). */
   schemePreference: SchemePreference;
@@ -31,8 +31,6 @@ export interface AppearanceDocument {
   ambient: AppearanceAmbient;
   density: AppearanceDensity;
   terminalColors: TerminalColors;
-  /** Relay's header row: names while they fit, or icons at every width. */
-  relayLabels: AppearanceRelayLabels;
   /** True while the value was set by the graphics safety check, not by the user. */
   autoTuned: { material: boolean; ambient: boolean };
   /** Epoch ms of the last explicit pick; null until one is committed. */
@@ -46,7 +44,7 @@ export interface PickerChoice {
 }
 
 export const DEFAULT_APPEARANCE: AppearanceDocument = {
-  version: 3,
+  version: 4,
   selection: { kind: "auto", day: "sky-light", night: "sky-dark" },
   schemePreference: "system",
   material: "glass",
@@ -55,7 +53,6 @@ export const DEFAULT_APPEARANCE: AppearanceDocument = {
   ambient: "on",
   density: "comfortable",
   terminalColors: DEFAULT_TERMINAL_COLORS,
-  relayLabels: "on",
   autoTuned: { material: false, ambient: false },
   pickedAt: null,
 };
@@ -70,7 +67,6 @@ const DOCUMENT_KEYS = [
   "ambient",
   "density",
   "terminalColors",
-  "relayLabels",
   "autoTuned",
   "pickedAt",
 ] as const;
@@ -94,7 +90,6 @@ export function parseAppearance(input: unknown): AppearanceDocument | null {
     !isOneOf(input.portals, ["full", "quick", "off"]) ||
     !isOneOf(input.ambient, ["on", "low", "off"]) ||
     !isOneOf(input.density, ["comfortable", "compact"]) ||
-    !isOneOf(input.relayLabels, ["on", "off"]) ||
     !isRecord(autoTuned) ||
     !hasExactKeys(autoTuned, ["material", "ambient"]) ||
     typeof autoTuned.material !== "boolean" ||
@@ -113,7 +108,6 @@ export function parseAppearance(input: unknown): AppearanceDocument | null {
     ambient: input.ambient,
     density: input.density,
     terminalColors,
-    relayLabels: input.relayLabels,
     autoTuned: { material: autoTuned.material, ambient: autoTuned.ambient },
     pickedAt: input.pickedAt,
   };

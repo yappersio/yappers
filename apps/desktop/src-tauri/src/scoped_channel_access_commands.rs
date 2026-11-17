@@ -4,18 +4,17 @@
 //! `state/scoped_channel_access.rs` for the guards, DTOs, grantee and mode
 //! names and error mapping.
 
-use tauri::State;
-
+use crate::account_host::Active;
 use crate::commands::CommandError;
 use crate::state::{
-    DesktopState, ScopedChannelAccessResponse, ScopedChannelGranteeInput, ScopedOperationResponse,
+    ScopedChannelAccessResponse, ScopedChannelGranteeInput, ScopedOperationResponse,
 };
 
 #[tauri::command]
 pub async fn scoped_channel_access(
     space_id: String,
     channel_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedChannelAccessResponse, CommandError> {
     state
         .scoped_channel_access(space_id, channel_id)
@@ -30,7 +29,7 @@ pub async fn scoped_grant_channel_access(
     grantee: ScopedChannelGranteeInput,
     mode: String,
     history: Option<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_grant_channel_access(space_id, channel_id, grantee, mode, history)
@@ -43,7 +42,7 @@ pub async fn scoped_revoke_channel_access(
     space_id: String,
     channel_id: String,
     grant_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_revoke_channel_access(space_id, channel_id, grant_id)
@@ -58,7 +57,7 @@ pub async fn scoped_replace_channel_access(
     grant_id: String,
     mode: String,
     history: Option<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_replace_channel_access(space_id, channel_id, grant_id, mode, history)

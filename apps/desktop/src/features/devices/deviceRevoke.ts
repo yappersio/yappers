@@ -144,7 +144,7 @@ export async function revokeDeviceAction({
           message: "device-network-refresh-degraded",
           code: "device_network_refresh_degraded",
           retry: null,
-          policy: { durability: "persistent", dismissal: "explicit-only" },
+          policy: { durability: "transient", dismissal: "explicit-or-expiry" },
         },
         text.revokeCommittedDegraded,
       );

@@ -3891,6 +3891,14 @@ async fn run(
                                     {
                                         priorities.note_visit_end(key, false, Instant::now());
                                     }
+                                    let failed_attempts = retries
+                                        .get(&key)
+                                        .map_or(0, |retry| retry.attempts);
+                                    log_sibling_reconnected(
+                                        local_account_id,
+                                        key,
+                                        failed_attempts,
+                                    );
                                     retries.note_connected(key);
                                     if let Some(peer) = key.1.member() {
                                         super::attachment_retries::holder_linked(&app, room_id, peer);
@@ -3914,21 +3922,34 @@ async fn run(
                                     _ => None,
                                 };
                                 if device_waiters.is_none() {
+                                    let failed_attempts = retries
+                                        .get(&key)
+                                        .map_or(0, |retry| retry.attempts);
+                                    log_sibling_dial_failure(
+                                        local_account_id,
+                                        key,
+                                        failed_attempts,
+                                        floor,
+                                    );
                                     schedule_retry(&mut retries, key, Instant::now(), floor);
                                     if bootstrapping.contains(&key.0) {
                                         let failures = bootstrap_failures.entry(key.0).or_insert(0);
                                         *failures += 1;
                                         // SW-14: why a Space known only from
-                                        // the directory stays unreachable.
-                                        tracing::info!(
-                                            account = ?local_account_id,
-                                            room = ?key.0,
-                                            peer = ?key.1,
-                                            failures = *failures,
-                                            ?floor,
-                                            "scoped session runtime: a dial for a Space this \
-                                             device still needs failed"
-                                        );
+                                        // the directory stays unreachable. A
+                                        // sibling's own per-window line covers
+                                        // its failures.
+                                        if !key.1.is_sibling() {
+                                            tracing::info!(
+                                                account = ?local_account_id,
+                                                room = ?key.0,
+                                                peer = ?key.1,
+                                                failures = *failures,
+                                                ?floor,
+                                                "scoped session runtime: a dial for a Space this \
+                                                 device still needs failed"
+                                            );
+                                        }
                                     }
                                 }
                             }
@@ -6676,6 +6697,66 @@ enum DialToward {
     Device(DeviceId),
 }
 
+/// The log line one failed sibling dial leaves: INFO when it is the first
+/// failure of the pair's backoff window, DEBUG for every retry after it.
+/// `attempts` is the pair's retry count before this failure, so the count
+/// the line names is one past it.
+fn log_sibling_dial_failure(
+    local_account_id: AccountId,
+    key: SessionKey,
+    attempts: u32,
+    floor: Option<Duration>,
+) {
+    if !key.1.is_sibling() {
+        return;
+    }
+    if attempts == 0 {
+        tracing::info!(
+            account = ?local_account_id,
+            room = ?key.0,
+            peer = ?key.1,
+            ?floor,
+            "scoped session runtime: a sibling is unreachable; backing off"
+        );
+    } else {
+        tracing::debug!(
+            account = ?local_account_id,
+            room = ?key.0,
+            peer = ?key.1,
+            attempt = attempts.saturating_add(1),
+            ?floor,
+            "scoped session runtime: a sibling retry failed"
+        );
+    }
+}
+
+/// The one INFO line a sibling pair leaves when a dial answers after its
+/// backoff window's failures.
+fn log_sibling_reconnected(local_account_id: AccountId, key: SessionKey, attempts: u32) {
+    if key.1.is_sibling() && attempts > 0 {
+        tracing::info!(
+            account = ?local_account_id,
+            room = ?key.0,
+            peer = ?key.1,
+            attempts,
+            "scoped session runtime: a sibling is reachable again"
+        );
+    }
+}
+
+/// The one INFO line a sibling pair leaves when its parked backoff window is
+/// reset without a connection: a route change, a push wake or a local post.
+fn log_sibling_window_reset(key: SessionKey, attempts: u32) {
+    if key.1.is_sibling() {
+        tracing::info!(
+            room = ?key.0,
+            peer = ?key.1,
+            attempts,
+            "scoped session runtime: a sibling backoff window was reset"
+        );
+    }
+}
+
 /// One outbound attempt: resolve the peer's endpoints, dial and handshake
 /// (bounded by [`SCOPED_SESSION_ESTABLISH_DEADLINE`]), then hand the
 /// established session to [`spawn_scoped_sync`]. Fails with
@@ -6850,22 +6931,41 @@ async fn run_outbound_attempt_toward(
     match outcome {
         Some(Ok((link, session))) => Ok(spawn_scoped_sync(app, link, session, device)),
         Some(Err(failure)) => {
-            tracing::info!(
-                account = ?local_account_id,
-                room = ?room_id,
-                ?peer,
-                ?failure,
-                "scoped session runtime: dial or handshake did not establish a session"
-            );
+            if peer.is_sibling() {
+                tracing::debug!(
+                    account = ?local_account_id,
+                    room = ?room_id,
+                    ?peer,
+                    ?failure,
+                    "scoped session runtime: dial or handshake did not establish a session"
+                );
+            } else {
+                tracing::info!(
+                    account = ?local_account_id,
+                    room = ?room_id,
+                    ?peer,
+                    ?failure,
+                    "scoped session runtime: dial or handshake did not establish a session"
+                );
+            }
             Err(failure)
         }
         None => {
-            tracing::info!(
-                account = ?local_account_id,
-                room = ?room_id,
-                ?peer,
-                "scoped session runtime: dial and handshake exceeded the establishment deadline"
-            );
+            if peer.is_sibling() {
+                tracing::debug!(
+                    account = ?local_account_id,
+                    room = ?room_id,
+                    ?peer,
+                    "scoped session runtime: dial and handshake exceeded the establishment deadline"
+                );
+            } else {
+                tracing::info!(
+                    account = ?local_account_id,
+                    room = ?room_id,
+                    ?peer,
+                    "scoped session runtime: dial and handshake exceeded the establishment deadline"
+                );
+            }
             Err(OutboundAttemptFailure::Other)
         }
     }
@@ -6978,9 +7078,10 @@ async fn dial_and_handshake(
         }
         Err(error) => {
             // SW-14: a sibling dial is what brings a device a Space it knows
-            // only from its directory; its failures are kept in the log.
+            // only from its directory. Its per-attempt detail is DEBUG: the
+            // retry loop keeps the one INFO line of the pair's backoff window.
             if key.1.is_sibling() {
-                tracing::info!(
+                tracing::debug!(
                     account = ?local_account_id,
                     room = ?key.0,
                     peer = ?key.1,
@@ -6997,7 +7098,7 @@ async fn dial_and_handshake(
             .await
             .map_err(|error| {
                 if key.1.is_sibling() {
-                    tracing::info!(
+                    tracing::debug!(
                         account = ?local_account_id,
                         room = ?key.0,
                         peer = ?key.1,

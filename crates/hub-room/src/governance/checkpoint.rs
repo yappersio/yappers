@@ -39,7 +39,7 @@ use hub_core::{
 
 use super::{
     GovernanceEvaluator, GovernanceInput, InsertReport,
-    graph::{Frontier, Graph, NodeId, Watch},
+    graph::{Derived, Frontier, Graph, NodeId, Watch},
     rules::Ctx,
     stub::GovernanceStub,
     subject::{SubjectId, checkpoint_subject},
@@ -285,13 +285,20 @@ pub(super) fn of_record(graph: &Graph, node: NodeId, now_ms: u64) -> &Checkpoint
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         #[cfg(test)]
         let started = std::time::Instant::now();
+        #[cfg(test)]
+        let frontier_started = std::time::Instant::now();
         graph.checkpoint_frontier(node);
+        #[cfg(test)]
+        graph.digest_frontier_nanos.fetch_add(
+            frontier_started.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let record = &graph.nodes[node];
         let coverage = record
             .coverage
             .get()
             .cloned()
-            .unwrap_or_else(|| measure_coverage(graph, node));
+            .unwrap_or_else(|| measure_coverage_kept(graph, node));
         let digest = digest_of_checkpoint(graph, node, &coverage, now_ms);
         #[cfg(test)]
         graph.digest_replay_nanos.fetch_add(
@@ -313,7 +320,7 @@ fn at_heads(graph: &Graph, scope: RoomScopeIdBody, heads: &[NodeId]) -> Checkpoi
         .filter(|head| graph.nodes[*head].body().scope == scope)
         .collect();
     let (covered, stub_ids) = covered_with_stubs(graph, &roots, true);
-    let (records, bytes, chains, root) = coverage(graph, &covered, &stub_ids);
+    let (_, records, bytes, chains, root) = coverage(graph, &covered, &stub_ids);
     let coverage = Coverage {
         records,
         bytes,
@@ -368,7 +375,7 @@ fn coverage(
     graph: &Graph,
     covered: &BTreeSet<NodeId>,
     covered_stubs: &BTreeSet<RoomOperationId>,
-) -> (u64, u64, u32, [u8; 32]) {
+) -> (BTreeMap<usize, u64>, u64, u64, u32, [u8; 32]) {
     let mut tops: BTreeMap<usize, u64> = BTreeMap::new();
     let mut covered_bytes = 0_u64;
     for node in covered {
@@ -384,6 +391,13 @@ fn coverage(
         *top = (*top).max(stub.seq);
         covered_bytes = covered_bytes.saturating_add(u64::from(stub.body_bytes));
     }
+    let (chains, root) = covered_commit(graph, &tops);
+    let records = (covered.len() as u64).saturating_add(covered_stubs.len() as u64);
+    (tops, records, covered_bytes, chains, root)
+}
+
+/// The covered frontier and root of per-chain tops.
+fn covered_commit(graph: &Graph, tops: &BTreeMap<usize, u64>) -> (u32, [u8; 32]) {
     let covered_entries: Vec<Vec<u8>> = tops
         .iter()
         .map(|(chain, top)| {
@@ -393,10 +407,7 @@ fn coverage(
                 .into_bytes()
         })
         .collect();
-
-    let (chains, root) = commit(CheckpointList::Covered, covered_entries);
-    let records = (covered.len() as u64).saturating_add(covered_stubs.len() as u64);
-    (records, covered_bytes, chains, root)
+    commit(CheckpointList::Covered, covered_entries)
 }
 
 /// What a checkpoint's own causal past covers, measured once and kept.
@@ -415,7 +426,7 @@ pub(super) struct Coverage {
 }
 
 /// Whether [`Coverage`] measured the stub its judgment rests on.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CoverageStub {
     /// The counts came from a restored boundary, measured without a walk.
     Unknown,
@@ -442,8 +453,15 @@ fn covered_stub(
     least
 }
 
-/// Measures `node`'s own causal past and the checkpoints in it.
+/// Measures `node`'s own causal past and the checkpoints in it: the oracle.
+#[cfg(test)]
 fn measure_coverage(graph: &Graph, node: NodeId) -> Coverage {
+    measure_coverage_full(graph, node, false)
+}
+
+/// Measures `node`'s own causal past, keeping the walk as its scope's last
+/// coverage when `keep` and it met no stub.
+fn measure_coverage_full(graph: &Graph, node: NodeId, keep: bool) -> Coverage {
     #[cfg(test)]
     let started = std::time::Instant::now();
     #[cfg(test)]
@@ -456,7 +474,7 @@ fn measure_coverage(graph: &Graph, node: NodeId) -> Coverage {
         (covered.len() as u64).saturating_add(stubs.len() as u64),
         std::sync::atomic::Ordering::Relaxed,
     );
-    let (records, bytes, chains, root) = coverage(graph, &covered, &stubs);
+    let (tops, records, bytes, chains, root) = coverage(graph, &covered, &stubs);
     let seen = stubs.is_empty().then(|| {
         let scope = graph.nodes[node].body().scope;
         let mut seen: Vec<RoomOperationId> = covered
@@ -481,14 +499,311 @@ fn measure_coverage(graph: &Graph, node: NodeId) -> Coverage {
         started.elapsed().as_nanos() as u64,
         std::sync::atomic::Ordering::Relaxed,
     );
-    Coverage {
+    let coverage = Coverage {
         records,
         bytes,
         chains,
         root,
         seen,
         stub,
+    };
+    if keep && stubs.is_empty() {
+        keep_coverage(graph, node, &covered, &tops, &coverage);
     }
+    coverage
+}
+
+/// Measures `node`'s own causal past from the last measured checkpoint of its
+/// scope when that checkpoint lies in it; a full walk otherwise. The kept
+/// covered set is closed under `walk_edges`, so stopping at its bits visits
+/// only the delta, forks included.
+fn measure_coverage_kept(graph: &Graph, node: NodeId) -> Coverage {
+    if let Some((coverage, _)) = incremental_coverage(graph, node) {
+        #[cfg(test)]
+        if cross_check_incremental_coverage() {
+            let oracle = measure_coverage(graph, node);
+            assert_eq!(
+                coverage.records, oracle.records,
+                "incremental covered records for {node}"
+            );
+            assert_eq!(
+                coverage.bytes, oracle.bytes,
+                "incremental covered bytes for {node}"
+            );
+            assert_eq!(
+                coverage.chains, oracle.chains,
+                "incremental covered chains for {node}"
+            );
+            assert_eq!(
+                coverage.root, oracle.root,
+                "incremental covered root for {node}"
+            );
+            assert_eq!(coverage.seen, oracle.seen, "incremental seen for {node}");
+            assert_eq!(coverage.stub, oracle.stub, "incremental stub for {node}");
+        }
+        return coverage;
+    }
+    measure_coverage_full(graph, node, true)
+}
+
+/// A dense set of record numbers, one bit each: a checkpoint's covered set.
+#[derive(Clone, Debug, Default)]
+pub(super) struct NodeBits {
+    words: Vec<u64>,
+}
+
+impl NodeBits {
+    fn contains(&self, node: NodeId) -> bool {
+        self.words
+            .get(node / 64)
+            .is_some_and(|word| word & (1 << (node % 64)) != 0)
+    }
+
+    fn insert(&mut self, node: NodeId) {
+        let word = node / 64;
+        if self.words.len() <= word {
+            self.words.resize(word + 1, 0);
+        }
+        self.words[word] |= 1 << (node % 64);
+    }
+
+    fn of(nodes: &BTreeSet<NodeId>) -> Self {
+        let mut bits = Self::default();
+        for node in nodes {
+            bits.insert(*node);
+        }
+        bits
+    }
+
+    #[cfg(test)]
+    pub(super) fn bytes(&self) -> usize {
+        self.words.capacity() * std::mem::size_of::<u64>()
+    }
+}
+
+/// The last checkpoint coverage measured in one scope: the covered set and
+/// what a later checkpoint extending it adds to.
+pub(super) struct KeptCoverage {
+    pub(super) checkpoint: RoomOperationId,
+    pub(super) covered: NodeBits,
+    pub(super) tops: BTreeMap<usize, u64>,
+    pub(super) records: u64,
+    pub(super) bytes: u64,
+    pub(super) seen: Vec<RoomOperationId>,
+}
+
+/// The kept coverage of the checkpoint whose covered past `node` extends, and
+/// the records `node`'s walk added: `None` when this graph holds a stub, no
+/// measurement for the scope, or the kept checkpoint is not in `node`'s past.
+fn incremental_coverage(graph: &Graph, node: NodeId) -> Option<(Coverage, BTreeSet<NodeId>)> {
+    if !graph.stubs.is_empty() {
+        return None;
+    }
+    let record = &graph.nodes[node];
+    if !matches!(record.action, Action::GovernanceCheckpoint(_)) {
+        return None;
+    }
+    #[cfg(test)]
+    let started = std::time::Instant::now();
+    let scope = record.body().scope.channel_id;
+    let mut kept_map = graph
+        .kept_coverage
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let kept = kept_map.get_mut(&scope)?;
+    let checkpoint = graph.get(kept.checkpoint)?;
+    if !graph.nodes[checkpoint].is_present() {
+        return None;
+    }
+    let mut delta = BTreeSet::new();
+    let mut reached = false;
+    let mut stack: Vec<NodeId> = graph.walk_edges(node).collect();
+    while let Some(current) = stack.pop() {
+        if current == checkpoint {
+            reached = true;
+            delta.insert(current);
+            continue;
+        }
+        if kept.covered.contains(current) {
+            continue;
+        }
+        if !delta.insert(current) {
+            continue;
+        }
+        stack.extend(graph.walk_edges(current));
+    }
+    if !reached {
+        return None;
+    }
+    let body_scope = record.body().scope;
+    let mut tops = kept.tops.clone();
+    let mut bytes = kept.bytes;
+    let mut seen = kept.seen.clone();
+    seen.push(kept.checkpoint);
+    for current in &delta {
+        let member = &graph.nodes[*current];
+        let top = tops.entry(member.chain).or_default();
+        *top = (*top).max(member.seq());
+        let length = member.body().operation_body.as_slice().len();
+        bytes = bytes.saturating_add(u64::try_from(length).unwrap_or(u64::MAX));
+        if matches!(member.action, Action::GovernanceCheckpoint(_))
+            && member.body().scope == body_scope
+        {
+            seen.push(member.id());
+        }
+    }
+    seen.sort_unstable();
+    seen.dedup();
+    let records = kept.records.saturating_add(delta.len() as u64);
+    let (chains, root) = covered_commit(graph, &tops);
+    let coverage = Coverage {
+        records,
+        bytes,
+        chains,
+        root,
+        seen: Some(seen.clone()),
+        stub: CoverageStub::Known(None),
+    };
+    #[cfg(test)]
+    let frontier_started = std::time::Instant::now();
+    extend_checkpoint_frontier(graph, node, checkpoint, &delta);
+    #[cfg(test)]
+    graph.incremental_frontier_nanos.fetch_add(
+        frontier_started.elapsed().as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    #[cfg(test)]
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        graph.incremental_coverage_walks.fetch_add(1, Relaxed);
+        graph
+            .incremental_coverage_visits
+            .fetch_add(delta.len() as u64, Relaxed);
+        graph
+            .incremental_coverage_nanos
+            .fetch_add(started.elapsed().as_nanos() as u64, Relaxed);
+    }
+    for current in &delta {
+        kept.covered.insert(*current);
+    }
+    kept.tops = tops;
+    kept.records = records;
+    kept.bytes = bytes;
+    kept.seen = seen;
+    kept.checkpoint = record.id();
+    Some((coverage, delta))
+}
+
+/// Builds `node`'s checkpoint frontier from the kept checkpoint's derived
+/// frontier and the delta: a maximum stays unless a delta record (or the
+/// kept checkpoint) names it as its previous operation, and every delta
+/// record is a maximum unless another delta names it so. Falls back to
+/// deriving the whole past when the kept frontier is trimmed or was restored,
+/// or the graph holds a stub.
+fn extend_checkpoint_frontier(
+    graph: &Graph,
+    node: NodeId,
+    checkpoint: NodeId,
+    delta: &BTreeSet<NodeId>,
+) {
+    if graph.nodes[node].checkpoint_frontier.get().is_some() {
+        return;
+    }
+    let kept = graph.nodes[checkpoint]
+        .checkpoint_frontier
+        .get()
+        .filter(|_| !graph.nodes[checkpoint].restored_checkpoint_frontier)
+        .filter(|kept| kept.stubbed.is_empty() && kept.partial_of.is_none());
+    let Some(kept) = kept else {
+        let _ = graph.checkpoint_frontier(node);
+        return;
+    };
+    let shadowed: BTreeSet<RoomOperationId> = delta
+        .iter()
+        .filter_map(|member| graph.nodes[*member].body().previous_operation_id)
+        .collect();
+    let mut maxima: BTreeMap<usize, Vec<NodeId>> = BTreeMap::new();
+    for (chain, nodes) in &kept.maxima {
+        let kept: Vec<NodeId> = nodes
+            .iter()
+            .copied()
+            .filter(|member| !shadowed.contains(&graph.nodes[*member].id()))
+            .collect();
+        if !kept.is_empty() {
+            maxima.insert(*chain, kept);
+        }
+    }
+    for member in delta {
+        let record = &graph.nodes[*member];
+        if !shadowed.contains(&record.id()) {
+            maxima.entry(record.chain).or_default().push(*member);
+        }
+    }
+    let mut public: BTreeMap<hub_core::ids::ChainRef, Vec<RoomOperationId>> = BTreeMap::new();
+    for (chain, nodes) in &mut maxima {
+        nodes.sort_unstable_by_key(|member| graph.nodes[*member].id());
+        public.insert(
+            graph.chains[*chain].chain_ref,
+            nodes
+                .iter()
+                .map(|member| graph.nodes[*member].id())
+                .collect(),
+        );
+    }
+    let derived = Derived {
+        public: Frontier::from_chains(public),
+        maxima,
+        stubbed: BTreeMap::new(),
+        partial_of: None,
+    };
+    #[cfg(test)]
+    if cross_check_incremental_frontiers() {
+        let fresh = graph.derive_frontier(node);
+        assert_eq!(
+            derived.public, fresh.public,
+            "an extended checkpoint frontier differs for {node}"
+        );
+        assert_eq!(
+            graph.frontier_tops(&derived),
+            graph.frontier_tops(&fresh),
+            "an extended checkpoint frontier's tops differ for {node}"
+        );
+    }
+    if graph.nodes[node].checkpoint_frontier.set(derived).is_ok() {
+        graph
+            .checkpoint_frontiers_derived
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(test)]
+        graph
+            .incremental_frontier_extensions
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Keeps a full walk's covered set as its scope's last coverage.
+fn keep_coverage(
+    graph: &Graph,
+    node: NodeId,
+    covered: &BTreeSet<NodeId>,
+    tops: &BTreeMap<usize, u64>,
+    coverage: &Coverage,
+) {
+    let scope = graph.nodes[node].body().scope.channel_id;
+    graph
+        .kept_coverage
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .insert(
+            scope,
+            KeptCoverage {
+                checkpoint: graph.nodes[node].id(),
+                covered: NodeBits::of(covered),
+                tops: tops.clone(),
+                records: coverage.records,
+                bytes: coverage.bytes,
+                seen: coverage.seen.clone().unwrap_or_default(),
+            },
+        );
 }
 
 /// Measures `node`'s own causal past, taking a restored boundary's counts
@@ -515,7 +830,7 @@ pub(super) fn coverage_of(
             stub: CoverageStub::Unknown,
         }
     } else {
-        measure_coverage(graph, node)
+        measure_coverage_kept(graph, node)
     };
     let _ = graph.nodes[node].coverage.set(coverage.clone());
     coverage
@@ -573,7 +888,7 @@ pub(super) fn covered_counts(graph: &Graph, node: NodeId) -> (u64, u64) {
     if let Some(digest) = graph.nodes[node].digest.get() {
         return (digest.covered_records, digest.covered_bytes);
     }
-    let coverage = measure_coverage(graph, node);
+    let coverage = measure_coverage_kept(graph, node);
     let counts = (coverage.records, coverage.bytes);
     let _ = graph.nodes[node].coverage.set(coverage);
     counts
@@ -676,6 +991,14 @@ fn extend_digest(
         return None;
     }
     let added = extension_records(graph, kept, node)?;
+    #[cfg(test)]
+    let nested_before = kept
+        .evaluator
+        .graph
+        .coverage_nanos
+        .load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    let insert_started = std::time::Instant::now();
     kept.evaluator
         .seed(frontier_seeds(graph, added.iter()), BTreeMap::new());
     let report = kept.evaluator.insert(
@@ -684,6 +1007,21 @@ fn extend_digest(
             .map(|node| governance_input(graph, *node))
             .collect(),
     );
+    #[cfg(test)]
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        graph
+            .digest_extension_insert_nanos
+            .fetch_add(insert_started.elapsed().as_nanos() as u64, Relaxed);
+        graph.digest_nested_coverage_nanos.fetch_add(
+            kept.evaluator
+                .graph
+                .coverage_nanos
+                .load(Relaxed)
+                .saturating_sub(nested_before),
+            Relaxed,
+        );
+    }
     // A fresh replay defers nothing here; keep both paths capped or neither.
     // An extension that capped is not the new checkpoint's past, so drop it
     // and let the caller replay fresh.
@@ -693,7 +1031,7 @@ fn extend_digest(
     }
     kept.checkpoint = graph.nodes[node].id();
     kept.last_used_ms = now_ms;
-    let digest = digest_of_evaluator(&mut kept.evaluator, scope, coverage);
+    let digest = digest_of_evaluator(graph, &mut kept.evaluator, scope, coverage);
     #[cfg(test)]
     {
         use std::sync::atomic::Ordering::Relaxed;
@@ -757,7 +1095,7 @@ fn replay(
     coverage: &Coverage,
 ) -> (GovernanceEvaluator, CheckpointDigest, InsertReport) {
     let (mut evaluator, report) = replay_evaluator(graph, scope, covered, covered_stubs);
-    let digest = digest_of_evaluator(&mut evaluator, scope, coverage);
+    let digest = digest_of_evaluator(graph, &mut evaluator, scope, coverage);
     (evaluator, digest, report)
 }
 
@@ -781,12 +1119,34 @@ fn replay_evaluator(
     // Transfer the original evidence's matching loss/checkpoint frontiers,
     // never a cached state row or an unrelated checkpoint's authority.
     evaluator.seed(frontier_seeds(graph, judged.iter()), BTreeMap::new());
+    #[cfg(test)]
+    let nested_before = evaluator
+        .graph
+        .coverage_nanos
+        .load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    let insert_started = std::time::Instant::now();
     let report = evaluator.insert(
         judged
             .iter()
             .map(|node| governance_input(graph, *node))
             .collect(),
     );
+    #[cfg(test)]
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        graph
+            .digest_replay_insert_nanos
+            .fetch_add(insert_started.elapsed().as_nanos() as u64, Relaxed);
+        graph.digest_nested_coverage_nanos.fetch_add(
+            evaluator
+                .graph
+                .coverage_nanos
+                .load(Relaxed)
+                .saturating_sub(nested_before),
+            Relaxed,
+        );
+    }
     (evaluator, report)
 }
 
@@ -840,7 +1200,7 @@ fn digest_fresh(
     covered: &BTreeSet<NodeId>,
     covered_stubs: &BTreeSet<RoomOperationId>,
 ) -> CheckpointDigest {
-    let (records, bytes, chains, root) = coverage(graph, covered, covered_stubs);
+    let (_, records, bytes, chains, root) = coverage(graph, covered, covered_stubs);
     let coverage = Coverage {
         records,
         bytes,
@@ -854,29 +1214,67 @@ fn digest_fresh(
 
 /// The digest of a nested evaluator's state, through `current_state`.
 fn digest_of_evaluator(
+    graph: &Graph,
     evaluator: &mut GovernanceEvaluator,
     scope: RoomScopeIdBody,
     coverage: &Coverage,
 ) -> CheckpointDigest {
+    #[cfg(test)]
+    let started = std::time::Instant::now();
     let state = evaluator.current_state();
-    digest_from_state(evaluator, scope, coverage, &state)
+    #[cfg(test)]
+    graph.digest_current_state_nanos.fetch_add(
+        started.elapsed().as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    digest_from_state(graph, evaluator, scope, coverage, &state)
 }
 
 /// The digest of a nested evaluator's `state`.
 fn digest_from_state(
+    graph: &Graph,
     evaluator: &GovernanceEvaluator,
     scope: RoomScopeIdBody,
     coverage: &Coverage,
     state: &super::GovernanceState,
 ) -> CheckpointDigest {
+    let _ = graph;
+    #[cfg(test)]
+    let rows_started = std::time::Instant::now();
     let state_entries = match scope.channel_id {
         Some(channel_id) => state.channel_checkpoint_entries(channel_id),
         None => state.space_checkpoint_entries(),
     };
+    #[cfg(test)]
+    graph.digest_row_encode_nanos.fetch_add(
+        rows_started.elapsed().as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    #[cfg(test)]
+    let stubs_started = std::time::Instant::now();
     let stub_entries = stubs(&evaluator.graph, evaluator, scope, state);
+    #[cfg(test)]
+    graph.digest_stubs_nanos.fetch_add(
+        stubs_started.elapsed().as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
 
+    #[cfg(test)]
+    let state_commit_started = std::time::Instant::now();
     let (state_rows, state_root) = commit(CheckpointList::State, state_entries);
+    #[cfg(test)]
+    graph.digest_state_commit_nanos.fetch_add(
+        state_commit_started.elapsed().as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    #[cfg(test)]
+    let stub_commit_started = std::time::Instant::now();
     let (stub_count, stub_root) = commit(CheckpointList::Stubs, stub_entries);
+    #[cfg(test)]
+    graph.digest_stub_commit_nanos.fetch_add(
+        stub_commit_started.elapsed().as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     CheckpointDigest {
         covered_records: coverage.records,
         covered_bytes: coverage.bytes,
@@ -901,6 +1299,16 @@ thread_local! {
     /// turns it off.
     static CROSS_CHECK_UNRESOLVED_STUBS: std::cell::Cell<bool> =
         const { std::cell::Cell::new(true) };
+    /// Test-only: every coverage measured incrementally is also measured by
+    /// the full walk and compared field by field. On by default; the scale
+    /// measurement turns it off.
+    static CROSS_CHECK_INCREMENTAL_COVERAGE: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(true) };
+    /// Test-only: every checkpoint frontier extended from a kept one is also
+    /// derived from scratch and compared. On by default; the scale
+    /// measurement turns it off.
+    static CROSS_CHECK_INCREMENTAL_FRONTIERS: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(true) };
 }
 
 #[cfg(test)]
@@ -911,6 +1319,16 @@ fn cross_check_extended_digests() -> bool {
 #[cfg(test)]
 fn cross_check_unresolved_stubs() -> bool {
     CROSS_CHECK_UNRESOLVED_STUBS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn cross_check_incremental_coverage() -> bool {
+    CROSS_CHECK_INCREMENTAL_COVERAGE.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn cross_check_incremental_frontiers() -> bool {
+    CROSS_CHECK_INCREMENTAL_FRONTIERS.with(std::cell::Cell::get)
 }
 
 /// Test-only guard that restores the extended-digest cross-check on drop.
@@ -947,6 +1365,43 @@ impl Drop for StubCrossCheckGuard {
 #[cfg(test)]
 pub(crate) fn without_stub_cross_check() -> StubCrossCheckGuard {
     CROSS_CHECK_UNRESOLVED_STUBS.with(|flag| StubCrossCheckGuard(flag.replace(false)))
+}
+
+/// Test-only guard that restores the incremental-coverage cross-check on drop.
+#[cfg(test)]
+pub(crate) struct CoverageCrossCheckGuard(bool);
+
+#[cfg(test)]
+impl Drop for CoverageCrossCheckGuard {
+    fn drop(&mut self) {
+        CROSS_CHECK_INCREMENTAL_COVERAGE.with(|flag| flag.set(self.0));
+    }
+}
+
+/// Test-only: turns the incremental-coverage cross-check off while the guard
+/// lives.
+#[cfg(test)]
+pub(crate) fn without_coverage_cross_check() -> CoverageCrossCheckGuard {
+    CROSS_CHECK_INCREMENTAL_COVERAGE.with(|flag| CoverageCrossCheckGuard(flag.replace(false)))
+}
+
+/// Test-only guard that restores the incremental-frontier cross-check on
+/// drop.
+#[cfg(test)]
+pub(crate) struct FrontierCrossCheckGuard(bool);
+
+#[cfg(test)]
+impl Drop for FrontierCrossCheckGuard {
+    fn drop(&mut self) {
+        CROSS_CHECK_INCREMENTAL_FRONTIERS.with(|flag| flag.set(self.0));
+    }
+}
+
+/// Test-only: turns the incremental-frontier cross-check off while the guard
+/// lives.
+#[cfg(test)]
+pub(crate) fn without_frontier_cross_check() -> FrontierCrossCheckGuard {
+    CROSS_CHECK_INCREMENTAL_FRONTIERS.with(|flag| FrontierCrossCheckGuard(flag.replace(false)))
 }
 
 /// Test-only: the full-walk oracle for [`unresolved_stub`].
@@ -1251,7 +1706,13 @@ impl GovernanceEvaluator {
         let (covered, stubs) = covered_with_stubs(&self.graph, &[node], false);
         let (evaluator, _) = replay_evaluator(&self.graph, scope, &covered, &stubs);
         let state = evaluator.state();
-        Some(digest_from_state(&evaluator, scope, &coverage, &state))
+        Some(digest_from_state(
+            &self.graph,
+            &evaluator,
+            scope,
+            &coverage,
+            &state,
+        ))
     }
 
     /// Whether a digest evaluator is being kept for the next checkpoint.
@@ -1323,5 +1784,40 @@ impl GovernanceEvaluator {
             frontier_bytes: kept.evaluator.frontier_measurement().bytes,
             state_bytes,
         })
+    }
+
+    /// Estimated bytes of the live graph's own structures, excluding the
+    /// `Arc`-shared signed bodies: what the kept digest's graph is a copy of.
+    pub(crate) fn live_graph_bytes(&self) -> usize {
+        self.graph.estimated_bytes()
+    }
+
+    /// The present records' operation-body bytes: the live history's signed
+    /// payload, shared by `Arc` with every nested evaluator.
+    pub(crate) fn live_body_bytes(&self) -> usize {
+        self.graph
+            .nodes
+            .iter()
+            .filter(|record| record.is_present())
+            .map(|record| record.body().operation_body.as_slice().len())
+            .sum()
+    }
+
+    /// Estimated bytes of every scope's kept checkpoint coverage: the one-bit
+    /// covered set, its chain tops and its checkpoint list.
+    pub(crate) fn kept_coverage_bytes(&self) -> usize {
+        let used = |coverage: &KeptCoverage| {
+            coverage.covered.bytes()
+                + coverage.tops.len() * std::mem::size_of::<(usize, u64)>()
+                + coverage.seen.capacity() * std::mem::size_of::<RoomOperationId>()
+                + std::mem::size_of::<KeptCoverage>()
+        };
+        self.graph
+            .kept_coverage
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .values()
+            .map(used)
+            .sum()
     }
 }

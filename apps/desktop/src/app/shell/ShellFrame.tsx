@@ -37,6 +37,7 @@ import { PerfTourHost } from "../../features/perfDiagnostics/PerfTourHost";
 import { useI18n } from "../../i18n/I18nProvider";
 
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
+import { getThemePack } from "../../shared/theme/packRegistry";
 import { trackMorphPresses } from "../../shared/ui/motion/morphOrigin";
 import { DockMotionContext, type DockMotion } from "./dockMotionContext";
 import { loadContextDockMotion } from "./loadDockMotion";
@@ -705,7 +706,7 @@ export const ShellFrame = memo(function ShellFrame({
     const box = parts.map((part) => part.closest<HTMLElement>('[data-scope="shell"][data-part="nav"]'))
       .find((part) => part?.isConnected) ?? null;
     const navTargets = portalNavTargets([...parts, ...navFrames.current], box?.isConnected ? box : null,
-      appliedAppearanceStore.getState().effective.experience === "horizon");
+      getThemePack(appliedAppearanceStore.getState().effective.experience).navOrientation === "vertical");
     setPortalRegions({ nav: navTargets, stage: stageElement, context: contextElement, chrome });
     // The refs are stable; only the registered frames change what is published.
   }, []);

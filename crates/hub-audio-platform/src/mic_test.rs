@@ -218,6 +218,9 @@ mod tests {
     fn hearing_plays_the_processed_capture_back_in_order_and_bounded() {
         let (controls, mut bridge) = bridge(plain_tuning(0), true);
         let frame = loud();
+        // The gate fades its first frame in; the frames after it play as captured.
+        assert!(bridge.process_frame(&frame, false));
+        assert!(bridge.try_next_playout().is_some());
         for _ in 0..MAX_LOOPBACK_FRAMES + 3 {
             assert!(bridge.process_frame(&frame, false));
         }
