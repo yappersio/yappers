@@ -143,8 +143,8 @@ pub(crate) struct AppInvalidatedEvent {
 
 pub(crate) fn spawn(app: AppHandle, runtime: &std::sync::Arc<crate::account_host::AccountRuntime>) {
     let state = std::sync::Arc::clone(runtime.state());
-    crate::state::spawn_status_forwarder(app.clone());
-    crate::state::spawn_typing_forwarder(app.clone());
+    crate::state::spawn_status_forwarder(app.clone(), runtime);
+    crate::state::spawn_typing_forwarder(app.clone(), runtime);
     crate::state::spawn_sync_status_forwarder(app.clone(), runtime);
     spawn_device_revocations(app.clone(), runtime);
     let mut invalidations = state.subscribe_state_invalidations();

@@ -3,7 +3,7 @@ use super::{DesktopState, DesktopStateError, encode_id, parse_account_id};
 use hub_app::{DmTypingEvent, DmTypingSendOutcome};
 use serde::Serialize;
 use std::sync::atomic::Ordering;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 use tokio::sync::broadcast;
 const EVENT: &str = "dm-typing-changed";
 #[derive(Clone, Debug, Serialize)]
@@ -83,16 +83,18 @@ impl DesktopState {
         })
     }
 }
-pub(crate) fn spawn_typing_forwarder(app: AppHandle) {
-    crate::crash_capture::spawn_logged(async move {
-        let state = crate::account_host::required(app.app_handle());
+pub(crate) fn spawn_typing_forwarder(
+    app: AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) {
+    let state = std::sync::Arc::clone(runtime.state());
+    runtime.spawn("dm-typing", async move {
         let mut lifecycle = state.network.lock().await.subscribe_dm_history_lifecycle();
         let mut generations = state.network_generation.subscribe();
         let mut receiver = None::<broadcast::Receiver<DmTypingEvent>>;
         let mut binding = None;
         loop {
             {
-                let state = crate::account_host::required(app.app_handle());
                 // `network` first and on its own (code review P5 #3).
                 let running = state
                     .network
@@ -113,11 +115,12 @@ pub(crate) fn spawn_typing_forwarder(app: AppHandle) {
                 };
                 let next = (account, session, generation, epoch);
                 if binding != Some(next) {
-                    receiver = if let (Some(a), Some(_)) = (account, epoch) {
-                        state.app.subscribe_dm_typing(a).ok()
-                    } else {
-                        None
-                    };
+                    receiver =
+                        if let (Some(a), Some(_)) = (account, epoch) {
+                            state.app.subscribe_dm_typing(a).ok()
+                        } else {
+                            None
+                        };
                     binding = Some(next);
                     let response = DmTypingChangedResponse {
                         account_id: account.map(|a| encode_id(a.as_bytes())),
@@ -154,7 +157,6 @@ pub(crate) fn spawn_typing_forwarder(app: AppHandle) {
                     binding = None;
                 }
                 Change::Notice(notice) => {
-                    let state = crate::account_host::required(app.app_handle());
                     let _operation = state.operations.write().await;
                     let Some((account, session, generation, epoch)) = binding else {
                         continue;
