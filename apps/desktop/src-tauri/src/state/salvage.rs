@@ -513,12 +513,6 @@ fn adoption_restores(journal: &SalvageJournal) -> bool {
     journal.created_account
 }
 
-/// The scan's repaired database copy is the import's source; a resume also reads the copies its
-/// earlier attempt made. Any finished or failed job's copies go before a fresh import.
-const fn keeps_work_copies(state: SalvageState) -> bool {
-    matches!(state, SalvageState::Importing | SalvageState::Scanned)
-}
-
 /// Whether importing this category recovers the account itself, which reissues the mailbox
 /// tickets; the mailbox category then ends with its note even though the screen hides it.
 const fn recovers_account(category: SalvageCategory) -> bool {
@@ -573,11 +567,9 @@ fn prepare_salvage_import(
         return Err(SalvageCommandError::new("salvage_category_invalid"));
     }
     let selected = with_mailbox_note(selected, journal.created_account);
-    // A fresh start after a finished or failed job never reuses its copies; a scan's repaired
-    // database copy and a resume's copies are the import's source and stay.
-    if !keeps_work_copies(journal.state) {
-        cleanup_work(&directory.join(WORK_DIR));
-    }
+    // Every import starts from the old folder; `SalvageReader::database_copy` repairs its own
+    // copy, so a retry after a failed, cancelled or killed attempt never reads raw bytes.
+    cleanup_work(&directory.join(WORK_DIR));
     for name in &selected {
         journal.failed.remove(name);
     }
@@ -1039,6 +1031,19 @@ async fn import_keys(
     Ok((SalvageCategoryDone::imported(), true))
 }
 
+/// A restore begins with the identity installed but the account still `Restoring`, while the
+/// restore service owns the store. An adoption is safe only after the desktop hands the account
+/// off as Ready, whether this run performed the keys step or a resume finds them already there.
+async fn wait_for_restore_handoff(state: &DesktopState) -> Result<(), &'static str> {
+    if !matches!(
+        *state.account.lock_unpoisoned(),
+        StartupAccount::Restoring(_)
+    ) {
+        return Ok(());
+    }
+    wait_for_ready_account(state).await
+}
+
 /// A restored identity exists before the desktop hands the account off as Ready, while the restore
 /// service still owns the store. The account body is imported only after that handoff: a view
 /// rebuild during the restore loses to the restore's own writes.
@@ -1063,6 +1068,7 @@ async fn import_account(
     password: Option<&str>,
     journal: &SalvageJournal,
 ) -> Result<SalvageCategoryDone, &'static str> {
+    wait_for_restore_handoff(state).await?;
     let root = if keys.root_needs_password() {
         let password = password.ok_or("salvage_password_required")?;
         keys.unlock_root_password(
@@ -1120,6 +1126,7 @@ async fn import_dm(
     password: Option<&str>,
     work: &Path,
 ) -> Result<SalvageCategoryDone, &'static str> {
+    wait_for_restore_handoff(state).await?;
     let Some(database) = database else {
         return Ok(SalvageCategoryDone::noted(
             SalvageNoteCode::DatabaseUnreadable,
@@ -1991,21 +1998,6 @@ mod tests {
     }
 
     #[test]
-    fn only_an_unfinished_job_keeps_its_work_copies() {
-        assert!(keeps_work_copies(SalvageState::Scanned));
-        assert!(keeps_work_copies(SalvageState::Importing));
-        for finished in [
-            SalvageState::Available,
-            SalvageState::Completed,
-            SalvageState::Skipped,
-            SalvageState::Cancelled,
-            SalvageState::Failed,
-        ] {
-            assert!(!keeps_work_copies(finished), "{finished:?}");
-        }
-    }
-
-    #[test]
     fn an_account_recovery_selection_ends_with_the_mailbox_note() {
         assert_eq!(
             with_mailbox_note(vec!["keys".to_owned(), "friends".to_owned()], false),
@@ -2218,6 +2210,43 @@ mod tests {
         assert_eq!(result, Ok(()));
         let journal = load_journal(directory.path()).expect("journal");
         assert_eq!(journal.state, SalvageState::Cancelled);
+    }
+
+    /// S4: a resume finds the identity already installed and skips the keys step. The adoption
+    /// itself must still wait for the restore handoff, never writing while the account is
+    /// `Restoring`; a wait only in `import_keys` left that resume path open.
+    #[tokio::test(start_paused = true)]
+    async fn a_resumed_adoption_waits_for_the_restore_handoff() {
+        let _serialized = cancel_test_lock().await;
+        let _cancel = CancelFlagReset;
+        SALVAGE_CANCEL.store(false, Ordering::Release);
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let (source, keys) = old_account_vault();
+        let account = keys.account_id().expect("the old vault names its account");
+        *state.account.lock_unpoisoned() = StartupAccount::Restoring(account);
+        write_import_journal(directory.path(), source.path(), &keys);
+        let journal = load_journal(directory.path()).expect("journal");
+        let began = tokio::time::Instant::now();
+
+        let error = import_account(
+            &state,
+            source.path(),
+            &directory.path().join("work"),
+            &keys,
+            Some(IMPORT_TEST_PASSWORD),
+            &journal,
+        )
+        .await
+        .expect_err("the restore never handed the account off");
+
+        assert_eq!(error, "salvage_restore_timeout");
+        let waited = began.elapsed();
+        assert!(
+            waited >= std::time::Duration::from_secs(120)
+                && waited < std::time::Duration::from_secs(121),
+            "the resumed adoption waited {waited:?}, not the restore's 120 s bound"
+        );
     }
 
     #[tokio::test]
