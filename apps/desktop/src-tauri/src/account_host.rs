@@ -895,7 +895,11 @@ impl AccountHost {
             (listed, unlisted)
         };
         let mut handles = Vec::new();
-        for directory in listed.into_iter().chain(unlisted) {
+        for directory in listed
+            .into_iter()
+            .chain(unlisted)
+            .chain(self.root_moved_aside_dirs())
+        {
             handles.push(tauri::async_runtime::spawn(async move {
                 hub_app::wipe_closed_data_dir(&directory).await
             }));
@@ -989,7 +993,11 @@ impl AccountHost {
             });
             (listed, unlisted)
         };
-        for directory in listed.into_iter().chain(unlisted) {
+        for directory in listed
+            .into_iter()
+            .chain(unlisted)
+            .chain(self.root_moved_aside_dirs())
+        {
             if let Err(error) = hub_app::wipe_closed_data_dir(&directory).await {
                 tracing::warn!(%error, directory = %directory.display(), "a whole-device wipe will finish at the next start");
             }
@@ -997,6 +1005,46 @@ impl AccountHost {
         self.delete_registry_files();
         self.clear_whole_device_wipe();
         self.reopen_root(now_ms)
+    }
+
+    /// The folders a root-scope Start fresh moved aside beside the accounts root. They hold a
+    /// complete old account, so a whole-device wipe destroys their keys and data too.
+    fn root_moved_aside_dirs(&self) -> Vec<PathBuf> {
+        let (Some(parent), Some(name)) = (self.root.parent(), self.root.file_name()) else {
+            return Vec::new();
+        };
+        let entries = match std::fs::read_dir(parent) {
+            Ok(entries) => entries,
+            Err(error) => {
+                tracing::warn!(%error, "the folders beside the accounts root could not be read");
+                return Vec::new();
+            }
+        };
+        let mut dirs = Vec::new();
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    tracing::warn!(%error, "a folder beside the accounts root could not be read");
+                    continue;
+                }
+            };
+            if !hub_app::is_moved_aside_name(name, &entry.file_name()) {
+                continue;
+            }
+            let path = parent.join(entry.file_name());
+            match entry.file_type() {
+                Ok(file_type) if file_type.is_dir() => dirs.push(path),
+                Ok(_) => tracing::warn!(
+                    path = %path.display(),
+                    "a moved-aside name beside the accounts root is no directory"
+                ),
+                Err(error) => {
+                    tracing::warn!(%error, path = %path.display(), "a moved-aside folder could not be read")
+                }
+            }
+        }
+        dirs
     }
 
     /// Records an account's push choice and rewrites the native route list.
@@ -2481,6 +2529,22 @@ mod tests {
                 .join(crate::account_slots::ACCOUNTS_FILE)
                 .exists()
         );
+    }
+
+    /// Finding 3: a root-scope Start fresh leaves a full old account beside the root; the
+    /// whole-device wipe destroys it with the slots.
+    #[test]
+    fn a_whole_device_wipe_takes_the_roots_moved_aside_folder() {
+        let outer = tempfile::tempdir().unwrap();
+        let root = outer.path().join("store");
+        let host = AccountHost::open(&root, 0);
+        let a = slot(&host, 0);
+        host.set_active_for_test(&a, 0);
+        let moved = outer.path().join("store.moved-20261006-141320");
+        std::fs::create_dir(&moved).unwrap();
+        std::fs::write(moved.join("kept"), b"old account").unwrap();
+        tauri::async_runtime::block_on(host.wipe_whole_device_slots(&a)).unwrap();
+        assert!(!moved.exists());
     }
 
     /// Finding 1: a kill after the active slot's wipe marker and before the slow shutdown
