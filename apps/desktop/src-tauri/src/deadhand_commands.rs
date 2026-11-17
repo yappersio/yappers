@@ -82,17 +82,26 @@ pub async fn deadhand_panic(
     state: Active,
 ) -> Result<(), CommandError> {
     state.deadhand_confirm_panic(password).await?;
-    wipe_and_restart(&app, &state).await
+    wipe_and_restart(&app, &state, WipeScope::WholeDevice).await
 }
 
-/// Wipes this device and restarts the app (see the module doc): it answers
-/// only a refusal, when nothing was destroyed (the wipe's marker could not
-/// be written) or another wipe runs already. The window hides before anything
-/// else.
-pub(crate) async fn wipe_and_restart<T>(
+/// Which directories a wipe takes: the whole device (panic and duress) or only
+/// the account whose inactivity timer fired.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WipeScope {
+    WholeDevice,
+    ActiveSlot,
+}
+
+/// Wipes the scope and restarts, or for an inactivity wipe swaps to the next
+/// account. It answers only a refusal, when nothing was destroyed (the wipe's
+/// marker could not be written) or another wipe runs already. The window hides
+/// before anything else.
+pub(crate) async fn wipe_and_restart(
     app: &AppHandle,
     state: &DesktopState,
-) -> Result<T, CommandError> {
+    scope: WipeScope,
+) -> Result<(), CommandError> {
     #[cfg(target_os = "ios")]
     let biometric_alias = crate::ios_biometric::alias(state).ok();
     let window = app.get_webview_window(MAIN_WINDOW_LABEL);
@@ -102,6 +111,9 @@ pub(crate) async fn wipe_and_restart<T>(
     if let Some(window) = &window {
         let _ = window.hide();
     }
+    let active_slot = app
+        .try_state::<crate::account_host::AccountHost>()
+        .and_then(|host| host.current_slot());
     if let Err(error) = state.deadhand_wipe().await {
         restore_wipe_window(was_visible, state.deadhand_wiping(), || {
             if let Some(window) = &window {
@@ -115,12 +127,55 @@ pub(crate) async fn wipe_and_restart<T>(
         let _ = window.clear_all_browsing_data();
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    crate::received_file_safety::wipe_mobile_caches(app);
+    let keep_push = match scope {
+        WipeScope::WholeDevice => false,
+        WipeScope::ActiveSlot => active_slot.as_ref().is_some_and(|slot| {
+            app.try_state::<crate::account_host::AccountHost>()
+                .is_some_and(|host| host.another_slot_has_push(slot))
+        }),
+    };
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    disable_native_push(app).await;
+    crate::received_file_safety::wipe_mobile_caches(app);
+    // The native "push is on" flag and the device token go only when no slot
+    // still has push on.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    if !keep_push {
+        disable_native_push(app).await;
+    }
     #[cfg(target_os = "ios")]
     if let Some(alias) = biometric_alias {
         crate::ios_biometric::delete(alias);
+    }
+    if scope == WipeScope::ActiveSlot
+        && let Some(active) = active_slot.as_ref()
+        && let Some(next) = app
+            .try_state::<crate::account_host::AccountHost>()
+            .and_then(|host| host.next_slot_after(active))
+    {
+        let active = active.clone();
+        // Swap on a task of its own: the old runtime's timer task (this one) is
+        // aborted by the swap, and the removal must outlive it.
+        let app = app.clone();
+        let swap = tauri::async_runtime::spawn(async move {
+            let host = app.state::<crate::account_host::AccountHost>();
+            if let Err(error) = host.swap_to(&app, next, true).await {
+                tracing::warn!(
+                    ?error,
+                    "the swap after an inactivity wipe failed; restarting"
+                );
+                crate::restart_app(&app).await;
+                return;
+            }
+            let _ = host.remove_inactive_slot(&active).await;
+        });
+        let _ = swap.await;
+        return Ok(());
+    }
+    if scope == WipeScope::WholeDevice
+        && let Some(active) = active_slot.as_ref()
+        && let Some(host) = app.try_state::<crate::account_host::AccountHost>()
+    {
+        let _ = host.wipe_whole_device_slots(active).await;
     }
     crate::restart_app(app).await;
     std::future::pending().await
@@ -188,7 +243,7 @@ pub(crate) fn install(
             if inactivity_timer_step(
                 &state,
                 state.deadhand_tick_now(),
-                wipe_and_restart::<()>(&app, &state),
+                wipe_and_restart(&app, &state, WipeScope::ActiveSlot),
             )
             .await
             {

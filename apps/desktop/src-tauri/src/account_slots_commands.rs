@@ -139,6 +139,27 @@ pub async fn accounts_rename(
     accounts_list(app).await
 }
 
+/// Removes a slot. An inactive ready account is refused; the active one is
+/// swapped away from first. Answers the new list, or nothing when the removed
+/// slot was active (the page reloads).
+#[tauri::command]
+pub async fn accounts_remove(
+    slot: String,
+    force: Option<bool>,
+    app: AppHandle,
+) -> Result<Option<AccountSlotsResponse>, CommandError> {
+    let slot = parse_slot(&slot)?;
+    let removed_active = app
+        .state::<AccountHost>()
+        .remove_account(&app, slot, force.unwrap_or(false))
+        .await?;
+    if removed_active {
+        Ok(None)
+    } else {
+        accounts_list(app).await.map(Some)
+    }
+}
+
 /// The cached switcher avatar as raw bytes; empty when the slot has none.
 #[tauri::command]
 pub async fn accounts_avatar(

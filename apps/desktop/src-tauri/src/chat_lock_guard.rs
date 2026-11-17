@@ -680,6 +680,7 @@ pub(crate) const FREE: &[&str] = &[
     "accounts_avatar",
     "accounts_bind_ui",
     "accounts_list",
+    "accounts_remove",
     "accounts_rename",
     "accounts_switch",
     "acknowledge_startup_store_notice",

@@ -726,6 +726,233 @@ impl AccountHost {
             .map(|_| ())
     }
 
+    /// Removes one slot. An inactive ready account is refused; an active one
+    /// swaps to the newest other slot (or a new empty one) first, then drops
+    /// its registry entry and wipes its closed directory. Answers whether the
+    /// removed slot was active.
+    pub(crate) async fn remove_account(
+        &self,
+        app: &AppHandle,
+        target: SlotId,
+        force: bool,
+    ) -> Result<bool, CommandError> {
+        let _swap = self.swap.lock().await;
+        self.remove_account_locked(&target, force, &AppPlatform(app))
+            .await
+    }
+
+    async fn remove_account_locked(
+        &self,
+        target: &SlotId,
+        force: bool,
+        platform: &dyn SwapPlatform,
+    ) -> Result<bool, CommandError> {
+        let entry = {
+            let slots = self.slots.lock_unpoisoned();
+            slots
+                .as_ref()
+                .and_then(|slots| slots.entry(target).cloned())
+        }
+        .ok_or_else(|| CommandError::from_code("account_slot_unknown"))?;
+        let active = self.current_slot();
+        let is_active = active.as_ref() == Some(target);
+        let ready = entry.account_id.is_some() && entry.last_failure.is_none();
+        if !is_active && ready {
+            return Err(CommandError::from_code("account_remove_inactive"));
+        }
+        if is_active && ready {
+            let state = self
+                .current()
+                .ok_or_else(|| CommandError::from_code("account_switching"))?;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            if !self.unregister_push(&state, deadline).await && !force {
+                return Err(CommandError::from_code("account_remove_unregister_failed"));
+            }
+        }
+        if is_active {
+            let now = hub_core::time::unix_now_ms_saturating();
+            let next = self.next_removal_target(target, now)?;
+            let report = self.swap_locked(next, true, platform).await?;
+            if !report.drained && !report.restarted {
+                return Err(CommandError::from_code("account_switch_drain_timeout"));
+            }
+        }
+        self.remove_inactive_slot(target).await?;
+        Ok(is_active)
+    }
+
+    /// The newest other slot by last use, when one exists.
+    pub(crate) fn next_slot_after(&self, removed: &SlotId) -> Option<SlotId> {
+        let next = self
+            .slots
+            .lock_unpoisoned()
+            .as_ref()?
+            .accounts()
+            .iter()
+            .filter(|entry| entry.slot != removed.as_str())
+            .max_by_key(|entry| entry.last_active_at_ms)
+            .map(|entry| entry.slot.clone())?;
+        SlotId::parse(&next).ok()
+    }
+
+    /// The newest other slot by last use, else a new empty slot.
+    fn next_removal_target(&self, removed: &SlotId, now_ms: u64) -> Result<SlotId, CommandError> {
+        let next = {
+            let slots = self.slots.lock_unpoisoned();
+            let slots = slots
+                .as_ref()
+                .ok_or_else(|| CommandError::from_code("accounts_registry_write_failed"))?;
+            slots
+                .accounts()
+                .iter()
+                .filter(|entry| entry.slot != removed.as_str())
+                .max_by_key(|entry| entry.last_active_at_ms)
+                .map(|entry| entry.slot.clone())
+        };
+        if let Some(next) = next {
+            return SlotId::parse(&next)
+                .map_err(|error| CommandError::from_code(slot_error_code(&error)));
+        }
+        let mut slots = self.slots.lock_unpoisoned();
+        let slots = slots
+            .as_mut()
+            .ok_or_else(|| CommandError::from_code("accounts_registry_write_failed"))?;
+        let created = slots
+            .create_slot(now_ms)
+            .map_err(|error| CommandError::from_code(slot_error_code(&error)))?;
+        SlotId::parse(&created.slot)
+            .map_err(|error| CommandError::from_code(slot_error_code(&error)))
+    }
+
+    /// Drops a non-active slot's registry entry, then wipes its closed directory.
+    /// A wipe cut short is finished by the next start's unlisted sweep.
+    pub(crate) async fn remove_inactive_slot(&self, slot: &SlotId) -> Result<(), CommandError> {
+        let directory = self
+            .slot_dir(slot)
+            .ok_or_else(|| CommandError::from_code("account_slot_unknown"))?;
+        {
+            let mut slots = self.slots.lock_unpoisoned();
+            let slots = slots
+                .as_mut()
+                .ok_or_else(|| CommandError::from_code("accounts_registry_write_failed"))?;
+            slots
+                .remove_inactive(slot)
+                .map_err(|error| CommandError::from_code(slot_error_code(&error)))?;
+            slots
+                .write_push_routes()
+                .map_err(|error| CommandError::from_code(slot_error_code(&error)))?;
+        }
+        if let Err(error) = hub_app::wipe_closed_data_dir(&directory).await {
+            tracing::warn!(slot = %slot.as_str(), %error, "the removed slot's wipe will finish at the next start");
+        }
+        Ok(())
+    }
+
+    /// The whole-device wipe after the active slot's keys are gone: every other
+    /// listed slot and every unlisted directory, concurrently, then the
+    /// registry and route files. The active directory carries its wipe marker
+    /// and is finished by the next start's sweep.
+    pub(crate) async fn wipe_whole_device_slots(
+        &self,
+        active: &SlotId,
+    ) -> Result<(), CommandError> {
+        let (listed, unlisted) = {
+            let slots = self.slots.lock_unpoisoned();
+            let slots = slots
+                .as_ref()
+                .ok_or_else(|| CommandError::from_code("accounts_registry_write_failed"))?;
+            let listed = slots
+                .accounts()
+                .iter()
+                .filter(|entry| entry.slot != active.as_str())
+                .filter_map(|entry| SlotId::parse(&entry.slot).ok())
+                .map(|slot| slots.slot_dir(&slot))
+                .collect::<Vec<_>>();
+            let unlisted = slots
+                .unlisted_slot_dirs()
+                .map_err(|error| CommandError::from_code(slot_error_code(&error)))?;
+            (listed, unlisted)
+        };
+        let mut handles = Vec::new();
+        for directory in listed.into_iter().chain(unlisted) {
+            handles.push(tauri::async_runtime::spawn(async move {
+                hub_app::wipe_closed_data_dir(&directory).await
+            }));
+        }
+        for handle in handles {
+            match handle.await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "a whole-device wipe will finish at the next start")
+                }
+                Err(error) => tracing::warn!(%error, "a whole-device wipe task did not finish"),
+            }
+        }
+        self.delete_registry_files();
+        Ok(())
+    }
+
+    /// Deletes `accounts.json` and `push-routes.json`: the next start rebuilds
+    /// a new registry from the directories that survived.
+    pub(crate) fn delete_registry_files(&self) {
+        for name in [
+            crate::account_slots::ACCOUNTS_FILE,
+            crate::account_slots::PUSH_ROUTES_FILE,
+        ] {
+            let path = self.root.join(name);
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    tracing::warn!(%error, path = %path.display(), "a wipe could not delete a registry file")
+                }
+            }
+        }
+        *self.slots.lock_unpoisoned() = None;
+    }
+
+    /// Whether any other slot still has push on.
+    #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+    pub(crate) fn another_slot_has_push(&self, active: &SlotId) -> bool {
+        self.slots.lock_unpoisoned().as_ref().is_some_and(|slots| {
+            slots
+                .accounts()
+                .iter()
+                .any(|entry| entry.slot != active.as_str() && entry.push_enabled)
+        })
+    }
+
+    async fn unregister_push(&self, state: &DesktopState, deadline: tokio::time::Instant) -> bool {
+        let Ok(registration) = state.push_registration() else {
+            return true;
+        };
+        if !registration.snapshot().enabled {
+            return true;
+        }
+        if registration.set_choice(false).is_err() {
+            return false;
+        }
+        loop {
+            if registration.snapshot().state == hub_app::push_registration::PushState::Off {
+                return true;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn remove_account_for_test(
+        &self,
+        target: SlotId,
+        force: bool,
+        platform: &dyn SwapPlatform,
+    ) -> Result<bool, CommandError> {
+        self.remove_account_locked(&target, force, platform).await
+    }
+
     /// Swaps the open account to `target` under the one swap lock.
     pub(crate) async fn swap_to(
         &self,
@@ -780,6 +1007,16 @@ impl AccountHost {
         platform: &dyn SwapPlatform,
     ) -> Result<SwapReport, CommandError> {
         let _swap = self.swap.lock().await;
+        self.swap_locked(target, force, platform).await
+    }
+
+    /// The swap body; the caller holds the swap lock.
+    async fn swap_locked(
+        &self,
+        target: SlotId,
+        force: bool,
+        platform: &dyn SwapPlatform,
+    ) -> Result<SwapReport, CommandError> {
         // 1. Refuse or confirm.
         let runtime = self
             .current_runtime()
@@ -1817,6 +2054,203 @@ mod tests {
         assert_eq!(host.entries().unwrap()[0].slot, a.as_str());
     }
 
+    /// P10: a whole-device wipe takes every other slot and leaves a new
+    /// registry; the next start finishes the active slot's marker and creates
+    /// one fresh slot.
+    #[test]
+    fn a_whole_device_wipe_takes_every_slot_and_leaves_a_new_registry() {
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::open(root.path(), 0);
+        let a = slot(&host, 0);
+        let b = host.create_slot_for_test(0);
+        let c = host.create_slot_for_test(0);
+        host.set_active_for_test(&a, 0);
+        let a_dir = host.slot_dir(&a).unwrap();
+        let b_dir = host.slot_dir(&b).unwrap();
+        let c_dir = host.slot_dir(&c).unwrap();
+        std::fs::write(a_dir.join("deadhand.wipe"), b"HUBWIPE1").unwrap();
+        std::fs::write(b_dir.join("kept-b"), b"b").unwrap();
+        std::fs::write(c_dir.join("kept-c"), b"c").unwrap();
+        tauri::async_runtime::block_on(host.wipe_whole_device_slots(&a)).unwrap();
+        assert!(!b_dir.exists());
+        assert!(!c_dir.exists());
+        assert!(!root.path().join("accounts.json").exists());
+        drop(host);
+
+        let fresh = AccountHost::open(root.path(), 0);
+        fresh.use_sync_open();
+        let opened = tauri::async_runtime::block_on(fresh.prepare_startup_for_test(0)).unwrap();
+        assert!(!a_dir.exists());
+        assert!(!b_dir.exists());
+        assert!(!c_dir.exists());
+        assert_eq!(fresh.entries().unwrap().len(), 1);
+        assert_eq!(fresh.entries().unwrap()[0].slot, opened.as_str());
+        assert!(root.path().join("accounts.json").is_file());
+    }
+
+    /// The inactivity timer takes only its own slot; the other accounts open.
+    #[test]
+    fn an_inactivity_wipe_takes_only_the_due_slot_and_the_others_open() {
+        let (_root, host, a, b) = two_slots();
+        let c = host.create_slot_for_test(0);
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let platform = TestPlatform::new(log);
+        swap(&host, &b, &platform);
+        tauri::async_runtime::block_on(host.remove_inactive_slot(&a)).unwrap();
+        assert!(!host.slot_dir(&a).unwrap().exists());
+        assert!(host.slot_dir(&b).unwrap().exists());
+        assert!(host.slot_dir(&c).unwrap().exists());
+        assert_eq!(host.current_slot().unwrap(), b);
+        assert!(host.entry_for_test(&a).is_none());
+    }
+
+    /// P9: an active setup slot swaps to the newest other slot, then wipes.
+    #[test]
+    fn removing_an_active_setup_slot_swaps_to_another_slot_and_wipes_it() {
+        let (_root, host, a, b) = two_slots();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let platform = TestPlatform::new(log);
+        let was_active = tauri::async_runtime::block_on(host.remove_account_for_test(
+            a.clone(),
+            false,
+            &platform,
+        ))
+        .unwrap();
+        assert!(was_active);
+        assert_eq!(host.current_slot().unwrap(), b);
+        assert!(!host.slot_dir(&a).unwrap().exists());
+        assert!(host.entry_for_test(&a).is_none());
+        assert_eq!(host.entries().unwrap().len(), 1);
+    }
+
+    /// P9: removing the only slot creates a new empty one first.
+    #[test]
+    fn removing_the_only_active_setup_slot_creates_and_opens_a_new_one() {
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::open(root.path(), 0);
+        host.use_sync_open();
+        let a = slot(&host, 0);
+        host.install(
+            a.clone(),
+            DesktopState::open(Some(host.slot_dir(&a).unwrap().as_path())).unwrap(),
+        );
+        host.bind_ui();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let platform = TestPlatform::new(log);
+        assert!(
+            tauri::async_runtime::block_on(host.remove_account_for_test(
+                a.clone(),
+                false,
+                &platform
+            ))
+            .unwrap()
+        );
+        assert!(host.entry_for_test(&a).is_none());
+        assert!(!host.slot_dir(&a).unwrap().exists());
+        let current = host.current_slot().unwrap();
+        assert_ne!(current, a);
+        assert_eq!(host.entries().unwrap().len(), 1);
+    }
+
+    /// P9: an inactive ready account is refused.
+    #[test]
+    fn removing_an_inactive_ready_slot_is_refused() {
+        let (_root, host, _a, b) = two_slots();
+        host.record_for_test(&b, Some(&"22".repeat(32)), Some("Bea"), None);
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let platform = TestPlatform::new(log);
+        let error = tauri::async_runtime::block_on(host.remove_account_for_test(
+            b.clone(),
+            false,
+            &platform,
+        ))
+        .unwrap_err();
+        assert_eq!(error.code(), "account_remove_inactive");
+        assert!(host.slot_dir(&b).unwrap().exists());
+        assert!(host.entry_for_test(&b).is_some());
+    }
+
+    /// P9: an inactive setup slot is dropped and wiped at once.
+    #[test]
+    fn removing_an_inactive_setup_slot_drops_it_and_wipes_it() {
+        let (_root, host, _a, b) = two_slots();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let platform = TestPlatform::new(log);
+        assert!(
+            !tauri::async_runtime::block_on(host.remove_account_for_test(
+                b.clone(),
+                false,
+                &platform
+            ))
+            .unwrap()
+        );
+        assert!(!host.slot_dir(&b).unwrap().exists());
+        assert!(host.entry_for_test(&b).is_none());
+    }
+
+    /// P9: a kill between the registry write and the wipe finishes at the next start.
+    #[test]
+    fn a_removal_cut_short_after_the_registry_write_is_finished_at_the_next_start() {
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::open(root.path(), 0);
+        let a = slot(&host, 0);
+        let b = host.create_slot_for_test(0);
+        host.set_active_for_test(&a, 0);
+        std::fs::write(host.slot_dir(&b).unwrap().join("kept"), b"b").unwrap();
+        {
+            let mut slots = host.slots.lock_unpoisoned();
+            slots.as_mut().unwrap().remove_inactive(&b).unwrap();
+        }
+        drop(host);
+        let fresh = AccountHost::open(root.path(), 0);
+        let opened = tauri::async_runtime::block_on(fresh.prepare_startup_for_test(0)).unwrap();
+        assert_eq!(opened, a);
+        assert!(!fresh.slot_dir(&b).unwrap().exists());
+        assert!(fresh.entry_for_test(&b).is_none());
+    }
+
+    /// P9: a store that is still open makes the closed wipe refuse and destroy nothing.
+    #[test]
+    fn a_store_still_open_is_refused_by_the_closed_wipe() {
+        let (_root, host, _a, b) = two_slots();
+        let directory = host.slot_dir(&b).unwrap();
+        std::fs::write(directory.join("keep"), b"keep").unwrap();
+        let held = DesktopState::open(Some(directory.as_path())).unwrap();
+        let error = tauri::async_runtime::block_on(hub_app::wipe_closed_data_dir(&directory))
+            .expect_err("a store holding the slot refuses the wipe");
+        let _ = error;
+        assert!(directory.join("keep").is_file());
+        drop(held);
+        tauri::async_runtime::block_on(hub_app::wipe_closed_data_dir(&directory)).unwrap();
+        assert!(!directory.exists());
+    }
+
+    /// P9: removing an active ready account turns its push off first, then swaps
+    /// away and wipes its directory.
+    #[test]
+    fn removing_an_active_ready_account_turns_push_off_and_wipes_it() {
+        let (_root, host, a, b) = two_slots();
+        tauri::async_runtime::block_on(async {
+            let state = host.current().unwrap();
+            state
+                .create_account_with_password(None)
+                .await
+                .expect("the test account is created");
+        });
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let platform = TestPlatform::new(log);
+        assert!(
+            tauri::async_runtime::block_on(host.remove_account_for_test(
+                a.clone(),
+                false,
+                &platform
+            ))
+            .unwrap()
+        );
+        assert_eq!(host.current_slot().unwrap(), b);
+        assert!(!host.slot_dir(&a).unwrap().exists());
+    }
+
     #[test]
     fn a_duplicate_account_sets_the_code_and_offers_no_fresh_start() {
         let (_root, host, a, b) = two_slots();
@@ -1938,7 +2372,7 @@ mod tests {
     /// Every account task starts through `AccountRuntime::spawn`; only app-level tasks are direct.
     #[test]
     fn account_tasks_start_through_the_runtime() {
-        const ALLOWED: [(&str, &str); 10] = [
+        const ALLOWED: [(&str, &str); 11] = [
             ("account_host.rs", "the runtime itself"),
             ("window_lifecycle.rs", "the opener task is app-level"),
             ("android_audio.rs", "a mobile audio bridge"),
@@ -1954,6 +2388,10 @@ mod tests {
             (
                 "account_slots_commands.rs",
                 "the command waits on the swap mutex",
+            ),
+            (
+                "deadhand_commands.rs",
+                "the inactivity swap must outlive the timer task it aborts",
             ),
         ];
         let needle = ["async_runtime::", "spawn("].concat();

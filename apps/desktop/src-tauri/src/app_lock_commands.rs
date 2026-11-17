@@ -101,7 +101,15 @@ pub async fn app_unlock(
             }
             Ok(status)
         }
-        AppUnlock::Duress => wipe_and_restart(&app, &state).await,
+        AppUnlock::Duress => {
+            wipe_and_restart(
+                &app,
+                &state,
+                crate::deadhand_commands::WipeScope::WholeDevice,
+            )
+            .await?;
+            unreachable!("a whole-device wipe restarts the app")
+        }
     }
 }
 

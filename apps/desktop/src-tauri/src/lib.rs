@@ -514,6 +514,7 @@ pub fn run() {
             account_slots_commands::accounts_list,
             account_slots_commands::accounts_add,
             account_slots_commands::accounts_switch,
+            account_slots_commands::accounts_remove,
             account_slots_commands::accounts_rename,
             account_slots_commands::accounts_avatar,
             startup_recovery::retry_startup_open,

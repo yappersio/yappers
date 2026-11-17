@@ -173,6 +173,7 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
 pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "abandon_account_restore",
     "accept_contact",
+    "accounts_remove",
     "accounts_rename",
     "add_dropped_dm_attachments",
     "add_dropped_space_attachments",
