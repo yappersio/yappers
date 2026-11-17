@@ -594,9 +594,10 @@ impl AccountHost {
                         .map(|slot| (slot.clone(), slots.slot_dir(&slot)))
                 })
                 .collect::<Vec<_>>();
-            let unlisted = slots
-                .unlisted_slot_dirs()
-                .map_err(|_| DesktopStartupFailure::StoreIo)?;
+            let unlisted = slots.unlisted_slot_dirs().unwrap_or_else(|error| {
+                tracing::warn!(%error, "the unlisted slots could not be read; the start sweep goes on");
+                Vec::new()
+            });
             (listed, unlisted)
         };
         let mut wiped = Vec::new();
@@ -887,9 +888,10 @@ impl AccountHost {
                 .filter_map(|entry| SlotId::parse(&entry.slot).ok())
                 .map(|slot| slots.slot_dir(&slot))
                 .collect::<Vec<_>>();
-            let unlisted = slots
-                .unlisted_slot_dirs()
-                .map_err(|error| CommandError::from_code(slot_error_code(&error)))?;
+            let unlisted = slots.unlisted_slot_dirs().unwrap_or_else(|error| {
+                tracing::warn!(%error, "the unlisted slots could not be read; the wipe goes on");
+                Vec::new()
+            });
             (listed, unlisted)
         };
         let mut handles = Vec::new();
@@ -981,9 +983,10 @@ impl AccountHost {
                 .filter_map(|entry| SlotId::parse(&entry.slot).ok())
                 .map(|slot| slots.slot_dir(&slot))
                 .collect::<Vec<_>>();
-            let unlisted = slots
-                .unlisted_slot_dirs()
-                .map_err(|_| DesktopStartupFailure::StoreIo)?;
+            let unlisted = slots.unlisted_slot_dirs().unwrap_or_else(|error| {
+                tracing::warn!(%error, "the unlisted slots could not be read; the wipe goes on");
+                Vec::new()
+            });
             (listed, unlisted)
         };
         for directory in listed.into_iter().chain(unlisted) {
@@ -2458,6 +2461,26 @@ mod tests {
         assert_eq!(fresh.entries().unwrap().len(), 1);
         assert_eq!(fresh.entries().unwrap()[0].slot, opened.as_str());
         assert!(root.path().join("accounts.json").is_file());
+    }
+
+    /// Finding 2: a slot listing that cannot be read must not abort the whole-device wipe.
+    #[test]
+    fn a_whole_device_wipe_goes_on_when_the_slot_list_cannot_be_read() {
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::open(root.path(), 0);
+        let a = slot(&host, 0);
+        let b = host.create_slot_for_test(0);
+        host.set_active_for_test(&a, 0);
+        std::fs::remove_dir_all(root.path().join(crate::account_slots::ACCOUNTS_DIRECTORY))
+            .unwrap();
+        assert!(host.slot_dir(&b).is_some());
+        tauri::async_runtime::block_on(host.wipe_whole_device_slots(&a)).unwrap();
+        assert!(
+            !root
+                .path()
+                .join(crate::account_slots::ACCOUNTS_FILE)
+                .exists()
+        );
     }
 
     /// Finding 1: a kill after the active slot's wipe marker and before the slow shutdown
