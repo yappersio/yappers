@@ -166,6 +166,7 @@ export async function removeAccount(
         endSwitching();
         return false;
       }
+      beginSwitching(entry.slot, name);
       try {
         const remaining = await accountsRemove(entry.slot, true);
         if (remaining !== null) {
