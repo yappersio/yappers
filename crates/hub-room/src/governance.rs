@@ -275,7 +275,7 @@ mod graph;
 #[cfg(test)]
 pub(crate) use checkpoint::{
     without_coverage_cross_check, without_digest_cross_check, without_frontier_cross_check,
-    without_stub_cross_check,
+    without_stub_cross_check, without_stub_eligibility_cross_check,
 };
 
 /// Test-only: runs `run` with every loss keeping its whole frontier (see
@@ -516,6 +516,14 @@ pub(crate) struct GovernanceMeasurement {
     pub(crate) invite_judgment_nanos: u64,
     pub(crate) cut_refresh_nanos: u64,
     pub(crate) settle_nanos: u64,
+    pub(crate) settle_check_nanos: u64,
+    pub(crate) settle_present_nanos: u64,
+    pub(crate) settle_frontier_nanos: u64,
+    pub(crate) settle_checks: u64,
+    pub(crate) loss_frontier_builds: u64,
+    pub(crate) loss_frontier_visits: u64,
+    pub(crate) loss_frontier_bases: u64,
+    pub(crate) loss_frontier_full_walks: u64,
     pub(crate) trim_nanos: u64,
     pub(crate) checkpoint_reaches_visits: u64,
     pub(crate) digest_replays: u64,
@@ -687,6 +695,14 @@ impl GovernanceEvaluator {
             invite_judgment_nanos: self.graph.invite_judgment_nanos.load(Relaxed),
             cut_refresh_nanos: self.graph.cut_refresh_nanos.load(Relaxed),
             settle_nanos: self.graph.settle_nanos.load(Relaxed),
+            settle_check_nanos: self.graph.settle_check_nanos.load(Relaxed),
+            settle_present_nanos: self.graph.settle_present_nanos.load(Relaxed),
+            settle_frontier_nanos: self.graph.settle_frontier_nanos.load(Relaxed),
+            settle_checks: self.graph.settle_checks.load(Relaxed),
+            loss_frontier_builds: self.graph.loss_frontier_builds.load(Relaxed),
+            loss_frontier_visits: self.graph.loss_frontier_visits.load(Relaxed),
+            loss_frontier_bases: self.graph.loss_frontier_bases.load(Relaxed),
+            loss_frontier_full_walks: self.graph.loss_frontier_full_walks.load(Relaxed),
             trim_nanos: self.graph.trim_nanos.load(Relaxed),
             checkpoint_reaches_visits: self.graph.checkpoint_reaches_visits.load(Relaxed),
             digest_replays: self.graph.digest_replays.load(Relaxed),
@@ -791,6 +807,15 @@ impl GovernanceEvaluator {
     ) -> Option<bool> {
         let node = self.graph.get(operation_id)?;
         Some(self.graph.nodes[node].restored_checkpoint_frontier)
+    }
+
+    /// Whether a record holds its derived past frontier right now, for the
+    /// trim tests.
+    #[cfg(test)]
+    pub(crate) fn checkpoint_frontier_held(&self, operation_id: RoomOperationId) -> bool {
+        self.graph
+            .get(operation_id)
+            .is_some_and(|node| self.graph.nodes[node].checkpoint_frontier.get().is_some())
     }
 
     /// How many non-restored checkpoint frontiers the trim keeps.
@@ -946,6 +971,13 @@ impl GovernanceEvaluator {
             self.compact();
         }
         report
+    }
+
+    /// Test-only: runs the compaction [`Self::remove`] triggers when dead
+    /// slots outnumber half the stored records.
+    #[cfg(test)]
+    pub(crate) fn compact_for_test(&mut self) {
+        self.compact();
     }
 
     /// Drops the slots of removed records, once they outnumber half the

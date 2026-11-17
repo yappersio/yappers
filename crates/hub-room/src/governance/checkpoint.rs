@@ -507,7 +507,7 @@ fn measure_coverage_full(graph: &Graph, node: NodeId, keep: bool) -> Coverage {
         seen,
         stub,
     };
-    if keep && stubs.is_empty() {
+    if keep && graph.stubs.is_empty() && stubs.is_empty() {
         keep_coverage(graph, node, &covered, &tops, &coverage);
     }
     coverage
@@ -780,7 +780,10 @@ fn extend_checkpoint_frontier(
     }
 }
 
-/// Keeps a full walk's covered set as its scope's last coverage.
+/// Keeps a full walk's covered set as its scope's last coverage, unless the
+/// scope's kept coverage already holds more records: a flood's or an old
+/// checkpoint's walk must not cost the next honest checkpoint its shorter
+/// delta.
 fn keep_coverage(
     graph: &Graph,
     node: NodeId,
@@ -789,21 +792,27 @@ fn keep_coverage(
     coverage: &Coverage,
 ) {
     let scope = graph.nodes[node].body().scope.channel_id;
-    graph
+    let mut kept = graph
         .kept_coverage
         .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .insert(
-            scope,
-            KeptCoverage {
-                checkpoint: graph.nodes[node].id(),
-                covered: NodeBits::of(covered),
-                tops: tops.clone(),
-                records: coverage.records,
-                bytes: coverage.bytes,
-                seen: coverage.seen.clone().unwrap_or_default(),
-            },
-        );
+        .unwrap_or_else(|poison| poison.into_inner());
+    if kept
+        .get(&scope)
+        .is_some_and(|existing| existing.records >= coverage.records)
+    {
+        return;
+    }
+    kept.insert(
+        scope,
+        KeptCoverage {
+            checkpoint: graph.nodes[node].id(),
+            covered: NodeBits::of(covered),
+            tops: tops.clone(),
+            records: coverage.records,
+            bytes: coverage.bytes,
+            seen: coverage.seen.clone().unwrap_or_default(),
+        },
+    );
 }
 
 /// Measures `node`'s own causal past, taking a restored boundary's counts
@@ -1309,6 +1318,11 @@ thread_local! {
     /// measurement turns it off.
     static CROSS_CHECK_INCREMENTAL_FRONTIERS: std::cell::Cell<bool> =
         const { std::cell::Cell::new(true) };
+    /// Test-only: every replaceable record's stub eligibility is also decided
+    /// by scanning its whole subject bucket and compared. On by default; the
+    /// scale measurement turns it off.
+    static CROSS_CHECK_STUB_ELIGIBILITY: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(true) };
 }
 
 #[cfg(test)]
@@ -1327,8 +1341,13 @@ fn cross_check_incremental_coverage() -> bool {
 }
 
 #[cfg(test)]
-fn cross_check_incremental_frontiers() -> bool {
+pub(super) fn cross_check_incremental_frontiers() -> bool {
     CROSS_CHECK_INCREMENTAL_FRONTIERS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn cross_check_stub_eligibility() -> bool {
+    CROSS_CHECK_STUB_ELIGIBILITY.with(std::cell::Cell::get)
 }
 
 /// Test-only guard that restores the extended-digest cross-check on drop.
@@ -1404,6 +1423,24 @@ pub(crate) fn without_frontier_cross_check() -> FrontierCrossCheckGuard {
     CROSS_CHECK_INCREMENTAL_FRONTIERS.with(|flag| FrontierCrossCheckGuard(flag.replace(false)))
 }
 
+/// Test-only guard that restores the stub-eligibility cross-check on drop.
+#[cfg(test)]
+pub(crate) struct StubEligibilityCrossCheckGuard(bool);
+
+#[cfg(test)]
+impl Drop for StubEligibilityCrossCheckGuard {
+    fn drop(&mut self) {
+        CROSS_CHECK_STUB_ELIGIBILITY.with(|flag| flag.set(self.0));
+    }
+}
+
+/// Test-only: turns the stub-eligibility cross-check off while the guard
+/// lives.
+#[cfg(test)]
+pub(crate) fn without_stub_eligibility_cross_check() -> StubEligibilityCrossCheckGuard {
+    CROSS_CHECK_STUB_ELIGIBILITY.with(|flag| StubEligibilityCrossCheckGuard(flag.replace(false)))
+}
+
 /// Test-only: the full-walk oracle for [`unresolved_stub`].
 #[cfg(test)]
 pub(super) fn unresolved_stub_oracle(graph: &Graph, node: NodeId) -> Option<RoomOperationId> {
@@ -1457,6 +1494,61 @@ fn replaceable(action: &Action) -> bool {
     )
 }
 
+/// Each subject a replaceable record of `scope` writes, with those records:
+/// the candidates a stub commit weighs.
+fn replaceable_writes(
+    graph: &Graph,
+    scope: RoomScopeIdBody,
+) -> BTreeMap<SubjectId, BTreeSet<NodeId>> {
+    let mut subjects: BTreeMap<SubjectId, BTreeSet<NodeId>> = BTreeMap::new();
+    for (node, record) in graph.nodes.iter().enumerate() {
+        if record.removed || record.body().scope != scope || !replaceable(&record.action) {
+            continue;
+        }
+        for write in record.header.writes.as_slice() {
+            subjects
+                .entry(SubjectId::of(&write.subject))
+                .or_default()
+                .insert(node);
+        }
+    }
+    subjects
+}
+
+/// The candidates of `subject` that another present record of it dominates.
+/// A record is dominated exactly when a deeper record's clock holds its dot
+/// and its clock does not hold that record's. Processing by descending depth,
+/// the records no earlier one dominates are the maxima of the subject's
+/// present writes, and they answer for every record below them, so each
+/// candidate is compared only with those maxima.
+fn dominated_writes(
+    ctx: &Ctx<'_>,
+    graph: &Graph,
+    subject: SubjectId,
+    candidates: &BTreeSet<NodeId>,
+) -> BTreeSet<NodeId> {
+    let mut present: Vec<NodeId> = ctx.subject(subject).to_vec();
+    present.sort_unstable_by_key(|node| std::cmp::Reverse(graph.nodes[*node].depth));
+    let mut maxima: Vec<NodeId> = Vec::new();
+    for node in present {
+        if !maxima
+            .iter()
+            .any(|maximal| ctx.dominates(*maximal, subject, node))
+        {
+            maxima.push(node);
+        }
+    }
+    candidates
+        .iter()
+        .copied()
+        .filter(|node| {
+            maxima
+                .iter()
+                .any(|maximal| ctx.dominates(*maximal, subject, *node))
+        })
+        .collect()
+}
+
 /// The stubs of the records of `scope` in `graph`, the covered set and what
 /// it rests on, that a device may prune: replaceable and, in every subject
 /// it writes, seen by another record of that subject. Each keeps its id,
@@ -1470,6 +1562,14 @@ fn stubs(
 ) -> Vec<Vec<u8>> {
     let ctx = Ctx::new(graph, &evaluator.cuts, u64::MAX);
     let group = state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP);
+    let writes = replaceable_writes(graph, scope);
+    let mut dominated: BTreeMap<SubjectId, BTreeSet<NodeId>> = BTreeMap::new();
+    for (subject, candidates) in &writes {
+        dominated.insert(
+            *subject,
+            dominated_writes(&ctx, graph, *subject, candidates),
+        );
+    }
     let mut entries = Vec::new();
     // A subsequent checkpoint commits the same eligible stub entries whether
     // their ORIGINAL signed bodies are still held or already absent.
@@ -1497,10 +1597,20 @@ fn stubs(
         }
         let superseded = record.header.writes.as_slice().iter().all(|write| {
             let subject = SubjectId::of(&write.subject);
-            ctx.subject(subject)
-                .iter()
-                .any(|other| ctx.dominates(*other, subject, node))
+            dominated
+                .get(&subject)
+                .is_some_and(|taken| taken.contains(&node))
         });
+        #[cfg(test)]
+        if cross_check_stub_eligibility() {
+            let oracle = record.header.writes.as_slice().iter().all(|write| {
+                let subject = SubjectId::of(&write.subject);
+                ctx.subject(subject)
+                    .iter()
+                    .any(|other| ctx.dominates(*other, subject, node))
+            });
+            assert_eq!(superseded, oracle, "stub eligibility differs at {node}");
+        }
         if !superseded {
             continue;
         }
