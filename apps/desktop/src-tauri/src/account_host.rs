@@ -65,7 +65,10 @@ impl AccountRuntime {
         task: impl Future<Output = ()> + Send + 'static,
     ) {
         let handle = tauri::async_runtime::spawn(task);
-        self.tasks.lock_unpoisoned().push((name, handle));
+        let mut tasks = self.tasks.lock_unpoisoned();
+        // Per-command tasks end on their own; drop their handles so the list stays the live set.
+        tasks.retain(|(_, task)| !task.inner().is_finished());
+        tasks.push((name, handle));
     }
 
     /// Aborts every task and waits for each to end. Answers the names still running at `deadline`.
@@ -279,6 +282,30 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let host = AccountHost::new();
         let runtime = host.install(open_state(root.path()));
+        runtime.spawn("probe", std::future::pending());
+        assert_eq!(runtime.task_names(), vec!["probe"]);
+    }
+
+    #[test]
+    fn a_finished_task_leaves_the_list_at_the_next_spawn() {
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::new();
+        let runtime = host.install(open_state(root.path()));
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        runtime.spawn("one-shot", async move {
+            let _ = done_tx.send(());
+        });
+        done_rx.recv().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while runtime
+            .tasks
+            .lock_unpoisoned()
+            .iter()
+            .any(|(_, task)| !task.inner().is_finished())
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         runtime.spawn("probe", std::future::pending());
         assert_eq!(runtime.task_names(), vec!["probe"]);
     }
