@@ -8779,12 +8779,12 @@ fn the_scale_fixtures_keep_their_verdicts() {
         (
             "12 checkpoints",
             &chain,
-            "63c68dbbd1bf4cbec92e7569773411b7abccd435422c9f779b5a10c0b58a25ac",
+            "4e9e6a74814d7c7cefb0dbee8038943e68569fb6491082e162c6069af7839762",
         ),
         (
             "80 concurrent checkpoints",
             &concurrent_inputs,
-            "8422966965fead588976e370eb804f80cb834326bf8414d347ed1ff3f797c3db",
+            "1569661ec8c0e6b7b7f26e1a573d0b15eea8d8053c3906352aed55f512f8d3e8",
         ),
     ] {
         let fingerprint = verdict_fingerprint(inputs);
@@ -10140,7 +10140,7 @@ fn assert_pruned_current_rows_and_kept_evidence(
     pruned: &GovernanceEvaluator,
     channels: &[Option<RoomChannelId>],
 ) {
-    use hub_core::governance_checkpoint::{CheckpointList, checkpoint_pages, checkpoint_root};
+    use hub_core::governance_checkpoint::{CheckpointList, checkpoint_set_root};
     let full_state = full.state();
     let pruned_state = pruned.state();
     for channel in std::iter::once(None).chain(channels.iter().copied()) {
@@ -10151,8 +10151,8 @@ fn assert_pruned_current_rows_and_kept_evidence(
             "exact current-state entry bytes, channel={channel:?}"
         );
         assert_eq!(
-            checkpoint_root(CheckpointList::State, &checkpoint_pages(actual)),
-            checkpoint_root(CheckpointList::State, &checkpoint_pages(expected)),
+            checkpoint_set_root(CheckpointList::State, actual.iter().map(Vec::as_slice)),
+            checkpoint_set_root(CheckpointList::State, expected.iter().map(Vec::as_slice)),
             "exact current-state root, channel={channel:?}"
         );
     }
@@ -12631,3 +12631,6 @@ fn a_joiner_from_a_checkpoint_reads_the_chat() {
     assert_eq!(row[1..33], *voice.as_bytes());
     assert_eq!(row[33..65], *text.as_bytes());
 }
+
+#[path = "wire_tests.rs"]
+mod wire_tests;

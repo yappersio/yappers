@@ -26,8 +26,7 @@ use std::{
 
 use hub_core::{
     governance_checkpoint::{
-        CheckpointEntry, CheckpointList, CheckpointStubCommitment, checkpoint_pages,
-        checkpoint_root,
+        CheckpointEntry, CheckpointList, CheckpointStubCommitment, checkpoint_set_root,
     },
     ids::{AccountId, RoomChannelId, RoomOperationId},
     limits::{GOVERNANCE_CHECKPOINT_DUE_BYTES, GOVERNANCE_CHECKPOINT_DUE_RECORDS},
@@ -1410,10 +1409,9 @@ pub(super) fn unresolved_stub_oracle(graph: &Graph, node: NodeId) -> Option<Room
     unresolved_stub_walk(graph, node)
 }
 
-/// A list's entry count and root.
+/// A list's distinct entry count and root.
 fn commit(list: CheckpointList, entries: Vec<Vec<u8>>) -> (u32, [u8; 32]) {
-    let count = u32::try_from(entries.len()).unwrap_or(u32::MAX);
-    (count, checkpoint_root(list, &checkpoint_pages(entries)))
+    checkpoint_set_root(list, entries.iter().map(Vec::as_slice))
 }
 
 pub(super) fn covered_frontier_matches(graph: &Graph, node: NodeId) -> bool {
