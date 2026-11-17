@@ -79,12 +79,47 @@ pub(crate) struct AuthorityPublishReport {
     pub(crate) authority_changed: bool,
     /// An unreadable current source needs the existing owner credential sync/recovery path.
     pub(crate) owner_sync_needed: bool,
+    /// A current head carried a union this device could not merge yet; another turn must read
+    /// it again rather than leave the sibling's authority behind.
+    pub(crate) union_pending: bool,
     /// Typed parked sources, without making the remaining stores terminal.
     pub(crate) stopped: Vec<(hub_core::mailbox::ids::StoreId, PublicationStop)>,
 }
 impl AuthorityPublishReport {
-    /// Whether every named source supplied an actual current confirmation.
+    /// Whether every named source supplied an actual current confirmation and no owner sync or
+    /// authority union still waits.
     pub(crate) fn complete(&self) -> bool {
-        self.stores > 0 && self.stores == self.published && self.stores == self.recovered
+        self.stores > 0
+            && self.stores == self.published
+            && self.stores == self.recovered
+            && !self.owner_sync_needed
+            && !self.union_pending
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AuthorityPublishReport;
+
+    /// A publication that confirmed every store but still waits for owner sync or a pending
+    /// authority union is not complete: the next turn must read the authority record again.
+    #[test]
+    fn a_confirmed_turn_with_pending_authority_work_is_not_complete() {
+        let report = |owner_sync_needed, union_pending| AuthorityPublishReport {
+            stores: 1,
+            published: 1,
+            recovered: 1,
+            pages: 0,
+            #[cfg(test)]
+            authority_pages: 0,
+            control_progress: false,
+            authority_changed: false,
+            owner_sync_needed,
+            union_pending,
+            stopped: Vec::new(),
+        };
+        assert!(report(false, false).complete());
+        assert!(!report(true, false).complete());
+        assert!(!report(false, true).complete());
     }
 }

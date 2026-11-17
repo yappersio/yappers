@@ -112,7 +112,7 @@ export function createAppearanceStore(options: AppearanceStoreOptions): StoreApi
         const next = { ...committed, ...choice, pickedAt: options.now() };
         const pending = preview === null ? null : { ...preview, ...choice, pickedAt: next.pickedAt };
         const rendering = [
-          "material", "motion", "portals", "ambient", "density", "relayLabels",
+          "material", "motion", "portals", "ambient", "density",
         ] as const;
         const hasPreview = pending !== null && (
           rendering.some((key) => pending[key] !== next[key]) ||

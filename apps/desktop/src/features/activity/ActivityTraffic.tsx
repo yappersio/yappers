@@ -1,17 +1,16 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 
 import type { ActivityItemSnapshot } from "../../bridge/backend";
+import { useDecor } from "../../shared/theme/decorSlots";
+import { getThemePack } from "../../shared/theme/packRegistry";
 import { useAppearance } from "../../shared/theme/useAppearance";
-import type { ExperienceId } from "../../shared/theme/experiences";
 import { useDocumentMotionPause } from "../../shared/ui/motion/useDocumentMotionPause";
 
 const MAX_PULSES_PER_RENDER = 4;
-/** Sky, Night and Horizon draw this many static arcs/rails; each arrival takes the next one in turn. */
-const ARC_COUNT = 3;
-/** Aperture's engraved scale and Relay's log line keep this many marks. */
-const MARK_COUNT = 8;
-/** Pixel City's stepped wire between its two computers (the skin's pulse follows the same path). */
-const PIXEL_WIRE = "M 24 20 H 80 V 28 H 160 V 20 H 216";
+/** Keep at most this many live pulses (the busiest pack's slot count). */
+const MAX_LIVE_PULSES = 8;
+/** A look without a slot count draws three arcs or rails. */
+const DEFAULT_SLOTS = 3;
 
 interface Pulse {
   id: string;
@@ -29,6 +28,7 @@ interface Pulse {
  */
 export function ActivityTraffic({ items }: { items: readonly ActivityItemSnapshot[] }) {
   const { effective } = useAppearance();
+  const TrafficArt = useDecor("TrafficArt");
   const documentPaused = useDocumentMotionPause();
   const rootRef = useRef<HTMLDivElement>(null);
   const [offscreen, setOffscreen] = useState(false);
@@ -44,7 +44,7 @@ export function ActivityTraffic({ items }: { items: readonly ActivityItemSnapsho
     return () => observer.disconnect();
   }, []);
 
-  const slotCount = effective.experience === "lens" || effective.experience === "relay" ? MARK_COUNT : ARC_COUNT;
+  const slotCount = getThemePack(effective.experience).activityTrafficSlots ?? DEFAULT_SLOTS;
   const ids = items.map((item) => `${item.deliveryId}:${item.deliveryRevision}`);
   if (seen.current === null && items.length === 0) {
     // Still loading (no items to seed yet): wait for the first real page
@@ -61,7 +61,7 @@ export function ActivityTraffic({ items }: { items: readonly ActivityItemSnapsho
     }
     if (arrivals.length > 0) {
       seen.current = new Set(ids);
-      setPulses((current) => [...current, ...arrivals].slice(-MARK_COUNT));
+      setPulses((current) => [...current, ...arrivals].slice(-MAX_LIVE_PULSES));
     }
   }
 
@@ -77,7 +77,7 @@ export function ActivityTraffic({ items }: { items: readonly ActivityItemSnapsho
       data-motion-paused={paused ? "hidden" : "visible"}
       aria-hidden="true"
     >
-      <TrafficArt look={effective.experience} />
+      <TrafficArt />
       {!paused &&
         pulses.map((pulse) => (
           <span
@@ -91,103 +91,5 @@ export function ActivityTraffic({ items }: { items: readonly ActivityItemSnapsho
           />
         ))}
     </div>
-  );
-}
-
-/** The look's static geometry (arcs, rail, scale, wire or log line); the moving parts are `[data-part="pulse"]`. */
-function TrafficArt({ look }: { look: ExperienceId }) {
-  if (look === "sky") {
-    return (
-      <svg viewBox="0 0 240 48" role="presentation">
-        <path data-part="arc" data-slot="0" d="M 0 40 Q 60 4 120 40"
-          className="hub-has-part hub-part-arc"
-        />
-        <path data-part="arc" data-slot="1" d="M 40 44 Q 100 10 160 44"
-          className="hub-has-part hub-part-arc"
-        />
-        <path data-part="arc" data-slot="2" d="M 100 40 Q 170 4 240 40"
-          className="hub-has-part hub-part-arc"
-        />
-      </svg>
-    );
-  }
-  if (look === "night") {
-    return (
-      <svg viewBox="0 0 240 48" role="presentation">
-        <path data-part="rail" d="M 0 24 L 240 24"
-          className="hub-has-part hub-part-rail"
-        />
-        {[0, 1, 2].map((slot) => (
-          <circle key={slot} data-part="station" data-slot={slot} cx={40 + slot * 80} cy="24" r="4"
-            className="hub-has-part hub-part-station"
-          />
-        ))}
-      </svg>
-    );
-  }
-  if (look === "lens") {
-    return (
-      <svg viewBox="0 0 240 48" role="presentation">
-        <path data-part="scale" d="M 8 24 L 232 24"
-          className="hub-has-part hub-part-scale"
-        />
-        {Array.from({ length: MARK_COUNT }, (_, tick) => (
-          <path key={tick} data-part="tick" data-slot={tick} d={`M ${8 + tick * 28} 16 L ${8 + tick * 28} 32`}
-            className="hub-has-part hub-part-tick"
-          />
-        ))}
-      </svg>
-    );
-  }
-  if (look === "horizon") {
-    return (
-      <svg viewBox="0 0 240 48" role="presentation">
-        {[0, 1, 2].map((slot) => (
-          <path key={slot} data-part="arc" data-slot={slot} d={`M ${slot * 80} 44 Q ${slot * 80 + 40} 8 ${slot * 80 + 80} 44`}
-            className="hub-has-part hub-part-arc"
-          />
-        ))}
-      </svg>
-    );
-  }
-  if (look === "pixel") {
-    // Two little computers (the link map's device sprite, at 2 px a cell) on a stepped wire
-    // with a junction at each step; the packet steps along the same wire (PIXEL_WIRE).
-    return (
-      <svg viewBox="0 0 240 48" role="presentation" shapeRendering="crispEdges">
-        <path data-part="wire" d={PIXEL_WIRE}
-          className="hub-has-part hub-part-wire"
-        />
-        {[80, 160].map((x) => (
-          <rect key={x} data-part="junction" x={x - 3} y="21" width="6" height="6"
-            className="hub-has-part hub-part-junction"
-          />
-        ))}
-        {[4, 216].map((x) => (
-          <g key={x} data-part="device"
-            className="hub-has-part hub-part-device"
-          >
-            <rect data-part="device-screen" x={x + 1} y="13" width="18" height="12"
-              className="hub-has-part hub-part-device-screen"
-            />
-            <rect data-part="device-stand" x={x + 6} y="28" width="8" height="2"
-              className="hub-has-part hub-part-device-stand"
-            />
-          </g>
-        ))}
-      </svg>
-    );
-  }
-  return (
-    <svg viewBox="0 0 240 48" role="presentation">
-      <path data-part="log-rule" d="M 4 40 L 236 40"
-        className="hub-has-part hub-part-log-rule"
-      />
-      {Array.from({ length: MARK_COUNT }, (_, slot) => (
-        <rect key={slot} data-part="log-cell" data-slot={slot} x={4 + slot * 29} y="10" width="24" height="20"
-          className="hub-has-part hub-part-log-cell"
-        />
-      ))}
-    </svg>
   );
 }

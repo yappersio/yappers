@@ -9,12 +9,11 @@ import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { SCOPED_PERMISSIONS } from "../../bridge/scopedValidation";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import type { ExperienceId } from "../../shared/theme/experiences";
+import { getThemePack } from "../../shared/theme/packRegistry";
 
 import { MeshFoot, ScopedMemberPanel } from "./ScopedMemberPanel";
 import { ScopedMemberSections } from "./ScopedMemberSections";
 import {
-  MEMBER_DIALECTS,
-  MEMBER_METRICS,
   memberItemOffsets,
   memberListItems,
   memberSections,
@@ -294,12 +293,12 @@ describe("ScopedMemberPanel", () => {
   });
 
   it("draws a Peers panel in Night Transit and Relay, a Members panel elsewhere", () => {
-    expect(MEMBER_DIALECTS.night).toMatchObject({ kind: "peers", grouping: "path", foot: "service" });
-    expect(MEMBER_DIALECTS.relay).toMatchObject({ kind: "peers", grouping: "presence", foot: "none" });
+    expect(getThemePack("night").memberPanel).toMatchObject({ kind: "peers", grouping: "path", foot: "service" });
+    expect(getThemePack("relay").memberPanel).toMatchObject({ kind: "peers", grouping: "presence", foot: "none" });
     for (const experience of ["sky", "lens", "horizon", "pixel"] as const) {
-      expect(MEMBER_DIALECTS[experience].kind).toBe("members");
+      expect(getThemePack(experience).memberPanel.kind).toBe("members");
     }
-    expect(MEMBER_DIALECTS.sky.collapsible).toBe(true);
+    expect(getThemePack("sky").memberPanel.collapsible).toBe(true);
   });
 
   it("shows the loading state before any members entry is cached", () => {
@@ -772,7 +771,7 @@ describe("ScopedMemberSections windowing", () => {
     contacts: [],
     memberNames: new Map(),
   };
-  const metrics = MEMBER_METRICS.lens;
+  const metrics = getThemePack("lens").memberPanel.metrics;
 
   /** The 200 members' list under `presence`, and its markup as the windowed list renders it. */
   function renderWindowed(presence: ScopedSpacePresence | null) {

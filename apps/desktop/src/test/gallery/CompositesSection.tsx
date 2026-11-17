@@ -47,7 +47,7 @@ interface GalleryCopy {
   channel: string;
   timelineLabel: string;
   jump(count: number): string;
-  announce(count: number): string;
+  announce(group: MessageGroup<DemoMessage>): string;
   newDivider: string;
   older: { loading: string; failed: string; retry: string };
   channelStart: string;
@@ -86,7 +86,7 @@ const COPY: Record<Locale, GalleryCopy> = {
     channel: "general",
     timelineLabel: "Messages in #general",
     jump: (count) => (count === 0 ? "Jump to newest" : count === 1 ? "1 new message" : `${count} new messages`),
-    announce: (count) => (count === 1 ? "1 new message" : `${count} new messages`),
+    announce: announcementOf,
     newDivider: "New messages",
     older: { loading: "Loading older messages", failed: "Couldn't load older messages.", retry: "Retry" },
     channelStart: "This is the beginning of #general.",
@@ -160,7 +160,7 @@ const COPY: Record<Locale, GalleryCopy> = {
     channel: "genel",
     timelineLabel: "#genel kanal\u0131ndaki mesajlar",
     jump: (count) => (count === 0 ? "En yeni mesaja git" : `${count} yeni mesaj`),
-    announce: (count) => `${count} yeni mesaj`,
+    announce: announcementOf,
     newDivider: "Yeni mesajlar",
     older: { loading: "Eski mesajlar y\u00fckleniyor", failed: "Eski mesajlar y\u00fcklenemedi.", retry: "Yeniden dene" },
     channelStart: "#genel kanal\u0131n\u0131n ba\u015flang\u0131c\u0131.",
@@ -798,6 +798,13 @@ const groupKeyOf = (group: MessageGroup<DemoMessage>) => group.key;
 const messageCountOf = (group: MessageGroup<DemoMessage>) => group.messages.length;
 const messageKeysOf = (group: MessageGroup<DemoMessage>) => group.messages.map((message) => message.id);
 const isOwnGroup = (group: MessageGroup<DemoMessage>) => group.author === ME;
+
+/** The polite live region's words for one arriving group: its author and the newest row's text. */
+function announcementOf(group: MessageGroup<DemoMessage>): string {
+  const message = group.messages[group.messages.length - 1];
+  const body = message?.text?.trim() ?? "";
+  return body === "" ? "" : `${personOf(group.author).name}: ${body}`;
+}
 
 function fillText(length: number): string {
   const words = "Lorem ipsum dolor sit amet, \u0130stanbul \u015ei\u015fli \u00c7ar\u015f\u0131 \u011f\u00fc\u00f6 ";

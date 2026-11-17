@@ -3,6 +3,8 @@ import { CloseIcon } from "../../../shared/ui/icons/HubIcons";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { useI18n } from "../../../i18n/I18nProvider";
+import { getThemePack } from "../../../shared/theme/packRegistry";
+import type { ExperienceId } from "../../../shared/theme/experiences";
 import { useAppearance } from "../../../shared/theme/useAppearance";
 import { HubSelect } from "../../../shared/ui/overlay/HubSelect";
 import { HubButton, HubIconButton } from "../../../shared/ui/primitive/HubButton";
@@ -690,16 +692,13 @@ function Group({ label, children }: { label: string; children: ReactNode }) {
 }
 
 /**
- * The bubble corner's range in a look, or null where bubbles keep the look's
- * own square corners: rounded looks round them, Relay cuts its chamfer.
+ * The bubble corner's range in the applied look, or null where bubbles keep
+ * the look's own square corners: rounded looks round them, Relay cuts its chamfer.
  */
-function bubbleCornerRange(experience: string): number | null {
-  if (experience === "pixel" || experience === "terminal") return null;
-  return experience === "relay" ? RELAY_MAX_BUBBLE_CUT : UI_LAYOUT_MAX_RADIUS;
+function bubbleCornerRange(experience: ExperienceId): number | null {
+  const max = getThemePack(experience).bubbleRadiusMax;
+  return max === undefined ? UI_LAYOUT_MAX_RADIUS : max;
 }
-
-/** Relay's deepest bubble chamfer: deeper cuts eat a one-line bubble's text. */
-const RELAY_MAX_BUBBLE_CUT = 12;
 
 function backgroundChoice(appearance: AppearanceConfig): string {
   return appearance.background.kind === "safe-color"

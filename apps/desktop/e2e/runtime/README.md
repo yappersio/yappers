@@ -16,7 +16,11 @@ Every native CDP entrypoint uses the runtime default and checks its feature mark
 
 Harness clients run off-screen, unfocused and outside the taskbar
 (`HUB_E2E_BACKGROUND=1`, runtime-e2e builds only); the job supervisor also asks
-Windows to show them without activation. A default notification run never
+Windows to show them without activation. The regression harness also sets
+`HUB_E2E_RESTART_EXITS=1` (an app restart exits with code 75 so the harness
+starts the same client again) and `HUB_E2E_USER_PRESENCE=unavailable` (a
+platform user-presence check never raises a system prompt; the host hook lands
+with the chat-lock lane). A default notification run never
 summons a window; it samples the native foreground after every launch and step
 and stops when a client owns it. Reads use the timeline's own mark-read command.
 

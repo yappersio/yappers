@@ -615,6 +615,15 @@ async fn run_runtime(
                                 );
                             }
                             if completion.report.failed != 0 {
+                                // A failed pass may mean the account authority record names a
+                                // device this runtime cannot route yet: re-read it before the
+                                // retry instead of waiting out the publication horizon. The
+                                // authority wake's own spacing bounds this, so a sibling that is
+                                // simply offline cannot replace the failure backoff with a
+                                // publication every few seconds.
+                                if let Some(app) = app.upgrade() {
+                                    app.wake_authority_refresh(identity.account_id());
+                                }
                                 if sibling_inactive(&app, completion.key) {
                                     tracing::info!(
                                         peer = %short_device(completion.key.1),

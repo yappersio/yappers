@@ -3,7 +3,7 @@
  * imported into hub.features by styles/imports/p4.css. The members panel, its rows and groups,
  * the banned list and the invite popover; Space settings' sections; channel settings. Neutral
  * defaults on the look tokens: each experience's block in styles/skins/spaces-admin.css ports
- * its concept. Row and heading heights come inline from the model (MEMBER_METRICS), so the
+ * its concept. Row and heading heights come inline from the pack's `memberPanel` metrics, so the
  * windowed list and these rules always agree.
  */
 

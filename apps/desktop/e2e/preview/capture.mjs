@@ -367,7 +367,13 @@ function casesForScenario(scenarioId, options) {
               // way this machine's own graphics safety check happens to
               // land, on a fresh profile every context either way.
               query.set("quality", "full");
-              if (options.chatMode !== null) query.set("chatMode", options.chatMode);
+              // A phone preview of a connected account starts in the product
+              // shell, like desktop. Without a chosen mode the mobile gate
+              // paints MobileModeChoice on every route, so the phone guards
+              // below wait forever and a bare route shot would capture the gate.
+              const chatMode = options.chatMode ??
+                (options.mobile && scenarioId !== "onboarding" ? "spaces" : null);
+              if (chatMode !== null) query.set("chatMode", chatMode);
               if (options.delayMs !== null) query.set("delay", String(options.delayMs));
               if (options.material !== null) query.set("material", options.material);
               cases.push({
@@ -871,6 +877,10 @@ async function capture(browser, group, options, defects, notes) {
     // prove the requested screen, never silently save Home under a different filename.
     const expectedRoute = new URL(first.url).searchParams.get("route");
     const entry = SCENARIO_CATALOGUE[first.scenario];
+    // A bare phone route must prove the product shell, not the chat-mode gate.
+    if (options.mobile && expectedRoute && !entry?.steps?.length) {
+      await page.locator("[data-mobile-shell]").waitFor({ state: "visible", timeout: READY_TIMEOUT_MS });
+    }
     if (expectedRoute && !entry?.steps?.length && first.scenario !== "onboarding") {
       const actualRoute = await page.evaluate(() => window.__HUB_PREVIEW__?.currentRoute?.());
       if (actualRoute && actualRoute !== expectedRoute) {

@@ -41,6 +41,11 @@
   user-select: none;
 }
 
+/* A drawing file is an <img>: keep its own aspect ratio in the 1em square. */
+.hub-scope-emoji-glyph.hub-part-art {
+  object-fit: contain;
+}
+
 .hub-scope-emoji-glyph.hub-part-swatch {
   border-radius: 0.15em;
   box-shadow: var(--hub-shadow-features-composer-extras-1);

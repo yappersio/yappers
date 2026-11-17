@@ -85,6 +85,7 @@ pub(crate) struct AccountRestoreServiceOwner {
     generation: u64,
     identity: hub_store::LocalIdentity,
     nonce: [u8; 32],
+    keys: Arc<RestoreCredentials>,
     cancel: tokio_util::sync::CancellationToken,
 }
 
@@ -602,6 +603,8 @@ impl crate::HubApp {
             .service
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        // A service owns its credentials for its whole run. The App-held copy may be gone
+        // before Ready, when the backup search installs a copy, is skipped or is declined.
         let service_live = if let Some(service) = service.as_ref()
             && service.generation == generation
             && !service.cancel.is_cancelled()
@@ -611,8 +614,7 @@ impl crate::HubApp {
             && service.identity.iroh_endpoint_id() == projected.endpoint_id
             && let Some(pending) = self.store().pending_restore_material()?
             && pending.nonce() == service.nonce
-            && let Some(keys) = self.account_restore.credentials(service.nonce)
-            && let Some(binding) = keys.device.opened_binding()
+            && let Some(binding) = service.keys.device.opened_binding()
         {
             let vault = self
                 .store()

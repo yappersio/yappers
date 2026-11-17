@@ -150,8 +150,11 @@ impl SalvageReader {
         })
     }
 
-    /// Copies `hub.redb` into `salvage-work/` for import, and answers the copy's path. An
-    /// already repaired copy is reused. Free disk space is checked first.
+    /// Copies `hub.redb` into `salvage-work/` for import, and answers the copy's path. The copy
+    /// is opened once read-write, so redb repairs an unclean original exactly as the scan does;
+    /// an import retried after its work folder was cleaned therefore still reads repaired data
+    /// rather than the raw file. An already repaired copy is reused. Free disk space is checked
+    /// first.
     pub fn database_copy(&self) -> StoreResult<PathBuf> {
         let source = self.source.join(DATABASE_FILE);
         let target = self.work.join(DATABASE_FILE);
@@ -167,6 +170,13 @@ impl SalvageReader {
             ));
         }
         fs::copy(&source, &target)?;
+        sync_file(&target)?;
+        drop(
+            redb::Database::open(&target).map_err(|source| StoreError::DatabaseOpen {
+                path: target.clone(),
+                source,
+            })?,
+        );
         sync_file(&target)?;
         Ok(target)
     }

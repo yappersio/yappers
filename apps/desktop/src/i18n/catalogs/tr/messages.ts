@@ -108,7 +108,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   unreadableMessage: "Bu mesaj okunamıyor",
   jumpToNew: (count: number) =>
     count === 0 ? "En yeniye git" : `${count} yeni mesaj`,
-  newMessagesFrom: (name: string, count: number) => `${name} kişisinden ${count} yeni mesaj`,
+  newMessageAnnouncement: (name: string, text: string) => `${name}: ${text}`,
   authorYou: "Sen",
   messageActions: "Mesaj işlemleri",
   copyText: "Metni kopyala",
@@ -139,7 +139,6 @@ export const messagesMessages: MessageCatalog["messages"] = {
   pinTimeline: (name: string) => `${name} bir mesajı sabitledi`,
   pinFailed: "Mesaj sabitlenemedi",
   unpinFailed: "Sabitleme kaldırılamadı",
-  reactionQueued: "Tepki sıraya alındı",
   reactionError: (code: string) => commandErrorMessage("tr", code, "messages.reactionError"),
 
   // Composer.

@@ -12,6 +12,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { displayFileName } from "../../shared/files/fileKind";
 import { attachmentMetadataSnapshot, newcomerRiskyFile, NEWCOMER_HOLD_MS, type AttachmentFetchPurpose, type ExpectedAttachmentMetadata } from "../../shared/files/attachmentSafety";
 import { useDecor } from "../../shared/theme/decorSlots";
+import { getThemePack } from "../../shared/theme/packRegistry";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import { HubAttachmentCard } from "../../shared/ui/composite/HubAttachmentCard";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
@@ -389,7 +390,7 @@ export function ScopedMessageAttachmentView({
       )}
       <HubAttachmentCard
         {...slots}
-        tools={slots.tools ?? (effective.experience === "relay" && slots.variant === "row" && slots.lead === undefined
+        tools={slots.tools ?? (getThemePack(effective.experience).attachmentRowTools === true && slots.variant === "row" && slots.lead === undefined
           ? <Texture kind="barcode" seed={attachment.originOperationId} width={44} height={24} /> : undefined)}
         fullName
         name={attachment.fileName}

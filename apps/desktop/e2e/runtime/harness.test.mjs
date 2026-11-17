@@ -8,6 +8,7 @@ import {
   assertSafeRuntimeRoot,
   assertLoopbackPortOwnedByJob,
   createRuntimeRoot,
+  isUnknownCommand,
   launchOwnedProcess,
   nullOnRetryableFailure,
   pollUntil,
@@ -18,8 +19,71 @@ import {
   RuntimeOperationTimeoutError,
   stopDesktopClient,
   terminateOwnedProcess,
+  waitForReload,
   withTimeout,
 } from "./harness.mjs";
+
+// RG-a: only Tauri's own `Command <name> not found` means the command is absent.
+{
+  const unknown = "Command definitely_not_a_command_xyz not found";
+  assert.equal(
+    isUnknownCommand({ ok: false, answer: unknown }, "definitely_not_a_command_xyz"),
+    true,
+    "the host's real unknown-command answer was not recognised",
+  );
+  assert.equal(
+    isUnknownCommand({ ok: false, answer: "peer not found" }, "signature"),
+    false,
+    "a peer-not-found refusal was taken as a missing command",
+  );
+  assert.equal(
+    isUnknownCommand({ ok: false, answer: "conversation not found" }, "get_conversation_page"),
+    false,
+    "a conversation-not-found refusal was taken as a missing command",
+  );
+  assert.equal(
+    isUnknownCommand({ ok: false, code: "not_found", answer: unknown }, "definitely_not_a_command_xyz"),
+    false,
+    "an error with a code was taken as a missing command",
+  );
+  assert.equal(
+    isUnknownCommand({ ok: false, answer: "Command another_command not found" }, "definitely_not_a_command_xyz"),
+    false,
+    "another command's answer was taken as this command's absence",
+  );
+}
+
+// H2: a fake page proves the old-document check and the probe re-install without a client.
+{
+  let reads = 0;
+  let bound = 0;
+  let probes = 0;
+  const fakeApp = {
+    label: "fake reload",
+    page: {
+      async evaluate(operation) {
+        const source = String(operation);
+        if (source.includes("timeOrigin")) {
+          reads += 1;
+          return reads === 1 ? 100 : 200;
+        }
+        if (source.includes("accounts_bind_ui")) {
+          bound += 1;
+          return true;
+        }
+        return true;
+      },
+    },
+    browser: {
+      async installPageErrorProbe() {
+        probes += 1;
+      },
+    },
+  };
+  await waitForReload(fakeApp, async () => {}, { timeoutMs: 2_000 });
+  assert.ok(bound > 0, "the new document never bound");
+  assert.equal(probes, 1, "the page-error probe was not re-installed");
+}
 
 const owner = await createRuntimeRoot("hub-runtime-harness-test-");
 const root = owner.path;

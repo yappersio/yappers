@@ -697,6 +697,7 @@ fn salvage_unlock_password<T>(
 }
 
 /// Unlocks one old root vault with the OS keystore, as this same user.
+#[cfg(windows)]
 pub(crate) fn salvage_unlock_root_windows(
     source_dir: &Path,
     key: VaultKey,
@@ -722,6 +723,7 @@ pub(crate) async fn salvage_unlock_root_platform_user(
 }
 
 /// Unlocks one old device vault with the OS keystore, as this same user.
+#[cfg(windows)]
 pub(crate) fn salvage_unlock_device_windows(
     source_dir: &Path,
     key: VaultKey,

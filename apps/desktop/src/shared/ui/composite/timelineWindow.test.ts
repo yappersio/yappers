@@ -161,60 +161,30 @@ describe("groupIndexOf", () => {
 });
 
 describe("createAnnouncer", () => {
-  function host() {
-    const emitted: number[] = [];
-    const timers: Array<{ callback: () => void; cancelled: boolean }> = [];
-    return {
-      emitted,
-      timers,
-      schedule(callback: () => void) {
-        const timer = { callback, cancelled: false };
-        timers.push(timer);
-        return () => {
-          timer.cancelled = true;
-        };
-      },
-      emit(count: number) {
-        emitted.push(count);
-      },
-      fire() {
-        const timer = timers.shift();
-        if (timer !== undefined && !timer.cancelled) timer.callback();
-      },
-    };
-  }
-
-  it("speaks the first count at once and sums the rest into one later announcement", () => {
-    const fake = host();
-    const announcer = createAnnouncer(fake, 1_000);
-    announcer.push(1);
-    announcer.push(2);
-    announcer.push(3);
-    expect(fake.emitted).toEqual([1]);
-    fake.fire();
-    expect(fake.emitted).toEqual([1, 5]);
+  it("speaks the first row at once and drops rows inside three seconds", () => {
+    const emitted: string[] = [];
+    let now = 1_000;
+    const announcer = createAnnouncer((text) => emitted.push(text), 3_000, () => now);
+    announcer.push("Aiko: one");
+    announcer.push("Kenji: two");
+    now = 3_999;
+    announcer.push("Elif: three");
+    expect(emitted).toEqual(["Aiko: one"]);
+    now = 4_000;
+    announcer.push("Lina: four");
+    expect(emitted).toEqual(["Aiko: one", "Lina: four"]);
   });
 
-  it("runs no timer once nothing is pending", () => {
-    const fake = host();
-    const announcer = createAnnouncer(fake, 1_000);
-    announcer.push(1);
-    fake.fire();
-    expect(fake.timers).toHaveLength(0);
-    announcer.push(2);
-    expect(fake.emitted).toEqual([1, 2]);
-  });
-
-  it("ignores zero counts and drops pending ones on dispose", () => {
-    const fake = host();
-    const announcer = createAnnouncer(fake, 1_000);
-    announcer.push(0);
-    expect(fake.emitted).toEqual([]);
-    announcer.push(1);
-    announcer.push(4);
-    announcer.dispose();
-    fake.fire();
-    expect(fake.emitted).toEqual([1]);
+  it("never replays a dropped row later, since nothing is queued", () => {
+    const emitted: string[] = [];
+    let now = 0;
+    const announcer = createAnnouncer((text) => emitted.push(text), 3_000, () => now);
+    announcer.push("first");
+    announcer.push("dropped");
+    now = 60_000;
+    expect(emitted).toEqual(["first"]);
+    announcer.push("later");
+    expect(emitted).toEqual(["first", "later"]);
   });
 });
 
