@@ -116,6 +116,8 @@ mod voice_audio;
 mod voice_idle;
 mod webview_environment;
 mod webview_profile;
+#[cfg(feature = "webxdc-spike")]
+mod webxdc_spike;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod window_bounds;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -336,6 +338,17 @@ pub fn run() {
             window.visible = true;
         }
     }
+    // The sandbox spike replaces the app page with its own host page. Only the
+    // test-only feature reaches this arm; a product build keeps index.html.
+    #[cfg(all(
+        feature = "webxdc-spike",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    for window in &mut context.config_mut().app.windows {
+        if window.label == window_lifecycle::MAIN_WINDOW_LABEL {
+            window.url = tauri::WebviewUrl::App("webxdc-spike.html".into());
+        }
+    }
     // Before any window exists, including the installer-splash path's deferred main window.
     #[cfg(all(
         feature = "runtime-e2e",
@@ -371,6 +384,8 @@ pub fn run() {
         }
     }
     let builder = tauri::Builder::default();
+    #[cfg(feature = "webxdc-spike")]
+    let builder = webxdc_spike::register(builder);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())

@@ -29,8 +29,8 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; frame-src https://www.youtube-nocookie.com https://player.vimeo.com https://player.twitch.tv https://clips.twitch.tv https://w.soundcloud.com https://open.spotify.com https://streamable.com https://www.dailymotion.com; img-src 'self' blob: asset: http://asset.localhost; media-src 'self' blob:; style-src 'self'",
-      "devCsp": "default-src 'self' http://localhost:1420; connect-src ipc: http://ipc.localhost http://localhost:1420 ws://localhost:1420; frame-src https://www.youtube-nocookie.com https://player.vimeo.com https://player.twitch.tv https://clips.twitch.tv https://w.soundcloud.com https://open.spotify.com https://streamable.com https://www.dailymotion.com; img-src 'self' blob: asset: http://asset.localhost; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self' http://localhost:1420"
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; frame-src xdc://localhost http://xdc.localhost https://www.youtube-nocookie.com https://player.vimeo.com https://player.twitch.tv https://clips.twitch.tv https://w.soundcloud.com https://open.spotify.com https://streamable.com https://www.dailymotion.com; img-src 'self' blob: asset: http://asset.localhost; media-src 'self' blob:; style-src 'self'",
+      "devCsp": "default-src 'self' http://localhost:1420; connect-src ipc: http://ipc.localhost http://localhost:1420 ws://localhost:1420; frame-src xdc://localhost http://xdc.localhost https://www.youtube-nocookie.com https://player.vimeo.com https://player.twitch.tv https://clips.twitch.tv https://w.soundcloud.com https://open.spotify.com https://streamable.com https://www.dailymotion.com; img-src 'self' blob: asset: http://asset.localhost; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self' http://localhost:1420"
     }
   },
   "bundle": {
