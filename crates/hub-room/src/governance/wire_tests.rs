@@ -278,6 +278,47 @@ fn a_record_naming_a_head_that_does_not_write_the_subject_is_invalid_supersedes(
     );
 }
 
+/// A checkpoint whose supersedes names a head that does not write the
+/// checkpoint subject is refused as `InvalidSupersedes`.
+#[test]
+fn a_checkpoint_naming_a_foreign_head_is_invalid_supersedes() {
+    let cast = vec![owner_device(1)];
+    let mut story = Story::new(&cast, 102, member_bits());
+    let genesis = story.genesis;
+    let full = story.inputs();
+    let digest = super::evaluate(&full)
+        .checkpoint_digest_at(story.space(), &[genesis])
+        .expect("a digest at the genesis");
+    let control = super::checkpoint_control(&digest, None);
+    let checkpoint = story.space_record(0, &control, vec![genesis]);
+    let mut record = header(genesis);
+    record.writes = BoundedVec::new(vec![write(
+        SubjectKey::SpaceField(SpaceField::Checkpoint),
+        vec![genesis],
+    )])
+    .unwrap();
+    let mut evaluator = GovernanceEvaluator::new(story.room(), NOW_MS);
+    let mut inputs = full;
+    inputs.push(GovernanceInput {
+        operation: Arc::new(
+            story
+                .history()
+                .iter()
+                .find(|operation| operation.unsigned.operation_id == checkpoint)
+                .unwrap()
+                .clone(),
+        ),
+        header: record,
+    });
+    evaluator.insert(inputs);
+    assert_eq!(
+        evaluator.verdict(checkpoint),
+        Some(&GovernanceVerdict::Reject(
+            GovernanceRejectReason::InvalidSupersedes
+        ))
+    );
+}
+
 /// A record that supersedes a fork at or past its own dot on its own chain is
 /// refused as `InvalidClock`.
 #[test]

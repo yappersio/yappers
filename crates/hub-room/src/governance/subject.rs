@@ -787,7 +787,7 @@ pub(super) fn derive_clocks(
     for write in record.header.writes.as_slice() {
         let subject = SubjectId::of(&write.subject);
         let clock = if is_checkpoint_subject(subject, record.channel()) {
-            DerivedClock::join(&[], Some((own, seq)), false)
+            derive_checkpoint(graph, write.supersedes.as_slice(), subject, own, seq)?
         } else {
             derive_write(graph, write.supersedes.as_slice(), subject, own, seq)?
         };
@@ -799,6 +799,23 @@ pub(super) fn derive_clocks(
         clocks.entry(subject).or_insert(clock);
     }
     Ok(clocks)
+}
+
+/// A checkpoint write's derived clock: its own dot alone. Its superseded
+/// heads must still write the checkpoint subject, and the join must not hold
+/// its own chain at or past `seq`.
+fn derive_checkpoint(
+    graph: &Graph,
+    heads: &[RoomOperationId],
+    subject: SubjectId,
+    own: ChainRef,
+    seq: u64,
+) -> Result<DerivedClock, GovernanceRejectReason> {
+    let joined = derive_join(graph, heads, subject)?;
+    if joined.get(&own).is_some_and(|at| at >= seq) {
+        return Err(GovernanceRejectReason::InvalidClock);
+    }
+    Ok(DerivedClock::join(&[], Some((own, seq)), false))
 }
 
 /// A write's derived clock: the join of its superseded heads plus its own
