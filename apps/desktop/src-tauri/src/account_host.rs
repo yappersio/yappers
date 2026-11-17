@@ -1214,7 +1214,16 @@ impl AccountHost {
         if !drained {
             return Err(CommandError::from_code("account_switch_drain_timeout"));
         }
-        let _ = self.forget_account_process_state().await;
+        if self.forget_account_process_state().await.is_err() {
+            return self
+                .finish_timed_out_swap(
+                    target,
+                    hub_core::time::unix_now_ms_saturating(),
+                    platform,
+                    None,
+                )
+                .await;
+        }
         let resource_dir = platform.resource_dir();
         self.open_target(&target, platform, resource_dir.as_deref())
             .await;
@@ -1313,6 +1322,9 @@ impl AccountHost {
                 tasks = ?still_running,
                 "account tasks outlived their deadline"
             );
+            return self
+                .finish_timed_out_swap(target, now, platform, Some((runtime, None)))
+                .await;
         }
         self.step(SwapStep::ShutdownReturned);
         self.crash_point(4)?;
@@ -1326,7 +1338,11 @@ impl AccountHost {
         self.step(SwapStep::DrainDone);
         self.crash_point(5)?;
         // 6. Reset the process state.
-        let _ = self.forget_account_process_state().await;
+        if self.forget_account_process_state().await.is_err() {
+            return self
+                .finish_timed_out_swap(target, now, platform, None)
+                .await;
+        }
         self.step(SwapStep::StateForgotten);
         self.crash_point(6)?;
         // 7. Commit the choice.
@@ -1393,7 +1409,11 @@ impl AccountHost {
         self.crash_point(4)?;
         self.step(SwapStep::DrainDone);
         self.crash_point(5)?;
-        let _ = self.forget_account_process_state().await;
+        if self.forget_account_process_state().await.is_err() {
+            return self
+                .finish_timed_out_swap(target, now, platform, None)
+                .await;
+        }
         self.step(SwapStep::StateForgotten);
         self.crash_point(6)?;
         if let Err(error) = self.set_active(&target, now) {
@@ -2370,6 +2390,28 @@ mod tests {
             // The registry parsed and names exactly one active slot.
             assert_eq!(fresh.entries().unwrap().len(), 2, "step {step}");
         }
+    }
+
+    /// Finding 8: a task still running at the deadline is a drain failure even when it holds
+    /// no `Arc` of the state, so the swap takes the timeout path instead of opening beside it.
+    #[test]
+    fn a_task_that_outlives_the_deadline_routes_the_swap_to_a_timeout() {
+        let (_root, host, _a, b) = two_slots();
+        host.set_drain_timeout(Duration::from_millis(30));
+        let runtime = host.current_runtime().unwrap();
+        let (entered, is_entered) = std::sync::mpsc::channel();
+        runtime.spawn("stuck", async move {
+            entered.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        });
+        is_entered.recv().unwrap();
+        drop(runtime);
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let platform = TestPlatform::new(Arc::clone(&log));
+        let report = swap(&host, &b, &platform);
+        assert!(report.timed_out && !report.drained && report.restarted);
+        assert!(platform.restart.load(Ordering::Acquire));
+        std::thread::sleep(std::time::Duration::from_millis(400));
     }
 
     #[test]
