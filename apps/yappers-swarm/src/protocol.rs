@@ -13,9 +13,9 @@ use serde_json::Value;
 /// The command API this build speaks. The cross-version runner refuses a bot
 /// whose `info` names a version outside [`MIN_API_VERSION`]..=[`API_VERSION`].
 ///
-/// Version 0 is every bot built before the handshake existed: its command API
-/// is the gen1-freeze baseline, which this runner still drives. A change that
-/// removes or changes an existing command's request or result must raise
+/// Version 0 is every bot built before the handshake existed: the command API
+/// as it stood then, which this runner still drives as its baseline. A change
+/// that removes or changes an existing command's request or result must raise
 /// [`MIN_API_VERSION`]; a purely additive command does not.
 pub const API_VERSION: u64 = 1;
 
