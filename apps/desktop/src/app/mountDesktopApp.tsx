@@ -14,6 +14,7 @@ import { App } from "./App";
 import { beginAccountBoot } from "./bootstrap/accountBoot";
 import { SnapshotOwner } from "./bootstrap/SnapshotOwner";
 import { DesktopContextMenuOwner } from "./DesktopContextMenuOwner";
+import { AccountsSwitchingHost } from "../features/accounts/AccountsSwitchingHost";
 
 let desktopRoot: Root | null = null;
 /** Undoes everything the mount installed on the window and document. */
@@ -54,6 +55,7 @@ export function mountDesktopApp(container: HTMLElement): void {
               <SnapshotOwner>
                 <App />
               </SnapshotOwner>
+              <AccountsSwitchingHost />
               <DesktopContextMenuOwner root={document} />
               <TruncationTooltipHost />
             </LayerProvider>
