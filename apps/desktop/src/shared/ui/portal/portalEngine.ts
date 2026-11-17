@@ -204,8 +204,12 @@ interface Session {
 const HURRIED: unique symbol = Symbol("hurried");
 type Hurried = typeof HURRIED;
 
+function ownsWorldSlots(experience: ExperienceId): boolean {
+  return getThemePack(experience).ownsWorldSlots === true;
+}
+
 function viewportKey(ctx: PortalContext, experience: ExperienceId): string {
-  return portalPreparationKey(ctx.viewport, ctx.look, ctx.regions, experience === "horizon");
+  return portalPreparationKey(ctx.viewport, ctx.look, ctx.regions, ownsWorldSlots(experience));
 }
 
 /** Every animation the portal may have created: layers, region parts and world slots. */
@@ -354,7 +358,7 @@ export function createPortalEngine(host: PortalEngineHost): PortalEngine {
     if (entry === null) return null;
     if (entry.root === ctx.root && entry.chrome === ctx.regions.chrome &&
       entry.arrivalKey === arrivalKey && entry.variant === variant && entry.viewport === viewportKey(ctx, experience) &&
-      (experience !== "horizon" || (entry.world === ctx.world && entry.front === ctx.world.slotA() && entry.back === ctx.world.slotB()))) {
+      (ownsWorldSlots(experience) ? (entry.world === ctx.world && entry.front === ctx.world.slotA() && entry.back === ctx.world.slotB()) : true)) {
       return entry.preparation;
     }
     abandon(entry.preparation);
@@ -613,7 +617,7 @@ export function createPortalEngine(host: PortalEngineHost): PortalEngine {
     try {
       try {
         stopHidden = host.onHidden(hurry);
-        if (settings.experience === "horizon") stopViewport = host.onViewportChange?.(hurry) ?? ignore;
+        if (ownsWorldSlots(settings.experience)) stopViewport = host.onViewportChange?.(hurry) ?? ignore;
         if (host.hidden()) hurry();
         const ready = await prepareInTime(job, variant, settings, ctx);
         session.preparation = ready.preparation;
@@ -777,8 +781,8 @@ export function createPortalEngine(host: PortalEngineHost): PortalEngine {
       if (ctx === null) return;
       if (same && prepared !== null && prepared.root === ctx.root && prepared.chrome === ctx.regions.chrome &&
         prepared.viewport === viewportKey(ctx, settings.experience) &&
-        (settings.experience !== "horizon" || (prepared.world === ctx.world &&
-          prepared.front === ctx.world.slotA() && prepared.back === ctx.world.slotB()))) return;
+        (ownsWorldSlots(settings.experience) ? (prepared.world === ctx.world &&
+          prepared.front === ctx.world.slotA() && prepared.back === ctx.world.slotB()) : true)) return;
       discardPrepared();
       const entry: PreparedEntry = {
         arrivalKey: req.arrivalKey,
@@ -786,9 +790,9 @@ export function createPortalEngine(host: PortalEngineHost): PortalEngine {
         viewport: viewportKey(ctx, settings.experience),
         root: ctx.root,
         chrome: ctx.regions.chrome,
-        world: settings.experience === "horizon" ? ctx.world : null,
-        front: settings.experience === "horizon" ? ctx.world.slotA() : null,
-        back: settings.experience === "horizon" ? ctx.world.slotB() : null,
+        world: ownsWorldSlots(settings.experience) ? ctx.world : null,
+        front: ownsWorldSlots(settings.experience) ? ctx.world.slotA() : null,
+        back: ownsWorldSlots(settings.experience) ? ctx.world.slotB() : null,
         preparation: startPreparation(req, directorFor(req, variant, settings, {}), ctx),
       };
       entry.preparation.result.catch((error: unknown) => {

@@ -19,6 +19,7 @@ import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { useDecor } from "../../shared/theme/decorSlots";
+import { getThemePack } from "../../shared/theme/packRegistry";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import {
   GameIconWithFallback,
@@ -831,7 +832,7 @@ const TextRow = memo(function TextRow({
   const custom = useGameIconStatus(channel.icon) !== "unknown";
   const { glyph, trailingLock } = channelRowSign(
     { isPrivate: channel.isPrivate, readOnly },
-    { ownIcon: custom, lockAtEnd: effective.experience === "horizon" },
+    { ownIcon: custom, lockAtEnd: getThemePack(effective.experience).lockAtEnd === true },
   );
   const TypeIcon = useDecor("ChannelTypeIcon");
   const Icon = glyph === "lock" ? Lock : glyph === "megaphone" ? Megaphone : Hash;
