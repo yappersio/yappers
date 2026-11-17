@@ -73,6 +73,13 @@ npx wrangler deploy --config wrangler.contact.jsonc
 `output-contact/` is generated with its own `_headers`, `robots.txt` and `404.html`. The main
 site's build is unchanged; `node build.mjs` still writes `public/` only.
 
+The build also emits `.well-known/assetlinks.json` (Android App Links, package
+`io.yappers.app`) and `.well-known/apple-app-site-association` (iOS Universal Links) from
+`src/contact/`. Replace the `TEAMID` in the Apple file's `appID` with the Apple Developer team
+ID, and keep the Android release certificate fingerprint in `assetlinks.json` current (include
+the Play App Signing certificate too when Play re-signs the upload). Deploy both files with the
+page.
+
 ## Assets
 
 The art is the owner's (reserved, see the app's ARTWORK-NOTICE.md), prepared from the app repo:
