@@ -3,6 +3,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { currentFriendCodes } from "../../features/people/currentFriendCodeStore";
+import { accountsStore } from "../../features/accounts/accountsStore";
 import { NO_SCREEN_SHARE, screenShareStore } from "../../features/screenShare/screenShareStore";
 import { shareController } from "../../features/screenShare/shareController";
 import { I18nProvider } from "../../i18n/I18nProvider";
@@ -31,6 +32,7 @@ const strip = () => <IdentityStrip accountId={ACCOUNT} online
 
 beforeEach(() => {
   currentFriendCodes.store.setState({ entry: { accountId: ACCOUNT, phase: "ready", code: CODE } });
+  accountsStore.setState({ entries: null, loading: false, error: null });
   screenShareStore.getState().reset();
   // SSR normally reads each store's construction snapshot; this specimen supplies its current fixture.
   vi.spyOn(currentFriendCodes.store, "getInitialState").mockImplementation(currentFriendCodes.store.getState);
@@ -51,7 +53,7 @@ describe("the identity strip friend code", () => {
     const findNestedButton = (node: MarkupNode, inButton = false): boolean =>
       (node.tag === "button" && inButton) || node.children.some((child) => findNestedButton(child, inButton || node.tag === "button"));
     expect(findNestedButton(parseMarkup(html))).toBe(false);
-    expect(byRole(html, "button", "Deniz. Edit profile")).not.toBeNull();
+    expect(byRole(html, "button", "Switch account")).not.toBeNull();
   });
 
   it("offers explicit Get when the local account has no code", () => {
