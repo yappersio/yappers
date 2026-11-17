@@ -268,8 +268,8 @@ pub struct ShareSettingsInput {
 
 impl ShareSettingsInput {
     /// The settings as the share takes them for `track`; the share checks the
-    /// sizes. A camera publishes its low encoding beside its main one; a
-    /// screen has one encoding and no sound.
+    /// sizes. Every publication names one encoding here: M5 adds the camera's
+    /// low producer and turns `low` on with it.
     pub(super) fn into_hub(self, track: TrackKind) -> Result<ShareSettings, DesktopStateError> {
         Ok(ShareSettings {
             quality: self.quality.into_hub()?,
@@ -280,7 +280,9 @@ impl ShareSettingsInput {
                 fps: self.stream.fps,
                 audio: self.stream.audio,
                 source: track,
-                low: track.is_camera(),
+                // M4's page produces one encoding; M5 produces the camera's low
+                // one and turns this on with it.
+                low: false,
             },
         })
     }
