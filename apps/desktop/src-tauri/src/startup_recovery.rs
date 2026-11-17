@@ -6,7 +6,8 @@
 //! The screen offers two ways forward:
 //!
 //! - `retry_startup_open` opens the state again in this process. Once it opens, everything setup
-//!   starts after a good open starts too (`start_services` in `lib.rs`).
+//!   starts after a good open starts too (`start_app_services` and the runtime's
+//!   `start_account_services` in `lib.rs`).
 //! - `move_data_aside_and_restart`, for a damaged store or one another build's schema wrote
 //!   ([`DesktopStartupFailure::allows_fresh_start`]): renames the data folder to a sibling named
 //!   after the time, deletes nothing, and restarts the app. The next start creates an empty
@@ -76,8 +77,8 @@ pub(crate) struct DesktopStartup {
     /// One open or move at a time: a double click never opens the store twice.
     pub(crate) busy: AsyncMutex<()>,
     pub(crate) initial_open_done: tokio::sync::watch::Sender<bool>,
-    /// T2: `start_services` runs once, whichever path turned the state ready.
-    services_started: AtomicBool,
+    /// T2: `start_app_services` runs once, whichever path turned the state ready.
+    app_services_started: AtomicBool,
     #[cfg(test)]
     pub(crate) open_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
@@ -93,7 +94,7 @@ impl DesktopStartup {
             backup_exclusion_failed: Default::default(),
             busy: AsyncMutex::new(()),
             initial_open_done: tokio::sync::watch::channel(false).0,
-            services_started: AtomicBool::new(false),
+            app_services_started: AtomicBool::new(false),
             #[cfg(test)]
             open_gate: Mutex::new(None),
         }
@@ -141,10 +142,10 @@ impl DesktopStartup {
         failure
     }
 
-    /// Runs the setup-after-open work once; a Retry that succeeds runs it too.
-    pub(crate) fn start_services_once(&self, app: &AppHandle) {
-        if !self.services_started.swap(true, Ordering::AcqRel) {
-            crate::start_services(app);
+    /// Runs the app-level setup-after-open work once; a Retry that succeeds runs it too.
+    pub(crate) fn start_app_services_once(&self, app: &AppHandle) {
+        if !self.app_services_started.swap(true, Ordering::AcqRel) {
+            crate::start_app_services(app);
         }
     }
 
@@ -227,7 +228,10 @@ pub async fn retry_startup_open(app: AppHandle) -> Result<(), StartupCommandErro
         if let Some(failure) = startup.check_device_vault(&state).await {
             return Err(StartupCommandError::new(failure.code()));
         }
-        startup.start_services_once(&app);
+        startup.start_app_services_once(&app);
+        if let Some(runtime) = crate::account_host::current_runtime(&app) {
+            runtime.start_services_once(&app);
+        }
         return Ok(());
     }
     let state = match startup.open().await {
@@ -237,9 +241,11 @@ pub async fn retry_startup_open(app: AppHandle) -> Result<(), StartupCommandErro
             return Err(StartupCommandError::new(failure.code()));
         }
     };
-    app.state::<crate::account_host::AccountHost>()
+    let runtime = app
+        .state::<crate::account_host::AccountHost>()
         .install(state);
-    startup.start_services_once(&app);
+    startup.start_app_services_once(&app);
+    runtime.start_services_once(&app);
     tracing::info!("desktop state opened on retry");
     Ok(())
 }

@@ -98,15 +98,17 @@ async fn joiner_pairing_refresh_after_failed_approval_gets_a_new_code_and_pairs(
         );
         let state = Arc::clone(&fixture.state);
         let (done, completed) = tokio::sync::oneshot::channel();
-        let task = tokio::spawn(async move {
+        let (settled, settled_rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
             let result = fresh.attempt.complete(fresh.cancel, |_| {}).await;
             let completion = state
                 .finish_joiner_pairing(fresh.attempt_id, result)
                 .await
                 .unwrap();
             done.send(completion.account_ready).unwrap();
+            let _ = settled.send(());
         });
-        fresh.task_registration.send(task).unwrap();
+        fresh.task_registration.send(settled_rx).unwrap();
         let watcher_approver = Arc::clone(&owner);
         let watcher_joiner = Arc::clone(&fixture.state);
         let watcher = tokio::spawn(async move {
@@ -234,11 +236,13 @@ fn register_started(state: &Arc<DesktopState>, started: StartedJoinerPairing) {
         ..
     } = started;
     let task_state = Arc::clone(state);
-    let task = tokio::spawn(async move {
+    let (done, completed) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
         let result = attempt.complete(cancel, |_| {}).await;
         task_state.finish_joiner_pairing(attempt_id, result).await;
+        let _ = done.send(());
     });
-    task_registration.send(task).unwrap();
+    task_registration.send(completed).unwrap();
 }
 
 async fn clear_gates(state: &DesktopState) {

@@ -287,6 +287,7 @@ fn spawn_joiner_pairing(state: &Arc<DesktopState>, started: StartedJoinerPairing
             .await
     });
     let task_state = Arc::clone(state);
+    let (done, done_rx) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(async move {
         let result = match pairing_task.await {
             Ok(result) => result,
@@ -297,8 +298,9 @@ fn spawn_joiner_pairing(state: &Arc<DesktopState>, started: StartedJoinerPairing
         {
             spawn_network_start(Arc::clone(&task_state));
         }
+        let _ = done.send(());
     });
-    if let Err(task) = task_registration.send(task) {
+    if task_registration.send(done_rx).is_err() {
         task.abort();
     }
     snapshot

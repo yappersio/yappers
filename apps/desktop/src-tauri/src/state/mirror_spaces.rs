@@ -34,7 +34,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::AppHandle;
 
 /// The event a revoked mirror is told by, once per Space.
 pub(crate) const SCOPED_MIRROR_REVOKED_EVENT: &str = "scoped-mirror-revoked";
@@ -571,18 +571,22 @@ impl DesktopState {
 /// Starts the task that turns hub-app's mirror revocations into dropped
 /// consent and the `scoped-mirror-revoked` event (see the module doc); it
 /// ends once hub-app's revocation watch is gone.
-pub(crate) fn spawn_revocation_events(app: AppHandle) {
-    let mut revocations = crate::account_host::required(app.app_handle())
-        .app
-        .scoped_rooms()
-        .subscribe_mirror_revocations();
-    crate::crash_capture::spawn_logged(async move {
+pub(crate) fn spawn_revocation_events(
+    app: AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) {
+    let state = std::sync::Arc::clone(runtime.state());
+    let mut revocations = state.app.scoped_rooms().subscribe_mirror_revocations();
+    runtime.spawn("mirror-revocations", async move {
         loop {
-            let events = crate::account_host::required(app.app_handle())
-                .take_mirror_revocations()
-                .await;
+            let events = state.take_mirror_revocations().await;
             for event in &events {
-                let _ = app.emit(SCOPED_MIRROR_REVOKED_EVENT, event);
+                crate::account_events::emit_account(
+                    &app,
+                    state.event_session_id(),
+                    SCOPED_MIRROR_REVOKED_EVENT,
+                    event,
+                );
             }
             if revocations.changed().await.is_err() {
                 return;

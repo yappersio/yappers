@@ -17,7 +17,7 @@ use hub_app::is_moved_aside_name;
 use hub_core::{ids::AccountId, sync::LockExt};
 use hub_store::salvage::{SalvageCategory, SalvageKeys, SalvageReader, SalvageReport};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager as _};
+use tauri::AppHandle;
 use zeroize::Zeroizing;
 
 use super::{
@@ -585,14 +585,12 @@ fn prepare_salvage_import(
 /// Ends a journal left importing when the task did not finish. The job slot is released by the
 /// guard `prepare_salvage_import` returns, which the task holds from start to end.
 struct SalvageTask {
-    app: AppHandle,
+    state: std::sync::Arc<DesktopState>,
 }
 
 impl Drop for SalvageTask {
     fn drop(&mut self) {
-        if let Some(state) = crate::account_host::current(self.app.app_handle()) {
-            fail_interrupted_journal(&data_dir(&state));
-        }
+        fail_interrupted_journal(&data_dir(&self.state));
     }
 }
 
@@ -674,31 +672,32 @@ impl DesktopState {
     /// Begins (or resumes) an import off the UI thread. Progress is in the journal.
     pub(crate) fn start_salvage_import(
         app: AppHandle,
-        state: &DesktopState,
+        state: &std::sync::Arc<DesktopState>,
+        runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
         categories: Vec<String>,
         password: Option<String>,
     ) -> Result<SalvageStatusDto, SalvageCommandError> {
         let password = password.map(Zeroizing::new);
         let (status, job) = prepare_salvage_import(state, categories)?;
-        let task_app = app.clone();
-        tauri::async_runtime::spawn(async move {
+        let directory = data_dir(state);
+        let task_state = std::sync::Arc::clone(state);
+        let task_runtime = std::sync::Arc::clone(runtime);
+        runtime.spawn("salvage-import", async move {
             let _job = job;
             let _task = SalvageTask {
-                app: task_app.clone(),
+                state: std::sync::Arc::clone(&task_state),
             };
-            let result = run_import(task_app.clone(), password).await;
-            if let Err(error) = result {
-                let state = crate::account_host::required(task_app.app_handle());
-                let directory = data_dir(&state);
-                if let Some(mut journal) = load_journal(&directory) {
-                    journal.error = Some(error.to_owned());
-                    let ended = if SALVAGE_CANCEL.load(Ordering::Acquire) {
-                        SalvageState::Cancelled
-                    } else {
-                        SalvageState::Failed
-                    };
-                    finish_job(&directory, &mut journal, ended);
-                }
+            let result = run_import(app.clone(), task_state, task_runtime, password).await;
+            if let Err(error) = result
+                && let Some(mut journal) = load_journal(&directory)
+            {
+                journal.error = Some(error.to_owned());
+                let ended = if SALVAGE_CANCEL.load(Ordering::Acquire) {
+                    SalvageState::Cancelled
+                } else {
+                    SalvageState::Failed
+                };
+                finish_job(&directory, &mut journal, ended);
             }
         });
         Ok(status)
@@ -820,11 +819,12 @@ fn delete_old_data_now(directory: &Path, candidate: &Path) -> Result<(), Salvage
 
 async fn run_import(
     app: AppHandle,
+    state: std::sync::Arc<DesktopState>,
+    runtime: std::sync::Arc<crate::account_host::AccountRuntime>,
     password: Option<Zeroizing<String>>,
 ) -> Result<(), &'static str> {
-    let state = crate::account_host::required(app.app_handle());
     let task_app = app.clone();
-    let mut start_network = move || crate::spawn_network_start(task_app.clone());
+    let mut start_network = move || crate::spawn_network_start(task_app.clone(), &runtime);
     run_import_state(&state, password, &mut start_network).await
 }
 

@@ -254,15 +254,17 @@ impl DesktopState {
         if let Ok(mut task) = self.pairing_invitation_task.lock()
             && let Some(task) = task.take()
         {
-            task.abort();
+            // Dropping the stop signal ends the task's wait.
+            drop(task);
         }
     }
 
-    pub(crate) fn set_pairing_invitation_task(&self, task: tokio::task::JoinHandle<()>) {
+    pub(crate) fn set_pairing_invitation_task(&self, task: tokio::sync::oneshot::Sender<()>) {
         if let Ok(mut slot) = self.pairing_invitation_task.lock()
             && let Some(previous) = slot.replace(task)
         {
-            previous.abort();
+            // Dropping the stop signal ends the previous task's wait.
+            drop(previous);
         }
     }
 

@@ -2,8 +2,6 @@ use std::time::Duration;
 
 use tauri::{App, AppHandle, Manager, RunEvent};
 
-use crate::state::DesktopState;
-
 const EXIT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn install(_app: &mut App) -> tauri::Result<()> {
@@ -54,11 +52,8 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
     ) {
         if let Some(state) = crate::account_host::current(app.app_handle()) {
             let generation = state.network_change_generation();
-            let app = app.clone();
             crate::crash_capture::spawn_logged(async move {
-                crate::account_host::required(app.app_handle())
-                    .notify_network_change(generation)
-                    .await;
+                state.notify_network_change(generation).await;
             });
         }
     }

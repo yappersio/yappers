@@ -32,7 +32,7 @@ pub async fn resume_account_backup_import(
     let result = state
         .import_backup(prepared, BackupImportSource::Pending, password)
         .await;
-    crate::commands::emit_revision(&app, state.revision());
+    crate::commands::emit_revision(&app, &state, state.revision());
     result
 }
 
