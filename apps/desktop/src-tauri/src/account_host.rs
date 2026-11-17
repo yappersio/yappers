@@ -639,6 +639,15 @@ impl AccountHost {
             }
         }
         for directory in unlisted {
+            // An unlisted directory is not proof of a removal: only a marker is. A valid
+            // registry that lost an entry must not destroy that account silently.
+            if !hub_app::deadhand_wipe_pending(&directory, now_ms) {
+                tracing::warn!(
+                    directory = %directory.display(),
+                    "an unlisted account directory has no wipe marker; it is left alone"
+                );
+                continue;
+            }
             if let Err(error) = hub_app::wipe_closed_data_dir(&directory).await {
                 tracing::warn!(%error, "an unlisted account slot could not be wiped at start");
             }
@@ -869,26 +878,30 @@ impl AccountHost {
             .map_err(|error| CommandError::from_code(slot_error_code(&error)))
     }
 
-    /// Drops a non-active slot's registry entry, then wipes its closed directory.
-    /// A wipe cut short is finished by the next start's unlisted sweep.
+    /// Wipes a non-active slot's closed directory, then drops its registry entry. The wipe
+    /// marker lands first: a kill after it leaves a directory the next start finishes, and a
+    /// kill after the registry write leaves nothing to open. A route-list failure does not
+    /// stop the wipe.
     pub(crate) async fn remove_inactive_slot(&self, slot: &SlotId) -> Result<(), CommandError> {
         let directory = self
             .slot_dir(slot)
             .ok_or_else(|| CommandError::from_code("account_slot_unknown"))?;
-        {
-            let mut slots = self.slots.lock_unpoisoned();
-            let slots = slots
-                .as_mut()
-                .ok_or_else(|| CommandError::from_code("accounts_registry_write_failed"))?;
-            slots
-                .remove_inactive(slot)
-                .map_err(|error| CommandError::from_code(slot_error_code(&error)))?;
-            slots
-                .write_push_routes()
-                .map_err(|error| CommandError::from_code(slot_error_code(&error)))?;
-        }
         if let Err(error) = hub_app::wipe_closed_data_dir(&directory).await {
+            if !hub_app::wipe_pending(&directory) {
+                tracing::warn!(slot = %slot.as_str(), %error, "the removed slot could not be wiped");
+                return Err(CommandError::from_code("accounts_registry_write_failed"));
+            }
             tracing::warn!(slot = %slot.as_str(), %error, "the removed slot's wipe will finish at the next start");
+        }
+        let mut slots = self.slots.lock_unpoisoned();
+        let slots = slots
+            .as_mut()
+            .ok_or_else(|| CommandError::from_code("accounts_registry_write_failed"))?;
+        slots
+            .remove_inactive(slot)
+            .map_err(|error| CommandError::from_code(slot_error_code(&error)))?;
+        if let Err(error) = slots.write_push_routes() {
+            tracing::warn!(slot = %slot.as_str(), %error, "the push route list could not be rewritten after a removal");
         }
         Ok(())
     }
@@ -2963,6 +2976,12 @@ mod tests {
         let b = host.create_slot_for_test(0);
         host.set_active_for_test(&a, 0);
         std::fs::write(host.slot_dir(&b).unwrap().join("kept"), b"b").unwrap();
+        // A removal writes the wipe marker before the registry entry goes (finding 19).
+        std::fs::write(
+            host.slot_dir(&b).unwrap().join("deadhand.wipe"),
+            b"HUBWIPE1",
+        )
+        .unwrap();
         {
             let mut slots = host.slots.lock_unpoisoned();
             slots.as_mut().unwrap().remove_inactive(&b).unwrap();
@@ -2973,6 +2992,24 @@ mod tests {
         assert_eq!(opened, a);
         assert!(!fresh.slot_dir(&b).unwrap().exists());
         assert!(fresh.entry_for_test(&b).is_none());
+    }
+
+    /// Finding 19: an unlisted directory without a wipe marker is not destroyed at start.
+    #[test]
+    fn an_unlisted_directory_without_a_marker_is_left_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::open(root.path(), 0);
+        let a = slot(&host, 0);
+        let b = host.create_slot_for_test(0);
+        host.set_active_for_test(&a, 0);
+        let b_dir = host.slot_dir(&b).unwrap();
+        std::fs::write(b_dir.join("kept"), b"b").unwrap();
+        {
+            let mut slots = host.slots.lock_unpoisoned();
+            slots.as_mut().unwrap().remove_inactive(&b).unwrap();
+        }
+        tauri::async_runtime::block_on(host.prepare_startup_for_test(0)).unwrap();
+        assert!(b_dir.join("kept").is_file());
     }
 
     /// P9: a store that is still open makes the closed wipe refuse and destroy nothing.
