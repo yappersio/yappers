@@ -48,6 +48,20 @@ thread_local! {
     /// pairwise way and compared. On by default; the growth measurement
     /// turns it off.
     static RULE_MEMO_CROSS_CHECK: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// Test-only: how many as-of-layer reads took the one-chain path.
+    static AS_OF_LAYER_CHAIN_HITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Test-only: counts one as-of-layer read taking the one-chain path.
+#[cfg(test)]
+fn note_as_of_layer_chain_hit() {
+    AS_OF_LAYER_CHAIN_HITS.with(|hits| hits.set(hits.get() + 1));
+}
+
+/// Test-only: how many as-of-layer reads took the one-chain path.
+#[cfg(test)]
+pub(super) fn as_of_layer_chain_hits() -> u64 {
+    AS_OF_LAYER_CHAIN_HITS.with(std::cell::Cell::get)
 }
 
 /// Test-only guard that restores the rules memo cross-check on drop.
@@ -1406,22 +1420,54 @@ impl<'a> Ctx<'a> {
             && let Some(&position) = positions.get(&node)
             && self.graph.chains[self.graph.nodes[node].chain].chain_ref == chain
         {
-            // One device chain numbers its versions in order: this version's
-            // own later sequence saw every earlier one, the latest seen is
-            // the only maximum, and every later version is a loss it keeps.
-            let (allow, deny) = position
-                .checked_sub(1)
-                .and_then(|index| snapshot.versions.get(index))
-                .and_then(|version| override_pair(&self.record(*version).action))
-                .map_or(
-                    (RoomPermissions::NONE, RoomPermissions::NONE),
-                    |(_, allow, deny)| (allow, deny),
+            #[cfg(test)]
+            note_as_of_layer_chain_hit();
+            let layer = self.as_of_layer_chain(&snapshot, position);
+            #[cfg(test)]
+            if rule_memo_cross_check() {
+                assert_eq!(
+                    layer,
+                    self.as_of_layer_pairwise(node, channel, subject, &snapshot),
+                    "as_of_layer chain at {node:?}"
                 );
-            return (
-                allow.union(snapshot.suffix_dropped_allow[position + 1]),
-                deny.difference(snapshot.suffix_added_deny[position + 1]),
-            );
+            }
+            return layer;
         }
+        self.as_of_layer_pairwise(node, channel, subject, &snapshot)
+    }
+
+    /// ADR 0061: one version on a single device chain reads the version before
+    /// it and keeps every later version's dropped bits: it saw every earlier
+    /// version, so the latest seen is the only maximum and every later version
+    /// is a loss it keeps.
+    fn as_of_layer_chain(
+        &self,
+        snapshot: &OverrideSnapshot,
+        position: usize,
+    ) -> (RoomPermissions, RoomPermissions) {
+        let (allow, deny) = position
+            .checked_sub(1)
+            .and_then(|index| snapshot.versions.get(index))
+            .and_then(|version| override_pair(&self.record(*version).action))
+            .map_or(
+                (RoomPermissions::NONE, RoomPermissions::NONE),
+                |(_, allow, deny)| (allow, deny),
+            );
+        (
+            allow.union(snapshot.suffix_dropped_allow[position + 1]),
+            deny.difference(snapshot.suffix_added_deny[position + 1]),
+        )
+    }
+
+    /// ADR 0061 (review G1/G2): the pairwise answer of [`Self::as_of_layer`],
+    /// for a forked or multi-writer history.
+    fn as_of_layer_pairwise(
+        &self,
+        node: NodeId,
+        channel: RoomChannelId,
+        subject: SubjectId,
+        snapshot: &OverrideSnapshot,
+    ) -> (RoomPermissions, RoomPermissions) {
         let versions: Vec<NodeId> = snapshot
             .versions
             .iter()
@@ -6522,5 +6568,26 @@ impl super::GovernanceEvaluator {
             ctx.checkpoints_seen(node, checkpoint.previous, previous)
         };
         Some((seen.not_latest, seen.own_base, seen.effective_base))
+    }
+
+    /// Test-only: the layer a rule reads for `operation_id` and the channel
+    /// override `target`, for the chain-path test.
+    pub(crate) fn as_of_layer_for_test(
+        &self,
+        operation_id: RoomOperationId,
+        channel: RoomChannelId,
+        target: hub_core::room_permission_controls::RoomPermissionOverrideTarget,
+    ) -> (RoomPermissions, RoomPermissions) {
+        let node = self.graph.get(operation_id).expect("the record is stored");
+        Ctx::new(&self.graph, &self.cuts, self.now_ms).as_of_layer(
+            node,
+            channel,
+            SubjectId::Override(channel, target),
+        )
+    }
+
+    /// Test-only: how many as-of-layer reads took the one-chain path.
+    pub(crate) fn as_of_layer_chain_hits_for_test(&self) -> u64 {
+        as_of_layer_chain_hits()
     }
 }

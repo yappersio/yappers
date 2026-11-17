@@ -589,3 +589,162 @@ fn a_role_that_starts_reaching_channels_refreshes_its_holders() {
         "an access grant naming the role makes the removal reach channels"
     );
 }
+
+/// Item 2: a stub decides whether a history is a chain, so seeding one bumps
+/// the graph shape and drops every memo entry derived before it arrived.
+#[test]
+fn seeding_a_stub_drops_the_rules_memo() {
+    let cast = cast();
+    let mut history = SignedPermissionStory::new(&cast, 7220, member_bits());
+    let role = history.control(
+        0,
+        None,
+        RoomScopedControlAction::role_defined(&RoomRoleDefinedAction {
+            version: WireVersion::new(),
+            name: RoomChannelName::new("stub epoch".into()).unwrap(),
+            permissions: RoomPermissions::VIEW_CHANNEL,
+            color: None,
+            badge: None,
+            hoist: false,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    let _ = history
+        .evaluator
+        .current_state()
+        .role(role)
+        .expect("the role stands");
+    assert!(
+        history.evaluator.rule_memo_entries() > 0,
+        "the role snapshot is memoised"
+    );
+    let id = history
+        .story
+        .history()
+        .last()
+        .expect("the last record")
+        .unsigned
+        .operation_id;
+    let stub = history.evaluator.stub(id).expect("a present record's stub");
+    let unknown = RoomOperationId::from_bytes([7; 32]);
+    history
+        .evaluator
+        .seed_stubs(BTreeMap::from([(unknown, stub)]));
+    assert_eq!(
+        history.evaluator.rule_memo_entries(),
+        0,
+        "the stub's arrival dropped every entry"
+    );
+}
+
+/// Item 1: the as-of-layer one-chain path reads the version before the judged
+/// one and keeps every later version's dropped bits; the test-only oracle
+/// compares it with the pairwise answer on every read. Position 0 and a middle
+/// version take the path; a second writer's version is not one chain and must
+/// fall back.
+#[test]
+fn as_of_layer_chain_path_matches_the_pairwise_oracle_and_stops_at_a_second_writer() {
+    use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+    let cast = cast();
+    let mut history = SignedPermissionStory::new(&cast, 7219, member_bits());
+    history.join(2);
+    let channel = history.channel();
+    let first = history.override_(
+        0,
+        channel,
+        Target::Everyone,
+        RoomPermissions::ATTACH_FILES,
+        RoomPermissions::ADD_REACTIONS,
+    );
+    let middle = history.override_(
+        0,
+        channel,
+        Target::Everyone,
+        RoomPermissions::NONE,
+        RoomPermissions::NONE,
+    );
+    let last = history.override_(
+        0,
+        channel,
+        Target::Everyone,
+        RoomPermissions::PIN_MESSAGES,
+        RoomPermissions::STREAM,
+    );
+    assert!(
+        [first, middle, last]
+            .iter()
+            .all(|id| history.evaluator.verdict(*id) == Some(&GovernanceVerdict::Effective)),
+        "the owner's three versions stand"
+    );
+
+    let hits = history.evaluator.as_of_layer_chain_hits_for_test();
+    assert_eq!(
+        history
+            .evaluator
+            .as_of_layer_for_test(first, channel, Target::Everyone),
+        (RoomPermissions::ATTACH_FILES, RoomPermissions::NONE),
+        "position 0 keeps the allow bits every later version dropped"
+    );
+    assert_eq!(
+        history.evaluator.as_of_layer_chain_hits_for_test(),
+        hits + 1,
+        "position 0 takes the chain path"
+    );
+
+    let hits = history.evaluator.as_of_layer_chain_hits_for_test();
+    assert_eq!(
+        history
+            .evaluator
+            .as_of_layer_for_test(middle, channel, Target::Everyone),
+        (
+            RoomPermissions::ATTACH_FILES,
+            RoomPermissions::ADD_REACTIONS
+        ),
+        "the middle version reads the first and keeps the last's dropped deny"
+    );
+    assert_eq!(
+        history.evaluator.as_of_layer_chain_hits_for_test(),
+        hits + 1,
+        "the middle version takes the chain path"
+    );
+
+    let other = history.override_(
+        1,
+        channel,
+        Target::Everyone,
+        RoomPermissions::STREAM,
+        RoomPermissions::NONE,
+    );
+    assert_eq!(
+        history.evaluator.verdict(other),
+        Some(&GovernanceVerdict::Effective),
+        "the owner's second device writes another version"
+    );
+    let hits = history.evaluator.as_of_layer_chain_hits_for_test();
+    assert_eq!(
+        history
+            .evaluator
+            .as_of_layer_for_test(other, channel, Target::Everyone),
+        (RoomPermissions::PIN_MESSAGES, RoomPermissions::STREAM),
+        "the second writer's layer is the pairwise answer"
+    );
+    assert_eq!(
+        history.evaluator.as_of_layer_chain_hits_for_test(),
+        hits,
+        "a second writer's version is not one chain"
+    );
+    assert!(
+        history
+            .evaluator
+            .as_of_layer_for_test(middle, channel, Target::Everyone)
+            .0
+            .contains(RoomPermissions::ATTACH_FILES),
+        "the first writer's middle version still reads its past"
+    );
+    assert_eq!(
+        history.evaluator.as_of_layer_chain_hits_for_test(),
+        hits,
+        "another writer's version disables the path for every version"
+    );
+}
