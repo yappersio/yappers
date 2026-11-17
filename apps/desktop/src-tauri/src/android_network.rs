@@ -3,7 +3,7 @@
 //! tells each burst of callbacks to the endpoints once (`crate::state::network_change`).
 
 use hub_core::sync::LockExt;
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use tauri::{
     AppHandle, Manager,
@@ -11,7 +11,7 @@ use tauri::{
 };
 use tokio::{sync::Notify, time::Instant};
 
-use crate::state::{DesktopState, network_change::NetworkChangeBurst};
+use crate::state::network_change::NetworkChangeBurst;
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static BURST: Mutex<NetworkChangeBurst> = Mutex::new(NetworkChangeBurst::new());

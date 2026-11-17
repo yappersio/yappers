@@ -14,13 +14,12 @@ use hub_crypto::{
 
 #[cfg(not(windows))]
 use crate::vault::{salvage_unlock_device_platform_user, salvage_unlock_root_platform_user};
+#[cfg(windows)]
+use crate::vault::{salvage_unlock_device_windows, salvage_unlock_root_windows};
 use crate::{
     LocalIdentity, StoreError, StoreResult, VaultAccessError, VaultKey,
     identity_init::marker,
-    vault::{
-        read_vault_records, salvage_unlock_device_password, salvage_unlock_device_windows,
-        salvage_unlock_root_password, salvage_unlock_root_windows,
-    },
+    vault::{read_vault_records, salvage_unlock_device_password, salvage_unlock_root_password},
 };
 
 /// Why one old key bundle could not unlock.

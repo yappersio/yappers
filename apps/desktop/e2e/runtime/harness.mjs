@@ -77,6 +77,20 @@ export function withTimeout(promise, timeoutMs, message) {
   ]).finally(() => clearTimeout(timer));
 }
 
+/**
+ * True only for Tauri's own answer for an unknown command, exactly
+ * `Command <name> not found` (tauri 2, webview/mod.rs). Any other refusal --
+ * "peer not found", a missing conversation -- means the command exists.
+ */
+export function isUnknownCommand(result, name) {
+  if (result?.ok || result?.code) return false;
+  const answer = typeof result?.answer === "string"
+    ? result.answer
+    : String(result?.message ?? "");
+  const escaped = String(name).replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  return new RegExp(`^Command ${escaped} not found$`, "iu").test(answer);
+}
+
 export async function pollUntil(
   operation,
   { message, timeoutMs, intervalMs = 100, shouldRetryError = () => true },
@@ -246,6 +260,11 @@ export async function launchDesktopClient({
     await assertBackgroundSupported(expectedExe);
     env[RUNTIME_BACKGROUND_ENV] = "1";
   }
+  // H1/H3: every harness client owns its restarts and never raises a platform
+  // user-presence prompt. A host build without the hooks ignores both names.
+  env.HUB_E2E_RESTART_EXITS ??= "1";
+  env.HUB_E2E_USER_PRESENCE ??= "unavailable";
+
   const ownerState = beginOwnerLaunch(client.owner);
   let reservation;
   let ownedProcess;
@@ -421,6 +440,66 @@ export async function launchDesktopClient({
     }
     throw error;
   }
+}
+
+/**
+ * H2: runs an action that reloads the page (a multi-account switch, add or
+ * remove), waits for the old document to go and the new one to bind, and
+ * re-installs the page-error probe. The action's own rejection during
+ * navigation is ignored; the new page is the proof it worked.
+ */
+export async function waitForReload(app, action, { timeoutMs = 60_000 } = {}) {
+  assert.ok(app?.page, "a launched client is required");
+  const before = await app.page.evaluate(() => performance.timeOrigin).catch(() => null);
+  let actionError = null;
+  const acted = Promise.resolve()
+    .then(action)
+    .catch((error) => {
+      actionError = error;
+    });
+  try {
+    await pollUntil(
+      async () => {
+        const after = await app.page
+          .evaluate(() => performance.timeOrigin)
+          .catch(() => null);
+        if (after === null || after === before) return false;
+        return app.page
+          .evaluate(async () => {
+            if (typeof window.__TAURI_INTERNALS__?.invoke !== "function") return false;
+            try {
+              await window.__TAURI_INTERNALS__.invoke("accounts_bind_ui", {});
+              return true;
+            } catch (error) {
+              const answer = typeof error === "string"
+                ? error
+                : String(error?.message ?? error);
+              if (!isUnknownCommand({ ok: false, answer }, "accounts_bind_ui")) {
+                return false;
+              }
+              try {
+                await window.__TAURI_INTERNALS__.invoke("get_app_snapshot", {});
+                return true;
+              } catch {
+                return false;
+              }
+            }
+          })
+          .catch(() => false);
+      },
+      { timeoutMs, intervalMs: 100, message: `${app.label} did not reload` },
+    );
+  } finally {
+    await acted;
+  }
+  await app.browser?.installPageErrorProbe?.();
+  if (
+    actionError !== null &&
+    !/context|target|navigation|destroyed|closed/i.test(String(actionError))
+  ) {
+    throw actionError;
+  }
+  return app.page;
 }
 
 export async function stopDesktopClient(app) {

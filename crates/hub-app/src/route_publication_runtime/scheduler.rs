@@ -32,6 +32,33 @@ struct PublishCompletion {
     result: Result<RoutePublicationReport, RoutePublicationRuntimeError>,
 }
 
+/// A forced authority re-read asked for while a publication is in flight, or while its retry
+/// still waits. It is taken only when a publication can start now, so the request survives the
+/// current attempt and runs one more turn after it.
+#[derive(Default)]
+pub(super) struct RereadRequest {
+    pending: bool,
+}
+
+impl RereadRequest {
+    pub(super) fn request(&mut self) {
+        self.pending = true;
+    }
+
+    pub(super) fn is_pending(&self) -> bool {
+        self.pending
+    }
+
+    pub(super) fn take_ready(&mut self, can_publish: bool) -> bool {
+        if self.pending && can_publish {
+            self.pending = false;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 mod policy;
 pub(super) use policy::{
     FailedAttempts, StartupReplyGate, consume_due, earliest_deadline, publication_due,
@@ -45,6 +72,7 @@ pub(super) fn spawn_runtime(
     identity: LocalIdentity,
     device: Arc<DeviceKeyBundle>,
     command_rx: mpsc::Receiver<RuntimeCommand>,
+    authority_wakes: watch::Receiver<u64>,
     snapshots: watch::Sender<Option<RoutePublicationSnapshot>>,
     startup_reply: oneshot::Sender<Result<RoutePublicationReport, RoutePublicationRuntimeError>>,
 ) -> JoinHandle<()> {
@@ -56,6 +84,7 @@ pub(super) fn spawn_runtime(
             device,
         },
         command_rx,
+        authority_wakes,
         snapshots,
         startup_reply,
     ))
@@ -64,6 +93,7 @@ pub(super) fn spawn_runtime(
 async fn run(
     inputs: RuntimeInputs,
     mut commands: mpsc::Receiver<RuntimeCommand>,
+    mut authority_wakes: watch::Receiver<u64>,
     snapshots: watch::Sender<Option<RoutePublicationSnapshot>>,
     startup_reply: oneshot::Sender<Result<RoutePublicationReport, RoutePublicationRuntimeError>>,
 ) {
@@ -75,6 +105,7 @@ async fn run(
         }
     };
     let mut startup_reply = StartupReplyGate::new(startup_reply);
+    let mut authority_wakes_open = true;
 
     // At most one publication is in flight: the latest route's.
     let mut jobs = JoinSet::<PublishCompletion>::new();
@@ -89,6 +120,12 @@ async fn run(
     let mut prepared_pending = Some(startup);
     let mut prepare_failures = 0_u8;
     let mut published = None::<PublicationSource>;
+    // The source whose publication last announced an account change. A forced re-read of an
+    // unchanged source still publishes, but it announces nothing.
+    let mut announced = None::<PublicationSource>;
+    // A forced authority re-read asked for while a publication was in flight or its retry still
+    // waited: one more publication runs after that attempt, so the request is not lost.
+    let mut reread = RereadRequest::default();
     let mut in_flight = None::<PublicationSource>;
     let mut failed = None::<FailedAttempts>;
 
@@ -119,7 +156,10 @@ async fn run(
                         failed = None;
                         publish_retry_deadline = None;
                     }
-                    if published == Some(source) {
+                    let due =
+                        publication_due(in_flight, failed, publish_retry_deadline, Instant::now());
+                    let forced_reread = reread.take_ready(due);
+                    if published == Some(source) && !forced_reread {
                         snapshots.send_replace(Some(RoutePublicationSnapshot {
                             trigger,
                             report: RoutePublicationReport {
@@ -129,12 +169,7 @@ async fn run(
                             },
                             degraded: false,
                         }));
-                    } else if publication_due(
-                        in_flight,
-                        failed,
-                        publish_retry_deadline,
-                        Instant::now(),
-                    ) {
+                    } else if due {
                         publish_retry_deadline = None;
                         in_flight = Some(source);
                         let attempt = failed.map_or(0, |failed| failed.count).saturating_add(1);
@@ -165,8 +200,22 @@ async fn run(
         }
 
         tokio::select! {
+            changed = authority_wakes.changed(), if authority_wakes_open => match changed {
+                Ok(()) => {
+                    // A sibling put newer authority in the account record: read it even when this
+                    // device's own route, control and evidence are unchanged. A publication
+                    // already in flight keeps the request for one more turn.
+                    reread.request();
+                    pending_trigger = Some(RoutePublicationTrigger::AuthorityWake);
+                }
+                Err(_) => authority_wakes_open = false,
+            },
             command = commands.recv() => match command {
                 Some(RuntimeCommand::Wake) => {
+                    pending_trigger = Some(RoutePublicationTrigger::RouteReconcile);
+                }
+                Some(RuntimeCommand::RereadAuthority) => {
+                    reread.request();
                     pending_trigger = Some(RoutePublicationTrigger::AuthorityWake);
                 }
                 Some(RuntimeCommand::Shutdown { reply }) => {
@@ -213,7 +262,18 @@ async fn run(
                 in_flight = None;
                 match completed.result {
                     Ok(report) if report.authority_published => {
-                        inputs.app.notify_account_state_changed(inputs.identity.account_id());
+                        // A forced re-read of an unchanged source confirms the same authority
+                        // again; nothing about the account changed, so it wakes no sync route.
+                        if announces_account_change(
+                            announced,
+                            completed.source,
+                            report.authority_changed,
+                        ) {
+                            inputs
+                                .app
+                                .notify_account_state_changed(inputs.identity.account_id());
+                            announced = Some(completed.source);
+                        }
                         published = Some(completed.source);
                         failed = None;
                         publish_retry_deadline = None;
@@ -224,6 +284,14 @@ async fn run(
                         }));
                     }
                     Ok(report) if report.progressed => {
+                        // A merged sibling authority changes the account even though this
+                        // device's own source is the same; pages and grant replay alone do not.
+                        if report.authority_changed && announced != Some(completed.source) {
+                            inputs
+                                .app
+                                .notify_account_state_changed(inputs.identity.account_id());
+                            announced = Some(completed.source);
+                        }
                         published = None;
                         failed = None;
                         publish_retry_deadline = Some(Instant::now()
@@ -253,9 +321,22 @@ async fn run(
                         }));
                     }
                 }
+                if reread.is_pending() {
+                    pending_trigger = Some(RoutePublicationTrigger::AuthorityWake);
+                }
             }
         }
     }
+}
+
+/// Whether a completed publication has account news for the UI and account sync: its source
+/// differs from the last announced one, or a sibling's authority was merged into this account.
+pub(super) fn announces_account_change(
+    announced: Option<PublicationSource>,
+    source: PublicationSource,
+    authority_changed: bool,
+) -> bool {
+    authority_changed || announced != Some(source)
 }
 
 async fn optional_deadline(deadline: Option<Instant>) {
@@ -361,6 +442,7 @@ async fn publish_authority(
     if report.authority_changed {
         return Ok(RoutePublicationReport {
             route_generation: prepared.route.unsigned.route_generation,
+            authority_changed: true,
             progressed: true,
             attempts: attempt,
             ..Default::default()
@@ -370,7 +452,10 @@ async fn publish_authority(
     Ok(RoutePublicationReport {
         route_generation: prepared.route.unsigned.route_generation,
         authority_published: report.complete(),
-        progressed: report.pages > 0 || report.control_progress,
+        progressed: report.pages > 0
+            || report.control_progress
+            || report.owner_sync_needed
+            || report.union_pending,
         attempts: attempt,
         ..RoutePublicationReport::default()
     })

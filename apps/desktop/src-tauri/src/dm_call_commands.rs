@@ -72,7 +72,7 @@ pub async fn dm_call_accept_permission(
     owner: DmCallOwnerDto,
     granted: bool,
     camera: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DmCallStateResponse, CommandError> {
     state
         .dm_call_accept_permission(call_id, owner, granted, camera)

@@ -188,6 +188,7 @@ describe("revokeDeviceAction", () => {
     await revokeDeviceAction(context());
     const notices = Object.values(feedbackStore.getState().notices);
     expect(notices.map((notice) => notice.message)).toEqual(["device-network-refresh-degraded"]);
+    expect(notices[0]?.policy.durability).toBe("transient");
   });
 
   it("refuses an answer for another device without touching the app", async () => {
