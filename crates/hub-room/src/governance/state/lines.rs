@@ -99,13 +99,8 @@ impl GovernanceEvaluator {
                     .values()
                     .flat_map(|taken| taken.keys())
                     .any(|incarnation| before(*incarnation))
-        }) || state.shared_loss_takes().into_iter().any(
-            |(loss, incarnation, channel)| {
-                channel.is_none_or(|channel| channel == line)
-                    && !before(loss)
-                    && before(incarnation)
-            },
-        );
+        }) || state.access_loss_exposes(line, before)
+            || state.role_loss_exposes(before);
         Some(BundleEpochStanding {
             line,
             announcement,

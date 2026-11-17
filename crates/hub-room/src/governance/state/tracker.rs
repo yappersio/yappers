@@ -406,6 +406,8 @@ impl Book {
             self.moderation_changed = false;
             state.moderation = Arc::new(SpaceModeration::from_records(self.moderation.values()));
         }
+        #[cfg(test)]
+        self.cross_check_all_takes(state, graph, cuts, now_ms);
     }
 
     // ---- The Space ----------------------------------------------------
@@ -670,7 +672,13 @@ impl Book {
         for loss in &losses {
             state.role_losses.insert(*loss, role_id);
         }
-        state.role_channels.set(role_id, reaches_all.then_some(()));
+        let before = state.role_channels.contains_key(&role_id);
+        if before != reaches_all {
+            state.role_channels.set(role_id, reaches_all.then_some(()));
+            // Holders' removal takes read this: a role that starts or stops
+            // reaching channels must refresh every account part that holds it.
+            self.mark(Dep::Role(role_id));
+        }
         self.role_losses.insert(role_id, losses);
     }
 
@@ -1325,11 +1333,25 @@ impl Book {
                 &incarnations,
                 standing_for_takes.as_ref(),
             );
-            let mut descriptors = Self::descriptor_takes(state, account);
+            let mut descriptors = self.descriptor_takes(state, account);
             oracle.sort_unstable();
             oracle.dedup();
             descriptors.sort_unstable();
             descriptors.dedup();
+            if known && !view_known {
+                // `grants_of` and the view need `view_known`; the pre-R2
+                // takes needed only `known`. They still agree because an
+                // account holding a grant always has a chain or an
+                // acceptance, so assert it rather than assume it.
+                let shared: Vec<&Take> = oracle
+                    .iter()
+                    .filter(|take| state.role_losses.contains_key(&take.0))
+                    .collect();
+                assert!(
+                    shared.is_empty(),
+                    "grants of {account:?} outside view_known: {shared:?}"
+                );
+            }
             assert_eq!(descriptors, oracle, "shared takes for {account:?}");
         }
     }
@@ -1386,7 +1408,9 @@ impl Book {
                 continue;
             }
             for removal in ctx.removals(grant) {
-                if ctx.saw_ending(removal, account, incarnation) {
+                if ctx.grant_saw(grant, removal, role)
+                    || ctx.saw_ending(removal, account, incarnation)
+                {
                     continue;
                 }
                 takes.push((graph.nodes[removal].id(), account, incarnation_id, None));
@@ -1409,6 +1433,9 @@ impl Book {
         let mut takes = Vec::new();
         for incarnation in incarnations {
             let incarnation_id = graph.nodes[*incarnation].id();
+            for denial in ctx.lane_takers(account, *incarnation) {
+                takes.push((graph.nodes[denial].id(), account, incarnation_id, None));
+            }
             let assigned = ctx.bucket(Watch::AssignOf(incarnation_id)).iter();
             let appointed = ctx.subject(SubjectId::Admin(incarnation_id)).iter();
             for grant in assigned.chain(appointed).copied() {
@@ -1429,14 +1456,10 @@ impl Book {
                     }
                     _ => continue,
                 };
-                let removals = ctx.removals(grant);
                 let reductions = role.map(|role| ctx.reductions(role)).unwrap_or_default();
                 for (loss, bits, _) in
                     ctx.grant_losses(grant, role, account, *incarnation, reductions)
                 {
-                    if removals.contains(&loss) {
-                        continue;
-                    }
                     let access_named = |role| self.access_roles.contains_key(&role);
                     if ctx.loss_reaches_channels(role, bits, access_named) {
                         takes.push((graph.nodes[loss].id(), account, incarnation_id, None));
@@ -1469,21 +1492,71 @@ impl Book {
         takes
     }
 
-    /// Test-only: the descriptor answer, as the state's read methods give it.
+    /// Test-only: the state's full take answer, as its read methods give it:
+    /// every loss it records for `account`, per-member takes included. The
+    /// ownership chain's takes are not an account part's.
     #[cfg(test)]
-    fn descriptor_takes(state: &GovernanceState, account: AccountId) -> Vec<Take> {
+    fn descriptor_takes(&self, state: &GovernanceState, account: AccountId) -> Vec<Take> {
+        let chain: BTreeSet<RoomOperationId> = self.chain_takes.iter().map(|take| take.0).collect();
+        let mut losses: BTreeSet<RoomOperationId> =
+            state.takes.iter().map(|(loss, _)| *loss).collect();
+        losses.extend(state.role_losses.keys().copied());
+        losses.extend(state.access_revocations.keys().copied());
+        losses.retain(|loss| !chain.contains(loss));
         let mut takes = Vec::new();
-        for loss in state.role_losses.keys() {
-            for incarnation in state.loss_incarnations(*loss, account) {
-                takes.push((*loss, account, incarnation, None));
-            }
-        }
-        for (loss, (channel, _)) in state.access_revocations.iter() {
-            for incarnation in state.access_loss_incarnations(*loss, account) {
-                takes.push((*loss, account, incarnation, Some(*channel)));
+        for loss in losses {
+            let channel = state
+                .access_revocations
+                .get(&loss)
+                .map(|(channel, _)| *channel);
+            for incarnation in state.loss_incarnations(loss, account) {
+                takes.push((loss, account, incarnation, channel));
             }
         }
         takes
+    }
+
+    /// Test-only: after a full apply, every account's take answer must equal
+    /// the pre-R2 expansion, including accounts no part recomputed this time
+    /// (a stale hit would show here). Small fixtures only: the oracle is the
+    /// pairwise fold this lane replaced.
+    #[cfg(test)]
+    fn cross_check_all_takes(
+        &self,
+        state: &GovernanceState,
+        graph: &Graph,
+        cuts: &Cuts,
+        now_ms: u64,
+    ) {
+        if !super::super::rules::rule_memo_cross_check() {
+            return;
+        }
+        let accounts: BTreeSet<AccountId> = self
+            .founders_of
+            .keys()
+            .copied()
+            .chain(self.accepted.keys().copied())
+            .chain(self.chain_owners.iter().copied())
+            .chain(state.members.keys().copied())
+            .chain(state.incarnations.keys().copied())
+            .chain(state.view.grants.keys().copied())
+            .chain(self.account_takes.keys().copied())
+            .collect();
+        if accounts.len() > 32 {
+            return;
+        }
+        for account in accounts {
+            let ctx = Ctx::new(graph, cuts, now_ms);
+            let incarnations = ctx.incarnations(account);
+            let standing = state.members.get(&account);
+            let mut oracle = self.takes_oracle(&ctx, state, account, &incarnations, standing);
+            let mut descriptors = self.descriptor_takes(state, account);
+            oracle.sort_unstable();
+            oracle.dedup();
+            descriptors.sort_unstable();
+            descriptors.dedup();
+            assert_eq!(descriptors, oracle, "all takes for {account:?}");
+        }
     }
 }
 

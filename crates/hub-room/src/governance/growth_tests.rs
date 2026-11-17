@@ -348,6 +348,44 @@ fn measure_role_edits_with_many_holders() {
     report_scaling("role edits with many holders", &sizes, &timings);
 }
 
+/// R2 item 15: one channel's override versions. Every override reader folds
+/// the subject's versions, so the next override's cost is what the per-subject
+/// memo and its chain fast path must keep linear.
+#[test]
+#[ignore = "opt-in growth measurement: channel overrides"]
+fn measure_channel_overrides() {
+    use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+    let _no_memo_cross_check = crate::GovernanceState::without_rule_memo_cross_check_for_test();
+    let _no_digest = crate::governance::without_digest_cross_check();
+    let _no_stub = crate::governance::without_stub_cross_check();
+    let _no_coverage = crate::governance::without_coverage_cross_check();
+    let _no_frontier = crate::governance::without_frontier_cross_check();
+    let members = 40;
+    let sizes = [50_usize, 100, 200];
+    let updates = *sizes.last().expect("sizes") + 1;
+    let cast = growth_cast(members);
+    let mut story = SignedPermissionStory::new(&cast, 7106, member_bits());
+    for index in 1..=members {
+        story.join(index);
+    }
+    let channel = story.channel();
+    for round in 0..updates {
+        let allow = if round % 2 == 0 {
+            RoomPermissions::ATTACH_FILES
+        } else {
+            RoomPermissions::NONE
+        };
+        story.override_(0, channel, Target::Everyone, allow, RoomPermissions::NONE);
+    }
+    let inputs = growth_inputs(&story);
+    let first_update = inputs.len() - updates - 1;
+    let timings: Vec<Duration> = sizes
+        .iter()
+        .map(|size| time_next(&inputs, first_update + size))
+        .collect();
+    report_scaling("channel overrides", &sizes, &timings);
+}
+
 /// R2: a role reduction and an access revocation keep one shared descriptor
 /// each, take no per-member row, and still answer every holder's incarnation.
 #[test]

@@ -11275,6 +11275,10 @@ mod self_leave_tests;
 #[path = "growth_tests.rs"]
 mod growth_tests;
 
+/// Regressions of the r2 backbone review of the rules memo and state tracker.
+#[path = "rules_fix_tests.rs"]
+mod rules_fix_tests;
+
 /// R5-D-02: the word filter's records are ranked again only when one of them
 /// came, went or changed: a record of anything else leaves their ranking
 /// alone, and the next filter record ranks them once.

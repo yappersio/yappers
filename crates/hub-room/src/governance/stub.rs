@@ -263,7 +263,7 @@ impl Graph {
 
     /// The stub of the present record `node`, as the device pruning it
     /// stores it.
-    fn stub_of(&self, node: NodeId) -> GovernanceStub {
+    pub(super) fn stub_of(&self, node: NodeId) -> GovernanceStub {
         let record = &self.nodes[node];
         let chain = &self.chains[record.chain];
         GovernanceStub {
