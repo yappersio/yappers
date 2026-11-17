@@ -353,6 +353,7 @@ fn wake_request(active: bool, not_after_ms: u64, renew_before_ms: u64) -> SpaceW
         wakes_per_hour: 30,
         not_after_ms,
         renew_before_ms,
+        revision: 0,
     }
 }
 
@@ -461,6 +462,41 @@ fn an_acknowledged_revoked_wake_row_retires() {
             .retire_space_wake_grant(account, store, id, 2)
             .unwrap()
     );
+}
+
+/// Item 3: a re-activation after the revoked row retired starts above the
+/// revoked revision, never back at 1.
+#[test]
+fn a_wake_grant_reactivated_after_retirement_continues_above_the_revoked_revision() {
+    let f = fixture();
+    let account = f.local.account();
+    let store = Fixture::stores()[0];
+    let now = 1_800_000_000_000;
+    let prepare = |request: SpaceWakeGrantRequest| {
+        f.store
+            .mailbox()
+            .prepare_space_wake_grant(&f.local.device, account, &request)
+            .unwrap()
+    };
+    let active = prepare(wake_request(true, now + 30 * 86_400_000, now));
+    assert_eq!(active.revision, 1);
+    let id = wake_grant(&active).id;
+    let revoked = prepare(wake_request(false, now + 30 * 86_400_000, now));
+    assert_eq!(revoked.revision, 2);
+    assert!(
+        f.store
+            .mailbox()
+            .retire_space_wake_grant(account, store, id, revoked.revision)
+            .unwrap()
+    );
+
+    let mut request = wake_request(true, now + 31 * 86_400_000, now);
+    request.revision = revoked.revision + 1;
+    let again = prepare(request);
+    assert_eq!(again.revision, 3);
+    assert!(again.revision > revoked.revision);
+    assert_eq!(wake_grant(&again).state, GrantState::ACTIVE);
+    assert_eq!(wake_grant(&again).id, id);
 }
 
 /// M3/M4: the tag is keyed by the account secret and names the member device,

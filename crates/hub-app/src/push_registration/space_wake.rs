@@ -90,6 +90,9 @@ pub enum SpaceWakeAction {
         active: bool,
         /// The absolute expiry to ask for; ignored on a revoke.
         not_after_ms: u64,
+        /// The grant revision this device asks for; a fresh ledger row uses it
+        /// and an existing one continues above its own.
+        revision: u32,
     },
     /// Seal and send one registration to its waker.
     Register {
@@ -175,6 +178,11 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
             });
             continue;
         }
+        if !waker.active {
+            // A revoked row keeps this device's revision high-water; it is
+            // never a wake target and holds no registration.
+            continue;
+        }
         let absent_too_long = waker.last_seen_ms != 0
             && input.now_ms.saturating_sub(waker.last_seen_ms) >= SPACE_WAKE_REFRESH_MS;
         if !keep_absent || input.lost_standing.contains(&endpoint) || absent_too_long {
@@ -183,10 +191,15 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
                 endpoint,
                 active: false,
                 not_after_ms: waker.not_after_ms,
+                revision: waker.revision.saturating_add(1),
             });
-            next.wakers.retain(|row| {
-                !(row.endpoint == waker.endpoint && row.allocation == waker.allocation)
-            });
+            if let Some(row) = next
+                .wakers
+                .iter_mut()
+                .find(|row| row.endpoint == waker.endpoint && row.allocation == waker.allocation)
+            {
+                row.active = false;
+            }
         } else {
             retained_endpoints.insert(endpoint);
             if waker.last_seen_ms == 0
@@ -240,7 +253,8 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
                 row.endpoint == waker.endpoint.into_bytes() && row.allocation == mailbox.allocation
             });
             let due = existing.is_none_or(|row| {
-                row.grant_id != id
+                !row.active
+                    || row.grant_id != id
                     || input
                         .now_ms
                         .saturating_add(SPACE_WAKE_GRANT_LIFETIME_MS - SPACE_WAKE_REFRESH_MS)
@@ -248,11 +262,15 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
             });
             if due {
                 let not_after = input.now_ms.saturating_add(SPACE_WAKE_GRANT_LIFETIME_MS);
+                let revision = existing
+                    .filter(|row| row.grant_id == id)
+                    .map_or(1, |row| row.revision.saturating_add(1));
                 actions.push(SpaceWakeAction::Grant {
                     allocation: mailbox.allocation,
                     endpoint: waker.endpoint,
                     active: true,
                     not_after_ms: not_after,
+                    revision,
                 });
                 upsert_waker(
                     &mut next.wakers,
@@ -264,6 +282,8 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
                         mailbox_endpoint: mailbox.mailbox.endpoint,
                         relay_hint: mailbox.mailbox.relay_hint.as_slice().to_vec(),
                         last_seen_ms: input.now_ms,
+                        revision,
+                        active: true,
                     },
                 );
                 refreshed = true;

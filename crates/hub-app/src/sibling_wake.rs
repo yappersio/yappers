@@ -31,6 +31,30 @@ const CATCHUP_SETTLE: Duration = Duration::from_secs(1);
 type Message = (RoomId, RoomChannelId, RoomOperationId);
 type Device = (DeviceId, u32);
 
+/// One stored registration change, applied to a loaded room index in place.
+#[derive(Clone, Debug)]
+pub(crate) enum SpaceWakeRegistrationChange {
+    /// A row was stored or replaced for one member device.
+    Set(Box<hub_store::SpaceWakeWakerRegistration>),
+    /// A row was cleared for one member device.
+    Clear {
+        room: RoomId,
+        account: AccountId,
+        device: DeviceId,
+    },
+}
+
+impl SpaceWakeRegistrationChange {
+    pub(crate) fn room(&self) -> RoomId {
+        match self {
+            Self::Set(row) => row.room,
+            Self::Clear { room, .. } => *room,
+        }
+    }
+}
+
+const MAX_SPACE_WAKE_REGISTRATION_CHANGES: usize = 4_096;
+
 #[derive(Default)]
 pub(crate) struct WakeState {
     local: Mutex<Option<(AccountId, SiblingWakeState)>>,
@@ -57,8 +81,12 @@ pub(crate) struct WakeState {
     /// written, until the waker's due pass takes it.
     space_admitted: Mutex<BTreeMap<Message, (Instant, u64)>>,
     /// Rooms whose stored registrations changed since the waker's last pass;
-    /// their in-memory indexes are dropped.
+    /// their in-memory indexes are dropped when a burst overflowed the change
+    /// queue.
     space_wake_registration_rooms: Mutex<BTreeSet<RoomId>>,
+    /// Registration rows stored or cleared since the waker's last pass; a
+    /// loaded room index applies them instead of rebuilding.
+    space_wake_registration_changes: Mutex<Vec<SpaceWakeRegistrationChange>>,
     /// Wakes the waker runtime on a registration, consent or admission change.
     pub(crate) space_wake_changed: Notify,
 }
@@ -106,19 +134,49 @@ impl WakeState {
                 .unwrap_or_else(PoisonError::into_inner),
         )
     }
-    /// A room's stored registrations changed: its in-memory index is stale.
-    pub(crate) fn space_wake_registrations_changed(&self, room_id: RoomId) {
+    /// A room's stored registrations changed: a loaded index applies the one
+    /// row. A queue overflow falls back to dropping the rooms' indexes.
+    pub(crate) fn space_wake_registration_changed(&self, change: SpaceWakeRegistrationChange) {
+        let mut changes = self
+            .space_wake_registration_changes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if changes.len() >= MAX_SPACE_WAKE_REGISTRATION_CHANGES {
+            let mut rooms = self
+                .space_wake_registration_rooms
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            rooms.extend(changes.iter().map(SpaceWakeRegistrationChange::room));
+            changes.clear();
+        }
+        changes.push(change);
+        drop(changes);
+        self.space_wake_changed.notify_one();
+    }
+    /// A registration changed without a usable row to apply: drop the room's
+    /// loaded index so the next message rebuilds it from the store.
+    pub(crate) fn space_wake_registration_rebuild(&self, room_id: RoomId) {
         self.space_wake_registration_rooms
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(room_id);
         self.space_wake_changed.notify_one();
     }
-    /// Takes every room whose registration index must be dropped.
+    /// Takes every room whose registration index must be dropped because a
+    /// burst overflowed the change queue.
     pub(crate) fn take_space_wake_registration_rooms(&self) -> BTreeSet<RoomId> {
         std::mem::take(
             &mut *self
                 .space_wake_registration_rooms
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
+    }
+    /// Takes every stored registration change since the last pass.
+    pub(crate) fn take_space_wake_registration_changes(&self) -> Vec<SpaceWakeRegistrationChange> {
+        std::mem::take(
+            &mut *self
+                .space_wake_registration_changes
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner),
         )

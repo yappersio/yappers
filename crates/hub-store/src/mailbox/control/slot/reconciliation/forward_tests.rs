@@ -101,6 +101,7 @@ fn a_wake_decision_joins_the_exact_digest_like_a_friend_grant() {
                 wakes_per_hour: 30,
                 not_after_ms: now + 30 * 86_400_000,
                 renew_before_ms: now,
+                revision: 0,
             },
         )
         .unwrap();

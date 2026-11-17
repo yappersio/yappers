@@ -32,6 +32,10 @@ pub struct SpaceWakeGrantRequest {
     pub not_after_ms: u64,
     /// An active grant expiring after this instant is kept exactly as it is.
     pub renew_before_ms: u64,
+    /// The revision this device asks for when the ledger holds no row (a
+    /// re-activation after retirement continues above the revoked one). A
+    /// held row always continues above its own revision.
+    pub revision: u32,
 }
 
 /// The exact ledger decision a WAKE request resolved to.
@@ -238,9 +242,10 @@ impl MailboxRepository<'_> {
 impl MailboxRepository<'_> {
     /// Composes one exact WAKE decision into the account's local grant ledger,
     /// deriving the permanent grant id from the mailbox secret and the current
-    /// MRS. The revision is the ledger's, never the caller's, so a revoke and a
-    /// lost reply both keep a single exact line. The caller sends nothing: the
-    /// existing Auth digest replay publishes the ledger.
+    /// MRS. A held row's revision is continued; a fresh row starts at the
+    /// caller's high-water so a revoke, a retirement and a lost reply all keep
+    /// a single exact line. The caller sends nothing: the existing Auth digest
+    /// replay publishes the ledger.
     pub fn prepare_space_wake_grant(
         &self,
         device: &DeviceKeyBundle,
@@ -313,9 +318,10 @@ impl MailboxRepository<'_> {
                 changed: false,
             });
         }
+        let wanted = request.revision.max(1);
         let revision = match old_grant.as_ref() {
-            Some(grant) => grant.revision.checked_add(1),
-            None => Some(1),
+            Some(grant) => grant.revision.checked_add(1).map(|next| next.max(wanted)),
+            None => Some(wanted),
         }
         .ok_or(MailboxError::Integrity("wake grant revision exhausted"))?;
         let not_after_ms = if request.active {

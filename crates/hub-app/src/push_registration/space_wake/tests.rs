@@ -104,7 +104,7 @@ fn input<'a>(
     }
 }
 
-fn grants(plan: &SpaceWakePlan) -> Vec<(AllocationId, IrohEndpointId, bool, u64)> {
+fn grants(plan: &SpaceWakePlan) -> Vec<(AllocationId, IrohEndpointId, bool, u64, u32)> {
     plan.actions
         .iter()
         .filter_map(|action| match action {
@@ -113,7 +113,8 @@ fn grants(plan: &SpaceWakePlan) -> Vec<(AllocationId, IrohEndpointId, bool, u64)
                 endpoint,
                 active,
                 not_after_ms,
-            } => Some((*allocation, *endpoint, *active, *not_after_ms)),
+                revision,
+            } => Some((*allocation, *endpoint, *active, *not_after_ms, *revision)),
             _ => None,
         })
         .collect()
@@ -149,7 +150,7 @@ fn the_first_plan_uses_two_mirrors_first_and_names_both_mailboxes() {
     assert_eq!(plan.state.registrations.len(), 2);
     let grants = grants(&plan);
     assert_eq!(grants.len(), 4);
-    for (_, endpoint, active, not_after) in &grants {
+    for (_, endpoint, active, not_after, _) in &grants {
         assert!(*active);
         assert_eq!(*not_after, NOW + SPACE_WAKE_GRANT_LIFETIME_MS);
         assert!(
@@ -237,7 +238,7 @@ fn seven_days_renews_the_same_grant_at_the_same_id() {
     );
     let grants = grants(&later);
     assert_eq!(grants.len(), 4);
-    assert!(grants.iter().all(|(_, _, active, not_after)| {
+    assert!(grants.iter().all(|(_, _, active, not_after, _)| {
         *active && *not_after == NOW + SPACE_WAKE_REFRESH_MS + 1 + SPACE_WAKE_GRANT_LIFETIME_MS
     }));
     let later_ids: Vec<_> = later.state.wakers.iter().map(|row| row.grant_id).collect();
@@ -297,19 +298,24 @@ fn an_offline_waker_keeps_its_grant_until_standing_is_lost_or_seven_days_pass() 
     let losing = plan(&first.state, &losing);
     let revoked: Vec<_> = grants(&losing)
         .into_iter()
-        .filter(|(_, _, active, _)| !*active)
+        .filter(|(_, _, active, _, _)| !*active)
         .collect();
     assert_eq!(revoked.len(), 2);
     assert!(
         revoked
             .iter()
-            .all(|(_, endpoint, _, _)| endpoint.as_bytes()[0] == 2)
+            .all(|(_, endpoint, _, _, _)| endpoint.as_bytes()[0] == 2)
     );
     let cleared = registrations(&losing);
     assert_eq!(cleared.len(), 1);
     assert_eq!(cleared[0].0.into_bytes()[0], 2);
     assert!(cleared[0].1.is_clear());
-    assert_eq!(losing.state.wakers.len(), 2);
+    assert_eq!(losing.state.wakers.len(), 4);
+    assert_eq!(
+        losing.state.wakers.iter().filter(|row| !row.active).count(),
+        2,
+        "the revoked waker keeps its high-water rows"
+    );
     assert_eq!(losing.state.registrations.len(), 1);
 
     let gone = plan(
@@ -317,9 +323,38 @@ fn an_offline_waker_keeps_its_grant_until_standing_is_lost_or_seven_days_pass() 
         &input(&mailboxes, &[], &settings, NOW + SPACE_WAKE_REFRESH_MS + 1),
     );
     assert_eq!(grants(&gone).len(), 4);
-    assert!(grants(&gone).iter().all(|(_, _, active, _)| !*active));
-    assert_eq!(gone.state.wakers.len(), 0);
+    assert!(grants(&gone).iter().all(|(_, _, active, _, _)| !*active));
+    assert_eq!(gone.state.wakers.len(), 4);
+    assert!(gone.state.wakers.iter().all(|row| !row.active));
     assert_eq!(gone.state.registrations.len(), 0);
+}
+
+#[test]
+fn a_reactivation_uses_the_waker_rows_high_water_revision() {
+    let mailboxes = [mailbox(1, 21)];
+    let all = [waker(2, true)];
+    let settings = settings(false);
+    let first = plan(&state(), &input(&mailboxes, &all, &settings, NOW));
+    assert_eq!(first.state.wakers.len(), 1);
+    assert_eq!(first.state.wakers[0].revision, 1);
+
+    // The runtime stored the composed revoke at revision 2; the ledger row
+    // then retired. The local row keeps the high-water and the account.
+    let mut revoked_state = first.state.clone();
+    revoked_state.wakers[0].active = false;
+    revoked_state.wakers[0].revision = 2;
+    revoked_state.registrations.clear();
+
+    let again = plan(&revoked_state, &input(&mailboxes, &all, &settings, NOW + 1));
+    let grants = grants(&again);
+    assert_eq!(grants.len(), 1);
+    assert!(grants[0].2, "the grant is active again");
+    assert_eq!(
+        grants[0].4, 3,
+        "the re-activation continues above the revoked revision"
+    );
+    assert_eq!(again.state.wakers[0].revision, 3);
+    assert!(again.state.wakers[0].active);
 }
 
 #[test]
@@ -339,7 +374,8 @@ fn disabled_or_removed_membership_revokes_and_clears_everything() {
         assert_eq!(grants.len(), 1);
         assert!(!grants[0].2);
         assert!(registrations(&later)[0].1.is_clear());
-        assert!(later.state.wakers.is_empty());
+        assert_eq!(later.state.wakers.len(), 1);
+        assert!(!later.state.wakers[0].active);
         assert!(later.state.registrations.is_empty());
         assert_eq!(later.state.level, 0);
     }

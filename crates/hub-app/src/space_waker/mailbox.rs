@@ -1,7 +1,9 @@
 //! The waker's one outbound call: `SPACE_WAKE` to one member mailbox. The
 //! connection is authenticated by the waker's iroh endpoint, which is exactly
 //! what the member's WAKE grant names; no slot, token or signature travels.
-//! A wake is best effort: a lost or refused frame only delays a notice.
+//! A wake is best effort: a lost or refused frame only delays a notice. Per
+//! grant answers (denied, rate limited, unsupported) never take the shared
+//! route out of service for every member that uses it.
 
 #[cfg(test)]
 use hub_core::mailbox::ids::StoreId;
@@ -24,8 +26,6 @@ use std::time::Duration;
 
 /// One frame's own timeout: a member mailbox that does not answer is asleep.
 const DELIVER_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long one route stays quiet after the mailbox answered RATE_LIMITED.
-const RATE_LIMITED_BACKOFF: Duration = Duration::from_secs(60);
 
 /// What one route's delivery attempt achieved.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -34,7 +34,8 @@ pub(crate) struct DeliveryResult {
     pub delivered: usize,
     /// How long the mailbox asked to be left alone, when it said so.
     pub retry_after: Option<Duration>,
-    /// Whether the route failed outright rather than merely being late.
+    /// Whether the route itself failed: no connection, a timeout, or a
+    /// source refusal that named a retry delay. A per-grant refusal does not.
     pub failed: bool,
 }
 
@@ -59,6 +60,11 @@ pub(crate) enum SpaceWakeDelivery {
     #[cfg(test)]
     Delayed {
         delays: Arc<std::sync::Mutex<BTreeMap<[u8; 32], Duration>>>,
+        records: Arc<std::sync::Mutex<Vec<SpaceWakeDeliveryRecord>>>,
+    },
+    #[cfg(test)]
+    Replies {
+        results: Arc<std::sync::Mutex<BTreeMap<[u8; 32], DeliveryResult>>>,
         records: Arc<std::sync::Mutex<Vec<SpaceWakeDeliveryRecord>>>,
     },
 }
@@ -88,6 +94,24 @@ impl SpaceWakeDelivery {
         (
             Self::Delayed {
                 delays,
+                records: Arc::clone(&records),
+            },
+            records,
+        )
+    }
+
+    /// A recorder where each route answers with its configured result; a
+    /// route without an entry succeeds. Used to prove that a per-grant denial
+    /// never backs off the shared route.
+    #[cfg(test)]
+    pub(crate) fn replies(
+        results: impl IntoIterator<Item = ([u8; 32], DeliveryResult)>,
+    ) -> (Self, Arc<std::sync::Mutex<Vec<SpaceWakeDeliveryRecord>>>) {
+        let records = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let results = Arc::new(std::sync::Mutex::new(results.into_iter().collect()));
+        (
+            Self::Replies {
+                results,
                 records: Arc::clone(&records),
             },
             records,
@@ -140,6 +164,26 @@ impl SpaceWakeDelivery {
                     ..DeliveryResult::default()
                 }
             }
+            #[cfg(test)]
+            Self::Replies { results, records } => {
+                records
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(SpaceWakeDeliveryRecord {
+                        store: route.store,
+                        endpoint: route.endpoint,
+                        entries: entries.to_vec(),
+                    });
+                results
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(&route.endpoint)
+                    .copied()
+                    .unwrap_or_else(|| DeliveryResult {
+                        delivered: usize::from(!entries.is_empty()),
+                        ..DeliveryResult::default()
+                    })
+            }
             Self::Mailbox { endpoint, client } => {
                 let Some(destination) = destination(route) else {
                     return DeliveryResult {
@@ -172,28 +216,37 @@ impl SpaceWakeDelivery {
                     match tokio::time::timeout(DELIVER_TIMEOUT, session.space_wake(id, &request))
                         .await
                     {
-                        Ok(Ok(reply)) => match reply.state {
-                            PushState::ACCEPTED => result.delivered += 1,
-                            PushState::RATE_LIMITED => {
-                                result.retry_after = Some(RATE_LIMITED_BACKOFF);
-                            }
-                            PushState::UNSUPPORTED => result.failed = true,
-                            _ => result.failed = true,
-                        },
+                        // Only an accepted frame proves delivery. Denied,
+                        // rate limited, unsupported and unknown answers are
+                        // per-grant for this one entry: they never take the
+                        // shared route out of service.
+                        Ok(Ok(reply)) => note_push_state(&mut result, reply.state),
                         Ok(Err(hub_net::protocols::mailbox::ClientError::Refused {
                             retry_after_ms,
                             ..
-                        })) => {
+                        })) if retry_after_ms > 0 => {
                             result.failed = true;
-                            result.retry_after = Some(Duration::from_millis(retry_after_ms.into()))
-                                .filter(|after| !after.is_zero());
+                            result.retry_after = Some(Duration::from_millis(retry_after_ms.into()));
                         }
+                        // A refusal without a retry hint is a per-grant
+                        // answer, not evidence that the route is down.
+                        Ok(Err(hub_net::protocols::mailbox::ClientError::Refused { .. })) => {}
+                        // A broken connection or a timed-out request is the
+                        // route's own failure.
                         Ok(Err(_)) | Err(_) => result.failed = true,
                     }
                 }
                 result
             }
         }
+    }
+}
+
+/// Records one reply state: only `ACCEPTED` proves an entry was delivered.
+/// Every other state is a per-grant answer for this one frame.
+fn note_push_state(result: &mut DeliveryResult, state: PushState) {
+    if state == PushState::ACCEPTED {
+        result.delivered += 1;
     }
 }
 
@@ -209,4 +262,28 @@ fn destination(route: &SpaceWakeMailboxRoute) -> Option<IrohEndpointAddr> {
         destination = destination.with_relay_url(relay);
     }
     Some(destination)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Item 1: a denied, rate-limited or unsupported answer for one entry is
+    /// the grant's answer, never the route's failure.
+    #[test]
+    fn per_grant_answers_do_not_fail_the_route() {
+        for state in [
+            PushState::RATE_LIMITED,
+            PushState::UNSUPPORTED,
+            PushState::from_code(9).unwrap(),
+        ] {
+            let mut result = DeliveryResult::default();
+            note_push_state(&mut result, state);
+            assert_eq!(result, DeliveryResult::default(), "{state:?} backed off");
+        }
+        let mut accepted = DeliveryResult::default();
+        note_push_state(&mut accepted, PushState::ACCEPTED);
+        assert_eq!(accepted.delivered, 1);
+        assert!(!accepted.failed);
+    }
 }

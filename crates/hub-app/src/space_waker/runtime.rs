@@ -44,6 +44,8 @@ const MENTION_DEADLINE: Duration = Duration::from_millis(300);
 const ROUTE_BACKOFF_MIN: Duration = Duration::from_secs(30);
 /// The longest a failed route stays quiet.
 const ROUTE_BACKOFF_MAX: Duration = Duration::from_secs(5 * 60);
+/// How many member-supplied route keys may keep a quiet period at once.
+const MAX_ROUTE_BACKOFF: usize = 4_096;
 
 type Message = (RoomId, RoomChannelId, RoomOperationId);
 type RouteKey = (StoreId, [u8; 32], Vec<u8>);
@@ -106,12 +108,36 @@ impl SpaceWaker {
             held.mention_until.is_some_and(|at| at > now)
                 || held.all_until.is_some_and(|at| at > now)
         });
+        prune_route_backoff(&mut self.backoff, now);
         let Some((_, local_account)) = app.scoped_rooms().space_wake_local() else {
             app.sibling_wake.set_space_wake_wanted(false);
             return;
         };
         for room_id in app.sibling_wake.take_space_wake_registration_rooms() {
             self.rooms.remove(&room_id);
+        }
+        for change in app.sibling_wake.take_space_wake_registration_changes() {
+            let room_id = change.room();
+            let Some(index) = self.rooms.get_mut(&room_id) else {
+                // The store already holds this row; a later load reads it.
+                continue;
+            };
+            match change {
+                crate::sibling_wake::SpaceWakeRegistrationChange::Set(row) => {
+                    index.set(*row, |account| {
+                        app.scoped_rooms()
+                            .space_wake_account_roles(room_id, account)
+                    });
+                }
+                crate::sibling_wake::SpaceWakeRegistrationChange::Clear {
+                    account, device, ..
+                } => {
+                    index.clear(account, device, |account| {
+                        app.scoped_rooms()
+                            .space_wake_account_roles(room_id, account)
+                    });
+                }
+            }
         }
         let store = app.store();
         let mirrored = app.scoped_rooms().mirrored_spaces();
@@ -251,6 +277,9 @@ impl SpaceWaker {
         if due.is_empty() {
             return;
         }
+        // A route that reaches more entries first is the one whose delay costs
+        // the most members; only spawned routes may acquire a backoff.
+        due.sort_by(|left, right| right.2.len().cmp(&left.2.len()));
         let (results, timed_out) = deliver_concurrently(&self.delivery, due).await;
         for (key, result) in results {
             self.note_delivery(key, result, now_instant, room_id);
@@ -268,8 +297,9 @@ impl SpaceWaker {
         }
     }
 
-    /// One route's outcome: a success clears its backoff, a failure or a
-    /// mailbox asking for quiet delays the next attempt.
+    /// One route's outcome: a route-level failure or a mailbox asking for
+    /// quiet delays the next attempt. A per-grant denial delivered nothing
+    /// but leaves the shared route ready for the next mention.
     fn note_delivery(
         &mut self,
         key: RouteKey,
@@ -277,27 +307,41 @@ impl SpaceWaker {
         now: Instant,
         room_id: RoomId,
     ) {
-        if result.failed || result.delivered == 0 {
-            let failures = self
-                .backoff
-                .get(&key)
-                .map_or(1, |held| held.failures.saturating_add(1));
-            let wait = route_backoff(failures, result.retry_after);
-            self.backoff.insert(
-                key.clone(),
-                RouteBackoff {
-                    until: now + wait,
-                    failures,
-                },
-            );
+        if record_route_outcome(&mut self.backoff, key.clone(), result, now) {
             tracing::debug!(
                 ?room_id,
                 store = ?key.0,
                 "a Space wake did not reach its mailbox"
             );
-        } else {
-            self.backoff.remove(&key);
         }
+    }
+}
+
+/// Applies one route outcome to the quiet-period map; returns whether the
+/// route was backed off.
+fn record_route_outcome(
+    backoff: &mut BTreeMap<RouteKey, RouteBackoff>,
+    key: RouteKey,
+    result: DeliveryResult,
+    now: Instant,
+) -> bool {
+    if result.failed || result.retry_after.is_some() {
+        let failures = backoff
+            .get(&key)
+            .map_or(1, |held| held.failures.saturating_add(1));
+        let wait = route_backoff(failures, result.retry_after);
+        remember_route_backoff(
+            backoff,
+            key,
+            RouteBackoff {
+                until: now + wait,
+                failures,
+            },
+        );
+        true
+    } else {
+        backoff.remove(&key);
+        false
     }
 }
 
@@ -310,8 +354,7 @@ async fn deliver_concurrently(
 ) -> (Vec<(RouteKey, DeliveryResult)>, Vec<RouteKey>) {
     let deadline = Instant::now() + MENTION_DEADLINE;
     let mut remaining = std::collections::VecDeque::from(routes);
-    let mut in_flight: BTreeSet<RouteKey> =
-        remaining.iter().map(|(key, _, _)| key.clone()).collect();
+    let mut in_flight: BTreeSet<RouteKey> = BTreeSet::new();
     let mut results = Vec::new();
     let mut set = JoinSet::new();
     loop {
@@ -319,6 +362,7 @@ async fn deliver_concurrently(
             let Some((key, route, entries)) = remaining.pop_front() else {
                 break;
             };
+            in_flight.insert(key.clone());
             let delivery = delivery.clone();
             set.spawn(async move { (key, delivery.deliver(&route, &entries).await) });
         }
@@ -339,6 +383,30 @@ async fn deliver_concurrently(
         }
     }
     (results, in_flight.into_iter().collect())
+}
+
+/// Drops every quiet period that has already ended.
+fn prune_route_backoff(backoff: &mut BTreeMap<RouteKey, RouteBackoff>, now: Instant) {
+    backoff.retain(|_, held| held.until > now);
+}
+
+/// Remembers one route's quiet period, evicting the soonest-ending entry when
+/// the member-supplied keys reach their bound.
+fn remember_route_backoff(
+    backoff: &mut BTreeMap<RouteKey, RouteBackoff>,
+    key: RouteKey,
+    held: RouteBackoff,
+) {
+    if !backoff.contains_key(&key)
+        && backoff.len() >= MAX_ROUTE_BACKOFF
+        && let Some(soonest) = backoff
+            .iter()
+            .min_by_key(|(_, value)| value.until)
+            .map(|(key, _)| key.clone())
+    {
+        backoff.remove(&soonest);
+    }
+    backoff.insert(key, held);
 }
 
 /// A failed route's quiet period: doubling from [`ROUTE_BACKOFF_MIN`] to
@@ -548,5 +616,160 @@ mod tests {
         assert!(held.all_until.is_none());
         held.all_until = Some(now + ALL_COALESCE);
         assert!(held.all_until.is_some_and(|at| now < at));
+    }
+
+    fn route_key(endpoint: u8) -> RouteKey {
+        (StoreId::from_bytes([9; 16]), [endpoint; 32], Vec::new())
+    }
+
+    /// Item 1: a frame whose only entry was denied delivered nothing but the
+    /// shared route stays ready for the next mention.
+    #[test]
+    fn a_denied_frame_leaves_the_route_ready() {
+        let now = Instant::now();
+        let mut backoff = BTreeMap::new();
+        let key = route_key(1);
+        assert!(!record_route_outcome(
+            &mut backoff,
+            key.clone(),
+            DeliveryResult::default(),
+            now
+        ));
+        assert!(backoff.is_empty());
+        assert!(record_route_outcome(
+            &mut backoff,
+            key,
+            DeliveryResult {
+                failed: true,
+                ..DeliveryResult::default()
+            },
+            now
+        ));
+        assert_eq!(backoff.len(), 1);
+    }
+
+    /// Item 1: the same through one real delivery attempt: a denied frame is
+    /// attempted, answers nothing, and acquires no quiet period.
+    #[tokio::test]
+    async fn a_denied_delivery_leaves_the_route_ready() {
+        let (delivery, records) =
+            SpaceWakeDelivery::replies([([1; 32], DeliveryResult::default())]);
+        let (key, route, entries) = wake_route(1, 1);
+        let (results, timed_out) =
+            deliver_concurrently(&delivery, vec![(key, route, entries)]).await;
+        assert!(timed_out.is_empty());
+        assert_eq!(records.lock().unwrap().len(), 1);
+        let mut backoff = BTreeMap::new();
+        for (key, result) in results {
+            assert!(!record_route_outcome(
+                &mut backoff,
+                key,
+                result,
+                Instant::now()
+            ));
+        }
+        assert!(backoff.is_empty(), "a denied frame backed off the route");
+    }
+
+    /// Item 7: ended quiet periods are dropped each pass and the map cannot
+    /// grow past its bound of member-supplied keys.
+    #[test]
+    fn route_backoff_is_pruned_and_bounded() {
+        let now = Instant::now();
+        let mut backoff = BTreeMap::new();
+        backoff.insert(
+            route_key(1),
+            RouteBackoff {
+                until: now - Duration::from_secs(1),
+                failures: 1,
+            },
+        );
+        prune_route_backoff(&mut backoff, now);
+        assert!(backoff.is_empty());
+
+        for endpoint in 0..=u8::MAX {
+            remember_route_backoff(
+                &mut backoff,
+                (StoreId::from_bytes([1; 16]), [endpoint; 32], Vec::new()),
+                RouteBackoff {
+                    until: now + Duration::from_secs(u64::from(endpoint) + 1),
+                    failures: 1,
+                },
+            );
+        }
+        assert!(backoff.len() <= MAX_ROUTE_BACKOFF);
+    }
+
+    fn wake_route(
+        endpoint: u8,
+        entries: usize,
+    ) -> (RouteKey, SpaceWakeMailboxRoute, Vec<(GrantId, SlotId)>) {
+        use hub_core::bounded::BoundedBytes;
+        let route = SpaceWakeMailboxRoute {
+            store: StoreId::from_bytes([9; 16]),
+            endpoint: [endpoint; 32],
+            relay_hint: BoundedBytes::new(Vec::new()).unwrap(),
+        };
+        let entries = (0..entries)
+            .map(|index| {
+                (
+                    GrantId::from_bytes([index as u8; 16]),
+                    SlotId::from_bytes([index as u8; 16]),
+                )
+            })
+            .collect();
+        (route_key(endpoint), route, entries)
+    }
+
+    /// Item 2: only spawned routes may be backed off. Four dead routes fill
+    /// the slots and the queued mailbox route stays untouched; when it has
+    /// the most entries it starts first and delivers.
+    #[tokio::test]
+    async fn unstarted_routes_get_no_backoff_and_the_largest_route_starts_first() {
+        let (delivery, records) = SpaceWakeDelivery::delayed([
+            ([1; 32], Duration::from_secs(5)),
+            ([2; 32], Duration::from_secs(5)),
+            ([3; 32], Duration::from_secs(5)),
+            ([4; 32], Duration::from_secs(5)),
+        ]);
+        let mut routes = vec![
+            wake_route(9, 3),
+            wake_route(1, 2),
+            wake_route(2, 2),
+            wake_route(3, 2),
+            wake_route(4, 2),
+        ];
+        routes.sort_by(|left, right| right.2.len().cmp(&left.2.len()));
+        assert_eq!(routes[0].0.1, [9; 32]);
+        let (results, timed_out) = deliver_concurrently(&delivery, routes).await;
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].0.1, [9; 32]);
+        assert_eq!(timed_out.len(), 4);
+        assert!(
+            records
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|record| record.endpoint == [9; 32])
+        );
+
+        // Queued behind four dead routes, the mailbox route is not started and
+        // so must not be reported as timed out (backed off).
+        let mut routes = vec![
+            wake_route(9, 1),
+            wake_route(1, 2),
+            wake_route(2, 2),
+            wake_route(3, 2),
+            wake_route(4, 2),
+        ];
+        routes.sort_by(|left, right| right.2.len().cmp(&left.2.len()));
+        assert_eq!(routes.last().unwrap().0.1, [9; 32]);
+        let (results, timed_out) = deliver_concurrently(&delivery, routes).await;
+        assert!(results.is_empty());
+        assert_eq!(timed_out.len(), 4);
+        assert!(
+            !timed_out.iter().any(|key| key.1 == [9; 32]),
+            "an unstarted route must not be backed off"
+        );
     }
 }

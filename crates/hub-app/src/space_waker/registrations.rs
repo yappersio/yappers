@@ -1,10 +1,12 @@
 //! One room's in-memory registration index (#170): accounts to their member
 //! devices, the per-channel ALL set and the roles the registered accounts
 //! hold. A message looks up only its mention refs, reply author and role
-//! holders, never every registration of the room.
+//! holders, never every registration of the room. A registration change
+//! updates one account in place; the index is rebuilt only when it was not
+//! loaded.
 
 use hub_core::{
-    ids::{AccountId, RoomChannelId, RoomOperationId},
+    ids::{AccountId, DeviceId, RoomChannelId, RoomOperationId},
     space_wake::{SpaceWakeChannelState, SpaceWakeLevel},
 };
 use hub_store::SpaceWakeWakerRegistration;
@@ -27,6 +29,9 @@ pub(crate) struct RoomRegistrationIndex {
     /// How many registration rows the test lookups examined.
     #[cfg(test)]
     examined: std::cell::Cell<usize>,
+    /// How many rows the index incorporated, built or inserted.
+    #[cfg(test)]
+    indexed: std::cell::Cell<usize>,
 }
 
 impl RoomRegistrationIndex {
@@ -36,48 +41,111 @@ impl RoomRegistrationIndex {
         rows: Vec<SpaceWakeWakerRegistration>,
         roles_of: impl Fn(AccountId) -> BTreeSet<RoomOperationId>,
     ) -> Self {
-        let mut accounts: BTreeMap<AccountId, Vec<SpaceWakeWakerRegistration>> = BTreeMap::new();
-        let mut all_overrides: BTreeMap<RoomChannelId, BTreeSet<AccountId>> = BTreeMap::new();
-        let mut muted_overrides: BTreeMap<RoomChannelId, BTreeSet<AccountId>> = BTreeMap::new();
-        let mut all_level = BTreeSet::new();
-        let mut roles: BTreeMap<RoomOperationId, BTreeSet<AccountId>> = BTreeMap::new();
+        let mut grouped: BTreeMap<AccountId, Vec<SpaceWakeWakerRegistration>> = BTreeMap::new();
         for row in rows {
+            grouped.entry(row.account).or_default().push(row);
+        }
+        let mut index = Self {
+            accounts: BTreeMap::new(),
+            all_overrides: BTreeMap::new(),
+            muted_overrides: BTreeMap::new(),
+            all_level: BTreeSet::new(),
+            roles: BTreeMap::new(),
+            #[cfg(test)]
+            examined: std::cell::Cell::new(0),
+            #[cfg(test)]
+            indexed: std::cell::Cell::new(0),
+        };
+        for (account, rows) in grouped {
+            index.insert_account(account, rows, &roles_of);
+        }
+        index
+    }
+
+    /// Applies one stored registration to a loaded index without re-reading
+    /// the room. The changed account is the only one re-indexed.
+    pub(crate) fn set(
+        &mut self,
+        row: SpaceWakeWakerRegistration,
+        roles_of: impl Fn(AccountId) -> BTreeSet<RoomOperationId>,
+    ) {
+        let account = row.account;
+        let mut rows = self.accounts.remove(&account).unwrap_or_default();
+        if let Some(existing) = rows.iter_mut().find(|held| held.device == row.device) {
+            *existing = row;
+        } else {
+            rows.push(row);
+        }
+        self.remove_account(account);
+        self.insert_account(account, rows, &roles_of);
+    }
+
+    /// Applies one cleared registration to a loaded index.
+    pub(crate) fn clear(
+        &mut self,
+        account: AccountId,
+        device: DeviceId,
+        roles_of: impl Fn(AccountId) -> BTreeSet<RoomOperationId>,
+    ) {
+        let Some(mut rows) = self.accounts.remove(&account) else {
+            return;
+        };
+        rows.retain(|held| held.device != device);
+        self.remove_account(account);
+        if !rows.is_empty() {
+            self.insert_account(account, rows, &roles_of);
+        }
+    }
+
+    fn insert_account(
+        &mut self,
+        account: AccountId,
+        rows: Vec<SpaceWakeWakerRegistration>,
+        roles_of: &impl Fn(AccountId) -> BTreeSet<RoomOperationId>,
+    ) {
+        for row in &rows {
             let registration = &row.registration;
             if registration.level == SpaceWakeLevel::ALL {
-                all_level.insert(row.account);
+                self.all_level.insert(account);
             }
             for choice in registration.channels.as_slice() {
                 match choice.state {
                     SpaceWakeChannelState::ALL => {
-                        all_overrides
+                        self.all_overrides
                             .entry(choice.channel)
                             .or_default()
-                            .insert(row.account);
+                            .insert(account);
                     }
                     SpaceWakeChannelState::MUTED => {
-                        muted_overrides
+                        self.muted_overrides
                             .entry(choice.channel)
                             .or_default()
-                            .insert(row.account);
+                            .insert(account);
                     }
                     // Unknown overrides are ignored, never a reason to skip a
                     // member this build does not understand.
                     _ => {}
                 }
             }
-            for role in roles_of(row.account) {
-                roles.entry(role).or_default().insert(row.account);
-            }
-            accounts.entry(row.account).or_default().push(row);
         }
-        Self {
-            accounts,
-            all_overrides,
-            muted_overrides,
-            all_level,
-            roles,
-            #[cfg(test)]
-            examined: std::cell::Cell::new(0),
+        for role in roles_of(account) {
+            self.roles.entry(role).or_default().insert(account);
+        }
+        #[cfg(test)]
+        self.indexed.set(self.indexed.get() + rows.len());
+        self.accounts.insert(account, rows);
+    }
+
+    fn remove_account(&mut self, account: AccountId) {
+        self.all_level.remove(&account);
+        for set in self.all_overrides.values_mut() {
+            set.remove(&account);
+        }
+        for set in self.muted_overrides.values_mut() {
+            set.remove(&account);
+        }
+        for set in self.roles.values_mut() {
+            set.remove(&account);
         }
     }
 
@@ -93,21 +161,24 @@ impl RoomRegistrationIndex {
     }
 
     /// The registered accounts that read `channel` as ALL: an explicit
-    /// override, or level ALL without a mute there.
-    pub(crate) fn all_accounts(&self, channel: RoomChannelId) -> BTreeSet<AccountId> {
-        let mut accounts = self
+    /// override, or level ALL without a mute there. Iterated in place, never
+    /// cloned for one message.
+    pub(crate) fn all_accounts(
+        &self,
+        channel: RoomChannelId,
+    ) -> impl Iterator<Item = AccountId> + '_ {
+        let overrides = self
             .all_overrides
             .get(&channel)
-            .cloned()
-            .unwrap_or_default();
+            .into_iter()
+            .flat_map(|accounts| accounts.iter().copied());
         let muted = self.muted_overrides.get(&channel);
-        accounts.extend(
-            self.all_level
-                .iter()
-                .copied()
-                .filter(|account| muted.is_none_or(|muted| !muted.contains(account))),
-        );
-        accounts
+        let level = self
+            .all_level
+            .iter()
+            .copied()
+            .filter(move |account| muted.is_none_or(|muted| !muted.contains(account)));
+        overrides.chain(level)
     }
 
     /// The registered accounts holding `role`.
@@ -119,6 +190,11 @@ impl RoomRegistrationIndex {
     #[cfg(test)]
     pub(crate) fn examined(&self) -> usize {
         self.examined.get()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn indexed(&self) -> usize {
+        self.indexed.get()
     }
 }
 
@@ -198,13 +274,54 @@ mod tests {
         let rows = vec![all, row(account(2), SpaceWakeLevel::MENTIONS)];
         let index = RoomRegistrationIndex::build(rows, |_| BTreeSet::new());
         assert_eq!(
-            index.all_accounts(other),
+            index.all_accounts(other).collect::<BTreeSet<_>>(),
             BTreeSet::from([account(1)]),
             "level ALL applies to every channel without an override"
         );
         assert!(
-            index.all_accounts(channel).is_empty(),
+            index.all_accounts(channel).next().is_none(),
             "the explicit mute removes the level-ALL account there"
+        );
+    }
+
+    /// Item 5: n enrollments interleaved with messages index O(n) rows in
+    /// total, never a rebuild of the whole room per enrollment.
+    #[test]
+    fn n_enrollments_interleaved_with_messages_read_o_n_rows() {
+        const N: usize = 500;
+        let mut index = RoomRegistrationIndex::build(Vec::new(), |_| BTreeSet::new());
+        for step in 0..N {
+            index.set(row(account(step), SpaceWakeLevel::MENTIONS), |_| {
+                BTreeSet::new()
+            });
+            assert_eq!(index.rows_for(account(0)).len(), 1);
+        }
+        assert_eq!(index.indexed(), N, "each enrollment was indexed once");
+        assert_eq!(index.examined(), N, "each message read one row");
+    }
+
+    /// Item 5: a clear removes only that device and keeps the account's other
+    /// devices indexed.
+    #[test]
+    fn a_clear_removes_one_device() {
+        let account_id = account(1);
+        let mut second = row(account_id, SpaceWakeLevel::ALL);
+        second.device = DeviceId::from_bytes([9; 32]);
+        let mut index = RoomRegistrationIndex::build(
+            vec![row(account_id, SpaceWakeLevel::MENTIONS), second],
+            |_| BTreeSet::new(),
+        );
+        index.clear(account_id, DeviceId::from_bytes([4; 32]), |_| {
+            BTreeSet::new()
+        });
+        let rows = index.rows_for(account_id);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].device, DeviceId::from_bytes([9; 32]));
+        assert!(
+            index
+                .all_accounts(RoomChannelId::from_bytes([9; 32]))
+                .any(|held| held == account_id),
+            "the remaining ALL device still indexes the account"
         );
     }
 }

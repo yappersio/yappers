@@ -5,9 +5,10 @@
 
 use super::{ScopedRoomUseCases, governance};
 use crate::push_registration::{SpaceWakeMailbox, SpaceWakeSettings, SpaceWakeWaker};
+use crate::sibling_wake::SpaceWakeRegistrationChange;
 use crate::space_waker::RoomRegistrationIndex;
 use hub_core::{
-    ids::{AccountId, DeviceId, RoomChannelId, RoomId},
+    ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
     mailbox::ids::StoreId,
     room_permissions::RoomPermissions,
     space_wake::{
@@ -102,13 +103,20 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         rows: Vec<SpaceWakeWakerRegistration>,
     ) -> RoomRegistrationIndex {
-        let state = governance::state(&self.app, room_id).ok();
         RoomRegistrationIndex::build(rows, |account| {
-            state
-                .as_ref()
-                .map(|state| state.member_roles(account))
-                .unwrap_or_default()
+            self.space_wake_account_roles(room_id, account)
         })
+    }
+
+    /// #170: the roles one registered account holds in the room now.
+    pub(crate) fn space_wake_account_roles(
+        &self,
+        room_id: RoomId,
+        account: AccountId,
+    ) -> BTreeSet<RoomOperationId> {
+        governance::state(&self.app, room_id)
+            .map(|state| state.member_roles(account))
+            .unwrap_or_default()
     }
 
     /// #170: the member accounts one message should wake, and why. A
@@ -272,6 +280,7 @@ impl ScopedRoomUseCases {
                 state,
             };
         }
+        let registration_revision = registration.revision;
         let accepted = if registration.is_clear() {
             store.clear_space_wake_registration(
                 room_id,
@@ -284,11 +293,38 @@ impl ScopedRoomUseCases {
         };
         match accepted {
             Ok(current) => {
-                self.app
-                    .sibling_wake
-                    .space_wake_registrations_changed(room_id);
+                // Index the row the store actually holds, not merely the one
+                // this attempt sent: a racing newer revision wins locally too.
+                let change =
+                    match store.space_wake_registration(room_id, peer_account, peer_device.0) {
+                        Ok(Some(stored)) => Some(SpaceWakeRegistrationChange::Set(Box::new(
+                            SpaceWakeWakerRegistration {
+                                room: room_id,
+                                account: peer_account,
+                                device: peer_device.0,
+                                registration: stored,
+                            },
+                        ))),
+                        Ok(None) => Some(SpaceWakeRegistrationChange::Clear {
+                            room: room_id,
+                            account: peer_account,
+                            device: peer_device.0,
+                        }),
+                        Err(_) => None,
+                    };
+                match change {
+                    Some(change) => self
+                        .app
+                        .sibling_wake
+                        .space_wake_registration_changed(change),
+                    // The store could not be re-read; a reload is the safe answer.
+                    None => self
+                        .app
+                        .sibling_wake
+                        .space_wake_registration_rebuild(room_id),
+                }
                 SpaceWakeRegisterAnswer {
-                    revision: registration.revision,
+                    revision: registration_revision,
                     current,
                     state: SpaceWakeRegisteredState::STORED,
                 }

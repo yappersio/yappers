@@ -2,7 +2,7 @@
 
 use super::*;
 use hub_core::mailbox::{
-    grant_merge::{GrantMergeError, merge_grant_updates},
+    grant_merge::{GrantMergeError, merge_pending_grant_updates},
     grants::{
         GrantKind, GrantState, GrantUpdate, MAX_ACTIVE_GRANTS, MAX_RETIRED_GRANTS, WakeGrant,
         inspect_decision,
@@ -144,11 +144,13 @@ pub(in crate::mailbox::control) fn merge(
                 .map_err(|_| MailboxError::Integrity("single grant"))?,
             ext: Default::default(),
         };
-        let merged = merge_grant_updates(&current, incoming.store_id, std::slice::from_ref(bytes))
-            .map_err(merge_error)?;
+        let merged =
+            merge_pending_grant_updates(&current, incoming.store_id, std::slice::from_ref(bytes))
+                .map_err(merge_error)?;
         let was = old.as_ref().map(active).transpose()?;
         // The GC rule dropped the decision (a revoked provider-check grant): its row leaves
-        // the ledger and its digest, as it leaves the store's grant table.
+        // the ledger and its digest, as it leaves the store's grant table. A revoked WAKE
+        // stays here until the store acknowledges it; `retire_space_wake_grant` then drops it.
         let Some(retained) = merged.updates.as_slice().first() else {
             if let Some(was) = was {
                 let count = if was {

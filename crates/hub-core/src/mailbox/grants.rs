@@ -127,7 +127,7 @@ fn validate_store_state(state: &StoreGrantState) -> Result<(), CanonicalShapeErr
     let (mut active, mut retired) = (0, 0);
     for bytes in state.updates.as_slice() {
         let (update, decision) = inspect_decision(bytes).map_err(super::validation::child_error)?;
-        if !retained_in_ledger(bytes).map_err(super::validation::child_error)? {
+        if !retained_pending_in_ledger(bytes).map_err(super::validation::child_error)? {
             return Err(CanonicalShapeError::new(
                 "grant ledger holds a decision the GC rule drops",
             ));
@@ -233,27 +233,53 @@ fn validate_update(update: &GrantUpdate) -> Result<(), CanonicalShapeError> {
     }
 }
 
-/// The grant GC rule, applied the same way by the client's ledger and digest and by the
-/// store's grant table and digest: whether `bytes` stays in a store's grant ledger.
+/// The grant GC rule for a settled ledger, applied the same way by the client's
+/// digest and by the store's grant table: whether `bytes` stays once delivery
+/// is done.
 ///
-/// A revoked provider-check grant (one carrying `probe_slot`) leaves it, and with it the
-/// ledger's digest: its id comes from a fresh random tag of one check, it is never activated
-/// again, and with no row the store refuses every write under it. Every other decision stays,
-/// including a revoked WAKE grant: its stable id may be activated again at a higher revision.
-/// A revoked contact grant is its own revision floor: its id is the peer's, so a later
-/// activation continues above every revision it ever had, and a ticket of an older revision
-/// never verifies again. Those rows are bounded by the peers ever revoked, not by checks.
+/// A revoked provider-check grant (one carrying `probe_slot`) leaves it, and
+/// with it the ledger's digest: its id comes from a fresh random tag of one
+/// check, it is never activated again, and with no row the store refuses every
+/// write under it. A revoked WAKE grant leaves it too: its id is stable, the
+/// revoke is a one-shot decision, the store drops its own row in the same
+/// apply, and a later activation continues above the revoked revision from the
+/// member device's high-water. Every other decision stays, including a revoked
+/// contact grant: its id is the peer's, so a later activation continues above
+/// every revision it ever had, and a ticket of an older revision never
+/// verifies again. Those rows are bounded by the peers ever revoked, not by
+/// checks.
 pub fn retained_in_ledger(
     bytes: &CanonicalBytes<GrantUpdate, 219>,
 ) -> Result<bool, CanonicalWireError> {
+    retained(bytes, false)
+}
+
+/// The same rule while a revoked WAKE decision is still being delivered to its
+/// store: the member's own ledger holds it until the replayed `GrantBatch`
+/// answers APPLIED, then `retire_space_wake_grant` drops it. This is delivery
+/// state, never the settled rule.
+pub fn retained_pending_in_ledger(
+    bytes: &CanonicalBytes<GrantUpdate, 219>,
+) -> Result<bool, CanonicalWireError> {
+    retained(bytes, true)
+}
+
+fn retained(
+    bytes: &CanonicalBytes<GrantUpdate, 219>,
+    keep_pending_wake_revoke: bool,
+) -> Result<bool, CanonicalWireError> {
     let (update, decision) = inspect_decision(bytes)?;
-    if update.kind != GrantKind::WRITE
-        || decision.is_none_or(|(_, state)| state != GrantState::REVOKED)
-    {
+    if decision.is_none_or(|(_, state)| state != GrantState::REVOKED) {
         return Ok(true);
     }
-    let grant = decode_canonical_body::<Grant>(update.payload.as_slice())?;
-    Ok(grant.ext.probe_slot.is_none())
+    match update.kind {
+        GrantKind::WRITE => {
+            let grant = decode_canonical_body::<Grant>(update.payload.as_slice())?;
+            Ok(grant.ext.probe_slot.is_none())
+        }
+        GrantKind::WAKE => Ok(keep_pending_wake_revoke),
+        _ => Ok(true),
+    }
 }
 
 /// Reads the visible identity and only a fully understood policy decision.

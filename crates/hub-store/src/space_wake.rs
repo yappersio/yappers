@@ -51,6 +51,11 @@ pub struct SpaceWakeWakerRecord {
     pub relay_hint: Vec<u8>,
     /// When presence last showed this waker online; zero before the first.
     pub last_seen_ms: u64,
+    /// The newest WAKE grant revision this device composed for the row; kept
+    /// after a revoke so a re-activation never restarts at 1.
+    pub revision: u32,
+    /// Whether the newest composed decision is active.
+    pub active: bool,
 }
 
 /// The last registration revision this device sent to one waker, with what a
@@ -128,6 +133,7 @@ impl SpaceWakeMemberRecord {
                     || waker.not_after_ms == 0
                     || waker.mailbox_endpoint == [0; 32]
                     || waker.relay_hint.len() > 256
+                    || waker.revision == 0
             })
         {
             return Err(SpaceWakeStoreError::InvalidRecord);
@@ -636,6 +642,8 @@ mod tests {
                 mailbox_endpoint: [6; 32],
                 relay_hint: vec![b'r'; 8],
                 last_seen_ms: 1_800_000_000_000,
+                revision: 3,
+                active: true,
             }],
             registrations: vec![SpaceWakeRegistrationRecord {
                 endpoint: [3; 32],

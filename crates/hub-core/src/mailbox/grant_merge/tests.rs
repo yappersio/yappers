@@ -175,17 +175,26 @@ fn grant_families_are_separate_and_output_has_canonical_identity_order() {
 }
 
 #[test]
-fn revoked_wake_grant_returns_to_active_at_a_higher_revision() {
+fn revoked_wake_grant_leaves_a_settled_ledger_but_stays_until_acknowledged() {
     let active = wake_update(7, 1, GrantState::ACTIVE);
     let revoked = wake_update(7, 2, GrantState::REVOKED);
     let renewed = wake_update(7, 3, GrantState::ACTIVE);
     let current = state(vec![active]);
-    let retired =
+    let settled =
         merge_grant_updates(&current, current.store_id, std::slice::from_ref(&revoked)).unwrap();
-    assert_eq!(retired.updates.as_slice()[0].as_bytes(), revoked.as_bytes());
-    assert!(super::super::grants::retained_in_ledger(&revoked).unwrap());
+    assert!(settled.updates.is_empty());
+    assert!(
+        !super::super::grants::retained_in_ledger(&revoked).unwrap(),
+        "a settled ledger never keeps a revoked WAKE"
+    );
+    let pending =
+        merge_pending_grant_updates(&current, current.store_id, std::slice::from_ref(&revoked))
+            .unwrap();
+    assert_eq!(pending.updates.as_slice()[0].as_bytes(), revoked.as_bytes());
+    assert!(super::super::grants::retained_pending_in_ledger(&revoked).unwrap());
     let resumed =
-        merge_grant_updates(&retired, current.store_id, std::slice::from_ref(&renewed)).unwrap();
+        merge_pending_grant_updates(&pending, current.store_id, std::slice::from_ref(&renewed))
+            .unwrap();
     assert_eq!(resumed.updates.as_slice()[0].as_bytes(), renewed.as_bytes());
     assert_eq!(resumed.updates.len(), 1);
 }

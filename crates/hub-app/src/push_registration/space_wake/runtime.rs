@@ -195,23 +195,34 @@ impl PushNetwork {
                     not_after_ms: request.not_after_ms,
                     renew_before_ms: now_ms
                         .saturating_add(SPACE_WAKE_GRANT_LIFETIME_MS - SPACE_WAKE_REFRESH_MS),
+                    revision: request.revision,
                 },
             );
             match prepared {
                 Ok(prepared) => {
                     grants_changed |= prepared.changed;
-                    if request.active
-                        && let Some(row) = next.wakers.iter_mut().find(|row| {
-                            row.endpoint == request.endpoint.into_bytes()
-                                && row.allocation == request.allocation
-                        })
-                    {
-                        row.not_after_ms = prepared.not_after_ms;
+                    if let Some(row) = next.wakers.iter_mut().find(|row| {
+                        row.endpoint == request.endpoint.into_bytes()
+                            && row.allocation == request.allocation
+                    }) {
+                        row.revision = row.revision.max(prepared.revision);
+                        row.active = request.active;
+                        if request.active {
+                            row.not_after_ms = prepared.not_after_ms;
+                        }
                     }
                 }
                 // A revoked row whose grant was already rotated with the MRS
                 // has nothing left to revoke under the current secret.
-                Err(MailboxError::NotFound) if !request.active => {}
+                Err(MailboxError::NotFound) if !request.active => {
+                    if let Some(row) = next.wakers.iter_mut().find(|row| {
+                        row.endpoint == request.endpoint.into_bytes()
+                            && row.allocation == request.allocation
+                    }) {
+                        row.revision = row.revision.max(request.revision);
+                        row.active = false;
+                    }
+                }
                 Err(_) => return Err(SpaceWakeRunError::Grants),
             }
         }
@@ -269,11 +280,12 @@ impl PushNetwork {
         }
         let fully_cleared = !membership
             && next.level == 0
-            && next.wakers.is_empty()
+            && next.wakers.iter().all(|row| !row.active)
             && next.registrations.is_empty();
         if fully_cleared {
-            // Every waker took its clear and no mailbox grant remains, so the
-            // local row no longer has a job. A later rejoin starts fresh.
+            // Every waker took its clear and no mailbox grant remains active,
+            // so the local row no longer has a job. A later rejoin starts
+            // fresh; a revoke still in the ledger continues its revision.
             self.app
                 .store()
                 .delete_space_wake_member(account, room_id)?;
@@ -426,6 +438,7 @@ struct PlannedGrant {
     endpoint: IrohEndpointId,
     active: bool,
     not_after_ms: u64,
+    revision: u32,
 }
 
 fn grant_requests(
@@ -443,6 +456,7 @@ fn grant_requests(
             endpoint,
             active,
             not_after_ms,
+            revision,
         } = action
         {
             let Some(store) = stores.get(allocation) else {
@@ -454,6 +468,7 @@ fn grant_requests(
                 endpoint: *endpoint,
                 active: *active,
                 not_after_ms: *not_after_ms,
+                revision: *revision,
             });
         }
     }
