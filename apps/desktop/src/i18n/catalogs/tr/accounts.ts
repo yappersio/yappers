@@ -10,6 +10,7 @@ export const accountsMessages = {
   },
   status: {
     switching: (label: string): string => `${label} hesabına geçiliyor…`,
+    preparing: "Hesap hazırlanıyor…",
     busy: "O hesap hâlâ kapanıyor. Birazdan yeniden dene.",
   },
   tip: {

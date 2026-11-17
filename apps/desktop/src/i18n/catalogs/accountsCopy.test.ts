@@ -9,6 +9,7 @@ describe("the accounts copy", () => {
     const text = enCatalog.accounts;
     expect(text.menu).toEqual({ switch: "Switch account", add: "Add account", manage: "Manage accounts" });
     expect(text.status.switching("Work")).toBe("Switching to Work…");
+    expect(text.status.preparing).toBe("Getting the account ready…");
     expect(text.status.busy).toBe("That account is still closing. Try again in a moment.");
     expect(text.tip.oneOnline).toBe(
       "One account is online at a time. The others collect messages and catch up when you switch back.",
@@ -45,6 +46,7 @@ describe("the accounts copy", () => {
     const text = trCatalog.accounts;
     expect(text.menu).toEqual({ switch: "Hesap değiştir", add: "Hesap ekle", manage: "Hesapları yönet" });
     expect(text.status.switching("Work")).toBe("Work hesabına geçiliyor…");
+    expect(text.status.preparing).toBe("Hesap hazırlanıyor…");
     expect(text.status.busy).toBe("O hesap hâlâ kapanıyor. Birazdan yeniden dene.");
     expect(text.tip.oneOnline).toBe(
       "Aynı anda tek hesap çevrimiçi olur. Diğerleri mesajları biriktirir, geri döndüğünde yetişir.",

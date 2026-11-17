@@ -182,7 +182,7 @@ export function IdentityStrip({ accountId, profile, online }: IdentityStripProps
       id: "add-account",
       label: accountText.menu.add,
       icon: <Plus size={16} aria-hidden="true" />,
-      onSelect: () => addAccount(accountText, locale),
+      onSelect: () => addAccount(locale),
     },
     {
       id: "manage-accounts",

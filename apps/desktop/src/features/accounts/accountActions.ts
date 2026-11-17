@@ -35,6 +35,10 @@ export function accountLabel(entry: AccountSlotEntry, text: AccountText): string
 }
 
 function failureToast(locale: Locale, code: string): void {
+  if (code === "account_switching") {
+    beginSwitching("", "");
+    return;
+  }
   toast.show({ tone: "danger", title: commandErrorMessage(locale, code), owner: "accounts" });
 }
 
@@ -91,9 +95,9 @@ export async function switchToAccount(
 }
 
 /** Adds an empty account, handing it this account's look before the host swaps in. */
-export async function addAccount(text: AccountText, locale: Locale): Promise<void> {
+export async function addAccount(locale: Locale): Promise<void> {
   writeLookSeed(appearanceStore.getState().committed);
-  beginSwitching("", text.menu.add);
+  beginSwitching("", "");
   try {
     await accountsAdd();
   } catch (error) {

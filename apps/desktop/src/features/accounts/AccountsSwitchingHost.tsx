@@ -19,7 +19,7 @@ export function AccountsSwitchingHost() {
       closeButton={false}
       title={text.menu.switch}
       closeLabel={messages.common.close}
-      step={target.label === "" ? text.menu.switch : text.status.switching(target.label)}
+      step={target.label === "" ? text.status.preparing : text.status.switching(target.label)}
       busy
     />
   );

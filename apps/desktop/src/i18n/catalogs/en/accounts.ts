@@ -10,6 +10,7 @@ export const accountsMessages = {
   },
   status: {
     switching: (label: string): string => `Switching to ${label}…`,
+    preparing: "Getting the account ready…",
     busy: "That account is still closing. Try again in a moment.",
   },
   tip: {
