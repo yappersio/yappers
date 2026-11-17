@@ -89,10 +89,6 @@ impl AccountRuntime {
         }
     }
 
-    fn from_state(slot: SlotId, state: Arc<DesktopState>) -> Self {
-        Self::new(slot, state)
-    }
-
     /// The account this runtime serves.
     pub(crate) fn state(&self) -> &Arc<DesktopState> {
         &self.state
@@ -194,6 +190,23 @@ impl InFlight {
             }
             if tokio::time::timeout_at(deadline, notified).await.is_err() {
                 return *self.count.lock_unpoisoned() == 0;
+            }
+        }
+    }
+}
+
+/// Tries to take the only reference until `deadline`; a holder that drops within the bound is
+/// not a drain failure.
+async fn unwrap_within<T>(mut value: Arc<T>, deadline: tokio::time::Instant) -> Result<T, Arc<T>> {
+    loop {
+        match Arc::try_unwrap(value) {
+            Ok(value) => return Ok(value),
+            Err(kept) => {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(kept);
+                }
+                value = kept;
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }
     }
@@ -1494,13 +1507,13 @@ impl AccountHost {
         if !self.in_flight.wait_zero(deadline).await {
             return (false, Some((runtime, None)));
         }
-        let runtime = match Arc::try_unwrap(runtime) {
+        let runtime = match unwrap_within(runtime, deadline).await {
             Ok(runtime) => runtime,
             Err(runtime) => return (false, Some((runtime, None))),
         };
         let slot = runtime.slot().clone();
         let state = runtime.into_state();
-        match Arc::try_unwrap(state) {
+        match unwrap_within(state, deadline).await {
             Ok(state) => {
                 drop(state);
                 (true, None)
@@ -1508,7 +1521,7 @@ impl AccountHost {
             Err(state) => (
                 false,
                 Some((
-                    Arc::new(AccountRuntime::from_state(slot, Arc::clone(&state))),
+                    Arc::new(AccountRuntime::new(slot, Arc::clone(&state))),
                     Some(state),
                 )),
             ),
@@ -2390,6 +2403,23 @@ mod tests {
             // The registry parsed and names exactly one active slot.
             assert_eq!(fresh.entries().unwrap().len(), 2, "step {step}");
         }
+    }
+
+    /// Finding 9: an `Arc` released inside the drain bound is not a timeout; the drain polls.
+    #[test]
+    fn a_state_arc_released_inside_the_deadline_still_drains() {
+        let (_root, host, _a, b) = two_slots();
+        host.set_drain_timeout(Duration::from_secs(2));
+        let held = host.current().unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            drop(held);
+        });
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let platform = TestPlatform::new(log);
+        let report = swap(&host, &b, &platform);
+        assert!(report.drained && !report.timed_out);
+        release.join().unwrap();
     }
 
     /// Finding 8: a task still running at the deadline is a drain failure even when it holds
