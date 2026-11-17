@@ -112,16 +112,27 @@ pub(crate) async fn wipe_and_restart(
     }
     #[cfg(target_os = "ios")]
     let biometric_alias = crate::ios_biometric::alias(state).ok();
+    let active_slot = app
+        .try_state::<crate::account_host::AccountHost>()
+        .and_then(|host| host.current_slot());
+    // An inactivity wipe with another slot only swaps; the window and the shared
+    // WebView profile stay, and the reloaded page opens the next account.
+    let next_slot = if scope == WipeScope::ActiveSlot {
+        active_slot.as_ref().and_then(|active| {
+            app.try_state::<crate::account_host::AccountHost>()
+                .and_then(|host| host.next_slot_after(active))
+        })
+    } else {
+        None
+    };
+    let restarts = wipe_restarts(scope, next_slot.is_some());
     let window = app.get_webview_window(MAIN_WINDOW_LABEL);
     let was_visible = window
         .as_ref()
         .is_some_and(|window| window.is_visible().unwrap_or(false));
-    if let Some(window) = &window {
+    if restarts && let Some(window) = &window {
         let _ = window.hide();
     }
-    let active_slot = app
-        .try_state::<crate::account_host::AccountHost>()
-        .and_then(|host| host.current_slot());
     if let Err(error) = state.deadhand_wipe().await {
         if scope == WipeScope::WholeDevice
             && let Some(host) = app.try_state::<crate::account_host::AccountHost>()
@@ -145,7 +156,7 @@ pub(crate) async fn wipe_and_restart(
         let _ = host.wipe_whole_device_slots(active).await;
         host.clear_whole_device_wipe();
     }
-    if let Some(window) = &window {
+    if restarts && let Some(window) = &window {
         let _ = window.clear_all_browsing_data();
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -168,12 +179,7 @@ pub(crate) async fn wipe_and_restart(
     if let Some(alias) = biometric_alias {
         crate::ios_biometric::delete(alias);
     }
-    if scope == WipeScope::ActiveSlot
-        && let Some(active) = active_slot.as_ref()
-        && let Some(next) = app
-            .try_state::<crate::account_host::AccountHost>()
-            .and_then(|host| host.next_slot_after(active))
-    {
+    if let (Some(active), Some(next)) = (active_slot.as_ref(), next_slot) {
         let active = active.clone();
         // Swap on a task of its own: the old runtime's timer task (this one) is
         // aborted by the swap, and the removal must outlive it.
@@ -195,6 +201,12 @@ pub(crate) async fn wipe_and_restart(
     }
     crate::restart_app(app).await;
     std::future::pending().await
+}
+
+/// Whether a wipe restarts the process: only leaving the last slot does. An inactivity wipe
+/// with another slot swaps in place and keeps the window and the shared WebView profile.
+const fn wipe_restarts(scope: WipeScope, has_next_slot: bool) -> bool {
+    !matches!(scope, WipeScope::ActiveSlot) || !has_next_slot
 }
 
 // A failed retry must preserve a tray-hidden window, and another wipe owns hiding it.
@@ -295,8 +307,16 @@ fn emit(app: &AppHandle, state: &crate::state::DesktopState, status: &DeadhandSt
 
 #[cfg(test)]
 mod visibility_tests {
-    use super::restore_wipe_window;
+    use super::{WipeScope, restore_wipe_window, wipe_restarts};
     use std::cell::Cell;
+
+    #[test]
+    fn an_inactivity_wipe_swaps_in_place_while_a_last_slot_restarts() {
+        assert!(!wipe_restarts(WipeScope::ActiveSlot, true));
+        assert!(wipe_restarts(WipeScope::ActiveSlot, false));
+        assert!(wipe_restarts(WipeScope::WholeDevice, true));
+        assert!(wipe_restarts(WipeScope::WholeDevice, false));
+    }
 
     #[test]
     fn repeated_failed_wipes_preserve_the_windows_prior_visibility() {
