@@ -1,9 +1,10 @@
 //! The header an honest author signs (ADR 0055 plan slice S46m): for a
 //! GOVERNANCE record about to be signed, the subjects its kind writes and
 //! reads by the `subject` module's convention, each superseding or naming
-//! as seen the subject's heads this device holds, with the exact join of
-//! their clocks, and its named authority -- the author's ownership, or its
-//! incarnation and the sources of its bits and, in a channel, its access.
+//! as seen the subject's heads this device holds, and its named authority --
+//! the author's ownership, or its incarnation and the sources of its bits
+//! and, in a channel, its access. Each device derives the subject's clock
+//! from those heads (design note 25, W2).
 //!
 //! Every stored record of the record's scope lies in its causal past, since
 //! an author names the scope's heads as its causal parents; so do the
@@ -16,36 +17,25 @@ use hub_core::{
     bounded::BoundedVec,
     channel_key_epoch::derive_channel_key_epoch_id,
     codec::OpaqueExtensions,
-    ids::{AccountId, ChainRef, DeviceId, RoomOperationId},
-    limits::{GOVERNANCE_NAMED_IDS, SUBJECT_CLOCK_ENTRIES},
+    ids::{AccountId, DeviceId, RoomOperationId},
+    limits::GOVERNANCE_NAMED_IDS,
     room_category::derive_room_category_id,
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
         DecodedRoomScopedControlAction as Action, RoomChannelAccessGrantee, RoomScopedDenialKind,
     },
     room_scoped_governance::{
-        ChannelField, GovernanceHeader, RoomScopedChainRefIdBody, SpaceField, SubjectClock,
-        SubjectKey, SubjectRead, SubjectWrite, derive_room_scoped_chain_ref,
+        ChannelField, GovernanceHeader, SpaceField, SubjectKey, SubjectRead, SubjectWrite,
     },
-    room_scoped_operation::RoomScopedOperationIdBody,
-    wire::WireVersion,
 };
 
 use super::{
     GovernanceEvaluator, GovernanceVerdict,
     cuts::ownership_of,
     graph::{NodeId, Watch},
-    input::governance_chain_ref,
     rules::Ctx,
-    subject::{SubjectId, derived_clock, is_checkpoint_subject},
+    subject::SubjectId,
 };
-
-/// How many clock entries one header states at most, over all its writes
-/// and reads: about 42 bytes each, so a header stays well inside
-/// `GOVERNANCE_HEADER_BODY_BYTES` beside its named ids. A subject written by
-/// more device chains than its share keeps its own dot and the chains of
-/// highest position, and is marked truncated (erratum E10).
-pub const HEADER_CLOCK_ENTRY_BUDGET: usize = 1_280;
 
 /// A GOVERNANCE record its author is about to sign (ADR 0055 plan slice
 /// S46m): everything [`GovernanceEvaluator::draft_header`] reads of it
@@ -380,64 +370,6 @@ impl GovernanceEvaluator {
     }
 }
 
-/// The pointwise maximum of `heads`' derived clocks for `subject`, plus
-/// `own` when the clock is a write's.
-fn joined(
-    ctx: &Ctx<'_>,
-    heads: &[NodeId],
-    subject: SubjectId,
-    own: Option<(ChainRef, u64)>,
-) -> std::collections::BTreeMap<ChainRef, u64> {
-    let mut joined = std::collections::BTreeMap::new();
-    for head in heads {
-        let Some(clock) = derived_clock(ctx.graph(), *head, subject) else {
-            continue;
-        };
-        for (chain, seq) in clock.entries() {
-            let entry = joined.entry(chain).or_insert(0);
-            *entry = (*entry).max(seq);
-        }
-    }
-    if let Some((chain, seq)) = own {
-        joined.insert(chain, seq);
-    }
-    joined
-}
-
-/// `entries` as a clock of at most `share` entries: every one when they fit,
-/// else `own` and the chains of highest position, truncated.
-fn clock_of(
-    entries: std::collections::BTreeMap<ChainRef, u64>,
-    own: Option<ChainRef>,
-    share: usize,
-) -> SubjectClock {
-    let share = share.clamp(1, SUBJECT_CLOCK_ENTRIES);
-    if entries.len() <= share {
-        let entries = entries.into_iter().collect();
-        return SubjectClock {
-            entries: BoundedVec::new(entries).expect("a share fits SUBJECT_CLOCK_ENTRIES"),
-            truncated: false,
-        };
-    }
-    let mut kept: Vec<(ChainRef, u64)> = Vec::with_capacity(share);
-    let mut rest: Vec<(ChainRef, u64)> = Vec::with_capacity(entries.len());
-    for (chain, seq) in entries {
-        if Some(chain) == own {
-            kept.push((chain, seq));
-        } else {
-            rest.push((chain, seq));
-        }
-    }
-    rest.sort_by_key(|(chain, seq)| std::cmp::Reverse((*seq, *chain)));
-    let room = share - kept.len();
-    kept.extend(rest.into_iter().take(room));
-    kept.sort_by_key(|(chain, _)| *chain);
-    SubjectClock {
-        entries: BoundedVec::new(kept).expect("a share fits SUBJECT_CLOCK_ENTRIES"),
-        truncated: true,
-    }
-}
-
 /// The ids of `nodes`, ascending: a header's canonical named set.
 fn ids_of(ctx: &Ctx<'_>, nodes: &[NodeId]) -> BoundedVec<RoomOperationId, GOVERNANCE_NAMED_IDS> {
     let mut ids: Vec<RoomOperationId> = nodes.iter().map(|node| ctx.record(*node).id()).collect();
@@ -450,87 +382,42 @@ fn ids_of(ctx: &Ctx<'_>, nodes: &[NodeId]) -> BoundedVec<RoomOperationId, GOVERN
 impl GovernanceEvaluator {
     /// The header an honest author signs `draft` with (see the module
     /// documentation): the subjects its kind writes, each superseding the
-    /// heads of it this device holds with the exact join of their clocks
-    /// plus the record's own dot; the subjects it reads, each naming those
-    /// heads as seen with the join of their clocks; and its named authority.
-    /// A write the record founds under its own id is left out; the receiver
-    /// restores it (`GovernanceInput::from_operation`).
+    /// heads of it this device holds; the subjects it reads, each naming those
+    /// heads as seen; and its named authority. A write the record founds under
+    /// its own id is left out; the receiver restores it
+    /// (`GovernanceInput::from_operation`).
     pub fn draft_header(
         &self,
         draft: &GovernanceDraft<'_>,
     ) -> Result<GovernanceHeader, GovernanceDraftError> {
         let ctx = self.quiet();
-        let own = derive_room_scoped_chain_ref(&RoomScopedChainRefIdBody {
-            version: WireVersion::new(),
-            scope: draft.scope,
-            account_id: draft.author_account_id,
-            device_id: draft.author_device_id,
-            device_generation: draft.author_device_generation,
-        })
-        .map_err(|_| GovernanceDraftError::Underivable)?;
         if let Action::TargetInviteAccepted(acceptance) = draft.action {
             let invite = ctx
                 .lookup(acceptance.invite_operation_id)
                 .ok_or(GovernanceDraftError::UnknownReference)?;
             let invite = ctx.record(invite);
-            return acceptance_header(
-                acceptance.invite_operation_id,
-                &invite.operation.unsigned.id_body,
-                &invite.header,
-                draft,
-            );
+            return acceptance_header(acceptance.invite_operation_id, &invite.header, draft);
         }
         let authority = draft_authority(&ctx, draft);
         let first = authority.first().copied();
         let writes = draft_writes(&ctx, draft)?;
         let reads = draft_reads(&ctx, draft, first)?;
-        let clocks = (writes.len() + reads.len()).max(1);
-        let share = HEADER_CLOCK_ENTRY_BUDGET / clocks;
         let mut written = Vec::with_capacity(writes.len());
         for subject in writes {
             let id = SubjectId::of(&subject);
             let heads = subject_heads(&ctx, id, &draft.scope, GOVERNANCE_NAMED_IDS);
-            let clock = joined(&ctx, &heads, id, Some((own, draft.author_seq)));
-            let share = if is_checkpoint_subject(id, draft.scope.channel_id) {
-                1
-            } else {
-                share
-            };
-            let clock = clock_of(clock, Some(own), share);
-            #[cfg(test)]
-            {
-                use std::sync::atomic::Ordering::Relaxed;
-                let entries = clock.entries.as_slice().len() as u64;
-                self.graph.max_clock_entries.fetch_max(entries, Relaxed);
-                if clock.truncated {
-                    self.graph.truncated_clocks.fetch_add(1, Relaxed);
-                }
-            }
             written.push(SubjectWrite {
                 subject,
                 supersedes: ids_of(&ctx, &heads),
-                clock,
             });
         }
         let mut read = Vec::with_capacity(reads.len());
         for subject in reads {
             let id = SubjectId::of(&subject);
             let heads = subject_heads(&ctx, id, &draft.scope, GOVERNANCE_NAMED_IDS);
-            let clock = joined(&ctx, &heads, id, None);
-            let clock = clock_of(clock, None, share);
-            #[cfg(test)]
-            {
-                use std::sync::atomic::Ordering::Relaxed;
-                let entries = clock.entries.as_slice().len() as u64;
-                self.graph.max_clock_entries.fetch_max(entries, Relaxed);
-                if clock.truncated {
-                    self.graph.truncated_clocks.fetch_add(1, Relaxed);
-                }
-            }
             read.push(SubjectRead {
                 subject,
                 seen: ids_of(&ctx, &heads),
-                clock,
             });
         }
         Ok(GovernanceHeader {
@@ -653,62 +540,37 @@ fn latest_membership(ctx: &Ctx<'_>, account: AccountId) -> Option<RoomOperationI
         .map(|node| ctx.record(node).id())
 }
 
-/// The header of an acceptance of the invite `invite_id`, whose body and
-/// restored header these are, signed as `draft` (ADR 0055 design section
-/// 3.1.9): it names the invite as its authority, the right it acts under;
-/// supersedes the invite's creation in `INVITE(invite)`, its clock the
-/// invite's dot and its own; and supersedes in `MEMBER(target)` the heads
-/// the invite read of it, its clock the invite's read clock and its own
-/// dot. A joiner holds the invite before it holds any other record of the
-/// Space, and this reads nothing else.
+/// The header of an acceptance of the invite `invite_id`, whose restored
+/// header this is, signed as `draft` (ADR 0055 design section 3.1.9): it
+/// names the invite as its authority, the right it acts under; supersedes the
+/// invite's creation in `INVITE(invite)`; and supersedes in `MEMBER(target)`
+/// the heads the invite read of it. A joiner holds the invite before it holds
+/// any other record of the Space, and this reads nothing else.
 pub fn acceptance_header(
     invite_id: RoomOperationId,
-    invite_body: &RoomScopedOperationIdBody,
     invite_header: &GovernanceHeader,
     draft: &GovernanceDraft<'_>,
 ) -> Result<GovernanceHeader, GovernanceDraftError> {
     let Action::TargetInviteAccepted(acceptance) = draft.action else {
         return Err(GovernanceDraftError::UnknownReference);
     };
-    let own = derive_room_scoped_chain_ref(&RoomScopedChainRefIdBody {
-        version: WireVersion::new(),
-        scope: draft.scope,
-        account_id: draft.author_account_id,
-        device_id: draft.author_device_id,
-        device_generation: draft.author_device_generation,
-    })
-    .map_err(|_| GovernanceDraftError::Underivable)?;
-    let invite_chain =
-        governance_chain_ref(invite_body).ok_or(GovernanceDraftError::Underivable)?;
     let member = SubjectKey::Member(acceptance.target_account_id);
-    let (seen, mut member_clock) = invite_header
+    let seen = invite_header
         .reads
         .as_slice()
         .iter()
         .find(|read| read.subject == member)
-        .map(|read| {
-            let clock: std::collections::BTreeMap<ChainRef, u64> =
-                read.clock.entries.as_slice().iter().copied().collect();
-            (read.seen.as_slice().to_vec(), clock)
-        })
+        .map(|read| read.seen.as_slice().to_vec())
         .unwrap_or_default();
-    member_clock.insert(own, draft.author_seq);
-    let invite_clock = std::collections::BTreeMap::from([
-        (invite_chain, invite_body.author_seq),
-        (own, draft.author_seq),
-    ]);
-    let share = HEADER_CLOCK_ENTRY_BUDGET / 2;
     let writes = vec![
         SubjectWrite {
             subject: member,
             supersedes: BoundedVec::new(seen).map_err(|_| GovernanceDraftError::Underivable)?,
-            clock: clock_of(member_clock, Some(own), share),
         },
         SubjectWrite {
             subject: SubjectKey::Invite(invite_id),
             supersedes: BoundedVec::new(vec![invite_id])
                 .map_err(|_| GovernanceDraftError::Underivable)?,
-            clock: clock_of(invite_clock, Some(own), share),
         },
     ];
     Ok(GovernanceHeader {

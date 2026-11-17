@@ -63,9 +63,7 @@ use hub_core::{
     },
     room_category::derive_room_category_id,
     room_scoped_control::{DecodedRoomScopedControlAction, RoomChannelAccessGrantee},
-    room_scoped_governance::{
-        ChannelField, SpaceField, SubjectClock, SubjectKey, UnknownSubjectBody,
-    },
+    room_scoped_governance::{ChannelField, SpaceField, SubjectKey, UnknownSubjectBody},
     room_scoped_operation::SignedRoomScopedOperation,
 };
 
@@ -620,12 +618,12 @@ pub(crate) const DERIVED_CLOCK_INLINE: usize = 16;
 
 /// A subject's clock as the evaluator derives it from the heads a record
 /// names (design note 25, W2): the pointwise maximum of their clocks, plus a
-/// write's own dot. A record becomes present only if its stated clock agrees.
+/// write's own dot. No clock is stated on the wire.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DerivedClock {
     entries: ClockEntries,
     /// A named head was pruned to a stub: a dot the clock does not list is
-    /// answered by the causal past, as a truncated clock's was.
+    /// answered by the causal past.
     through_stub: bool,
 }
 
@@ -733,6 +731,8 @@ impl DerivedClock {
         }
     }
 
+    /// Test-only: this clock's entry count, for the memory measurements.
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         match &self.entries {
             ClockEntries::Inline(entries) => entries.len(),
@@ -768,90 +768,37 @@ impl Iterator for ClockEntriesIter<'_> {
     }
 }
 
-/// Every clock of a present-to-be record is the exact join of the heads it
-/// names, plus its own dot for a write (ADR 0055 design section 3.1.3,
-/// erratum E10): superseded and seen records must write the subject, and a
-/// truncated clock must state every entry it keeps exactly. The join is also
-/// derived locally and kept on the record; a stated clock must agree with it.
-/// A clock naming a head pruned to a stub cannot be joined: it is settled
-/// below a final checkpoint, and a write's need only hold its own dot
-/// (P-SPACE-CHECKPOINTS SC4b).
-pub(super) fn check_clocks(
+/// Every subject clock a present-to-be record writes or reads, derived from
+/// the clocks of the heads it names (design note 25, W2): a write's is their
+/// pointwise maximum plus its own dot, a read's their maximum. Each of
+/// `supersedes` and `seen` must be held and must write the subject, else the
+/// record is `InvalidSupersedes`; a write whose join already holds its own
+/// chain at or past its sequence is `InvalidClock`. The checkpoint subject's
+/// clock is its own dot alone. A head pruned to a stub contributes nothing
+/// and marks the clock `through_stub` (P-SPACE-CHECKPOINTS SC4b).
+pub(super) fn derive_clocks(
     graph: &Graph,
     node: NodeId,
     own: ChainRef,
 ) -> Result<BTreeMap<SubjectId, DerivedClock>, GovernanceRejectReason> {
     let record = &graph.nodes[node];
     let seq = record.seq();
-    let mut derived = BTreeMap::new();
+    let mut clocks = BTreeMap::new();
     for write in record.header.writes.as_slice() {
         let subject = SubjectId::of(&write.subject);
-        if is_checkpoint_subject(subject, record.channel())
-            && write.clock.entries.as_slice() != [(own, seq)]
-        {
-            return Err(GovernanceRejectReason::InvalidClock);
-        }
-        let stated_join = join(graph, write.supersedes.as_slice(), subject)?;
-        let Some(mut expected) = stated_join else {
-            if write_clock_lacks_own(&write.clock, own, seq) {
-                return Err(GovernanceRejectReason::InvalidClock);
-            }
-            let clock = if is_checkpoint_subject(subject, record.channel()) {
-                DerivedClock::join(&[], Some((own, seq)), false)
-            } else {
-                derive_write(graph, write.supersedes.as_slice(), subject, own, seq)?
-            };
-            derived.insert(subject, clock);
-            continue;
-        };
-        if expected.get(&own).is_some_and(|stated| *stated >= seq) {
-            return Err(GovernanceRejectReason::InvalidClock);
-        }
-        expected.insert(own, seq);
-        if !states(&write.clock, &expected) || write_clock_lacks_own(&write.clock, own, seq) {
-            return Err(GovernanceRejectReason::InvalidClock);
-        }
         let clock = if is_checkpoint_subject(subject, record.channel()) {
             DerivedClock::join(&[], Some((own, seq)), false)
         } else {
             derive_write(graph, write.supersedes.as_slice(), subject, own, seq)?
         };
-        if !cross_check(&write.clock, &clock) {
-            return Err(GovernanceRejectReason::InvalidClock);
-        }
-        derived.insert(subject, clock);
+        clocks.insert(subject, clock);
     }
     for read in record.header.reads.as_slice() {
         let subject = SubjectId::of(&read.subject);
-        let stated_join = join(graph, read.seen.as_slice(), subject)?;
-        if stated_join
-            .as_ref()
-            .is_some_and(|expected| !states(&read.clock, expected))
-        {
-            return Err(GovernanceRejectReason::InvalidClock);
-        }
         let clock = derive_read(graph, read.seen.as_slice(), subject)?;
-        if stated_join.is_some() && !cross_check(&read.clock, &clock) {
-            return Err(GovernanceRejectReason::InvalidClock);
-        }
-        derived.entry(subject).or_insert(clock);
+        clocks.entry(subject).or_insert(clock);
     }
-    Ok(derived)
-}
-
-/// Whether a stated clock agrees with the locally derived one: exactly for an
-/// untruncated clock, entry by entry for a truncated one. A clock naming a
-/// stub is not compared: the stub contributes no entries and its record's
-/// stated clock may hold any of them.
-fn cross_check(stated: &SubjectClock, derived: &DerivedClock) -> bool {
-    if derived.through_stub {
-        return true;
-    }
-    let entries = stated.entries.as_slice();
-    entries
-        .iter()
-        .all(|(chain, seq)| derived.get(chain) == Some(*seq))
-        && (stated.truncated || entries.len() == derived.len())
+    Ok(clocks)
 }
 
 /// A write's derived clock: the join of its superseded heads plus its own
@@ -901,61 +848,6 @@ fn derive_join(
         clocks.push(clock);
     }
     Ok(DerivedClock::join(&clocks, None, through_stub))
-}
-
-/// The pointwise maximum of `heads`' stated clocks for `subject`; `None` when
-/// one of them is pruned to a stub.
-fn join(
-    graph: &Graph,
-    heads: &[RoomOperationId],
-    subject: SubjectId,
-) -> Result<Option<BTreeMap<ChainRef, u64>>, GovernanceRejectReason> {
-    if heads.iter().any(|head| graph.stubs.contains_key(head)) {
-        return Ok(None);
-    }
-    let mut joined = BTreeMap::new();
-    for head in heads {
-        let clock = graph
-            .get(*head)
-            .and_then(|node| written_clock(graph, node, subject))
-            .ok_or(GovernanceRejectReason::InvalidSupersedes)?;
-        for (chain, seq) in clock.entries.as_slice() {
-            let entry = joined.entry(*chain).or_insert(0);
-            *entry = (*entry).max(*seq);
-        }
-    }
-    Ok(Some(joined))
-}
-
-/// Whether `clock` states `expected`: every entry exactly when untruncated,
-/// and only entries `expected` holds, each exactly, when truncated.
-fn states(clock: &SubjectClock, expected: &BTreeMap<ChainRef, u64>) -> bool {
-    let entries = clock.entries.as_slice();
-    let exact = entries
-        .iter()
-        .all(|(chain, seq)| expected.get(chain) == Some(seq));
-    exact && (clock.truncated || entries.len() == expected.len())
-}
-
-/// Whether a written clock leaves out its own dot, which not even a
-/// truncated clock may.
-fn write_clock_lacks_own(clock: &SubjectClock, own: ChainRef, seq: u64) -> bool {
-    !clock.entries.as_slice().contains(&(own, seq))
-}
-
-/// A record's clock for a subject it writes.
-pub(super) fn written_clock(
-    graph: &Graph,
-    node: NodeId,
-    subject: SubjectId,
-) -> Option<&SubjectClock> {
-    graph.nodes[node]
-        .header
-        .writes
-        .as_slice()
-        .iter()
-        .find(|write| SubjectId::of(&write.subject) == subject)
-        .map(|write| &write.clock)
 }
 
 /// A record's derived clock for a subject it writes or reads.

@@ -24,11 +24,12 @@
 //!   operation at `author_seq - 1`; a gap is `Reject(ChainGap)`;
 //! - its header writes exactly the subjects its action implies and reads
 //!   only subjects its kind may consult (see `subject`);
-//! - each written clock is the exact join of its superseded records' clocks
-//!   plus its own dot, and each read clock the join of the heads it names;
-//!   a truncated clock (erratum E10) must state every entry it keeps
-//!   exactly, and domination for an omitted chain falls back to the
-//!   causal past.
+//! - each subject's clock is derived from the heads its write supersedes or
+//!   its read names as seen: their pointwise maximum, plus a write's own dot.
+//!   A named head must write the subject, and a write whose join already
+//!   holds its own chain at or past its dot is refused. A head pruned to a
+//!   stub contributes nothing, and a chain the clock then omits falls back to
+//!   the causal past.
 //!
 //! `Reject` is only ever self-contained invalidity -- shape, clocks, chain
 //! continuity, a record the action names being of the wrong kind or for
@@ -297,9 +298,7 @@ mod stub;
 mod subject;
 mod view;
 
-pub use author::{
-    GovernanceDraft, GovernanceDraftError, HEADER_CLOCK_ENTRY_BUDGET, acceptance_header,
-};
+pub use author::{GovernanceDraft, GovernanceDraftError, acceptance_header};
 pub use checkpoint::CheckpointDigest;
 pub use graph::Frontier;
 pub use input::governance_chain_ref;
@@ -499,8 +498,6 @@ pub(crate) struct GovernanceMeasurement {
     pub(crate) causal_fallbacks: u64,
     pub(crate) ancestry_walk_visits: u64,
     pub(crate) checkpoint_subject_scans: u64,
-    pub(crate) truncated_clocks: u64,
-    pub(crate) max_clock_entries: u64,
     pub(crate) coverage_walks: u64,
     pub(crate) coverage_walk_visits: u64,
     pub(crate) coverage_nanos: u64,
@@ -667,8 +664,6 @@ impl GovernanceEvaluator {
             causal_fallbacks: self.graph.causal_fallbacks.load(Relaxed),
             ancestry_walk_visits: self.graph.ancestry_walk_visits.load(Relaxed),
             checkpoint_subject_scans: self.graph.checkpoint_subject_scans.load(Relaxed),
-            truncated_clocks: self.graph.truncated_clocks.load(Relaxed),
-            max_clock_entries: self.graph.max_clock_entries.load(Relaxed),
             coverage_walks: self.graph.coverage_walks.load(Relaxed),
             coverage_walk_visits: self.graph.coverage_walk_visits.load(Relaxed),
             coverage_nanos: self.graph.coverage_nanos.load(Relaxed),

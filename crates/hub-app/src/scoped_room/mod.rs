@@ -3324,12 +3324,7 @@ impl ScopedRoomUseCases {
             author_seq,
             action: &decoded,
         };
-        let header = hub_room::acceptance_header(
-            invite_operation_id,
-            &invite.operation.unsigned.id_body,
-            &invite.header,
-            &draft,
-        )?;
+        let header = hub_room::acceptance_header(invite_operation_id, &invite.header, &draft)?;
         let record = GovernanceRecord {
             header,
             action: control,

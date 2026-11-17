@@ -321,7 +321,7 @@ pub(super) struct Graph {
     /// ([`super::subject::dominates`]), for the same tests.
     #[cfg(test)]
     pub(super) causal_tests: std::sync::atomic::AtomicU64,
-    /// Every truncated-clock test that had to walk the causal past instead
+    /// Every causal test that had to walk the causal past instead
     /// ([`Self::in_past`]), for the scale measurements.
     #[cfg(test)]
     pub(super) causal_fallbacks: std::sync::atomic::AtomicU64,
@@ -329,14 +329,6 @@ pub(super) struct Graph {
     /// across all checkpoint judgments, for the scale measurements.
     #[cfg(test)]
     pub(super) checkpoint_subject_scans: std::sync::atomic::AtomicU64,
-    /// Every subject clock this evaluator's drafted headers wrote truncated,
-    /// for the scale measurements.
-    #[cfg(test)]
-    pub(super) truncated_clocks: std::sync::atomic::AtomicU64,
-    /// The largest subject clock this evaluator's drafted headers wrote, for
-    /// the scale measurements.
-    #[cfg(test)]
-    pub(super) max_clock_entries: std::sync::atomic::AtomicU64,
     /// Every full past `coverage_of` walked, for the scale measurements.
     #[cfg(test)]
     pub(super) coverage_walks: std::sync::atomic::AtomicU64,
@@ -1163,7 +1155,7 @@ impl Graph {
             return Err(Presence::Waiting(missing));
         }
         subject::check_subjects(self, node).map_err(Presence::Refused)?;
-        let clocks = subject::check_clocks(self, node, self.chains[record.chain].chain_ref)
+        let clocks = subject::derive_clocks(self, node, self.chains[record.chain].chain_ref)
             .map_err(Presence::Refused)?;
         if !self.anchor_covers_parents(node) {
             return refused(GovernanceRejectReason::InvalidAnchor);
@@ -1794,11 +1786,11 @@ impl Graph {
     }
 
     /// Whether `other` lies in `node`'s causal past in its own scope: the
-    /// fallback for a truncated clock that omits `other`'s chain (erratum
-    /// E10). Without a stub it walks only records deeper than `other`: one no
-    /// deeper never rests on it. A stub makes a chain linear by sequence
-    /// below it (P-SPACE-CHECKPOINTS SC4b), so a fork there can sit at any
-    /// depth and the full walk decides.
+    /// fallback for a derived clock naming a stub, which contributes no
+    /// entries for the chains it held. Without a stub it walks only records
+    /// deeper than `other`: one no deeper never rests on it. A stub makes a
+    /// chain linear by sequence below it (P-SPACE-CHECKPOINTS SC4b), so a
+    /// fork there can sit at any depth and the full walk decides.
     pub(super) fn in_past(&self, node: NodeId, other: NodeId) -> bool {
         if !self.stubs.is_empty() {
             return self.in_past_through_stubs(node, other);

@@ -1,10 +1,10 @@
 use hub_core::{
     bounded::BoundedVec,
     codec::{CanonicalWireError, UnknownPart, decode_canonical_body, encode_canonical_body},
-    ids::{AccountId, ChainRef, DeviceId, RoomChannelId, RoomId, RoomOperationId},
+    ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
     limits::{
-        GOVERNANCE_HEADER_BODY_BYTES, GOVERNANCE_NAMED_IDS, SUBJECT_CLOCK_BYTES,
-        SUBJECT_CLOCK_ENTRIES, SUBJECT_KEY_BYTES, SUBJECT_WRITE_BYTES, UNKNOWN_SUBJECT_BODY_BYTES,
+        GOVERNANCE_NAMED_IDS, SUBJECT_KEY_BYTES, SUBJECT_READ_BYTES, SUBJECT_WRITE_BYTES,
+        UNKNOWN_SUBJECT_BODY_BYTES,
     },
     room_scope::{RoomScopeIdBody, RoomScopeKind},
     room_scoped_control::{
@@ -68,29 +68,10 @@ fn sk_admin() -> SubjectKey {
     SubjectKey::Admin(RoomOperationId::from_bytes(fid(0xb1)))
 }
 
-fn clock_small() -> SubjectClock {
-    SubjectClock {
-        entries: BoundedVec::new(vec![
-            (ChainRef::from_bytes(fid(0x91)), 1),
-            (ChainRef::from_bytes(fid(0x92)), 300),
-        ])
-        .unwrap(),
-        truncated: false,
-    }
-}
-
-fn clock_truncated() -> SubjectClock {
-    SubjectClock {
-        entries: BoundedVec::new(vec![(ChainRef::from_bytes(fid(0x93)), 5)]).unwrap(),
-        truncated: true,
-    }
-}
-
 fn write_small() -> SubjectWrite {
     SubjectWrite {
         subject: sk_member(),
         supersedes: BoundedVec::new(vec![RoomOperationId::from_bytes(fid(0xa2))]).unwrap(),
-        clock: clock_small(),
     }
 }
 
@@ -102,7 +83,6 @@ fn read_small() -> SubjectRead {
             RoomOperationId::from_bytes(fid(0xb3)),
         ])
         .unwrap(),
-        clock: clock_truncated(),
     }
 }
 
@@ -121,22 +101,6 @@ fn action_space_archived() -> RoomScopedControlAction {
         ext: Default::default(),
     })
     .unwrap()
-}
-
-/// `count` entries with strictly ascending chain refs, each paired with the
-/// maximum u64 varint -- the worst case a `SubjectClock` can encode.
-fn filled_clock(count: usize, truncated: bool) -> SubjectClock {
-    let entries = (0..count)
-        .map(|index| {
-            let mut chain = [0_u8; 32];
-            chain[24..].copy_from_slice(&(index as u64).to_be_bytes());
-            (ChainRef::from_bytes(chain), u64::MAX)
-        })
-        .collect();
-    SubjectClock {
-        entries: BoundedVec::new(entries).unwrap(),
-        truncated,
-    }
 }
 
 #[test]
@@ -170,21 +134,6 @@ fn subject_key_variants_match_vectors() {
 }
 
 #[test]
-fn subject_clock_matches_vectors_small_and_truncated() {
-    for (name, clock) in [
-        ("clock.small", clock_small()),
-        ("clock.truncated", clock_truncated()),
-    ] {
-        let encoded = encode_canonical_body(&clock).unwrap();
-        assert_eq!(encoded, vector(name));
-        assert_eq!(
-            decode_canonical_body::<SubjectClock>(&vector(name)).unwrap(),
-            clock
-        );
-    }
-}
-
-#[test]
 fn subject_write_and_read_match_vectors() {
     assert_eq!(
         encode_canonical_body(&write_small()).unwrap(),
@@ -208,11 +157,19 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// Regenerates the two vectors whose header now carries its own (empty)
-/// extension region.
+/// Regenerates the four vectors whose header shape changed in W2b: the clock
+/// left the wire, so a write and a read are their key and named heads alone.
 #[test]
 #[ignore = "manual golden fixture regeneration"]
 fn print_governance_header_and_record_vectors() {
+    println!(
+        "write.small={}",
+        hex(&encode_canonical_body(&write_small()).unwrap())
+    );
+    println!(
+        "read.small={}",
+        hex(&encode_canonical_body(&read_small()).unwrap())
+    );
     let header = header_minimal();
     println!(
         "header.minimal={}",
@@ -302,22 +259,7 @@ fn a_later_header_field_is_a_region_field() {
 }
 
 #[test]
-fn subject_clock_accepts_exact_bound_and_rejects_one_more_entry() {
-    let full = filled_clock(SUBJECT_CLOCK_ENTRIES, false);
-    assert_eq!(
-        encode_canonical_body(&full).unwrap().len(),
-        SUBJECT_CLOCK_BYTES
-    );
-
-    let mut entries = full.entries.into_inner();
-    let mut extra_chain = [0_u8; 32];
-    extra_chain[24..].copy_from_slice(&(SUBJECT_CLOCK_ENTRIES as u64).to_be_bytes());
-    entries.push((ChainRef::from_bytes(extra_chain), u64::MAX));
-    assert!(BoundedVec::<(ChainRef, u64), SUBJECT_CLOCK_ENTRIES>::new(entries).is_err());
-}
-
-#[test]
-fn subject_write_matches_its_exact_bound() {
+fn subject_write_and_read_match_their_exact_bounds() {
     let write = SubjectWrite {
         subject: sk_access_member(),
         supersedes: BoundedVec::new(
@@ -326,68 +268,45 @@ fn subject_write_matches_its_exact_bound() {
                 .collect(),
         )
         .unwrap(),
-        clock: filled_clock(SUBJECT_CLOCK_ENTRIES, false),
     };
     assert_eq!(
         encode_canonical_body(&write).unwrap().len(),
         SUBJECT_WRITE_BYTES
     );
-}
-
-#[test]
-fn subject_clock_rejects_unsorted_entries() {
-    let clock = SubjectClock {
-        entries: BoundedVec::new(vec![
-            (ChainRef::from_bytes(fid(2)), 1),
-            (ChainRef::from_bytes(fid(1)), 2),
-        ])
+    let read = SubjectRead {
+        subject: sk_access_member(),
+        seen: BoundedVec::new(
+            (0..GOVERNANCE_NAMED_IDS as u8)
+                .map(|fill| RoomOperationId::from_bytes(fid(fill + 4)))
+                .collect(),
+        )
         .unwrap(),
-        truncated: false,
     };
-    assert!(matches!(
-        clock.validate_shape(),
-        Err(RoomScopedGovernanceShapeError::UnsortedClock)
-    ));
-    assert!(encode_canonical_body(&clock).is_err());
+    assert_eq!(
+        encode_canonical_body(&read).unwrap().len(),
+        SUBJECT_READ_BYTES
+    );
 }
 
+/// The header's own extension region is capped at `SMALL_EXTENSION_BYTES`,
+/// its length prefix included; one byte more is a hard reject.
 #[test]
-fn subject_clock_rejects_duplicate_chain() {
-    let clock = SubjectClock {
-        entries: BoundedVec::new(vec![
-            (ChainRef::from_bytes(fid(1)), 1),
-            (ChainRef::from_bytes(fid(1)), 2),
-        ])
-        .unwrap(),
-        truncated: false,
-    };
-    assert!(matches!(
-        clock.validate_shape(),
-        Err(RoomScopedGovernanceShapeError::UnsortedClock)
-    ));
-}
-
-#[test]
-fn governance_header_rejects_oversize() {
-    let big_write = |fill: u8| SubjectWrite {
-        subject: SubjectKey::Member(AccountId::from_bytes(fid(fill))),
-        supersedes: BoundedVec::new(vec![]).unwrap(),
-        clock: filled_clock(800, false),
-    };
-    let header = GovernanceHeader {
-        writes: BoundedVec::new(vec![big_write(1), big_write(2)]).unwrap(),
-        reads: BoundedVec::new(vec![]).unwrap(),
-        authority: BoundedVec::new(vec![RoomOperationId::from_bytes(fid(9))]).unwrap(),
-        ext: Default::default(),
-    };
-    assert!(matches!(
-        encode_canonical_body(&header),
-        Err(CanonicalWireError::BodyTooLarge {
-            body_name: "governance-header-v1",
-            max: GOVERNANCE_HEADER_BODY_BYTES,
-            ..
-        })
-    ));
+fn governance_header_rejects_an_extension_region_over_its_bound() {
+    // Empty writes, reads and authority, then a 257-byte region: two length
+    // prefix bytes and one entry of 255 bytes.
+    let mut bytes = vec![0, 0, 0, 0xFF, 0x01, 0x02, 0xFC, 0x01];
+    bytes.extend(std::iter::repeat_n(0_u8, 252));
+    let decoded = decode_canonical_body::<GovernanceHeader>(&bytes);
+    assert!(
+        matches!(
+            decoded,
+            Err(CanonicalWireError::ExtensionTooLarge {
+                body_name: "governance-header-v1",
+                ..
+            })
+        ),
+        "{decoded:?}"
+    );
 }
 
 /// P-FORWARD-COMPAT slice 4: a subject tag this build does not know is
@@ -540,7 +459,6 @@ fn a_record_this_build_cannot_apply_decodes_as_unknown() {
             body: UnknownSubjectBody::new(&[1, 2]).unwrap(),
         },
         supersedes: BoundedVec::new(Vec::new()).unwrap(),
-        clock: clock_small(),
     });
     known.header.writes = BoundedVec::new(writes).unwrap();
     let bytes = encode_canonical_body(&known).unwrap();
@@ -588,7 +506,6 @@ fn subject_write_rejects_unsorted_supersedes() {
             RoomOperationId::from_bytes(fid(1)),
         ])
         .unwrap(),
-        clock: clock_small(),
     };
     assert!(matches!(
         write.validate_shape(),
