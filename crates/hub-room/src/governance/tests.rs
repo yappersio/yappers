@@ -8518,6 +8518,239 @@ fn channel_checkpoint_fixture() -> (Vec<GovernanceInput>, Vec<RoomOperationId>) 
     (story.inputs(), vec![first, second])
 }
 
+/// A channel checkpoint at `head`, with a Space role deletion and a kick of
+/// the channel grant's issuer signed after the Space heads `head`'s anchor
+/// names. The live state holds both; the channel checkpoint's replay does
+/// not. Returns whether the authoring digest came from the live state.
+fn channel_checkpoint_with_a_later_space_loss() -> (Vec<GovernanceInput>, RoomOperationId, bool) {
+    use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+    let cast = cast();
+    let mut story = SignedPermissionStory::new(&cast, 9611, member_bits());
+    let member = story.join(2);
+    let third = story.join(4);
+    let channel = story.channel();
+    let role = story.control(
+        0,
+        None,
+        RoomScopedControlAction::role_defined(&RoomRoleDefinedAction {
+            version: WireVersion::new(),
+            name: RoomChannelName::new("checkpoint role".into()).unwrap(),
+            permissions: RoomPermissions::MANAGE_CHANNELS,
+            color: None,
+            badge: None,
+            hoist: false,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    story.control(
+        0,
+        None,
+        RoomScopedControlAction::role_assigned(&RoomRoleAssignedAction {
+            version: WireVersion::new(),
+            role_id: role,
+            subject_account_id: THIRD,
+            subject_membership_operation_id: third,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    // THIRD grants MEMBER access: the kick below takes the grant with it.
+    story.control(
+        4,
+        Some(channel),
+        RoomScopedControlAction::channel_access_granted(&RoomChannelAccessGrantedAction {
+            version: WireVersion::new(),
+            grantee: RoomChannelAccessGrantee::Member {
+                account_id: MEMBER,
+                membership_operation_id: member,
+            },
+            history: RoomHistoryEntitlement::ALL_RETAINED,
+            mode: RoomChannelAccessMode::READ_WRITE,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    // The role's deletion flips this override's layer inactive.
+    story.override_(
+        0,
+        channel,
+        Target::Role { role_id: role },
+        RoomPermissions::ATTACH_FILES,
+        RoomPermissions::NONE,
+    );
+    let mut head = story.control(
+        0,
+        Some(channel),
+        RoomScopedControlAction::channel_updated(&RoomChannelUpdatedAction {
+            version: WireVersion::new(),
+            name: Some(RoomChannelName::new("checkpoint head 0".into()).unwrap()),
+            topic: None,
+            icon: None,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    // Enough channel records above the last checkpoint for one to be due.
+    for index in 1..256_u32 {
+        head = story.control(
+            0,
+            Some(channel),
+            RoomScopedControlAction::channel_updated(&RoomChannelUpdatedAction {
+                version: WireVersion::new(),
+                name: Some(RoomChannelName::new(format!("checkpoint head {index}")).unwrap()),
+                topic: None,
+                icon: None,
+                ext: Default::default(),
+            })
+            .unwrap(),
+        );
+    }
+    let deletion = story.control(
+        0,
+        None,
+        RoomScopedControlAction::role_deleted(&RoomRoleDeletedAction {
+            version: WireVersion::new(),
+            role_id: role,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    let scope = story.story.space();
+    let (_, previous) = story.story.next(0, &scope);
+    let mut roots = vec![deletion];
+    roots.extend(previous);
+    let cutoffs = story.story.exact_cutoffs(scope, &roots, THIRD, None);
+    story.parents = Some(vec![deletion]);
+    story.control(
+        0,
+        None,
+        RoomScopedControlAction::denial(&RoomScopedDenialAction {
+            version: WireVersion::new(),
+            kind: RoomScopedDenialKind::GRANT_REVOKED,
+            subject_account_id: THIRD,
+            grant_operation_id: Some(third),
+            cutoffs: BoundedVec::new(cutoffs).unwrap(),
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    let _ = story.evaluator.current_state();
+    let uses_before = story.evaluator.measurements().live_digest_uses;
+    let scope = super::channel_scope(story.story.room(), channel);
+    let digest = story
+        .evaluator
+        .checkpoint_digest_at(scope, &[head])
+        .expect("the channel checkpoint digest");
+    let uses = story.evaluator.measurements().live_digest_uses > uses_before;
+    story.parents = Some(vec![head]);
+    let checkpoint = story.control(0, Some(channel), checkpoint_control(&digest, None));
+    (story.inputs(), checkpoint, uses)
+}
+
+/// Must-fix 1: a channel checkpoint whose Space anchor predates a role
+/// deletion and a kick of the grant's issuer must not commit the live state,
+/// which holds both, when its replay judges neither.
+#[test]
+fn a_channel_checkpoint_does_not_commit_space_records_past_its_anchor() {
+    let (inputs, checkpoint, live) = channel_checkpoint_with_a_later_space_loss();
+    assert!(
+        !live,
+        "the authoring digest took the live state over an unseen Space loss"
+    );
+    let evaluator = evaluate(&inputs);
+    assert_eq!(
+        verdict(&evaluator, checkpoint),
+        GovernanceVerdict::Effective,
+        "a peer replaying the checkpoint rejects it"
+    );
+}
+
+/// A Space checkpoint at `head`, with a channel record signed after it: the
+/// channel record writes no Space row, so the Space live digest stays exact.
+/// Returns whether the authoring digest came from the live state.
+fn space_checkpoint_with_a_later_channel_record() -> (Vec<GovernanceInput>, RoomOperationId, bool) {
+    let cast = cast();
+    let mut story = SignedPermissionStory::new(&cast, 9612, member_bits());
+    let _member = story.join(2);
+    let channel = story.channel();
+    let mut head = story.control(
+        0,
+        None,
+        RoomScopedControlAction::role_defined(&RoomRoleDefinedAction {
+            version: WireVersion::new(),
+            name: RoomChannelName::new("checkpoint space head".into()).unwrap(),
+            permissions: RoomPermissions::NONE,
+            color: None,
+            badge: None,
+            hoist: false,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    // Enough Space records above the last checkpoint for one to be due.
+    for index in 0..256_u32 {
+        let mut target = [0xee; 32];
+        target[..4].copy_from_slice(&index.to_be_bytes());
+        head = story.control(
+            0,
+            None,
+            RoomScopedControlAction::target_invite_created(&RoomTargetInviteAction {
+                version: WireVersion::new(),
+                target_account_id: AccountId::from_bytes(target),
+                invite_nonce: story.story.builder.nonce(),
+                expires_at_ms: default_room_target_invite_expiry(story.story.builder.clock())
+                    .unwrap(),
+                ext: Default::default(),
+            })
+            .unwrap(),
+        );
+    }
+    // A valid channel-scope record, present after `head` and outside its
+    // past. The scope gate admits no channel-scope action that writes a
+    // Space row, so the Space live digest must still match its replay.
+    story.control(
+        0,
+        Some(channel),
+        RoomScopedControlAction::channel_updated(&RoomChannelUpdatedAction {
+            version: WireVersion::new(),
+            name: Some(RoomChannelName::new("after the space head".into()).unwrap()),
+            topic: None,
+            icon: None,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    let _ = story.evaluator.current_state();
+    let uses_before = story.evaluator.measurements().live_digest_uses;
+    let scope = story.story.space();
+    let digest = story
+        .evaluator
+        .checkpoint_digest_at(scope, &[head])
+        .expect("the Space checkpoint digest");
+    let uses = story.evaluator.measurements().live_digest_uses > uses_before;
+    story.parents = Some(vec![head]);
+    let checkpoint = story.control(0, None, checkpoint_control(&digest, None));
+    (story.inputs(), checkpoint, uses)
+}
+
+/// Must-fix 1 control: an uncovered channel record writes no Space row, so a
+/// Space checkpoint still takes the live digest and peers replay it alike.
+#[test]
+fn a_space_checkpoint_keeps_the_live_digest_over_uncovered_channel_records() {
+    let (inputs, checkpoint, live) = space_checkpoint_with_a_later_channel_record();
+    assert!(
+        live,
+        "the Space authoring digest needlessly left the live state"
+    );
+    let evaluator = evaluate(&inputs);
+    assert_eq!(
+        verdict(&evaluator, checkpoint),
+        GovernanceVerdict::Effective,
+        "a peer replaying the checkpoint rejects it"
+    );
+}
+
 /// The kept coverage of a chained checkpoint is one delta walk from its
 /// predecessor: a chain of six measures one full past and five deltas. The
 /// coverage cross-check is off here so the counters see the production path

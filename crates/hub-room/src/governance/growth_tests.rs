@@ -488,6 +488,40 @@ fn a_record_does_not_carry_another_authors_self_leave() {
     );
 }
 
+// A3: only the records whose rules read the lists keep them, and skipping
+// the copies on every other record changes no verdict.
+#[test]
+fn self_denial_lists_are_kept_only_for_their_readers() {
+    let (inputs, owner_record) = leave_history(64, 4);
+    let full = evaluate(&inputs);
+    let restricted = {
+        let _no_cross = crate::governance::without_self_denial_cross_check();
+        evaluate(&inputs)
+    };
+    assert_eq!(verdicts(&full), verdicts(&restricted));
+    assert_eq!(
+        full.self_denials_of(owner_record)
+            .map(|lists| lists.0.len() + lists.1.len()),
+        Some(0),
+        "a non-reader carries no self-denial list"
+    );
+    let leave = inputs
+        .iter()
+        .find(|input| {
+            matches!(
+                decode_room_scoped_control_action(&input.operation),
+                Ok(Action::Denial(denial)) if denial.kind == RoomScopedDenialKind::MEMBER_LEFT
+            )
+        })
+        .map(|input| input.operation.unsigned.operation_id)
+        .expect("a self-leave");
+    let (leaves, denials) = full.self_denials_of(leave).expect("the leave");
+    assert!(
+        leaves.contains(&leave) || denials.contains(&leave),
+        "a self-leave keeps its own list"
+    );
+}
+
 // B7: a live checkpoint arrives 61 s after the last one and still takes its
 // digest from the live state, with no nested replay.
 #[test]
@@ -564,6 +598,7 @@ fn measure_growth_paths() {
     let _no_stub_cross = crate::governance::without_stub_cross_check();
     let _no_frontier_cross = crate::governance::without_frontier_cross_check();
     let _no_stub_eligibility = crate::governance::without_stub_eligibility_cross_check();
+    let _no_reduced = crate::governance::without_reduced_frontier_cross_check();
     let millis = |times: &[Duration]| {
         times
             .iter()
@@ -620,6 +655,7 @@ fn measure_growth_paths() {
                 evaluator
                     .self_denials_of(owner_record)
                     .map_or(0, |(leaves, denials)| leaves.len() + denials.len()),
+                evaluator.measurements().self_denial_nanos,
             )
         };
         let before = {
@@ -633,12 +669,23 @@ fn measure_growth_paths() {
                 evaluator
                     .self_denials_of(owner_record)
                     .map_or(0, |(leaves, denials)| leaves.len() + denials.len()),
+                evaluator.measurements().self_denial_nanos,
             )
         };
         eprintln!(
-            "G0 A3 at {records} records ({leaves} leaves): before {:?}, {} entries, {} bytes, \
-             owner record {} entries; after {:?}, {} entries, {} bytes, owner record {} entries",
-            before.0, before.1, before.2, before.3, after.0, after.1, after.2, after.3
+            "G0 A3 at {records} records ({leaves} leaves): before {:?} ({} ms self-denial), {} \
+             entries, {} bytes, owner record {} entries; after {:?} ({} ms self-denial), {} entries, \
+             {} bytes, owner record {} entries",
+            before.0,
+            before.4 as f64 / 1_000_000.0,
+            before.1,
+            before.2,
+            before.3,
+            after.0,
+            after.4 as f64 / 1_000_000.0,
+            after.1,
+            after.2,
+            after.3
         );
 
         let (inputs, checkpoints, channel_records) = channel_history(256 * scale, checkpoints);

@@ -331,7 +331,7 @@ fn at_heads(graph: &Graph, scope: RoomScopeIdBody, heads: &[NodeId]) -> Checkpoi
     if let Some(digest) = cached_digest(graph, coverage.root) {
         return digest;
     }
-    if let Some(digest) = digest_from_live(graph, scope, false, true, &coverage, || {
+    if let Some(digest) = digest_from_live(graph, scope, false, true, &coverage, &roots, || {
         (covered.clone(), stub_ids.clone())
     }) {
         cache_digest(graph, coverage.root, &digest);
@@ -970,6 +970,7 @@ fn digest_from_live(
     checkpoint_present: bool,
     measured: bool,
     coverage: &Coverage,
+    roots: &[NodeId],
     _covered: impl FnOnce() -> (BTreeSet<NodeId>, BTreeSet<RoomOperationId>),
 ) -> Option<CheckpointDigest> {
     #[cfg(test)]
@@ -977,6 +978,14 @@ fn digest_from_live(
         return None;
     }
     if graph.nested || !graph.live_state_ready || !graph.stubs.is_empty() || !measured {
+        return None;
+    }
+    // A channel checkpoint's rows read the Space's records (a role deletion,
+    // a kick of a granter), while its replay judges only the Space records
+    // its covered channel records name. Take the live state only when the
+    // channel heads' anchors hold every present Space chain's top; otherwise
+    // a peer replaying the checkpoint would judge an older Space.
+    if scope.channel_id.is_some() && !graph.space_anchor_covers_present(roots.iter().copied()) {
         return None;
     }
     let state = graph.live_state.as_ref()?;
@@ -1022,12 +1031,19 @@ fn digest_of_checkpoint(
         return digest;
     }
     let scope = graph.nodes[node].body().scope;
+    let roots: Vec<NodeId> = graph.nodes[node]
+        .parents()
+        .into_iter()
+        .filter_map(|parent| graph.get(parent))
+        .filter(|parent| graph.nodes[*parent].body().scope == scope)
+        .collect();
     if let Some(digest) = digest_from_live(
         graph,
         scope,
         true,
         coverage.seen.is_some(),
         coverage,
+        &roots,
         || covered_with_stubs(graph, &[node], false),
     ) {
         cache_digest(graph, coverage.root, &digest);

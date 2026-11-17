@@ -290,7 +290,8 @@ pub(crate) fn with_whole_loss_frontiers<T>(run: impl FnOnce() -> T) -> T {
 }
 #[cfg(test)]
 pub(crate) use graph::{
-    without_frontier_index, without_frontier_index_cross_check, without_self_denial_cross_check,
+    without_frontier_index, without_frontier_index_cross_check,
+    without_reduced_frontier_cross_check, without_self_denial_cross_check,
     without_self_denial_index,
 };
 mod input;
@@ -526,6 +527,7 @@ pub(crate) struct GovernanceMeasurement {
     pub(crate) settle_present_nanos: u64,
     pub(crate) settle_frontier_nanos: u64,
     pub(crate) settle_checks: u64,
+    pub(crate) self_denial_nanos: u64,
     pub(crate) loss_frontier_builds: u64,
     pub(crate) loss_frontier_visits: u64,
     pub(crate) loss_frontier_bases: u64,
@@ -708,6 +710,7 @@ impl GovernanceEvaluator {
             settle_present_nanos: self.graph.settle_present_nanos.load(Relaxed),
             settle_frontier_nanos: self.graph.settle_frontier_nanos.load(Relaxed),
             settle_checks: self.graph.settle_checks.load(Relaxed),
+            self_denial_nanos: self.graph.self_denial_nanos.load(Relaxed),
             loss_frontier_builds: self.graph.loss_frontier_builds.load(Relaxed),
             loss_frontier_visits: self.graph.loss_frontier_visits.load(Relaxed),
             loss_frontier_bases: self.graph.loss_frontier_bases.load(Relaxed),

@@ -162,6 +162,7 @@ fn measure_checkpoint_life_with_leaves() {
     let _no_self_index = crate::governance::without_self_denial_index();
     let _no_frontier_index = crate::governance::without_frontier_index();
     let _no_frontier_index_check = crate::governance::without_frontier_index_cross_check();
+    let _no_reduced = crate::governance::without_reduced_frontier_cross_check();
     for checkpoints in [10_usize, 20, 40] {
         let fixture_started = Instant::now();
         let (inputs, ids) = checkpoint_life_with_leaves(checkpoints);
@@ -173,13 +174,14 @@ fn measure_checkpoint_life_with_leaves() {
         let millis = |nanos: u64| nanos as f64 / 1_000_000.0;
         eprintln!(
             "P1 leaves {checkpoints} checkpoints, {} records: {elapsed:?}; settle {:.1} ms \
-             (check {:.1}, present {:.1}, loss frontier {:.1}), loss builds {} visits {} bases \
-             {} full walks {}; {} checkpoints effect {:?}; fixture {:?}",
+             (check {:.1}, present {:.1}, loss frontier {:.1}, self-denial {:.1}), loss builds {} \
+             visits {} bases {} full walks {}; {} checkpoints effect {:?}; fixture {:?}",
             inputs.len(),
             millis(measured.settle_nanos),
             millis(measured.settle_check_nanos),
             millis(measured.settle_present_nanos),
             millis(measured.settle_frontier_nanos),
+            millis(measured.self_denial_nanos),
             measured.loss_frontier_builds,
             measured.loss_frontier_visits,
             measured.loss_frontier_bases,
