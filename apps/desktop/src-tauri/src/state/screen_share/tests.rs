@@ -56,9 +56,13 @@ fn frame_message(generation: u64, sequence: u64, keyframe: bool, payload: &[u8])
     FrameHeader {
         keyframe,
         codec: AudioCodecProfile::H264_ANNEXB,
+        track: hub_app::TrackKind::SCREEN,
+        encoding: 0,
+        temporal: 0,
         generation,
         sequence,
         timestamp_us: sequence * 33_000,
+        capture_unix_us: 0,
     }
     .message(payload)
 }

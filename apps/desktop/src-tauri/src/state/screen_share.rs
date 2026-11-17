@@ -215,9 +215,9 @@ fn push_into(
         Admission::Skip => Ok(PushOutcomeDto::Dropped),
         Admission::Take => {
             let frame = EncodedVideoFrame {
-                track: slot.track,
-                encoding: 0,
-                temporal: 0,
+                track: header.track,
+                encoding: header.encoding,
+                temporal: header.temporal,
                 keyframe: header.keyframe,
                 capture_timestamp_us: header.timestamp_us,
                 codec: header.codec,
@@ -744,6 +744,11 @@ impl DesktopState {
         camera: bool,
     ) -> Result<(), DesktopStateError> {
         let id = session.id;
+        let track = if camera {
+            hub_app::TrackKind::CAMERA
+        } else {
+            hub_app::TrackKind::SCREEN
+        };
         let (acks, acked) = FrameAcks::new();
         let cancel = Arc::new(Notify::new());
         {
@@ -764,7 +769,7 @@ impl DesktopState {
         let screen = Arc::clone(&self.screen_share);
         let app = Arc::clone(&self.app);
         tokio::spawn(async move {
-            let end = forward_viewer_events(session.events, &sink, acked, &cancel, camera).await;
+            let end = forward_viewer_events(session.events, &sink, acked, &cancel, track).await;
             screen.finish_watch(channel, id);
             // Cancellation belongs to this accepted ID, even if its slot was retired already.
             if end != ForwardEnd::Ended {

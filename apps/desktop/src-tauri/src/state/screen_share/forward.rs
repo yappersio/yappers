@@ -114,14 +114,15 @@ const CAMERA_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5
 
 /// Forwards a watch's events and frames to `sink`, up to the event that ends
 /// it. `acked` is the webview's count of received frames; `cancel` stops the
-/// forwarder at once, sending nothing more. M4: the Info names its track, so
-/// `camera` goes.
+/// forwarder at once, sending nothing more. `track` picks the deliberate
+/// wait: a camera's frames stop waiting after [`CAMERA_ACK_TIMEOUT`], a
+/// screen's wait has no limit (rule 13).
 pub(super) async fn forward_viewer_events(
     mut events: mpsc::Receiver<ViewerEvent>,
     sink: &ViewerSink,
     mut acked: watch::Receiver<u64>,
     cancel: &Notify,
-    camera: bool,
+    track: hub_core::video_media::TrackKind,
 ) -> ForwardEnd {
     let mut sent: u64 = 0;
     // The share the stream info named last: frames carry its number.
@@ -138,14 +139,7 @@ pub(super) async fn forward_viewer_events(
         let message = match event {
             ViewerEvent::Info(info) => {
                 generation = Some(info.generation);
-                ViewerMessage::Event(ViewerEventDto::info(
-                    info,
-                    if camera {
-                        hub_app::TrackKind::CAMERA
-                    } else {
-                        hub_app::TrackKind::SCREEN
-                    },
-                ))
+                ViewerMessage::Event(ViewerEventDto::info(info, track))
             }
             ViewerEvent::Notice(notice) => ViewerMessage::Event(ViewerEventDto::notice(notice)),
             ViewerEvent::Ended(end) => {
@@ -163,7 +157,7 @@ pub(super) async fn forward_viewer_events(
                 };
                 let room = room_for_a_frame(&mut acked, sent);
                 let stalled = async move {
-                    if camera {
+                    if track.is_camera() {
                         tokio::time::timeout(CAMERA_ACK_TIMEOUT, room)
                             .await
                             .is_err()
@@ -186,9 +180,13 @@ pub(super) async fn forward_viewer_events(
                     FrameHeader {
                         keyframe: frame.keyframe,
                         codec: frame.codec,
+                        track: frame.track,
+                        encoding: frame.encoding,
+                        temporal: frame.temporal,
                         generation,
                         sequence: frame.sequence,
                         timestamp_us: frame.capture_timestamp_us,
+                        capture_unix_us: frame.capture_unix_us,
                     }
                     .message(&frame.payload),
                 )
@@ -237,7 +235,11 @@ pub(super) mod tests {
         ViewerEvent::Frame(ViewerFrame {
             sequence,
             keyframe,
+            track: hub_core::video_media::TrackKind::SCREEN,
+            encoding: 0,
+            temporal: 0,
             capture_timestamp_us: sequence * 33_000,
+            capture_unix_us: 1_700_000_000_000_000 + sequence * 33_000,
             codec: AudioCodecProfile::H264_ANNEXB,
             payload: vec![sequence as u8; 4],
         })
@@ -345,7 +347,14 @@ pub(super) mod tests {
             .unwrap();
         events.send(frame(9, false)).await.unwrap();
 
-        let end = forward_viewer_events(receiver, &sink, acked, &cancel, false).await;
+        let end = forward_viewer_events(
+            receiver,
+            &sink,
+            acked,
+            &cancel,
+            hub_core::video_media::TrackKind::SCREEN,
+        )
+        .await;
         assert_eq!(end, ForwardEnd::Ended);
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 5, "nothing after the end");
@@ -391,7 +400,14 @@ pub(super) mod tests {
         events.send(frame(2, true)).await.unwrap();
         drop(events);
 
-        let end = forward_viewer_events(receiver, &sink, acked, &cancel, false).await;
+        let end = forward_viewer_events(
+            receiver,
+            &sink,
+            acked,
+            &cancel,
+            hub_core::video_media::TrackKind::SCREEN,
+        )
+        .await;
         assert_eq!(end, ForwardEnd::Closed);
         assert_eq!(frames_seen(&seen), 1);
     }
@@ -410,7 +426,14 @@ pub(super) mod tests {
             for event in events {
                 sender.send(event).await.unwrap();
             }
-            let end = forward_viewer_events(receiver, &sink, acked, &cancel, false).await;
+            let end = forward_viewer_events(
+                receiver,
+                &sink,
+                acked,
+                &cancel,
+                hub_core::video_media::TrackKind::SCREEN,
+            )
+            .await;
             assert_eq!(end, ForwardEnd::SinkClosed);
         }
     }
@@ -428,7 +451,16 @@ pub(super) mod tests {
         }
         let task = tokio::spawn({
             let cancel = Arc::clone(&cancel);
-            async move { forward_viewer_events(receiver, &sink, acked, &cancel, false).await }
+            async move {
+                forward_viewer_events(
+                    receiver,
+                    &sink,
+                    acked,
+                    &cancel,
+                    hub_core::video_media::TrackKind::SCREEN,
+                )
+                .await
+            }
         });
 
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -475,7 +507,16 @@ pub(super) mod tests {
         }
         let task = tokio::spawn({
             let cancel = Arc::clone(&cancel);
-            async move { forward_viewer_events(receiver, &sink, acked, &cancel, false).await }
+            async move {
+                forward_viewer_events(
+                    receiver,
+                    &sink,
+                    acked,
+                    &cancel,
+                    hub_core::video_media::TrackKind::SCREEN,
+                )
+                .await
+            }
         });
         tokio::time::sleep(Duration::from_millis(50)).await;
         let before = seen.lock().unwrap().len();
@@ -510,7 +551,13 @@ pub(super) mod tests {
 
         let end = timeout(
             Duration::from_secs(2),
-            forward_viewer_events(receiver, &sink, acked, &cancel, false),
+            forward_viewer_events(
+                receiver,
+                &sink,
+                acked,
+                &cancel,
+                hub_core::video_media::TrackKind::SCREEN,
+            ),
         )
         .await
         .unwrap();
@@ -535,7 +582,16 @@ pub(super) mod tests {
         }
         let task = tokio::spawn({
             let cancel = Arc::clone(&cancel);
-            async move { forward_viewer_events(receiver, &sink, acked, &cancel, false).await }
+            async move {
+                forward_viewer_events(
+                    receiver,
+                    &sink,
+                    acked,
+                    &cancel,
+                    hub_core::video_media::TrackKind::SCREEN,
+                )
+                .await
+            }
         });
         tokio::time::sleep(CAMERA_ACK_TIMEOUT * 2).await;
         assert!(!task.is_finished());
@@ -565,7 +621,14 @@ pub(super) mod tests {
             events.send(frame(sequence, sequence == 0)).await.unwrap();
         }
         let task = tokio::spawn(async move {
-            forward_viewer_events(receiver, &sink, acked, &cancel, true).await
+            forward_viewer_events(
+                receiver,
+                &sink,
+                acked,
+                &cancel,
+                hub_core::video_media::TrackKind::CAMERA,
+            )
+            .await
         });
         assert_eq!(task.await.unwrap(), ForwardEnd::Stalled);
         assert_eq!(frames_seen(&seen), MAX_FRAMES_IN_FLIGHT as usize);

@@ -858,7 +858,11 @@ mod tests {
             let frame = ViewerFrame {
                 sequence,
                 keyframe,
+                track: hub_core::video_media::TrackKind::SCREEN,
+                encoding: 0,
+                temporal: 0,
                 capture_timestamp_us: sequence * 33_333,
+                capture_unix_us: 0,
                 codec: AudioCodecProfile::H264_ANNEXB,
                 payload: vec![0; 100],
             };

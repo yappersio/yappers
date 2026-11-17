@@ -228,7 +228,16 @@ pub enum SharerEvent {
 pub struct ViewerFrame {
     pub sequence: u64,
     pub keyframe: bool,
+    /// The publication's track.
+    pub track: TrackKind,
+    /// The encoding this frame belongs to: `0` main, `1` a camera's low one.
+    pub encoding: u8,
+    /// This frame's temporal layer inside its encoding.
+    pub temporal: u8,
     pub capture_timestamp_us: u64,
+    /// The publisher's stamp on its own clock, in Unix microseconds; `0`
+    /// when the publisher had no clock reading.
+    pub capture_unix_us: u64,
     pub codec: AudioCodecProfile,
     pub payload: Vec<u8>,
 }

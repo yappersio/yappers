@@ -662,7 +662,11 @@ impl ShareHub {
             viewer.emit(ViewerEvent::Frame(ViewerFrame {
                 sequence: origin.sequence,
                 keyframe: origin.flags.is_keyframe(),
+                track: origin.track,
+                encoding: origin.encoding,
+                temporal: origin.temporal,
                 capture_timestamp_us: origin.capture_timestamp_us,
+                capture_unix_us: origin.capture_unix_us,
                 codec: origin.codec,
                 payload: frame.payload().to_vec(),
             }));

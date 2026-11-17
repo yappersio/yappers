@@ -720,9 +720,13 @@ impl ShareLink for DesktopLink {
             let header = FrameHeader {
                 keyframe: frame.keyframe,
                 codec: AudioCodecProfile::H264_ANNEXB,
+                track: hub_app::TrackKind::SCREEN,
+                encoding: 0,
+                temporal: 0,
                 generation: slot.gate.generation(),
                 sequence: self.sequence.fetch_add(1, Ordering::AcqRel) + 1,
                 timestamp_us: frame.timestamp_us,
+                capture_unix_us: 0,
             };
             push_into(slot, &self.app, &header, frame.payload)
         });
