@@ -27,7 +27,9 @@ mod slot;
 pub use revocation::certified_revocation;
 pub use slot::{OwnGrantSnapshot, OwnerReconciliation, PreparedSlot};
 mod owner;
-pub use own_grant::{OwnGrantChange, OwnGrantPolicy};
+pub use own_grant::{
+    OwnGrantChange, OwnGrantPolicy, PreparedSpaceWakeGrant, SpaceWakeGrantRequest,
+};
 pub(crate) mod persistence;
 pub(in crate::mailbox) mod revision;
 #[cfg(test)]

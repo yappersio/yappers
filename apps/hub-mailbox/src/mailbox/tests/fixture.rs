@@ -9,7 +9,7 @@ pub(super) use hub_core::{
     mailbox::{
         allocation_binding::{self, AllocationBindingExtensions},
         copy::{Copy, CopyHeader, SizeClass, Wake, ciphertext_size},
-        grants::{Grant, GrantKind, GrantState, GrantUpdate},
+        grants::{Grant, GrantKind, GrantState, GrantUpdate, WakeGrant},
         ids::{CopyId, GrantId, SlotId, StoreId},
         ops::{FrameKind, MailboxFrame},
         provisioning::{RootSlotRoster, RosterSlot, SignupRequest},

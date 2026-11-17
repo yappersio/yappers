@@ -31,6 +31,7 @@ pub fn validate_payload(kind: FrameKind, bytes: &[u8]) -> Result<(), CanonicalWi
         FrameKind::SIBLING_WAKE => body!(requests::SiblingWake),
         FrameKind::WORK_CHALLENGE => body!(requests::WorkChallenge),
         FrameKind::REQUEST_PUT => body!(requests::RequestPut),
+        FrameKind::SPACE_WAKE => body!(requests::SpaceWake),
         FrameKind::DESCRIBE_REPLY => body!(replies::DescribeReply),
         FrameKind::AUTH_REPLY => body!(replies::AuthReply),
         FrameKind::ALLOCATE_REPLY
@@ -45,7 +46,9 @@ pub fn validate_payload(kind: FrameKind, bytes: &[u8]) -> Result<(), CanonicalWi
         FrameKind::PENDING_REPLY => body!(replies::PendingReply),
         FrameKind::GET_REPLY => body!(replies::GetReply),
         FrameKind::ACK_REPLY => body!(replies::AckReply),
-        FrameKind::PUSH_SET_REPLY | FrameKind::SIBLING_WAKE_REPLY => body!(replies::PushWakeReply),
+        FrameKind::PUSH_SET_REPLY | FrameKind::SIBLING_WAKE_REPLY | FrameKind::SPACE_WAKE_REPLY => {
+            body!(replies::PushWakeReply)
+        }
         FrameKind::WORK_CHALLENGE_REPLY => body!(replies::WorkChallengeReply),
         FrameKind::ERROR => body!(ErrorReply),
         unknown => Err(CanonicalWireError::Unknown(UnknownPart::Kind(

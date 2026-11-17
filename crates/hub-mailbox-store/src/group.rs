@@ -8,7 +8,7 @@ use hub_core::{
         inbox::Ack,
         ops::{FrameKind, MailboxFrame},
         replies::{AckReply, GrantBatchReply, PushWakeReply, PutReply, RecordPutReply},
-        requests::{GrantBatch, PushSet, Put, RecordPut, SiblingWake},
+        requests::{GrantBatch, PushSet, Put, RecordPut, SiblingWake, SpaceWake},
     },
 };
 
@@ -50,6 +50,8 @@ pub enum MutationRequest {
     Push(PushSet),
     /// Content-free, coalesced sibling wake.
     Wake(SiblingWake),
+    /// Endpoint-authorized content-free Space wake.
+    SpaceWake(SpaceWake),
 }
 
 /// A successful member result, still subject to the enclosing durable commit.
@@ -76,6 +78,9 @@ impl ReadyMutation {
             MutationRequest::Record(body) => (FrameKind::RECORD_PUT, encode_canonical_body(body)?),
             MutationRequest::Push(body) => (FrameKind::PUSH_SET, encode_canonical_body(body)?),
             MutationRequest::Wake(body) => (FrameKind::SIBLING_WAKE, encode_canonical_body(body)?),
+            MutationRequest::SpaceWake(body) => {
+                (FrameKind::SPACE_WAKE, encode_canonical_body(body)?)
+            }
         };
         Ok(encode_wire_frame(&MailboxFrame {
             kind,
@@ -188,6 +193,9 @@ impl Store {
             }
             MutationRequest::Wake(body) => {
                 MutationReply::Push(self.sibling_wake_tx(tx, item.actor()?, context, body, now)?)
+            }
+            MutationRequest::SpaceWake(body) => {
+                MutationReply::Push(self.space_wake_tx(tx, context, body, now)?)
             }
             MutationRequest::Record(body) => {
                 match self.record_put_tx(tx, item.actor()?, context, body, now)? {

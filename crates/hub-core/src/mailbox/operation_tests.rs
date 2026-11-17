@@ -99,7 +99,7 @@ fn check_request<T: CanonicalBody>(kind: FrameKind, value: &T) {
 }
 
 #[test]
-fn all_eighteen_request_payloads_round_trip_with_their_registered_bounds() {
+fn all_nineteen_request_payloads_round_trip_with_their_registered_bounds() {
     let roster = CanonicalBytes::from_value(&super::control_tests::roster()).unwrap();
     check_request(
         FrameKind::DESCRIBE,
@@ -284,10 +284,21 @@ fn all_eighteen_request_payloads_round_trip_with_their_registered_bounds() {
             ext: ext(),
         },
     );
+    check_request(
+        FrameKind::SPACE_WAKE,
+        &SpaceWake {
+            entries: BoundedVec::new(vec![(
+                GrantId::from_bytes([9; 16]),
+                SlotId::from_bytes([8; 16]),
+            )])
+            .unwrap(),
+            ext: ext(),
+        },
+    );
 }
 
 #[test]
-fn all_reply_schema_bounds_match_the_eighteen_operation_registry() {
+fn all_reply_schema_bounds_match_the_nineteen_operation_registry() {
     let maxima = [
         replies::DescribeReply::MAX_BODY_BYTES,
         replies::AuthReply::MAX_BODY_BYTES,
@@ -307,6 +318,7 @@ fn all_reply_schema_bounds_match_the_eighteen_operation_registry() {
         replies::PushWakeReply::MAX_BODY_BYTES,
         replies::WorkChallengeReply::MAX_BODY_BYTES,
         replies::PutReply::MAX_BODY_BYTES,
+        replies::PushWakeReply::MAX_BODY_BYTES,
     ];
     assert_eq!(maxima, REPLY_MAXIMA);
 }

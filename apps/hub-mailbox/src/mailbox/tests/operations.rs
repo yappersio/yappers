@@ -10,7 +10,7 @@ use hub_core::mailbox::{
 };
 
 #[tokio::test]
-async fn all_eighteen_operations_have_bounded_store_backed_handlers() {
+async fn all_nineteen_operations_have_bounded_store_backed_handlers() {
     // Setup executes Describe.signup, Allocate, Auth and GrantBatch through the same handler.
     let mut f = Fixture::new(80).await;
     let _: PutReply = call(&f.session, FrameKind::PUT, 20, &f.put(20)).await;
@@ -142,6 +142,17 @@ async fn all_eighteen_operations_have_bounded_store_backed_handlers() {
     )
     .await;
     assert_eq!(wake.state, PushState::UNSUPPORTED);
+    let space_wake: PushWakeReply = call(
+        &f.session,
+        FrameKind::SPACE_WAKE,
+        90,
+        &SpaceWake {
+            entries: BoundedVec::new(vec![(f.grant, f.slots[0])]).unwrap(),
+            ext: Default::default(),
+        },
+    )
+    .await;
+    assert_eq!(space_wake.state, PushState::UNSUPPORTED);
     let challenge: WorkChallengeReply = call(
         &f.session,
         FrameKind::WORK_CHALLENGE,

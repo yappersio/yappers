@@ -2,8 +2,9 @@
 //!
 //! Preflight the whole request before writes. Equal revisions never reinterpret
 //! different bytes, and revoked entries are never pruned with message expiry. A decision the
-//! hub-core GC rule drops (`grants::retained_in_ledger`, a revoked provider-check grant)
-//! removes its row instead of retiring it, so client and store digests stay equal.
+//! hub-core GC rule drops (`grants::retained_in_ledger`, a revoked provider-check grant or a
+//! revoked WAKE grant) removes its row instead of retiring it, so client and store digests
+//! stay equal.
 
 use crate::transaction::WriteTransaction;
 use crate::{
@@ -183,6 +184,9 @@ impl Store {
                         .checked_sub(grant_charge(old)?)
                         .ok_or(StoreError::Integrity)?;
                 }
+                // A revoked WAKE grant is a one-shot decision the shared GC
+                // rule drops once applied; the member's ledger holds it only
+                // until this acknowledgement, then retires it too.
                 if !hub_core::mailbox::grants::retained_in_ledger(bytes)? {
                     if old.is_some() {
                         removals.push((
@@ -301,6 +305,11 @@ pub(crate) fn decision(
         }
         GrantKind::AUTHORITY_READ => {
             let grant: AuthorityReadGrant = decode_canonical_body(update.payload.as_slice())?;
+            Some((grant.revision, grant.state == GrantState::ACTIVE))
+        }
+        GrantKind::WAKE => {
+            let grant: hub_core::mailbox::grants::WakeGrant =
+                decode_canonical_body(update.payload.as_slice())?;
             Some((grant.revision, grant.state == GrantState::ACTIVE))
         }
         _ => None,

@@ -76,7 +76,7 @@ async fn two_in_memory_stores_keep_custody_and_unknown_operation_failures_local(
             .session
             .exchange(
                 MailboxFrame {
-                    kind: FrameKind::from_code(19).unwrap(),
+                    kind: FrameKind::from_code(20).unwrap(),
                     request_id: [52; 16],
                     payload: BoundedBytes::new(vec![5]).unwrap(),
                     ext: Default::default(),
@@ -88,7 +88,7 @@ async fn two_in_memory_stores_keep_custody_and_unknown_operation_failures_local(
         let frame = &response.frames().first().unwrap().frame;
         let error: ErrorReply = decode_canonical_body(frame.payload.as_slice()).unwrap();
         assert_eq!(error.code, ErrorCode::UNSUPPORTED);
-        assert_eq!(error.unsupported_kind.code(), 19);
+        assert_eq!(error.unsupported_kind.code(), 20);
         drop(response);
         let pending: PendingReply = call(
             &fixture.session,

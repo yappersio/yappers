@@ -404,3 +404,34 @@ fn pending_and_input_queues_never_exceed_the_bound() {
     assert_eq!(state.admitted.lock().unwrap().len(), MAX_PENDING);
     assert_eq!(pending.0.len(), MAX_PENDING);
 }
+
+#[test]
+fn registration_changes_are_taken_once_and_a_burst_falls_back_to_a_rebuild() {
+    let state = WakeState::default();
+    let room = |n: u8| RoomId::from_bytes([n; 32]);
+    let clear = |n: u8| SpaceWakeRegistrationChange::Clear {
+        room: room(n),
+        account: AccountId::from_bytes([n; 32]),
+        device: DeviceId::from_bytes([n; 32]),
+    };
+
+    state.space_wake_registration_changed(clear(1));
+    assert!(state.take_space_wake_registration_rooms().is_empty());
+    let changes = state.take_space_wake_registration_changes();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].room(), room(1));
+    assert!(state.take_space_wake_registration_changes().is_empty());
+
+    // A burst past the bound drops the queued rows and names their rooms for
+    // a rebuild; the change that overflowed stays queued.
+    for index in 0..=MAX_SPACE_WAKE_REGISTRATION_CHANGES {
+        state.space_wake_registration_changed(clear((index % 250) as u8));
+    }
+    assert_eq!(state.take_space_wake_registration_rooms().len(), 250);
+    let changes = state.take_space_wake_registration_changes();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(
+        changes[0].room(),
+        room((MAX_SPACE_WAKE_REGISTRATION_CHANGES % 250) as u8)
+    );
+}
