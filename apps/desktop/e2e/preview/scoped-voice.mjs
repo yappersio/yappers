@@ -288,16 +288,6 @@ export function voiceBackend(context) {
       announceMicTest();
       return stateView();
     },
-    scoped_voice_set_video(args) {
-      if (state.voice.channel?.joinId !== args.joinId) refuse("scoped_rejected");
-      if (args.video) context.requirePermission(current().space, "stream");
-      state.voice.channel.video = args.video;
-      const self = current().self;
-      if (self) self.video = args.video;
-      context.invalidate(scope.channel(current().space.spaceId, current().channel.channelId));
-      context.emit(VOICE_CHANGED_EVENT, { kind: "state" });
-      return stateView();
-    },
     scoped_voice_leave() {
       leaveCurrent();
       state.voice.channel = null;
